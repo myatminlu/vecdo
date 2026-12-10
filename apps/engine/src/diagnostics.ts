@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { type Account, type Decision, FAMILY_NAMES, type Family, type Turn } from '@vecdo/protocol'
 import { codeOf } from './code.ts'
 import { windowsGuardState } from './guard.ts'
-import { looksLikeCode, unspacedAt, withoutSecrets } from './masking.ts'
+import { isPlaceholder, looksLikeCode, unspacedAt, withoutSecrets } from './masking.ts'
 import type { Adapters } from './runner.ts'
 import type { Store } from './store.ts'
 import { windowsHelper } from './windows-helper.ts'
@@ -401,7 +401,15 @@ export interface Who {
    * whatever they look like.
    */
   passwords?: string[]
+  /**
+   * Of an answer, the words that it has from its own question, in small letters, which are no secret there, like
+   * password of "token / password" to "Should I log in with the token or the password?".
+   */
+  plain?: Map<string, string[]>
 }
+
+/** No words of a question, the same each time, like NONE. */
+const NO_WORDS = new Map<string, string[]>()
 
 /** No answers, the same list each time, so that its patterns are made once. */
 const NONE: string[] = []
@@ -432,7 +440,7 @@ function redactedAsWritten(text: string, secrets: string[], who: Who): string {
   const { home = homedir(), user = userName(), computer, people = [], accounts = [] } = who
   let out = text
   for (const secret of secrets) if (secret.length >= 8) out = out.split(secret).join('[hidden key]')
-  for (const answer of answersIn(who.answers ?? NONE, who.passwords ?? NONE))
+  for (const answer of answersIn(who.answers ?? NONE, who.passwords ?? NONE, who.plain ?? NO_WORDS))
     out = out.replace(answer, '[hidden answer]')
   out = withoutSecrets(out)
   out = out.replace(COOKIE_JAR, '$1[hidden key]')
@@ -475,9 +483,11 @@ function redactedAsWritten(text: string, secrets: string[], who: Who): string {
       : named,
   )
   out = out.replace(USER_SECRET, (said, before: string, value: string) => {
-    // Without quotes, the word ends where a script without spaces begins: sunshine of "စကားဝှက်က sunshineပါ".
+    // Without quotes, the word ends where a script without spaces begins: sunshine of "စကားဝှက်က sunshineပါ". What
+    // begins in such a script is the next words of the sentence, unless it has a letter and a digit, like パスワード123.
     const end = /^["']/.test(value) ? -1 : unspacedAt(value)
-    const word = end < 0 ? value : value.slice(0, end)
+    const mixed = /\d/.test(value) && /\p{L}/u.test(value)
+    const word = end < 0 ? value : end > 0 ? value.slice(0, end) : mixed ? value : ''
     return word && hidesValue('password', word, before) ? `${before}[hidden password]${value.slice(word.length)}` : said
   })
   for (const [name, n] of namesOf(accounts)) out = out.replace(name, `account ${n}`)
@@ -595,17 +605,27 @@ const USER_SECRET =
 /**
  * The answers of the user to questions about a secret, like the password of an account to test with: `answers`, in
  * which a secret may be, and of them the `passwords`, the answers to a question for the secret itself. `ids`: the
- * questions whose answer itself is never shown, like "admin / sunshinedaisy" to a question about a login.
+ * questions whose answer itself is never shown, like "admin / sunshinedaisy" to a question about a login. `plain`: of
+ * an answer, the words that it has from its own question.
  */
-export function secretAnswers(decisions: Decision[]): Required<Pick<Who, 'answers' | 'passwords'>> & { ids: string[] } {
+export function secretAnswers(
+  decisions: Decision[],
+): Required<Pick<Who, 'answers' | 'passwords' | 'plain'>> & { ids: string[] } {
   const answers: string[] = []
   const passwords: string[] = []
+  const plain = new Map<string, string[]>()
   const ids: string[] = []
   for (const { id, category, title, detail, options, answer } of decisions) {
     if (!answer?.trim()) continue
     const asked = `${title}\n${detail ?? ''}`
-    // A code that was sent, by its digits: "code" alone is a word of most questions about code.
-    const code = category === 'question' && /\bcodes?\b/i.test(asked) && /^\d[\d -]{2,10}\d$/.test(answer.trim())
+    // A code that was sent, by its digits or by its capital letters with a digit, like X7K9P2: "code" alone is a word
+    // of most questions about code. Not the code of an error, like TS2345 to "Which error code does the build show?",
+    // which the file needs.
+    const said = answer.trim()
+    const code =
+      category === 'question' &&
+      /\bcodes?\b/i.test(asked) &&
+      (/^\d[\d -]{2,10}\d$/.test(said) || (CODE_WITH_LETTERS.test(said) && !PLAIN_CODE.test(asked)))
     if (!code && category !== 'secret' && !SECRET_QUESTION.test(asked)) continue
     // Not an option that was chosen, like "Allow" of a permission, "Bitwarden" or "Yes, use 1Password", also several of
     // them chosen together. But an option of a question that is one word and looks like a password is one: Starlight2028
@@ -613,21 +633,49 @@ export function secretAnswers(decisions: Decision[]): Required<Pick<Who, 'answer
     const labels = new Set(options.map(({ label }) => label))
     const parts = labels.has(answer) ? [answer] : answer.split(/,\s*/)
     if (parts.every((part) => labels.has(part))) {
-      if (category === 'question') answers.push(...parts.filter((part) => !/\s/.test(part) && likePassword(part)))
-      // Of a question for the secret itself also what was chosen, like bluegiraffe of "Which of these is the Wi-Fi
-      // password?".
-      if (category === 'question' && ASKS_FOR_A_SECRET.test(asked)) ids.push(id)
+      if (category !== 'question') continue
+      // Nor the login of an option whose second part looks like a password: "admin / Sunshine2026" of "Which login
+      // should the tests use?". Not "email / password".
+      const isSecret = (part: string) => {
+        const second = unended(LOGIN.exec(part.replace(/\s+/g, ' '))?.[1] ?? '')
+        return (!/\s/.test(part) && likePassword(part)) || likePassword(second) || LONG_WORD.test(second)
+      }
+      answers.push(...parts.filter(isSecret))
+      // What was chosen in a question about a secret is not shown in its event either, like bluegiraffe of "Which of
+      // these is the Wi-Fi password?".
+      ids.push(id)
       continue
     }
     ids.push(id)
     answers.push(answer)
     if (code || (category === 'question' && ASKS_FOR_A_SECRET.test(asked))) passwords.push(answer)
+    const words = new Set(`${asked}\n${[...labels].join('\n')}`.toLowerCase().split(NOT_OF_A_WORD))
+    const own = answer.slice(0, LONGEST_ANSWER).toLowerCase().split(BETWEEN_WORDS).map(unended)
+    const known = own.filter((word) => word.length >= 4 && words.has(word))
+    if (known.length > 0) plain.set(answer, [...(plain.get(answer) ?? []), ...known])
   }
-  return { answers, passwords, ids }
+  return { answers, passwords, plain, ids }
 }
 
+/** A kind of code that is no secret, which the file needs: an error code, an exit code or a status code. */
+const PLAIN_CODE =
+  /\b(?:error|exit|status|return|response|result|http|source|country|language|colou?r|zip|postal|area)[- ]codes?\b/i
+/** A code that was sent with letters, which has a digit too: X7K9P2 or A1B2-C3D4. */
+const CODE_WITH_LETTERS = /^(?=[A-Z-]*\d)[A-Z0-9]{4,12}(?:-[A-Z0-9]{3,12}){0,3}$/
+/** What stands between the words of a question. */
+const NOT_OF_A_WORD = /[^\p{L}\p{N}_-]+/u
+/**
+ * A word of 12 letters or digits and more, like a token of letters only or the words of a password manager with dashes:
+ * no word of a sentence, as masking.ts judges a value of letters.
+ */
+const LONG_WORD = /^[A-Za-z0-9_-]{12,256}$/
+/** Of a longer answer, like a log pasted into it, only its start counts: each of its words is a pattern of its own. */
+const LONGEST_ANSWER = 4_000
+/** No pattern of an answer is longer, so that it is never too large for a regular expression. */
+const LONGEST_SECRET = 256
+
 /** The patterns of the answers made once, the longest first. */
-const ANSWERS = new WeakMap<object, WeakMap<object, RegExp[]>>()
+const ANSWERS = new WeakMap<object, { passwords: string[]; plain: Map<string, string[]>; patterns: RegExp[] }>()
 
 /** At what an answer is split into its words: also the : of "admin:Sunshine2026" and the = of "pass=Sunshine2026". */
 const BETWEEN_WORDS = /[\s,;/|:=\\]+/
@@ -643,7 +691,7 @@ const unended = (word: string) => unquoted(word).replace(/[.,!?:;။၊"'`“”
  * node_modules; or 16 letters and more, which no word of a sentence has. Not a placeholder like $TOKEN.
  */
 function likePassword(word: string): boolean {
-  if (word.length < 6 || /^[<{[$%]/.test(word)) return false
+  if (word.length < 6 || word.length > LONGEST_SECRET || /^[<{[$%]/.test(word)) return false
   return /^[A-Za-z]{16,}$/.test(word) || (/\p{L}/u.test(word) && /[\d!"#$%&()*+<>?@[\]^`{|}~]/.test(word))
 }
 
@@ -660,7 +708,7 @@ const LOGIN = /^[^\s/|:]{1,64}(?: [/|] ?| ?[/|] |:(?![\\/]|\d+$))(\S{4,256})$/
  * sunshinedaisy ပါ".
  */
 const LABELLED =
-  /(?:\bpass(?:word|code|phrase|wd)?|\bpwd?|\bpin|စကားဝှက်|လျှို့ဝှက်နံပါတ်|ပတ်စ်ဝဒ်)\s{0,4}(?:\b(?:is|was)\b|[:=]|က)\s{0,4}(\S{1,256})/giu
+  /(?:\bpass(?:word|code|phrase|wd)?|\bpwd?|\bpin|စကားဝှက်|လျှို့ဝှက်နံပါတ်|ပတ်စ်ဝဒ်)\s{0,4}(?:\b(?:is|was)\b|[:=]|ကို|က)\s{0,4}(\S{1,256})/giu
 /** What follows such a word: the end of what is said or of a part of it, or words in a script like Burmese. */
 const ENDS_THERE = /^["'`“”‘’)\]}>]*(?:[.,;!?။၊]|\s*$|\s*[([]|\s*\P{ASCII})/u
 
@@ -673,7 +721,7 @@ function labelled(answer: string): string[] {
   for (const match of answer.matchAll(LABELLED)) {
     const said = match[1] ?? ''
     const word = unended(/^[!-~“”‘’]+/.exec(said)?.[0] ?? '')
-    if (!word || /^[<{[$%]/.test(word) || /^[a-z][a-z0-9+.-]*:\/\//i.test(word)) continue
+    if (!word || isPlaceholder(word) || /^[a-z][a-z0-9+.-]*:\/\//i.test(word)) continue
     const after = answer.slice(match.index + match[0].length - said.length + said.indexOf(word) + word.length)
     if (ENDS_THERE.test(after) && (word.length >= 6 || (word.length >= 4 && /\d/.test(word)))) words.push(word)
   }
@@ -681,43 +729,63 @@ function labelled(answer: string): string[] {
 }
 
 /**
- * What of the answers is hidden everywhere. Of every answer about a secret, each word that looks like a password
- * (likePassword), like Sunshine2026 of "admin / Sunshine2026", of "The password is Sunshine2026." or of "စကားဝှက်က
- * Sunshine2026ပါ", the answer itself when it is such a word, or a code of 6 digits and more, and the second part of a
- * login like "admin / correcthorsebattery" (LOGIN). Of an answer to a question for the secret itself also the whole
- * answer, whatever it looks like, the word that a label gives as it (labelled), and each number of 4 digits and more.
+ * What of the answers is hidden everywhere. Of every answer about a secret:
+ * - each word that looks like a password (likePassword), like Sunshine2026 of "admin / Sunshine2026", of "The password
+ *   is Sunshine2026." or of "စကားဝှက်က Sunshine2026ပါ";
+ * - the answer itself when it is such a word, a code of 6 digits and more, or one word of 12 letters and more
+ *   (LONG_WORD), like a token of letters only;
+ * - the answer as it was written when it has more words than one, which is found only where the agent or a CLI repeats
+ *   it, like the result of AskUserQuestion of Claude Code or the words of Vecdo to Codex: never its words alone, which
+ *   are words of the file too;
+ * - the second part of a login (LOGIN) that is no word of a sentence: digits, or a long word, like sunshinedaisy of
+ *   "admin / sunshinedaisy". A shorter word may be a word of the file, like GitHub of "Google / GitHub" or production of
+ *   "staging / production": of such a login only its two parts together, as a command takes them, like admin:sunshine
+ *   or admin sunshine.
+ *
+ * Of an answer to a question for the secret itself also the whole answer, whatever it looks like, the word that a label
+ * gives as it (labelled), and each number of 4 digits and more. `plain`: of an answer, the words of its own question,
+ * which are neither the second part of a login nor what a label gives, like password of "token / password".
  */
-function answersIn(answers: string[], passwords: string[]): RegExp[] {
-  const made = ANSWERS.get(answers)?.get(passwords)
-  if (made) return made
+function answersIn(answers: string[], passwords: string[], plain: Map<string, string[]>): RegExp[] {
+  const made = ANSWERS.get(answers)
+  if (made?.passwords === passwords && made.plain === plain) return made.patterns
   const hidden = new Set<string>()
+  const isPlain = (answer: string, word: string) =>
+    isPlaceholder(word) || (plain.get(answer)?.includes(word.toLowerCase()) ?? false)
   for (const answer of answers) {
-    const whole = answer.trim()
+    const whole = answer.trim().slice(0, LONGEST_ANSWER)
     // A link is an address, not a password, though it has signs.
-    const single = /\s/.test(whole) || /^[a-z][a-z0-9+.-]*:\/\//i.test(whole) ? [] : [whole]
+    const link = /^[a-z][a-z0-9+.-]*:\/\//i.test(whole)
+    const single = /\s/.test(whole) || link ? [] : [whole]
     // Of a word with letters of another script, like Sunshine2026ပါ, also what is written in ASCII.
     const words = whole.split(BETWEEN_WORDS).flatMap((word) => [word, ...(word.match(/[!-~]{6,}/g) ?? [])])
     for (const word of [...single, ...words]) {
       for (const form of [unquoted(word), unended(word)]) if (likePassword(form)) hidden.add(form)
     }
-    if (/^\d{6,}$/.test(unended(whole))) hidden.add(unended(whole))
-    // A link is an address here too.
-    const login = /^[a-z][a-z0-9+.-]*:\/\//i.test(whole) ? null : LOGIN.exec(whole.replace(/\s+/g, ' '))
-    if (login?.[1] && unended(login[1]).length >= 4) hidden.add(unended(login[1]))
+    for (const word of single.map(unended)) if (/^\d{6,256}$/.test(word) || LONG_WORD.test(word)) hidden.add(word)
+    const said = whole.replace(/\s+/g, ' ')
+    if (/\s/.test(said) && said.length <= LONGEST_SECRET) {
+      for (const form of [said, unended(said)]) if (form.length >= 10) hidden.add(form)
+    }
+    const second = link ? '' : unended(LOGIN.exec(said)?.[1] ?? '')
+    if (!second || isPlain(answer, second) || likePassword(second)) continue
+    const first = /^[^\s/|:]+/.exec(said)?.[0] ?? ''
+    if (/^\d{4,}$/.test(second) || LONG_WORD.test(second)) hidden.add(second)
+    else if (first) for (const between of [':', ' ']) hidden.add(`${first}${between}${second}`)
   }
   for (const answer of passwords) {
-    const whole = unended(answer.trim().replace(/\s+/g, ' '))
-    if (whole.length >= 6 || (whole.length >= 4 && /\d/.test(whole))) hidden.add(whole)
-    const login = /^\S{1,64} ?[/|:] ?(\S{6,})$/.exec(whole)
-    if (login?.[1]) hidden.add(login[1])
-    for (const word of whole.split(BETWEEN_WORDS)) if (/^\d{4,}$/.test(unended(word))) hidden.add(unended(word))
-    for (const word of labelled(whole)) hidden.add(word)
+    const whole = unended(answer.trim().slice(0, LONGEST_ANSWER).replace(/\s+/g, ' '))
+    const counts = whole.length >= 6 || (whole.length >= 4 && /\d/.test(whole))
+    if (counts && whole.length <= LONGEST_SECRET) hidden.add(whole)
+    const login = /^\S{1,64} ?[/|:] ?(\S{6,256})$/.exec(whole)
+    if (login?.[1] && !isPlain(answer, login[1])) hidden.add(login[1])
+    for (const word of whole.split(BETWEEN_WORDS).map(unended)) if (/^\d{4,256}$/.test(word)) hidden.add(word)
+    for (const word of labelled(whole)) if (!isPlain(answer, word)) hidden.add(word)
   }
   const patterns = [...hidden]
     .sort((a, b) => b.length - a.length)
     .map((word) => new RegExp(`(?<![\\w])${asUsed(word)}(?![\\w])`, 'g'))
-  const ofAnswers = ANSWERS.get(answers) ?? new WeakMap<object, RegExp[]>()
-  ANSWERS.set(answers, ofAnswers.set(passwords, patterns))
+  ANSWERS.set(answers, { passwords, plain, patterns })
   return patterns
 }
 

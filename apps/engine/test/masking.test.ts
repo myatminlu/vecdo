@@ -110,14 +110,25 @@ test('a password after what names it is hidden, in English and Burmese', () => {
     ['staging ရဲ့ password က Hunter2ပါ', 'staging ရဲ့ password က [hidden password]ပါ'],
     ['token is abcd1234efghပါ', 'token is [hidden key]ပါ'],
     ['password is hunter-two!ครับ', 'password is [hidden password]ครับ'],
+    // A word right before ပါ, လို့, ။ or ၊ is the password that was named, also a weak one that looks like a word.
+    ['staging ရဲ့ password က sunshineပါ', 'staging ရဲ့ password က [hidden password]ပါ'],
+    ['password ကို qwertလို့ ပြောင်းထားတယ်', 'password ကို [hidden password]လို့ ပြောင်းထားတယ်'],
+    ['admin ရဲ့ password က Sunshine!ပါ', 'admin ရဲ့ password က [hidden password]ပါ'],
+    ['စကားဝှက်က sunshineပါ', 'စကားဝှက်က [hidden password]ပါ'],
+    ['password က 54321ပါ။', 'password က [hidden password]ပါ။'],
     // After a : or an = all of it is the value, also in such a script, and so is a word with a digit after its letters.
     ['password=パスワード123', 'password=[hidden password]'],
+    ['password: 密码abc123', 'password: [hidden password]'],
+    ['password: ရွှေ12345', 'password: [hidden password]'],
+    ['စကားဝှက်က ရွှေ12345ပါ', 'စကားဝှက်က [hidden password]'],
     ['password: hunter2ပါword', 'password: [hidden password]'],
     ['password က Sunshineပါ2026', 'password က [hidden password]'],
   ]
   for (const [text, hidden] of beforeTheNextWord) expect(withoutSecrets(text), text).toBe(hidden)
   // The notice that a message seems to have a password counts on this.
   expect(hideSecrets('admin ရဲ့ password က hunter-two!ပါ').kinds).toEqual(['password'])
+  expect(hideSecrets('staging ရဲ့ password က sunshineပါ').kinds).toEqual(['password'])
+  expect(hideSecrets('password ကို qwertလို့ ပြောင်းထားတယ်').kinds).toEqual(['password'])
   expect(withoutSecrets('api key = abcd-efgh-ijkl')).toBe('api key = [hidden key]')
   expect(withoutSecrets('curl -H "Authorization: Bearer abcdefghijklmnop1234"')).toBe(
     'curl -H "Authorization: Bearer [hidden key]"',
@@ -264,6 +275,12 @@ test('words of a sentence and code stay as they are', () => {
     'login page မှာ password ပြောင်းလို့ရအောင် လုပ်ပေး',
     'password က မှားနေလို့ login ဝင်မရပါ',
     'password က <STAGING_PASSWORD>ပါ',
+    // An English word that goes on in Burmese is a word of the sentence, and so is what only stands for a password.
+    'password က resetလုပ်ဖို့ လိုတယ်',
+    'password ကို hashလုပ်ပြီးမှ သိမ်းပါ',
+    'password က expireဖြစ်သွားပြီ',
+    'password ကို updateလုပ်ပေးပါ',
+    'password က requiredပါ',
     'scp -r dist root@10.0.0.5:/srv/app2',
     'ssh root@10.0.0.5 ls /srv/app2',
     'PASSWORD_HASH_ROUNDS=100000',

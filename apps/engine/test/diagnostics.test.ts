@@ -245,7 +245,14 @@ test('the answer to a question about a login is never shown in its task, and its
     ['What are the login credentials for staging?', 'admin / sunshinedaisy', 'sunshinedaisy'],
     ['Which account should I sign in with on staging?', 'admin / subway-uncle-patio-frisk', 'subway-uncle-patio-frisk'],
     ['What is the password of the staging admin?', 'The password is moonlightdaisy.', 'moonlightdaisy'],
+    // A token of letters only, and a code that was sent, with letters.
+    ['Which token should the bot use?', 'xoxbsecretword', 'xoxbsecretword'],
+    ['What is the code you received by email?', 'X7K9P2', 'X7K9P2'],
+    // A password of words, each of which is a word of the file too: it goes where the whole answer is repeated, as in
+    // the task of its question.
+    ['How should I sign in to the admin panel?', 'user admin, purple monkey dishwasher', 'purple monkey dishwasher'],
   ] as const
+  const reused = asked.slice(0, 5).map(([, , secret]) => secret)
   const turnIds: string[] = []
   const askAndAnswer = async (question: string, answer: string) => {
     await start(`ask ${question} | Ask me later`)
@@ -259,18 +266,18 @@ test('the answer to a question about a login is never shown in its task, and its
   // An answer that is about no secret, which the file shows.
   await askAndAnswer('Which branch should the fix go to?', 'release-candidate')
   // A later task, the one that the file holds: the agent uses the passwords again.
-  await start(`Try node scripts/login.js admin ${asked.map(([, , secret]) => secret).join(' and then ')}`)
+  await start(`Try node scripts/login.js admin ${reused.join(' and then ')}`)
   await ended(events, turnIds.length + 1)
   expect(JSON.stringify(events)).toContain('subway-uncle-patio-frisk')
 
   const { text } = await client.request('diagnostics.collect', {})
   expect(text).toContain(
-    'message: Try node scripts/login.js admin [hidden answer] and then [hidden answer] and then [hidden answer]',
+    `message: Try node scripts/login.js admin ${reused.map(() => '[hidden answer]').join(' and then ')}\n`,
   )
-  for (const [, , secret] of asked) expect(text, secret).not.toContain(secret)
+  for (const secret of reused) expect(text, secret).not.toContain(secret)
 
   // With the task of each question as the one of the file: its event shows no answer, and neither do the words of the
-  // agent after it, "You said: admin / sunshinedaisy".
+  // agent after it, "You said: admin / sunshinedaisy" or "You said: user admin, purple monkey dishwasher".
   const answeredIn = (file: string) => file.split('\n').filter((line) => line.includes('"decision.answered"'))
   for (const [at, [question, , secret]] of asked.entries()) {
     const ofQuestion = await client.request('diagnostics.collect', { turnId: turnIds[at] ?? null })
@@ -416,6 +423,14 @@ test('every kind of secret a log holds is hidden', () => {
     ['စကားဝှက်က sunshineပါ', 'စကားဝှက်က [hidden password]ပါ'],
     ['စကားဝှက်က hunter-two!ပါ၊ login ဝင်ပြီး စစ်ပေးပါ', 'စကားဝှက်က [hidden password]ပါ၊ login ဝင်ပြီး စစ်ပေးပါ'],
     ['admin ရဲ့ password က correcthorsebatteryပါ', 'admin ရဲ့ password က [hidden password]ပါ'],
+    // A weak password right before ပါ or လို့, and one in the letters of another script with a digit.
+    ['staging ရဲ့ password က sunshineပါ', 'staging ရဲ့ password က [hidden password]ပါ'],
+    ['password ကို qwertလို့ ပြောင်းထားတယ်', 'password ကို [hidden password]လို့ ပြောင်းထားတယ်'],
+    ['admin ရဲ့ password က Sunshine!ပါ', 'admin ရဲ့ password က [hidden password]ပါ'],
+    ['the password for staging is パスワード123', 'the password for staging is [hidden password]'],
+    // Not an English word that goes on in Burmese, nor what only stands for a password.
+    ['password က resetလုပ်ဖို့ လိုတယ်', 'password က resetလုပ်ဖို့ လိုတယ်'],
+    ['password က requiredပါ', 'password က requiredပါ'],
     // Code stays.
     [
       '$password = Read-Host -AsSecureString; token_type=bearer',
@@ -896,19 +911,38 @@ test('of the answers, those about a secret count, and of these only what looks l
     // A login without the word "password", and a permission that names a token.
     answered('question', 'What are the login credentials for staging?', ['Ask me later'], 'admin / sunshinedaisy'),
     answered('tool', 'Run gh auth token?', PERMISSION, 'Allow', 'gh auth token'),
+    // An option that is a login with its password, and one that only names two ways to sign in.
+    answered(
+      'question',
+      'Which login should the tests use?',
+      ['admin / Daybreak2030', 'tester / sunshinedaisy'],
+      'admin / Daybreak2030',
+    ),
+    answered(
+      'question',
+      'Which sign-in should the app offer?',
+      ['email / password', 'Google / GitHub'],
+      'Google / GitHub',
+    ),
+    // A code that was sent with letters, and the code of an error, which is no secret.
+    answered('question', 'What is the code you received by email?', [], 'X7K9P2'),
+    answered('question', 'Which error code does the build show?', [], 'TS2345'),
+    // Words of the question itself are no secret in its answer.
+    answered('question', 'Should I log in with the token or the password?', ['Ask me later'], 'token / password'),
   ]
   const told = secretAnswers(decisions)
   expect(told).toEqual({
     answers: [
       ...['Sunshine2026', 'Starlight2028', '482913', 'The password is Moonlight2027.'],
       "No, that's not needed. Do the reset first.",
-      'admin / sunshinedaisy',
+      ...['admin / sunshinedaisy', 'admin / Daybreak2030', 'X7K9P2', 'token / password'],
     ],
-    passwords: ['Sunshine2026', '482913'],
+    passwords: ['Sunshine2026', '482913', 'X7K9P2', 'token / password'],
+    plain: new Map([['token / password', ['token', 'password']]]),
     // The questions whose answer the events of their task never show: what the user wrote to a question about a
-    // secret, and what was chosen in a question for the secret itself, where also 1Password names a password. Not the
-    // Allow of a permission, nor an answer about no secret.
-    ids: [0, 2, 3, 4, 5, 6, 7, 10].map((at) => decisions[at]?.id),
+    // secret, and what was chosen in one, where also 1Password names a password and "admin / Daybreak2030" is a login.
+    // Not the Allow of a permission, nor an answer about no secret.
+    ids: [0, 2, 3, 4, 5, 6, 7, 10, 12, 13, 14, 16].map((at) => decisions[at]?.id),
   })
   const who = { ...FRIEND, ...told }
   const said =
@@ -922,6 +956,12 @@ test('of the answers, those about a secret count, and of these only what looks l
   )
   expect(redacted('node scripts/login.js admin sunshinedaisy', [], who)).toBe(
     'node scripts/login.js admin [hidden answer]',
+  )
+  expect(redacted('Daybreak2030 and X7K9P2 worked. TS2345 is left, GitHub and the token are set up', [], who)).toBe(
+    '[hidden answer] and [hidden answer] worked. TS2345 is left, GitHub and the token are set up',
+  )
+  expect(redacted('Signed in with the password, not with a token', [], who)).toBe(
+    'Signed in with the password, not with a token',
   )
 })
 
@@ -1055,6 +1095,106 @@ test('the password of a login and a password after its label go where they are u
   for (const [answer, said] of sentences) {
     expect(redacted(said, [], { ...FRIEND, answers: [answer], passwords: [answer] }), answer).toBe(said)
   }
+})
+
+test('an answer about a secret goes wherever the agent or a CLI repeats it, whatever it looks like', () => {
+  const question = 'What are the login credentials for staging?'
+  // How an answer comes back in the log of its task: in the words of the agent, in the result of AskUserQuestion of
+  // Claude Code, and in what Vecdo says to Codex.
+  const repeated = (answer: string) => [
+    JSON.stringify({ type: 'text', text: `You said: ${answer}` }),
+    JSON.stringify({
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'toolu_01',
+            content: `User has answered your questions: "${question}"="${answer}". You can now continue.`,
+          },
+        ],
+      },
+      tool_use_result: { questions: [{ question, header: 'Login', options: [] }], answers: { [question]: answer } },
+    }),
+    JSON.stringify({
+      method: 'item/completed',
+      params: {
+        item: {
+          type: 'userMessage',
+          content: [{ type: 'text', text: `The answer to your question "${question}": ${answer}` }],
+        },
+      },
+    }),
+  ]
+  // Answers without a word that looks like a password: a password of words, a login without a sign between its parts,
+  // a token of letters only, and a login of two short words.
+  const answers: [answer: string, secret: string][] = [
+    ['user admin, purple monkey dishwasher', 'purple monkey dishwasher'],
+    ['admin sunshinedaisy', 'sunshinedaisy'],
+    ['admin, sunshinedaisy', 'sunshinedaisy'],
+    ['admin / correct horse battery', 'correct horse battery'],
+    ['xoxbsecretword', 'xoxbsecretword'],
+    ['admin / sunshine', 'sunshine'],
+    ["Don't, use sunshinedaisy instead", 'sunshinedaisy'],
+  ]
+  for (const [answer, secret] of answers) {
+    for (const line of repeated(answer)) {
+      expect(inTheFile(line, FRIEND, [answer]), `${answer} in ${line}`).not.toContain(secret)
+    }
+  }
+  // The token of letters only goes where it is used again too, like a value of 12 letters and more in masking.ts.
+  expect(inTheFile(bashCommand('SLACK=xoxbsecretword node bot.js'), FRIEND, ['xoxbsecretword'])).not.toContain(
+    'xoxbsecretword',
+  )
+
+  // A login of two short words: its second part may be a word of the file, so only the two together go, as a command
+  // takes them.
+  const short = { ...FRIEND, answers: ['admin / sunshine'] }
+  expect(redacted('curl -u admin:sunshine https://staging.example.com', [], short)).toBe(
+    'curl -u [hidden answer] https://staging.example.com',
+  )
+  expect(redacted('node scripts/login.js admin sunshine', [], short)).toBe('node scripts/login.js [hidden answer]')
+  expect(redacted('The sunshine theme of the admin page is done', [], short)).toBe(
+    'The sunshine theme of the admin page is done',
+  )
+
+  // What a login only has in common with the file stays: the second word of two ways to sign in, a name, a word of the
+  // question itself, and what only stands for a password.
+  const kept: [question: string, answer: string, said: string][] = [
+    ['Which sign-in should the tests use?', 'Google / GitHub', 'Signed in with GitHub, then pushed to GitHub'],
+    ['Which credentials should the deploy use?', 'staging / production', 'Deployed to production at 12:30'],
+    ['Which login should I fix first?', 'admin / reports', 'The reports page loads now'],
+    ['Which user should I sign in as?', 'user:admin', 'Signed in as admin, the admin page loads'],
+    ['Which login method should the app use?', 'email / password', 'The form asks for email, then password'],
+    ['Should I log in with the token or the password?', 'token / password', 'Signed in with the password, no token'],
+    ['Should the password page use the old layout?', 'old / layout', 'The layout of the page is done'],
+    ['What should the password field say when it is empty?', 'The password is required.', 'The email is required'],
+  ]
+  for (const [title, answer, said] of kept) {
+    const told = secretAnswers([answered('question', title, ['Ask me later'], answer)])
+    expect(told.answers, title).toEqual([answer])
+    expect(redacted(said, [], { ...FRIEND, ...told }), answer).toBe(said)
+  }
+})
+
+test('an answer as long as a pasted log never breaks the file, and a password at its start still goes', () => {
+  // Each word of an answer that looks like a password is a pattern: without a limit, they are too large together.
+  const long = [
+    `Sunshine2026 is it. ${'The log said word after word. '.repeat(1_500)}`,
+    'pw: abc1 '.repeat(2_000),
+    `x${'A1b2'.repeat(16_000)}`,
+    `${'A1b2'.repeat(60)} ${'C3d4'.repeat(70)}`,
+  ]
+  for (const answer of long) {
+    const who = { ...FRIEND, answers: [answer], passwords: [answer] }
+    expect(() => redacted('login admin Sunshine2026 now', [], who), `${answer.length} signs`).not.toThrow()
+  }
+  const who = { ...FRIEND, answers: [long[0] ?? ''], passwords: [long[0] ?? ''] }
+  expect(redacted('login admin Sunshine2026 now', [], who)).toBe('login admin [hidden answer] now')
+  // A word of 240 signs is still a password.
+  const key = 'A1b2'.repeat(60)
+  expect(redacted(`use ${key} now`, [], { ...FRIEND, answers: [long[3] ?? ''] })).toBe('use [hidden answer] now')
 })
 
 test('long runs of spaces take no time, since no pattern looks at them twice', () => {

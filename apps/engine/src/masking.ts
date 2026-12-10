@@ -271,8 +271,14 @@ export function looksLikeCode(value: string, before: string): boolean {
 const UNSPACED =
   /[\p{Script=Myanmar}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u
 
+/** What ends what is said about a word in Burmese: ပါ, လို့, and the marks ။ and ၊, with nothing of ASCII after it. */
+const ENDS_SAYING = /^(?:ပါ|လို့|။|၊)\P{ASCII}*$/u
+
 /** Where in a value such a script begins, like at the ပ of "hunter-two!ပါ", or -1. */
 export const unspacedAt = (value: string) => value.search(UNSPACED)
+
+/** Whether a word only stands for a value, like <your password>, required or ****. */
+export const isPlaceholder = (word: string) => PLACEHOLDER.test(word)
 
 const bareOf = (value: string) => value.replace(/^["']|["']$/g, '').replace(/[.!?)]+$/, '')
 
@@ -362,7 +368,16 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
       const inSentence = !check && !always && !(named && /[:=]\s*$/.test(before)) && !/^["']/.test(value)
       const end = inSentence ? unspacedAt(value) : -1
       const word = end >= 4 ? value.slice(0, end) : ''
-      if (word && !PLACEHOLDER.test(bareOf(word)) && !looksLikeCode(word, before) && looksSecret(word, strict)) {
+      // A word right before ပါ, လို့, ။ or ၊ is what was named, whatever it looks like: sunshine of "password က
+      // sunshineပါ" or qwert of "password ကို qwertလို့ ပြောင်းထားတယ်". Not a word that goes on, like the reset of
+      // "password က resetလုပ်ဖို့ လိုတယ်".
+      const ended = word !== '' && !strict && ENDS_SAYING.test(value.slice(end)) && bareOf(word).length >= 4
+      if (
+        word &&
+        !PLACEHOLDER.test(bareOf(word)) &&
+        !looksLikeCode(word, before) &&
+        (ended || looksSecret(word, strict))
+      ) {
         kinds.add(kind)
         return `${before}${HIDDEN} ${kind}]${value.slice(end)}`
       }
