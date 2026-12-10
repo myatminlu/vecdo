@@ -398,6 +398,12 @@ export const Decision = z.object({
    * `trashOnly` some. Older engines do not say it.
    */
   trash: z.array(TrashItem).nullable().default(null),
+  /**
+   * A permission for a command line that does several things: the others, which its answer allows too, the most severe
+   * first. The question is about the most severe of all (`category`, `title`), so that one line is asked once and
+   * nothing hides behind what was allowed before it. Older engines do not say it.
+   */
+  also: z.array(z.object({ category: DecisionCategory, title: z.string() })).default([]),
 })
 export type Decision = z.infer<typeof Decision>
 

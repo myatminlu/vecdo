@@ -36,7 +36,7 @@ import {
 } from './checks.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
-import type { Decisions } from './decisions.ts'
+import { type Decisions, onlyLooking } from './decisions.ts'
 import type { Guard } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import {
@@ -76,7 +76,6 @@ import {
   writtenMeanwhile,
 } from './instructions.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
-import { concernsOf } from './policy.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
 import type { Dialect } from './shell.ts'
@@ -175,6 +174,8 @@ const REVIEW_PATCH = 60_000
 const REVIEW_MS = 20 * 60_000
 /** How long a command of the CI of a project on this computer may run, like one in a slow container. */
 const LOCAL_CI_MS = 60 * 60_000
+/** What a reviewer hears when it would change something: it may only look. */
+const REVIEWER_LOOKS = { allowed: false, message: 'A reviewer may only look.' } as const
 const NO_QUESTIONS = 'Do not ask. Decide yourself and say in your answer what you assumed.'
 /** How long the agent of a chat may take for its title. */
 const TITLE_MS = 2 * 60_000
@@ -677,11 +678,13 @@ export class Runner {
       const text = await this.#answer(title, used, {
         ...input,
         ...{ account, model: now.model, effort: low ? 'low' : null, key: null, session: null },
-        ...{ writable: [], readOnly: true, hub: null, log: () => {} },
+        // Like a reviewer: none of the task's servers, tools or permissions. It reads what the agent answered.
+        ...{ writable: [], readOnly: true, hub: null, direct: [], log: () => {} },
         ...{ instructions: TITLE_INSTRUCTIONS, withoutConversation: '' },
         text: titleRequest(this.#asked(now), answer),
         attachments: [],
         ask: async () => NO_QUESTIONS,
+        useTool: async () => ({ allowed: false, message: 'Only answer with the title.' }),
         permit: async () => ({ allowed: false, message: 'Only answer with the title.' }),
       })
       const words = text === null ? null : readTitle(text)
@@ -977,7 +980,12 @@ export class Runner {
       ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
       text: reviewRequest(this.#asked(turn), shown, checking),
       attachments: [],
+      // A clean session: none of the task's tools, servers or permissions, so that nothing it runs is allowed by what the
+      // user allowed the task, and nobody is asked for it.
+      ...{ hub: null, direct: [] },
       ask: async () => NO_QUESTIONS,
+      useTool: async () => REVIEWER_LOOKS,
+      permit: onlyLooking(input.cwd, REVIEWER_LOOKS.message),
     })
     await this.#removeNew(turn, workspaceId, place.folders, before)
     if (running.stoppedBy) return running.stoppedBy
@@ -1163,7 +1171,6 @@ export class Runner {
     const checking = await this.#checkingFiles(workspaceId, from, tree, files, null)
     const before = new Map([[null, new Set(await this.#workspaces.untracked(workspaceId).catch(() => []))]])
     const shown = { repository: null, name: folder?.name ?? '', path: cwd, ...change, from, to: tree }
-    const onlyLooks = { allowed: false, message: 'A reviewer may only look.' } as const
     const result = await this.#review(turn, running, {
       ...{ account, model, effort: null, key: null, session: null, attachments: [] },
       ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
@@ -1171,9 +1178,9 @@ export class Runner {
       // It may run the tests and builds, which write what git ignores. The code stays closed, also with Full access.
       ...{ cwd, writable: await this.#workspaces.scratch(workspaceId).catch(() => []), readOnly: true },
       ...{ unguarded: false, skills: this.#skills.folders(cwd), hub: null, direct: [] },
-      useTool: async () => onlyLooks,
+      useTool: async () => REVIEWER_LOOKS,
       ask: async () => NO_QUESTIONS,
-      permit: async (command) => (concernsOf(command, cwd).length === 0 ? { allowed: true } : onlyLooks),
+      permit: onlyLooking(cwd, REVIEWER_LOOKS.message),
       log: () => {},
     })
     if (folder) await this.#removeNew(turn, workspaceId, [folder], before)
