@@ -112,7 +112,13 @@ export class StorageOfData {
       const all = this.#store.listWorkspaces()
       return cleanDocker(all, { volumes: what === 'volumes', workspaceIds }, outside.docker())
     }
-    if (what === 'caches') return outside?.caches ? (await cleanCaches(caches, sizeOf)).freed : 0
+    if (what === 'caches') {
+      if (!outside?.caches) return 0
+      const { freed, failed } = await cleanCaches(caches, sizeOf)
+      // Like pnpm that is not on the PATH of the engine: the user hears why, instead of nothing freed.
+      if (failed.length > 0 && freed === 0) throw new Error(`Not cleaned: ${failed.join('; ')}`)
+      return freed
+    }
     if (what === 'safe') {
       // All that loses no work, one after the other: never volumes, and of the caches only those that come back.
       let freed = 0
