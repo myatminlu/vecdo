@@ -1,0 +1,333 @@
+import { once } from 'node:events'
+import http, { type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { gzipSync } from 'node:zlib'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { ANTHROPIC_API } from '../src/adapters/claude.ts'
+import { type GrantOptions, KeyProxy, type Usage } from '../src/key-proxy.ts'
+
+const REAL = 'sk-ant-api03-the-real-key_000'
+
+interface Heard {
+  method: string
+  url: string
+  headers: IncomingHttpHeaders
+  body: Buffer
+}
+
+/** A stand-in for the API, which answers with `answer` and keeps what it was sent. */
+async function fakeApi(answer: (request: IncomingMessage, response: ServerResponse, body: Buffer) => void) {
+  const heard: Heard[] = []
+  const closed: string[] = []
+  const server = http.createServer((request, response) => {
+    const chunks: Buffer[] = []
+    request.on('data', (chunk: Buffer) => chunks.push(chunk))
+    request.on('end', () => {
+      const body = Buffer.concat(chunks)
+      heard.push({ method: request.method ?? '', url: request.url ?? '', headers: request.headers, body })
+      answer(request, response, body)
+    })
+    response.on('close', () => {
+      if (!response.writableFinished) closed.push(request.url ?? '')
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  onTestFinished(() => {
+    server.closeAllConnections()
+    return new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+  return { url: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`), heard, closed }
+}
+
+async function setup(
+  answer: (request: IncomingMessage, response: ServerResponse, body: Buffer) => void,
+  options: Partial<GrantOptions> = {},
+) {
+  const api = await fakeApi(answer)
+  const proxy = new KeyProxy({ upstream: () => api.url })
+  onTestFinished(() => proxy.close())
+  const usages: Usage[] = []
+  const grant = await proxy.grant({
+    api: ANTHROPIC_API,
+    key: REAL,
+    left: () => 10,
+    onUsage: (usage) => usages.push(usage),
+    ...options,
+  })
+  return { api, proxy, grant, usages }
+}
+
+const sse = (...events: object[]) =>
+  events.map((data) => `event: ${(data as { type: string }).type}\ndata: ${JSON.stringify(data)}\n\n`).join('')
+
+const START = {
+  type: 'message_start',
+  message: {
+    model: 'claude-opus-5-5',
+    usage: { input_tokens: 12, cache_read_input_tokens: 100, cache_creation_input_tokens: 7, output_tokens: 1 },
+  },
+}
+const DELTA = { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 42 } }
+
+/** A request as the CLI sends it, without what fetch adds or takes away. */
+function send(
+  url: string,
+  {
+    method = 'POST',
+    path = '/v1/messages?beta=true',
+    headers = {},
+    body = '',
+  }: {
+    method?: string
+    path?: string
+    headers?: Record<string, string>
+    body?: string | Buffer
+  },
+): Promise<{ status: number; headers: IncomingHttpHeaders; body: Buffer; response: IncomingMessage }> {
+  const { hostname, port } = new URL(url)
+  return new Promise((resolve, reject) => {
+    const request = http.request({ hostname, port, method, path, headers }, (response) => {
+      const chunks: Buffer[] = []
+      response.on('data', (chunk: Buffer) => chunks.push(chunk))
+      response.on('end', () =>
+        resolve({ status: response.statusCode ?? 0, headers: response.headers, body: Buffer.concat(chunks), response }),
+      )
+      response.on('error', reject)
+    })
+    request.on('error', reject)
+    request.end(body)
+  })
+}
+
+test('the real key goes on in place of the key of the turn, and nothing else of the request changes', async () => {
+  const said = vi.spyOn(console, 'error')
+  const logged = vi.spyOn(console, 'log')
+  const { api, grant, usages } = await setup((_, response) => {
+    response.writeHead(200, { 'content-type': 'application/json', 'request-id': 'req_1' })
+    response.end(
+      JSON.stringify({ type: 'message', model: 'claude-opus-5-5', usage: { input_tokens: 5, output_tokens: 9 } }),
+    )
+  })
+  // Words of more than one byte, which have to arrive as they were sent.
+  const body = Buffer.from(
+    JSON.stringify({ model: 'claude-opus-5-5', messages: [{ role: 'user', content: 'မင်္ဂလာပါ 👋' }] }),
+  )
+  const answer = await send(grant.url, {
+    headers: {
+      'x-api-key': grant.token,
+      'anthropic-version': '2023-06-01',
+      'anthropic-beta': 'claude-code-20250219,interleaved-thinking-2025-05-14',
+      'user-agent': 'claude-cli/2.1.340 (external, sdk-cli)',
+      'x-stainless-retry-count': '0',
+      'content-type': 'application/json',
+      'content-length': String(body.length),
+    },
+    body,
+  })
+  expect(answer.status).toBe(200)
+  expect(answer.headers['request-id']).toBe('req_1')
+  expect(JSON.parse(answer.body.toString())).toMatchObject({ usage: { input_tokens: 5, output_tokens: 9 } })
+
+  const [heard] = api.heard
+  expect(heard?.url).toBe('/v1/messages?beta=true')
+  expect(heard?.body.equals(body)).toBe(true)
+  expect(heard?.headers).toMatchObject({
+    'x-api-key': REAL,
+    host: 'api.anthropic.com',
+    'anthropic-version': '2023-06-01',
+    'anthropic-beta': 'claude-code-20250219,interleaved-thinking-2025-05-14',
+    'user-agent': 'claude-cli/2.1.340 (external, sdk-cli)',
+    'x-stainless-retry-count': '0',
+    'content-length': String(body.length),
+  })
+  expect(JSON.stringify(heard?.headers)).not.toContain(grant.token)
+  expect(usages).toEqual([{ model: 'claude-opus-5-5', input: 5, output: 9, cacheRead: 0, cacheWrite: 0 }])
+  // Nothing of either key in what the engine says.
+  for (const call of [...said.mock.calls, ...logged.mock.calls]) {
+    expect(JSON.stringify(call)).not.toContain(REAL)
+    expect(JSON.stringify(call)).not.toContain(grant.token)
+  }
+})
+
+test('a stream comes back event by event as it comes, and what it used counts', async () => {
+  let more: () => void = () => {}
+  const { grant, usages } = await setup((_, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    response.write(sse(START))
+    // The rest only after the CLI got the start: a proxy that waits for the end would never get there.
+    more = () => response.end(sse(DELTA, { type: 'message_stop' }))
+  })
+  const { hostname, port } = new URL(grant.url)
+  const request = http.request({
+    hostname,
+    port,
+    method: 'POST',
+    path: '/v1/messages',
+    headers: { 'x-api-key': grant.token },
+  })
+  request.end('{}')
+  const [response] = (await once(request, 'response')) as [IncomingMessage]
+  expect(response.headers['content-type']).toBe('text/event-stream')
+  const [first] = (await once(response, 'data')) as [Buffer]
+  expect(first.toString()).toContain('message_start')
+  expect(usages).toEqual([]) // not before the end of the answer
+  more()
+  const rest: Buffer[] = []
+  response.on('data', (chunk: Buffer) => rest.push(chunk))
+  await once(response, 'end')
+  expect(Buffer.concat(rest).toString()).toContain('message_stop')
+  await vi.waitFor(() => expect(usages).toHaveLength(1))
+  expect(usages[0]).toEqual({ model: 'claude-opus-5-5', input: 12, output: 42, cacheRead: 100, cacheWrite: 7 })
+  expect(grant.used()).toEqual({ usage: usages[0], running: 0 })
+})
+
+test('a compressed answer reaches the CLI as it was, and what it used counts, also cut into small pieces', async () => {
+  const packed = gzipSync(sse(START, DELTA, { type: 'message_stop' }))
+  const { grant, usages } = await setup((_, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream', 'content-encoding': 'gzip' })
+    // Byte by byte, with words cut in the middle.
+    let at = 0
+    const next = () => {
+      if (at >= packed.length) return void response.end()
+      response.write(packed.subarray(at, at + 7))
+      at += 7
+      setImmediate(next)
+    }
+    next()
+  })
+  const answer = await send(grant.url, { headers: { 'x-api-key': grant.token, 'accept-encoding': 'gzip' }, body: '{}' })
+  expect(answer.headers['content-encoding']).toBe('gzip')
+  expect(answer.body.equals(packed)).toBe(true)
+  await vi.waitFor(() => expect(usages).toHaveLength(1))
+  expect(usages[0]).toMatchObject({ input: 12, output: 42, cacheRead: 100, cacheWrite: 7 })
+})
+
+test('a request without the key of a turn goes on as it is, like an app of the project with a key of its own', async () => {
+  const { api, grant, usages } = await setup((_, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ type: 'message', usage: { input_tokens: 1, output_tokens: 1 } }))
+  })
+  const own = await send(grant.url, {
+    path: '/v1/files',
+    method: 'GET',
+    headers: { 'x-api-key': 'sk-ant-api03-their-own' },
+  })
+  expect(own.status).toBe(200)
+  const none = await send(grant.url, { method: 'HEAD', path: '/api/hello' })
+  expect(none.status).toBe(200)
+  expect(api.heard.map(({ method, url, headers }) => [method, url, headers['x-api-key'] ?? null])).toEqual([
+    ['GET', '/v1/files', 'sk-ant-api03-their-own'],
+    ['HEAD', '/api/hello', null],
+  ])
+  expect(JSON.stringify(api.heard)).not.toContain(REAL)
+  expect(usages).toEqual([]) // not of the task
+})
+
+test('a key of a turn is refused for what its CLI never asks, after the turn, and when the money is used up', async () => {
+  let left = 1
+  const { api, proxy, grant } = await setup(
+    (_, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end('{"input_tokens":3}')
+    },
+    { left: () => left },
+  )
+  const headers = { 'x-api-key': grant.token }
+  const files = await send(grant.url, { method: 'GET', path: '/v1/files', headers })
+  expect(files.status).toBe(403)
+  expect(JSON.parse(files.body.toString())).toMatchObject({ type: 'error', error: { type: 'permission_error' } })
+  const batches = await send(grant.url, { path: '/v1/messages/batches', headers, body: '{}' })
+  expect(batches.status).toBe(403)
+  // Also behind "Bearer", the way of ANTHROPIC_AUTH_TOKEN.
+  const bearer = await send(grant.url, {
+    method: 'GET',
+    path: '/v1/files',
+    headers: { authorization: `Bearer ${grant.token}` },
+  })
+  expect(bearer.status).toBe(403)
+
+  left = 0
+  const spent = await send(grant.url, { headers, body: '{}' })
+  expect(spent.status).toBe(400)
+  expect(JSON.parse(spent.body.toString()).error.message).toContain('used up')
+  // Counting tokens costs nothing.
+  expect((await send(grant.url, { path: '/v1/messages/count_tokens', headers, body: '{}' })).status).toBe(200)
+  expect((await send(grant.url, { method: 'GET', path: '/v1/models?limit=1000', headers })).status).toBe(200)
+  expect(api.heard.map(({ url }) => url)).toEqual(['/v1/messages/count_tokens', '/v1/models?limit=1000'])
+
+  grant.revoke()
+  left = 10
+  const after = await send(grant.url, { headers, body: '{}' })
+  expect(after.status).toBe(401)
+  expect(JSON.parse(after.body.toString())).toMatchObject({ error: { type: 'authentication_error' } })
+  // A made up one is the same, and never goes on to the API.
+  const madeUp = await send(grant.url, { headers: { 'x-api-key': 'vecdo-turn-guessed' }, body: '{}' })
+  expect(madeUp.status).toBe(401)
+  // Another grant has its own key.
+  const other = await proxy.grant({ api: ANTHROPIC_API, key: REAL, left: () => 10 })
+  expect(other.token).not.toBe(grant.token)
+  expect(other.url).toBe(grant.url) // the same port for the same API
+  expect(api.heard).toHaveLength(2)
+})
+
+test('only requests for this address are taken, not those of a page that found the port, nor for other sites', async () => {
+  const { api, grant } = await setup((_, response) => response.end())
+  const headers = { 'x-api-key': grant.token }
+  expect((await send(grant.url, { headers: { ...headers, host: 'evil.example' }, body: '{}' })).status).toBe(400)
+  expect((await send(grant.url, { headers, path: 'http://evil.example/v1/messages', body: '{}' })).status).toBe(400)
+  expect((await send(grant.url, { headers, path: '//evil.example/v1/messages', body: '{}' })).status).toBe(400)
+  expect(api.heard).toEqual([])
+})
+
+test('when the CLI gives up on a request, or the turn ends, the request to the API ends too', async () => {
+  const { api, grant } = await setup((_, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    response.write(sse(START)) // and never more
+  })
+  const { hostname, port } = new URL(grant.url)
+  const request = http.request({
+    hostname,
+    port,
+    method: 'POST',
+    path: '/v1/messages',
+    headers: { 'x-api-key': grant.token },
+  })
+  request.end('{}')
+  const [response] = (await once(request, 'response')) as [IncomingMessage]
+  await once(response, 'data')
+  expect(grant.used().running).toBe(1)
+  request.destroy()
+  await vi.waitFor(() => expect(api.closed).toEqual(['/v1/messages']))
+  await vi.waitFor(() => expect(grant.used().running).toBe(0))
+
+  const again = http.request({
+    hostname,
+    port,
+    method: 'POST',
+    path: '/v1/messages',
+    headers: { 'x-api-key': grant.token },
+  })
+  again.on('error', () => {}) // it is cut off
+  again.end('{}')
+  const [second] = (await once(again, 'response')) as [IncomingMessage]
+  second.on('error', () => {})
+  await once(second, 'data')
+  grant.revoke()
+  await vi.waitFor(() => expect(api.closed).toHaveLength(2))
+})
+
+test('an API that cannot be reached answers in its own format, so that the CLI tries again', async () => {
+  const closed = http.createServer()
+  await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve))
+  const port = (closed.address() as AddressInfo).port
+  await new Promise<void>((resolve) => closed.close(() => resolve()))
+  const proxy = new KeyProxy({ upstream: () => new URL(`http://127.0.0.1:${port}`) })
+  onTestFinished(() => proxy.close())
+  const grant = await proxy.grant({ api: ANTHROPIC_API, key: REAL, left: () => 10 })
+  const answer = await send(grant.url, { headers: { 'x-api-key': grant.token }, body: '{}' })
+  expect(answer.status).toBe(502)
+  const said = JSON.parse(answer.body.toString())
+  expect(said).toMatchObject({ type: 'error', error: { type: 'api_error' } })
+  expect(said.error.message).toContain('api.anthropic.com')
+  expect(JSON.stringify(said)).not.toContain(REAL)
+})

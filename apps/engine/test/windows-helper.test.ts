@@ -1,4 +1,4 @@
-import { execFileSync, execSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -7,26 +7,30 @@ import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { windowsGuard, windowsHasGuard } from '../src/guard.ts'
-import { testCredentials } from '../src/secrets.ts'
+import { sealKeyFile, testCredentials } from '../src/secrets.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
 import { memorySecrets, temporaryFolder } from './helpers.ts'
 
 // vecdo-windows.exe, which CI builds on Windows before the tests. Elsewhere there is none, and these do not run.
 const helper = windowsHelper()
 
-test.runIf(helper !== null)('keys and long texts are kept in the Credential Manager, and removed', async () => {
+test.runIf(helper !== null)('keys and long texts are kept sealed in the Credential Manager, and removed', async () => {
   // Names of their own, never those of Vecdo on this computer.
   const prefix = `VecdoTest-${randomUUID().slice(0, 8)}`
-  const secrets = testCredentials(helper as string, prefix)
+  const keyFile = sealKeyFile(temporaryFolder())
+  const secrets = testCredentials(helper as string, prefix, keyFile)
   onTestFinished(async () => {
     await secrets.remove('key')
     await secrets.saveText('login', null)
   })
 
   await secrets.save('key', 'sk-ant-api03-abc_DEF-123')
-  // The command that Claude Code runs with cmd.exe prints it, and nothing else.
+  expect(await secrets.read('key')).toBe('sk-ant-api03-abc_DEF-123')
+  // What anything that runs the helper gets is sealed: only the key file opens it, which the guard keeps closed.
   const env = { ...process.env, VECDO_SECRETS: prefix }
-  expect(execSync(secrets.command('key'), { encoding: 'utf8', env })).toBe('sk-ant-api03-abc_DEF-123')
+  const kept = execFileSync(helper as string, ['secret', 'get', 'key'], { encoding: 'utf8', env })
+  expect(kept).toMatch(/^v1\./)
+  expect(kept).not.toContain('sk-ant')
   await expect(secrets.save('key', 'not "a" key')).rejects.toThrow('This is not a key')
 
   // Longer than Windows keeps in one secret, and in any script.
@@ -39,7 +43,10 @@ test.runIf(helper !== null)('keys and long texts are kept in the Credential Mana
   await secrets.saveText('login', null)
   expect(await secrets.readText('login')).toBeNull()
   await secrets.remove('key')
-  expect(() => execSync(secrets.command('key'), { encoding: 'utf8', env, stdio: 'pipe' })).toThrow()
+  expect(await secrets.read('key')).toBeNull()
+  expect(() =>
+    execFileSync(helper as string, ['secret', 'get', 'key'], { encoding: 'utf8', env, stdio: 'pipe' }),
+  ).toThrow()
 })
 
 // The guard of Windows, which needs Windows 11 24H2 or later with its update of October 2026: on GitHub the image
