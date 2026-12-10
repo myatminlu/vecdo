@@ -55,38 +55,83 @@ export const escapeFolds = (press: Press): boolean =>
   !press.defaultPrevented &&
   !press.composing
 
-/** What the folded bar says stays in the card, like "1 picked · draft kept", or null when nothing does. */
-export function keptNote(picked: number, draft: string): string | null {
-  const parts = [...(picked > 0 ? [`${picked} picked`] : []), ...(draft.trim() ? ['draft kept'] : [])]
+/** What the folded line says stays in the card, like "1 picked · draft kept", or null when nothing does. */
+export function keptNote(picked: number, draft: string, what = 'picked'): string | null {
+  const parts = [...(picked > 0 ? [`${picked} ${what}`] : []), ...(draft.trim() ? ['draft kept'] : [])]
   return parts.length > 0 ? parts.join(' · ') : null
 }
 
-/** What the user picked and typed in the card of a decision before answering: options, or items to keep, and words. */
+/**
+ * Where the keys go when the card folds or opens: on Show after the user folded it, back to the end of a draft or on the
+ * arrow after the user opened it. Opened by a new decision, it takes no focus from elsewhere; only the keys that were
+ * on its line, whose Show is gone then, go on to the arrow.
+ */
+export function focusAfter(change: {
+  byUser: boolean
+  folded: boolean
+  /** The keys were in the card, like on Show. */
+  hadKeys: boolean
+  /** Nothing has the keys now. */
+  lost: boolean
+  draft: boolean
+}): 'show' | 'field' | 'fold' | null {
+  if (change.folded) return change.byUser ? 'show' : null
+  if (change.byUser) return change.draft ? 'field' : 'fold'
+  return change.hadKeys && change.lost ? 'fold' : null
+}
+
+/** What the user picked and typed in the card of a decision before answering. */
 export interface CardDraft {
+  /** The options picked, or the items of a move to the Trash that stay. */
   picked: readonly string[]
   words: string
+  /** How long a permission lasts, when the user chose other than it started with. */
+  scope?: string
 }
 
-const EMPTY: CardDraft = { picked: [], words: '' }
-/** As many cards as anyone answers at once, and more. The oldest go first. */
-const CARD_DRAFTS = 100
-const drafts = new Map<string, CardDraft>()
+const NOTHING: CardDraft = { picked: [], words: '' }
+const DRAFTS_KEY = 'vecdo.cardDrafts'
+/** At most this many are kept, the oldest go first. */
+const MOST_DRAFTS = 100
 
-/**
- * What was picked and typed in the card of a decision, kept while the card is drawn again, like after another task or
- * screen was shown, or another decision of the card: so the folded line can say "draft kept" and mean it.
- */
-export const cardDraft = (decisionId: string): CardDraft => drafts.get(decisionId) ?? EMPTY
+type KeptDrafts = Record<string, CardDraft & { at: number }>
 
-export function keepCardDraft(decisionId: string, draft: CardDraft): void {
-  drafts.delete(decisionId)
-  if (draft.picked.length === 0 && !draft.words) return
-  drafts.set(decisionId, draft)
-  for (const oldest of drafts.keys()) {
-    if (drafts.size <= CARD_DRAFTS) break
-    drafts.delete(oldest)
+function readDrafts(): KeptDrafts {
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? '{}')
+    return typeof kept === 'object' && kept !== null ? (kept as KeptDrafts) : {}
+  } catch {
+    return {}
   }
 }
+
+/**
+ * What was picked and typed in the card of a decision, kept on this computer like the drafts of the composer, so that
+ * another task or screen, the pager, or quitting the app loses nothing while the decision waits. Answering forgets it.
+ */
+export function cardDraft(decisionId: string): CardDraft {
+  const kept = readDrafts()[decisionId]
+  if (!kept || typeof kept !== 'object') return NOTHING
+  const picked = Array.isArray(kept.picked) ? kept.picked.filter((one) => typeof one === 'string') : []
+  const words = typeof kept.words === 'string' ? kept.words : ''
+  return typeof kept.scope === 'string' ? { picked, words, scope: kept.scope } : { picked, words }
+}
+
+export function keepCardDraft(decisionId: string, draft: CardDraft, now = Date.now()): void {
+  const kept = readDrafts()
+  if (draft.picked.length === 0 && !draft.words && draft.scope === undefined) delete kept[decisionId]
+  else kept[decisionId] = { ...draft, picked: [...draft.picked], at: now }
+  const newest = Object.entries(kept)
+    .sort(([, a], [, b]) => (b.at ?? 0) - (a.at ?? 0))
+    .slice(0, MOST_DRAFTS)
+  try {
+    localStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(newest)))
+  } catch {
+    // A full storage keeps what it had.
+  }
+}
+
+export const forgetCardDraft = (decisionId: string): void => keepCardDraft(decisionId, NOTHING)
 
 // The folds of this window, also while another screen, like Settings or the Decision Box, is shown. A new window or a
 // start of the app shows every card open.

@@ -25,7 +25,7 @@ import {
   scopeNote,
   startingScope,
 } from './decisions.ts'
-import { cardDraft, escapeFolds, keepCardDraft, keptNote } from './fold.ts'
+import { cardDraft, escapeFolds, focusAfter, forgetCardDraft, keepCardDraft, keptNote } from './fold.ts'
 import { elapsed } from './transcript.ts'
 
 /** The other decisions that wait, which the card goes through one at a time. */
@@ -47,7 +47,7 @@ export function DecisionCard({
   position,
   count,
   onMove,
-  onAnswer,
+  onAnswer: answerIt,
   folder = null,
   decider = null,
   folded = false,
@@ -76,12 +76,22 @@ export function DecisionCard({
   const look = lookOf(decision)
   const permission = look === 'scoped' || look === 'once'
   const offered = SCOPES.filter((scope) => decision.options.some((option) => option.label === scope.answer))
-  const [scope, setScope] = useState<string>(() => startingScope(decision))
-  // What was picked and typed stays while the decision waits, also when the card is drawn again.
+  // What was picked, chosen and typed stays while the decision waits, also when the card is drawn again.
+  const [scope, setScope] = useState<string>(() => cardDraft(decision.id).scope ?? startingScope(decision))
   const [picked, setPicked] = useState<readonly string[]>(() => cardDraft(decision.id).picked)
   const [whole, setWhole] = useState(false)
   const [words, setWords] = useState(() => cardDraft(decision.id).words)
-  useEffect(() => keepCardDraft(decision.id, { picked, words }), [decision.id, picked, words])
+  useEffect(() => {
+    // A move to the Trash keeps its own, in its card.
+    if (decision.trash) return
+    const chosen = scope === startingScope(decision) ? undefined : scope
+    keepCardDraft(decision.id, chosen === undefined ? { picked, words } : { picked, words, scope: chosen })
+  }, [decision, picked, words, scope])
+  /** An answer, from any part of the card: what was kept for it goes. */
+  const onAnswer = (answer: string) => {
+    forgetCardDraft(decision.id)
+    answerIt(answer)
+  }
   const command = decision.detail === null ? null : commandOf(decision.detail, folder)
   // What the agent says the command does comes first; the command opens under it. A sign-in says what it is for.
   const about = permission || look === 'signIn' ? decision.about : null
@@ -304,30 +314,31 @@ function Card({
   const inside = useRef<HTMLDivElement>(null)
   const foldButton = useRef<HTMLButtonElement>(null)
   const showButton = useRef<HTMLButtonElement>(null)
-  // Where the focus goes after the user folded or opened it, so that the keys stay in it. A new decision that opens the
-  // card takes no focus from elsewhere, like from someone who writes in the terminal; only the focus that was on its
-  // line, which is gone then, goes on to the arrow.
-  const focusAfter = useRef<'show' | 'inside' | null>(null)
+  // Where the keys go after it folded or opened, by focusAfter: the user's own fold keeps them in the card, and a new
+  // decision takes none from elsewhere, like from someone who writes in the terminal.
+  const byUser = useRef(false)
   const focusInside = useRef(false)
   useLayoutEffect(() => {
-    const to = focusAfter.current
-    focusAfter.current = null
+    const field = inside.current?.querySelector('textarea')
+    const to = focusAfter({
+      byUser: byUser.current,
+      folded,
+      hadKeys: focusInside.current,
+      lost: document.activeElement === null || document.activeElement === document.body,
+      draft: Boolean(field?.value.trim()),
+    })
+    byUser.current = false
     if (to === 'show') {
       showButton.current?.focus()
       focusInside.current = true
-    }
-    const lost = document.activeElement === null || document.activeElement === document.body
-    if (to === null && !folded && focusInside.current && lost) foldButton.current?.focus()
-    if (to !== 'inside') return
-    // Back to the end of what was typed, else to the button that folds it again.
-    const field = inside.current?.querySelector('textarea')
-    if (field?.value.trim()) {
+    } else if (to === 'fold') foldButton.current?.focus()
+    else if (to === 'field' && field) {
       field.focus()
       field.setSelectionRange(field.value.length, field.value.length)
-    } else foldButton.current?.focus()
+    }
   }, [folded])
   const fold = (next: boolean) => {
-    focusAfter.current = next ? 'show' : 'inside'
+    byUser.current = true
     onFold(next)
   }
 
@@ -351,7 +362,15 @@ function Card({
     >
       {folded ? (
         // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a click anywhere on the line opens it, for the keys there is Show
-        <div className={styles.line} onClick={() => fold(false)}>
+        <div
+          className={styles.line}
+          onClick={(event) => {
+            // Words of the question that the user selects in it, like to copy them, leave it folded.
+            const selection = window.getSelection()
+            if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) return
+            fold(false)
+          }}
+        >
           <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
           <span className={styles.who}>{account} asks you</span>
           <span className={styles.question}>{title}</span>
@@ -450,7 +469,7 @@ function TrashCard({
   account,
   task,
   pager,
-  onAnswer,
+  onAnswer: answerIt,
   folded,
   onFold,
   onStop,
@@ -468,6 +487,10 @@ function TrashCard({
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set(cardDraft(decision.id).picked))
   const [words, setWords] = useState(() => cardDraft(decision.id).words)
   useEffect(() => keepCardDraft(decision.id, { picked: [...kept], words }), [decision.id, kept, words])
+  const onAnswer = (answer: string) => {
+    forgetCardDraft(decision.id)
+    answerIt(answer)
+  }
   const going = items.filter(({ path }) => !kept.has(path))
   const known = going.every(({ bytes }) => bytes !== null)
   const total = going.reduce((sum, { bytes }) => sum + (bytes ?? 0), 0)
@@ -488,7 +511,7 @@ function TrashCard({
       folded={folded}
       onFold={onFold}
       onStop={onStop}
-      kept={keptNote(0, words)}
+      kept={keptNote(kept.size, words, 'unticked')}
     >
       <span className={styles.kind}>Move to the Trash</span>
       <p className={styles.title}>{decision.about ?? decision.title}</p>
@@ -594,6 +617,8 @@ function OwnAnswer({
         onKeyDown={(event) => {
           if (event.key !== 'Enter' || event.shiftKey || composing(event)) return
           event.preventDefault()
+          // A held Return, like one that opened the card on Show and goes on in its field, never sends.
+          if (event.repeat) return
           send()
         }}
       />

@@ -32,6 +32,7 @@
  */
 .cardFolded {
   composes: card;
+  container-type: inline-size;
   padding: 0;
   border-radius: 12px;
   animation: none;
@@ -54,8 +55,34 @@
 .question {
   composes: reading main cut from "../type.module.css";
   flex: 1;
+  min-width: 64px;
   font-size: var(--chat-size);
   line-height: var(--chat-line);
+}
+
+/* Narrow, like beside a panel: what the open card shows as well gives way first, so the question keeps its room. */
+@container (width < 680px) {
+  .line > .waited {
+    display: none;
+  }
+}
+
+@container (width < 600px) {
+  .line > .kept {
+    display: none;
+  }
+}
+
+@container (width < 520px) {
+  .line > .position {
+    display: none;
+  }
+}
+
+@container (width < 440px) {
+  .line > .who {
+    display: none;
+  }
 }
 
 /* What stays in the card while it is folded, like "1 picked · draft kept". */

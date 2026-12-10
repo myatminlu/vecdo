@@ -329,9 +329,9 @@ export function TaskView({
       else if (key === 'stop') stopIt()
       else if (key === 'write') focusComposer(false)
       else {
-        // A folded card opens first, so that its field can take the cursor once it shows.
+        // A folded card opens first, so that its field can take the cursor once it shows, after what was kept in it.
         open()
-        requestAnimationFrame(() => focusComposer(false))
+        requestAnimationFrame(() => focusComposer())
       }
     }
     window.addEventListener('keydown', press, true)
@@ -566,7 +566,11 @@ export function TaskView({
                   onArtifact={openBeside}
                   beside={panelOpen ? (pageBeside?.name ?? null) : null}
                   onOpenTask={onOpenTask}
-                  onQuestion={(order) => setShown(order)}
+                  onQuestion={(order) => {
+                    // The user goes to answer it: a folded card opens.
+                    setShown(order)
+                    fold(false)
+                  }}
                   skills={data.skills ?? []}
                   onOpenSkill={onOpenSkill}
                 />
@@ -600,7 +604,8 @@ export function TaskView({
                     decider={runOfDecision(data.deciderRuns, decision.id)}
                     folded={folded}
                     onFold={fold}
-                    onStop={chat.lastTurn?.status === 'running' ? stop : null}
+                    // Stops this chat's turn, so only beside a question of this chat, not of one of its tasks.
+                    onStop={chat.lastTurn?.status === 'running' && decision.chatId === chat.id ? stop : null}
                   />
                 )}
                 {task.workspace.archivedAt !== null ? (
@@ -777,6 +782,7 @@ export function TaskView({
                         }}
                         onAnswer={(order) => {
                           setShown(order)
+                          fold(false)
                           toLatest()
                         }}
                         onPlan={openBeside}

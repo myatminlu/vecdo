@@ -1,11 +1,13 @@
-import type { Decision } from '@vecdo/protocol'
+import { type Decision, PERMISSION } from '@vecdo/protocol'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { expect, test } from 'vitest'
+import { beforeEach, expect, test } from 'vitest'
 import { DecisionCard } from '../src/renderer/task/DecisionCard.tsx'
 import {
   cardDraft,
   escapeFolds,
+  focusAfter,
+  forgetCardDraft,
   isFolded,
   keepCardDraft,
   keptNote,
@@ -13,6 +15,16 @@ import {
   settled,
   withFold,
 } from '../src/renderer/task/fold.ts'
+
+// The storage of this computer, where the drafts of cards are kept like those of the composer.
+let stored = new Map<string, string>()
+beforeEach(() => {
+  stored = new Map()
+  globalThis.localStorage = {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => void stored.set(key, value),
+  } as Storage
+})
 
 const decision = (fields: Partial<Decision>): Decision => ({
   ...{ id: crypto.randomUUID(), chatId: crypto.randomUUID(), turnId: crypto.randomUUID(), accountId: 'a' },
@@ -92,20 +104,43 @@ test('the folded line says what stays in the card: what was picked and the words
   expect(keptNote(2, '')).toBe('2 picked')
   expect(keptNote(0, 'ဆက်တင်မှာ ဖွင့်မှ')).toBe('draft kept')
   expect(keptNote(0, '  \n')).toBeNull()
+  // A move to the Trash: the items the user took out.
+  expect(keptNote(1, '', 'unticked')).toBe('1 unticked')
 })
 
-test('what was picked and typed in a card stays while its decision waits, the oldest of many go', () => {
+test('the keys stay in the card when the user folds or opens it, and a new decision takes none from elsewhere', () => {
+  const change = { byUser: true, folded: true, hadKeys: false, lost: false, draft: false }
+  expect(focusAfter(change)).toBe('show')
+  expect(focusAfter({ ...change, folded: false })).toBe('fold')
+  expect(focusAfter({ ...change, folded: false, draft: true })).toBe('field')
+  // Opened by a new decision: the terminal or another field keeps the keys.
+  expect(focusAfter({ ...change, byUser: false, folded: false, draft: true })).toBeNull()
+  expect(focusAfter({ ...change, byUser: false, folded: false, hadKeys: true })).toBeNull()
+  // Only the keys that were on Show, which is gone then, go on to the arrow.
+  expect(focusAfter({ ...change, byUser: false, folded: false, hadKeys: true, lost: true })).toBe('fold')
+  expect(focusAfter({ ...change, byUser: false, folded: true, hadKeys: true, lost: true })).toBeNull()
+})
+
+test('what was picked and typed in a card stays on this computer while its decision waits, the oldest of many go', () => {
   const id = crypto.randomUUID()
   expect(cardDraft(id)).toEqual({ picked: [], words: '' })
-  keepCardDraft(id, { picked: ['On for everyone'], words: 'but only in Myanmar' })
-  expect(cardDraft(id)).toEqual({ picked: ['On for everyone'], words: 'but only in Myanmar' })
-  // Sent, the words go; nothing left, nothing is kept.
-  keepCardDraft(id, { picked: [], words: '' })
+  keepCardDraft(id, { picked: ['On for everyone'], words: 'but only in Myanmar', scope: PERMISSION.once })
+  expect(cardDraft(id)).toEqual({ picked: ['On for everyone'], words: 'but only in Myanmar', scope: PERMISSION.once })
+  expect(stored.get('vecdo.cardDrafts')).toContain('but only in Myanmar')
+  // Answered, it goes; with nothing left, nothing is kept.
+  forgetCardDraft(id)
   expect(cardDraft(id)).toEqual({ picked: [], words: '' })
+  keepCardDraft(id, { picked: [], words: '' })
+  expect(stored.get('vecdo.cardDrafts')).toBe('{}')
   const first = crypto.randomUUID()
-  keepCardDraft(first, { picked: [], words: 'first' })
-  for (let n = 0; n < 100; n++) keepCardDraft(crypto.randomUUID(), { picked: [], words: `${n}` })
+  keepCardDraft(first, { picked: [], words: 'first' }, 1)
+  for (let n = 0; n < 100; n++) keepCardDraft(crypto.randomUUID(), { picked: [], words: `${n}` }, 2 + n)
   expect(cardDraft(first).words).toBe('')
+  // What an older Vecdo or a broken storage left is read as nothing, not as an error.
+  stored.set('vecdo.cardDrafts', JSON.stringify({ [id]: { picked: 'x', words: 3 } }))
+  expect(cardDraft(id)).toEqual({ picked: [], words: '' })
+  stored.set('vecdo.cardDrafts', 'not json')
+  expect(cardDraft(id)).toEqual({ picked: [], words: '' })
 })
 
 test('a card drawn again, like after the Decision Box or another task, still has what was picked and typed', () => {
@@ -114,6 +149,20 @@ test('a card drawn again, like after the Decision Box or another task, still has
   const html = drawn(shown, { folded: true })
   expect(html.slice(0, html.indexOf('hidden=""'))).toContain('1 picked · draft kept')
   expect(html).toContain('ဆက်တင်မှာ ဖွင့်မှ</textarea>')
+})
+
+test('how long a permission lasts, as the user chose it, stays too: a card drawn again never widens it', () => {
+  const options = [PERMISSION.once, PERMISSION.forTask, PERMISSION.always, PERMISSION.no].map((label) => ({
+    label,
+    description: null,
+    recommended: label === PERMISSION.always,
+  }))
+  const push = decision({ category: 'push', title: 'Push login-copy to GitHub', detail: 'git push', options })
+  expect(drawn(push)).toContain('Always in this project')
+  keepCardDraft(push.id, { picked: [], words: '', scope: PERMISSION.once })
+  const html = drawn(push)
+  expect(html).toContain('Just once')
+  expect(html).toContain(`<option value="${PERMISSION.once}" selected="">`)
 })
 
 test('an open card has the arrow that folds it, and what it asks shows', () => {
