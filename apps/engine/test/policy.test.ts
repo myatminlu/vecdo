@@ -1033,3 +1033,44 @@ test('wrappers with options, containers on This computer, and tools that were no
     /without asking/,
   )
 })
+
+// Cases of the review of the freedom fixes (6dd3907) in what this file judges: wrappers and variables set in a line.
+
+test('wrappers with their option forms, and variables set by eval and PowerShell, do not hide what runs', () => {
+  for (const command of [
+    'echo x | xargs -n 1 git push --force origin',
+    'echo x | xargs -I {} git push --force origin {}',
+    'caffeinate -t 600 git push --force origin main',
+    'caffeinate -w 4242 git push --force origin main',
+    'sudo -iu deploy git push --force origin main',
+    'sudo --user deploy git push --force origin main',
+    'time -p git push --force origin main',
+    "env -S 'git push --force origin main'",
+    'env --split-string="git push --force origin main"',
+  ]) {
+    expect(concernOf(command, '/'), command).toMatchObject({ title: 'Push and overwrite what is on the server?' })
+  }
+  for (const command of [
+    'sudo -iu postgres psql -h db.prod.example.com -c "DROP TABLE users"',
+    'sudo --user postgres psql -h db.prod.example.com -c "DROP TABLE users"',
+    'eval "export PGHOST=db.prod.example.com"; psql -c "DROP TABLE users"',
+  ]) {
+    expect(concernOf(command, '/')?.told, command).toBeUndefined()
+    expect(concernOf(command, '/'), command).toMatchObject({ category: 'data' })
+  }
+  for (const command of [
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a variable of PowerShell, not of JavaScript
+    '${env:PGHOST} = "db.prod.example.com"; psql -c "DROP TABLE users"',
+    '$Env:PGHOST="db.prod.example.com"; psql -c "DROP TABLE users"',
+    'Set-Item -LiteralPath env:PGHOST -Value db.prod.example.com; psql -c "DROP TABLE users"',
+    'Set-Item env:PGHOST db.prod.example.com; psql -c "DROP TABLE users"',
+  ]) {
+    const [concern] = concernsOf(command, '/', undefined, 0, false, 'powershell')
+    expect(concern, command).toMatchObject({ category: 'data' })
+    expect(concern?.told, command).toBeUndefined()
+  }
+  // eval of a variable in the shell only does not reach psql.
+  expect(concernOf('eval "PGHOST=db.prod.example.com"; psql -c "DROP TABLE users"', '/')?.told).toMatch(
+    /without asking/,
+  )
+})

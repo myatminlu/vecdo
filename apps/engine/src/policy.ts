@@ -85,7 +85,7 @@ function concernsAt(command: string, place: Place, depth: number): Concern[] {
   const found: Concern[] = []
   let at = place
   const clients: { call: Call; at: Place }[] = []
-  const state: LineState = { exported: {}, shell: {}, allexport: false, read: null, unknown: false }
+  const state: LineState = { exported: {}, shell: {}, allexport: false, read: null, unknown: false, braced: null }
   at = { ...at, line: command }
   for (const call of calls) {
     found.push(...concernsOfCall(call, at, depth, dialect))
@@ -222,6 +222,16 @@ const RUNNERS = new Set([
   'uv run',
   'poetry run',
 ])
+/**
+ * Whether an option of a program takes the next word as its value, also at the end of a cluster of short options, like
+ * -iu deploy of sudo, as getopt reads them.
+ */
+function takesValue(option: string, values: ReadonlySet<string> | undefined): boolean {
+  if (!values) return false
+  if (values.has(option)) return true
+  return /^-[A-Za-z]{2,}$/.test(option) && values.has(`-${option.at(-1)}`)
+}
+
 /** Options of the wrappers whose value is the next word, like -u deploy of sudo. */
 const WRAPPER_VALUES: Record<string, ReadonlySet<string>> = {
   sudo: new Set([
@@ -246,6 +256,7 @@ const WRAPPER_VALUES: Record<string, ReadonlySet<string>> = {
   nice: new Set(['-n', '--adjustment']),
   env: new Set(['-u', '--unset', '-C', '--chdir']),
   xargs: new Set(['-I', '-n', '-P', '-L', '-d', '-E', '-s', '-a', '--arg-file', '--max-args', '--max-procs']),
+  caffeinate: new Set(['-t', '-w']),
 }
 
 /** Options of the runners whose value is the next word, like -w api of npm exec or --with of uv run. */
@@ -472,6 +483,8 @@ interface LineState {
   allexport: boolean
   read: string | null
   unknown: boolean
+  /** The name in ${env:NAME} of PowerShell, which the shell reader gives before its `${} = value`. */
+  braced: string | null
 }
 
 /** Programs that read a file, like cat .env.production, which a substitution like $(cat file | xargs) gives on. */
@@ -497,9 +510,21 @@ function follow(words: readonly string[], state: LineState, at: Place, dialect: 
     return
   }
   if (dialect === 'powershell') {
-    // $env:NAME="value", also with spaces around =.
-    const [, name = '', value = ''] = /^\$env:(\w+)\s*=\s*(.*)$/is.exec(words.join(' ')) ?? []
+    // $env:NAME="value" and ${env:NAME} = "value", also with spaces around =.
+    const [, name = '', value = ''] = /^\$\{?env:(\w+)\}?\s*=\s*(.*)$/is.exec(words.join(' ')) ?? []
     if (name) state.exported[name] = value.replace(/^(['"])(.*)\1$/s, '$2')
+    // ${env:NAME} = "value", which the reader gives as env:NAME, then ${} = value.
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the word the shell reader gives for ${…} of PowerShell
+    if (words[0] === '${}' && words[1] === '=' && state.braced) state.exported[state.braced] = words[2] ?? ''
+    state.braced = words.length === 1 ? (/^env:(\w+)$/i.exec(first)?.[1] ?? null) : null
+    // Set-Item env:NAME value, also with -Path, -LiteralPath and -Value, and its alias si.
+    if (['set-item', 'si', 'new-item', 'ni'].includes(first.toLowerCase())) {
+      const path = rest.findIndex((word) => /^env:\w+$/i.test(word))
+      const named = rest[path]?.slice(4)
+      const given = rest.findIndex((word) => /^-value$/i.test(word))
+      const value = given >= 0 ? rest[given + 1] : rest.slice(path + 1).find((word) => !word.startsWith('-'))
+      if (path >= 0 && named && value !== undefined) state.exported[named] = value
+    }
     return
   }
   if (first === 'set' && ['-a', '-o allexport'].includes(rest.join(' '))) state.allexport = true
@@ -524,6 +549,7 @@ function follow(words: readonly string[], state: LineState, at: Place, dialect: 
     }
   } else if ((first === 'source' || first === '.') && rest[0]) sourced(rest[0])
   else if (first === 'eval' && rest.some((word) => word.includes('$('))) sourced(state.read)
+  else if (first === 'eval') for (const call of callsIn(rest.join(' '), 'sh')) follow(call.words, state, at, 'sh')
   else if (READS_FILE.has(programOf(first))) {
     const file = rest.filter((word) => !word.startsWith('-')).at(-1)
     state.read = file ?? state.read
@@ -757,20 +783,26 @@ function concernsOfCall({ words, stdin }: Call, at: Place, depth: number, dialec
     if (SHELL_WORDS.has(first) || /^\w+=/.test(first)) {
       take(first)
       rest = rest.slice(1)
+      // time -p of sh.
+      if (first === 'time') while (/^-/.test(rest[0] ?? '')) rest = rest.slice(1)
     } else if (WRAPPERS.has(programOf(first))) {
-      const values = WRAPPER_VALUES[programOf(first)]
+      const wrapper = programOf(first)
+      const values = WRAPPER_VALUES[wrapper]
       rest = rest.slice(1)
       while (/^(-.*|\w+=.*|\d+(\.\d+)?[smhd]?|\$\(\))$/.test(rest[0] ?? '')) {
-        const [option = ''] = (rest[0] ?? '').split('=')
+        const word = rest[0] ?? ''
+        const [option = ''] = word.split('=')
         // Variables of a substitution, like env $(cat .env.production | xargs), are unknown to Vecdo.
-        if (rest[0] === '$()') at = { ...at, unknown: true }
-        // A command given as one text, like npx -c "prisma migrate reset".
-        if (['-c', '--call'].includes(option) && programOf(first) === 'npx' && rest[1]) {
-          rest = ['sh', '-c', rest[1]]
+        if (word === '$()') at = { ...at, unknown: true }
+        // A command given as one text, like npx -c "prisma migrate reset" or env -S "git push --force".
+        const text = (option === '-S' || option === '--split-string') && wrapper === 'env'
+        if (((['-c', '--call'].includes(option) && wrapper === 'npx') || text) && (word.split('=')[1] ?? rest[1])) {
+          const given = word.includes('=') ? (word.split(/=(.*)/s)[1] ?? '') : (rest[1] ?? '')
+          rest = text ? [...(callsIn(given, 'sh')[0]?.words ?? []), ...rest.slice(2)] : ['sh', '-c', given]
           break
         }
-        take(rest[0] ?? '')
-        rest = rest.slice(values?.has(option) && !(rest[0] ?? '').includes('=') ? 2 : 1)
+        take(word)
+        rest = rest.slice(!word.includes('=') && takesValue(word, values) ? 2 : 1)
       }
     } else if (RUNNERS.has(`${first} ${second}`)) {
       // Its options, like -w api of npm exec or --env-file of uv run, and a command given as one text with -c.
