@@ -193,7 +193,8 @@ export class HTMLElement extends FakeNode {
     return this.childNodes.filter((child): child is HTMLElement => child instanceof HTMLElement)
   }
   focus() {
-    if (this.ownerDocument) this.ownerDocument.activeElement = this
+    // Like a browser: what is not in the document takes no focus.
+    if (this.ownerDocument?.contains(this)) this.ownerDocument.activeElement = this
   }
   blur() {
     if (this.ownerDocument?.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body

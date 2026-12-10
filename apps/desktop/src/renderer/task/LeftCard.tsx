@@ -223,7 +223,10 @@ function Things({
   const wentOut = kept?.sent === true || (replyId !== null && kept?.message === replyId)
   const [handed] = useState(() => (open && carry.length > 0 ? focusFrom(left.items, carry) : null))
   const [at, setAt] = useState(() => handed?.at ?? nextOpen(answers, count, -1) ?? 0)
-  const [changing, setChanging] = useState<number | null>(null)
+  // Words written there to change an answer are written on here.
+  const [changing, setChanging] = useState<number | null>(() =>
+    handed?.field && !isOpen(answers, handed.at) ? handed.at : null,
+  )
   const [shown, setShown] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)

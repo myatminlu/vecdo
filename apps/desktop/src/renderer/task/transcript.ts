@@ -119,9 +119,9 @@ export type Block =
    * every app, for the answers given in it. `answered`: what the user answered to its question, `null` before or without
    * one. `superseded`: the agent's points, which the Decider took on after them. `again`: what the Decider left at the end
    * of a turn and left again at the end of a later one, before the user wrote. `carry`: the cards whose things this one
-   * took on, so that answers given in them are not lost. `dropped`: its question is no longer asked, since its turn ended
-   * without an answer. `turnId`: the turn it came in. `replyId`: the id of the message after it that closed it, which is
-   * the card's own when its answers went.
+   * took on, the oldest first, so that answers given in them are not lost. `dropped`: its question is no longer asked,
+   * since its turn ended without an answer. `turnId`: the turn it came in. `replyId`: the id of the message after it that
+   * closed it, which is the card's own when its answers went.
    */
   | {
       type: 'left'
@@ -135,7 +135,7 @@ export type Block =
       source: CardSource
       superseded?: boolean
       again?: boolean
-      carry?: { id: string; left: CardLeft }[]
+      carry?: Carried[]
       dropped?: boolean
       replyId?: string
     }
@@ -406,7 +406,7 @@ export function transcript(events: ChatEvent[]): Block[] {
       later.carry = [
         ...(later.carry ?? []),
         ...(block.carry ?? []),
-        ...(block.left ? [{ id: block.id, left: block.left }] : []),
+        ...(block.left ? [{ id: block.id, left: block.left, source: block.source }] : []),
       ]
       if (block.source === 'agent') block.superseded = true
       else {
@@ -424,8 +424,19 @@ export function transcript(events: ChatEvent[]): Block[] {
       }
     }
   }
-  // The same list of cards each time, so that the memo of a card holds while the chat is drawn again and again.
-  for (const block of blocks) if (block.type === 'left' && block.carry) block.carry = steadyCarry(block.id, block.carry)
+  // The cards that each card took on, the oldest first, as they came in the chat, and not as they gave way, which a card
+  // of the Decider does past others; and the same list each time, so that the memo of a card holds while the chat is
+  // drawn again and again.
+  const places = new Map<string, number>()
+  for (const [n, block] of blocks.entries()) if (block.type === 'left') places.set(block.id, n)
+  const placeOf = ({ id }: Carried) => places.get(id) ?? 0
+  for (const block of blocks) {
+    if (block.type !== 'left' || !block.carry) continue
+    block.carry = steadyCarry(
+      block.id,
+      block.carry.toSorted((one, other) => placeOf(one) - placeOf(other)),
+    )
+  }
   return blocks
 }
 
@@ -437,7 +448,7 @@ function steadyCarry(id: string, list: Carried[]): Carried[] {
   const before = carried.get(id)
   if (
     before?.length === list.length &&
-    before.every((card, n) => card.id === list[n]?.id && card.left === list[n]?.left)
+    before.every((card, n) => card.id === list[n]?.id && card.left === list[n]?.left && card.source === list[n]?.source)
   )
     return before
   // The newest few hundred are enough for the chats that are open.
