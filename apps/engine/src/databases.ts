@@ -44,21 +44,27 @@ export const probe = {
    * tell. A server of a database listens itself; a tunnel to another computer is ssh, kubectl and the like.
    */
   listener(target: { port: number } | { socket: string }): string[] | null {
-    if (process.platform === 'win32') return null
+    // Windows has no lsof: netstat says which process listens, and tasklist its name.
+    if (process.platform === 'win32') return 'port' in target ? windowsListeners(target.port) : null
     const args =
       'port' in target
         ? ['+c', '0', '-nP', `-iTCP:${target.port}`, '-sTCP:LISTEN', '-Fc']
         : ['+c', '0', '-nP', '-Fc', '--', target.socket]
+    let found: string[] | null
     try {
-      return names(
+      found = names(
         execFileSync('lsof', args, { encoding: 'utf8', timeout: 4_000, stdio: ['ignore', 'pipe', 'ignore'] }),
       )
     } catch (error) {
       const { status, stdout, code } = error as { status?: number | null; stdout?: string; code?: string }
       if (code === 'ENOENT' || status === undefined || status === null) return null
       // lsof ends with 1 when it found nothing.
-      return names(stdout ?? '')
+      found = names(stdout ?? '')
     }
+    // lsof shows only the programs of this user; netstat of macOS also those of others, like the server of the
+    // installer of PostgreSQL, which runs as the user postgres, as the re-review of the freedom fixes found.
+    if (found.length === 0 && 'port' in target && process.platform === 'darwin') return macListeners(target.port)
+    return found
   },
   /** Whether something answers on a port of this computer, which lsof may not show, like a program of another user. */
   answers(port: number): boolean {
@@ -77,6 +83,61 @@ export const probe = {
   containerImage(name: string): string | null {
     return dockerSays(['inspect', '--format', '{{.Config.Image}}', name])?.[0] ?? null
   },
+}
+
+/** The names of the programs that listen on a port, by netstat of macOS, which names those of every user. */
+function macListeners(port: number): string[] | null {
+  try {
+    const out = execFileSync('netstat', ['-anv', '-p', 'tcp'], {
+      encoding: 'utf8',
+      timeout: 4_000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    return listenersIn(out, port, 'mac')
+  } catch {
+    return null
+  }
+}
+
+/** The names of the programs that listen on a port, by netstat and tasklist of Windows. */
+function windowsListeners(port: number): string[] | null {
+  try {
+    const run = (program: string, args: string[]) =>
+      execFileSync(program, args, {
+        encoding: 'utf8',
+        timeout: 4_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      })
+    const pids = listenersIn(
+      `${run('netstat', ['-ano', '-p', 'TCP'])}\n${run('netstat', ['-ano', '-p', 'TCPv6'])}`,
+      port,
+      'windows',
+    )
+    return [...new Set(pids)].map((pid) => {
+      const row = run('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH']).trim()
+      return (/^"([^"]+)"/.exec(row)?.[1] ?? pid).replace(/\.exe$/i, '')
+    })
+  } catch {
+    return null
+  }
+}
+
+/**
+ * What listens on a port in the output of netstat: the names of the programs on macOS (from its process:pid column),
+ * the ids of the processes on Windows.
+ */
+export function listenersIn(out: string, port: number, from: 'mac' | 'windows'): string[] {
+  return out.split(/\r?\n/).flatMap((line) => {
+    const parts = line.trim().split(/\s+/)
+    if (from === 'windows') {
+      const listens = /^TCP/i.test(parts[0] ?? '') && /^LISTENING$/i.test(parts[3] ?? '')
+      return listens && (parts[1] ?? '').endsWith(`:${port}`) && parts[4] ? [parts[4]] : []
+    }
+    if (!/^tcp/.test(parts[0] ?? '') || parts[5] !== 'LISTEN' || !(parts[3] ?? '').endsWith(`.${port}`)) return []
+    const owner = parts.slice(6).find((part) => /^[^\d:][^:]*:\d+$/.test(part))
+    return owner ? [owner.replace(/:\d+$/, '')] : []
+  })
 }
 
 /** The lines that the docker of this computer prints, `null` when it cannot run. */

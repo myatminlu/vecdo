@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { type AddressInfo, createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
-import { probe } from '../src/databases.ts'
+import { listenersIn, probe } from '../src/databases.ts'
 import { concernsOf, forReadOnlyTurns } from '../src/policy.ts'
 import { secretInToolInput } from '../src/secret-paths.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
@@ -578,3 +579,33 @@ test('S7: a client in a container that is no database, and tools in containers, 
     expect(judge(command, folder).told, command).toHaveLength(1)
   }
 })
+
+test('O3, O4: netstat names what listens on Windows, and on macOS also the servers of other users', () => {
+  const mac = [
+    'Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)          rxbytes      txbytes  rhiwat  shiwat          process:pid    state  options',
+    'tcp4       0      0  *.5432                 *.*                    LISTEN                 0            0  131072  131072      postgres:812  00100 00000106',
+    'tcp6       0      0  ::1.5433               *.*                    LISTEN                 0            0  131072  131072           ssh:4321  00100 00000106',
+    'tcp4       0      0  127.0.0.1.5432         127.0.0.1.61000        ESTABLISHED            0            0  131072  131072      postgres:999  00100 00000106',
+  ].join('\n')
+  expect(listenersIn(mac, 5432, 'mac')).toEqual(['postgres'])
+  expect(listenersIn(mac, 5433, 'mac')).toEqual(['ssh'])
+  const windows = [
+    '  Proto  Local Address          Foreign Address        State           PID',
+    '  TCP    0.0.0.0:5432           0.0.0.0:0              LISTENING       7244',
+    '  TCP    [::1]:5433             [::]:0                 LISTENING       9100',
+    '  TCP    127.0.0.1:5432         127.0.0.1:61000        ESTABLISHED     7244',
+  ].join('\r\n')
+  expect(listenersIn(windows, 5432, 'windows')).toEqual(['7244'])
+  expect(listenersIn(windows, 5433, 'windows')).toEqual(['9100'])
+})
+
+test.runIf(process.platform === 'darwin' || process.platform === 'win32')(
+  'O3: what listens on a port of this computer is found by its name, also on Windows',
+  async () => {
+    const server = createServer()
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+    onTestFinished(() => void server.close())
+    const { port } = server.address() as AddressInfo
+    expect(original.listener({ port })).toContain('node')
+  },
+)
