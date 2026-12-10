@@ -159,6 +159,7 @@ test('a chat of This computer works in a folder of its own, about this computer,
   expect(input?.instructions).toContain(`Their home folder is ${homedir()}`)
   expect(input?.instructions).toContain(`Your own folder, ${disk.workspace.path}`)
   expect(input?.instructions).toContain('move_to_trash')
+  expect(input?.instructions).toContain('# Show it in Vecdo')
   expect(input?.instructions).not.toContain('# A folder without git')
   expect(input?.instructions).not.toContain('separate git worktree')
   // What it wrote, a report and a package.json, is neither checked nor reviewed.

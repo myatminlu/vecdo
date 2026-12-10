@@ -111,6 +111,15 @@ test.each([
   expect((await say(one, 'hub')).text).toBe(tools)
 })
 
+test('claude: an agent that checks a page while no app shows the browser hears what to use instead', async () => {
+  const { account, say } = await setup()
+  const one = await account('claude', 'one')
+  const calls = JSON.stringify([['browser_open', { url: 'localhost:3000' }]])
+  expect((await say(one, `hubtools ${calls}`)).text).toBe(
+    'browser_open: The browser of Vecdo is in its desktop app, which is not open now. Use the tools of chrome-devtools or a script of Playwright or Puppeteer instead, with --no-sandbox for Chrome, and show_file for the screenshots.',
+  )
+})
+
 test('codex: the skills in the folder of the account are off, because the other accounts do not have them', async () => {
   const { account, folder, say } = await setup()
   const one = await account('codex', 'one')

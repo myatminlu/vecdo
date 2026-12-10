@@ -47,6 +47,8 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
   let filesOf: string | null = null
   /** When the last of those files was shown. */
   let filesAt = 0
+  /** Whether what it writes next is a new answer, because Vecdo has checked or reviewed the one before. */
+  let anew = false
   for (const { at, seq, event, turnId } of events) {
     const before = lines.length
     const here = { ...base, at, seq }
@@ -54,18 +56,24 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
       case 'turn.started':
         if (started++ > 0) lines.push({ ...here, kind: 'to', text: event.text })
         words = ''
+        anew = false
         break
       case 'message.added':
         lines.push({ ...here, kind: 'to', text: event.text })
         break
       case 'text.delta':
+        if (anew) words = ''
+        anew = false
         words += event.text
         break
       case 'tool.started':
       case 'skill.used':
-      case 'check.started':
-      case 'review.started':
         words = ''
+        break
+      // The checks and the review run after the answer: it stays what the agent said, unless it answers again.
+      case 'check.finished':
+      case 'review.finished':
+        anew = true
         break
       case 'turn.finished':
         if (words.trim()) lines.push({ ...here, kind: 'said', text: words.trim() })

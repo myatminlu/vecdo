@@ -482,7 +482,8 @@ function Card({
         // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a click anywhere on the line opens it, for the keys there is Show
         <div
           className={styles.line}
-          // Copied, the folded line is its question.
+          // Copied, the folded line is its question, when some of the question is selected: the rest of the line is
+          // no words of it.
           data-copy-text={title}
           onClick={(event) => {
             // Words of the question that the user selects in it, like to copy them, leave it folded.
@@ -492,11 +493,17 @@ function Card({
           }}
         >
           <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
-          <span className={styles.who}>{account} asks you</span>
+          <span className={styles.who} data-copy="skip">
+            {account} asks you
+          </span>
           <span className={styles.question}>{title}</span>
-          {kept && <span className={styles.kept}>{kept}</span>}
+          {kept && (
+            <span className={styles.kept} data-copy="skip">
+              {kept}
+            </span>
+          )}
           {pager && (
-            <span className={styles.position}>
+            <span className={styles.position} data-copy="skip">
               {pager.position} of {pager.count}
             </span>
           )}
@@ -505,6 +512,7 @@ function Card({
             <button
               type="button"
               className={styles.stop}
+              data-copy="skip"
               onClick={(event) => {
                 event.stopPropagation()
                 onStop()
@@ -517,6 +525,7 @@ function Card({
             ref={showButton}
             type="button"
             className={styles.show}
+            data-copy="skip"
             aria-expanded={false}
             aria-controls={body}
             data-shortcut="⌘L"
@@ -686,7 +695,7 @@ function Waited({ since, short = false }: { since: number; short?: boolean }) {
     return () => clearInterval(timer)
   }, [since])
   return short ? (
-    <span className={styles.waited} title="Waiting for your answer" ref={clock}>
+    <span className={styles.waited} title="Waiting for your answer" ref={clock} data-copy="skip">
       {elapsed(Date.now() - since)}
     </span>
   ) : (
