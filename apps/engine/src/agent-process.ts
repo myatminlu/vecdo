@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
-import { cliFolders, isWindows, killTree } from './platform.ts'
+import { cliFolders, isWindows, killTree, systemProgram } from './platform.ts'
 import { jobbed } from './windows-helper.ts'
 
 const KILL_AFTER_MS = 3_000
@@ -17,10 +17,12 @@ const STDERR_TAIL = 2_000
  * only the engine holds, and then ends the group: politely first, then for sure, itself last. It ignores the polite end
  * that it sends to its own group, holds none of the pipes of the CLI, and is no child of the CLI, which never has to wait
  * for it. So a CLI never runs without its watcher, also when the engine is killed while it starts one, and agents do not
- * keep working when the engine is gone.
+ * keep working when the engine is gone. It runs outside the guard, so cat and sleep by their whole paths, never by their
+ * names, with which it would run what an agent made in a folder of PATH that stays open, like a temporary one; kill and
+ * trap are of sh itself.
  */
 export const START = [
-  '( (trap "" TERM; cat <&3 >/dev/null; kill -TERM 0; sleep 3; kill -KILL 0) & ) </dev/null >/dev/null 2>&1',
+  `( (trap "" TERM; '${systemProgram('cat')}' <&3 >/dev/null; kill -TERM 0; '${systemProgram('sleep')}' 3; kill -KILL 0) & ) </dev/null >/dev/null 2>&1`,
   'exec 3<&-',
   'exec "$0" "$@"',
 ].join('\n')

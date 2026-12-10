@@ -81,6 +81,15 @@ const REVIEWED: Record<string, Record<string, string>> = {
 }
 
 /**
+ * The shells, whose line finds the programs in it by their names: every start of one, also by its whole path, is looked
+ * at here with what its line runs. Those of `inShell` and `powerShell` are in variables, looked at above.
+ */
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'cmd.exe', 'powershell.exe', 'pwsh', 'pwsh.exe'])
+const SHELL_LINES: Record<string, string> = {
+  'agent-process.ts': 'START, the watcher of a CLI: builtins of sh, and cat and sleep by systemProgram',
+}
+
+/**
  * Names of programs: anywhere in the engine, each is only ever given to what finds it by its whole path,
  * `systemProgram` for those of the system and `foundProgram` for those found when the engine starts (`PROGRAMS`), so
  * that no command of the engine starts with one, wherever it is made.
@@ -97,6 +106,7 @@ const READS_COMMANDS = new Set(['policy.ts', 'shell.ts'])
 test('the engine starts no program by its name, only by a whole path', () => {
   const problems: string[] = []
   const seen = new Set<string>()
+  const shells = new Set<string>()
   let starts = 0
   for (const file of sourceFiles(SOURCE)) {
     const name = relative(SOURCE, file).replaceAll('\\', '/')
@@ -148,20 +158,44 @@ test('the engine starts no program by its name, only by a whole path', () => {
       const byName = tokens[start]?.value === 'import' && ['{', 'type'].includes(tokens[start + 1]?.value ?? '')
       if (!byName) problems.push(`${where(token)}: import what starts programs from '${token.value}' by its names`)
     })
-    // And the names it keeps them under: `const exec = promisify(execFile)`, or `run = exec` for a test to change.
+    // And the names it keeps them under: `const exec = promisify(execFile)`, also of `util.`, `execFile.bind(…)`, or
+    // `run = exec` for a test to change.
+    const kept = new Set<number>()
     for (let more = true; more; ) {
       more = false
       for (let at = 0; at + 2 < tokens.length; at++) {
-        const [named, equals, value] = [tokens[at], tokens[at + 1], tokens[at + 2]] as [Token, Token, Token]
+        const [named, equals] = [tokens[at], tokens[at + 1]] as [Token, Token]
         if (named.kind !== 'name' || equals.value !== '=' || starters.has(named.value)) continue
-        const promised = value.value === 'promisify' && tokens[at + 3]?.value === '(' ? tokens[at + 4] : null
-        const kept = promised ?? (['(', '.'].includes(tokens[at + 3]?.value ?? '') ? null : value)
-        if (kept && starters.has(kept.value)) {
+        let call = at + 2
+        while (tokens[call]?.kind === 'name' && tokens[call + 1]?.value === '.') call += 2
+        const promised = tokens[call]?.value === 'promisify' && tokens[call + 1]?.value === '(' ? call + 2 : -1
+        const bound = tokens[at + 3]?.value === '.' && tokens[at + 4]?.value === 'bind' ? at + 2 : -1
+        const plain = ['(', '.'].includes(tokens[at + 3]?.value ?? '') ? -1 : at + 2
+        const which = [promised, bound, plain].find((it) => it >= 0) ?? -1
+        if (which >= 0 && starters.has(tokens[which]?.value ?? '')) {
           starters.add(named.value)
+          kept.add(which)
           more = true
         }
       }
     }
+    // Nor is one given on as a value under a name that this test does not know, like `run(spawn)` or `{ spawn }`: only
+    // called, imported, kept under a name above, or as a type.
+    const imported = new Set<number>()
+    for (let at = 0; at < tokens.length; at++) {
+      if (tokens[at]?.value !== 'import' || tokens[at + 1]?.value !== '{') continue
+      for (let part = at + 2; part < tokens.length && tokens[part]?.value !== '}'; part++) imported.add(part)
+    }
+    tokens.forEach((token, at) => {
+      if (token.kind !== 'name' || !starters.has(token.value) || kept.has(at) || imported.has(at)) return
+      const [before, after, next] = [tokens[at - 1]?.value ?? '', tokens[at + 1]?.value ?? '', tokens[at + 2]?.value]
+      const called = after === '(' || ['.', 'typeof', 'function'].includes(before)
+      const named = after === '=' && next !== '=' && next !== '>'
+      const key = after === ':' && ['{', ','].includes(before) && enclosing(tokens, at) === '{'
+      if (!called && !named && !key) {
+        problems.push(`${where(token)}: ${token.value} is given on as a value, so this test cannot see what it starts`)
+      }
+    })
     // The name of a program only as what is found by its whole path, or as the value of an option, like
     // `--source winget`, but not after `--` or `--why=…`, where a program may follow.
     if (READS_COMMANDS.has(name)) {
@@ -194,6 +228,14 @@ test('the engine starts no program by its name, only by a whole path', () => {
       if (!only) continue
       const source = code.slice(only.at, (first.at(-1) as Token).end).replace(/\s+/g, ' ')
       const text = first.length === 1 && only.kind === 'text' ? only.value : texts.get(source)
+      if (SHELLS.has(/([\w.-]+)'?\)*$/.exec(text ?? source)?.[1] ?? '')) {
+        shells.add(name)
+        if (!SHELL_LINES[name]) {
+          problems.push(
+            `${where(token)}: ${token.value}(${source}, …) runs a line in a shell, which finds programs by name`,
+          )
+        }
+      }
       if (text !== undefined) {
         if (!isAbsolute(text))
           problems.push(`${where(token)}: ${token.value}('${text}', …) starts a program by its name`)
@@ -213,6 +255,7 @@ test('the engine starts no program by its name, only by a whole path', () => {
   expect(starts).toBeGreaterThan(50)
   const reviewed = Object.entries(REVIEWED).flatMap(([file, names]) => Object.keys(names).map((it) => `${file} ${it}`))
   expect(reviewed.filter((entry) => !seen.has(entry))).toEqual([])
+  expect(Object.keys(SHELL_LINES).filter((file) => !shells.has(file))).toEqual([])
 })
 
 function sourceFiles(folder: string): string[] {
