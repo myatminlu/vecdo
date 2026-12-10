@@ -1,4 +1,4 @@
-import { type Attachment, type ChatEvent, DELIVER_TITLE, type Delivered } from '@vecdo/protocol'
+import { type Attachment, DELIVER_TITLE, type Delivered } from '@vecdo/protocol'
 import { sizeOf } from '../composer/attachments.ts'
 import { lastName } from '../panel/files.ts'
 
@@ -11,6 +11,19 @@ export interface HandedOver {
   title: string | null
   items: readonly Delivered[]
 }
+
+/**
+ * What was handed over with an answer, the same one each time the chat is read again from its events, so that its list
+ * is not drawn again for every word that comes into the chat.
+ */
+export function handedOverOf(title: string | null, items: readonly Delivered[]): HandedOver {
+  const known = handedOvers.get(items)
+  if (known) return known
+  const made = { title, items }
+  handedOvers.set(items, made)
+  return made
+}
+const handedOvers = new WeakMap<object, HandedOver>()
 
 /** What the group is called: as the agent called it, else as Vecdo does. */
 export const titleOf = ({ title }: Pick<HandedOver, 'title'>) => title ?? DELIVER_TITLE
@@ -26,7 +39,8 @@ export function nameOf(item: Delivered): string {
     case 'large':
       return item.name
     case 'folder':
-      return lastName(item.from)
+      // Also of a path of Windows.
+      return lastName(item.from.replaceAll('\\', '/'))
     case 'link':
       return item.title ?? shortAddress(item.url)
     case 'page':
@@ -82,16 +96,3 @@ export const pathsOf = (items: readonly Delivered[]): string[] =>
   items.flatMap((item) =>
     (item.kind === 'file' || item.kind === 'large' || item.kind === 'folder') && item.from ? [item.from] : [],
   )
-
-/**
- * What the last answer of a chat handed over, for where only the newest counts, like the line of a task in its main
- * chat. `null` when its last turn handed nothing over.
- */
-export function lastHandedOver(events: readonly ChatEvent[]): HandedOver | null {
-  let last: HandedOver | null = null
-  for (const { event } of events) {
-    if (event.type === 'turn.started') last = null
-    else if (event.type === 'delivered') last = { title: event.title, items: event.items }
-  }
-  return last
-}

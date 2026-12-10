@@ -1,4 +1,4 @@
-import { type Located, readStatus, STATUS_FENCE, type StatusSection } from '@vecdo/protocol'
+import { type Located, lastStatusJson, readStatus, STATUS_FENCE, type StatusSection } from '@vecdo/protocol'
 import { createContext, isValidElement, memo, type ReactNode, useContext, useMemo, useState } from 'react'
 import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -271,30 +271,48 @@ function textOf(node: ReactNode): string {
 /** A point of a status, with what can be opened in it. */
 const words = (text: string) => <Words text={text} />
 
-/** What the agent handed over with the answer that is drawn, which the card of its status ends with. */
-const HandedOverWith = createContext<HandedOver | null>(null)
+/**
+ * What the agent handed over with the answer that is drawn, and the JSON of its last status, whose card ends with it:
+ * an answer has one status, and when an agent wrote more, only the last one shows the list.
+ */
+const HandedOverWith = createContext<{ handedOver: HandedOver; json: string } | null>(null)
 
 /**
  * The card of a status, with what the agent handed over with the answer as its last group. A status without points
  * shows no card, unless something was handed over.
  */
-function Status({ status, onReply }: { status: StatusSection[]; onReply?: ((point: string) => void) | undefined }) {
-  const handedOver = useContext(HandedOverWith)
-  const links = useContext(Links)
+function Status({
+  status,
+  json,
+  onReply,
+}: {
+  status: StatusSection[]
+  /** The JSON of this status, as it was written. */
+  json: string
+  onReply?: ((point: string) => void) | undefined
+}) {
+  const with_ = useContext(HandedOverWith)
+  const handedOver = with_ && with_.json.trim() === json.trim() ? with_.handedOver : null
   if (status.length === 0 && !handedOver) return null
   return (
     <StatusCard status={status} onReply={onReply} words={words}>
-      {handedOver && (
-        <DeliveredList
-          handedOver={handedOver}
-          inCard
-          read={links?.read}
-          locator={links?.locator}
-          onArtifact={links?.onArtifact}
-          onShowFolder={links?.onShowFolder}
-        />
-      )}
+      {handedOver && <HandedOverInCard handedOver={handedOver} />}
     </StatusCard>
+  )
+}
+
+/** The list in the card, which opens its things with the links of the chat. */
+function HandedOverInCard({ handedOver }: { handedOver: HandedOver }) {
+  const links = useContext(Links)
+  return (
+    <DeliveredList
+      handedOver={handedOver}
+      inCard
+      read={links?.read}
+      locator={links?.locator}
+      onArtifact={links?.onArtifact}
+      onShowFolder={links?.onShowFolder}
+    />
   )
 }
 
@@ -310,7 +328,7 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       // whole but not a status, it is shown as it was written.
       if (language === STATUS_FENCE) {
         const status = readStatus(text)
-        if (status) return <Status status={status} onReply={onReply} />
+        if (status) return <Status status={status} json={text} onReply={onReply} />
         if (!text.trimEnd().endsWith('}')) return <StatusComing />
       }
       return <CodeBlock text={text} language={language} onRun={onRun} />
@@ -410,10 +428,15 @@ export const Markdown = memo(function Markdown({
     ),
     [text, onRun, onReply, paths],
   )
+  // The same while the answer and what it handed over stay the same, so that the card is not drawn again.
+  const withStatus = useMemo(() => {
+    const json = handedOver ? lastStatusJson(text) : null
+    return handedOver && json !== null ? { handedOver, json } : null
+  }, [text, handedOver])
   return (
     <div className={styles.text}>
       <Links.Provider value={links}>
-        <HandedOverWith.Provider value={handedOver}>{read}</HandedOverWith.Provider>
+        <HandedOverWith.Provider value={withStatus}>{read}</HandedOverWith.Provider>
       </Links.Provider>
     </div>
   )

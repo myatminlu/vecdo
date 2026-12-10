@@ -3,7 +3,6 @@ import {
   type ArtifactKind,
   type Attachment,
   type DeciderRun,
-  findStatus,
   type Job,
   type News,
   type SharedFolder,
@@ -40,7 +39,6 @@ import type { Member } from '../shell/lead.ts'
 import { ChipWords, named } from './ChipWords.tsx'
 import styles from './Conversation.module.css'
 import { DeliveredList } from './Delivered.tsx'
-import type { HandedOver } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
@@ -92,6 +90,7 @@ export function Conversation({
   beside = null,
   onOpenTask,
   onQuestion,
+  locatorOf,
   skills = [],
   onOpenSkill,
 }: {
@@ -138,6 +137,8 @@ export function Conversation({
   onOpenTask?: (workspaceId: string) => void
   /** In a main chat: shows the question at this place among those that wait, above the composer. */
   onQuestion?: (order: number) => void
+  /** In a main chat: where the files of one of its tasks are, by its workspace, for Show in Finder. */
+  locatorOf?: (workspaceId: string) => Locator
   /** The skills of the user, whose description shows on the line of a skill that the agent used. */
   skills?: { name: string; description: string }[]
   /** Opens a skill that the agent used in Settings › MCP and skills. */
@@ -172,7 +173,7 @@ export function Conversation({
   return (
     <StepPlaces.Provider value={{ places, onOpenFile, onShowFolder, locator }}>
       <div className={styles.conversation}>
-        {shown.map((block, index) => {
+        {shown.map((block) => {
           switch (block.type) {
             case 'answers':
               return <AnswersCard key={block.key} answers={block.answers} />
@@ -200,10 +201,7 @@ export function Conversation({
                 </div>
               )
             }
-            case 'text': {
-              // What the agent handed over with this answer is the last group of the card of its status.
-              const next = shown[index + 1]
-              const handedOver = next?.type === 'delivered' && hasStatus(block.text) ? handedOverOf(next) : null
+            case 'text':
               return (
                 <Markdown
                   key={block.key}
@@ -211,25 +209,21 @@ export function Conversation({
                   onRun={onRun}
                   onReply={onReply}
                   links={links}
-                  handedOver={handedOver}
+                  handedOver={block.handedOver ?? null}
                 />
               )
-            }
-            case 'delivered': {
-              // After an answer without a status, it is a card of its own.
-              const before = shown[index - 1]
-              if (before?.type === 'text' && hasStatus(before.text)) return null
+            case 'delivered':
+              // After an answer without a status, what it handed over is a card of its own.
               return (
                 <DeliveredList
                   key={block.key}
-                  handedOver={handedOverOf(block)}
+                  handedOver={block.handedOver}
                   read={readAttachment}
                   locator={locator}
                   onArtifact={onArtifact}
                   onShowFolder={onShowFolder}
                 />
               )
-            }
             case 'activity': {
               const line = activityLine(block, (id: string) => nameOf(id).name)
               const failed = block.tools.some((tool) => tool.ok === false) || block.checks.some((c) => c.ok === false)
@@ -338,6 +332,7 @@ export function Conversation({
                   onArtifact={onArtifact}
                   onQuestion={onQuestion}
                   read={readAttachment}
+                  locatorOf={locatorOf}
                 />
               )
             case 'split':
@@ -417,19 +412,6 @@ export function Conversation({
     </StepPlaces.Provider>
   )
 }
-
-/** Whether an answer ends with a status that is whole, whose card shows what was handed over with it. */
-const hasStatus = (text: string) => findStatus(text)?.status != null
-
-/** What was handed over with an answer, the same one each time the chat is drawn, so that its list is not drawn again. */
-const handedOverOf = (block: Extract<Block, { type: 'delivered' }>): HandedOver => {
-  const known = handedOvers.get(block.items)
-  if (known) return known
-  const made = { title: block.title, items: block.items }
-  handedOvers.set(block.items, made)
-  return made
-}
-const handedOvers = new WeakMap<object, HandedOver>()
 
 /** The folders of the task and what a click on a file or a folder of a step does, for the steps deep in the chat. */
 const StepPlaces = createContext<{
@@ -1177,12 +1159,13 @@ function MemberLine({
   onArtifact,
   onQuestion,
   read,
+  locatorOf,
 }: {
   line: FamilyLine
   onArtifact?: (artifact: { name: string; title: string; kind: ArtifactKind }) => void
   onQuestion?: (order: number) => void
-  /** Reads a file that a chat keeps, like one that a task handed over. */
   read?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
+  locatorOf?: ((workspaceId: string) => Locator) | undefined
 }) {
   const who = (
     <span className={styles.memberWho}>
@@ -1259,7 +1242,12 @@ function MemberLine({
         <div className={styles.memberLine}>
           <TaskNumber member={line.member} tone="quiet" />
           <div className={styles.memberBody}>
-            <DeliveredList handedOver={line.handedOver} read={read} onArtifact={onArtifact} />
+            <DeliveredList
+              handedOver={line.handedOver}
+              read={read}
+              locator={locatorOf?.(line.workspaceId) ?? null}
+              onArtifact={onArtifact}
+            />
           </div>
         </div>
       )

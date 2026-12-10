@@ -371,6 +371,30 @@ export function TaskView({
     lastLocator.current = { id, locator: next }
     return next
   }, [task.workspace.id, version])
+  // Where the files of the tasks of a main chat are, each in its own workspace, for Show in Finder of what they showed.
+  // Like that of this task, each looks again for what was not there once its task may have changed its files.
+  const memberLocators = useRef(new Map<string, { version: number; locator: Locator }>())
+  const memberVersions = useMemo(
+    () =>
+      new Map(
+        members.map(({ task: member }) => [member.workspace.id, filesVersion(memberEvents.get(member.chat.id) ?? [])]),
+      ),
+    [members, memberEvents],
+  )
+  const locatorOf = useCallback(
+    (workspaceId: string) => {
+      if (workspaceId === task.workspace.id) return locator
+      const version = memberVersions.get(workspaceId) ?? 0
+      const known = memberLocators.current.get(workspaceId)
+      if (known?.version === version) return known.locator
+      const made =
+        known?.locator.next() ??
+        new Locator((paths) => asking.current.request('workspace.locate', { id: workspaceId, paths }))
+      memberLocators.current.set(workspaceId, { version, locator: made })
+      return made
+    },
+    [locator, task.workspace.id, memberVersions],
+  )
   const readArtifact = useCallback(
     (name: string) => client.request('artifact.read', { projectId: task.workspace.projectId, name }),
     [client, task.workspace.projectId],
@@ -577,6 +601,7 @@ export function TaskView({
                     setShown(order)
                     fold(false)
                   }}
+                  locatorOf={locatorOf}
                   skills={data.skills ?? []}
                   onOpenSkill={onOpenSkill}
                 />

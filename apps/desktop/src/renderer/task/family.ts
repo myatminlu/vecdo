@@ -1,6 +1,6 @@
 import type { ArtifactKind, ChatEvent } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
-import type { HandedOver } from './delivered.ts'
+import { type HandedOver, handedOverOf } from './delivered.ts'
 import type { Block } from './transcript.ts'
 
 // What the tasks of a main chat did, said and were asked, as lines of the main chat in the order they happened, so that
@@ -26,6 +26,12 @@ export type FamilyEvent =
   /** A turn that did not end well. */
   | { kind: 'ended'; how: 'failed' | 'stopped'; text: string }
 
+/** What an agent said at the end of its work, with what it handed over with it. */
+interface Answer {
+  text: string
+  handedOver: HandedOver | null
+}
+
 /** A line of a task in its main chat: when, which task by its number and title, and what. */
 export type FamilyLine = { at: number; member: number; title: string } & FamilyEvent
 
@@ -38,19 +44,30 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
   const lines: FamilyLine[] = []
   const questions = new Map<string, string>()
   let started = 0
-  /** What the agent wrote since it last did something else: what it said at the end of a turn. */
+  /** What the agent wrote since it last did something else. */
   let words = ''
-  /** What the agent handed over with its last answer, which shows under what it said once the turn has ended. */
+  /** What it handed over with what it wrote. */
   let handedOver: HandedOver | null = null
+  /**
+   * The last answer of the turn: what the agent said before Vecdo checked or reviewed its work, or before the turn
+   * ended, with what it handed over with it. A later answer of the same turn, like after a check that failed, takes its
+   * place, with its own.
+   */
+  let answer: Answer | null = null
+  /** The answer ends here: what follows is not part of it. Gives the last answer of the turn so far. */
+  const answered = (): Answer | null => {
+    if (words.trim() || handedOver) answer = { text: words.trim(), handedOver }
+    words = ''
+    handedOver = null
+    return answer
+  }
   for (const { at, event } of events) {
     switch (event.type) {
       case 'turn.started':
         if (started++ > 0) lines.push({ ...base, at, kind: 'to', text: event.text })
         words = ''
         handedOver = null
-        break
-      case 'delivered':
-        handedOver = { title: event.title, items: event.items }
+        answer = null
         break
       case 'message.added':
         lines.push({ ...base, at, kind: 'to', text: event.text })
@@ -58,19 +75,32 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
       case 'text.delta':
         words += event.text
         break
-      // The checks and the review of Vecdo come after the answer, and are not something the agent does: its answer
-      // stays what it said.
+      case 'delivered':
+        handedOver = handedOverOf(event.title, event.items)
+        break
+      // What the agent wrote before it did something is no answer, unless it handed something over with it, like an
+      // answer that ended while its jobs still ran.
       case 'tool.started':
       case 'skill.used':
+        if (handedOver) answered()
         words = ''
         break
-      case 'turn.finished':
-        if (words.trim()) lines.push({ ...base, at, kind: 'said', text: words.trim() })
-        if (handedOver)
-          lines.push({ ...base, at, kind: 'delivered', handedOver, workspaceId: member.task.workspace.id })
-        words = ''
-        handedOver = null
+      // The checks and the review of Vecdo come after an answer.
+      case 'check.started':
+      case 'review.started':
+        answered()
         break
+      case 'turn.finished': {
+        const said = answered()
+        if (said?.text) lines.push({ ...base, at, kind: 'said', text: said.text })
+        if (said?.handedOver)
+          lines.push({
+            ...{ ...base, at, kind: 'delivered' },
+            ...{ handedOver: said.handedOver, workspaceId: member.task.workspace.id },
+          })
+        answer = null
+        break
+      }
       case 'turn.failed':
         lines.push({ ...base, at, kind: 'ended', how: 'failed', text: event.message })
         break

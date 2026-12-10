@@ -4,16 +4,18 @@ import {
   type Attachment,
   type ChatEvent,
   type DeciderMerge,
-  type Delivered,
   goesOnAt,
   type Job,
+  lastStatusJson,
   type News,
+  readStatus,
   type SharedFolder,
   type TextChip,
   type ToolKind,
   WorkClock,
 } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
+import { type HandedOver, handedOverOf } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
 
 // What the chat of a task shows, from its stored events. No React here, so that tests can check it.
@@ -71,8 +73,11 @@ export type Block =
       /** What happened that started this run of an automation, from outside. */
       news?: News[]
     }
-  /** What the agent said. It grows while the agent writes. */
-  | { type: 'text'; key: string; text: string }
+  /**
+   * What the agent said. It grows while the agent writes. `handedOver`: what it handed over with this answer, which the
+   * card of its status ends with.
+   */
+  | { type: 'text'; key: string; text: string; handedOver?: HandedOver }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
   | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
   /**
@@ -101,10 +106,10 @@ export type Block =
    */
   | { type: 'file'; key: string; file: Attachment; title: string | null; from: string | null }
   /**
-   * What the agent handed over with an answer: the files it made, the addresses to open and the pages it showed, as the
-   * engine found them. `title`: of the agent, `null` when Vecdo listed them itself.
+   * What the agent handed over with an answer that has no status to show it in: the files it made, the addresses to
+   * open and the pages it showed, as the engine found them.
    */
-  | { type: 'delivered'; key: string; title: string | null; items: Delivered[] }
+  | { type: 'delivered'; key: string; handedOver: HandedOver }
   /** In a main chat: a line of one of its tasks, in the order it happened. */
   | { type: 'member'; key: string; line: FamilyLine }
   /** In a main chat: the tasks it split off at one time, with how each one is now. */
@@ -282,9 +287,16 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'file.shown':
         blocks.push({ type: 'file', key, file: event.file, title: event.title, from: event.from ?? null })
         break
-      case 'delivered':
-        blocks.push({ type: 'delivered', key, title: event.title, items: event.items })
+      case 'delivered': {
+        // With the answer it came with, also when a note of Vecdo came between: as the last group of the card of its
+        // status, or a card of its own after an answer without one.
+        const handedOver = handedOverOf(event.title, event.items)
+        const answer = blocks.findLast((block) => block.type !== 'note')
+        const json = answer?.type === 'text' ? lastStatusJson(answer.text) : null
+        if (answer?.type === 'text' && json !== null && readStatus(json) !== null) answer.handedOver = handedOver
+        else blocks.push({ type: 'delivered', key, handedOver })
         break
+      }
       case 'turn.waits':
         note(key, { kind: 'notice', text: goesOnAt(event.until) })
         break
