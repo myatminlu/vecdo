@@ -24,6 +24,12 @@ test('the keys of the app, with ⌘ on a Mac and Ctrl elsewhere, also with a Bur
   expect(shortcutOf(press('3', 'Digit3'), true)).toEqual({ tab: 3 })
   expect(shortcutOf(press('{', 'BracketLeft', { shiftKey: true }), true)).toBe('previousTab')
   expect(shortcutOf(press('}', 'BracketRight', { shiftKey: true }), true)).toBe('nextTab')
+  // ⇧⌘Return puts the panel over the whole window and back, Ctrl+Shift+Enter elsewhere; Return alone is the composer's.
+  expect(shortcutOf(press('Enter', 'Enter', { shiftKey: true }), true)).toBe('whole')
+  expect(shortcutOf(press('Enter', 'NumpadEnter', { shiftKey: true }), true)).toBe('whole')
+  expect(shortcutOf(press('Enter', 'Enter', { shiftKey: true, metaKey: false, ctrlKey: true }), false)).toBe('whole')
+  expect(shortcutOf(press('Enter', 'Enter'), true)).toBeNull()
+  expect(shortcutOf(press('Enter', 'Enter', { shiftKey: true, metaKey: false }), true)).toBeNull()
   // The panel has ⇧⌘D, and Option is not ours.
   expect(shortcutOf(press('d', 'KeyD', { shiftKey: true }), true)).toBeNull()
   expect(shortcutOf(press('n', 'KeyN', { altKey: true }), true)).toBeNull()

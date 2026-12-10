@@ -16,6 +16,8 @@ export type Shortcut =
   | 'latest'
   /** Settings, Keyboard shortcuts: all of them. */
   | 'shortcuts'
+  /** The panel over the whole window, and back beside the chat. */
+  | 'whole'
   | { tab: number }
 
 /** What a key press does, or `null`. By the place of a key too, for a keyboard that writes another script, like Burmese. */
@@ -24,6 +26,7 @@ export function shortcutOf(event: KeyPress, mac: boolean): Shortcut | null {
   if (!command || event.altKey) return null
   const is = (letter: string) => event.key.toLowerCase() === letter || event.code === `Key${letter.toUpperCase()}`
   if (event.shiftKey) {
+    if (event.code === 'Enter' || event.code === 'NumpadEnter' || event.key === 'Enter') return 'whole'
     if (event.code === 'BracketLeft' || event.key === '{') return 'previousTab'
     if (event.code === 'BracketRight' || event.key === '}') return 'nextTab'
     return null
@@ -58,6 +61,8 @@ export const SHORTCUTS: { name: string; keys: string }[] = [
   { name: 'Changes', keys: '⇧⌘D' },
   { name: 'Files', keys: '⇧⌘F' },
   { name: 'Terminal', keys: '⌘J' },
+  { name: 'The panel over the whole window, and back', keys: '⇧⌘↩' },
+  { name: 'Back to the chat from the whole window', keys: 'Esc' },
   { name: 'The keys of what is on the screen', keys: 'Hold ⌘' },
   { name: 'All keyboard shortcuts, this page', keys: '⌘/' },
 ]
