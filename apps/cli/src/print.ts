@@ -532,6 +532,8 @@ export class Transcript {
   #statusShown = false
   #cost = 0
   readonly #titles = new Map<string, string>()
+  /** The skills that the answer of now has used, which show once each. */
+  readonly #skills = new Set<string>()
 
   constructor(accounts: Account[]) {
     this.#accounts = new Map(accounts.map((account) => [account.id, account]))
@@ -545,6 +547,7 @@ export class Transcript {
         break
       case 'turn.started':
         this.#cost = 0
+        this.#skills.clear()
         this.#line(
           `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
         )
@@ -561,6 +564,12 @@ export class Transcript {
       }
       case 'tool.finished':
         if (!event.ok) this.#line(dim(`  ${warn('failed')} ${this.#titles.get(event.id) ?? ''}`))
+        break
+      case 'skill.used':
+        this.#titles.set(event.id, `Skill activated: ${event.name}`)
+        if (this.#skills.has(event.name)) break
+        this.#skills.add(event.name)
+        this.#line(dim(`  ✦ Skill activated: ${event.name}`))
         break
       case 'message.added':
         this.#line(
