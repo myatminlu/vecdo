@@ -765,14 +765,16 @@ export class Runner {
       const { facts, isFull } = this.#context.learn(workspaceId)
       const things = facts.length === 1 ? 'one thing' : `${facts.length} things`
       if (facts.length) this.#notice(turn, `Remembered ${things} for ${place}:\n- ${facts.join('\n- ')}`)
-      if (isFull) this.#notice(turn, `The memory of ${place} is full. Shorten it, so that more can be remembered.`)
+      if (isFull)
+        this.#notice(turn, `The memory of ${place} is full. Shorten it, so that more can be remembered.`, true)
     } catch (error) {
       this.#notice(turn, `Nothing could be added to the memory of ${place}: ${(error as Error).message}`)
     }
   }
 
-  #notice(turn: Turn, text: string): void {
-    this.#store.append(turn, { type: 'notice', text })
+  /** A note for the user in the chat. `needsYou`: it asks them to act, so that the chat shows it open. */
+  #notice(turn: Turn, text: string, needsYou = false): void {
+    this.#store.append(turn, { type: 'notice', text, ...(needsYou ? { needsYou } : {}) })
   }
 
   /** Tells the user that what they pasted, like a login for testing, is kept from other agents and reviewers. */

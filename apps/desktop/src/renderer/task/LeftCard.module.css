@@ -1,0 +1,225 @@
+/*
+ * What only the user can decide or do, open at once in the chat, never folded: a light card in the colour of what waits
+ * for them, like "!" in the status of an answer, never Ember. Once the user wrote after it, it is quiet like the rest.
+ * Its words are as large as the chat, so that Burmese reads as well as the messages.
+ */
+.card {
+  --tone: var(--text-soft);
+  --rule: var(--line-soft);
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 10px 0 2px;
+  padding: 12px 16px 13px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.open {
+  composes: card;
+  --tone: var(--status-decide);
+  --rule: color-mix(in srgb, var(--line-waiting) 55%, transparent);
+  border-color: var(--line-waiting);
+  background: color-mix(in srgb, var(--status-decide) 6%, var(--bg-raised));
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--tone);
+}
+
+.mark svg {
+  width: 16px;
+  height: 16px;
+}
+
+.title {
+  composes: uiStrong from "../type.module.css";
+  color: var(--tone);
+}
+
+.from {
+  composes: meta quiet from "../type.module.css";
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.items {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item + .item {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+}
+
+/* What is left, with its number when there are several, and Reply where the agent named it in its status. */
+.what {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.number {
+  composes: meta from "../type.module.css";
+  flex: none;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-control);
+  color: var(--text-soft);
+  font-weight: 600;
+  text-align: center;
+}
+
+.whatText {
+  flex: 1;
+  min-width: 0;
+  font: 600 var(--chat-size) / var(--chat-line) var(--font-ui);
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+/* Reply, like in the status of an answer; grey when pointed at, as everywhere. */
+.reply {
+  composes: meta main from "../type.module.css";
+  flex: none;
+  align-self: center;
+  padding: 1px 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 6px;
+  background: var(--bg-control);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.reply:hover {
+  background: var(--line-card);
+}
+
+.reply:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+/* Why it is theirs, the Decider's answer and the options: a label beside each, on the line of its first words. */
+.facts {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 6px;
+  align-items: baseline;
+  margin: 6px 0 0;
+}
+
+.label {
+  composes: meta quiet from "../type.module.css";
+}
+
+.value {
+  min-width: 0;
+  margin: 0;
+  font: 400 var(--chat-size) / var(--chat-line) var(--font-ui);
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.answer {
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.sure,
+.badge {
+  composes: meta from "../type.module.css";
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-control);
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.reason {
+  display: block;
+}
+
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.optionLabel {
+  color: var(--text-main);
+  font-weight: 500;
+}
+
+.means::before {
+  content: " — ";
+  color: var(--text-quiet);
+}
+
+/* What happens next, under everything, for the whole card. */
+.next {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: baseline;
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--rule);
+}
+
+.nextText {
+  min-width: 0;
+  font: 400 var(--chat-size) / var(--chat-line) var(--font-ui);
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+/* A note that asks the user to act: its words alone. */
+.words {
+  margin: 0;
+  font: 400 var(--chat-size) / var(--chat-line) var(--font-ui);
+  color: var(--text-main);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* In a narrow chat, each label above its words. */
+@container (max-width: 480px) {
+  .facts,
+  .next {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0;
+  }
+
+  .value + .label {
+    margin-top: 6px;
+  }
+}

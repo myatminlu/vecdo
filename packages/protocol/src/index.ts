@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { LeftOption, LeftToYou } from './left.ts'
 import { TIME_OF_DAY } from './schedule.ts'
 
 export const APP = { name: 'Vecdo', id: 'vecdo' } as const
@@ -156,8 +157,15 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // What the CLI used since the last event of this kind: its tokens, and what that would cost at API prices as the CLI
   // estimates it, `null` when it does not say. Kept for the usage, never shown in the chat.
   z.object({ type: z.literal('usage'), tokens: Tokens, usd: z.number().min(0).nullable() }),
-  // Something the user should know, while the work goes on.
-  z.object({ type: z.literal('notice'), text: z.string() }),
+  // Something the user should know, while the work goes on. What only they can decide or do is shown open, in the
+  // colour of what waits for them: `left`, what the Decider leaves to them, with everything they need to decide, or
+  // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words.
+  z.object({
+    type: z.literal('notice'),
+    text: z.string(),
+    left: LeftToYou.optional(),
+    needsYou: z.literal(true).optional(),
+  }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),
   // How full the context window of the model is now. `windowTokens` is `null` when the CLI does not say its size.
@@ -874,6 +882,10 @@ export const DeciderItem = z.object({
   /** What the user answered to it, and whether that is the same. `null` when they did not answer it. */
   user: z.string().nullable(),
   agreed: z.boolean().nullable(),
+  /** The choices the user has, with what each means. Older engines do not say them. */
+  options: z.array(LeftOption).optional(),
+  /** The point of the agent's status that it is, which Reply answers. Older engines do not say it. */
+  point: z.string().nullable().optional(),
 })
 export type DeciderItem = z.infer<typeof DeciderItem>
 
@@ -2686,5 +2698,6 @@ export class RequestError extends Error {
   }
 }
 
+export * from './left.ts'
 export * from './schedule.ts'
 export * from './status.ts'

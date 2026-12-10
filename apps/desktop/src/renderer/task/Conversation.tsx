@@ -27,6 +27,7 @@ import type { Member } from '../shell/lead.ts'
 import { ChipWords, named } from './ChipWords.tsx'
 import styles from './Conversation.module.css'
 import type { FamilyLine } from './family.ts'
+import { LeftCard } from './LeftCard.tsx'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
 import type { Locator } from './paths.ts'
@@ -248,6 +249,10 @@ export function Conversation({
               return <MemberLine key={block.key} line={block.line} onArtifact={onArtifact} onQuestion={onQuestion} />
             case 'split':
               return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
+            case 'left':
+              return (
+                <LeftCard key={block.key} left={block.left} text={block.text} open={block.open} onReply={onReply} />
+              )
             case 'worked':
               return (
                 <p key={block.key} className={styles.ended}>

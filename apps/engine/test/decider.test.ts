@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type AgentEvent, type ChatEvent, DECIDER_DEFAULTS, type DeciderRun, type Decision } from '@vecdo/protocol'
+import {
+  type AgentEvent,
+  type ChatEvent,
+  DECIDER_DEFAULTS,
+  type DeciderRun,
+  type Decision,
+  type LeftToYou,
+  leftText,
+} from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -11,6 +19,7 @@ import {
   DECIDER_CHALLENGE_INSTRUCTIONS,
   DECIDER_INSTRUCTIONS,
   DECIDER_SKEPTIC_INSTRUCTIONS,
+  LEFT_QUESTION_NEXT,
   readDecider,
 } from '../src/instructions.ts'
 import { addAccount, collect, connect, isEnd, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
@@ -171,6 +180,10 @@ async function setup() {
 const notices = (events: ChatEvent[]) =>
   events.flatMap(({ event }) => (event.type === 'notice' && event.text.startsWith('The Decider') ? [event.text] : []))
 
+/** What the Decider left to the user, which the chat shows open, with its words. */
+const lefts = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (event.type === 'notice' && event.left ? [{ ...event.left, text: event.text }] : []))
+
 test('off at first: nobody but the user answers', async () => {
   const { client, ask, runs, answer, end } = await setup()
   expect((await client.request('settings.get', {})).decider).toEqual(DECIDER_DEFAULTS)
@@ -237,8 +250,33 @@ test('turned on, it answers by its own judgment, and leaves to the user what the
     status: 'advised',
     leftToUser: 'you asked to choose the test runner yourself.',
   })
-  expect(notices(events).at(-1)).toBe(
-    'The Decider would answer: Vitest. Vitest is the default now and the project has no tests yet. It leaves this to you: you asked to choose the test runner yourself.',
+  // Everything the user needs to decide, at once: why it is theirs, its own answer with its reasons, the options with
+  // what each means, and what happens next.
+  const left: LeftToYou = {
+    items: [
+      {
+        ...{ what: 'Which test runner?', why: 'you asked to choose the test runner yourself.', leaning: 'Vitest' },
+        ...{ reason: 'Vitest is the default now and the project has no tests yet.', sure: 90, point: null },
+        options: [
+          { label: 'Vitest', means: 'The new default', leaning: true },
+          { label: 'Jest', means: '' },
+        ],
+      },
+    ],
+    next: LEFT_QUESTION_NEXT,
+    decisionId: second.id,
+  }
+  expect(lefts(events).at(-1)).toEqual({ ...left, text: leftText(left) })
+  expect(leftText(left)).toBe(
+    [
+      'Left to you: Which test runner?',
+      'Why it is yours: you asked to choose the test runner yourself.',
+      'The Decider would answer: Vitest, 90% sure. Vitest is the default now and the project has no tests yet.',
+      'Options:',
+      "- Vitest: The new default (the Decider's answer)",
+      '- Jest',
+      'Next: The agent waits for your answer to its question below.',
+    ].join('\n'),
   )
   expect(latest().find(({ id }) => id === second.id)).toMatchObject({ status: 'waiting', deciding: false })
   await answer(second.id, 'Jest')

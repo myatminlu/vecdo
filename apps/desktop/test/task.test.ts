@@ -1,5 +1,5 @@
-import type { ChatEvent, Decision, TurnEvent } from '@vecdo/protocol'
-import { goesOnAt, PERMISSION } from '@vecdo/protocol'
+import type { ChatEvent, Decision, LeftToYou, TurnEvent } from '@vecdo/protocol'
+import { goesOnAt, leftText, OLD_LEFT, PERMISSION } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { draftsOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
 import { ownCommand } from '../src/renderer/composer/commands.ts'
@@ -498,4 +498,69 @@ test('a merge of the Decider is one card where it began, which shows how it is n
   expect(cards[0]).toMatchObject({ key: '4', runId, merge: { state: 'merged', method: 'merge' } })
   // Where it began: right after the end of the turn, before the checks it ran.
   expect(blocks.map(({ type }) => type)).toEqual(['user', 'text', 'worked', 'merge', 'activity'])
+})
+
+test('what is left to the user shows open with all of it, and quiet once they wrote after it or answered', () => {
+  const left: LeftToYou = {
+    items: [
+      {
+        ...{
+          what: 'Merge PR #12 into dev',
+          why: 'merging is yours.',
+          leaning: 'yes',
+          reason: 'It is green.',
+          sure: 90,
+        },
+        ...{ options: [{ label: 'yes', means: 'It is merged.', leaning: true }], point: 'Merge PR #12 into dev?' },
+      },
+    ],
+    next: 'The task waits for your reply in the chat, and the agent goes on with it.',
+    decisionId: null,
+  }
+  const question = crypto.randomUUID()
+  const asked: LeftToYou = { ...left, decisionId: question }
+  const lefts = (blocks: Block[]) => blocks.flatMap((block) => (block.type === 'left' ? [block] : []))
+  const first = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
+      { type: 'text.delta', text: 'Done.' },
+      { type: 'turn.finished' },
+      { type: 'notice', text: leftText(left), left },
+      { type: 'notice', text: 'The Decider went on 10 times in a row, so it waits for you now.', needsYou: true },
+      { type: 'notice', text: `${OLD_LEFT}- Merge PR #12 into dev: it would answer "yes", but merging is yours.` },
+      { type: 'notice', text: 'Remembered one thing for this project:\n- It uses pnpm' },
+    ),
+  )
+  // Everything for the user, also from older engines, and never as a note that folds; what only informs stays a note.
+  expect(lefts(first).map(({ left: shown, open }) => [shown, open])).toEqual([
+    [left, true],
+    [null, true],
+    [null, true],
+  ])
+  expect(first.filter((block) => block.type === 'note')).toHaveLength(1)
+  // The event's own object, so that the card is drawn again only when it changes.
+  const notice = { type: 'notice', text: leftText(left), left } as const
+  const twice = events({ type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' }, notice)
+  expect(lefts(transcript(twice))[0]?.left).toBe(lefts(transcript(twice))[0]?.left)
+
+  const replied = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
+      { type: 'turn.finished' },
+      { type: 'notice', text: leftText(left), left },
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Merge PR #12 into dev? — yes' },
+      { type: 'decision.asked', decisionId: question, title: 'Which runner?' },
+      { type: 'notice', text: leftText(asked), left: asked },
+    ),
+  )
+  expect(lefts(replied).map(({ open }) => open)).toEqual([false, true])
+  const answered = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
+      { type: 'decision.asked', decisionId: question, title: 'Which runner?' },
+      { type: 'notice', text: leftText(asked), left: asked },
+      { type: 'decision.answered', decisionId: question, answer: 'Vitest' },
+    ),
+  )
+  expect(lefts(answered).map(({ open }) => open)).toEqual([false])
 })

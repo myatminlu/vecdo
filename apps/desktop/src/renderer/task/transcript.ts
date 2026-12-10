@@ -4,8 +4,10 @@ import {
   type Attachment,
   type ChatEvent,
   type DeciderMerge,
+  forUser,
   goesOnAt,
   type Job,
+  type LeftToYou,
   type News,
   type SharedFolder,
   type TextChip,
@@ -96,6 +98,12 @@ export type Block =
   | { type: 'member'; key: string; line: FamilyLine }
   /** In a main chat: the tasks it split off at one time, with how each one is now. */
   | { type: 'split'; key: string; members: Member[] }
+  /**
+   * What only the user can decide or do, shown open with everything they need, never folded: `left`, what the Decider
+   * leaves to them, or `null` for a note that asks them to act, whose `text` says it. `open` while nothing came from the
+   * user after it, and its question waits.
+   */
+  | { type: 'left'; key: string; left: LeftToYou | null; text: string; open: boolean }
   /** Message / Note: a quiet line from Vecdo. */
   | {
       type: 'note'
@@ -231,7 +239,9 @@ export function transcript(events: ChatEvent[]): Block[] {
         note(key, { kind: 'switched', from: event.from, to: event.to, at })
         break
       case 'notice':
-        note(key, { kind: 'notice', text: event.text })
+        if (forUser(event)) {
+          blocks.push({ type: 'left', key, left: event.left ?? null, text: event.text, open: true })
+        } else note(key, { kind: 'notice', text: event.text })
         break
       case 'artifact':
         blocks.push({ type: 'artifact', key, name: event.name, title: event.title, kind: event.kind })
@@ -264,6 +274,15 @@ export function transcript(events: ChatEvent[]): Block[] {
         // session.started, cost and context.updated show nowhere in the chat.
         break
     }
+  }
+  // What was left to the user is theirs no more once they wrote after it, or answered its question.
+  let wrote = false
+  for (const block of blocks.toReversed()) {
+    if (block.type === 'user') wrote = true
+    if (block.type !== 'left') continue
+    const decisionId = block.left?.decisionId
+    block.open =
+      !wrote && !(decisionId && blocks.some((other) => other.type === 'answer' && other.decisionId === decisionId))
   }
   return blocks
 }
