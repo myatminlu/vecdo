@@ -442,9 +442,13 @@ export class Hub {
         `The skill ${name} is added for every project. Every agent of every account has it from its next message.`,
       )
     } catch (error) {
-      return failure(error instanceof Error ? error.message : String(error))
+      // In Vecdo's own words: what the system said, with its paths, goes to the log.
+      if (!(error instanceof Error && 'syscall' in error))
+        return failure(error instanceof Error ? error.message : String(error))
+      console.error('A skill of an agent could not be added', error)
+      return failure('The skill could not be added: Vecdo could not copy it into ~/.agents/skills')
     } finally {
-      installer.unstage(id)
+      await installer.unstage(id)
     }
   }
 

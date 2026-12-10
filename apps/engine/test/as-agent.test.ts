@@ -2,17 +2,27 @@ import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import { expect, test } from 'vitest'
-import { copyAsAgent, isElsewhere, notPlainFolder, readFileItself, sameAsAgent } from '../src/as-agent.ts'
+import { expect, onTestFinished, test } from 'vitest'
+import {
+  copyAsAgent,
+  copyFolder,
+  isElsewhere,
+  notPlainFolder,
+  readFileItself,
+  removeItself,
+  sameAsAgent,
+} from '../src/as-agent.ts'
 import { type Guard, hostGuard, keepPrivate, keepUnreadable, macGuard, NoGuard } from '../src/guard.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -46,7 +56,7 @@ onMac(
     keepUnreadable(key)
     keepPrivate(join(data, 'accounts'))
     const copy = (from: string, name: string, most?: number) =>
-      copyAsAgent(macGuard, 'file', from, join(into, name), into, most)
+      copyAsAgent(macGuard, 'file', from, join(into, name), into, { bytes: most })
     expect(await copy(join(work, 'report.txt'), 'report.txt')).toBe('copied')
     expect(readFileSync(join(into, 'report.txt'), 'utf8')).toBe('made by the agent')
     expect(await copy(key, 'key.json')).toBe('closed')
@@ -131,7 +141,7 @@ test('only a computer without a guard copies without one: a guard that fails for
     expect(await copyAsAgent(guard, 'file', join(work, 'gone.txt'), join(into, `${name}-gone.txt`), into)).toBe(
       'missing',
     )
-    expect(await copyAsAgent(guard, 'file', report, join(into, `${name}-large.txt`), into, 3)).toBe('large')
+    expect(await copyAsAgent(guard, 'file', report, join(into, `${name}-large.txt`), into, { bytes: 3 })).toBe('large')
   }
   if (process.platform !== 'darwin') {
     // Where this computer has no guard, its guard throws exactly that.
@@ -142,7 +152,7 @@ test('only a computer without a guard copies without one: a guard that fails for
   expect(await copyAsAgent(same, 'file', report, join(into, 'd.txt'), into)).toBe('copied')
   expect(readFileSync(join(into, 'd.txt'), 'utf8')).toBe('made by the agent')
   expect(await copyAsAgent(same, 'file', join(work, 'gone.txt'), join(into, 'e.txt'), into)).toBe('missing')
-  expect(await copyAsAgent(same, 'file', report, join(into, 'f.txt'), into, 3)).toBe('large')
+  expect(await copyAsAgent(same, 'file', report, join(into, 'f.txt'), into, { bytes: 3 })).toBe('large')
   expect(await copyAsAgent(same, 'folder', join(work, 'skill'), join(into, 'g'), into)).toBe('copied')
 })
 
@@ -183,12 +193,39 @@ onMac('a folder of submodules that cannot be read does not keep the guard from b
   }
 })
 
+onMac(
+  'a link named .git that leads to itself does not keep the guard from being made, and the git folder stays closed',
+  () => {
+    const { work } = places()
+    // The git folder of a project, which every task of it may write in, like for its commits.
+    const git = join(work, '.git')
+    mkdirSync(join(git, 'objects'), { recursive: true })
+    mkdirSync(join(git, 'hooks'))
+    writeFileSync(join(git, 'HEAD'), 'ref: refs/heads/main\n')
+    writeFileSync(join(git, 'config'), '[core]\n')
+    // What an agent can do there: ln -s .git "$(git rev-parse --git-common-dir)/.git"
+    symlinkSync('.git', join(git, '.git'))
+    expect(() => statSync(join(git, '.git'))).toThrow('ELOOP')
+    const seen = (path: string) => path.replace(/^\/var\//, '/private/var/')
+    const profile = macGuard(['/usr/bin/true'], [git]).join(' ')
+    // What starts programs later stays closed, and so does the link itself.
+    for (const closed of ['config', 'hooks', '.git']) expect(profile).toContain(`"${seen(join(git, closed))}"`)
+    // And the same for the folder of the task above it.
+    expect(() => macGuard(['/usr/bin/true'], [work, git])).not.toThrow()
+  },
+)
+
 test('a folder is plain when it is a folder itself with only folders and files in it, and not more than it may hold', () => {
   const { work } = places()
   const folder = join(work, 'skill')
   const most = { files: 10, bytes: 1_000 }
   expect(notPlainFolder(folder, most)).toBeNull()
-  expect(notPlainFolder(folder, { files: 1, bytes: 1_000 })).toBe('it has more than 1 files')
+  // Folders count like files: SKILL.md, more and more/notes.md are three.
+  expect(notPlainFolder(folder, { files: 3, bytes: 1_000 })).toBeNull()
+  expect(notPlainFolder(folder, { files: 2, bytes: 1_000 })).toBe('it has more than 2 files and folders')
+  for (let n = 0; n < 5; n++) mkdirSync(join(folder, 'more', `empty-${n}`))
+  expect(notPlainFolder(folder, { files: 7, bytes: 1_000 })).toBe('it has more than 7 files and folders')
+  for (let n = 0; n < 5; n++) rmSync(join(folder, 'more', `empty-${n}`), { recursive: true })
   expect(notPlainFolder(folder, { files: 10, bytes: 5 })).toBe('it is too large')
   expect(notPlainFolder(join(work, 'report.txt'), most)).toBe('it is no folder')
   expect(notPlainFolder(join(work, 'gone'), most)).toBe('it is no folder')
@@ -201,6 +238,117 @@ test('a folder is plain when it is a folder itself with only folders and files i
   execFileSync('mkfifo', [join(folder, 'more', 'pipe')])
   expect(notPlainFolder(folder, most)).toBe('it has something that is no file')
 })
+
+const mode = (path: string) => lstatSync(path).mode & 0o777
+const notOnWindows = test.skipIf(process.platform === 'win32')
+
+// A copy with the modes of the agent's folder could not be removed again, and the engine did not start any more.
+notOnWindows(
+  "the copy of a folder is made anew: its folders can be changed, its files are the user's, and it holds no more than it may",
+  async () => {
+    const { work, into } = places()
+    const skill = join(work, 'skill')
+    writeFileSync(join(skill, 'run.sh'), '#!/bin/sh\n', { mode: 0o755 })
+    writeFileSync(join(skill, 'open.md'), 'For all', { mode: 0o666 })
+    mkdirSync(join(skill, 'ref'))
+    writeFileSync(join(skill, 'ref', 'a.md'), 'hi')
+    // As an agent can leave them: a folder that may not be changed, and one that may not even be read by others.
+    chmodSync(join(skill, 'ref'), 0o500)
+    chmodSync(join(skill, 'more'), 0o755)
+    onTestFinished(() => chmodSync(join(skill, 'ref'), 0o700))
+    const same: Guard = (command) => command
+    const copies = {
+      'in the guard': () => copyAsAgent(same, 'folder', skill, join(into, 'in the guard'), into),
+      'without a guard': () => copyAsAgent(null, 'folder', skill, join(into, 'without a guard'), into),
+      'by the engine': () => copyFolder(skill, join(into, 'by the engine')),
+    }
+    for (const [name, copy] of Object.entries(copies)) {
+      expect(await copy(), name).toBe('copied')
+      const copied = join(into, name)
+      expect(readdirSync(copied).toSorted()).toEqual(['SKILL.md', 'more', 'open.md', 'ref', 'run.sh'])
+      expect(readFileSync(join(copied, 'ref', 'a.md'), 'utf8')).toBe('hi')
+      for (const folder of ['', 'ref', 'more']) expect(mode(join(copied, folder)), `${name}/${folder}`).toBe(0o700)
+      // A file runs when it ran before, and is the user's alone.
+      expect(mode(join(copied, 'run.sh'))).toBe(0o700)
+      for (const file of ['SKILL.md', 'open.md', join('ref', 'a.md')]) expect(mode(join(copied, file))).toBe(0o600)
+      // So it is removed like any folder.
+      rmSync(copied, { recursive: true })
+    }
+
+    // SKILL.md, more, more/notes.md, open.md, ref, ref/a.md and run.sh are seven, with 65 bytes: not one more of
+    // either, and the copy ends where there is more, not after it.
+    const bytes = ['SKILL.md', 'more/notes.md', 'open.md', 'ref/a.md', 'run.sh']
+      .map((file) => statSync(join(skill, file)).size)
+      .reduce((sum, size) => sum + size, 0)
+    const most = (files: number, size: number, name: string) =>
+      copyAsAgent(same, 'folder', skill, join(into, name), into, { files, bytes: size })
+    expect(await most(7, bytes, 'fits')).toBe('copied')
+    expect(await most(6, bytes, 'files')).toBe('large')
+    expect(await most(7, bytes - 1, 'bytes')).toBe('large')
+    expect(await copyFolder(skill, join(into, 'engine'), { files: 6 })).toBe('large')
+    mkdirSync(join(skill, 'more', 'deep'))
+    for (let n = 0; n < 40; n++) mkdirSync(join(skill, 'more', 'deep', `empty-${n}`))
+    expect(await most(20, bytes, 'folders')).toBe('large')
+    expect(readdirSync(join(into, 'folders')).length).toBeLessThan(21)
+  },
+)
+
+notOnWindows(
+  'what the engine made is removed whatever was done to it, never through a link, and what cannot go stops nothing',
+  async () => {
+    const { work, into } = places()
+    // What a link in the folder leads to: a folder that may not be changed, with a file in it.
+    const victim = join(work, 'victim')
+    mkdirSync(victim)
+    writeFileSync(join(victim, 'kept.txt'), 'of the user')
+    chmodSync(victim, 0o500)
+    onTestFinished(() => chmodSync(victim, 0o700))
+    const left = join(into, 'left')
+    mkdirSync(join(left, 'closed', 'deeper'), { recursive: true })
+    mkdirSync(join(left, 'unread'))
+    writeFileSync(join(left, 'closed', 'deeper', 'a.md'), 'x')
+    writeFileSync(join(left, 'unread', 'b.md'), 'x')
+    symlinkSync(victim, join(left, 'link'))
+    symlinkSync(join(victim, 'kept.txt'), join(left, 'closed', 'file-link'))
+    const locked = [join(left, 'closed', 'locked.md'), join(left, 'closed', 'deeper')]
+    writeFileSync(join(left, 'closed', 'locked.md'), 'x')
+    chmodSync(join(left, 'closed', 'deeper'), 0o500)
+    // Locked, like with "chflags uchg": neither the file nor what is in the folder can be removed, nor its mode changed.
+    if (process.platform === 'darwin') for (const path of locked) execFileSync('/usr/bin/chflags', ['uchg', path])
+    chmodSync(join(left, 'closed'), 0o500)
+    chmodSync(join(left, 'unread'), 0o000)
+    // Whatever happens below, the folder of the test goes at its end.
+    onTestFinished(() => {
+      if (!existsSync(left)) return
+      const unlock = () => process.platform === 'darwin' && execFileSync('/usr/bin/chflags', ['-R', 'nouchg', left])
+      for (const step of [unlock, () => execFileSync('/bin/chmod', ['-R', 'u+rwx', left]), unlock]) {
+        try {
+          step()
+        } catch {
+          // The next step opens what this one could not reach.
+        }
+      }
+    })
+    // Root, like in a container, removes it anyway.
+    const root = process.getuid?.() === 0
+    if (!root) expect(() => rmSync(left, { recursive: true, force: true })).toThrow()
+    expect(await removeItself(left)).toBe(true)
+    expect(existsSync(left)).toBe(false)
+    // The folder behind the link is as it was.
+    expect(mode(victim)).toBe(0o500)
+    expect(readFileSync(join(victim, 'kept.txt'), 'utf8')).toBe('of the user')
+    // A link itself goes, not what it leads to; and nothing there is fine.
+    symlinkSync(victim, join(into, 'only-a-link'))
+    expect(await removeItself(join(into, 'only-a-link'))).toBe(true)
+    expect(readdirSync(victim)).toEqual(['kept.txt'])
+    expect(await removeItself(join(into, 'never-there'))).toBe(true)
+    // What cannot be removed at all, like in a folder that may not be changed, is said, never thrown.
+    if (root) return
+    const stuck = join(victim, 'kept.txt')
+    expect(await removeItself(stuck)).toBe(false)
+    expect(readFileSync(stuck, 'utf8')).toBe('of the user')
+  },
+)
 
 onMac(
   'two files are compared in the data guard, so that the engine does not even compare what is closed to agents',

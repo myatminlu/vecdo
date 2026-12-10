@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import {
   existsSync,
   lstatSync,
@@ -18,7 +19,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 import { type FoundSkill, RequestError, type SkillOrigin, type SkillSource } from '@vecdo/protocol'
-import { copyAsAgent, copyFolder, notPlainFolder, readFileItself } from './as-agent.ts'
+import { copyAsAgent, copyFolder, type Most, notPlainFolder, readFileItself, removeItself } from './as-agent.ts'
 import type { Guard } from './guard.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
@@ -30,6 +31,9 @@ import type { Store } from './store.ts'
 /** What a .skill or .zip may hold at most, unpacked, so that a file cannot fill the disk. */
 const MAX_UNPACKED = 20 * 1024 * 1024
 const MAX_FILES = 2_000
+/** The same for a folder that an agent named: its files and folders, and their bytes. */
+const OF_AN_AGENT = { files: MAX_FILES, bytes: MAX_UNPACKED }
+const ANY = { files: Number.MAX_SAFE_INTEGER, bytes: Number.MAX_SAFE_INTEGER }
 /** How deep skills are looked for in a repository or folder, and how much of a SKILL.md is shown before it is added. */
 const MAX_DEPTH = 5
 const PREVIEW = 4_000
@@ -81,6 +85,8 @@ export class SkillInstaller {
   readonly #staging: string
   readonly #store: Store
   readonly #looked = new Map<string, Looked>()
+  /** The copies that `stage` made of folders of agents, by their id. */
+  readonly #staged = new Set<string>()
 
   /**
    * `user`: the folder of skills for every project, usually `~/.agents/skills`, whose parent has the list of
@@ -120,24 +126,26 @@ export class SkillInstaller {
   async stage(id: string, folder: string): Promise<string> {
     const root = join(this.#staging, basename(id))
     const copy = join(root, 'skill')
-    const refused = (why: string, code: 'not_found' | 'invalid' = 'invalid') => {
-      this.unstage(id)
+    const refused = async (why: string, code: 'not_found' | 'invalid' = 'invalid') => {
+      await this.unstage(id)
       return new RequestError(code, why)
     }
     try {
       // Folders of the engine's own, made now: one that something put there before, like a link, is not used.
-      mkdirSync(this.#staging, { recursive: true, mode: 0o700 })
-      if (!lstatSync(this.#staging).isDirectory()) throw new Error('The folder of the copies is a link')
+      this.#ownStaging()
       mkdirSync(root, { mode: 0o700 })
     } catch {
-      throw refused(`The skill in ${folder} could not be copied`)
+      throw await refused(`The skill in ${folder} could not be copied`)
     }
-    const how = await copyAsAgent(this.#guard, 'folder', folder, copy, root)
-    if (how === 'missing') throw refused(`There is no folder ${folder}`, 'not_found')
-    if (how === 'closed') throw refused(`The skill in ${folder} could not be copied: agents may not read all of it`)
-    if (how !== 'copied') throw refused(`The skill in ${folder} could not be copied`)
+    const how = await copyAsAgent(this.#guard, 'folder', folder, copy, root, OF_AN_AGENT)
+    if (how === 'missing') throw await refused(`There is no folder ${folder}`, 'not_found')
+    if (how === 'closed')
+      throw await refused(`The skill in ${folder} could not be copied: agents may not read all of it`)
+    if (how === 'large') throw await refused(`The skill in ${folder} could not be copied: ${TOO_LARGE}`)
+    if (how !== 'copied') throw await refused(`The skill in ${folder} could not be copied`)
     const why = this.#notStaged(id)
-    if (why) throw refused(`The skill in ${folder} could not be copied: ${why}`)
+    if (why) throw await refused(`The skill in ${folder} could not be copied: ${why}`)
+    this.#staged.add(id)
     return copy
   }
 
@@ -153,32 +161,62 @@ export class SkillInstaller {
   }
 
   #notStaged(id: string): string | null {
-    const copy = join(this.#staging, basename(id), 'skill')
-    const why = notPlainFolder(copy, { files: MAX_FILES, bytes: MAX_UNPACKED })
+    return this.#notOwn(join(this.#staging, basename(id), 'skill'), this.#staging, OF_AN_AGENT)
+  }
+
+  /**
+   * Why a copy that the engine made in `folder` is not one to read or to move to its place, `null` when it is: a folder
+   * itself, with only folders and files in it, where the engine made it, by where it really is: no folder on the way to
+   * it is a link.
+   */
+  #notOwn(copy: string, folder: string, most: Required<Most>): string | null {
+    const why = notPlainFolder(copy, most)
     if (why) return why
-    // Where the engine made it, by where it really is: no folder on the way to it is a link.
     try {
-      const real = join(realpathSync(this.#staging), basename(id), 'skill')
-      return lstatSync(this.#staging).isDirectory() && realpathSync(copy) === real
-        ? null
-        : 'it is not where it was made'
+      const real = join(realpathSync(folder), relative(folder, copy))
+      return lstatSync(folder).isDirectory() && realpathSync(copy) === real ? null : 'it is not where it was made'
     } catch {
       return 'it is not there'
     }
   }
 
-  /** Removes the copy that `stage` made, and what was looked at of it. */
-  unstage(id: string): void {
+  /**
+   * The folder of the copies, made when it is not there. It is the engine's own: a link in its place, which something
+   * may have put where no folder was yet, is not used.
+   */
+  #ownStaging(): string {
+    try {
+      mkdirSync(this.#staging, { recursive: true, mode: 0o700 })
+      if (lstatSync(this.#staging).isDirectory()) return this.#staging
+    } catch {
+      // Like a link to nothing: said below.
+    }
+    throw new RequestError(
+      'invalid',
+      'Vecdo cannot use its folder for copies of skills: something else is in its place',
+    )
+  }
+
+  /** Removes the copy that `stage` made, and what was looked at of it. It never fails, whatever is in the copy. */
+  async unstage(id: string): Promise<void> {
     this.#looked.delete(id)
-    rmSync(join(this.#staging, basename(id)), { recursive: true, force: true, maxRetries: 3 })
+    this.#staged.delete(id)
+    await removeItself(join(this.#staging, basename(id)))
   }
 
   /**
    * Removes what was copied, cloned or unpacked to be looked at before the engine last ended, like the copy of a skill
-   * whose question still waited: nothing of it is used again. A link in the place of the folder goes too.
+   * whose question still waited: nothing of it is used again. A link in the place of the folder goes too, and the
+   * folder is made anew, so that nothing else is put in its place later. It never fails: what cannot be removed stays,
+   * unused, and the engine starts.
    */
-  forgetStaged(): void {
-    rmSync(this.#staging, { recursive: true, force: true, maxRetries: 3 })
+  async forgetStaged(): Promise<void> {
+    await removeItself(this.#staging)
+    try {
+      this.#ownStaging()
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : error)
+    }
   }
 
   /** Looks for skills in a repository, a folder or a file. The same `id` gives what was found before. */
@@ -220,7 +258,9 @@ export class SkillInstaller {
     const looked = this.#looked.get(id)
     if (!looked) throw new RequestError('not_found', 'Look for the skills again: Vecdo was started again meanwhile')
     const into = this.folderFor(projectId)
-    mkdirSync(into, { recursive: true })
+    folderItself(into)
+    // A folder of an agent is at most as large when it is added as when it was copied to be looked at.
+    const most = this.#staged.has(id) ? OF_AN_AGENT : ANY
     const added: string[] = []
     for (const name of names) {
       const folder = looked.folders.get(name)
@@ -237,12 +277,7 @@ export class SkillInstaller {
         throw new RequestError('invalid', `There is a skill "${name}" already in ${shortHome(into)}`)
       }
       if (looked.kind === 'folder' && !copy) symlinkSync(source, target, 'dir')
-      else
-        await copyFolder(source, target).catch((error: unknown) => {
-          // Half a skill would also stand in the way of the next try.
-          rmSync(target, { recursive: true, force: true })
-          throw error
-        })
+      else await this.#put(source, target, most)
       this.#store.noteSkillOrigin(target, { kind: looked.kind, from: looked.from, addedAt: Date.now() })
       if (looked.git && !projectId)
         await this.#note(installName(name), looked.git, folder, await treeHash(looked.root, folder))
@@ -256,13 +291,15 @@ export class SkillInstaller {
     const into = this.folderFor(projectId)
     const target = join(into, name)
     const text = `---\nname: ${name}\ndescription: ${yamlText(description)}\n---\n\n${body.trim()}\n`
-    if (existsSync(target)) {
+    if (existsSync(target) || isLink(target)) {
       // Written already, like a second click: nothing more to do.
-      if (readFileSync(join(target, 'SKILL.md'), 'utf8') === text) return target
+      if (readFileItself(join(target, 'SKILL.md'), { links: true, most: SKILL_BYTES }) === text) return target
       throw new RequestError('invalid', `There is a skill "${name}" already in ${shortHome(into)}`)
     }
-    mkdirSync(target, { recursive: true })
-    writeFileSync(join(target, 'SKILL.md'), text)
+    folderItself(into)
+    // A new folder and a new file: never into what something put in their place meanwhile, like a link.
+    mkdirSync(target)
+    writeFileSync(join(target, 'SKILL.md'), text, { flag: 'wx' })
     this.#store.noteSkillOrigin(target, { kind: 'written', from: 'Vecdo', addedAt: Date.now() })
     return target
   }
@@ -283,7 +320,7 @@ export class SkillInstaller {
   async remove(path: string): Promise<void> {
     const place = this.#ownPlace(path)
     if (isLink(path)) rmSync(path)
-    else rmSync(path, { recursive: true, force: true, maxRetries: 3 })
+    else if (!(await removeItself(path))) throw new RequestError('invalid', `${shortHome(path)} could not be removed`)
     this.#store.noteSkillOrigin(path, null)
     if (place === this.#user) await this.#forget(basename(path))
   }
@@ -301,14 +338,71 @@ export class SkillInstaller {
       if (hash && hash === entry.skillFolderHash) return false
       if (!existsSync(join(clone.root, folder, 'SKILL.md')))
         throw new RequestError('not_found', `The repository has no skill at ${entry.skillPath} any more`)
-      const fresh = `${path}.new-${process.pid}`
-      await copyFolder(join(clone.root, folder), fresh)
-      rmSync(path, { recursive: true, force: true, maxRetries: 3 })
-      renameSync(fresh, path)
+      folderItself(place)
+      await this.#put(join(clone.root, folder), path, ANY, true)
       await this.#note(basename(path), { ...entryGit(entry), commit: clone.git?.commit ?? '' }, folder, hash)
       return true
     } finally {
-      rmSync(clone.root, { recursive: true, force: true, maxRetries: 3 })
+      await removeItself(clone.root)
+    }
+  }
+
+  /**
+   * Puts a copy of a folder in the place of a skill, and never writes through a link on the way. The copy is made where
+   * nothing else writes, in the folder of the engine's own copies, looked at, and then moved to its place as a whole:
+   * moving replaces nothing but an empty folder and fails otherwise, while copying file by file into the place itself
+   * would write into whatever an agent put there meanwhile, like a link to a file from which the shell of the user
+   * starts programs. On another disk than the engine's, where nothing can be moved from it, the copy is made next to
+   * its place, under a name that nobody knows before. With `replace`, the skill that is there gives way to the new one,
+   * and comes back when the new one cannot take its place.
+   */
+  async #put(source: string, target: string, most: Required<Most>, replace = false): Promise<void> {
+    const name = basename(target)
+    const into = dirname(target)
+    const failed = (why: string) => new RequestError('invalid', `The skill ${name} could not be added: ${why}`)
+    const root = join(this.#ownStaging(), `put-${randomUUID()}`)
+    mkdirSync(root, { mode: 0o700 })
+    const near = sameDisk(root, into) ? null : join(into, `.${name}.new-${randomUUID()}`)
+    const fresh = near ?? join(root, 'skill')
+    const aside = near ? join(into, `.${name}.old-${randomUUID()}`) : join(root, 'old')
+    try {
+      const how = await copyFolder(source, fresh, most)
+      if (how === 'large') throw failed(TOO_LARGE)
+      if (how !== 'copied') throw failed('Vecdo could not copy all of it')
+      const why = this.#notOwn(fresh, near ? into : this.#staging, most)
+      if (why) throw failed(why)
+      let moved = false
+      try {
+        if (replace) {
+          renameSync(target, aside)
+          moved = true
+        }
+        renameSync(fresh, target)
+      } catch (error) {
+        console.error(`The skill ${name} could not be moved to ${target}`, error)
+        // The skill that was there comes back. Only when something took its place in that moment, it cannot.
+        let back = true
+        if (moved) {
+          try {
+            renameSync(aside, target)
+          } catch {
+            back = false
+          }
+        }
+        throw failed(
+          (error as NodeJS.ErrnoException).code === 'EXDEV'
+            ? `Vecdo could not move it into ${shortHome(into)}`
+            : back
+              ? `something else is in its place in ${shortHome(into)}`
+              : `something else took its place in ${shortHome(into)} while it was updated, and the skill that was there is gone. Remove what is there and add the skill again.`,
+        )
+      }
+    } finally {
+      await removeItself(root)
+      if (near) {
+        await removeItself(near)
+        await removeItself(aside)
+      }
     }
   }
 
@@ -367,9 +461,8 @@ export class SkillInstaller {
 
   async #clone(id: string, source: string, ref: string | null = null): Promise<Looked> {
     const git = gitSource(source, ref)
-    const root = join(this.#staging, id)
+    const root = join(this.#ownStaging(), id)
     rmSync(root, { recursive: true, force: true })
-    mkdirSync(this.#staging, { recursive: true })
     const args = [
       // A skill is copied as its repository has it, also where git would change its line ends, like on Windows.
       ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.autocrlf=false'],
@@ -394,7 +487,7 @@ export class SkillInstaller {
     if (!isAbsolute(file) || !existsSync(file)) throw new RequestError('not_found', `There is no file ${file}`)
     if (!['.skill', '.zip'].includes(extname(file).toLowerCase()))
       throw new RequestError('invalid', 'Give a .skill or .zip file')
-    const root = join(this.#staging, id)
+    const root = join(this.#ownStaging(), id)
     rmSync(root, { recursive: true, force: true })
     mkdirSync(root, { recursive: true })
     unzip(readFileSync(file), root)
@@ -462,12 +555,56 @@ export class SkillInstaller {
       if (lock.version !== LOCK_VERSION) return // a list of another version is the business of npx skills
       lock.skills ??= {}
       change(lock.skills)
-      const fresh = `${path}.vecdo-${process.pid}`
-      writeFileSync(fresh, `${JSON.stringify(lock, null, 2)}\n`)
-      renameSync(fresh, path)
+      // A new file under a name that nobody knows before, and moved into place: never written through a link that
+      // something put where the list or its new version goes.
+      const fresh = `${path}.vecdo-${randomUUID()}`
+      try {
+        writeFileSync(fresh, `${JSON.stringify(lock, null, 2)}\n`, { flag: 'wx' })
+        renameSync(fresh, path)
+      } catch (error) {
+        await unlink(fresh).catch(() => {})
+        throw error
+      }
     } finally {
       await unlink(mutex).catch(() => {})
     }
+  }
+}
+
+const TOO_LARGE = `it is too large for a skill, which has at most ${MAX_FILES} files and folders and 20 MB`
+
+/**
+ * The folder where skills go, made when it is not there, as a folder itself, like the one above it, `.agents`. Where
+ * nothing is yet, an agent can put a link, to make the engine write a skill into a folder that is closed to agents, like
+ * one from which the shell of the user loads its plugins. So Vecdo adds nothing through a link there, also not through
+ * one of the user's own, which it cannot tell from the other.
+ */
+function folderItself(into: string): void {
+  const above = dirname(into)
+  mkdirSync(dirname(above), { recursive: true })
+  for (const folder of [above, into]) {
+    try {
+      mkdirSync(folder)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
+    const kind = lstatSync(folder)
+    if (kind.isDirectory()) continue
+    throw new RequestError(
+      'invalid',
+      kind.isSymbolicLink()
+        ? `${shortHome(folder)} is a link. Vecdo adds skills only into a folder itself, because a link can lead anywhere on this computer: make it a folder, or add the skill by hand where the link leads.`
+        : `${shortHome(folder)} is no folder`,
+    )
+  }
+}
+
+/** Whether two folders are on the same disk, so that a folder can be moved from one to the other as a whole. */
+function sameDisk(one: string, other: string): boolean {
+  try {
+    return statSync(one).dev === statSync(other).dev
+  } catch {
+    return false
   }
 }
 

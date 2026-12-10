@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -8,6 +9,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   truncateSync,
@@ -212,7 +214,7 @@ test('a folder of the user is linked, so that its changes count at once, and rem
 })
 
 test('a skill of a repository is copied, noted in the list of npx skills, and updated when it changed there', async () => {
-  const { client, user, lock, mine } = await setup()
+  const { client, folder, user, lock, mine } = await setup()
   const repository = temporaryRepository()
   const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args], { stdio: 'pipe' }).toString()
   skill(join(repository, 'skills', 'pdf'), 'pdf')
@@ -223,6 +225,11 @@ test('a skill of a repository is copied, noted in the list of npx skills, and up
   // An entry of npx skills stays as it is.
   mkdirSync(join(lock, '..'), { recursive: true })
   writeFileSync(lock, JSON.stringify({ version: 3, skills: { other: { source: 'a/b', sourceType: 'github' } } }))
+  // Where the new version of the list was written first, under a name that could be known before: a link there, to a
+  // file of the user, is not written through.
+  const victim = join(folder, 'of-the-user.txt')
+  writeFileSync(victim, 'of the user')
+  if (process.platform !== 'win32') symlinkSync(victim, `${lock}.vecdo-${process.pid}`)
   const id = randomUUID()
   const looked = await client.request('skill.look', { id, source: { git: `file://${repository}` } })
   expect(looked.commit).toBe(git('rev-parse', 'HEAD').trim())
@@ -253,6 +260,11 @@ test('a skill of a repository is copied, noted in the list of npx skills, and up
   expect(JSON.parse(readFileSync(lock, 'utf8')).skills.pdf.skillFolderHash).toBe(
     git('rev-parse', 'HEAD:skills/pdf').trim(),
   )
+  // The new version took the place of the old one as a whole, and nothing of either is left beside it.
+  expect(readdirSync(user)).toEqual(['pdf'])
+  expect(readFileSync(join(user, 'pdf', 'forms.md'), 'utf8')).toBe('# Forms\n')
+  expect(readdirSync(join(folder, 'data', 'skill-staging')).filter((name) => name !== id)).toEqual([])
+  expect(readFileSync(victim, 'utf8')).toBe('of the user')
   await client.request('skill.remove', { path })
   expect(JSON.parse(readFileSync(lock, 'utf8')).skills).toEqual({ other: { source: 'a/b', sourceType: 'github' } })
 })
@@ -398,7 +410,9 @@ test('a copy of a skill that is a link, or has one in it, is not read and not ad
   skill(mine, 'mine')
   // A guard whose copy leaves a link where the folder should be, like the copy of a folder that was swapped for one.
   const linking: Guard = (command) => {
-    const to = command.at(-2) ?? ''
+    // The command is Node with the script, "--", the folder, the place of its copy, and how much it may hold.
+    const to = command[5] ?? ''
+    expect(to).toContain('skill-staging')
     return [process.execPath, '-e', "require('node:fs').symlinkSync(process.argv[1], process.argv[2])", theirs, to]
   }
   const linked = installer(linking)
@@ -424,7 +438,7 @@ test('a copy of a skill that is a link, or has one in it, is not read and not ad
   rmSync(staged, { recursive: true })
   symlinkSync(theirs, staged)
   expect(() => skills.checkStaged(id)).toThrow('it is no folder')
-  skills.unstage(id)
+  await skills.unstage(id)
   expect(readdirSync(staging)).toEqual([])
   expect(() => skills.checkStaged(id)).toThrow()
 })
@@ -436,19 +450,27 @@ test("the folder of the copies is the engine's own: a link in its place is not u
   // Before the folder was first needed, something made it a link to a folder of its own.
   const planted = join(temporaryFolder(), 'in-the-workspace')
   mkdirSync(planted)
+  writeFileSync(join(planted, 'kept.txt'), 'of the agent')
   mkdirSync(join(staging, '..'), { recursive: true })
   symlinkSync(planted, staging)
   await expect(skills.stage(randomUUID(), mine)).rejects.toThrow('could not be copied')
-  expect(readdirSync(planted)).toEqual([])
-  // The start of the engine removes the link, and the copy of a question that still waited when it ended.
-  skills.forgetStaged()
-  expect(existsSync(staging)).toBe(false)
+  // Nor for a repository or a file of the user.
+  await expect(skills.look(randomUUID(), { git: `file://${temporaryRepository()}` })).rejects.toThrow(
+    'something else is in its place',
+  )
+  expect(readdirSync(planted)).toEqual(['kept.txt'])
+  // The start of the engine removes the link, and makes the folder itself, so that nothing else is put there later.
+  await skills.forgetStaged()
+  expect(lstatSync(staging).isDirectory()).toBe(true)
+  expect(readdirSync(staging)).toEqual([])
+  // And the copy of a question that still waited when it ended.
   const id = randomUUID()
   await skills.stage(id, mine)
   expect(readdirSync(staging)).toEqual([id])
-  skills.forgetStaged()
-  expect(existsSync(staging)).toBe(false)
-  expect(readdirSync(planted)).toEqual([])
+  await skills.forgetStaged()
+  expect(readdirSync(staging)).toEqual([])
+  // What the link led to still has its files.
+  expect(readdirSync(planted)).toEqual(['kept.txt'])
 })
 
 test('a folder with more than a skill may have is not copied for long, and half a copy does not stand in the way of the next try', async () => {
@@ -512,7 +534,7 @@ test.runIf(process.platform === 'darwin')(
         (error: Error) => error.message.replace(/ in \S+/, ''),
       )
       ends.set(how, (ends.get(how) ?? 0) + 1)
-      skills.unstage(id)
+      await skills.unstage(id)
     }
     swapper.kill('SIGKILL')
     // Nothing of the other account was ever where the engine reads, whichever way each try ended.
@@ -520,4 +542,199 @@ test.runIf(process.platform === 'darwin')(
     expect([...ends.values()].reduce((sum, count) => sum + count, 0)).toBe(40)
   },
   60_000,
+)
+
+const notOnWindows = test.skipIf(process.platform === 'win32')
+const mode = (path: string) => lstatSync(path).mode & 0o777
+
+// A copy with the modes of the agent's folder could not be removed, and what stayed kept the engine from starting.
+notOnWindows(
+  'a folder of an agent that may not be changed leaves no copy behind, and the engine starts whatever was left before',
+  async () => {
+    const folder = temporaryFolder()
+    const [data, user] = [join(folder, 'data'), join(folder, 'agents', 'skills')]
+    const staging = join(data, 'skill-staging')
+    const echo = echoAdapter()
+    const start = () => startEngine(data, { echo, claude: echo, codex: echo, antigravity: echo }, { userSkills: user })
+    let engine = await start()
+    onTestFinished(() => engine.close())
+    const client = await connect(engine)
+    const accountId = await addAccount(client, 'echo')
+    const { workspace, chat } = await newChat(client)
+    const events = await collect(client, chat.id)
+    client.onDecision(({ id, status }) => {
+      if (status === 'waiting') void client.request('decision.answer', { id, answer: PERMISSION.once })
+    })
+    let turns = 0
+    const say = async (text: string) => {
+      const from = events.length
+      await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text })
+      await ended(events, ++turns)
+      return textOf(events.slice(from))
+    }
+    /** A folder in the workspace with a folder in it that may not be changed, like after "chmod 500". */
+    const draft = (name: string, text: string) => {
+      const path = join(workspace.path, 'drafts', name)
+      mkdirSync(join(path, 'ref'), { recursive: true })
+      writeFileSync(join(path, 'ref', 'a.md'), 'hi')
+      writeFileSync(join(path, 'SKILL.md'), text)
+      chmodSync(join(path, 'ref'), 0o500)
+      onTestFinished(() => chmodSync(join(path, 'ref'), 0o700))
+    }
+    // Refused before any question: its copy goes all the same, and the agent hears why in Vecdo's words.
+    draft('x', 'not a skill yet')
+    expect(await say('tool add_skill {"folder": "drafts/x"}')).toBe(
+      'Failed: Its SKILL.md needs a name and a description of when to use it, in the front matter at its top',
+    )
+    expect(readdirSync(staging)).toEqual([])
+    // Added after a yes: the skill of the user has folders like any other, and Vecdo removes it again.
+    draft('release-notes', skillText('release-notes'))
+    expect(await say('tool add_skill {"folder": "drafts/release-notes"}')).toContain('The skill release-notes is added')
+    expect(readdirSync(staging)).toEqual([])
+    expect(readFileSync(join(user, 'release-notes', 'ref', 'a.md'), 'utf8')).toBe('hi')
+    expect(mode(join(user, 'release-notes', 'ref'))).toBe(0o700)
+    await client.request('skill.remove', { path: join(user, 'release-notes') })
+    expect(readdirSync(user)).toEqual([])
+
+    // What an earlier version left, or an agent made of a copy while its question waited: nothing of it keeps the
+    // engine from starting.
+    await engine.close()
+    const left = join(staging, randomUUID(), 'skill')
+    mkdirSync(join(left, 'ref'), { recursive: true })
+    writeFileSync(join(left, 'ref', 'a.md'), 'hi')
+    writeFileSync(join(left, 'SKILL.md'), 'x')
+    if (process.platform === 'darwin') execFileSync('/usr/bin/chflags', ['uchg', join(left, 'SKILL.md')])
+    chmodSync(join(left, 'ref'), 0o500)
+    chmodSync(left, 0o500)
+    engine = await start()
+    expect(readdirSync(staging)).toEqual([])
+  },
+  60_000,
+)
+
+// Copying file by file into the folder of the user's skills wrote through whatever was put there meanwhile.
+notOnWindows(
+  'a skill is never added through a link: not in the place of the folder of skills, of the skill, or of its files',
+  async () => {
+    const mine = join(temporaryFolder(), 'mine')
+    skill(mine, 'mine')
+    writeFileSync(join(mine, 'how.md'), 'How it is done')
+    // What is closed to agents, like the folder from which the shell of the user loads its plugins.
+    const closed = join(temporaryFolder(), 'closed-to-agents')
+    mkdirSync(closed)
+    writeFileSync(join(closed, 'zshrc'), '# of the user\n')
+    const untouched = () => {
+      expect(readdirSync(closed)).toEqual(['zshrc'])
+      expect(readFileSync(join(closed, 'zshrc'), 'utf8')).toBe('# of the user\n')
+    }
+    const adding = async ({ skills }: ReturnType<typeof installer>) => {
+      const id = randomUUID()
+      await skills.look(id, { folder: mine })
+      return skills.add(id, ['mine'], undefined, true)
+    }
+
+    // Where no folder of skills was yet, something made it a link to the closed folder.
+    const linked = installer(null)
+    mkdirSync(join(linked.user, '..'), { recursive: true })
+    symlinkSync(closed, linked.user)
+    await expect(adding(linked)).rejects.toThrow('skills is a link. Vecdo adds skills only into a folder itself')
+    expect(() => linked.skills.write('notes', 'When the user asks for notes', 'Write them.')).toThrow('is a link')
+    untouched()
+    // The same for the folder above it.
+    const above = installer(null)
+    const elsewhere = join(temporaryFolder(), 'elsewhere')
+    mkdirSync(join(elsewhere, 'skills'), { recursive: true })
+    symlinkSync(elsewhere, join(above.folder, 'agents'))
+    await expect(adding(above)).rejects.toThrow('agents is a link')
+    expect(readdirSync(join(elsewhere, 'skills'))).toEqual([])
+    // A link in the place of the skill itself, to the closed folder or to nothing.
+    const taken = installer(null)
+    mkdirSync(taken.user, { recursive: true })
+    symlinkSync(closed, join(taken.user, 'mine'))
+    await expect(adding(taken)).rejects.toThrow('There is a skill "mine" already')
+    rmSync(join(taken.user, 'mine'))
+    symlinkSync(join(closed, 'plugin'), join(taken.user, 'mine'))
+    await expect(adding(taken)).rejects.toThrow('There is a skill "mine" already')
+    untouched()
+    // Without any of them it is added, as folders and files of its own.
+    rmSync(join(taken.user, 'mine'))
+    expect(await adding(taken)).toEqual([join(taken.user, 'mine')])
+    expect(readdirSync(taken.user)).toEqual(['mine'])
+    expect(readdirSync(taken.staging)).toEqual([])
+
+    // While the skill is added, something puts links to the closed file in the place of its files, as fast as it can.
+    const raced = installer(null)
+    const target = join(raced.user, 'mine')
+    const plant = `const fs = require('node:fs'), path = require('node:path'); const [target, victim] = process.argv.slice(1);
+      for (;;) for (const name of ['SKILL.md', 'how.md', 'more.md']) { try { fs.symlinkSync(victim, path.join(target, name)) } catch {} }`
+    const planter = spawn(process.execPath, ['-e', plant, target, join(closed, 'zshrc')], { stdio: 'ignore' })
+    onTestFinished(() => void planter.kill('SIGKILL'))
+    for (let tries = 0; tries < 15; tries++) {
+      expect(await adding(raced)).toEqual([target])
+      // The skill came as a whole: its files are files, with what the skill has.
+      for (const name of ['SKILL.md', 'how.md']) expect(lstatSync(join(target, name)).isFile(), name).toBe(true)
+      expect(readFileSync(join(target, 'how.md'), 'utf8')).toBe('How it is done')
+      untouched()
+      // Out of the way of the links first, which still come while it is removed.
+      renameSync(target, `${target}.gone`)
+      rmSync(`${target}.gone`, { recursive: true, force: true })
+    }
+    planter.kill('SIGKILL')
+    untouched()
+  },
+  60_000,
+)
+
+// Where the folder of the user's skills is on another disk than the data of Vecdo, nothing can be moved from one to the
+// other: the copy is made next to its place then. Linux has such a disk in /dev/shm, also in a container.
+test.runIf(process.platform === 'linux' && existsSync('/dev/shm'))(
+  'on another disk than the data of Vecdo, a skill is copied next to its place and moved there, also when it is updated',
+  async () => {
+    const other = join('/dev/shm', `vecdo-${randomUUID()}`)
+    mkdirSync(other)
+    onTestFinished(() => rmSync(other, { recursive: true, force: true }))
+    const folder = temporaryFolder()
+    expect(lstatSync(other).dev).not.toBe(lstatSync(folder).dev)
+    const user = join(other, 'agents', 'skills')
+    const echo = echoAdapter()
+    const engine = await startEngine(
+      join(folder, 'data'),
+      { echo, claude: echo, codex: echo, antigravity: echo },
+      { userSkills: user },
+    )
+    onTestFinished(() => engine.close())
+    const client = await connect(engine)
+    const repository = temporaryRepository()
+    const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args], { stdio: 'pipe' }).toString()
+    skill(join(repository, 'skills', 'pdf'), 'pdf')
+    mkdirSync(join(repository, 'skills', 'pdf', 'scripts'))
+    writeFileSync(join(repository, 'skills', 'pdf', 'scripts', 'fill.sh'), '#!/bin/sh\n', { mode: 0o755 })
+    git('add', '-A')
+    git('commit', '--quiet', '-m', 'Skills')
+    const id = randomUUID()
+    await client.request('skill.look', { id, source: { git: `file://${repository}` } })
+    await client.request('skill.add', { id, names: ['pdf'] })
+    // Nothing is left beside it, and it is the user's, with a script that still runs.
+    expect(readdirSync(user)).toEqual(['pdf'])
+    expect(readFileSync(join(user, 'pdf', 'SKILL.md'), 'utf8')).toBe(skillText('pdf'))
+    expect(mode(join(user, 'pdf', 'scripts'))).toBe(0o700)
+    expect(mode(join(user, 'pdf', 'scripts', 'fill.sh'))).toBe(0o700)
+    expect(mode(join(user, 'pdf', 'SKILL.md'))).toBe(0o600)
+    // Updated: the new version takes the place of the old one.
+    writeFileSync(join(repository, 'skills', 'pdf', 'SKILL.md'), skillText('pdf', 'Read and fill PDF files.'))
+    git('commit', '--quiet', '-am', 'Better')
+    const updated = await client.request('skill.update', { path: join(user, 'pdf') })
+    expect(updated.skill.description).toBe('Read and fill PDF files.')
+    expect(readdirSync(user)).toEqual(['pdf'])
+    expect(readdirSync(join(folder, 'data', 'skill-staging')).filter((name) => name !== id)).toEqual([])
+    // And through a link in the place of the folder of skills, nothing is added there either.
+    const victim = join(folder, 'closed-to-agents')
+    mkdirSync(victim)
+    rmSync(user, { recursive: true })
+    symlinkSync(victim, user)
+    const again = randomUUID()
+    await client.request('skill.look', { id: again, source: { git: `file://${repository}` } })
+    await expect(client.request('skill.add', { id: again, names: ['pdf'] })).rejects.toThrow('is a link')
+    expect(readdirSync(victim)).toEqual([])
+  },
 )
