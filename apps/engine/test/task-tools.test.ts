@@ -425,3 +425,91 @@ test('with Full access the usual questions are answered by themselves, but delet
   expect((await answerIn(here.chat.id, PERMISSION.once)).category).toBe('push')
   await pushing
 })
+
+test('an agent keeps a password with save_secret: the chat has its name, a file of the task its value', async () => {
+  const { client, task } = await setup()
+  const here = await task('Test server')
+  const said = await here.say(
+    tool('save_secret', { name: 'test-admin', value: 'Xy7!pq9Z', note: 'the admin of the local test server' }),
+  )
+  expect(said).toMatch(/^Kept as the secret 🔑 test-admin of this task\. .*Read it from .*test-admin when you need it/s)
+  // The user wrote the tool call here, as the echo agent wants it; nothing that the agent did has the value.
+  const agent = here.events.filter(({ event }) => event.type !== 'turn.started')
+  expect(JSON.stringify(agent)).not.toContain('Xy7!pq9Z')
+  expect(here.events.find(isType('secret.saved'))?.event).toEqual({
+    ...{ type: 'secret.saved', name: 'test-admin', note: 'the admin of the local test server', by: 'agent' },
+  })
+  const [secret] = await client.request('secret.list', { chatId: here.chat.id })
+  expect(secret).toMatchObject({ chatId: here.chat.id, name: 'test-admin', by: 'agent' })
+  expect(readFileSync(secret?.path ?? '', 'utf8')).toBe('Xy7!pq9Z')
+  expect(await client.request('secret.reveal', { chatId: here.chat.id, name: 'test-admin' })).toEqual({
+    value: 'Xy7!pq9Z',
+  })
+  // The same name again replaces the value, which the user can show at once.
+  await here.say(tool('save_secret', { name: 'test-admin', value: 'New-pass-22', note: '' }))
+  expect((await client.request('secret.reveal', { chatId: here.chat.id, name: 'test-admin' })).value).toBe(
+    'New-pass-22',
+  )
+  // A sign-in of Claude is never kept, also not when the agent asks.
+  expect(await here.say(tool('save_secret', { name: 'claude', value: `sk-ant-oat01-${'Zz9'.repeat(10)}` }))).toMatch(
+    /never keeps/,
+  )
+
+  // The user gives the task one too, which its agent reads where `path` says.
+  const added = await client.request('secret.add', {
+    ...{ chatId: here.chat.id, name: 'Stripe test key', value: `rk_test_${'4eC39HqLyjWDarjtT1zdp7dc'}` },
+    note: 'for the checkout',
+  })
+  expect(added).toMatchObject({ name: 'stripe-test-key', note: 'for the checkout', by: 'user' })
+  await expect(
+    client.request('secret.add', { chatId: here.chat.id, name: 'google', value: `ya29.${'a0Af'.repeat(8)}` }),
+  ).rejects.toThrow(/never keeps/)
+  expect((await client.request('secret.list', {})).map(({ name }) => name).sort()).toEqual([
+    'stripe-test-key',
+    'test-admin',
+  ])
+  expect(await client.request('secret.remove', { chatId: here.chat.id, name: 'stripe-test-key' })).toEqual({
+    removed: true,
+  })
+  await expect(client.request('secret.reveal', { chatId: here.chat.id, name: 'stripe-test-key' })).rejects.toThrow(
+    /no such secret/,
+  )
+  // A deleted task takes its secrets along.
+  await client.request('workspace.delete', { id: here.workspace.id })
+  expect(existsSync(dirname(secret?.path ?? ''))).toBe(false)
+})
+
+test('the agent of a task reads its secrets, is told where they are, and one that only looks never is', async () => {
+  const told: { readable?: string[]; instructions: string; readOnly: boolean }[] = []
+  const echo = echoAdapter({ delayMs: 0 })
+  const adapter = {
+    ...echo,
+    run(input: Parameters<typeof echo.run>[0]) {
+      told.push(input)
+      return echo.run(input)
+    },
+  }
+  const engine = await startEngine(
+    join(temporaryFolder(), 'data'),
+    { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
+    { secrets: memorySecrets(), guard: (command: string[]) => command },
+  )
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const accountId = await addAccount(client, 'echo', 'Echo Work')
+  const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Shop' })
+  const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'Shop' })
+  const events = await collect(client, chat.id)
+  const [secret] = [
+    await client.request('secret.add', { chatId: chat.id, name: 'db', value: 'pa55-word', note: 'the local database' }),
+  ]
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: 'Go' })
+  await ended(events, 1)
+  const turn = told.find(({ readOnly }) => !readOnly)
+  expect(turn?.readable).toEqual([dirname(secret?.path ?? '')])
+  expect(turn?.instructions).toContain(`The secrets of this task are files in ${dirname(secret?.path ?? '')}`)
+  expect(turn?.instructions).toContain('There are: db (the local database).')
+  expect(turn?.instructions).not.toContain('pa55-word')
+  for (const looking of told.filter(({ readOnly }) => readOnly)) expect(looking.readable ?? []).toEqual([])
+})
