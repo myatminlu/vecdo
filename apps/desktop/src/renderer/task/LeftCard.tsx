@@ -285,7 +285,8 @@ function Things({
             {answer !== SKIPPED && <span className={styles.answer}>{answer}</span>}
           </span>
           {!decisionId && (
-            <button type="button" className={styles.change} onClick={() => setChanging(at)}>
+            // Not while the answers go: a change then would not go with them.
+            <button type="button" className={styles.change} disabled={busy} onClick={() => setChanging(at)}>
               Change
             </button>
           )}
