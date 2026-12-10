@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, statSync, truncateSync, writeFileSync } from 'node:fs'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { mkdirSync, readdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import {
   type AgentEvent,
   type ChatEvent,
@@ -17,6 +17,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { Attachments, SHOWN_BYTES } from '../src/attachments.ts'
 import { Delivery, HANDED_BYTES } from '../src/delivered.ts'
 import { startEngine } from '../src/engine.ts'
+import { type Guard, macGuard } from '../src/guard.ts'
 import type { Store } from '../src/store.ts'
 import { addAccount, collect, connect, ended, memorySecrets, temporaryFolder, temporaryRepository } from './helpers.ts'
 
@@ -36,7 +37,8 @@ type Script = (input: TurnInput, stopped: Promise<void>) => AsyncGenerator<Agent
  * An engine with the echo agent, which repeats what it is told, and uses a tool of the hub with "tool <name>
  * <arguments>". With `agent.script`, the agent does what the test says instead, once for each of its runs.
  */
-async function setup() {
+async function setup(guard: Guard = (command) => command) {
+  const data = join(temporaryFolder(), 'data')
   const echo = echoAdapter({ delayMs: 0 })
   const agent: { script: Script | null } = { script: null }
   const adapter: AgentAdapter = {
@@ -49,9 +51,9 @@ async function setup() {
     },
   }
   const engine = await startEngine(
-    join(temporaryFolder(), 'data'),
+    data,
     { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
-    { secrets: memorySecrets(), guard: (command: string[]) => command },
+    { secrets: memorySecrets(), guard },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -76,7 +78,7 @@ async function setup() {
     await ended(events, ++turns)
     return events.slice(from)
   }
-  return { client, project, workspace, events, agent, start, say }
+  return { client, project, workspace, events, agent, data, start, say }
 }
 
 test('what the agent names in its status is looked at and stored with its answer: a file, an address, a page, a folder', async () => {
@@ -128,6 +130,41 @@ test('what the agent names in its status is looked at and stored with its answer
     data: Buffer.from('%PDF-1.7 the guide').toString('base64'),
   })
 })
+
+// Agents read the kept files where they are, so a copy of the key of the engine there would open it to them.
+test.runIf(process.platform === 'darwin')(
+  'nothing that the data guard closes to agents is handed over, like the key of the engine, also behind a link',
+  async () => {
+    const { workspace, data, say } = await setup(macGuard)
+    const folder = workspace.path
+    const key = join(data, 'engine.json')
+    const login = join(data, 'accounts', 'another', 'auth.json')
+    mkdirSync(dirname(login), { recursive: true })
+    writeFileSync(login, '{"tokens":"of another account"}')
+    // The engine itself reads its key: only the guard keeps it from what agents get.
+    expect(statSync(key).isFile()).toBe(true)
+    symlinkSync(key, join(folder, 'notes.json'))
+    writeFileSync(join(folder, 'report.txt'), 'the result')
+    const turn = await say(
+      status({ items: [{ file: key }, { file: 'notes.json' }, { file: login }, { file: 'report.txt' }] }),
+    )
+    expect(delivered(turn)?.items).toMatchObject([
+      { kind: 'missing', named: key },
+      { kind: 'missing', named: 'notes.json' },
+      { kind: 'missing', named: login },
+      { kind: 'file', file: { name: 'report.txt', size: 10 }, from: join(folder, 'report.txt') },
+    ])
+    // Only the report is where agents read the kept files.
+    expect(readdirSync(join(data, 'attachments'))).toHaveLength(1)
+    // Handed over again, unchanged: compared in the guard, and kept once. The key is compared with nothing.
+    const again = await say(status({ items: [{ file: 'report.txt' }, { file: 'notes.json' }] }))
+    expect(delivered(again)?.items).toMatchObject([
+      { kind: 'file', file: { name: 'report.txt' } },
+      { kind: 'missing', named: 'notes.json' },
+    ])
+    expect(readdirSync(join(data, 'attachments'))).toHaveLength(1)
+  },
+)
 
 test('when the agent names nothing, the list is what the turn showed, and without either there is none', async () => {
   const { workspace, say } = await setup()
