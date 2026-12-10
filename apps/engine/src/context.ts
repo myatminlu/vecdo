@@ -13,7 +13,7 @@ import {
   RequestError,
   type Turn,
 } from '@vecdo/protocol'
-import { gitProgram, unguardedGit } from './guard.ts'
+import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import { makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
@@ -424,7 +424,7 @@ async function commitsBetween(cwd: string, from: Turn['head'], to: string): Prom
 async function git(cwd: string, ...args: string[]): Promise<string> {
   // Without the optional locks, so that it does not get in the way of the agent.
   const command = [...unguardedGit(cwd), '--no-optional-locks', ...args]
-  const { stdout } = await exec(gitProgram(), command, { maxBuffer: 20_000_000 })
+  const { stdout } = await exec(gitProgram(), command, { maxBuffer: 20_000_000, env: gitEnv() })
   return stdout.trimEnd()
 }
 

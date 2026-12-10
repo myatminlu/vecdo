@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
-import { isWindows, killTree } from './platform.ts'
+import { cliFolders, isWindows, killTree } from './platform.ts'
 import { jobbed } from './windows-helper.ts'
 
 const KILL_AFTER_MS = 3_000
@@ -180,12 +180,9 @@ export function findCli(name: string, chosen: string | null = null, places: stri
       throw new RequestError('not_found', `The program chosen for ${name} is not at ${chosen} any more`)
     }
   }
-  const folders = [
-    ...(process.env.PATH ?? '').split(delimiter),
-    join(homedir(), '.local', 'bin'),
-    ...(isWindows ? [] : ['/opt/homebrew/bin', '/usr/local/bin']),
-    ...places,
-  ].filter((folder) => isAbsolute(folder))
+  const folders = [...(process.env.PATH ?? '').split(delimiter), ...cliFolders(), ...places].filter((folder) =>
+    isAbsolute(folder),
+  )
   for (const folder of folders) {
     const file = join(folder, isWindows ? `${name}.exe` : name)
     try {

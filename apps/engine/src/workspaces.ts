@@ -27,7 +27,7 @@ import {
 } from '@vecdo/protocol'
 import { mediaTypeOf } from './attachments.ts'
 import { addAll, type Backups, currentTree, forgetTree, type Kept, keepPlain, US } from './backups.ts'
-import { gitProgram, isWhereItShouldBe, UNGUARDED_GIT, unguardedGit } from './guard.ts'
+import { gitEnv, gitProgram, isWhereItShouldBe, UNGUARDED_GIT, unguardedGit } from './guard.ts'
 import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
 import {
   createOwn,
@@ -147,7 +147,9 @@ interface Part extends TaskFolder {
 async function git(cwd: string, ...args: string[]): Promise<string> {
   try {
     // A merge of another branch lists and changes many files: the 1 MB that Node allows at first is far too little.
-    return (await exec(gitProgram(), [...unguardedGit(cwd), ...args], { maxBuffer: GIT_OUTPUT })).stdout.trim()
+    return (
+      await exec(gitProgram(), [...unguardedGit(cwd), ...args], { maxBuffer: GIT_OUTPUT, env: gitEnv() })
+    ).stdout.trim()
   } catch (error) {
     throw new RequestError('invalid', (error as { stderr?: string }).stderr?.trim() || String(error))
   }
@@ -807,6 +809,7 @@ export class Workspaces {
       gitProgram(),
       [...unguardedGit(part.path), 'ls-tree', '-r', '-z', '--name-only', tree],
       {
+        env: gitEnv(),
         maxBuffer: 256 * 1024 * 1024,
       },
     )
@@ -1329,8 +1332,8 @@ export class Workspaces {
     const merges = forward ? [[forward], ...merged] : merged
     if (merges.length === 0) return unchanged
     const ours = (args: string[]) =>
-      exec(gitProgram(), [...unguardedGit(path), ...args], { env: { ...process.env, ...US } }).then(({ stdout }) =>
-        stdout.trim(),
+      exec(gitProgram(), [...unguardedGit(path), ...args], { env: gitEnv({ ...process.env, ...US }) }).then(
+        ({ stdout }) => stdout.trim(),
       )
     try {
       let base = await ours(['commit-tree', from, '-p', startHead, '-m', 'The start of the turn'])
@@ -1426,10 +1429,14 @@ export class Workspaces {
       const branch = into.name
       if (commits === 0) return { state: 'nothing', branch, commits, files: [] }
       // Git works the merge out first without touching the folder: lines that both changed are for the agent.
-      const tried = await exec(gitProgram(), [
-        ...[...unguardedGit(part.path), 'merge-tree', '--write-tree', '--name-only', '--no-messages'],
-        ...['HEAD', into.ref],
-      ]).then(
+      const tried = await exec(
+        gitProgram(),
+        [
+          ...[...unguardedGit(part.path), 'merge-tree', '--write-tree', '--name-only', '--no-messages'],
+          ...['HEAD', into.ref],
+        ],
+        { env: gitEnv() },
+      ).then(
         () => [],
         (error: { stdout?: string }) => (error.stdout ?? '').split('\n').slice(1).filter(Boolean),
       )
@@ -1748,7 +1755,7 @@ export class Workspaces {
     await mkdir(this.#folders, { recursive: true, mode: 0o700 })
     const unfinished = `${history}.new`
     rmSync(unfinished, { recursive: true, force: true })
-    await exec(gitProgram(), [...UNGUARDED_GIT, 'init', '--quiet', '--bare', unfinished])
+    await exec(gitProgram(), [...UNGUARDED_GIT, 'init', '--quiet', '--bare', unfinished], { env: gitEnv() })
     const settings: [string, string][] = [
       // The files as they are, also on Windows, where git would change their line ends.
       ['core.autocrlf', 'false'],
@@ -1773,7 +1780,7 @@ export class Workspaces {
       (
         await exec(gitProgram(), [...UNGUARDED_GIT, ...args], {
           cwd: project.path,
-          env: { ...process.env, ...(own ? withIndex : folder) },
+          env: gitEnv({ ...process.env, ...(own ? withIndex : folder) }),
         })
       ).stdout.trim()
     await addAll(project.path, withIndex)
@@ -2101,6 +2108,7 @@ function outputStart(
 ): Promise<{ bytes: Buffer; isCut: boolean }> {
   return new Promise((done, failed) => {
     const child = spawn(gitProgram(), [...unguardedGit(cwd), ...args], {
+      env: gitEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const said: Buffer[] = []
@@ -2170,7 +2178,9 @@ const cleanable = (branch: Pick<Local, 'merged' | 'current' | 'checkedOutIn' | '
 /** Whether commit `older` is in the history of `newer`. */
 async function isAncestor(cwd: string, older: string, newer: string): Promise<boolean> {
   return Promise.resolve()
-    .then(() => exec(gitProgram(), [...unguardedGit(cwd), 'merge-base', '--is-ancestor', older, newer]))
+    .then(() =>
+      exec(gitProgram(), [...unguardedGit(cwd), 'merge-base', '--is-ancestor', older, newer], { env: gitEnv() }),
+    )
     .then(
       () => true,
       () => false,
@@ -2184,7 +2194,7 @@ async function isAncestor(cwd: string, older: string, newer: string): Promise<bo
 async function contentIn(cwd: string, commit: string, into: string): Promise<boolean> {
   const args = ['merge-tree', '--write-tree', '--no-messages', into, commit]
   const merged = await Promise.resolve()
-    .then(() => exec(gitProgram(), [...unguardedGit(cwd), ...args]))
+    .then(() => exec(gitProgram(), [...unguardedGit(cwd), ...args], { env: gitEnv() }))
     .then(
       ({ stdout }) => stdout.split('\n')[0]?.trim() ?? '',
       () => '', // lines that both changed, or histories without a common commit
@@ -2258,6 +2268,7 @@ export function fetchProblem(error: unknown): Pick<BranchSync, 'problem' | 'said
 /** The content of a file in a git folder, as it is, also when it is not text. */
 async function blob(gitDir: string, sha: string): Promise<Buffer> {
   const { stdout } = await exec(gitProgram(), [...unguardedGit(gitDir), 'cat-file', 'blob', sha], {
+    env: gitEnv(),
     encoding: 'buffer',
     maxBuffer: 1024 * 1024 * 1024,
   })

@@ -5,7 +5,7 @@ import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { RequestError } from '@vecdo/protocol'
-import { gitProgram, unguardedGit } from './guard.ts'
+import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { copyOwn, readOwn, writeOwn } from './own-files.ts'
 
 const exec = promisify(execFile)
@@ -19,7 +19,9 @@ export const US = {
 }
 
 async function git(cwd: string, args: string[], env: Record<string, string> = {}): Promise<string> {
-  const { stdout } = await exec(gitProgram(), [...unguardedGit(cwd), ...args], { env: { ...process.env, ...env } })
+  const { stdout } = await exec(gitProgram(), [...unguardedGit(cwd), ...args], {
+    env: gitEnv({ ...process.env, ...env }),
+  })
   return stdout.trim()
 }
 
@@ -45,7 +47,7 @@ export async function addAll(cwd: string, env: Record<string, string>): Promise<
 function gitWith(cwd: string, args: string[], input: string, env: Record<string, string> = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const command = [...unguardedGit(cwd), ...args]
-    const options = { env: { ...process.env, ...env }, maxBuffer: LISTS }
+    const options = { env: gitEnv({ ...process.env, ...env }), maxBuffer: LISTS }
     const child = execFile(gitProgram(), command, options, (error, stdout) => (error ? reject(error) : resolve(stdout)))
     // Git may end before it reads, like when it needs nothing: what it answers says how it went.
     child.stdin?.on('error', () => {})

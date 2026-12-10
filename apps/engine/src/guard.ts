@@ -13,7 +13,7 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { readItself, wayIsClear } from './own-files.ts'
-import { isInside, realPath } from './platform.ts'
+import { cliFolders, isInside, realPath } from './platform.ts'
 
 /**
  * Wraps a command so that it cannot destroy files outside the `writable` folders, nor change or make anything in the
@@ -33,6 +33,18 @@ export const UNGUARDED_GIT = [
   ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'],
   ...['-c', 'diff.ignoreSubmodules=dirty', '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false'],
 ]
+
+/**
+ * The environment of the git of the engine in a folder that an agent writes in, like `git status` at the end of every
+ * turn: without the settings and attributes of the system. A git like Homebrew's keeps them in a folder of the user,
+ * where an agent could have made them with a filter that this git would run (C6, the review of 2026-12-11); the guard
+ * closes Homebrew's folder too. Fetches and clones keep them, for the credential helper that the system's git has there,
+ * like osxkeychain. Not on Windows, where Git for Windows keeps there in Program Files what it needs to work, like its
+ * line ends and its credential manager.
+ */
+export function gitEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return process.platform === 'win32' ? env : { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' }
+}
 
 // The programs that the engine runs itself, outside the guard, by their whole paths: see there.
 export { findPrograms, gitProgram, program } from './platform.ts'
@@ -87,8 +99,12 @@ const AUTORUN = [
   '.npmrc',
 ]
 
-/** The same outside the home folder: the jobs of cron and at. */
-const SYSTEM_AUTORUN = ['/private/var/at']
+/**
+ * The same outside the home folder: the jobs of cron and at, and the settings of Homebrew's programs, which are the
+ * user's and so open to new files: the system settings and attributes of its git, with which the git of the engine and
+ * of the user would run a filter of an agent (C6, the review of 2026-12-11), and those of its npm and shells.
+ */
+const SYSTEM_AUTORUN = ['/private/var/at', '/opt/homebrew/etc', '/usr/local/etc']
 
 /**
  * Where container engines listen, in the home folder: Docker Desktop with its contexts and raw sockets, OrbStack, colima
@@ -349,12 +365,13 @@ function isBuilt(folder: string, gits: string[]): boolean {
  * runs programs by their names outside the guard, like git at the end of every turn, the CLIs and docker, and so does
  * the user in a terminal: one that an agent made in a folder that comes before the real one would run as the user (the
  * review of 2026-12-11). So an install for the whole computer, like `npm i -g`, `brew install` or `cargo install`, runs
- * outside the guard, when the user says yes. The temporary folders stay open, also on PATH.
+ * outside the guard, when the user says yes. The same for the folders where the engine looks for the CLIs of the agents
+ * after PATH, also when they are not on PATH (`cliFolders`). The temporary folders stay open, also on PATH.
  */
 function closedPrograms(): string {
   const temporary = new Set([tmpdir(), '/tmp', '/var/tmp'].flatMap((path) => [path, real(path)]))
   const folders = new Set<string>()
-  for (const folder of (process.env.PATH ?? '').split(delimiter)) {
+  for (const folder of [...(process.env.PATH ?? '').split(delimiter), ...cliFolders()]) {
     if (!isAbsolute(folder) || temporary.has(folder)) continue
     for (const form of [resolve(folder), real(resolve(folder))]) if (!temporary.has(form)) folders.add(form)
   }

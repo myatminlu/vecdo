@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { Check } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
-import { type Guard, gitProgram, program, unguardedGit } from './guard.ts'
+import { type Guard, gitEnv, gitProgram, program, unguardedGit } from './guard.ts'
 import { readOwn } from './own-files.ts'
 import { inShell, isWindows, killTree } from './platform.ts'
 import { shellStart } from './windows-helper.ts'
@@ -254,7 +254,7 @@ export function runInContainer({
   const env = cleanEnv({ NO_COLOR: '1' })
   // The copy: only what the commit has, without .git and without what git ignores.
   const archive = spawn(gitProgram(), [...unguardedGit(repository), 'archive', '--format=tar', sha], {
-    env,
+    env: gitEnv(env),
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   const docker = spawn(

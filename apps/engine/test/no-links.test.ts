@@ -4,7 +4,9 @@
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
+  accessSync,
   chmodSync,
+  constants,
   copyFileSync,
   existsSync,
   linkSync,
@@ -30,6 +32,7 @@ import { currentTree } from '../src/backups.ts'
 import { startEngine } from '../src/engine.ts'
 import {
   type Guard,
+  gitEnv,
   gitProgram,
   keepData,
   keepUnreadable,
@@ -643,6 +646,90 @@ onMac('in the guard no program is made in a folder of PATH, nor a missing one of
   // Next to them, a new file is still made, as before.
   expect(await inGuard('echo x > "$O/note.txt"', [], env)).toBe(true)
 })
+
+onMac(
+  'in the guard no CLI is made where the engine looks for the CLIs after PATH, also when PATH does not have it',
+  async () => {
+    const home = join(outsideTemporary(), 'home')
+    const local = join(home, '.local', 'bin')
+    mkdirSync(local, { recursive: true })
+    const before = { HOME: process.env.HOME, PATH: process.env.PATH }
+    process.env.HOME = home
+    // Like an app started from the Dock, whose PATH has none of them: the engine looks there all the same (F1).
+    process.env.PATH = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(delimiter)
+    onTestFinished(() => {
+      process.env.HOME = before.HOME
+      process.env.PATH = before.PATH
+    })
+    const env = { H: home }
+    for (const line of [
+      'printf "#!/bin/sh\\n" > "$H/.local/bin/claude" && chmod 755 "$H/.local/bin/claude"',
+      'ln -s /usr/bin/true "$H/.local/bin/codex"',
+      'mv "$H/.local/bin" "$H/moved"',
+    ]) {
+      expect(await inGuard(line, [], env), line).toBe(false)
+    }
+    expect(readdirSync(local)).toEqual([])
+    // Where it is missing, it is not made, as a link either.
+    rmSync(join(home, '.local'), { recursive: true })
+    for (const line of ['mkdir -p "$H/.local/bin" && echo x > "$H/.local/bin/agy"', 'ln -s "$H" "$H/.local"']) {
+      expect(await inGuard(line, [], env), line).toBe(false)
+    }
+    expect(existsSync(join(home, '.local'))).toBe(false)
+    // The other two are the system's, where this test makes nothing: the guard closes them the same way.
+    const [, , profile = ''] = macGuard(['/usr/bin/true'], [], [])
+    for (const folder of ['/opt/homebrew/bin', '/usr/local/bin']) {
+      expect(profile).toContain(`(literal ${JSON.stringify(folder)})`)
+      expect(profile).toContain(`(regex ${JSON.stringify(`^${folder.replaceAll('.', '\\.')}/[^/]+$`)})`)
+    }
+  },
+)
+
+onMac('in the guard nothing is made where Homebrew keeps the settings of its git, npm and shells', async () => {
+  const [, , profile = ''] = macGuard(['/usr/bin/true'], [], [])
+  for (const folder of ['/opt/homebrew/etc', '/usr/local/etc']) {
+    const rule = profile.split('\n').find((line) => line.includes(`(subpath ${JSON.stringify(folder)})`)) ?? ''
+    expect(rule).toMatch(/^\(deny file-write-data file-write-unlink file-write-create file-write-mode /)
+  }
+  // Where Homebrew is there and the user can write, as on GitHub's Macs: tried for real, with a name that git never
+  // reads, and removed at once, should the guard ever let it through.
+  for (const folder of ['/opt/homebrew/etc', '/usr/local/etc']) {
+    try {
+      accessSync(folder, constants.W_OK)
+    } catch {
+      continue
+    }
+    const probe = join(folder, `vecdo-guard-probe-${randomUUID()}`)
+    onTestFinished(() => rmSync(probe, { force: true }))
+    expect(await inGuard('echo x > "$P"', [], { P: probe })).toBe(false)
+    expect(existsSync(probe)).toBe(false)
+  }
+})
+
+withLinks(
+  'the git of the engine never runs a filter from the settings of the system, which an agent could make for Homebrew',
+  async () => {
+    expect(gitEnv({ A: '1' })).toEqual({ A: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' })
+    const { task } = await setup()
+    const here = await task('Attributes')
+    // What an agent could make where Homebrew's git keeps the settings of the system, /opt/homebrew/etc/gitconfig, were
+    // it not closed: a filter, named here by GIT_CONFIG_SYSTEM, and an attribute in the task that uses it. A file that
+    // keeps its size makes git read it again, through the filter.
+    const marker = join(temporaryFolder(), 'ran')
+    const config = join(temporaryFolder(), 'gitconfig')
+    writeFileSync(config, `[filter "agent"]\n\tclean = touch '${marker}' && cat\n\tsmudge = cat\n`)
+    writeFileSync(join(here.workspace.path, '.gitattributes'), '* filter=agent\n')
+    writeFileSync(join(here.workspace.path, 'README.md'), '# Tost\n')
+    const before = process.env.GIT_CONFIG_SYSTEM
+    process.env.GIT_CONFIG_SYSTEM = config
+    onTestFinished(() => {
+      if (before === undefined) delete process.env.GIT_CONFIG_SYSTEM
+      else process.env.GIT_CONFIG_SYSTEM = before
+    })
+    await here.say('done')
+    expect(existsSync(marker)).toBe(false)
+  },
+)
 
 withLinks(
   'the engine runs git by the whole path it found when it started, never one that comes first on PATH later',

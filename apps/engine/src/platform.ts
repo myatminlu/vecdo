@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { accessSync, constants, readlinkSync, realpathSync, symlinkSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, resolve, sep } from 'node:path'
 
 // What differs between the systems the engine runs on, in one place, so that the rest of the engine reads the same on
@@ -57,6 +58,16 @@ export function findOnPath(name: string): string | null {
     } catch {}
   }
   return null
+}
+
+/**
+ * The folders where the CLIs of the agents are looked for after PATH (`findCli`), because an app started from the Dock
+ * has a short PATH. The guard closes them like those of PATH (`closedPrograms`): when one is not on PATH, an agent could
+ * otherwise put a CLI there that the engine runs outside the guard, like for the list of the agents (F1, the review of
+ * 2026-12-11).
+ */
+export function cliFolders(): string[] {
+  return [join(homedir(), '.local', 'bin'), ...(isWindows ? [] : ['/opt/homebrew/bin', '/usr/local/bin'])]
 }
 
 /**
