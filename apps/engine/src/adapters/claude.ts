@@ -50,6 +50,15 @@ import type { SkillFolders } from '../skills.ts'
 import { onlyReads, readJson, serversOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
 
+/**
+ * Where Claude Code is on Windows besides PATH: the folder of its own installer, ~\.local\bin, which is searched anyway
+ * and which it does not put in PATH, and the claude.exe of its package of npm.
+ */
+const WINDOWS_PLACES =
+  process.platform === 'win32' && process.env.APPDATA
+    ? [join(process.env.APPDATA, 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'bin')]
+    : []
+
 interface Options {
   guard: Guard
   /** Where the conversations are kept, so that every account can continue them. */
@@ -114,8 +123,9 @@ export class ClaudeAdapter implements AgentAdapter {
           JSON.stringify({
             ...{ ...SAFE, ...UNSIGNED, ...keySetting(input.key?.command) },
             ...(input.effort === 'ultracode' ? { ultracode: true } : {}),
-            // Also the tools of the servers it connects to itself, which the hub cannot ask about.
-            permissions: { ask: ['Bash', ...input.direct.map(({ name }) => `mcp__${name}`)] },
+            // Also the tools of the servers it connects to itself, which the hub cannot ask about. PowerShell is the tool
+            // for commands on Windows.
+            permissions: { ask: ['Bash', 'PowerShell', ...input.direct.map(({ name }) => `mcp__${name}`)] },
           }),
         ],
         // A second net. The engine counts what all tasks spend and stops them earlier.
@@ -289,7 +299,7 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   detect() {
-    return detectCli('claude', this.#chosen)
+    return detectCli('claude', this.#chosen, WINDOWS_PLACES)
   }
 
   useCli(path: string | null): void {
@@ -344,7 +354,7 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   #command(): string[] {
-    return this.#options.command ?? [findCli('claude', this.#chosen)]
+    return this.#options.command ?? [findCli('claude', this.#chosen, WINDOWS_PLACES)]
   }
 }
 
@@ -802,7 +812,7 @@ async function answerRequest({ request_id, request }: ControlRequest, { ask, per
   } else if (typeof input.command === 'string') {
     // Claude Code says in "description" what the command does.
     const about = typeof input.description === 'string' ? input.description : null
-    const permission = await permit(input.command, undefined, about)
+    const permission = await permit(input.command, undefined, about, tool_name === 'PowerShell' ? 'powershell' : 'sh')
     if (!permission.allowed) response = { behavior: 'deny', message: permission.message }
   } else {
     // A tool of a server it connects to itself: those that only read run, the others ask, like the hub's.

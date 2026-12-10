@@ -1,0 +1,20 @@
+{
+  "rustc": 13976775244188850736,
+  "features": "[]",
+  "declared_features": "[]",
+  "target": 10311938862941603973,
+  "profile": 3759257817629808370,
+  "path": 4942398508502643691,
+  "deps": [[5832977000046683762, "windows_sys", false, 6542068248658372573]],
+  "local": [
+    {
+      "CheckDepInfo": {
+        "dep_info": "x86_64-pc-windows-msvc/debug/.fingerprint/vecdo-windows-20d501649bc81006/dep-test-bin-vecdo-windows",
+        "checksum": false
+      }
+    }
+  ],
+  "rustflags": [],
+  "config": 9396254390672932401,
+  "compile_kind": 9161124489350129226
+}

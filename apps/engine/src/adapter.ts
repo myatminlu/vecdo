@@ -1,5 +1,6 @@
 import type { Account, AccountInfo, AgentEvent, Decision, Effort } from '@vecdo/protocol'
 import type { Guard } from './guard.ts'
+import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
 
 export type Question = Pick<Decision, 'title' | 'detail' | 'options' | 'multiple'>
@@ -73,9 +74,10 @@ export interface TurnInput {
   ask(question: Question): Promise<string>
   /**
    * To be called before every command the agent runs. Asks the user only when it matters. `about`: what the agent says
-   * the command does, in its own words, which the user reads first.
+   * the command does, in its own words, which the user reads first. `shell`: the language of the command, sh unless the
+   * agent wrote PowerShell or cmd, as on Windows.
    */
-  permit(command: string, folder?: string, about?: string | null): Promise<Permission>
+  permit(command: string, folder?: string, about?: string | null, shell?: Dialect): Promise<Permission>
   /** Keeps what the CLI said, word for word, for finding mistakes in an adapter. */
   log(line: string): void
 }

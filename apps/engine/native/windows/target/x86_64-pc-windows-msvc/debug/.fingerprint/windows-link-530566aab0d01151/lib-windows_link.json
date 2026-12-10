@@ -1,0 +1,20 @@
+{
+  "rustc": 13976775244188850736,
+  "features": "[]",
+  "declared_features": "[]",
+  "target": 17473207253403575001,
+  "profile": 6577451467444784158,
+  "path": 6888331731591046870,
+  "deps": [],
+  "local": [
+    {
+      "CheckDepInfo": {
+        "dep_info": "x86_64-pc-windows-msvc/debug/.fingerprint/windows-link-530566aab0d01151/dep-lib-windows_link",
+        "checksum": false
+      }
+    }
+  ],
+  "rustflags": [],
+  "config": 9396254390672932401,
+  "compile_kind": 9161124489350129226
+}
