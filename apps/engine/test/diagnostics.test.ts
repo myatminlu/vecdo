@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import type { Decision } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
-import { cleanedLine, isSecretName, redacted } from '../src/diagnostics.ts'
+import { cleanedLine, isSecretName, redacted, secretAnswers } from '../src/diagnostics.ts'
 import { startEngine } from '../src/engine.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
 
@@ -171,7 +172,7 @@ test('the diagnostics keep what a CLI said without the secrets the agent saw, an
   expect(without.text).not.toContain('Log of the task')
 })
 
-test('what the user answered to a question about a password is hidden everywhere, also where the agent repeats it', async () => {
+test('what the user answered to a question about a password is hidden everywhere, also after its task was deleted', async () => {
   const dataDir = join(temporaryFolder(), 'data')
   const echo = echoAdapter()
   const adapters = { echo, claude: echo, codex: echo, antigravity: echo }
@@ -179,7 +180,7 @@ test('what the user answered to a question about a password is hidden everywhere
   onTestFinished(() => engine.close())
   const client = await connect(engine)
   const accountId = await addAccount(client, 'echo')
-  const { chat } = await newChat(client)
+  const { project, workspace, chat } = await newChat(client)
   const events = await collect(client, chat.id)
   // The turn starts and the echo agent asks: slow on the runners of Windows, like the end of a turn.
   const waiting = () => client.request('decision.list', { status: 'waiting' })
@@ -207,6 +208,22 @@ test('what the user answered to a question about a password is hidden everywhere
   const { text } = await client.request('diagnostics.collect', {})
   expect(text).toContain('message: Log in again as admin with [hidden answer] from Bitwarden')
   expect(text).not.toContain('Sunshine2026')
+
+  // The task is deleted, and the app no longer lists its answers. Another task of the project still knows the password,
+  // as project/decisions.md keeps what was decided, and uses it.
+  const other = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Other' })
+  const otherChat = await client.request('chat.create', { id: randomUUID(), workspaceId: other.id, title: 'Other' })
+  const otherEvents = await collect(client, otherChat.id)
+  await client.request('workspace.delete', { id: workspace.id })
+  expect(await client.request('decision.list', { status: 'answered' })).toEqual([])
+  await client.request('turn.start', {
+    ...{ id: randomUUID(), chatId: otherChat.id, accountId, model: 'echo' },
+    text: 'Log in again as admin with Sunshine2026, as decisions.md says',
+  })
+  await ended(otherEvents)
+  const later = await client.request('diagnostics.collect', {})
+  expect(later.text).toContain('message: Log in again as admin with [hidden answer], as decisions.md says')
+  expect(later.text).not.toContain('Sunshine2026')
 })
 
 test('the home folder is ~ however a path writes it, and the folders and names of users go', () => {
@@ -216,8 +233,8 @@ test('the home folder is ~ however a path writes it, and the folders and names o
     [String.raw`{"cwd":"C:\\Users\\Friend Name\\vecdo-test"}`, String.raw`{"cwd":"~\\vecdo-test"}`],
     ['from c:/users/friend name/Desktop', 'from ~/Desktop'],
     ['/c/Users/Friend Name/.claude.json', '~/.claude.json'],
-    // A link is read with its signs, which the file then shows.
-    ['file:///C%3A%5CUsers%5CFriend%20Name%5Cx', String.raw`file:///~\x`],
+    // A link stays as it was written.
+    ['file:///C%3A%5CUsers%5CFriend%20Name%5Cx', 'file:///~%5Cx'],
     [String.raw`TEMP C:\Users\FRIEND~1\AppData\Local\Temp`, String.raw`TEMP ~\AppData\Local\Temp`],
     [String.raw`C:\Users\Friend Names\x and C:\Users\Public\y`, String.raw`C:\Users\[user]\x and C:\Users\Public\y`],
     ['/home/someone/x, /Users/Shared/y', '/home/[user]/x, /Users/Shared/y'],
@@ -294,7 +311,7 @@ test('every kind of secret a log holds is hidden', () => {
     ['postgres://u:p@db/app', 'postgres://u:[hidden password]@db/app'],
     ['authorization: bearer abcdefghijklmnop1234', 'authorization: bearer [hidden key]'],
     ['AUTHORIZATION: basic YWxpY2U6c2VjcmV0', 'AUTHORIZATION: basic [hidden key]'],
-    ['GET /?h=Bearer%20abcdefghijklmnop1234', 'GET /?h=Bearer [hidden key]'],
+    ['GET /?h=Bearer%20abcdefghijklmnop1234', 'GET /?h=Bearer%20[hidden key]'],
     ['Cookie: session=abc123; theme=dark', 'Cookie: [hidden key]'],
     ['Set-Cookie: id=a3fWa; Path=/; HttpOnly', 'Set-Cookie: [hidden key]; HttpOnly'],
     ['GET /cb?state=x&access_token=abcd1234efgh', 'GET /cb?state=x&access_token=[hidden key]'],
@@ -427,8 +444,8 @@ const FRIENDS_ACCOUNTS = [
     info: { signedIn: true, email: 'friend.personal@gmail.com', plan: null, models: [], limits: [] },
   },
 ]
-const inTheFile = (line: string, who = FRIEND, answers: string[] = []) => {
-  const hide = (text: string) => redacted(text, [], { ...who, accounts: FRIENDS_ACCOUNTS, answers })
+const inTheFile = (line: string, who = FRIEND, answers: string[] = [], passwords: string[] = []) => {
+  const hide = (text: string) => redacted(text, [], { ...who, accounts: FRIENDS_ACCOUNTS, answers, passwords })
   return redacted(cleanedLine(line, hide), [], who)
 }
 const toolResult = (content: string, failed = false) =>
@@ -602,6 +619,321 @@ test('what helps to find a problem stays: hashes, ids, code, keys of a keyboard,
     ],
     [toolResult('origin\tgit@github.com:o/r.git (fetch)'), 'git@github.com:o/r.git'],
     [toolResult('Bearer token expired at 2026-12-10, signing in again'), 'Bearer token expired'],
+    // What the re-check of c97ca60 found: the tab before git@ in JSON within a text, the name of a pair, the words
+    // from: and to: of code, a map of YAML under a name like tokens:, a sentence after a header named like a token, a
+    // link as it was written, Burmese after the word for password, a count of an .env file, and pairs without a secret.
+    [toolResult('{"remote":"origin\\tgit@github.com:o/r.git"}'), 'git@github.com:o/r.git'],
+    [toolResult('[{"name":"DB_PASSWORD","value":"Hunter2Hunter2"}]'), 'DB_PASSWORD'],
+    [
+      toolResult('function move(from: Point<number>, to: Point<number>): void {}'),
+      'from: Point<number>, to: Point<number>',
+    ],
+    [toolResult('Changed the type to: Array<string>'), 'to: Array<string>'],
+    [toolResult('tokens:\n  input: 1200\n  output: 340'), 'input: 1200'],
+    [toolResult('auth:\n  provider: github\n  callback: /auth/callback'), 'provider: github'],
+    [toolResult('oauth: token received from the server'), 'token received from the server'],
+    [toolResult('GET /search?q=a%20b%2Fc&page=2'), 'q=a%20b%2Fc&page=2'],
+    [toolResult('ပတ်စ်ဝဒ် ပြောင်းတဲ့ စာမျက်နှာ ထည့်ပေးပါ'), 'ပတ်စ်ဝဒ် ပြောင်းတဲ့ စာမျက်နှာ ထည့်ပေးပါ'],
+    [toolResult('login page မှာ password ပြောင်းလို့ရအောင် လုပ်ပေး'), 'password ပြောင်းလို့ရအောင် လုပ်ပေး'],
+    [toolResult('PASSWORD_HASH_ROUNDS=100000'), 'PASSWORD_HASH_ROUNDS=100000'],
+    [toolResult('[{"name":"color","value":"red"},{"Key":"team","Value":"web"}]'), 'red'],
+    [toolResult('env:\n- name: COLOR\n  value: red\n'), 'value: red'],
+    [bashCommand('aws ssm put-parameter --name /app/color --value red'), '--value red'],
+    [bashCommand('gh pr create --title x --body "Fixes the login"'), 'Fixes the login'],
+    [bashCommand('scp -r dist root@10.0.0.5:/srv/app2'), 'root@10.0.0.5:/srv/app2'],
+    [
+      toolResult('see https://host:8080/x@y and http://[::1]:8080/a@b now'),
+      'https://host:8080/x@y and http://[::1]:8080/a@b',
+    ],
   ]
   for (const [line, text] of kept) expect(inTheFile(line), line).toContain(text)
+  // And as it was written, sign for sign.
+  const same = [
+    '[{"name":"color","value":"red"},{"Key":"team","Value":"web"}]',
+    'tokens:\n  input: 1200\n  output: 340',
+    'auth:\n  provider: github\n  callback: /auth/callback',
+    'function move(from: Point<number>, to: Point<number>): void {}',
+    'GET /search?q=a%20b%2Fc&page=2',
+    'origin\tgit@github.com:o/r.git (fetch)',
+    String.raw`{"remote":"origin\tgit@github.com:o/r.git"}`,
+  ]
+  for (const line of same) expect(redacted(line, [], FRIEND), line).toBe(line)
+})
+
+test('what the re-check of c97ca60 found goes: passwords of words, emails in paths of Windows, pairs, commas, rare forms', () => {
+  const onWindows = FRIEND_ON_WINDOWS
+  const gcloud = String.raw`C:\Users\Friend\AppData\Roaming\gcloud\legacy_credentials\aung.dev@gmail.com\adc.json`
+  const zapier = ['https://hooks.zapier.com/hooks/catch', '1234567', 'abcdefg'].join('/')
+  const teams = ['https://outlook.office.com/webhook', '0a1b2c3d-1111@abc', 'IncomingWebhook', 'a1b2c3d4e5', 'f6a7']
+  const googleKey = `AIza${'Sy0123456789abcdefghijklmnopqrstu_-'.slice(0, 35)}`
+  const gone: [line: string, secret: string, who?: typeof FRIEND][] = [
+    // A password of words with dots between them, which is no property of code after a colon or in quotes.
+    [toolResult('password: correct.horse.battery'), 'correct.horse.battery'],
+    [toolResult('  db_password: Correct.Horse.Battery'), 'Correct.Horse.Battery'],
+    [toolResult('    password = "correct.horse.battery"'), 'correct.horse.battery'],
+    [toolResult('\tpassword := "Correct.Horse.Battery"'), 'Correct.Horse.Battery'],
+    [toolResult('the password is Correct.Horse.Battery'), 'Correct.Horse.Battery'],
+    [toolResult('{"password":"correct.horse.battery"}'), 'correct.horse.battery'],
+    // An email right after the \ of a path of Windows, like the folder that gcloud names after an account, also in JSON
+    // within a text, where the \ is written twice, and with a name that starts like the t of a tab.
+    [toolResult(gcloud), 'aung.dev@gmail.com', onWindows],
+    [toolResult(JSON.stringify({ path: gcloud })), 'aung.dev@gmail.com', onWindows],
+    [`Error: EPERM ${gcloud}`, 'aung.dev@gmail.com', onWindows],
+    [
+      toolResult(String.raw`dir "C:\Users\Friend\Documents\Outlook Files\aung.dev@contoso.com.pst"`),
+      'aung.dev@contoso',
+      onWindows,
+    ],
+    [
+      toolResult(String.raw`{"path":"C:\\Users\\Friend\\mail\\tom.dev@gmail.com\\inbox"}`),
+      'tom.dev@gmail.com',
+      onWindows,
+    ],
+    [toolResult(String.raw`C:\Users\Friend\mail\tom.dev@gmail.com\inbox`), 'om.dev@gmail.com', onWindows],
+    [toolResult('{"out":"a\\nbob@example.com"}'), 'bob@example.com'],
+    // A pair of a name and a value in more forms: AWS SSM, Postman, tags, CloudFormation, the value before its name, a
+    // number, quotes in YAML, and as a command takes them.
+    [
+      toolResult(
+        '{"Parameters":[{"Name":"/prod/db/password","Type":"SecureString","Value":"Hunter2Hunter2","Version":1}]}',
+      ),
+      'Hunter2Hunter2',
+    ],
+    [toolResult('[{"Name":"/prod/db/password","Value":"Hunter2Hunter2"}]'), 'Hunter2Hunter2'],
+    [toolResult('{"values":[{"key":"db_password","value":"Hunter2Hunter2","enabled":true}]}'), 'Hunter2Hunter2'],
+    [toolResult('[{"Key":"DB_PASSWORD","Value":"Hunter2Hunter2"}]'), 'Hunter2Hunter2'],
+    [toolResult('[{"ParameterKey":"DBPassword","ParameterValue":"Hunter2Hunter2"}]'), 'Hunter2Hunter2'],
+    [
+      JSON.stringify({ type: 'x', Parameters: [{ ParameterKey: 'DBPassword', ParameterValue: 'Hunter2Hunter2' }] }),
+      'Hunter2Hunter2',
+    ],
+    [toolResult('[{"value":"Hunter2Hunter2","name":"DB_PASSWORD"}]'), 'Hunter2Hunter2'],
+    [JSON.stringify({ type: 'x', env: [{ value: 'Hunter2Hunter2', name: 'DB_PASSWORD' }] }), 'Hunter2Hunter2'],
+    [JSON.stringify({ type: 'x', item: { name: 'otp', value: 482913 } }), '482913'],
+    [toolResult('- name: "DB_PASSWORD"\n  value: "Hunter2Hunter2"'), 'Hunter2Hunter2'],
+    [
+      bashCommand(
+        'aws cloudformation deploy --parameter-overrides ParameterKey=DBPassword,ParameterValue=Hunter2Hunter2',
+      ),
+      'Hunter2Hunter2',
+    ],
+    [
+      bashCommand('aws ssm put-parameter --name "/prod/db/password" --type SecureString --value "Hunter2Hunter2"'),
+      'Hunter2Hunter2',
+    ],
+    [bashCommand('gh secret set DB_PASSWORD --body "Hunter2Hunter2"'), 'Hunter2Hunter2'],
+    // A comma in a password, after export, ENV of a Dockerfile, in the list and the map of Compose, and in docker inspect.
+    [toolResult('export DB_PASSWORD=pa,ss99word\n'), 'ss99word'],
+    [toolResult('ENV DB_PASSWORD=pa,ss99word\n'), 'ss99word'],
+    [toolResult('    environment:\n      - DB_PASSWORD=pa,ss99word\n'), 'ss99word'],
+    [toolResult('    environment:\n      DB_PASSWORD: pa,ss99word\n'), 'ss99word'],
+    [toolResult('"Env": ["DB_PASSWORD=pa,ss;word99", "PATH=/usr/bin"]'), 'ss;word99'],
+    // A login after the address of a server by its number.
+    [toolResult('use root@10.0.0.5, Hunter2Hunter2 to get in'), 'Hunter2Hunter2'],
+    // Rare forms: the end of a key as grep -rn shows it, webhooks with the \/ of JSON, of Zapier, of Teams with its old
+    // address and of Google Chat, an email written with %2540 or \u0040, and the folder that Claude Code names in WSL.
+    [
+      toolResult(
+        [
+          ...KEY_LINES.map((line, n) => `keys/id_rsa:${n + 20}:${line}`),
+          'keys/id_rsa:23:-----END RSA PRIVATE KEY-----',
+        ].join('\n'),
+        true,
+      ),
+      'MIIEowIBAAKCAQEAu1SU1',
+    ],
+    [toolResult(`{"webhook":"${SLACK_HOOK.replaceAll('/', String.raw`\/`)}"}`), 'Zq8xVb3nM4'],
+    [toolResult(`curl -X POST ${zapier}/ -d x`), 'abcdefg'],
+    [toolResult(`POST ${teams.join('/')}`), 'IncomingWebhook/a1b2c3d4e5'],
+    [
+      toolResult(`https://chat.googleapis.com/v1/spaces/AAAAxyz/messages?key=${googleKey}&token=abcDEF123ghiJKL456`),
+      'abcDEF123ghiJKL456',
+    ],
+    [toolResult('GET /invite?email=aung.dev%2540gmail.com'), 'aung.dev'],
+    [toolResult(String.raw`mail aung.dev\u0040gmail.com`), 'aung.dev'],
+    [toolResult('/home/friend/.claude/projects/-home-friend-proj/x.jsonl'), 'friend', { ...onWindows, user: 'friend' }],
+  ]
+  for (const [line, secret, who] of gone) expect(inTheFile(line, who), line).not.toContain(secret)
+
+  // Of a pair only the value goes: its name stays, and the JSON is still JSON.
+  const pairs: [string, string][] = [
+    ['[{"name":"DB_PASSWORD","value":"Hunter2Hunter2"}]', '[{"name":"DB_PASSWORD","value":"[hidden key]"}]'],
+    [
+      '{"Parameters":[{"Name":"/prod/db/password","Type":"SecureString","Value":"Hunter2Hunter2","Version":1}]}',
+      '{"Parameters":[{"Name":"/prod/db/password","Type":"SecureString","Value":"[hidden key]","Version":1}]}',
+    ],
+    [
+      '[{"ParameterKey":"DBPassword","ParameterValue":"Hunter2Hunter2"}]',
+      '[{"ParameterKey":"DBPassword","ParameterValue":"[hidden key]"}]',
+    ],
+    ['[{"value":"Hunter2Hunter2","name":"DB_PASSWORD"}]', '[{"value":"[hidden key]","name":"DB_PASSWORD"}]'],
+    [
+      String.raw`{\"name\":\"DB_PASSWORD\",\"value\":\"Hunter2Hunter2\"}`,
+      String.raw`{\"name\":\"DB_PASSWORD\",\"value\":\"[hidden key]\"}`,
+    ],
+    ['- name: "DB_PASSWORD"\n  value: "Hunter2Hunter2"', '- name: "DB_PASSWORD"\n  value: [hidden key]'],
+    ['password: >-\n  Hunter2Hunter2\n  more\nnext: 1', 'password: >-\n  [hidden key]\nnext: 1'],
+    ['api_key:\n  opaque0123456789abcdef\nnext: 1', 'api_key:\n  [hidden key]\nnext: 1'],
+    ['gh secret set DB_PASSWORD --body "Hunter2Hunter2"', 'gh secret set DB_PASSWORD --body [hidden key]'],
+    // A key in a link is hidden once.
+    [`GET /maps?key=${googleKey}&x=1`, 'GET /maps?key=[hidden key]&x=1'],
+    // The people of a mail, not what code names from: and to:.
+    ['From: "Aung Dev" <aung.dev@gmail.com>\nTo: Bo <bo@example.com>', 'From: [person]\nTo: [person]'],
+  ]
+  for (const [line, shown] of pairs) expect(redacted(line, [], FRIEND), line).toBe(shown)
+  const inJson = JSON.parse(
+    inTheFile(JSON.stringify({ type: 'x', env: [{ name: 'DB_PASSWORD', value: 'Hunter2Hunter2' }] })),
+  )
+  expect(inJson.env).toEqual([{ name: 'DB_PASSWORD', value: '[hidden key]' }])
+})
+
+const PERMISSION = ['Allow', 'Allow for this task', 'Always allow in this project', "Don't allow"]
+const answered = (
+  category: Decision['category'],
+  title: string,
+  options: string[],
+  answer: string,
+  detail: string | null = null,
+): Decision => ({
+  ...{ id: randomUUID(), chatId: randomUUID(), turnId: randomUUID(), accountId: randomUUID() },
+  ...{ category, title, detail, about: null, multiple: false, status: 'answered', answer, createdAt: 1, answeredAt: 2 },
+  ...{ byVecdo: false, byDecider: false, deciding: false, trash: null, also: [] },
+  options: options.map((label) => ({ label, description: null })),
+})
+
+test('of the answers, those about a secret count, and of these only what looks like a secret is hidden', () => {
+  const told = secretAnswers([
+    answered('question', 'What is the password of the staging admin?', ['Ask me later'], 'Sunshine2026'),
+    // What was chosen is no secret: the Allow of a permission, the name of an app, a label with a comma.
+    answered(
+      'secret',
+      'Read a password from the keychain?',
+      PERMISSION,
+      'Allow',
+      'security find-generic-password -s x',
+    ),
+    answered('question', 'Which password manager do you use?', ['Bitwarden', '1Password'], 'Bitwarden'),
+    answered('question', 'Should I keep the API key in 1Password?', ['Yes, use 1Password', 'No'], 'Yes, use 1Password'),
+    // But an option that is a password itself.
+    answered(
+      'question',
+      'Which of these passwords is the one of staging?',
+      ['Starlight2028', 'Sunrise2029'],
+      'Starlight2028',
+    ),
+    // A code that was sent, and an answer as a sentence.
+    answered('question', 'What is the 2FA code?', [], '482913'),
+    answered('question', 'Which login should the tests use?', ['Ask me later'], 'The password is Moonlight2027.'),
+    answered(
+      'question',
+      'Should the login page remember the user?',
+      ['Yes', 'No'],
+      "No, that's not needed. Do the reset first.",
+    ),
+    // Not about a secret at all, though "code" is in it, and one that was not answered.
+    answered('question', 'Which code style should the project use?', ['Tabs'], 'Spaces2'),
+    { ...answered('question', 'What is the password?', [], ''), answer: null, status: 'dropped' },
+  ])
+  expect(told).toEqual({
+    answers: [
+      ...['Sunshine2026', 'Starlight2028', '482913', 'The password is Moonlight2027.'],
+      "No, that's not needed. Do the reset first.",
+    ],
+    passwords: ['Sunshine2026', '482913'],
+  })
+  const who = { ...FRIEND, ...told }
+  const said =
+    'I log in again with Sunshine2026 as before, then Moonlight2027 for the tests, not Starlight2028. The key stays in ' +
+    "1Password, from Bitwarden. I will do the reset first. that's all. Allow for this task was chosen. Your code 482913 " +
+    'worked, with Spaces2.'
+  expect(redacted(said, [], who)).toBe(
+    'I log in again with [hidden answer] as before, then [hidden answer] for the tests, not [hidden answer]. The key ' +
+      "stays in 1Password, from Bitwarden. I will do the reset first. that's all. Allow for this task was chosen. Your " +
+      'code [hidden answer] worked, with Spaces2.',
+  )
+})
+
+test('an answer hides its password however it was written, and never the common words of the file', () => {
+  const login = bashCommand('node scripts/login.js admin Sunshine2026')
+  const written = [
+    'admin / Sunshine2026',
+    'The password is Sunshine2026.',
+    'admin:Sunshine2026',
+    'pass=Sunshine2026',
+    'It is `Sunshine2026`',
+    '"Sunshine2026"',
+    '“Sunshine2026”!',
+    'စကားဝှက်က Sunshine2026ပါ',
+    'စကားဝှက်က Sunshine2026 ပါ။',
+  ]
+  for (const answer of written) expect(inTheFile(login, FRIEND, [answer]), answer).not.toContain('Sunshine2026')
+  // As a command writes it, with a \ before a sign of the shell, and a long password of letters only.
+  const escaped = bashCommand(String.raw`node scripts/login.js admin "Pa55word\!"`)
+  expect(inTheFile(escaped, FRIEND, ['admin / Pa55word!'])).not.toContain('Pa55word')
+  const letters = bashCommand('node scripts/login.js admin correcthorsebattery')
+  expect(inTheFile(letters, FRIEND, ['admin / correcthorsebattery'])).not.toContain('correcthorsebattery')
+
+  // What an answer has in common with the file stays: its words, names of files and folders, and addresses.
+  const kept: [line: string, text: string, answer: string][] = [
+    [JSON.stringify({ type: 'system', subtype: 'init', apiKeySource: 'none' }), '"apiKeySource":"none"', 'none'],
+    [toolResult('npm test failed in src/app.test.ts'), 'npm test failed in src/app.test.ts', 'test'],
+    [toolResult('git push origin main; open src/main.ts'), 'git push origin main; open src/main.ts', 'main'],
+    [toolResult('git clone git@github.com:o/r.git'), 'git@github.com:o/r.git', 'github'],
+    [toolResult("I will do that first. that's all"), "do that first. that's all", "Yes, that's fine. Do it first."],
+    [
+      toolResult('Read package.json and src/login.ts'),
+      'package.json and src/login.ts',
+      'Use package.json, see src/login.ts',
+    ],
+    [
+      '    at x (/Users/friend/proj/node_modules/react/index.js:1:1)',
+      'node_modules/react',
+      'Delete node_modules and retry',
+    ],
+    [
+      toolResult('Server listening on http://localhost:3000'),
+      'localhost:3000',
+      'Use http://localhost:3000 for the login callback',
+    ],
+  ]
+  for (const [line, text, answer] of kept) expect(inTheFile(line, FRIEND, [answer]), answer).toContain(text)
+  // A short word like none stays also when it was the answer to a question for the password itself.
+  for (const [line, text, answer] of kept.slice(0, 3)) {
+    expect(inTheFile(line, FRIEND, [answer], [answer]), answer).toContain(text)
+  }
+
+  // The answer to a question for the password itself goes as a whole, whatever it looks like: a word, the password of a
+  // login, and a PIN of four digits.
+  const strong: [said: string, answer: string, shown: string][] = [
+    ['login admin sunshine now', 'sunshine', 'login admin [hidden answer] now'],
+    ['login admin sunshinedaisy now', 'admin / sunshinedaisy', 'login admin [hidden answer] now'],
+    ['login admin sunshinedaisy now', 'admin:sunshinedaisy', 'login admin [hidden answer] now'],
+    ['unlock with 1234 now', '1234', 'unlock with [hidden answer] now'],
+    ['unlock with 1234 now', 'The PIN is 1234.', 'unlock with [hidden answer] now'],
+    ['the code 482 913 was sent', '482 913', 'the code [hidden answer] was sent'],
+  ]
+  for (const [said, answer, shown] of strong) {
+    expect(redacted(said, [], { ...FRIEND, answers: [answer], passwords: [answer] }), answer).toBe(shown)
+  }
+  // Not so when the question only was about a login: the same words stay.
+  expect(redacted('login admin sunshine now', [], { ...FRIEND, answers: ['sunshine'] })).toBe(
+    'login admin sunshine now',
+  )
+})
+
+test('long runs of spaces take no time, since no pattern looks at them twice', () => {
+  const who = { home: '/home/me', user: 'me' }
+  const texts: [text: string, limit: number][] = [
+    [' '.repeat(100_000), 2_000],
+    ['\t'.repeat(100_000), 2_000],
+    [`token:${' '.repeat(100_000)}x`, 2_000],
+    [`name:${' '.repeat(50_000)}\n${' '.repeat(50_000)}value: x`, 2_000],
+    // A log of 600 lines that start with 8 000 spaces, as the whole file is looked at once more.
+    [`${' '.repeat(8_000)}x\n`.repeat(600), 5_000],
+  ]
+  for (const [text, limit] of texts) {
+    const started = performance.now()
+    redacted(text, [], who)
+    expect(performance.now() - started, JSON.stringify(text.slice(0, 12))).toBeLessThan(limit)
+  }
 })

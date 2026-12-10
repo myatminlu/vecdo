@@ -9,6 +9,9 @@ export type SecretKind = 'password' | 'key'
 /** How a hidden secret begins, so that it is not hidden twice. */
 const HIDDEN = '[hidden'
 
+/** A slash of a link, also as \/, as PHP writes it in JSON. */
+const S = String.raw`\\{0,2}/`
+
 /** Hidden as a whole wherever they appear: keys and tokens with a known format. */
 const KEYS: RegExp[] = [
   // Also of PGP, and no longer than a key, so that a start without its end takes no time.
@@ -34,10 +37,12 @@ const KEYS: RegExp[] = [
   /(?<!\d)\d{8,10}:AA[A-Za-z0-9_-]{30,}/g,
   // A JWT, also one that was cut after its second part.
   /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]*)?/g,
-  // Links of webhooks, which post with nothing else: of Slack, Discord and Office.
-  /https:\/\/hooks\.slack\.com\/(?:services|workflows|triggers)\/[\w/-]{8,}/g,
-  /https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]{20,}/g,
-  /https:\/\/[\w.-]+\.webhook\.office\.com\/[^\s"'<>]{10,}/g,
+  // Links of webhooks, which post with nothing else: of Slack, Discord, Office and Zapier.
+  new RegExp(`https:${S}${S}hooks\\.slack\\.com${S}(?:services|workflows|triggers)${S}[\\w/\\\\-]{8,}`, 'g'),
+  new RegExp(`https:${S}${S}(?:ptb\\.|canary\\.)?discord(?:app)?\\.com${S}api${S}webhooks${S}\\d+${S}[\\w-]{20,}`, 'g'),
+  new RegExp(`https:${S}${S}[\\w.-]+\\.webhook\\.office\\.com${S}[^\\s"'<>]{10,}`, 'g'),
+  new RegExp(`https:${S}${S}outlook\\.office(?:365)?\\.com${S}webhook${S}[^\\s"'<>]{10,}`, 'g'),
+  new RegExp(`https:${S}${S}hooks\\.zapier\\.com${S}hooks${S}catch${S}[\\w/\\\\-]{6,}`, 'g'),
   /\bAGE-SECRET-KEY-1[0-9A-Z]{50,}/g,
   /\bGOCSPX-[A-Za-z0-9_-]{20,}/g,
 ]
@@ -50,6 +55,16 @@ const BETWEEN = String.raw`["']?\s*(?::=|[:=]|=>|->|\bis\b|\bwas\b|\bto\b|ကိ
 const ARGUMENT = String.raw`("[^"\n]{1,256}"|'[^'\n]{1,256}'|[^\s"'-][^\s"']{0,255})`
 /** The arguments of a command before one of its flags, within the command. */
 const ARGUMENTS = String.raw`(?:\s+[^\s|;&,]{1,200}){0,12}?`
+const PASSWORD_NAME = '(?:PASSWORD|PASSWD|PASSPHRASE|_PWD|_PASS)'
+/**
+ * The name of a password in an .env file: PASSWORD, DB_PASSWORD or MYSQL_PWD, and with more after it, DB_PASSWORD_PROD.
+ * Not what only starts with it and says something about passwords, like PASSWORD_HASH_ROUNDS.
+ */
+const ENV_PASSWORD = `(?:(?:[A-Z][A-Z0-9_]{0,60})?${PASSWORD_NAME}|[A-Z][A-Z0-9_]{0,60}${PASSWORD_NAME}[A-Z0-9_]{1,40})`
+/** What its line starts with: also export, the ENV of a Dockerfile or the "- " of a list of Compose. */
+const ENV_START = String.raw`[ \t]{0,40}(?:export[ \t]{1,8}|ENV[ \t]{1,8}|-[ \t]{1,8})?`
+/** What is set instead of a password. */
+const NOT_SET = '(?:true|false|yes|no|on|off|null|none)'
 
 interface Named {
   kind: SecretKind
@@ -76,11 +91,12 @@ const NAMED: Named[] = [
     find: /(\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|digest|bot|negotiate|ntlm)\s+)([A-Za-z0-9._~+/=-]{8,4096})/gi,
     always: true,
   },
-  // After a header named like a token, like X-Token: Bearer …, also a shorter one.
+  // After a header named like a token, like X-Token: Bearer …, also a shorter one, when it has a digit or is long: not
+  // the word of "oauth: token received from the server".
   {
     kind: 'key',
-    find: /(\b[\w-]{0,40}(?:token|auth)\b["']?\s*[:=]\s*["']?(?:bearer|basic|token)\s+)([A-Za-z0-9._~+/=-]{8,4096})/gi,
-    always: true,
+    find: /((?<![\w-])[\w-]{0,40}(?:token|auth)\b["']?\s*[:=]\s*["']?(?:bearer|basic|token)\s+)([A-Za-z0-9._~+/=-]{8,4096})/gi,
+    check: (value) => /\d/.test(value) || value.length >= 16,
   },
   // Without a scheme only a value with a letter and a digit: authorization = req.headers.authorization is code.
   { kind: 'key', find: /(\bauthorization["']?\s*[:=]\s*["']?)([A-Za-z0-9._~+/=-]{12,4096})/gi, strict: true },
@@ -171,10 +187,29 @@ const NAMED: Named[] = [
     // Not a flag like --secret=db-password, which names a secret; --token=… is hidden above.
     named: true,
   },
-  // A password of an .env file up to a space, also with a comma or a semicolon in it: DB_PASSWORD=pa,ss;word.
+  // A password of an .env file up to a space, also with a comma or a semicolon in it: DB_PASSWORD=pa,ss;word. Also
+  // after export, the ENV of a Dockerfile or the "- " of a list of Compose, and as "DB_PASSWORD: pa,ss" of its map.
   {
     kind: 'password',
-    find: /^([A-Z][A-Z0-9_]{0,60}(?:PASSWORD|PASSWD|PASSPHRASE|_PWD|_PASS)[A-Z0-9_]{0,40}=)(?!(?:true|false|yes|no|on|off|null|none)(?:\s|$))("[^"\n]{1,1024}"|'[^'\n]{1,1024}'|\S{3,1024})/gm,
+    find: new RegExp(
+      String.raw`(^${ENV_START}${ENV_PASSWORD}(?:=|:[ \t]{1,8}))(?!${NOT_SET}(?:\s|$))("[^"\n]{1,1024}"|'[^'\n]{1,1024}'|\S{3,1024})`,
+      'gm',
+    ),
+    always: true,
+  },
+  // The same after the \n of a text in JSON, up to the end of that text.
+  {
+    kind: 'password',
+    find: new RegExp(
+      String.raw`((?<=\\[nrt])${ENV_START}${ENV_PASSWORD}(?:=|:[ \t]{1,8}))(?!${NOT_SET}(?:[\s"'\\]|$))((?:[^\s"'\\]|\\(?![nrt"'])){3,1024})`,
+      'g',
+    ),
+    always: true,
+  },
+  // And within quotes, up to the closing one: "DB_PASSWORD=pa,ss;word" in the Env of docker inspect.
+  {
+    kind: 'password',
+    find: new RegExp(String.raw`(["']${ENV_PASSWORD}=)(?!${NOT_SET}["'\\])([^"'\n\\]{3,1024})(?=["'\\])`, 'g'),
     always: true,
   },
   // Like OPENAI_API_KEY=… or DB_PASSWORD: … in a pasted .env file. Not MAX_TOKENS=4096.
@@ -189,10 +224,11 @@ const NAMED: Named[] = [
     find: /((?:\b|(?<=\\[nrt]))[A-Z0-9_]{0,40}(?:PASSWORD|PASSWD|PASSPHRASE|_PWD|_PASS)\b\s*[:=]\s*)(?!(?:true|false|yes|no|on|off|null|none)\b)("[^"\n]{3,1024}"|'[^'\n]{3,1024}'|(?:[^\s"',;\\]|\\(?![nrt])){3,1024})/g,
     always: true,
   },
-  // A login written as "name@example.com, Pa55word".
+  // A login written as "name@example.com, Pa55word", also with an IP as its host: "root@10.0.0.5, Pa55word". Not the
+  // folder of "scp x root@10.0.0.5:/srv/app2".
   {
     kind: 'password',
-    find: /((?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}(?:\s*[,/|:]\s*|\s+))([^\s,;]{6,})/g,
+    find: /((?<![\w.+-])[\w.+-]+@(?:[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})(?:\s*[,/|:]\s*|\s+))(?![/~])([^\s,;]{6,})/g,
     strict: true,
   },
 ]
@@ -206,14 +242,37 @@ const PLACEHOLDER =
 
 /**
  * What code has where a secret could be, but which is none: a cmdlet like ConvertTo-SecureString, a variable of the
- * environment like process.env.TOKEN, a call, a property like response.data.token, the next flag like -stdin of
- * --password-stdin, a file like password.txt.
+ * environment like process.env.TOKEN, a call, the next flag like -stdin of --password-stdin, a file like password.txt.
  */
 const NOT_A_VALUE =
-  /^(?:[A-Z][A-Za-z]+-[A-Z][A-Za-z]+|(?:process\.env|os\.environ|import\.meta\.env|System\.getenv)\b.*|[\w.$]+\(.*|[-.].*|[A-Za-z_$][A-Za-z_$]*(?:\.[A-Za-z_$][A-Za-z_$]*)+)$/
+  /^(?:[A-Z][A-Za-z]+-[A-Z][A-Za-z]+|(?:process\.env|os\.environ|import\.meta\.env|System\.getenv)\b.*|[\w.$]+\(.*|[-.].*)$/
 
-/** Whether a value is code instead of a secret, like ConvertTo-SecureString or process.env.TOKEN (NOT_A_VALUE). */
-export const looksLikeCode = (value: string) => NOT_A_VALUE.test(value)
+/**
+ * A property like response.data.token. It is code only where it is assigned without quotes, as in "token =
+ * response.data.token": a password can be words with dots too, like "password: correct.horse.battery".
+ */
+const PROPERTY = /^[A-Za-z_$][A-Za-z_$]*(?:\.[A-Za-z_$][A-Za-z_$]*)+$/
+/** What stands before a value that is assigned: "name = ". Not ":=", "==" or "=>". */
+const ASSIGNS = /(?:^|[^:=!<>])=\s*$/
+
+/**
+ * Whether the value after `before` is code instead of a secret, like ConvertTo-SecureString, process.env.TOKEN, or the
+ * property of "token = response.data.token".
+ */
+export function looksLikeCode(value: string, before: string): boolean {
+  const bare = bareOf(value)
+  return NOT_A_VALUE.test(bare) || (!/^["']/.test(value) && ASSIGNS.test(before) && PROPERTY.test(bare))
+}
+
+/**
+ * Scripts that are written without spaces between the words, like Burmese: what follows "password" in them is the next
+ * words of the sentence, however long, and their marks are no signs.
+ */
+const UNSPACED =
+  /[\p{Script=Myanmar}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u
+
+/** Whether a value is written in a script without spaces between the words, like Burmese. */
+export const isUnspaced = (value: string) => UNSPACED.test(value)
 
 const bareOf = (value: string) => value.replace(/^["']|["']$/g, '').replace(/[.!?)]+$/, '')
 
@@ -224,8 +283,8 @@ function looksSecret(value: string, strict: boolean): boolean {
   if (/^[\w.+-]+@[\w-]+(?:\.[\w-]+)+$/.test(bare) || /^[a-z][a-z0-9+.-]*:\/\//i.test(bare)) return false
   if (/^\d+$/.test(bare)) return !strict && bare.length >= 6
   const mixed = /\d/.test(bare) && /\p{L}/u.test(bare)
-  if (strict) return mixed
-  return mixed || /[^\p{L}\p{N}]/u.test(bare) || bare.length >= 12
+  if (strict || UNSPACED.test(bare)) return mixed
+  return mixed || /[^\p{L}\p{M}\p{N}]/u.test(bare) || bare.length >= 12
 }
 
 /** The end of a private key whose start was cut off, like the last lines of an output: its end and its lines before. */
@@ -257,9 +316,12 @@ function withoutKeyTails(text: string, found: () => void): string {
   return out + text.slice(from)
 }
 
+/** How long the name of a file in front of a line may be, as grep -rn shows it. */
+const FILE_NAME = 260
+
 /**
- * Where a line starts with the number in front of it, like "    23→" of a file tool, "23:" of grep -n or "23\t" of
- * cat -n, when `at` follows one: else `at`.
+ * Where a line starts with the number in front of it, like "    23→" of a file tool, "23:" of grep -n, "23\t" of
+ * cat -n or "keys/id_rsa:23:" of grep -rn, when `at` follows one: else `at`.
  */
 function withNumber(text: string, at: number, from: number): number {
   if (!['→', ':', '\t'].includes(text[at - 1] ?? '')) return at
@@ -267,6 +329,13 @@ function withNumber(text: string, at: number, from: number): number {
   const digitsEnd = start
   while (start > from && /\d/.test(text[start - 1] ?? '')) start--
   if (start === digitsEnd) return at
+  if (text[start - 1] === ':') {
+    // The name of the file, without a space, also with the drive of Windows: C:\keys\id_rsa:23:.
+    let name = start - 1
+    while (name > from && start - name <= FILE_NAME && !/[\s:]/.test(text[name - 1] ?? '')) name--
+    if (text[name - 1] === ':' && /[A-Za-z]/.test(text[name - 2] ?? '') && name - 2 >= from) name -= 2
+    return name < start - 1 && (name === from || text[name - 1] === '\n') ? name : at
+  }
   while (start > from && /[ \t]/.test(text[start - 1] ?? '')) start--
   return start === from || text[start - 1] === '\n' ? start : at
 }
@@ -291,7 +360,7 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
       const secret = check
         ? check(value, before)
         : always ||
-          (!NOT_A_VALUE.test(bare) &&
+          (!looksLikeCode(value, before) &&
             ((named && /[:=]\s*$/.test(before) && bare.length >= 4) || looksSecret(value, strict)))
       if (!secret) return match
       kinds.add(kind)
