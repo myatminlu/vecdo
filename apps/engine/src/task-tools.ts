@@ -657,8 +657,9 @@ export class TaskTools {
     if (project.access !== 'full') {
       // One question for the whole line, which also names what else in it is asked, like a forced push.
       const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders)
-      if (answer !== 'once' && answer !== 'full') throw new Refused(answer.refused)
-      if (answer === 'full') {
+      if ('refused' in answer) throw new Refused(answer.refused)
+      told = answer.told
+      if (answer.ran === 'full') {
         this.#store.setProjectAccess(project.id, 'full')
         given = `The user gave ${project.name} Full access: from the next message on you work without the data guard. Until then, run what it blocks with this tool, which no longer asks.\n\n`
       }

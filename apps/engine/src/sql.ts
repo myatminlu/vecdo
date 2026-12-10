@@ -11,7 +11,7 @@ export type Effect = 'read' | 'change' | 'delete'
 
 /** Statements and commands that delete data or what holds it. */
 export const DESTROYS_DATA =
-  /\b(drop\s+(table|database|schema|view|materialized\s+view|column|type|role|user|index|owned|extension|function|procedure|sequence|trigger|policy|collection)\b|truncate\b|delete\s+(\w+\s+)?from\b|delete\s+\w+\s*(,\s*\w+\s*)*from\b|flushall|flushdb|dropDatabase|deleteMany|deleteOne|findOneAndDelete|\.remove\(|\.drop\(|\balter\s+table\s+\S+\s+drop\b)/i
+  /\b(drop\s+(table|database|schema|view|materialized\s+view|column|type|role|user|index|owned|extension|function|procedure|sequence|trigger|policy|collection)\b|truncate\b|delete\s+(\w+\s+)?from\b|delete\s+\w+\s*(,\s*\w+\s*)*from\b|flushall|flushdb|dropDatabase|deleteMany|deleteOne|findOneAndDelete|\.remove\(|\.drop\(|\balter\s+table\s+\S+\s+drop\b|\breset\s+(master|binary\s+logs)\b|\bpurge\s+(binary|master)\s+logs\b)/i
 
 /** The first words of statements that only read. */
 const READS =
@@ -60,18 +60,72 @@ const READING_PREFIXES =
   /^(json|jsonb|array|list|struct|regexp|to|st|date|time|pg_get|pg_stat_get|pg_size|has|current|make|string|str|ts|percentile|regr|var|stddev|covar|bit|bool|uuid_generate|gen_random)_/
 
 /**
- * The functions that a statement calls, without what stands in strings and comments. `null` when Vecdo cannot tell,
- * like for a function of a schema of the user or a body in dollar quotes.
+ * SQL read in one pass with its quotes, as the re-review of the freedom fixes asked: its comments go, and what stands in
+ * strings, in dollar quotes and in quoted names is emptied, so that a -- or a ; in a string hides nothing. A backslash
+ * escapes nothing here, which can only make more of the text count. `null` for what cannot be read so: a quote that is
+ * not closed, and /*! … *\/, which MySQL runs although it looks like a comment.
+ */
+export function readSql(sql: string): string | null {
+  let out = ''
+  let i = 0
+  while (i < sql.length) {
+    const c = sql[i] ?? ''
+    const next = sql[i + 1] ?? ''
+    if (c === "'" || c === '"' || c === '`') {
+      let j = i + 1
+      for (;;) {
+        if (j >= sql.length) return null
+        if (sql[j] === c) {
+          if (sql[j + 1] === c) {
+            j += 2
+            continue
+          }
+          break
+        }
+        j++
+      }
+      // Quoted names keep a name, so that "orders"(…) still reads as a call.
+      out += c === "'" ? "''" : `${c}x${c}`
+      i = j + 1
+      continue
+    }
+    const tag = c === '$' ? /^\$[A-Za-z_][\w]*\$|^\$\$/.exec(sql.slice(i))?.[0] : undefined
+    if (tag) {
+      const end = sql.indexOf(tag, i + tag.length)
+      if (end === -1) return null
+      out += "''"
+      i = end + tag.length
+      continue
+    }
+    if (c === '-' && next === '-') {
+      const end = sql.indexOf('\n', i)
+      out += ' '
+      i = end === -1 ? sql.length : end
+      continue
+    }
+    if (c === '/' && next === '*') {
+      if (sql[i + 2] === '!') return null
+      const end = sql.indexOf('*/', i + 2)
+      if (end === -1) return null
+      out += ' '
+      i = end + 2
+      continue
+    }
+    out += c
+    i++
+  }
+  return out
+}
+
+/**
+ * The functions that a statement calls, read by `readSql`. `null` when Vecdo cannot tell, like for a function of a
+ * schema of the user.
  */
 function functionsCalled(statement: string): string[] | null {
-  const plain = statement
-    .replace(/--[^\n]*/g, ' ')
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/'(?:[^']|'')*'/g, "''")
-    .replace(/"((?:[^"]|"")*)"/g, '$1')
-    // A name with the names of its columns, like AS g(n), calls nothing.
-    .replace(/\bas\s+[a-z_][\w$]*\s*\(/gi, 'as (')
-  if (/\$\w*\$/.test(plain)) return null
+  const read = readSql(statement)
+  if (read === null) return null
+  // A name with the names of its columns, like AS g(n), calls nothing.
+  const plain = read.replace(/"x"|`x`/g, 'x').replace(/\bas\s+[a-z_][\w$]*\s*\(/gi, 'as (')
   const names: string[] = []
   for (const [, first = '', second] of plain.matchAll(/([a-z_][\w$]*)(?:\s*\.\s*([a-z_][\w$]*))?\s*\(/gi)) {
     if (second === undefined) names.push(first.toLowerCase())
@@ -90,10 +144,10 @@ function callsOnlyReading(statement: string): boolean {
 
 /** Whether SQL visibly only reads: each of its statements, split at ;. */
 export function onlyReads(sql: string): boolean {
-  // Comments say nothing about what a statement does.
-  const statements = sql
-    .replace(/--[^\n]*/g, ' ')
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+  // Comments and strings say nothing about what a statement does, read in one pass so that none hides another.
+  const read = readSql(sql)
+  if (read === null) return false
+  const statements = read
     .split(/;|\n(?=\s*\\)/)
     .map((statement) => statement.trim())
     .filter((statement) => statement !== '')
@@ -101,18 +155,27 @@ export function onlyReads(sql: string): boolean {
   return statements.every((statement) => {
     // (SELECT 1) UNION ALL (SELECT 2) reads like the SELECT in it.
     const body = statement.replace(/^\(+\s*/, '')
-    // Settings of the session and transactions, as the re-review of the freedom fixes asked: not those of the server.
-    if (SESSION.test(body)) return true
-    const words = body.replace(/'(?:[^']|'')*'/g, "''")
+    // A short list of settings of the session and of transactions, as the re-review of the freedom fixes asked.
+    if (SESSION.some((pattern) => pattern.test(body))) return true
     // A WITH whose parts only read, unlike one with DELETE … RETURNING in it.
-    const reads = /^with\b/i.test(body) ? !CHANGES_IN_WITH.test(words) : READS.test(body)
+    const reads = /^with\b/i.test(body) ? !CHANGES_IN_WITH.test(body) : READS.test(body)
     return reads && !WRITES_IN_READS.test(body) && callsOnlyReading(body)
   })
 }
 
-/** Statements of the session and of transactions, which change no data: not SET GLOBAL or PERSIST of MySQL. */
-const SESSION =
-  /^(set(?!\s+(global|persist|persist_only|@@global|@@persist)\b)|reset|begin|commit|rollback|end|abort|start\s+transaction|savepoint|release)\b/i
+/**
+ * Statements of the session and of transactions that change no data, and nothing else: not SET PASSWORD, SET DEFAULT
+ * ROLE, SET GLOBAL or PERSIST, RESET MASTER or REPLICA, or COMMIT PREPARED.
+ */
+const SESSION = [
+  /^set\s+(session\s+|local\s+)?(?!password\b|default\s+role\b|global\b|persist\b|persist_only\b|@@global|@@persist)[a-z_][\w.]*\s*(=|to\b)/i,
+  /^set\s+(session\s+|local\s+)?(role|names|time\s+zone|transaction\s+(isolation\s+level|read\s+only))\b/i,
+  /^reset\s+(?!master\b|slave\b|replica\b|binary\b|persist\b|query\b)([a-z_][\w.]*|all)\s*$/i,
+  /^(begin|start\s+transaction|end|abort)(\s+(work|transaction))?(\s+read\s+only)?\s*$/i,
+  /^(commit|rollback)(\s+(work|transaction))?(\s+and\s+(no\s+)?chain)?\s*$/i,
+  /^(savepoint|release(\s+savepoint)?)\s+[a-z_]\w*\s*$/i,
+  /^rollback(\s+(work|transaction))?\s+to\s+(savepoint\s+)?[a-z_]\w*\s*$/i,
+]
 
 /** What a part of a WITH can do that changes data. */
 const CHANGES_IN_WITH =

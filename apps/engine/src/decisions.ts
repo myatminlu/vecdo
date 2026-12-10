@@ -296,7 +296,7 @@ export class Decisions {
     command: string,
     why: string,
     workspace: readonly string[],
-  ): Promise<'once' | 'full' | { refused: string }> {
+  ): Promise<{ ran: 'once' | 'full'; told: string[] } | { refused: string }> {
     const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
     // What else the line does that is asked comes into the same question: one for the line, and nothing hides behind it.
     const line = this.#judge(turn, command, workspace, undefined, null, 'sh')
@@ -305,7 +305,7 @@ export class Decisions {
       { label: PERMISSION.once, description: 'Only this command runs outside the guard, as you.' },
       {
         label: FULL_ACCESS,
-        description: `Every agent of ${project.name} works without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting the history of git and spending money are still asked. You can change it in the settings of the project.`,
+        description: `Every agent of ${project.name} works without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting the history of git, spending money and showing passwords, keys or tokens are still asked. You can change it in the settings of the project.`,
       },
       { label: PERMISSION.no, description: null },
     ]
@@ -317,9 +317,10 @@ export class Decisions {
       also,
     }
     const answer = await this.#wait(turn, { ...decision, options, multiple: false })
-    if (answer === PERMISSION.once || answer === FULL_ACCESS) line.ran()
-    if (answer === PERMISSION.once) return 'once'
-    if (answer === FULL_ACCESS) return 'full'
+    // What goes without a question in the line, like data of a database here, is told once it has run well, by the
+    // caller, which runs it, as the re-review of the freedom fixes found.
+    if (answer === PERMISSION.once) return { ran: 'once', told: line.ran() }
+    if (answer === FULL_ACCESS) return { ran: 'full', told: line.ran() }
     const words = answer === PERMISSION.no ? '' : ` They said: ${answer}`
     return {
       refused: `The user did not let this run outside the data guard.${words} Do not reach the same in another way, like by skipping or weakening tests.`,
@@ -477,7 +478,7 @@ export class Decisions {
       const everything = {
         label: PERMISSION.everything,
         description:
-          'This and every later tool and command of this task, without asking. What can lose data or rewrite the history of git is still asked, and so is spending money.',
+          'This and every later tool and command of this task, without asking. What can lose data or rewrite the history of git is still asked, and so are spending money and showing passwords, keys or tokens.',
       }
       options.splice(options.length - 1, 0, everything)
     }
@@ -580,8 +581,14 @@ const inWords = (items: readonly string[]) =>
  * in which nothing would need a question runs, and any other is refused as a whole, with nobody to ask.
  */
 export function onlyLooking(cwd: string, message: string): TurnInput['permit'] {
-  return async (command, folder, _about, shell = 'sh') =>
-    forReadOnlyTurns(command, cwd, folder, shell) ? { allowed: true } : { allowed: false, message }
+  return async (command, folder, _about, shell = 'sh') => {
+    try {
+      return forReadOnlyTurns(command, cwd, folder, shell) ? { allowed: true } : { allowed: false, message }
+    } catch {
+      // What cannot be checked is not run by a turn that may only look.
+      return { allowed: false, message }
+    }
+  }
 }
 
 /** Allowed, with what the chat says once the command has run well (`Permission`). */

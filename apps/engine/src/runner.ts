@@ -1656,20 +1656,20 @@ export class Told {
     this.#say = say
   }
 
-  /** What to say once `command` has run well. */
+  /**
+   * What to say once `command` has run well: the notice goes with the command that runs with these words, now or when
+   * it starts, never with another one, as the re-review of the freedom fixes asked.
+   */
   after(command: string, texts: string[]): void {
-    const matches = ({ title }: { title: string }) =>
-      title === command || (title.length > 0 && command.includes(title)) || title.includes(command)
     const taken = new Set(this.#waiting.map(({ tool }) => tool))
-    const free = this.#open.filter(({ id }) => !taken.has(id))
-    const tool = free.find(matches) ?? free.at(-1)
+    const tool = this.#open.find(({ id, title }) => !taken.has(id) && sameCommand(title, command))
     this.#waiting.push({ command, tool: tool?.id ?? null, texts })
   }
 
   started(id: string, title: string): void {
     this.#open.push({ id, title })
-    // Allowed before the CLI said that it starts it.
-    const waiting = this.#waiting.find(({ tool }) => tool === null)
+    // Allowed before the CLI said that it starts it: the notice of the same words.
+    const waiting = this.#waiting.find(({ tool, command }) => tool === null && sameCommand(title, command))
     if (waiting) waiting.tool = id
   }
 
@@ -1682,8 +1682,18 @@ export class Told {
     }
   }
 
-  /** At the end of a run: what may have run, of which the CLI never said the end. */
+  /**
+   * At the end of a run: what started and never said its end may have run, so it is told. What never started, like
+   * after a Stop, did not run.
+   */
   rest(): void {
-    for (const { texts } of this.#waiting.splice(0)) for (const text of texts) this.#say(text)
+    for (const { texts, tool } of this.#waiting.splice(0)) if (tool !== null) for (const text of texts) this.#say(text)
   }
+}
+
+/** Whether the title of a tool that a CLI shows is the command that was allowed, also shortened or without its shell. */
+function sameCommand(title: string, command: string): boolean {
+  const a = title.trim()
+  const b = command.trim()
+  return a !== '' && b !== '' && (a === b || (a.length >= 3 && b.includes(a)) || (b.length >= 3 && a.includes(b)))
 }

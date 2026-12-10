@@ -68,12 +68,18 @@ export const probe = {
   },
   /** Whether something answers on a port of this computer, which lsof may not show, like a program of another user. */
   answers(port: number): boolean {
+    const kept = answered.get(port)
+    if (kept && Date.now() - kept.at < 5_000) return kept.answers
+    let answers: boolean
     try {
       execFileSync('nc', ['-z', '-G', '1', '127.0.0.1', String(port)], { stdio: 'ignore', timeout: 3_000 })
-      return true
-    } catch {
-      return false
+      answers = true
+    } catch (error) {
+      // Without nc, like on Windows, nothing tells: it may answer, as the re-review of the freedom fixes asked.
+      answers = (error as { code?: string }).code === 'ENOENT'
     }
+    answered.set(port, { at: Date.now(), answers })
+    return answers
   },
   /** The images of the containers of the local Docker that publish a port, `null` when docker cannot tell. */
   publishedImages(port: number): string[] | null {
@@ -84,6 +90,9 @@ export const probe = {
     return dockerSays(['inspect', '--format', '{{.Config.Image}}', name])?.[0] ?? null
   },
 }
+
+/** What `answers` said lately, by port. */
+const answered = new Map<number, { at: number; answers: boolean }>()
 
 /** The names of the programs that listen on a port, by netstat of macOS, which names those of every user. */
 function macListeners(port: number): string[] | null {
@@ -131,7 +140,8 @@ export function listenersIn(out: string, port: number, from: 'mac' | 'windows'):
   return out.split(/\r?\n/).flatMap((line) => {
     const parts = line.trim().split(/\s+/)
     if (from === 'windows') {
-      const listens = /^TCP/i.test(parts[0] ?? '') && /^LISTENING$/i.test(parts[3] ?? '')
+      // Its state is in the language of Windows, like ABHÖREN; a listening socket has no foreign address, 0.0.0.0:0.
+      const listens = /^TCP/i.test(parts[0] ?? '') && /^(0\.0\.0\.0|\[::\]|\*):(0|\*)$/.test(parts[2] ?? '')
       return listens && (parts[1] ?? '').endsWith(`:${port}`) && parts[4] ? [parts[4]] : []
     }
     if (!/^tcp/.test(parts[0] ?? '') || parts[5] !== 'LISTEN' || !(parts[3] ?? '').endsWith(`.${port}`)) return []
@@ -140,8 +150,20 @@ export function listenersIn(out: string, port: number, from: 'mac' | 'windows'):
   })
 }
 
-/** The lines that the docker of this computer prints, `null` when it cannot run. */
+/** What docker said lately, by its words. */
+const said = new Map<string, { at: number; lines: string[] | null }>()
+
+/** The lines that the docker of this computer prints, `null` when it cannot run, kept for a few seconds. */
 function dockerSays(args: string[]): string[] | null {
+  const key = args.join('\0')
+  const kept = said.get(key)
+  if (kept && Date.now() - kept.at < 5_000) return kept.lines
+  const lines = dockerRuns(args)
+  said.set(key, { at: Date.now(), lines })
+  return lines
+}
+
+function dockerRuns(args: string[]): string[] | null {
   try {
     const out = execFileSync('docker', args, { encoding: 'utf8', timeout: 4_000, stdio: ['ignore', 'pipe', 'ignore'] })
     return out
@@ -155,10 +177,10 @@ function dockerSays(args: string[]): string[] | null {
 
 /** The images of databases, whose data the project makes again with its migrations and seed. */
 export const DATABASE_IMAGES =
-  /(^|\/)(postgres|postgis|pgvector|timescaledb|mysql|mariadb|mongo|redis|valkey|clickhouse|cockroach|supabase\/postgres|mssql|azure-sql-edge)(:|@|$)/i
+  /(^|\/)(postgres|postgis|pgvector|timescaledb|mysql|mariadb|mongo|redis|valkey|clickhouse|cockroach|supabase\/postgres|mssql|azure-sql-edge|percona|keydb|dragonfly)[\w.-]*(:|@|$)|(^|\/)mssql\/server(:|@|$)/i
 
 /** The programs of the engines of containers, which publish the ports of their containers on this computer. */
-const ENGINES = /^(com\.docker\.backend|com\.docker\.vpnkit|vpnkit-bridge|docker-proxy|orbstack|OrbStack)/i
+const ENGINES = /^(com\.docker\.back|com\.docker\.vpnk|vpnkit-bridge|docker-proxy|orbstack|OrbStack)/i
 
 const names = (out: string) =>
   out
@@ -168,7 +190,7 @@ const names = (out: string) =>
 
 /** Servers of databases, and the programs with which the Docker of this computer publishes a port of a container. */
 const SERVERS =
-  /^(postgres|postmaster|mysqld|mariadbd|mariadb|redis-server|valkey-server|mongod|mongos|clickhouse|cockroach|sqlservr|com\.docker\.backend|com\.docker\.vpnkit|vpnkit-bridge|docker-proxy|orbstack)/i
+  /^(postgres|postmaster|mysqld|mariadbd|mariadb|redis-server|valkey-server|mongod|mongos|clickhouse|cockroach|sqlservr|com\.docker\.back|com\.docker\.vpnk|vpnkit-bridge|docker-proxy|orbstack)/i
 
 /** Folders where servers of this computer keep their sockets. Others, like /cloudsql of a proxy of Google, are unknown. */
 const SOCKET_FOLDERS = [
@@ -188,7 +210,8 @@ const SOCKET_FOLDERS = [
 const listened = new Map<string, { at: number; names: string[] | null; from: typeof probe.listener }>()
 
 function listenerWhere(target: { port: number } | { socket: string }, before = false): Where {
-  if ('socket' in target && !existsSync(target.socket)) return 'here' // nothing to connect to
+  // Nothing to connect to, unless the line starts something before the client that may make it.
+  if ('socket' in target && !existsSync(target.socket)) return before ? 'unknown' : 'here'
   const key = JSON.stringify(target)
   const kept = listened.get(key)
   const fresh = kept && kept.from === probe.listener && Date.now() - kept.at < 5_000
@@ -301,6 +324,14 @@ function composeImages(folder: string): Map<string, string> {
       }
       const image = /^image:\s*["']?([^"'\s]+)/.exec(content)?.[1]
       if (image && service) images.set(service, image)
+      // build: ./db, or its context: and dockerfile:, by the image that the Dockerfile starts FROM.
+      const built = /^(build|context):\s*["']?([^"'\s{]+)/.exec(content)?.[2]
+      if (built && service && !images.has(service)) {
+        const from = /^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)/im.exec(
+          readSmall(join(folder, built, 'Dockerfile')) ?? '',
+        )?.[1]
+        if (from) images.set(service, from)
+      }
       const named = /^container_name:\s*["']?([\w.-]+)/.exec(content)?.[1]
       if (named && service) images.set(named, images.get(service) ?? '')
     }
@@ -477,6 +508,8 @@ export function allOptions(args: readonly string[], short: string[], long: strin
 interface OptionTable {
   short: string
   long: Record<string, boolean | 'optional'>
+  /** It takes _ for - in long names, like --ssl_mode of mysql. */
+  underscores?: boolean
 }
 
 const PSQL: OptionTable = {
@@ -531,7 +564,8 @@ const PG_RESTORE: OptionTable = {
 }
 
 const MYSQL: OptionTable = {
-  short: 'ABCD:e:EfFh:HinNo:p::P:qrsS:tTu:vVwWX?',
+  underscores: true,
+  short: 'ABCD:e:EfFh:HinNop::P:qrsS:tTu:vVwWX?',
   long: {
     ...{ host: true, port: true, user: true, password: 'optional', database: true, execute: true, socket: true },
     ...{ protocol: true, 'login-path': true, 'defaults-file': true, 'defaults-extra-file': true, 'no-defaults': false },
@@ -580,7 +614,8 @@ export function asGetoptReads(args: readonly string[], table: OptionTable): stri
     }
     if (arg.startsWith('--')) {
       const equals = arg.indexOf('=')
-      const given = equals === -1 ? arg.slice(2) : arg.slice(2, equals)
+      const written = equals === -1 ? arg.slice(2) : arg.slice(2, equals)
+      const given = table.underscores ? written.replaceAll('_', '-') : written
       const starting = names.filter((name) => name.startsWith(given))
       const name = names.includes(given) ? given : starting.length === 1 ? starting[0] : undefined
       if (name === undefined || given === '') return null
@@ -954,15 +989,24 @@ export function withoutWrappers(words: readonly string[]): {
     const valued = WRAPPER_VALUES[program] ?? new Set<string>()
     while (i < words.length) {
       const next = words[i] ?? ''
-      // A cluster like -iu postgres of sudo, whose last letter takes the next word.
-      const last = /^-[a-zA-Z]{2,}$/.test(next) ? `-${next.at(-1)}` : null
+      // A cluster of letters, like -iu postgres or -uroot of sudo and -iS '…' of env: a letter that takes a value
+      // takes the rest of the word, or the next word, as the re-review of the freedom fixes found.
+      const cluster = /^-[a-zA-Z]/.test(next) && !next.startsWith('--') ? next.slice(1) : null
+      const at =
+        cluster === null
+          ? -1
+          : [...cluster].findIndex((letter) => valued.has(`-${letter}`) || (program === 'env' && letter === 'S'))
       if (program === 'env' && (next === '-S' || next === '--split-string')) {
         split = words[i + 1] ?? ''
         i += 2
-      } else if (program === 'env' && (/^-S./.test(next) || next.startsWith('--split-string='))) {
-        split = next.startsWith('-S') ? next.slice(2) : next.slice('--split-string='.length)
+      } else if (program === 'env' && next.startsWith('--split-string=')) {
+        split = next.slice('--split-string='.length)
         i++
-      } else if (valued.has(next) || (last !== null && valued.has(last))) i += 2
+      } else if (cluster !== null && at >= 0) {
+        const rest = cluster.slice(at + 1)
+        if (program === 'env' && cluster[at] === 'S') split = rest !== '' ? rest : (words[i + 1] ?? '')
+        i += rest !== '' ? 1 : 2
+      } else if (valued.has(next)) i += 2
       else if (next.startsWith('-') && next !== '-' && next !== '--') i++
       else if (next === '--') {
         i++
@@ -1414,9 +1458,15 @@ export function toolWhere(
     case 'prisma': {
       // Prisma 7 names the database in prisma.config.ts, which loads .env itself only with dotenv/config, as the
       // re-review of the freedom fixes asked. Any other way to load variables cannot be told.
-      const config = ['prisma.config.ts', 'prisma.config.js', 'prisma.config.mjs', 'prisma.config.mts']
-        .map((file) => readSmall(join(place.folder, file)))
-        .find((text) => text !== null)
+      // The config that --config names, else the one of the folder; one that cannot be read is unknown.
+      const named = lastOption(args, [], ['--config'])
+      const config =
+        named !== undefined
+          ? readSmall(resolve(place.folder, named))
+          : ['prisma.config.ts', 'prisma.config.js', 'prisma.config.mjs', 'prisma.config.mts']
+              .map((file) => readSmall(join(place.folder, file)))
+              .find((text) => text !== null)
+      if (named !== undefined && config === null) return 'unknown'
       if (config) {
         const loadsEnv = /['"]dotenv\/config['"]/.test(config) && !/config\(\s*\{|\.env\.|loadEnvFile/.test(config)
         const literal = /\burl\s*:\s*["'`]([^"'`$]+)["'`]/.exec(config)?.[1]
@@ -1638,6 +1688,7 @@ export function shown(command: string, max = 240): string {
     // The password of an address, also without a user, like redis://:s3cret@localhost, and -P of sqlcmd.
     .replace(/(\b[a-z][\w+.-]*:\/\/[^\s:@/]*:)(?!\[hidden)([^\s@/]+)(@)/gi, '$1[hidden]$3')
     .replace(/(\bsqlcmd\b[^|;&\n]*?\s-P\s*)(?!\[hidden)("[^"]*"|'[^']*'|\S+)/g, '$1[hidden]')
+    .replace(/(\bmongo(?:sh)?\b[^|;&\n]*?\s(?:-p|--password)\s+)(?!\[hidden)("[^"]*"|'[^']*'|\S+)/g, '$1[hidden]')
     .replace(/\s+/g, ' ')
     .trim()
   return hidden.length > max ? `${hidden.slice(0, max - 1)}…` : hidden

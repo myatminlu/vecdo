@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 /**
  * Files with passwords, keys and tokens, which agents never read, as the owner decided on 2026-12-10: of ssh, of cloud
@@ -77,11 +77,83 @@ const HOME_SECRETS = ['.npmrc', '.yarnrc.yml', '.my.cnf', '.mylogin.cnf']
 
 /** A path with ~ or $HOME for the home folder, or relative to `folder`, as a whole path. */
 function wholePath(path: string, folder: string): string {
-  const expanded = path
-    .replace(/^~(?=[\\/]|$)/, homedir())
-    .replace(/^\$HOME(?=[\\/]|$)|^\$\{HOME\}(?=[\\/]|$)/, homedir())
+  const expanded = expandHome(path)
   return isAbsolute(expanded) ? expanded : resolve(folder, expanded)
 }
+
+/**
+ * A path with the home folder written in any of the ways of sh, PowerShell and cmd, as the re-review of the freedom
+ * fixes asked: ~, ~name, $HOME, ${HOME}, $env:USERPROFILE, $env:HOME, %USERPROFILE% and %HOMEDRIVE%%HOMEPATH%.
+ */
+function expandHome(path: string): string {
+  const home = homedir()
+  return path
+    .replace(/^~(?=[\\/]|$)/, home)
+    .replace(/^~([\w.-]+)(?=[\\/]|$)/, (_, name: string) => join(dirname(home), name))
+    .replace(
+      /^(\$HOME|\$\{HOME\}|\$env:(USERPROFILE|HOME)|\$\{env:(USERPROFILE|HOME)\}|%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%)(?=[\\/]|$)/i,
+      home,
+    )
+}
+
+/** Names of files with secrets, for a word whose folder Vecdo cannot tell, like after cd "$X". */
+const SECRET_NAMES =
+  /^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.netrc|\.git-credentials|\.pgpass|\.npmrc|\.my\.cnf|\.mylogin\.cnf|\.vault-token|credentials(\.json|\.toml|\.db)?|access_tokens\.db|application_default_credentials\.json|hosts\.yml|auth\.json|\.credentials\.json|oauth_creds\.json|login\.keychain(-db)?|cookies(\.sqlite|\.binarycookies)?|login data|key4\.db|logins\.json|engine\.json)$/i
+
+/** Programs that never read the files that their words name. */
+const NEVER_READS = new Set([
+  'echo',
+  'printf',
+  'print',
+  'true',
+  'false',
+  'which',
+  'type',
+  'alias',
+  'export',
+  'unset',
+  'declare',
+  'local',
+  'readonly',
+  'write-host',
+  'write-output',
+])
+
+/** What `secretPath` said of a word in a folder lately, for long lines and repeated words. */
+const judged = new Map<string, { at: number; secret: boolean }>()
+
+/**
+ * Whether one path, as a word names it, is a file with secrets that a command could show: one that is there, or a
+ * pattern of such files. A path that Vecdo cannot expand, like $SOMETHING/.ssh/id_ed25519, counts by its name and the
+ * folders in it alone. `unsure`: the folder of the command is unknown, so a relative name counts by itself.
+ */
+function secretPath(value: string, folder: string, unsure: boolean): boolean {
+  const key = `${folder}\0${unsure}\0${value}`
+  const kept = judged.get(key)
+  if (kept && Date.now() - kept.at < 10_000) return kept.secret
+  const expanded = expandHome(value)
+  let secret: boolean
+  if (/[$%`]/.test(expanded)) {
+    // Not expanded: by what it names, without the disk.
+    const tail = expanded.replace(/^.*?(?=[\\/]\.?\w)/, '')
+    secret = SECRET_NAMES.test(basename(expanded)) || isSecretPath(tail === expanded ? `/${tail}` : tail, '/')
+  } else if (unsure && !isAbsolute(expanded)) {
+    secret = SECRET_NAMES.test(basename(expanded)) || isSecretPath(expanded, folder)
+  } else {
+    // PowerShell takes \\ between folders also on macOS and Linux.
+    const whole = wholePath(value, folder)
+    const onThisDisk = process.platform === 'win32' ? whole : whole.replaceAll('\\', '/')
+    secret =
+      (isSecretPath(value, folder) || isSecretPath(onThisDisk, folder)) &&
+      (/[*?[]/.test(value) || existsSync(onThisDisk))
+  }
+  if (judged.size > 5_000) judged.clear()
+  judged.set(key, { at: Date.now(), secret })
+  return secret
+}
+
+/** The paths in a word that is more than one path, like the code of python3 -c "open('/Users/me/.ssh/id_ed25519')". */
+const PATHS_IN = /(?:~[\w.-]*|\$HOME|\$\{HOME\}|\$env:\w+|%\w+%(?:%\w+%)?|[A-Za-z]:)?[\\/][^\s'"()<>|;,`]+/g
 
 /** Programs whose first word that is not an option is a pattern or a script, unless -e or -f gives it. */
 const PATTERN_FIRST = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'sed', 'gsed', 'awk', 'gawk'])
@@ -95,9 +167,10 @@ const PATTERN_FIRST = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'sed
 export function secretWords(
   words: readonly string[],
   folder: string,
-  { program = '', onDisk = true }: { program?: string; onDisk?: boolean } = {},
+  { program = '', onDisk = true, unsure = false }: { program?: string; onDisk?: boolean; unsure?: boolean } = {},
 ): string[] {
   const name = program.toLowerCase()
+  if (NEVER_READS.has(name)) return []
   const skip = new Set<number>()
   const given = words.some((word) => /^(-e|--regexp|--expression|-f|--file)(=|$)/.test(word) || /^-e./.test(word))
   if (PATTERN_FIRST.has(name) && !given) {
@@ -115,7 +188,9 @@ export function secretWords(
     if (value === '') return false
     if (!onDisk) return /[\\/~.]/.test(value) && isSecretPath(value, folder)
     if (/^(-m|--message|--body|--title)=/.test(word) && (name === 'git' || name === 'gh')) return false
-    return isSecretPath(value, folder) && (/[*?[]/.test(value) || existsSync(wholePath(value, folder)))
+    if (secretPath(value, folder, unsure)) return true
+    // A word that is more than one path, with spaces, quotes or parentheses: each path in it counts too.
+    return /[\s'"()]/.test(value) && (value.match(PATHS_IN) ?? []).some((path) => secretPath(path, folder, unsure))
   })
 }
 
@@ -146,7 +221,7 @@ export function secretInToolInput(tool: string, input: Record<string, unknown>, 
 export function holdsSecrets(path: string, folder: string): boolean {
   if (path === '' || /[\n]/.test(path)) return false
   const home = homedir()
-  const whole = wholePath(path.replace(/[\\/]+$/, '') || '/', folder)
+  const whole = wholePath(path.replace(/[\\/]+\**$/, '') || '/', folder)
   const normal = (candidate: string) => candidate.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase() || '/'
   const target = normal(whole)
   const holders = [
@@ -172,5 +247,27 @@ export function holdsSecrets(path: string, folder: string): boolean {
   const above = normal(home)
     .split('/')
     .map((_, at, parts) => parts.slice(0, at).join('/') || '/')
-  return holders.includes(target) || above.includes(target) || (existsSync(whole) && isSecretPath(whole, folder))
+  // The folders of browsers, with their passwords and cookies, and all in them.
+  const browsers = [
+    'Library/Application Support/Google/Chrome',
+    'Library/Application Support/Chromium',
+    'Library/Application Support/BraveSoftware',
+    'Library/Application Support/Microsoft Edge',
+    'Library/Application Support/Arc',
+    'Library/Application Support/Vivaldi',
+    'Library/Application Support/Firefox',
+    'Library/Safari',
+    '.mozilla',
+    '.config/google-chrome',
+    '.config/chromium',
+    'AppData/Local/Google/Chrome',
+    'AppData/Roaming/Mozilla',
+  ].map((name) => normal(join(home, name)))
+  const inBrowser = browsers.some((root) => target === root || target.startsWith(`${root}/`))
+  return (
+    holders.includes(target) ||
+    above.includes(target) ||
+    inBrowser ||
+    (existsSync(whole) && isSecretPath(whole, folder))
+  )
 }
