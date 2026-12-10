@@ -175,9 +175,13 @@ function dockerRuns(args: string[]): string[] | null {
   }
 }
 
-/** The images of databases, whose data the project makes again with its migrations and seed. */
+/**
+ * The images of databases, whose data the project makes again with its migrations and seed: a short list of the names
+ * of their images, with any tag, as the re-review of the freedom fixes asked. Only whole names count, so that an image
+ * like myorg/postgres-proxy, which may lead to a database elsewhere, is never taken for one.
+ */
 export const DATABASE_IMAGES =
-  /(^|\/)(postgres|postgis|pgvector|timescaledb|mysql|mariadb|mongo|redis|valkey|clickhouse|cockroach|supabase\/postgres|mssql|azure-sql-edge|percona|keydb|dragonfly)[\w.-]*(:|@|$)|(^|\/)mssql\/server(:|@|$)/i
+  /(^|\/)(postgres|postgresql|postgis|pgvector|timescaledb(-ha)?|mysql|mysql-server|mariadb|percona(-server)?|mongo|mongodb|mongodb-(community|enterprise)-server|redis|redis-stack(-server)?|valkey|keydb|dragonfly|clickhouse|clickhouse-server|cockroach|azure-sql-edge|supabase\/postgres|mssql\/server)(:|@|$)/i
 
 /** The programs of the engines of containers, which publish the ports of their containers on this computer. */
 const ENGINES = /^(com\.docker\.back|com\.docker\.vpnk|vpnkit-bridge|docker-proxy|orbstack|OrbStack)/i
@@ -297,6 +301,23 @@ function isDatabaseContainer(
   return image !== null && DATABASE_IMAGES.test(image)
 }
 
+/**
+ * The image that a build of compose makes, by the images that its Dockerfile starts FROM, as the re-review of the
+ * freedom fixes asked: postgres:17 for build: ./db with FROM postgres:17. With more stages, an image that is not of a
+ * database wins, so that a build with node in it never counts as a database. `undefined` when Vecdo cannot read it.
+ */
+export function builtImage(folder: string, context: string, dockerfile = 'Dockerfile'): string | undefined {
+  const text = readSmall(resolve(folder, context, dockerfile))
+  if (text === null) return undefined
+  const stages = new Set<string>()
+  const images: string[] = []
+  for (const [, image = '', stage] of text.matchAll(/^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?/gim)) {
+    if (!stages.has(image.toLowerCase())) images.push(image)
+    if (stage) stages.add(stage.toLowerCase())
+  }
+  return images.find((image) => !DATABASE_IMAGES.test(image)) ?? images.at(-1)
+}
+
 /** The services of the project of compose in a folder with their images, also by their container_name. */
 function composeImages(folder: string): Map<string, string> {
   const images = new Map<string, string>()
@@ -306,6 +327,8 @@ function composeImages(folder: string): Map<string, string> {
     let inServices = false
     let indent = -1
     let service = ''
+    const built = new Map<string, { context: string; dockerfile?: string; inline?: boolean }>()
+    const named = new Map<string, string>()
     for (const raw of text.split('\n')) {
       const line = raw.replace(/\s+#.*$/, '')
       const content = line.trim()
@@ -323,18 +346,25 @@ function composeImages(folder: string): Map<string, string> {
         continue
       }
       const image = /^image:\s*["']?([^"'\s]+)/.exec(content)?.[1]
-      if (image && service) images.set(service, image)
-      // build: ./db, or its context: and dockerfile:, by the image that the Dockerfile starts FROM.
-      const built = /^(build|context):\s*["']?([^"'\s{]+)/.exec(content)?.[2]
-      if (built && service && !images.has(service)) {
-        const from = /^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)/im.exec(
-          readSmall(join(folder, built, 'Dockerfile')) ?? '',
-        )?.[1]
-        if (from) images.set(service, from)
+      if (image && service && !built.has(service)) images.set(service, image)
+      // build: ./db, or its context: and dockerfile:, by the images that the Dockerfile starts FROM: what is built is
+      // what the Dockerfile says, whatever image: calls it.
+      if (service && /^build:/.test(content)) {
+        built.set(service, { context: /^build:\s*["']?([^"'\s{]+)/.exec(content)?.[1] ?? '.' })
       }
-      const named = /^container_name:\s*["']?([\w.-]+)/.exec(content)?.[1]
-      if (named && service) images.set(named, images.get(service) ?? '')
+      const build = built.get(service)
+      if (build) {
+        build.context = /^context:\s*["']?([^"'\s]+)/.exec(content)?.[1] ?? build.context
+        build.dockerfile = /^dockerfile:\s*["']?([^"'\s]+)/.exec(content)?.[1] ?? build.dockerfile
+        if (/^dockerfile_inline:/.test(content)) build.inline = true
+      }
+      const container = /^container_name:\s*["']?([\w.-]+)/.exec(content)?.[1]
+      if (container && service) named.set(container, service)
     }
+    for (const [service, build] of built) {
+      images.set(service, build.inline ? '' : (builtImage(folder, build.context, build.dockerfile) ?? ''))
+    }
+    for (const [container, service] of named) images.set(container, images.get(service) ?? '')
   }
   return images
 }
@@ -989,6 +1019,8 @@ export function withoutWrappers(words: readonly string[]): {
     const valued = WRAPPER_VALUES[program] ?? new Set<string>()
     while (i < words.length) {
       const next = words[i] ?? ''
+      // command -v ssh and command -V ssh only tell where a program is, and run none.
+      if (program === 'command' && /^-[a-zA-Z]*[vV]/.test(next)) return { start: words.length, env }
       // A cluster of letters, like -iu postgres or -uroot of sudo and -iS '…' of env: a letter that takes a value
       // takes the rest of the word, or the next word, as the re-review of the freedom fixes found.
       const cluster = /^-[a-zA-Z]/.test(next) && !next.startsWith('--') ? next.slice(1) : null

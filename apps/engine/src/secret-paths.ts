@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import type { Dialect } from './shell.ts'
 
 /**
  * Files with passwords, keys and tokens, which agents never read, as the owner decided on 2026-12-10: of ssh, of cloud
@@ -167,10 +168,16 @@ const PATTERN_FIRST = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'sed
 export function secretWords(
   words: readonly string[],
   folder: string,
-  { program = '', onDisk = true, unsure = false }: { program?: string; onDisk?: boolean; unsure?: boolean } = {},
+  {
+    program = '',
+    onDisk = true,
+    unsure = false,
+    dialect = 'sh',
+  }: { program?: string; onDisk?: boolean; unsure?: boolean; dialect?: Dialect } = {},
 ): string[] {
   const name = program.toLowerCase()
-  if (NEVER_READS.has(name)) return []
+  // type of cmd and PowerShell shows a file, like cat; only that of sh tells what a command is.
+  if (NEVER_READS.has(name) && !(name === 'type' && dialect !== 'sh')) return []
   const skip = new Set<number>()
   const given = words.some((word) => /^(-e|--regexp|--expression|-f|--file)(=|$)/.test(word) || /^-e./.test(word))
   if (PATTERN_FIRST.has(name) && !given) {

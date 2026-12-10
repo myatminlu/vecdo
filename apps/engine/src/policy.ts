@@ -1,8 +1,9 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { DecisionCategory } from '@vecdo/protocol'
 import {
+  builtImage,
   changesEnv,
   changesEnvIn,
   clientIn,
@@ -518,8 +519,11 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
   // A file with passwords or keys, named by any program that may show or copy it, as the review of #167 asked.
   if (
     !USES_KEYS.has(program) &&
-    secretWords(program === 'git' ? withoutSshCommand(args) : args, at.folder, { program, unsure: at.unsure }).length >
-      0
+    secretWords(program === 'git' ? withoutSshCommand(args) : args, at.folder, {
+      program,
+      unsure: at.unsure,
+      dialect,
+    }).length > 0
   ) {
     return [{ ...secret('Read a password or key?'), rule: [program, ...args].join(' ') }]
   }
@@ -646,21 +650,23 @@ function tasksOf(program: string, args: string[]): { names: string[]; filters: s
       if (!names.includes(option)) return []
       return (value ?? args[at + 1] ?? '').split(',').filter(Boolean)
     })
-  const plain = args.filter((arg, at) => !arg.startsWith('-') && !/^-/.test(args[at - 1] ?? '-x='))
-  if (program === 'turbo') {
-    const names = plain[0] === 'run' ? plain.slice(1) : plain
-    return { names, filters: values('--filter', '-F') }
-  }
-  if (program === 'lerna') return plain[0] === 'run' ? { names: plain.slice(1, 2), filters: values('--scope') } : null
-  // nx run api:db-reset, nx run-many -t db-reset -p api, nx db-reset api.
-  if (plain[0] === 'run' && plain[1]?.includes(':')) {
-    const [project = '', target = ''] = (plain[1] ?? '').split(':')
-    return { names: [target], filters: [project] }
-  }
-  if (plain[0] === 'run-many' || plain[0] === 'affected') {
+  // Every word that is no option, also one that may be the value of an option, like api of --scope api: which options
+  // take a value differs between versions, and a name too many finds no script, while one too few misses it.
+  const plain = args.filter((arg) => !arg.startsWith('-') && arg !== 'run')
+  if (program === 'turbo') return { names: plain, filters: values('--filter', '-F') }
+  if (program === 'lerna') return args.includes('run') ? { names: plain, filters: values('--scope') } : null
+  if (plain.includes('run-many') || plain.includes('affected')) {
     return { names: values('-t', '--target', '--targets'), filters: values('-p', '--projects') }
   }
-  return plain[0] ? { names: [plain[0]], filters: plain.slice(1, 2) } : null
+  // nx run api:db-reset, nx api:db-reset, nx db-reset api. A target may have a colon itself, like db:reset, or a
+  // configuration after one, like build:production: every way counts.
+  const names = plain.flatMap((word) => {
+    const [, ...target] = word.split(':')
+    return [word, target.join(':'), target[0] ?? '']
+  })
+  return plain.length > 0
+    ? { names: [...new Set(names.filter(Boolean))], filters: plain.map((word) => word.split(':')[0] ?? '') }
+    : null
 }
 
 /** Options of npm, pnpm, yarn and bun with a value, like --reporter silent. */
@@ -1278,6 +1284,8 @@ function composeProject(
           ]),
         ].filter((file): file is string => file !== undefined)
   if (files.length === 0 || files.some((file) => readSmall(file) === null)) return null
+  // Compose finds what a file names from the folder of the first file.
+  const base = dirname(files[0] ?? at.folder)
   const parsed: NonNullable<ReturnType<typeof composeFile>> = { services: {}, volumes: {} }
   for (const file of files) {
     const text = readSmall(file) ?? ''
@@ -1287,8 +1295,10 @@ function composeProject(
     parsed.name = one.name ?? parsed.name
     for (const [key, service] of Object.entries(one.services)) {
       const before = parsed.services[key]
+      const build = service.build ?? before?.build
       parsed.services[key] = {
         image: service.image ?? before?.image,
+        ...(build ? { build } : {}),
         volumes: [...(before?.volumes ?? []), ...service.volumes],
       }
     }
@@ -1303,20 +1313,29 @@ function composeProject(
     .filter(([, volume]) => !volume.external)
     .map(([key, volume]) => {
       const users = Object.values(parsed.services).filter((service) => service.volumes.includes(key))
-      const database = users.length > 0 && users.every((service) => DATABASE_IMAGES.test(service.image ?? ''))
+      const imageOf = ({ image, build }: ComposeService) =>
+        build ? (build.inline ? '' : (builtImage(base, build.context, build.dockerfile) ?? '')) : (image ?? '')
+      const database = users.length > 0 && users.every((service) => DATABASE_IMAGES.test(imageOf(service)))
       return { name: volume.name ?? `${name}_${key}`, database }
     })
   return { name, volumes }
 }
 
+/** A service of compose: its image, or the build that makes it, and its named volumes. */
+type ComposeService = {
+  image?: string
+  build?: { context: string; dockerfile?: string; inline?: boolean }
+  volumes: string[]
+}
+
 /** The parts of a compose file that count here, read by its indentation. `null` for what Vecdo cannot follow. */
 function composeFile(text: string): {
   name?: string
-  services: Record<string, { image?: string; volumes: string[] }>
+  services: Record<string, ComposeService>
   volumes: Record<string, { name?: string; external?: boolean }>
 } | null {
   if (/<<:|\*\w|&\w/.test(text)) return null // anchors and merges
-  const services: Record<string, { image?: string; volumes: string[] }> = {}
+  const services: Record<string, ComposeService> = {}
   const volumes: Record<string, { name?: string; external?: boolean }> = {}
   let name: string | undefined
   let section = ''
@@ -1352,6 +1371,13 @@ function composeFile(text: string): {
       if (!current) continue
       const image = /^image:\s*["']?([^"'\s]+)/.exec(content)?.[1]
       if (image) current.image = image
+      // What is built is what its Dockerfile says, whatever image: calls it.
+      if (/^build:/.test(content)) current.build = { context: /^build:\s*["']?([^"'\s{]+)/.exec(content)?.[1] ?? '.' }
+      if (current.build) {
+        current.build.context = /^context:\s*["']?([^"'\s]+)/.exec(content)?.[1] ?? current.build.context
+        current.build.dockerfile = /^dockerfile:\s*["']?([^"'\s]+)/.exec(content)?.[1] ?? current.build.dockerfile
+        if (/^dockerfile_inline:/.test(content)) current.build.inline = true
+      }
       if (/^volumes:\s*$/.test(content)) {
         inVolumes = true
         continue
