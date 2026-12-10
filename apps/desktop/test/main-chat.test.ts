@@ -133,6 +133,30 @@ test('what the tasks did comes into the main chat in the order it happened, with
     ['ended', 190],
   ])
   expect(lines[0]).toMatchObject({ member: 3, title: 'Login screen', text: 'The screen is done.\n\nTests pass.' })
+  // What the agent said stays its answer when Vecdo checks and reviews it after, and its last answer when it fixes.
+  const reviewed = (fix: string | null) =>
+    familyLines(
+      third,
+      [
+        at(1, 100, { type: 'turn.started', text: 'Build the login screen' }),
+        at(2, 110, { type: 'text.delta', text: 'The screen is done.' }),
+        at(3, 120, { type: 'check.started', name: 'test', command: 'pnpm test' }),
+        at(4, 130, { type: 'check.finished', name: 'test', ok: true, seconds: 3, output: '' }),
+        at(5, 140, { type: 'review.started', accountId: 'r', model: 'opus' }),
+        at(6, 150, { type: 'review.finished', ok: fix === null, findings: fix === null ? '' : '- form.ts:4 is empty' }),
+        ...(fix === null
+          ? []
+          : [
+              at(7, 160, { type: 'text.delta', text: fix }),
+              at(8, 170, { type: 'review.started', accountId: 'r', model: 'opus', fixes: true }),
+              at(9, 180, { type: 'review.finished', ok: true, findings: '' }),
+            ]),
+        at(10, 190, { type: 'turn.finished' }),
+      ],
+      new Map(),
+    ).map((line) => [line.kind, 'text' in line ? line.text : null])
+  expect(reviewed(null)).toEqual([['said', 'The screen is done.']])
+  expect(reviewed('Fixed the empty form.')).toEqual([['said', 'Fixed the empty form.']])
   expect(lines[3]).toMatchObject({ question: 'Use sessions?', answer: 'Sessions' })
   expect(lines[4]).toMatchObject({ question: 'Push the branch to GitHub?', order: 0 })
   expect(screen.chat.title).toBe('Login screen')
