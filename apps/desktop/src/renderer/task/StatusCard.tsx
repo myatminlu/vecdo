@@ -47,6 +47,9 @@ const ICONS: Record<StatusKind, React.ReactNode> = {
   ),
 }
 
+/** The mark of what only the user decides, "!" in the colour of what waits for them, also on what is left to them. */
+export const DecideMark = () => ICONS.decide
+
 /**
  * Where the task stands, at the end of an answer, as a checklist: a section for each kind that has points, in their
  * order, each point with the icon and the colour of its kind. What only the user decides has Reply, which starts an

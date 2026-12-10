@@ -1,0 +1,393 @@
+import type { LeftItem, LeftOption, McpServer, StatusSection } from '@vecdo/protocol'
+
+// What the card of what is left to the user does, without React, so that tests can check it. The owner asked on
+// 2026-12-10 for one thing at a time, answered in the card, like a question of an agent. It shows what the Decider
+// leaves to the user, and else what the agent left to them in its status, which is mostly optional.
+
+/**
+ * What the user answered to each thing of a card, by its place: `null` or missing while it has no answer, `SKIPPED`
+ * when they skipped it, which is not sent.
+ */
+export type Answers = (string | null)[]
+
+/** The answer of a thing that the user skipped. */
+export const SKIPPED = ''
+
+/** A thing of a card: what the Decider leaves, or a point of the agent's status, with a link and a sign-in it offers. */
+export interface CardItem extends LeftItem {
+  /** A link in its words, like a pull request, which opens with a button. */
+  url?: string | null
+  /** An MCP server that the user only needs to sign in to, which Vecdo can start. */
+  signIn?: string | null
+}
+
+/**
+ * The things of a card and what happens next. `decisionId`: the question that waits for them, `multiple` when it takes
+ * more than one of its options.
+ */
+export interface CardLeft {
+  items: CardItem[]
+  next: string
+  decisionId: string | null
+  multiple?: boolean | undefined
+}
+
+/** Who left the things to the user: the Decider, or the agent in its status, whose points are optional. */
+export type CardSource = 'decider' | 'agent'
+
+/** What happens next with the points of the agent: they are optional. */
+export const AGENT_NEXT = 'Optional: answer what you want and skip the rest.'
+
+/** The first link of some words, without what ends a sentence after it. */
+export const urlIn = (text: string): string | null =>
+  /https?:\/\/[^\s<>"'`]+/.exec(text)?.[0].replace(/[.,;:!?)\]]+$/, '') ?? null
+
+/** The words of a thing without its link, which its button opens, and without a colon that led to it. */
+export const withoutUrl = (text: string, url: string | null): string =>
+  url
+    ? text
+        .replace(url, '')
+        .replace(/[\s:：-]+$/, '')
+        .trim() || text
+    : text
+
+/** What the button of a link says: a pull request or an issue of GitHub by its number, else that it opens. */
+export function linkLabel(url: string): string {
+  let link: URL
+  try {
+    link = new URL(url)
+  } catch {
+    return 'Open link'
+  }
+  const onGitHub = link.hostname === 'github.com' || link.hostname === 'www.github.com'
+  const github = onGitHub ? /^\/[^/]+\/[^/]+\/(pull|issues)\/(\d+)(?:\/|$)/.exec(link.pathname) : null
+  if (github) return `Open ${github[1] === 'pull' ? 'PR' : 'issue'} #${github[2]}`
+  return 'Open link'
+}
+
+/**
+ * Why the sign-in of the login of a task to an MCP server did not work, from the server as `mcp.login` gives it back, or
+ * `null` when it did. A server that the CLIs connect to themselves needs that login signed in, as its CLI says now; one
+ * that the engine connects to must neither want a sign-in still nor have failed.
+ */
+export function signInProblem(server: McpServer, accountId: string | null): string | null {
+  const name = server.name.charAt(0).toUpperCase() + server.name.slice(1)
+  const later = 'Try again, or sign in in Settings › MCP and skills.'
+  if (server.status === 'direct') {
+    const login = server.logins.find((one) => one.accountId === accountId)
+    if (login?.state === 'signedIn') return null
+    return login?.error ? `${name}: ${login.error}` : `The login of this task did not sign in to ${name}. ${later}`
+  }
+  if (server.status === 'login' || server.status === 'failed') {
+    return server.error ? `${name}: ${server.error}` : `Vecdo is not signed in to ${name}. ${later}`
+  }
+  return null
+}
+
+/**
+ * What the agent left to the user in its status, as things of the card: each point with the options it offers and the
+ * one the agent recommends, its link, and a sign-in that Vecdo can start.
+ */
+export function agentLeft(section: StatusSection): CardLeft {
+  return {
+    items: section.items.map((text, n) => {
+      const point = section.points?.[n] ?? null
+      const url = urlIn(text)
+      const recommended = point?.recommended ?? null
+      return {
+        ...{ what: withoutUrl(text, url), why: '', leaning: recommended, reason: '', sure: null, point: text },
+        options: (point?.options ?? []).map((label) => ({
+          ...{ label, means: '' },
+          ...(label === recommended ? { leaning: true } : {}),
+        })),
+        ...{ url, signIn: point?.signIn ?? null },
+      }
+    }),
+    next: AGENT_NEXT,
+    decisionId: null,
+  }
+}
+
+/**
+ * The choices of a thing as buttons: its options, and the Decider's own answer as one more when it is none of them, so
+ * that it can always be chosen with one click.
+ */
+export function choicesOf(item: LeftItem): LeftOption[] {
+  const named = item.options.some(({ leaning }) => leaning)
+  if (item.leaning === null || named) return item.options
+  return [...item.options, { label: item.leaning, means: '', leaning: true }]
+}
+
+/**
+ * The one message that takes the answers to the agent: a line for each answered thing, in the words the agent used for
+ * it in its status when there are some, else in the Decider's, with the answer after it, like Reply in the status.
+ */
+export function answersMessage(left: CardLeft, answers: Answers): string {
+  return left.items
+    .flatMap((item, n) => {
+      const answer = answers[n]?.trim()
+      return answer ? [`${(item.point ?? item.what).trim()} — ${answer}`] : []
+    })
+    .join('\n')
+}
+
+/** Whether a thing is still open: neither answered nor skipped. */
+export const isOpen = (answers: Answers, n: number) => answers[n] === null || answers[n] === undefined
+
+/** The next thing without an answer after `from`, going round; `null` when every one has an answer or was skipped. */
+export function nextOpen(answers: Answers, count: number, from: number): number | null {
+  for (let step = 1; step <= count; step++) {
+    const n = (((from + step) % count) + count) % count
+    if (isOpen(answers, n)) return n
+  }
+  return null
+}
+
+/** How many of the things have an answer, not counting the skipped ones. */
+export const answeredCount = (answers: Answers, count: number) =>
+  Array.from({ length: count }, (_, n) => answers[n]).filter(Boolean).length
+
+/** How many of the things were skipped. */
+export const skippedCount = (answers: Answers, count: number) =>
+  Array.from({ length: count }, (_, n) => answers[n]).filter((answer) => answer === SKIPPED).length
+
+/**
+ * What the quiet line of a card says once the user has dealt with it: their answer to a question, how many they
+ * answered in it, that they wrote in the chat instead, or that the Decider asks its things again in a card below.
+ */
+export function quietWords(
+  count: number,
+  answered: number,
+  question: string | null,
+  { skipped = 0, dropped = false, again = false }: { skipped?: number; dropped?: boolean; again?: boolean } = {},
+): string {
+  if (question !== null) return `Answered: ${question}`
+  if (dropped) return 'No longer asked: its turn ended'
+  if (again) return count === 1 ? 'Asked again below' : `${count} things · asked again below`
+  if (answered + skipped === 0)
+    return count === 1 ? 'You replied in the chat' : `${count} things · you replied in the chat`
+  if (answered === 0) return count === 1 ? 'Skipped' : `All ${count} skipped`
+  const parts = [
+    answered === count ? (count === 1 ? 'Answered' : `All ${count} answered`) : `${answered} of ${count} answered`,
+  ]
+  if (skipped > 0) parts.push(`${skipped} skipped`)
+  return parts.join(', ')
+}
+
+/**
+ * A card whose things another one took on, like the agent's points that the Decider left to the user after them.
+ * `source`: who left them, the Decider when it is not said. `took`: the cards that it took on itself, by their ids.
+ */
+export interface Carried {
+  id: string
+  left: CardLeft
+  source?: CardSource
+  took?: string[]
+}
+
+/**
+ * Words to compare, as they read: without the signs that show nothing, like the zero width space that Burmese has
+ * often, without case, and with one space between words.
+ */
+const plain = (words: string) =>
+  words
+    .normalize('NFC')
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+/**
+ * The words and the point of each thing, made plain once: the things of a chat are the same objects each time it is
+ * drawn, every 16 ms while an agent writes, and they are compared again and again.
+ */
+const plainOf = new WeakMap<LeftItem, { words: string; point: string | null }>()
+function keysOf(item: LeftItem) {
+  let keys = plainOf.get(item)
+  if (!keys) {
+    keys = { words: plain(item.what), point: item.point === null ? null : plain(item.point) }
+    plainOf.set(item, keys)
+  }
+  return keys
+}
+const wordsOf = (item: LeftItem) => keysOf(item).words
+const pointOf = (item: LeftItem) => keysOf(item).point
+
+/**
+ * Which thing of `older` each thing of `newer` is, by its place there, `null` for none. First by the point of the
+ * agent's status that both have, when no other thing of either card has it. Then the rest by their words, as long as
+ * those are only once in each card, but not two things with other points, which are other things: only two of one
+ * point, like a point split in two things, or where one has no point. Never two things of one card are the same thing
+ * of the other.
+ */
+export function matchThings(newer: LeftItem[], older: LeftItem[]): (number | null)[] {
+  const once = (items: LeftItem[], key: (item: LeftItem) => string | null, value: string) =>
+    items.filter((item) => key(item) === value).length === 1
+  const matched: (number | null)[] = newer.map(() => null)
+  const used = new Set<number>()
+  const take = (n: number, at: number) => {
+    if (at === -1) return
+    matched[n] = at
+    used.add(at)
+  }
+  for (const [n, item] of newer.entries()) {
+    const point = pointOf(item)
+    if (point === null || !once(newer, pointOf, point) || !once(older, pointOf, point)) continue
+    take(
+      n,
+      older.findIndex((other, m) => !used.has(m) && pointOf(other) === point),
+    )
+  }
+  for (const [n, item] of newer.entries()) {
+    if (matched[n] !== null) continue
+    const words = wordsOf(item)
+    if (!once(newer, wordsOf, words) || !once(older, wordsOf, words)) continue
+    take(
+      n,
+      older.findIndex(
+        (other, m) =>
+          !used.has(m) &&
+          (item.point === null || other.point === null || pointOf(item) === pointOf(other)) &&
+          wordsOf(other) === words,
+      ),
+    )
+  }
+  return matched
+}
+
+/**
+ * The things of a card with the link and the sign-in of the same thing in a card it took on, like a point of the agent
+ * with "Sign in to Figma" that the Decider left to the user: the same things when there is nothing to add.
+ */
+export function withActions(items: CardItem[], carry: Carried[]): CardItem[] {
+  let added = false
+  const out = items.map((item, n) => {
+    if (item.url || item.signIn) return item
+    for (const card of carry.toReversed()) {
+      const at = matchThings(items, card.left.items)[n]
+      const other = at === null || at === undefined ? undefined : card.left.items[at]
+      if (!other?.url && !other?.signIn) continue
+      added = true
+      return { ...item, url: other.url ?? null, signIn: other.signIn ?? null }
+    }
+    return item
+  })
+  return added ? out : items
+}
+
+/** Whether a later card asks all of an earlier one, by the two cards, which do not change. */
+const askedAll = new WeakMap<CardLeft, WeakMap<CardLeft, boolean>>()
+
+/**
+ * Whether a later card asks every thing of an earlier one again, which it then takes the place of. Worked out once for
+ * two cards: the chat is drawn again and again while an agent writes.
+ */
+export function asksAll(earlier: CardLeft, later: CardLeft): boolean {
+  let known = askedAll.get(earlier)
+  if (!known) {
+    known = new WeakMap()
+    askedAll.set(earlier, known)
+  }
+  let all = known.get(later)
+  if (all === undefined) {
+    all = matchThings(earlier.items, later.items).every((at) => at !== null)
+    known.set(later, all)
+  }
+  return all
+}
+
+/**
+ * The answers, and the words started for them, that a card takes on from the cards before it that asked the same
+ * things, so that nothing given there is lost; `null` when none were given. For each thing the newest card that has
+ * something for it says what it is: an answer, words begun, also to change an answer, or a skip, which brings nothing,
+ * since a thing of the Decider cannot be skipped. A card that left it alone passes it on to the older ones, like an
+ * agent's card, or a card of the Decider that was open beside another that asked it. But not to the cards that a card
+ * of the Decider took on itself: it had what they had when it was first drawn, so what is empty there the user
+ * emptied. What went to the agent already does not come along.
+ */
+export function carriedAnswers(
+  left: CardLeft,
+  carry: Carried[],
+  keptOf: (id: string) => { answers: Answers; drafts?: string[]; sent: boolean } | null,
+): { answers: Answers; drafts: string[] } | null {
+  // The newest last, as the cards come in the chat.
+  const sources = carry.flatMap((card) => {
+    const kept = keptOf(card.id)
+    return kept
+      ? [
+          {
+            id: card.id,
+            source: card.source,
+            took: card.took ?? [],
+            kept,
+            matched: matchThings(left.items, card.left.items),
+          },
+        ]
+      : []
+  })
+  let found = false
+  const answers: Answers = left.items.map(() => null)
+  const drafts = left.items.map(() => '')
+  for (const n of left.items.keys()) {
+    // The cards taken on by a newer card of the Decider where the user emptied this thing: theirs does not come.
+    const emptied = new Set<string>()
+    for (const { id, source, took, kept, matched } of sources.toReversed()) {
+      if (emptied.has(id)) continue
+      const m = matched[n]
+      if (m === null || m === undefined) continue
+      if (kept.sent) break
+      const answer = kept.answers[m] ?? null
+      const draft = kept.drafts?.[m] ?? ''
+      if (answer === null && !draft.trim()) {
+        if (source !== 'agent') for (const other of took) emptied.add(other)
+        continue
+      }
+      if (answer) answers[n] = answer
+      if (draft.trim()) drafts[n] = draft
+      found ||= Boolean(answers[n] || drafts[n])
+      break
+    }
+  }
+  return found ? { answers, drafts } : null
+}
+
+/** Under the things: what happens next, and that the answers go together. */
+export const footOf = (left: CardLeft) =>
+  left.items.length > 1
+    ? `${left.next} Your answers go together, once all ${left.items.length} are answered${left.next === AGENT_NEXT ? ' or skipped' : ''}.`
+    : left.next
+
+/** The most dots in a row; past them, a window of them around the one shown, with how many more there are. */
+export const MOST_DOTS = 12
+
+/**
+ * Which things have a dot: all of them up to `MOST_DOTS`, else as many around the one shown, from `start` to before
+ * `end`, so that the row stays as short with 30 things as with 12.
+ */
+export function dotsOf(count: number, at: number, most = MOST_DOTS): { start: number; end: number } {
+  if (count <= most) return { start: 0, end: count }
+  const start = Math.min(Math.max(at - Math.floor(most / 2) + 1, 0), count - most)
+  return { start, end: start + most }
+}
+
+/**
+ * Where the answers of a card are: still being given, all given and ready to go, which they do at once unless sending
+ * failed or the app closed meanwhile, and then a button sends them, or gone to the agent.
+ */
+export type CardState = 'answering' | 'ready' | 'sent'
+
+export function cardState(answers: Answers, count: number, sent: boolean): CardState {
+  if (sent) return 'sent'
+  return nextOpen(answers, count, -1) === null ? 'ready' : 'answering'
+}
+
+/**
+ * The id of the message that takes some answers: the one they were sent with before when the words are the same, so that
+ * the engine keeps them once, else a new one, since other words are another message.
+ */
+export function messageIdOf(
+  kept: { message: string | null; words?: string | null } | null,
+  words: string,
+  fresh: () => string,
+): string {
+  return kept?.message && kept.words === words ? kept.message : fresh()
+}

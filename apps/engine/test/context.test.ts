@@ -346,6 +346,9 @@ test('what agents learn is there for later tasks, also when they work at the sam
   await client.request('context.write', { projectId: project.id, name: 'memory.md', text: 'x'.repeat(29_990) })
   const full = await two.say('d', learns('- One more thing that does not fit.'))
   expect(noticesIn(full.events)).toEqual([expect.stringContaining('is full')])
+  // It asks the user to act, once: while the memory stays full, the turns after it do not say it again.
+  expect(full.events.find((event) => event.type === 'notice')).toMatchObject({ needsYou: true })
+  expect(noticesIn((await two.say('d2')).events)).toEqual([])
   await client.request('context.write', { projectId: project.id, name: 'memory.md', text: '' })
   expect(noticesIn((await two.say('e')).events)).toEqual([expect.stringContaining('does not fit')])
 })
