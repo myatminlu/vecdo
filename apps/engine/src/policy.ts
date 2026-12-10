@@ -285,12 +285,18 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
     }
     // A program whose name is in a variable or made by a command, like $S or $(echo ssh).
     if (/[$`]/.test(path)) return true
-    if (program === 'eval') return !printsSetup(rest.join(' ').trim(), command) && inner(rest.join(' '))
-    // A file that the shell itself runs, and osascript, which no turn that only looks needs.
+    // What a tool prints to set up a shell, but not the hooks of direnv and mise, which run what the files of a project
+    // say when the folder changes.
+    if (program === 'eval') {
+      const text = rest.join(' ')
+      return !(printsSetup(text.trim(), command) && !/\b(direnv|mise|rtx)\b/.test(text)) && inner(text)
+    }
+    // A file that the shell itself runs, also one that sets up a shell, like ~/.zshrc: reviewers never reach another
+    // computer, also through a file of the home folder that a task with Full access may have changed. And osascript,
+    // which no turn that only looks needs.
     if (program === 'source' || (program === '.' && dialect === 'sh')) {
-      const place = placed[index]?.at
-      if (rest[0] === undefined || (place && setsUpShell(rest[0], place))) return false
-      return inner(read(rest[0], place?.folder ?? cwd) ?? 'unread')
+      if (rest[0] === undefined) return false
+      return inner(read(rest[0], placed[index]?.at.folder ?? cwd) ?? 'unread')
     }
     if (program === 'osascript') return true
     // What comes through a pipe cannot be read here, like '…' | Invoke-Expression or … | powershell -Command -.
@@ -344,7 +350,7 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
     if (tasks) {
       const lines =
         tasks.exec !== undefined
-          ? tasksIn(cwd, [], tasks.filters, true).flatMap(({ folder }) =>
+          ? execFolders(cwd, tasks.filters).flatMap(({ folder }) =>
               (tasks.exec ?? []).map((line) => ({ folder, line })),
             )
           : tasksIn(cwd, tasks.names, tasks.filters)
@@ -636,6 +642,11 @@ const WRAPPERS = new Set([
   'builtin',
   'noglob',
   'nocorrect',
+  'setsid',
+  'flock',
+  'doas',
+  'unbuffer',
+  'chronic',
 ])
 /** Programs that are a runner of a package manager by another name. */
 const PACKAGE_RUNNERS: Record<string, string[]> = { npx: ['npm', 'exec'], bunx: ['bun', 'x'], pnpx: ['pnpm', 'dlx'] }
@@ -702,6 +713,9 @@ function runs(words: readonly string[]): {
         return { path: '', args: [], env, inner: after.length > 0 ? `${split} ${wordsShown(after)}` : split }
       }
       rest = start > 0 ? rest.slice(start) : rest.slice(1)
+    } else if (programOf(first) === 'corepack' && /^(npm|pnpm|yarn|yarnpkg|npx|pnpx)(@\S*)?$/.test(second)) {
+      // corepack pnpm … runs pnpm, as the re-review of ead0d89 found corepack pnpm --filter api db:reset free.
+      rest = [second.replace(/@.*$/, '').replace(/^yarnpkg$/, 'yarn'), ...rest.slice(2)]
     } else if (PACKAGE_RUNNERS[programOf(first)]) {
       // npx is npm exec, bunx bun x and pnpx pnpm dlx: one way for all of them.
       rest = [...(PACKAGE_RUNNERS[programOf(first)] ?? []), ...rest.slice(1)]
@@ -840,7 +854,7 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
     tasks === null
       ? []
       : tasks.exec !== undefined
-        ? tasksIn(at.folder, [], tasks.filters, true).flatMap(({ folder, doubt }) =>
+        ? execFolders(at.folder, tasks.filters).flatMap(({ folder, doubt }) =>
             (tasks.exec ?? []).flatMap((line) =>
               concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || at.doubtful),
             ),
@@ -1403,6 +1417,15 @@ function tasksIn(
   return linesOf(projects, true)
 }
 
+/**
+ * The folders of the packages that lerna exec runs its command in. Where Vecdo finds none, lerna may still know some, so
+ * the command counts in the folder of the call, in doubt, as the re-review of ead0d89 found it judged nowhere.
+ */
+function execFolders(folder: string, filters: string[]): { folder: string; doubt: boolean }[] {
+  const found = tasksIn(folder, [], filters, true)
+  return found.length > 0 ? found : [{ folder, doubt: true }]
+}
+
 /** The scripts and the packages that turbo, nx or lerna run, like turbo run db:reset --filter=api. `null` for others. */
 function tasksOf(program: string, args: string[]): { names: string[]; filters: string[]; exec?: string[] } | null {
   if (!['turbo', 'nx', 'lerna'].includes(program)) return null
@@ -1579,6 +1602,15 @@ function packageRun(
   const extra = after[0] === '--' ? after.slice(1) : after
   // Words of the whole line too, for what is judged by them, like publish.
   words.push(...extra.filter((arg) => !arg.startsWith('-')))
+  // npm takes its own options after the name of the script too, before a --, like --prefix apps/api of
+  // npm run db:reset --prefix apps/api, as the re-review of ead0d89 found.
+  if (program === 'npm' && after[0] !== '--') {
+    const own = after.indexOf('--') >= 0 ? after.slice(0, after.indexOf('--')) : after
+    own.forEach((arg, n) => {
+      const [option = '', value] = arg.split('=', 2)
+      if (option === '--prefix') place = inFolder(place, value ?? own[n + 1] ?? '')
+    })
+  }
   let scripts: Record<string, string> = {}
   try {
     scripts = JSON.parse(read('package.json', place.folder) ?? '{}').scripts ?? {}
@@ -2098,6 +2130,11 @@ function appleScriptShell(text: string): string[] | null {
 function javaScriptShell(text: string): string[] | null {
   if (/\bObjC\b|\$\.(system|popen|NSTask)\b|\bNSTask\b|\beval\s*\(|\bFunction\s*\(|\brunScript\b/.test(text))
     return null
+  // A member named by a text or a variable, like a["doShellScript"](…) or a[name](…), an escape in a name, like
+  // do\u0053hellScript, and a template with ${…} may be any, as the re-review of ead0d89 found (N-2).
+  if (/`[^`]*\$\{/.test(text)) return null
+  const code = text.replace(/(['"`])(?:(?!\1)[^\\]|\\.)*\1/gs, '""')
+  if (/[\w$)\]]\s*\[\s*[^\]\s\d]/.test(code) || code.includes('\\u')) return null
   const commands: string[] = []
   for (const match of text.matchAll(/\bdoShellScript\s*\(/g)) {
     const rest = text.slice((match.index ?? 0) + match[0].length)
@@ -2105,7 +2142,8 @@ function javaScriptShell(text: string): string[] | null {
     if (!quoted) return null
     commands.push((quoted[2] ?? '').replace(/\\(.)/gs, (_, letter: string) => (letter === 'n' ? '\n' : letter)))
   }
-  return commands
+  // doShellScript named otherwise than called with a text, like f = a.doShellScript or a.doShellScript.call(…).
+  return (text.match(/doShellScript/g) ?? []).length === commands.length ? commands : null
 }
 
 /**
@@ -2187,6 +2225,19 @@ function real(path: string): string {
 const CHANGES_CHECKOUT = new Set(
   'am apply checkout cherry-pick clean commit merge mv pull rebase reset restore revert rm stash switch'.split(' '),
 )
+
+/** The folder that git works in, after its own options like -C ~/other-project, and its command with its words. */
+function gitIn(args: string[], start: Place): { at: Place; command: string; rest: string[] } {
+  let at = start
+  let n = 0
+  for (; n < args.length && (args[n] ?? '').startsWith('-'); n++) {
+    const [option = '', value] = (args[n] ?? '').split('=', 2)
+    if (option === '-C' || option === '--work-tree') at = inFolder(at, value ?? args[n + 1] ?? '')
+    if (value === undefined && ['-C', '-c', '--git-dir', '--work-tree', '--config-env', '--namespace'].includes(option))
+      n++
+  }
+  return { at, command: args[n] ?? '', rest: args.slice(n + 1) }
+}
 
 const git: Rule = (all, start) => {
   let args = all
@@ -3140,6 +3191,22 @@ const DELETING_RULES: Record<string, Rule> = {
       ? data('Move to the Trash?')
       : null
   },
+  // What git loses in a checkout outside the task, like git -C ~/other-project clean -fdx or cd there and
+  // reset --hard: files and changes that no commit keeps, as the re-review of ead0d89 found.
+  git: (args, start) => {
+    const { at, command, rest } = gitIn(args, start)
+    const has = (...options: string[]) => rest.some((arg) => options.includes(arg))
+    if (command === 'clean') {
+      const forced = rest.some((arg) => /^-[a-zA-Z]*f/.test(arg) || arg === '--force')
+      return forced && !has('-n', '--dry-run') && deletesOutside(['.'], at) ? data('Delete files?') : null
+    }
+    const discards =
+      (command === 'reset' && has('--hard', '--merge')) ||
+      (command === 'checkout' && has('--', '.', '-f', '--force')) ||
+      (command === 'restore' && !(has('--staged', '-S') && !has('--worktree', '-W'))) ||
+      (command === 'switch' && has('-f', '--force', '--discard-changes'))
+    return discards && deletesOutside(['.'], at) ? data('Discard changes in a checkout outside the task?') : null
+  },
   find: (args, at) => {
     const deletes = args.some(
       (arg, n) =>
@@ -3233,7 +3300,16 @@ function deletesOutside(paths: string[], at: Place): boolean {
  */
 function placeOf(path: string, at: Place): string {
   const own = at.dialect !== 'sh' && sep === '/' ? path.replaceAll('\\', '/') : path
-  return resolve(at.folder, own.replace(/^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/, homedir()))
+  const home = own.replace(/^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/, homedir())
+  // ~name of sh is the home folder of another user, next to that of the user, as the re-review of ead0d89 found
+  // rm -rf ~name/Documents free; ~- and ~+ are folders that Vecdo does not know.
+  if (at.dialect === 'sh' && /^~[^\\/]/.test(home)) {
+    const name = /^~([^\\/]*)/.exec(home)?.[1] ?? ''
+    return /^[\w.-]+$/.test(name) && name !== '-'
+      ? resolve(dirname(homedir()), name, home.slice(name.length + 2))
+      : resolve(sep, 'unknown-folder', home.slice(1))
+  }
+  return resolve(at.folder, home)
 }
 
 function isInside(path: string, folder: string): boolean {

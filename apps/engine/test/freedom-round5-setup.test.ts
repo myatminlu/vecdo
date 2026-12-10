@@ -85,8 +85,14 @@ test('the usual lines that set up a shell are not asked, in the data guard, with
     'eval "$(rbenv init - zsh)" && bundle exec rspec',
   ]) {
     for (const computer of [false, 'full'] as const) expect(titles(command, task, computer), command).toEqual([])
-    // Reviewers run no program by a path outside the task, like /opt/homebrew/bin/brew, as before.
-    expect(forReadOnlyTurns(command, task), command).toBe(!/\$\(\/(opt|usr)\//.test(command))
+    // Reviewers read the files that source runs, as they never reach another computer, also through a file of the home
+    // folder that a task with Full access may have changed. They run what tools print to set up a shell, but no program
+    // by a path outside the task, like /opt/homebrew/bin/brew, and not the hooks of direnv and mise, which run what the
+    // files of a project say.
+    const reviewer =
+      (/^eval /.test(command) && !/\$\(\/(opt|usr)\/|direnv|mise/.test(command)) ||
+      /source \.venv\/bin\/activate/.test(command)
+    expect(forReadOnlyTurns(command, task), command).toBe(reviewer)
   }
 })
 

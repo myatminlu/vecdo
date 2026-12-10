@@ -71,6 +71,11 @@ export interface SqlRules {
   hash: boolean | null
   /** Whether a backslash may escape a quote in a string, like E'…' of PostgreSQL or a string of MySQL. */
   backslash: boolean
+  /**
+   * Whether [x] is a name, as in SQL Server and SQLite, so that [--] or ['] in it hides nothing, as the re-review of
+   * ead0d89 found; `null` when either, then one with a comment, a quote or a ; in it cannot be read.
+   */
+  brackets?: boolean | null
 }
 
 /** The rules of SQL that a client of a database reads by. */
@@ -82,13 +87,13 @@ export function sqlRules(client: string): SqlRules {
     return { postgres: false, dashes: false, dollars: false, hash: true, backslash: true }
   }
   if (client === 'sqlite3' || client === 'litecli' || client === 'sqlcmd') {
-    return { postgres: false, dashes: true, dollars: false, hash: false, backslash: false }
+    return { postgres: false, dashes: true, dollars: false, hash: false, backslash: false, brackets: true }
   }
   return UNSURE
 }
 
 /** The rules of a client whose database Vecdo cannot tell, like usql or duckdb: the reading that sees the most. */
-const UNSURE: SqlRules = { postgres: false, dashes: false, dollars: false, hash: null, backslash: true }
+const UNSURE: SqlRules = { postgres: false, dashes: false, dollars: false, hash: null, backslash: true, brackets: null }
 
 /**
  * SQL read in one pass with its quotes, as the re-review of the freedom fixes asked: its comments go, and what stands in
@@ -127,6 +132,18 @@ export function readSql(sql: string, rules: SqlRules = UNSURE): string | null {
       out += c === "'" ? "''" : `${c}x${c}`
       i = j + 1
       continue
+    }
+    if (c === '[' && rules.brackets !== undefined && rules.brackets !== false) {
+      // A name in brackets, with ]] for a ] in it.
+      let j = i + 1
+      while (j < sql.length && !(sql[j] === ']' && sql[j + 1] !== ']')) j += sql[j] === ']' ? 2 : 1
+      if (j >= sql.length) return null
+      if (rules.brackets === null && /--|\/\*|['"`#;]/.test(sql.slice(i + 1, j))) return null
+      if (rules.brackets) {
+        out += '"x"'
+        i = j + 1
+        continue
+      }
     }
     const inName = /[A-Za-z0-9_$]/.test(sql[i - 1] ?? '')
     const tag = c === '$' && rules.dollars && !inName ? /^\$[A-Za-z_][\w]*\$|^\$\$/.exec(sql.slice(i))?.[0] : undefined

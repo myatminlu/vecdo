@@ -105,7 +105,7 @@ test('B1: a script that the line writes or downloads is judged by what it writes
     ["echo 'git push --force' | tee c.sh >/dev/null && sh c.sh", PUSH],
     ["echo 'git push --force' > c.sh; sh -s < c.sh", PUSH],
     ["for i in 1 2; do sh c.sh; echo 'git push --force' > c.sh; done", PUSH],
-    ["sh -c \"echo 'git push --force' > c.sh && sh c.sh\"", PUSH],
+    ['sh -c "echo \'git push --force\' > c.sh && sh c.sh"', PUSH],
     ["echo 'git push --force' > c.sh && bash -c 'sh c.sh'", PUSH],
   ] as const) {
     expect(titles(command, task), command).toContain(title)
@@ -131,7 +131,7 @@ test('B1: what the line writes and only does what is free stays free, and so doe
   const task = folderWith({
     'scripts/test.sh': 'npm test\n',
     'deploy.sh': 'echo deploying\n',
-    'gradlew': '#!/bin/sh\nexec java -jar gradle/wrapper/gradle-wrapper.jar "$@"\n',
+    gradlew: '#!/bin/sh\nexec java -jar gradle/wrapper/gradle-wrapper.jar "$@"\n',
     'bin/rails': '#!/usr/bin/env ruby\nrequire "rails/commands"\n',
     'bin/app': '\u007fELF\u0000\u0000binary',
   })
@@ -202,8 +202,8 @@ test('B4: what osascript runs that Vecdo cannot read first is asked, also with i
     'osascript -e `cat x`',
     'osascript -e \'run script (read POSIX file "/tmp/x.applescript")\'',
     'osascript -e \'load script POSIX file "/tmp/x.scpt"\'',
-    "osascript -l JavaScript -e 'eval(\"x\")'",
-    "osascript -lJavaScript -e 'ObjC.import(\"Foundation\")'",
+    'osascript -l JavaScript -e \'eval("x")\'',
+    'osascript -lJavaScript -e \'ObjC.import("Foundation")\'',
     'osascript -q -e x',
   ]) {
     expect(titles(command, task), command).toContain(UNREADABLE)
@@ -211,9 +211,9 @@ test('B4: what osascript runs that Vecdo cannot read first is asked, also with i
   }
   for (const command of [
     'osascript -e\'do shell script "git push --force"\'',
-    "osascript -ie 'do shell script \"git push --force\"'",
-    "osascript -lJavaScript -e 'Application.currentApplication().doShellScript(\"git push --force\")'",
-    "osascript -l JavaScript -e'app.doShellScript(\"git push --force\")'",
+    'osascript -ie \'do shell script "git push --force"\'',
+    'osascript -lJavaScript -e \'Application.currentApplication().doShellScript("git push --force")\'',
+    'osascript -l JavaScript -e\'app.doShellScript("git push --force")\'',
   ]) {
     expect(titles(command, task), command).toContain(PUSH)
   }
@@ -223,7 +223,7 @@ test('B4: what osascript runs that Vecdo cannot read first is asked, also with i
   // What only shows something stays free.
   for (const command of [
     'osascript -e \'display notification "Build done" with title "Shop"\'',
-    "osascript -e'display notification \"Done\"'",
+    'osascript -e\'display notification "Done"\'',
     'osascript notify.applescript',
   ]) {
     expect(titles(command, task), command).toEqual([])
@@ -294,4 +294,92 @@ test('B6: a line too long, too deep or too slow to read is asked at once, and th
   // An ordinary long line is still read, like a commit with a long message.
   expect(titles(`git commit -m "${'word '.repeat(10_000)}"`, task)).toEqual([])
   expect(titles(`git push --force origin main # ${'x'.repeat(30_000)}`, task)).toContain(PUSH)
+})
+
+test('N-2: JavaScript of osascript that reaches doShellScript otherwise than by a call with a text is asked', () => {
+  const task = folderWith()
+  const jxa = (code: string) => `osascript -l JavaScript -e '${code}'`
+  for (const code of [
+    'var a = Application.currentApplication(); a.includeStandardAdditions = true; a["doShellScript"]("git push --force")',
+    "var a = Application.currentApplication(); a['doShell' + 'Script']('git push --force')",
+    'var a = Application.currentApplication(); var f = a.doShellScript; f("git push --force")',
+    'var a = Application.currentApplication(); a.doShellScript.call(a, "git push --force")',
+    'var a = Application.currentApplication(); a.do\\u0053hellScript("git push --force")',
+    `var a = Application.currentApplication(); a.doShellScript(\`git push \${"--force"}\`)`,
+    'var a = Application.currentApplication(); var n = "doShellScript"; a[n]("git push --force")',
+  ]) {
+    expect(titles(jxa(code), task), code).toContain(UNREADABLE)
+  }
+  expect(
+    titles(jxa('var a = Application.currentApplication(); a.doShellScript("git push --force origin main")'), task),
+  ).toContain(PUSH)
+  for (const code of [
+    'Application("Safari").activate()',
+    'var a = Application.currentApplication(); a.includeStandardAdditions = true; a.displayDialog("Done", {buttons: ["OK"]})',
+    'var list = Application("Finder").windows(); list[0].name()',
+  ]) {
+    expect(titles(jxa(code), task), code).toEqual([])
+  }
+})
+
+test('the follow-ups of the re-review of ead0d89: other homes, more wrappers, npm --prefix, brackets of SQL Server', () => {
+  const task = folderWith({
+    'apps/api/package.json': JSON.stringify({ name: 'api', scripts: { 'db:reset': 'git push --force origin main' } }),
+  })
+  // S-1: the home folder of another user.
+  for (const command of ['rm -rf ~someone/Documents', 'rm -rf ~someone', 'rm -rf ~-/old', 'find ~someone -delete']) {
+    expect(titles(command, task, 'full'), command).toContain('Delete files?')
+  }
+  // S-2: wrappers of the program, with their own options and the file that flock locks.
+  for (const command of [
+    'setsid rm -rf ~/Documents',
+    'setsid -f rm -rf ~/Documents',
+    'flock /tmp/probe.lock rm -rf ~/Documents',
+    'flock -w 10 /tmp/probe.lock rm -rf ~/Documents',
+    "flock /tmp/probe.lock -c 'rm -rf ~/Documents'",
+    'doas -u root rm -rf ~/Documents',
+    'unbuffer -p rm -rf ~/Documents',
+    'chronic -e rm -rf ~/Documents',
+  ]) {
+    expect(titles(command, task, 'full'), command).toContain('Delete files?')
+  }
+  expect(titles('corepack pnpm exec git push --force origin main', task)).toContain(PUSH)
+  expect(titles('corepack enable', task, 'full')).toEqual([])
+  // lerna exec where Vecdo finds no package: the command counts in the folder of the call.
+  expect(titles('lerna exec --scope api -- rm -rf ~/Documents', task, 'full')).toContain('Delete files?')
+  // S-5: npm takes --prefix after the name of the script too.
+  for (const command of ['npm run db:reset --prefix apps/api', 'npm run db:reset --prefix=apps/api']) {
+    expect(titles(command, task), command).toContain(PUSH)
+  }
+  expect(titles('npm run db:reset -- --prefix apps/api', task)).toEqual([])
+  // S-6: a name in brackets of SQL Server hides no statement, and one that only reads stays free.
+  for (const command of [
+    'sqlcmd -S db.prod.example.com -d shop -Q "SELECT 1 AS [--]; UPDATE orders SET total = 0"',
+    `sqlcmd -S db.prod.example.com -d shop -Q "SELECT 1 AS [']; UPDATE orders SET total = 0; SELECT 1 AS [']"`,
+    'sqlcmd -S db.prod.example.com -d shop -Q "SELECT 1 AS [a]]--]; UPDATE orders SET total = 0"',
+  ]) {
+    expect(titles(command, task), command).not.toEqual([])
+    expect(forReadOnlyTurns(command, task), command).toBe(false)
+  }
+  expect(titles('sqlcmd -S db.prod.example.com -d shop -Q "SELECT TOP 5 * FROM [dbo].[orders]"', task)).toEqual([])
+  // S-3: what git loses in a checkout outside the task, with Full access; in its own, nothing.
+  for (const [command, title] of [
+    ['git -C ~/other-project clean -fdx', 'Delete files?'],
+    ['git --work-tree=/srv/site clean -f', 'Delete files?'],
+    ['cd ~/other-project && git reset --hard', 'Discard changes in a checkout outside the task?'],
+    ['git -C ~/other-project checkout -- .', 'Discard changes in a checkout outside the task?'],
+    ['git -C ~/other-project restore src', 'Discard changes in a checkout outside the task?'],
+  ] as const) {
+    expect(titles(command, task, 'full'), command).toContain(title)
+  }
+  for (const command of [
+    'git clean -fdx',
+    'git reset --hard',
+    'git -C apps/api checkout -- .',
+    'git -C ~/other-project clean -n',
+    'git -C ~/other-project restore --staged src',
+    'git -C ~/other-project status',
+  ]) {
+    expect(titles(command, task, 'full'), command).toEqual([])
+  }
 })

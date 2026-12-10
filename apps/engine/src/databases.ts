@@ -979,7 +979,12 @@ const WRAPPER_VALUES: Record<string, Set<string>> = {
   ]),
   caffeinate: new Set(['-t', '-w']),
   time: new Set(['-f', '-o', '--format', '--output']),
+  doas: new Set(['-a', '-C', '-u']),
+  flock: new Set(['-w', '--wait', '--timeout', '-E', '--conflict-exit-code']),
 }
+
+/** The options with which a wrapper runs a line of its own, like env -S '…' and flock x.lock -c '…'. */
+const SPLITS: Record<string, [string, string]> = { env: ['-S', '--split-string'], flock: ['-c', '--command'] }
 
 /**
  * The long option that takes a value which a word names, whole or by its start, as GNU programs take an option by the
@@ -1011,6 +1016,12 @@ export const WRAPPERS = new Set([
   'builtin',
   'noglob',
   'nocorrect',
+  // As the re-review of ead0d89 found setsid rm -rf ~/Documents free; flock with the file that it locks.
+  'setsid',
+  'flock',
+  'doas',
+  'unbuffer',
+  'chronic',
 ])
 
 /**
@@ -1038,6 +1049,8 @@ export function withoutWrappers(words: readonly string[]): {
     if (!WRAPPERS.has(program)) break
     i++
     const valued = WRAPPER_VALUES[program] ?? new Set<string>()
+    const [short, long] = SPLITS[program] ?? []
+    let locked = false
     while (i < words.length) {
       const next = words[i] ?? ''
       // command -v ssh and command -V ssh only tell where a program is, and run none.
@@ -1046,17 +1059,15 @@ export function withoutWrappers(words: readonly string[]): {
       // takes the rest of the word, or the next word, as the re-review of the freedom fixes found.
       const cluster = /^-[a-zA-Z]/.test(next) && !next.startsWith('--') ? next.slice(1) : null
       const at =
-        cluster === null
-          ? -1
-          : [...cluster].findIndex((letter) => valued.has(`-${letter}`) || (program === 'env' && letter === 'S'))
-      const long = longValued(next, program === 'env' ? [...valued, '--split-string'] : valued)
-      if (long !== undefined) {
+        cluster === null ? -1 : [...cluster].findIndex((letter) => valued.has(`-${letter}`) || `-${letter}` === short)
+      const named = longValued(next, long ? [...valued, long] : valued)
+      if (named !== undefined) {
         const equals = next.indexOf('=')
-        if (long === '--split-string') split = equals >= 0 ? next.slice(equals + 1) : (words[i + 1] ?? '')
+        if (named === long) split = equals >= 0 ? next.slice(equals + 1) : (words[i + 1] ?? '')
         i += equals >= 0 ? 1 : 2
       } else if (cluster !== null && at >= 0) {
         const rest = cluster.slice(at + 1)
-        if (program === 'env' && cluster[at] === 'S') split = rest !== '' ? rest : (words[i + 1] ?? '')
+        if (`-${cluster[at]}` === short) split = rest !== '' ? rest : (words[i + 1] ?? '')
         i += rest !== '' ? 1 : 2
       } else if (valued.has(next)) i += 2
       else if (next.startsWith('-') && next !== '-' && next !== '--') i++
@@ -1068,7 +1079,11 @@ export function withoutWrappers(words: readonly string[]): {
         env[name] = value.join('=')
         i++
       } else if (program === 'timeout' && /^\d+(\.\d+)?[smhd]?$/.test(next)) i++
-      else break
+      else if (program === 'flock' && !locked) {
+        // The file or folder that it locks, before what it runs.
+        locked = true
+        i++
+      } else break
     }
   }
   return split === undefined ? { start: i, env } : { start: i, env, split }
