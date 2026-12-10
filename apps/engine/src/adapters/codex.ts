@@ -166,7 +166,13 @@ export class CodexAdapter implements AgentAdapter {
    * The server is given for this command only, so the settings of the login stay as they are.
    */
   async mcpLogin(account: Account, server: DirectServer, signal?: AbortSignal): Promise<void> {
-    await runLogin([...this.#cli(), 'mcp', 'login', '-c', directSetting(server), server.name], env(account), signal)
+    const command = [...this.#cli(), 'mcp', 'login', '-c', directSetting(server), server.name]
+    // Codex opens the page itself, also without a terminal (0.174.0), and says why when it fails.
+    const { code, said } = await runLogin(command, env(account), signal)
+    if (signal?.aborted || code === 0) return
+    throw new Error(
+      code === null ? 'The sign-in was not finished within 5 minutes' : said || `Codex ended with ${code}`,
+    )
   }
 
   /** Whether the login is signed in to servers that Codex connects to itself, as Codex lists them with its sign-ins. */
