@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -1060,13 +1060,14 @@ export class Workspaces {
    * Removes a folder of a task, which is always one of Vecdo's own, and what git knows of it. Never with git, which
    * follows a link that something in the guard put in the place of the folder and empties the folder that it leads to,
    * which may be one of the user's (the reviews of 2026-12-10): the folder itself is removed, a link as a link, and git
-   * forgets the worktree that is gone.
+   * forgets the worktree that is gone. On Windows a file in it can be held for a moment, like by the watch of the folder
+   * that is closing or by a virus scanner, so it is tried again for a while, as git did, without stopping the engine.
    */
   async #removeFolder(part: Part): Promise<void> {
     forgetTree(this.#indexOf(part))
     const source = this.#sourceOf(part)
     const inRoot = [this.#root, realPath(this.#root)].some((root) => isInside(root, part.path) && root !== part.path)
-    if (inRoot) rmSync(part.path, { recursive: true, force: true })
+    if (inRoot) await rm(part.path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     await git(source, 'worktree', 'prune').catch(() => {})
   }
 
