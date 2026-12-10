@@ -212,6 +212,7 @@ export class Decisions {
     folder: string | undefined,
     run: 'report' | 'code' | null,
     shell: Dialect,
+    unguarded = false,
   ): {
     worst: Concern | undefined
     open: Concern[]
@@ -220,9 +221,11 @@ export class Decisions {
     detail: string
     ran: () => string[]
   } {
-    // In a chat of This computer, deleting outside the agent's own folder is asked too.
-    const { computer } = this.#store.getProject(this.#store.projectOf(turn.chatId))
-    const concerns = bySeverity(concernsOf(command, workspace, folder, 0, computer, shell))
+    // In a chat of This computer, deleting outside the agent's own folder is asked too, and so it is with Full access or
+    // outside the data guard, where nothing guards the folders outside the task, as the re-review of cc88d93 asked.
+    const { computer, access } = this.#store.getProject(this.#store.projectOf(turn.chatId))
+    const outside = computer ? true : access === 'full' || unguarded ? 'full' : false
+    const concerns = bySeverity(concernsOf(command, workspace, folder, 0, outside, shell))
     const detail = withoutShell(command)
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     const given: { concern: Concern; given: Given }[] = []
@@ -299,7 +302,7 @@ export class Decisions {
   ): Promise<{ ran: 'once' | 'full'; told: string[] } | { refused: string }> {
     const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
     // What else the line does that is asked comes into the same question: one for the line, and nothing hides behind it.
-    const line = this.#judge(turn, command, workspace, undefined, null, 'sh')
+    const line = this.#judge(turn, command, workspace, undefined, null, 'sh', true)
     const also = distinct(line.open.map(({ category, title }) => ({ category, title })))
     const options: DecisionOption[] = [
       { label: PERMISSION.once, description: 'Only this command runs outside the guard, as you.' },

@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { DecisionCategory } from '@vecdo/protocol'
 import {
   builtImage,
@@ -54,14 +54,14 @@ const MAX_DEPTH = 6
  *
  * Agents are told to ask as well. This catches what they forget, it does not stop someone who hides a command.
  * `workspace` is the folder of the task, or all its folders with its own first, when it changes other repositories too.
- * `folder` is where the command starts, when that is not the task's own folder. `computer`: a chat of This computer, where
- * deleting anything outside the agent's own folder is asked too.
+ * `folder` is where the command starts, when that is not the task's own folder. `computer`: what is asked outside the
+ * folders of the task, see `Outside`.
  */
 export function concernOf(
   command: string,
   workspace: string | readonly string[],
   folder?: string,
-  computer = false,
+  computer: Outside = false,
 ): Concern | null {
   return concernsOf(command, workspace, folder, 0, computer)[0] ?? null
 }
@@ -173,9 +173,23 @@ function reachesOtherComputers(command: string, cwd: string, depth = 0, dialect:
     // A program whose name is in a variable or made by a command, like $S or $(echo ssh).
     if (/[$`]/.test(path)) return true
     if (program === 'eval') return inner(rest.join(' '))
-    if (program === 'powershell' || program === 'pwsh') return inner(powerShellScript(rest) ?? call.stdin, 'powershell')
+    // A file that the shell itself runs, and osascript, which no turn that only looks needs.
+    if (program === 'source' || (program === '.' && dialect === 'sh')) return inner(read(rest[0], cwd) ?? 'unread')
+    if (program === 'osascript') return true
+    // What comes through a pipe cannot be read here, like '…' | Invoke-Expression or … | powershell -Command -.
+    if (program === 'invoke-expression' || program === 'iex') {
+      return rest.length === 0 && call.piped === true ? true : inner(rest.join(' ') || call.stdin, 'powershell')
+    }
+    if (program === 'powershell' || program === 'pwsh') {
+      const script = powerShellScript(rest)
+      if (call.piped === true && (script === null || script.trim() === '-')) return true
+      const file = rest.findIndex((arg) => /^[-/](f|file)$/i.test(arg))
+      if (file >= 0) return inner(read(rest[file + 1], cwd) ?? 'unread', 'powershell')
+      return inner(script ?? call.stdin, 'powershell')
+    }
     if (program === 'cmd') {
       const option = rest.findIndex((arg) => /^\/[ck]$/i.test(arg))
+      if (option < 0 && call.piped === true) return true
       return inner(option >= 0 ? rest.slice(option + 1).join(' ') : call.stdin, 'cmd')
     }
     // PowerShell's own way to run commands on other computers.
@@ -228,13 +242,21 @@ function reachesOtherComputers(command: string, cwd: string, depth = 0, dialect:
   })
 }
 
+/**
+ * What is asked about the folders outside those of the task, which belong to the user. `false`: nothing more, in a
+ * project in the data guard, which keeps them from being deleted. `'full'`: deleting there, in a project with Full
+ * access, where nothing guards them, as the owner decided on 2026-12-09 and the re-review of cc88d93 asked: the same
+ * question as in This computer. `true`: everything of `COMPUTER_RULES`, in a chat of This computer.
+ */
+export type Outside = boolean | 'full'
+
 /** Every concern of a command line, in the order of its parts, so that none hides behind another. */
 export function concernsOf(
   command: string,
   workspace: string | readonly string[],
   folder?: string,
   depth = 0,
-  computer = false,
+  computer: Outside = false,
   dialect: Dialect = 'sh',
   doubt = false,
 ): Concern[] {
@@ -299,7 +321,7 @@ function databaseConcerns(command: string, placed: { call: Call; at: Place }[], 
     if (escapes.unreadable) concerns.push(data('Run a command through the database client?'))
     return [{ client, at, where, effect }]
   })
-  const away = ({ where, at }: { where: Where; at: Place }) => where !== 'here' || at.computer
+  const away = ({ where, at }: { where: Where; at: Place }) => where !== 'here' || at.computer === true
   const deleting = judged.filter(({ effect }) => effect === 'delete')
   const changing = judged.filter(({ effect }) => effect === 'change')
   if (deleting.some(away)) concerns.push(data('Delete database data?'))
@@ -332,12 +354,17 @@ interface Place {
   /** The folders of the task, its own first. */
   workspace: readonly string[]
   folder: string
-  /** In a chat of This computer, see `COMPUTER_RULES`. */
-  computer: boolean
+  /** What is asked outside the folders of the task, see `Outside`. */
+  computer: Outside
   /** The language of the command: sh, or the PowerShell and cmd of Windows. */
   dialect: Dialect
   /** The variables that the call sets for itself, like DATABASE_URL=… in front of it. */
   env?: Record<string, string>
+  /**
+   * The words that the program gets from its input besides its own, through xargs or a pipe of PowerShell, like the
+   * paths of find ~/Documents | xargs rm: `null` when Vecdo cannot read them first.
+   */
+  fed?: string[] | null
   /** Something in the line may change where a database is, like export, a .env file or a tunnel. */
   doubtful?: boolean
   /** The whole line, for rules that look at what goes with a call, like docker login after a password. */
@@ -389,7 +416,7 @@ const RUNNERS = new Set([
   'uv run',
   'poetry run',
 ])
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish'])
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'ksh', 'mksh', 'ash', 'csh', 'tcsh'])
 /** Programs that run another one with variables of their own. */
 /**
  * The command that a program runs with variables from elsewhere, like prisma in dotenv -e .env.production -- prisma …,
@@ -467,25 +494,48 @@ function runs(words: readonly string[]): {
   return { path, args, env, inner: null }
 }
 
-function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
+function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
+  const { words, stdin, piped } = call
   const ran = runs(words)
   // What a wrapper runs itself, like env -S 'git push --force'.
   if (ran.inner !== null)
     return concernsOf(ran.inner, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful)
   const { path, args } = ran
   const program = nameOfProgram(path, dialect)
+  // What a shell, PowerShell or cmd runs, from its words, a file or its input, as the re-review of cc88d93 asked: judged
+  // like the line of sh -c, and asked when Vecdo cannot read it first, like curl … | sh or echo "$X" | sh.
+  // `file`: a file of its own, like sh deploy.sh, in which a program named by a variable is usual.
+  const script = (inner: string | null, language: Dialect, file = false): Concern[] =>
+    inner === null || unknownScript(inner, language, file)
+      ? [{ ...data(UNREADABLE), rule: wordsShown(words) }]
+      : inner.trim()
+        ? concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, language, at.doubtful)
+        : []
 
   if (program === 'powershell' || program === 'pwsh') {
-    const inner = powerShellScript(args) ?? (stdin || null)
-    return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, 'powershell') : []
+    // -File runs a file, and -Command - or -File -, or no command at all, what comes in.
+    const option = args.findIndex((arg) => /^[-/](f|file)$/i.test(arg))
+    const file = option >= 0 ? args[option + 1] : undefined
+    const line = option >= 0 ? null : powerShellScript(args)
+    const fromInput = file === '-' || line?.trim() === '-' || (option < 0 && line === null)
+    return script(
+      fromInput ? inputOf(call, dialect, at) : file !== undefined ? scriptFile(file, at) : line,
+      'powershell',
+      fromInput ? fromFile(call) : file !== undefined,
+    )
   }
   if (program === 'cmd') {
     const option = args.findIndex((arg) => /^\/[ck]$/i.test(arg))
-    const inner = option >= 0 ? args.slice(option + 1).join(' ') : stdin
-    return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, 'cmd') : []
+    return script(
+      option >= 0 ? args.slice(option + 1).join(' ') : inputOf(call, dialect, at),
+      'cmd',
+      option < 0 && fromFile(call),
+    )
   }
   if (program === 'invoke-expression' || program === 'iex') {
-    return concernsOf(args.join(' '), at.workspace, at.folder, depth + 1, at.computer, 'powershell')
+    // Its words, or what a pipe gives it, like irm … | iex.
+    const own = args.filter((arg) => !/^-command$/i.test(arg)).join(' ')
+    return script(own || inputOf(call, dialect, at), 'powershell', !own && fromFile(call))
   }
   // A script of the project, named with its folder, like .\deploy.ps1: what it runs counts. Not npm.cmd of PATH.
   const isScript = /^(\.{0,2}[\\/]|[a-z]:[\\/])/i.test(path)
@@ -497,19 +547,49 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
   }
 
   if (SHELLS.has(program)) {
-    const option = args.findIndex((arg) => /^-\w*c\w*$/.test(arg))
-    const inner =
-      option >= 0
-        ? args[option + 1]
-        : stdin ||
-          read(
-            args.find((arg) => !arg.startsWith('-')),
-            at.folder,
-          )
     // With the doubt of the line around it, like a shell in a container whose settings Vecdo does not see.
-    return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful) : []
+    const takes = shellRuns(args)
+    // Through xargs, what comes in may become the script itself, like xargs -I{} sh -c '{}' or xargs sh: only a line or
+    // a file of its own, which gets what comes in as its words, can be read first.
+    const xargs = xargsOf(call, path)
+    if (xargs && (xargs.replaces || takes === 'input' || ('line' in takes && !takes.line.trim())))
+      return script(null, 'sh')
+    return script(
+      takes === 'input' ? inputOf(call, dialect, at) : 'line' in takes ? takes.line : scriptFile(takes.file, at),
+      'sh',
+      takes === 'input' ? fromFile(call) : !('line' in takes),
+    )
   }
-  if (program === 'eval') return concernsOf(args.join(' '), at.workspace, at.folder, depth + 1, at.computer)
+  // source and . run a file in the shell itself, like source <(curl …).
+  if (program === 'source' || (program === '.' && dialect === 'sh')) {
+    return args[0] === undefined ? [] : script(scriptFile(args[0], at), 'sh', true)
+  }
+  if (program === 'eval') {
+    // What tools print to set up a shell, like eval "$(pyenv init -)", only sets variables and functions. In double
+    // quotes, $(…) keeps its text; without, it is $() and its text is in the line.
+    const text = args.join(' ').trim()
+    const printed =
+      text === '$()'
+        ? [...(at.line ?? '').matchAll(/\beval\s+\$\(([^()]*)\)/g)].map((match) => match[1]?.trim() ?? '')
+        : [/^\$\(([^()]*)\)$/.exec(text)?.[1]?.trim() ?? '']
+    if (printed.length > 0 && printed.every((setup) => SETS_UP_SHELL.test(setup))) return []
+    return script(text, 'sh')
+  }
+  // What osascript runs in a shell, like do shell script "…", besides what it does itself, as the re-review of cc88d93
+  // asked.
+  // Through xargs, its statements may come in, like xargs -0 osascript -e.
+  const apple =
+    program !== 'osascript'
+      ? null
+      : xargsOf(call, path)
+        ? { text: null, shell: null }
+        : appleScriptOf(args, call, at, dialect)
+  const ofAppleScript =
+    apple === null
+      ? []
+      : apple.shell === null
+        ? [{ ...data(UNREADABLE), rule: wordsShown(words) }]
+        : [...appleScriptConcerns(apple.text ?? ''), ...apple.shell.flatMap((line) => script(line, 'sh'))]
   // Programs that run another one with variables from elsewhere, like dotenv -e .env.production -- prisma …: what they run
   // counts, and where its database is cannot be known.
   const inner = runnerCommand(program, args)
@@ -536,7 +616,13 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
             concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || at.doubtful),
           )
 
-  const here = { ...at, env: withoutWrappers(words).env, piped: piped ?? false, stdin: stdin !== '' }
+  const here = {
+    ...at,
+    env: withoutWrappers(words).env,
+    piped: piped ?? false,
+    stdin: stdin !== '',
+    fed: fedOf(call, path, at),
+  }
   // A file with passwords or keys, named by any program that may show or copy it, as the review of #167 asked; or all of
   // a folder that holds such files, like grep -r … ~ or tar of the home folder. Besides what the program does itself,
   // as the re-review of cc88d93 asked, so that a yes to the one is never a yes to the other.
@@ -557,10 +643,12 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
       : readsAllOf(program, args, at.folder)
         ? [{ ...secret('Read files with passwords or keys?'), rule: [program, ...args].join(' ') }]
         : []
-  const concern = RULES[program]?.(args, here) ?? (at.computer ? (COMPUTER_RULES[program]?.(args, here) ?? null) : null)
+  const outside = at.computer === true ? COMPUTER_RULES : at.computer === 'full' ? DELETING_RULES : {}
+  const concern = RULES[program]?.(args, here) ?? outside[program]?.(args, here) ?? null
   const own = [
     ...secrets,
     ...ofTasks,
+    ...ofAppleScript,
     ...(concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []),
   ]
   // A tool of a database that runs in a container, like docker exec api npx prisma migrate reset: its settings there
@@ -1224,6 +1312,248 @@ function packageRun(
   }
 }
 
+/** Whether a call gets its input from a file after <, like sh -s < deploy.sh. */
+function fromFile({ stdin, inputs = [] }: Call): boolean {
+  return stdin === '' && inputs.length > 0
+}
+
+/**
+ * The words that a program gets from its input besides its own: through xargs, or a pipe of PowerShell, like
+ * Get-ChildItem … | Remove-Item, as the re-review of cc88d93 asked. `undefined` when it gets none, `null` when Vecdo
+ * cannot read them first. find and Get-ChildItem give paths in the folders that they look in.
+ */
+function fedOf(call: Call, path: string, at: Place): string[] | null | undefined {
+  const { dialect } = at
+  const xargs = dialect === 'sh' ? xargsOf(call, path) : null
+  if (!xargs && !(dialect === 'powershell' && call.piped === true)) return undefined
+  if (xargs?.fromFile) return null
+  const [name = '', ...args] = call.producer?.words ?? []
+  const program = nameOfProgram(name, dialect)
+  if (call.stdin === '' && program === 'find') {
+    // The folders come after -H, -L or -P and before the first test, like -name.
+    let start = 0
+    while (/^-[HLP]$/.test(args[start] ?? '')) start++
+    const end = args.findIndex((arg, n) => n >= start && /^[-(!]/.test(arg))
+    const roots = args.slice(start, end < 0 ? undefined : end)
+    return roots.length > 0 ? roots : ['.']
+  }
+  if (call.stdin === '' && dialect === 'powershell' && /^(get-childitem|gci|ls|dir)$/.test(program)) {
+    const folders = args.filter(
+      (arg, n) => !arg.startsWith('-') && !/^-(filter|include|exclude|depth)$/i.test(args[n - 1] ?? ''),
+    )
+    return folders.length > 0 ? folders : ['.']
+  }
+  const input = inputOf(call, dialect, at)
+  return input === null ? null : input.split(/\s+/).filter(Boolean)
+}
+
+/**
+ * Whether xargs runs the program with words from its input: then whether they take the place of a word of its own, like
+ * xargs -I{} sh -c '{}', and whether they come from a file, like xargs -a list.txt.
+ */
+function xargsOf(call: Call, path: string): { replaces: boolean; fromFile: boolean } | null {
+  const before = call.words.slice(0, Math.max(0, call.words.indexOf(path)))
+  const at = before.findIndex((word) => programOf(word) === 'xargs')
+  if (at < 0) return null
+  const options = before.slice(at + 1)
+  return {
+    replaces: options.some((word) => /^(-[IiJ]|--replace)/.test(word)),
+    fromFile: options.some((word) => /^(-a|--arg-file)(=|$)/.test(word) || /^-a./.test(word)),
+  }
+}
+
+/**
+ * What tools print to set up a shell, which eval runs, like pyenv init - or brew shellenv: variables and functions only.
+ * Their words only, never a ; or a $.
+ */
+const SETS_UP_SHELL =
+  /^([\w./-]*\/)?(ssh-agent(\s+-[sc])?|brew\s+shellenv|(pyenv|rbenv|nodenv|jenv|goenv|plenv|phpenv)\s+(init|virtualenv-init)(\s+-{1,2}[\w-]*)*|fnm\s+env(\s+--[\w-]+(=[\w.-]+)?)*|direnv\s+(hook|export)\s+\w+|(mise|rtx)\s+(activate|env|hook-env)(\s+[\w.=-]+)*|conda\s+shell\.\w+\s+hook|opam\s+env(\s+--[\w-]+(=[\w.-]+)?)*|(zoxide|starship)\s+init\s+\w+|dircolors(\s+-[bc])?|luarocks\s+path)$/
+
+/** The question about a script that Vecdo cannot read before it runs, like curl … | sh or bash <(curl …). */
+const UNREADABLE = 'Run a script that Vecdo cannot read first?'
+
+/**
+ * Whether Vecdo cannot read a script first: the whole of it is a variable or what a command prints, like sh -c "$X",
+ * bash -c "$(curl …)" or Invoke-Expression $code, or, in a line of its own rather than a file, a program of it is named
+ * by one, like eval "$X" -rf ~ or echo … | sh with "$(which tool)" in it.
+ */
+function unknownScript(text: string, dialect: Dialect, file: boolean): boolean {
+  if (wholeIsUnknown(text, dialect)) return true
+  const named = dialect === 'cmd' ? /[%!]/ : /[$`]/
+  return !file && callsIn(text, dialect).some((call) => named.test(runs(call.words).path))
+}
+
+/** Whether the whole of a script is a variable or what a command prints. */
+function wholeIsUnknown(text: string, dialect: Dialect): boolean {
+  // In double quotes, $(…) keeps its text.
+  const whole = text
+    .trim()
+    .replace(/^"(.*)"$/s, '$1')
+    .trim()
+  if (dialect === 'cmd') return /^(%[^%]+%|![^!]+!)$/.test(whole)
+  if (dialect === 'powershell') return /^(\$[\w:]+|\$\{[^}]*\}|\$\(.*\)|\(.*\)|&\s*\$[\w:]+)$/s.test(whole)
+  return /^(\$\w+|\$\{[^}]*\}|\$\(.*\)|`[^`]*`)$/s.test(whole)
+}
+
+/**
+ * What a shell runs by its words: the line of -c, a file, or its input, like sh -s, sh - or sh with nothing else. The
+ * line of -c is the first word that is not an option, also after others like -x.
+ */
+function shellRuns(args: string[]): { line: string } | { file: string } | 'input' {
+  let line = false
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    if (arg === '--') {
+      const next = args[i + 1]
+      return line ? { line: next ?? '' } : next === undefined || next === '-' ? 'input' : { file: next }
+    }
+    if (arg === '-') return line ? { line: '' } : 'input'
+    if (/^[-+][oO]$|^--(rcfile|init-file)$/.test(arg))
+      i++ // options with a value, like -o pipefail
+    else if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)) line = true
+    else if (/^-[a-zA-Z]*s[a-zA-Z]*$/.test(arg) && !line) return 'input'
+    else if (!/^[-+]/.test(arg)) return line ? { line: arg } : { file: arg }
+  }
+  return line ? { line: '' } : 'input'
+}
+
+/**
+ * The text of a script file that a shell, PowerShell, source or osascript runs: '' when it is not there, which runs
+ * nothing, and `null` when Vecdo cannot read it, like one named by a variable or made by a command, like <(curl …).
+ */
+function scriptFile(file: string, at: Place): string | null {
+  if (/[$`]/.test(file.replace(/^(\$HOME|\$\{HOME\})(?=[\\/]|$)/, ''))) return null
+  if (file === '/dev/null') return ''
+  const path = placeOf(file, at)
+  if (/^\/dev\/(stdin|fd\/0)$|^\/proc\/self\/fd\/0$/.test(path)) return null
+  try {
+    const stat = statSync(path)
+    return stat.isFile() && stat.size < 200_000 ? readFileSync(path, 'utf8') : null
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * The text that a call gets as its input, which a shell, PowerShell, cmd or osascript runs: a heredoc or herestring,
+ * or what a pipe gives it from echo or printf whose words say it all, as the re-review of cc88d93 asked. `null` when
+ * Vecdo cannot read it first, like a variable, $(…), a file or what curl downloads. '' when nothing comes in.
+ */
+function inputOf({ stdin, piped, producer, inputs = [] }: Call, dialect: Dialect, at: Place): string | null {
+  if (stdin !== '') return stdin
+  // A file after <, like sh -s < deploy.sh, which runs it like sh deploy.sh.
+  const file = inputs.at(-1)
+  if (file !== undefined) return scriptFile(file, at)
+  if (!piped) return ''
+  return producer ? literalOf(producer, dialect) : null
+}
+
+/**
+ * What echo or printf print, or cat of a heredoc, when their words say it all: no variable, $(…), escape or file, which
+ * would only be known when the line runs.
+ */
+function literalOf({ words, stdin }: Call, dialect: Dialect): string | null {
+  const [name = '', ...args] = words
+  const program = nameOfProgram(name, dialect)
+  const unknown = dialect === 'cmd' ? /[%!]/ : dialect === 'powershell' ? /[$`]|\(\)|\{\}/ : /[$`]/
+  if (args.some((arg) => unknown.test(arg))) return null
+  if (dialect === 'powershell') return /^(echo|write|write-output)$/.test(program) ? args.join('\n') : null
+  if (program === 'echo' && dialect === 'cmd') return args.join(' ')
+  if (program === 'echo') {
+    // echo -e, and echo of dash and zsh by itself, turn a backslash and the letters after it into others.
+    const text = args.slice(args.findIndex((arg) => !/^-[neE]+$/.test(arg)))
+    if (args.every((arg) => /^-[neE]+$/.test(arg))) return ''
+    return text.some((arg) => arg.includes('\\')) ? null : text.join(' ')
+  }
+  if (program === 'printf') {
+    const [format, ...more] = args[0] === '--' ? args.slice(1) : args
+    if (format === undefined || more.length > 0 || /%/.test(format.replaceAll('%%', ''))) return null
+    if (/\\(?![nt\\])/.test(format)) return null
+    return format
+      .replaceAll('%%', '%')
+      .replace(/\\([nt\\])/g, (_, letter: string) => (letter === 'n' ? '\n' : letter === 't' ? '\t' : '\\'))
+  }
+  if (program === 'cat' && args.length === 0 && stdin !== '') return stdin
+  return null
+}
+
+/** The script of osascript, and the commands that it runs in a shell, or `null` when Vecdo cannot read one first. */
+function appleScriptOf(
+  args: string[],
+  call: Call,
+  at: Place,
+  dialect: Dialect,
+): { text: string | null; shell: string[] | null } {
+  const lines: string[] = []
+  let file: string | undefined
+  let javaScript = false
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    if (arg === '-e') lines.push(args[++i] ?? '')
+    else if (arg === '-l') javaScript = /^javascript$/i.test(args[++i] ?? '')
+    else if (arg === '-s') i++
+    else if (!arg.startsWith('-')) {
+      file = arg // the words after it are those of the script
+      break
+    }
+  }
+  const text =
+    lines.length > 0 ? lines.join('\n') : file !== undefined ? scriptFile(file, at) : inputOf(call, dialect, at)
+  // A compiled script, like one of Script Editor, cannot be read.
+  if (text === null || text.includes('\0') || text.startsWith('FasdUAS')) return { text: null, shell: null }
+  return { text, shell: javaScript ? javaScriptShell(text) : appleScriptShell(text) }
+}
+
+/**
+ * The commands of do shell script "…" of AppleScript, also as «event sysoexec»: `null` when one is not a single text,
+ * like do shell script "rm " & quoted form of x.
+ */
+function appleScriptShell(text: string): string[] | null {
+  const commands: string[] = []
+  for (const match of text.matchAll(/\bdo\s+shell\s+script\b|«event\s+sysoexec»/gi)) {
+    const rest = text.slice((match.index ?? 0) + match[0].length)
+    const quoted = /^\s*"((?:[^"\\]|\\.)*)"(\s*&)?/s.exec(rest)
+    if (!quoted || quoted[2] !== undefined) return null
+    commands.push(
+      (quoted[1] ?? '').replace(/\\(.)/gs, (_, letter: string) =>
+        letter === 'n' ? '\n' : letter === 't' ? '\t' : letter === 'r' ? '\r' : letter,
+      ),
+    )
+  }
+  return commands
+}
+
+/**
+ * The commands of doShellScript('…') of JavaScript for Automation: `null` when one is not a single text, or when the
+ * script reaches the system itself, like $.system or NSTask of ObjC.
+ */
+function javaScriptShell(text: string): string[] | null {
+  if (/\bObjC\b|\$\.(system|popen|NSTask)\b|\bNSTask\b/.test(text)) return null
+  const commands: string[] = []
+  for (const match of text.matchAll(/\bdoShellScript\s*\(/g)) {
+    const rest = text.slice((match.index ?? 0) + match[0].length)
+    const quoted = /^\s*(['"])((?:(?!\1)[^\\]|\\.)*)\1\s*([,)])/s.exec(rest)
+    if (!quoted) return null
+    commands.push((quoted[2] ?? '').replace(/\\(.)/gs, (_, letter: string) => (letter === 'n' ? '\n' : letter)))
+  }
+  return commands
+}
+
+/**
+ * What a script of osascript does through other apps, which run outside the data guard: commands typed into a terminal,
+ * like do script of Terminal, and deleting through the Finder, as the re-review of cc88d93 asked.
+ */
+function appleScriptConcerns(text: string): Concern[] {
+  const code = text.replace(/"(?:[^"\\]|\\.)*"/g, '""')
+  const concerns: Concern[] = []
+  if (/\bdo\s+script\b|\bwrite\s+text\b|\.doScript\s*\(|\bkeystroke\b/i.test(code))
+    concerns.push(data('Run a command in another app?'))
+  if (/\bempty\s+(the\s+)?trash\b|\.empty\s*\(/i.test(code)) concerns.push(data('Empty the Trash?'))
+  else if (/\bdelete\b/i.test(code) && /\b(Finder|System Events)\b/.test(text))
+    concerns.push(data('Move to the Trash?'))
+  return concerns
+}
+
 function read(file: string | undefined, cwd: string): string | null {
   try {
     const path = resolve(cwd, file ?? '')
@@ -1592,7 +1922,7 @@ const containersOf =
       (/^(container )?(rm|remove)\b/.test(line) && withVolumes(rest.slice(1)))
     if (!prunes && !downWithVolumes && !removesVolumes && !removesWithVolumes) return null
     const asked = data('Delete Docker data?')
-    if (prunes || removesWithVolumes || at.computer || at.doubtful || engine !== 'here') return asked
+    if (prunes || removesWithVolumes || at.computer === true || at.doubtful || engine !== 'here') return asked
     const project = composeProject(compose?.options ?? [], at)
     if (!project || project.volumes.length === 0) return asked
     if (removesVolumes) {
@@ -1794,7 +2124,7 @@ const databaseTool =
       ? 'unknown'
       : toolWhere(tool, args, { ...(at.env ?? {}), ...assigned }, { folder: at.folder, task: at.workspace })
     if (drops) {
-      if (where !== 'here' || at.computer) return sql
+      if (where !== 'here' || at.computer === true) return sql
       return { ...sql, told: toldDeleting('Deletes data of a database on this computer', `${tool} ${line}`, at) }
     }
     if (where === 'elsewhere') return data('Change a database elsewhere?')
@@ -2200,11 +2530,13 @@ const RULES: Record<string, Rule> = {
 }
 
 /**
- * In a chat of This computer, as the owner decided on 2026-12-10, everything outside the agent's own folder belongs to the
- * user and Vecdo keeps no copy of it: whatever deletes there is asked, with the command, also a cache, so that the user
- * sees what goes. Temporary folders stay free.
+ * Deleting files outside the folders of the task, which belong to the user and of which Vecdo keeps no copy: asked, with
+ * the command, also a cache, so that the user sees what goes. Temporary folders stay free. In a chat of This computer, as
+ * the owner decided on 2026-12-10, and in a project with Full access, where nothing guards them, as the re-review of
+ * cc88d93 asked, with the same question. What the task makes again in its own folders, like its build output, goes as
+ * before.
  */
-const COMPUTER_RULES: Record<string, Rule> = {
+const DELETING_RULES: Record<string, Rule> = {
   rm: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
   rmdir: (args, at) => (deletesOutside(cmdOperands(operands(args)), at) ? data('Delete folders?') : null),
   unlink: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
@@ -2220,6 +2552,15 @@ const COMPUTER_RULES: Record<string, Rule> = {
   'trash-put': (args, at) => (deletesOutside(operands(args), at) ? data('Move to the Trash?') : null),
   gio: (args, at) =>
     args[0] === 'trash' && deletesOutside(operands(args.slice(1)), at) ? data('Move to the Trash?') : null,
+  // rsync deletes in the folder that it copies to with --delete, and what it copies with --remove-source-files.
+  rsync: (args, at) => {
+    const paths = operands(args.filter((arg) => !/^--[\w-]+=/.test(arg)))
+    const deleting = [
+      ...(args.some((arg) => /^--(delete|del)(-[\w-]+)?$/.test(arg)) ? paths.slice(-1) : []),
+      ...(args.includes('--remove-source-files') ? paths.slice(0, -1) : []),
+    ].filter((path) => !/^[\w.-]*@?[\w.-]+:/.test(path)) // a folder of another computer is asked as copying there
+    return deleting.length > 0 && deletesOutside(deleting, at) ? data('Delete files?') : null
+  },
   mv: (args, at) => {
     const [target] = operands(args).slice(-1)
     return target !== undefined && isInside(placeOf(target, at), join(homedir(), '.Trash'))
@@ -2244,6 +2585,14 @@ const COMPUTER_RULES: Record<string, Rule> = {
       .filter(Boolean)
     return deletes && deletesOutside(roots.length > 0 ? roots : ['.'], at) ? data('Delete files?') : null
   },
+}
+
+/**
+ * In a chat of This computer, as the owner decided on 2026-12-10, everything outside the agent's own folder belongs to the
+ * user: besides deleting files, also what apps keep, like Docker, simulators or what Homebrew installed.
+ */
+const COMPUTER_RULES: Record<string, Rule> = {
+  ...DELETING_RULES,
   docker: when([
     /^((container|image|builder|buildx|network|volume|system) )?(prune|rm|rmi)\b/,
     data('Delete Docker data?'),
@@ -2251,7 +2600,6 @@ const COMPUTER_RULES: Record<string, Rule> = {
   podman: when([/^((container|image|builder|network|volume|system) )?(prune|rm|rmi)\b/, data('Delete Podman data?')]),
   xcrun: when([/^simctl (delete|erase)\b/, data('Delete simulators?')]),
   brew: when([/^(cleanup|uninstall|remove|rm|rmtree|autoremove|untap)\b/, data('Remove what Homebrew installed?')]),
-  osascript: (args) => (/\bempty\s+(the\s+)?trash\b/i.test(args.join(' ')) ? data('Empty the Trash?') : null),
 }
 
 /** The words of a command that are not its options. After "--" every word is one. */
@@ -2266,14 +2614,21 @@ function cmdOperands(args: string[]): string[] {
   return operands(args).filter((arg) => !/^\/[a-z](:\S*)?$/i.test(arg))
 }
 
-/** Whether one of these paths is outside the folders of the task and the temporary folders, or cannot be known. */
+/**
+ * Whether one of these paths is outside the folders of the task and the temporary folders, or cannot be known. Also
+ * those that xargs or a pipe of PowerShell gives the program, like find ~/Documents | xargs rm -rf.
+ */
 function deletesOutside(paths: string[], at: Place): boolean {
   // /tmp and the like are temporary in sh, also in Git Bash on Windows, which keeps its own there. In PowerShell and cmd
   // /tmp is C:\tmp, a folder like any other.
   const temporary = at.dialect === 'sh' ? ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders'] : []
   const own = [...at.workspace, tmpdir(), ...temporary]
-  return paths.some((path) => {
-    if (/[$`]/.test(path.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, ''))) return true // a variable it cannot know
+  const given = at.fed === undefined ? [] : (at.fed ?? ['$'])
+  return [...paths, ...given].some((path) => {
+    const variable = at.dialect === 'cmd' ? /[$`%!]/ : /[$`]/
+    if (variable.test(path.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, ''))) return true // a variable it cannot know
+    // After cd to a folder that Vecdo cannot tell, like cd "$X", a relative name is anywhere.
+    if (at.unsure && !isAbsolute(path) && !/^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/.test(path)) return true
     const place = placeOf(path, at)
     // Resolved like the place, from the folder of the command, which on Windows puts /tmp on the drive of that folder
     // on both sides, like C:\tmp.

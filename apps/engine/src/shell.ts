@@ -4,6 +4,11 @@ export interface Call {
   stdin: string
   /** Its input comes from the call before it, through a pipe, like psql in `cat reset.sql | psql`. */
   piped?: boolean
+  /**
+   * The call whose output a pipe gives it, like echo in `echo '…' | sh`. Missing when that is not one call, like the
+   * output of ( … ) or { …; }, or of >( … ).
+   */
+  producer?: Call
   /** The files that it reads with <, and those it writes with > or >>, which are among its words too. */
   inputs?: string[]
   outputs?: string[]
@@ -31,12 +36,13 @@ function callsInSh(text: string): Call[] {
   let call: Call = { words: [], stdin: '' }
   let word: string | null = null
   let heredocs: { end: string; tabs: boolean; call: Call }[] = []
-  /** Where the next word goes besides the words: the file of a < or of a >. */
-  let redirect: 'in' | 'out' | null = null
+  /** Where the next word goes besides the words: the file of a < or of a >, or the text of a <<<, its input. */
+  let redirect: 'in' | 'out' | 'string' | null = null
 
   const endWord = () => {
     if (word !== null) {
-      call.words.push(word)
+      if (redirect === 'string') call.stdin += `${word}\n`
+      else call.words.push(word)
       if (redirect === 'in') call.inputs = [...(call.inputs ?? []), word]
       if (redirect === 'out') call.outputs = [...(call.outputs ?? []), word]
       redirect = null
@@ -46,8 +52,10 @@ function callsInSh(text: string): Call[] {
   const endCall = (piped = false) => {
     endWord()
     redirect = null
+    const ended = call
     if (call.words.length) calls.push(call)
-    call = piped ? { words: [], stdin: '', piped: true } : { words: [], stdin: '' }
+    call = { words: [], stdin: '' }
+    if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
   }
   const add = (more: string) => {
     word = (word ?? '') + more
@@ -74,6 +82,13 @@ function callsInSh(text: string): Call[] {
       calls.push(...callsInSh(text.slice(i + 2, end)))
       add('$()')
       i = end
+    } else if ((c === '<' || c === '>') && next === '(' && word === null) {
+      // A file made by a command, like bash <(curl …) or tee >(sh): what goes into >( … ) comes through a pipe of its own.
+      const end = endOfParentheses(text, i + 1)
+      const inner = callsInSh(text.slice(i + 2, end))
+      calls.push(...(c === '>' ? inner.map((found, n) => (n === 0 ? { ...found, piped: true } : found)) : inner))
+      add('$()')
+      i = end
     } else if (c === '`') {
       const end = indexOrEnd(text, '`', i + 1)
       calls.push(...callsInSh(text.slice(i + 1, end)))
@@ -81,6 +96,11 @@ function callsInSh(text: string): Call[] {
       i = end
     } else if (c === '#' && word === null) {
       i = indexOrEnd(text, '\n', i) - 1
+    } else if (c === '<' && next === '<' && text.charAt(i + 2) === '<') {
+      // A herestring, like bash <<< '…': the next word is its input.
+      endWord()
+      redirect = 'string'
+      i += 2
     } else if (c === '<' && next === '<' && text.charAt(i + 2) !== '<') {
       const match = /^<<(-?)\s*(['"]?)([\w.-]+)\2/.exec(text.slice(i))
       endWord()
@@ -112,6 +132,7 @@ function callsInSh(text: string): Call[] {
       i++
     } else if (c === '|') {
       endCall(true)
+      if (next === '&') i++ // |& gives the errors through the pipe too
     } else if (';&()'.includes(c)) {
       endCall()
     } else if (/\s/.test(c)) {
@@ -236,10 +257,12 @@ function callsInPowerShell(text: string): Call[] {
     if (word !== null) call.words.push(word)
     word = null
   }
-  const endCall = () => {
+  const endCall = (piped = false) => {
     endWord()
+    const ended = call
     if (call.words.length) calls.push(call)
     call = { words: [], stdin: '' }
+    if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
   }
   const add = (more: string) => {
     word = (word ?? '') + more
@@ -303,7 +326,8 @@ function callsInPowerShell(text: string): Call[] {
     } else if (c === '&' && next !== '&' && word === null && call.words.length === 0) {
       // The call operator: what follows is the program.
     } else if (c === '\n' || c === ';' || c === '|' || c === '&') {
-      endCall()
+      // One | gives the output of a call to the next, like '…' | Invoke-Expression; || and && do not.
+      endCall(c === '|' && next !== '|')
       if ((c === '|' || c === '&') && next === c) i++
     } else if (/\s/.test(c)) {
       endWord()
@@ -325,10 +349,12 @@ function callsInCmd(text: string): Call[] {
     if (word !== null) call.words.push(word)
     word = null
   }
-  const endCall = () => {
+  const endCall = (piped = false) => {
     endWord()
+    const ended = call
     if (call.words.length && !/^rem$/i.test(call.words[0] ?? '')) calls.push(call)
     call = { words: [], stdin: '' }
+    if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
   }
   for (let i = 0; i < text.length; i++) {
     const c = text.charAt(i)
@@ -339,7 +365,13 @@ function callsInCmd(text: string): Call[] {
       const end = indexOrEnd(text, '"', i + 1)
       word = (word ?? '') + text.slice(i + 1, end)
       i = end
-    } else if ('&|()\n'.includes(c)) {
+    } else if (c === '|' && text.charAt(i + 1) === '|') {
+      endCall()
+      i++
+    } else if (c === '|') {
+      // Its output goes to the next call, like echo … | cmd.
+      endCall(true)
+    } else if ('&()\n'.includes(c)) {
       endCall()
     } else if (c === '>' || c === '<') {
       if (word !== null && /^\d$/.test(word)) word = null
