@@ -547,7 +547,72 @@ const cloud: Rule = (args) => {
   const verbs = args.filter((arg) => !arg.startsWith('-') && !arg.includes('/')).slice(0, 4)
   return verbs.length === 0 || verbs.some((verb) => reads.test(verb)) ? null : deploy('Change something in the cloud?')
 }
-const otherComputer: Rule = () => deploy('Run this on another computer?')
+/**
+ * ssh. A command on the other computer that only reads, like tail of a log, needs no permission, as the owner decided on
+ * 2026-12-10. Everything else is asked, also a shell without a command, since what it will do cannot be known.
+ */
+const otherComputer: Rule = (args) => {
+  const withValue = /^-[bcDEeFIiJLlmOopQRSWw]$/
+  let i = 0
+  while (i < args.length && args[i]?.startsWith('-')) i += withValue.test(args[i] ?? '') ? 2 : 1
+  const remote = args.slice(i + 1).join(' ')
+  return remote && readsOnly(remote) ? null : deploy('Run this on another computer?')
+}
+
+/** Programs that only show something, here or on another computer, with what they may be asked to show. */
+const READERS: Record<string, RegExp | null> = {
+  cat: null,
+  head: null,
+  tail: null,
+  less: null,
+  ls: null,
+  df: null,
+  du: null,
+  free: null,
+  uptime: null,
+  uname: null,
+  whoami: null,
+  id: null,
+  hostname: null,
+  ps: null,
+  pwd: null,
+  grep: null,
+  egrep: null,
+  rg: null,
+  wc: null,
+  stat: null,
+  file: null,
+  date: null,
+  sort: null,
+  uniq: null,
+  cut: null,
+  which: null,
+  echo: null,
+  journalctl: null,
+  find: /^(?!.*\s-(delete|exec|execdir|ok|okdir|fprint\w*|fls)\b)/,
+  systemctl: /^(status|is-active|is-enabled|is-failed|list-units|list-timers|show)\b/,
+  docker: /^((container|image) )?(ps|logs|inspect|images|ls|stats|top|version|info|port)\b/,
+  kubectl: /^(get|describe|logs|top|version|explain|api-resources)\b/,
+  git: /^(log|status|show|diff|rev-parse|remote -v|describe|blame)\b/,
+}
+
+/**
+ * Whether a command, like one for another computer, only reads: each of its programs only shows something, nothing is
+ * written into a file, and SQL in it neither deletes nor changes. Passwords and keys are not read either.
+ */
+function readsOnly(command: string): boolean {
+  const writes = command.replace(/\d*>&\d+/g, '').replace(/\d*>\s*\/dev\/null/g, '')
+  if (/>/.test(writes) || DESTROYS_DATA.test(command) || CHANGES_DATA.test(command)) return false
+  return callsIn(command).every(({ words }) => {
+    const [program = '', ...rest] = words[0] === 'sudo' ? words.slice(1).filter((word) => !word.startsWith('-')) : words
+    const name = programOf(program)
+    if (DATABASE_CLIENTS.has(name)) return true
+    if (!Object.hasOwn(READERS, name)) return false
+    const allowed = READERS[name]
+    if (allowed && !allowed.test(rest.join(' '))) return false
+    return !rest.some((word) => SECRET_FILES.some((pattern) => pattern.test(word.replace(/^~\//, ''))))
+  })
+}
 /**
  * scp and rsync. Copying from another computer only reads there, as the owner decided on 2026-12-10, and needs no
  * permission. Copying to it, or deleting what was copied there, is asked.
@@ -665,10 +730,15 @@ const RULES: Record<string, Rule> = {
   tofu: when([/^(apply|destroy|import|state (rm|push))\b/, deploy('Change the servers?')]),
   pulumi: when([/^(up|update|destroy)\b/, deploy('Change the servers?')]),
   'ansible-playbook': () => deploy('Change the servers?'),
-  kubectl: when([
-    /^(apply|delete|create|replace|patch|scale|rollout (restart|undo)|drain|edit|set|exec)\b/,
-    deploy('Change the cluster?'),
-  ]),
+  kubectl: (args, at) => {
+    // What runs in a container of the cluster, after --, needs no permission when it only reads.
+    const end = args.indexOf('--')
+    if (args[0] === 'exec' && end > 0 && readsOnly(args.slice(end + 1).join(' '))) return null
+    return when([
+      /^(apply|delete|create|replace|patch|scale|rollout (restart|undo)|drain|edit|set|exec)\b/,
+      deploy('Change the cluster?'),
+    ])(args, at)
+  },
   helm: when(
     [/^(install|upgrade|uninstall|rollback)\b/, deploy('Change the cluster?')],
     [/^push\b/, publish('Publish a chart?')],

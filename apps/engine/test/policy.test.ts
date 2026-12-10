@@ -579,3 +579,30 @@ test('showing a password or a key is asked, reading the rest is not', () => {
     expect(concernOf(command, '/'), command).toBeNull()
   }
 })
+
+test('a command on another computer that only reads needs no permission, anything else there is asked', () => {
+  for (const command of [
+    'ssh me@server "tail -200 /var/log/app/error.log"',
+    "ssh -i ~/.ssh/deploy -p 2222 me@server 'df -h && du -sh /var/lib/docker 2>/dev/null | sort -h'",
+    'ssh server docker logs --tail 100 api',
+    'ssh server "journalctl -u api --since today | grep -i error"',
+    'ssh server "psql -U app -c \'select count(*) from orders\'"',
+    'kubectl exec api-7d9 -- cat /etc/app/config.yaml',
+  ]) {
+    expect(concernOf(command, '/'), command).toBeNull()
+  }
+  for (const command of [
+    'ssh me@server',
+    'ssh me@server "rm -rf /data"',
+    'ssh server "tail -5 /var/log/x > /tmp/y"',
+    'ssh server "sudo systemctl restart api"',
+    'ssh server "docker compose down -v"',
+    'ssh server "psql -c \'drop table orders\'"',
+    'ssh server "cat ~/.ssh/id_ed25519"',
+    'ssh server "find /data -name \'*.tmp\' -delete"',
+    'kubectl exec api-7d9 -- sh',
+    'kubectl exec -it api-7d9 -- rm -rf /data',
+  ]) {
+    expect(concernOf(command, '/'), command).not.toBeNull()
+  }
+})
