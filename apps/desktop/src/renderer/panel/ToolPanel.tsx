@@ -30,7 +30,16 @@ import { closePage, showPage, type TaskPages } from './pages.ts'
 import { TerminalTool } from './TerminalTool.tsx'
 import styles from './ToolPanel.module.css'
 import { browserOnClose, closePanelTabs, pageKey, panelKeys, toolKey } from './tabs.ts'
-import { closeTool, type PanelState, shortcutLabel, shownToolOf, showTool, type Tool, withBrowsed } from './tools.ts'
+import {
+  BROWSED,
+  closeTool,
+  type PanelState,
+  shortcutLabel,
+  shownToolOf,
+  showTool,
+  type Tool,
+  withBrowsed,
+} from './tools.ts'
 import { clashText, updateWords } from './update.ts'
 
 /** How often the changes of a task are read again while the panel shows them. */
@@ -374,7 +383,7 @@ export function ToolPanel({
               icon={ICONS[tool]}
               name={nameOf(tool)}
               selected={!page && tool === shownTool}
-              dot={tool === 'browser' && browsed ? 'The agent used the browser' : undefined}
+              dot={tool === 'browser' && browsed ? BROWSED : undefined}
               shortcut={tool === 'new' || tool === 'tasks' ? undefined : shortcutLabel(tool, true)}
               scrolls
               lit={menu === toolKey(tool)}
