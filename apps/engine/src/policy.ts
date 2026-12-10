@@ -671,7 +671,9 @@ const showsFiles: Rule = (args, at) => {
   const home = homedir()
   const secretIn = (path: string) => {
     const whole = placeOf(path, at)
-    return isWithin(home, whole) && SECRET_FILES.some((pattern) => pattern.test(whole.slice(home.length + 1)))
+    // With / also on Windows, like the patterns.
+    const inHome = whole.slice(home.length + 1).replaceAll('\\', '/')
+    return isWithin(home, whole) && SECRET_FILES.some((pattern) => pattern.test(inHome))
   }
   return operands(args).some(secretIn) ? secret('Read a password or key?') : null
 }
