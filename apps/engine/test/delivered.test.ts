@@ -416,6 +416,15 @@ test('a file that is handed over again in a later turn is kept once, until it ch
   expect(third?.kind === 'file' && third.file.id).not.toBe(first.file.id)
 })
 
+test('a copy that was only handed over, and never shown, goes with its task', async () => {
+  const { client, workspace, data, say } = await setup()
+  writeFileSync(join(workspace.path, 'report.txt'), 'the report')
+  expect(delivered(await say(status(['report.txt'])))?.items).toMatchObject([{ kind: 'file' }])
+  expect(readdirSync(join(data, 'attachments'))).toHaveLength(1)
+  await client.request('workspace.delete', { id: workspace.id })
+  expect(readdirSync(join(data, 'attachments'))).toEqual([])
+})
+
 test('the agent decides what it hands over: a list that it left empty stays empty, whatever the turn showed', async () => {
   const shown = (deliver?: unknown): TurnEvent[] => [
     { type: 'artifact', name: 'plan', title: 'Plan', kind: 'html' },
@@ -492,6 +501,97 @@ test('a file that the turn showed and that has not changed since is not kept twi
   const [again] = await items()
   expect(again).toMatchObject({ kind: 'file', file: { name: 'report.pdf', size: 22 }, from: report })
   expect(again?.kind === 'file' && again.file.id).not.toBe(kept.id)
+})
+
+// As the review of 2026-12-11 found: agents remove the pictures that they made for a look, and are told to name what
+// they showed. The list said "Not found" of a picture that the chat has just above.
+test('a picture that the answer showed and then removed is handed over with the copy that the chat has of it', async () => {
+  const shownAndRemoved = async (deliver: unknown, inThisTurn = true) => {
+    const events: TurnEvent[] = []
+    const earlier: TurnEvent[] = []
+    const turn = alone(events, [], earlier)
+    const shot = join(turn.folder, 'shot.png')
+    writeFileSync(shot, 'a picture')
+    const { path: _path, ...kept } = await turn.attachments.keepFile(shot)
+    rmSync(shot)
+    writeFileSync(join(turn.folder, 'report.txt'), 'the report')
+    const turnOfIt = inThisTurn ? events : earlier
+    turnOfIt.push({ type: 'file.shown', file: kept, title: 'The new checkout', from: shot })
+    events.push(says(status(deliver)))
+    return { ...turn, shot, kept }
+  }
+  // With the report that is there, and with what the agent calls it now.
+  const both = await shownAndRemoved([{ file: 'shot.png', title: 'Checkout' }, 'report.txt'])
+  expect(await both.items()).toMatchObject([
+    { kind: 'file', file: both.kept, from: both.shot, title: 'Checkout' },
+    { kind: 'file', file: { name: 'report.txt' } },
+  ])
+  // The copy that the chat has, and no other of it.
+  expect(readdirSync(both.root)).toHaveLength(2)
+  // Alone, it is one row, with what the agent said when it showed it: not the picture and "not found" below it.
+  const only = await shownAndRemoved(['shot.png'])
+  expect(await only.items()).toEqual([{ kind: 'file', file: only.kept, from: only.shot, title: 'The new checkout' }])
+  // What an earlier turn showed is not what this one hands over: it is not there.
+  const before = await shownAndRemoved(['shot.png'], false)
+  expect(await before.items()).toEqual([{ kind: 'missing', named: 'shot.png', title: null }])
+})
+
+test('a file that a fix renamed and names by both names is never "not found" beside its own copy', async () => {
+  const { folder, root, answer } = answersOf()
+  writeFileSync(join(folder, 'report.pdf'), 'the report')
+  const pull = 'https://example.com/pull/7'
+  const first = await answer(says(status(['report.pdf', pull])))
+  rmSync(join(folder, 'report.pdf'))
+  writeFileSync(join(folder, 'report-final.pdf'), 'the report, final')
+  const second = await answer(
+    says(
+      status([
+        { file: 'report.pdf', title: 'Report (old name)' },
+        { file: 'report-final.pdf', title: 'Report' },
+        'never.txt',
+      ]),
+    ),
+  )
+  // The copy of the first answer where it was, as the agent calls it now, and the new file after what was there.
+  expect(second?.map(nameIn)).toEqual(['report.pdf', pull, 'report-final.pdf', 'never.txt'])
+  expect(second?.[0]).toEqual({ ...first?.[0], title: 'Report (old name)' })
+  expect(second?.filter((item) => item.kind === 'missing')).toEqual([
+    { kind: 'missing', named: 'never.txt', title: null },
+  ])
+  expect(readdirSync(root)).toHaveLength(2)
+})
+
+test('a path has one row: what the turn has of it, or why it is not handed over', async () => {
+  const { folder, attachments, answer } = answersOf()
+  writeFileSync(join(folder, 'report.pdf'), 'the report')
+  mkdirSync(join(folder, 'shots'))
+  const first = await answer(says(status(['report.pdf', 'shots'])))
+  expect(first?.map((item) => item.kind)).toEqual(['file', 'folder'])
+  // Nothing can be looked at, like when the guard does not start: both stay as the turn listed them, with their new names.
+  let now: 'failed' | 'closed' | 'missing' = 'failed'
+  attachments.look = async (asked) => asked.map(() => ({ kind: now }))
+  const again = [
+    { file: 'report.pdf', title: 'The report' },
+    { file: 'shots', title: 'Pictures' },
+  ]
+  expect(await answer(says(status(again)))).toEqual([
+    { ...first?.[0], title: 'The report' },
+    { ...first?.[1], title: 'Pictures' },
+  ])
+  // Closed to agents now, like when a link to a key was put in their place. The copy was the file of the agent when it
+  // was made, and stays. Of the folder nothing is handed over, and its row says why, where the folder was.
+  now = 'closed'
+  const closed = await answer(says(status(['report.pdf', 'shots'])))
+  expect(closed).toEqual([
+    { ...first?.[0], title: 'The report' },
+    { kind: 'missing', named: 'shots', title: null, closed: true },
+  ])
+  // Gone, and named again: the copy, and one row that says that the folder is not there.
+  now = 'missing'
+  expect(await answer(says(status(['report.pdf', 'shots', './shots'])))).toEqual([
+    { ...first?.[0], title: 'The report' },
+    { kind: 'missing', named: 'shots', title: null },
+  ])
 })
 
 test('a file that an earlier turn of the chat kept and that has not changed since is not kept again', async () => {

@@ -28,6 +28,8 @@ interface Known {
   kept: ReturnType<Store['keptOf']>
   /** What is at each whole path now, as an agent could see it itself. */
   seen: Map<string, Seen>
+  /** What the turn has already of the files and folders at whole paths: see `heldIn`. */
+  held: Map<string, Held>
   /** How many bytes this answer has brought into the chat so far. */
   copied: number
 }
@@ -40,6 +42,9 @@ interface Path {
 
 /** Why a path is not listed: nothing is there, agents may not read it, or it could not be looked at. */
 type NotThere = 'missing' | 'closed' | 'failed'
+
+/** A file or a folder that the turn has listed, or a file that it showed, with the whole path of its original. */
+type Held = Extract<Delivered, { kind: 'file' | 'large' | 'folder' }> & { from: string }
 
 /**
  * What an agent hands over at the end of an answer, as the owner asked on 2026-12-10: the files it made for the user,
@@ -97,11 +102,13 @@ export class Delivery {
       }))
       const seen = paths.length > 0 ? await this.#attachments.look(looks) : []
       const seenAt = new Map(paths.map((path, n): [string, Seen] => [path, seen[n] ?? { kind: 'failed' }]))
-      const known: Known = { projectId, shown, kept, seen: seenAt, copied: 0 }
+      const known: Known = { projectId, shown, kept, seen: seenAt, held: heldIn(events, last), copied: 0 }
+      // A path that is not there is the row of that path, so that it never stands beside what the turn has of it.
+      const notThere = new Map<Delivered, string>()
       /** One thing has one row, also when it is named by two paths, like by a link to it. */
       const idOf = (item: Delivered): string => {
         const from = fromOf(item)
-        return from ? idOfPath(from, known) : keyOf(item)
+        return from ? idOfPath(from, known) : (notThere.get(item) ?? keyOf(item))
       }
 
       // What this answer names, each thing once, before a second copy of it is made.
@@ -116,11 +123,19 @@ export class Delivery {
         if (other) looked.push(other)
         else if (one.kind === 'path') {
           const listed = disk ? await this.#listed({ disk, title: one.title }, known) : 'missing'
-          const missing: Delivered = { kind: 'missing', named: one.path, title: one.title }
+          if (typeof listed !== 'string') {
+            looked.push(listed)
+            continue
+          }
           // What is there and closed to agents is not "not found": the user is told why it is not handed over.
-          looked.push(
-            typeof listed !== 'string' ? listed : listed === 'closed' ? { ...missing, closed: true } : missing,
-          )
+          const missing: Delivered = {
+            kind: 'missing',
+            named: one.path,
+            title: one.title,
+            ...(listed === 'closed' ? { closed: true } : {}),
+          }
+          if (disk) notThere.set(missing, id)
+          looked.push(missing)
         }
       }
       const found = looked.filter((item) => item.kind !== 'missing')
@@ -186,11 +201,20 @@ export class Delivery {
    * that the chat has already, when it has not changed since, like one that the agent showed for this answer, whose
    * words about it count when it says nothing now; else a new copy, as long as it and what this answer already brought
    * fit. What is too large only shows in Finder.
+   *
+   * What is no longer there, or cannot be looked at, is handed over with the copy that the turn has of it, like a
+   * picture that the agent showed and then removed: that is what the copy is for. It was the file of the agent when
+   * it was copied, whatever is at its path now. A folder, or a file too large for a copy, has nothing left to show
+   * then, and stays only while it could not be looked at.
    */
   async #listed({ disk, title }: Path, known: Known): Promise<Delivered | NotThere> {
     const seen = known.seen.get(disk) ?? { kind: 'failed' }
     if (seen.kind === 'folder') return { kind: 'folder', from: disk, title }
-    if (seen.kind !== 'file') return seen.kind
+    if (seen.kind !== 'file') {
+      const held = known.held.get(disk)
+      const stays = held && (held.kind === 'file' || seen.kind === 'failed')
+      return stays ? { ...held, title: title ?? held.title } : seen.kind
+    }
     const before = known.kept.findLast(({ from }) => from === disk)
     if (before && seen.same) {
       const said = known.shown.find((item) => item.kind === 'file' && item.file.id === before.file.id)
@@ -211,9 +235,9 @@ export class Delivery {
   }
 
   /**
-   * What an answer before handed over, as it is now. A file whose original is gone, or cannot be looked at, stays with
-   * the copy that the chat has of it: that is what the copy is for. A folder, or a file too large for a copy, that is no
-   * longer there has nothing left to show, and is left out (`null`), like what agents may no longer read.
+   * What an answer before handed over, as it is now (see `#listed`): a file whose original is gone stays with the copy
+   * that the chat has of it, while a folder, or a file too large for a copy, that is no longer there is left out
+   * (`null`), like what agents may no longer read.
    */
   async #still(item: Delivered, known: Known): Promise<Delivered | null> {
     if (item.kind === 'missing') return null
@@ -222,8 +246,7 @@ export class Delivery {
     // A file that the engine made itself, like a picture of the browser, has no original that could change.
     if (!item.from) return item
     const listed = await this.#listed({ disk: item.from, title: item.title }, known)
-    if (typeof listed !== 'string') return listed
-    return item.kind === 'file' || listed === 'failed' ? item : null
+    return typeof listed === 'string' ? null : listed
   }
 }
 
@@ -233,6 +256,25 @@ const saysSomething = (event: TurnEvent) => event.type === 'text.delta' && event
 /** The whole path of the original of a file or a folder that was handed over, `null` for what has none. */
 const fromOf = (item: Delivered): string | null =>
   item.kind === 'file' || item.kind === 'large' || item.kind === 'folder' ? item.from : null
+
+/**
+ * What the turn has already of the files and folders at whole paths, of each the last: the copies of the files that
+ * its answers showed and handed over, and the folders and large files of the list of the answer before, `last`. Never
+ * what an earlier turn kept: that is not what this one hands over.
+ */
+function heldIn(events: ReturnType<Store['readTurn']>, last: TurnEvent | null): Map<string, Held> {
+  const held = new Map<string, Held>()
+  for (const event of events) {
+    if (event.type === 'file.shown' && event.from)
+      held.set(event.from, { kind: 'file', file: event.file, from: event.from, title: event.title })
+    if (event.type !== 'delivered') continue
+    for (const item of event.items) {
+      if (item.kind === 'file' && item.from) held.set(item.from, { ...item, from: item.from })
+      else if (event === last && (item.kind === 'large' || item.kind === 'folder')) held.set(item.from, item)
+    }
+  }
+  return held
+}
 
 /** What a path stands for in a list: the file or folder that it leads to, where that was seen. */
 function idOfPath(disk: string, known: Known): string {
