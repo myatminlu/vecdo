@@ -608,6 +608,8 @@ export class Inbox {
 
   /** Asks the running CLI something. Fails with its own words when it refuses, ends, or does not answer in time. */
   request(process: AgentProcess, request: Json): Promise<Json> {
+    // A CLI that has ended answers nothing, like after the user skipped a sign-in: no waiting for its answer.
+    if (this.#gone !== null) return Promise.reject(new Error(this.#gone))
     const id = randomUUID()
     return new Promise((resolve, reject) => {
       this.#asked.set(id, (answer) => ('error' in answer ? reject(new Error(answer.error)) : resolve(answer.response)))
@@ -633,8 +635,12 @@ export class Inbox {
     return true
   }
 
-  /** The CLI has ended: what it was asked gets no answer any more. */
+  /** Why the CLI ended, once it has. */
+  #gone: string | null = null
+
+  /** The CLI has ended: what it was asked, and what it is asked after this, gets no answer any more. */
   ended(why: string): void {
+    this.#gone = why
     for (const [id, resolve] of this.#asked) {
       this.#asked.delete(id)
       resolve({ error: why })

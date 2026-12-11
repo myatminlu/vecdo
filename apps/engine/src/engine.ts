@@ -441,14 +441,34 @@ const noService: Service = {
   },
 }
 
-/** The browser of the user. On Windows through the shell of Windows, without cmd.exe, which would read `&` in the address. */
-async function openInBrowser(url: string): Promise<void> {
+/** The names of this computer, whose pages may come without https, like the sign-in of a server that runs here. */
+const THIS_COMPUTER = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+/**
+ * The browser of the user, with a sign-in page. On Windows through the shell of Windows, without cmd.exe, which would read
+ * `&` in the address. Only a page on the web, by https, or one of this computer, by http too: the address comes from
+ * outside, like from a server or from the CLI that signs in to it, and `open`, `rundll32` and `xdg-open` run outside the
+ * data guard, where a file, another scheme or `-a Terminal` would start a program. Anything else is not opened, and
+ * nothing is started for it.
+ */
+export async function openInBrowser(url: string): Promise<void> {
+  let page: URL | null = null
+  try {
+    page = new URL(url)
+  } catch {}
+  const here = page?.protocol === 'http:' && THIS_COMPUTER.has(page.hostname)
+  if (!page || (page.protocol !== 'https:' && !here)) {
+    throw new Error(`Vecdo opens only https pages and pages of this computer, so it did not open this one: ${url}`)
+  }
+  const { href } = page
   await new Promise<void>((resolve, reject) => {
-    const done = (error: Error | null) => (error ? reject(new Error(`Open this page to sign in: ${url}`)) : resolve())
+    // The sign-in that gave the page stops with this, so the page is of no use any more.
+    const done = (error: Error | null) =>
+      error ? reject(new Error('Vecdo could not open your browser for the sign-in. Try again.')) : resolve()
     const options = { windowsHide: true }
-    if (process.platform === 'darwin') execFile(systemProgram('open'), [url], options, done)
+    if (process.platform === 'darwin') execFile(systemProgram('open'), [href], options, done)
     else if (process.platform === 'win32') {
-      execFile(systemProgram('rundll32.exe'), ['url.dll,FileProtocolHandler', url], options, done)
-    } else execFile(systemProgram('xdg-open'), [url], options, done)
+      execFile(systemProgram('rundll32.exe'), ['url.dll,FileProtocolHandler', href], options, done)
+    } else execFile(systemProgram('xdg-open'), [href], options, done)
   })
 }
