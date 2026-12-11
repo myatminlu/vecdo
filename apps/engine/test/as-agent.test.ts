@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -18,10 +19,10 @@ import {
   copyAsAgent,
   copyFolder,
   isElsewhere,
+  lookAsAgent,
   notPlainFolder,
   readFileItself,
   removeItself,
-  sameAsAgent,
 } from '../src/as-agent.ts'
 import { type Guard, hostGuard, keepPrivate, keepUnreadable, macGuard, NoGuard } from '../src/guard.ts'
 import { temporaryFolder } from './helpers.ts'
@@ -398,28 +399,100 @@ test.runIf(process.platform === 'win32')(
 )
 
 onMac(
-  'two files are compared in the data guard, so that the engine does not even compare what is closed to agents',
+  'what an agent named is looked at in the data guard: nothing of what is closed to agents is said, not even its size',
   async () => {
     const { data, work, into, key } = places()
     keepUnreadable(key)
     keepPrivate(join(data, 'accounts'))
     writeFileSync(join(into, 'report.txt'), 'made by the agent')
     writeFileSync(join(into, 'key.json'), '{"token":"of the engine"}')
-    expect(await sameAsAgent(macGuard, join(into, 'report.txt'), join(work, 'report.txt'))).toBe(true)
-    writeFileSync(join(work, 'report.txt'), 'made by the agent, and changed')
-    expect(await sameAsAgent(macGuard, join(into, 'report.txt'), join(work, 'report.txt'))).toBe(false)
-    // The same bytes as the key say nothing: it is not read.
-    expect(await sameAsAgent(macGuard, join(into, 'key.json'), key)).toBe(false)
+    mkdirSync(join(work, 'shots'))
     symlinkSync(key, join(work, 'notes.json'))
-    expect(await sameAsAgent(macGuard, join(into, 'key.json'), join(work, 'notes.json'))).toBe(false)
-    // Without a guard the engine compares itself, and a guard that fails for another reason compares nothing.
-    expect(await sameAsAgent(null, join(into, 'key.json'), key)).toBe(true)
-    expect(await sameAsAgent(null, join(into, 'key.json'), join(work, 'gone.json'))).toBe(false)
+    symlinkSync(join(work, 'report.txt'), join(work, 'link.txt'))
+    // A large file of another account, with nothing in it.
+    writeFileSync(join(data, 'accounts', 'history.sqlite'), '')
+    truncateSync(join(data, 'accounts', 'history.sqlite'), 60 * 1024 * 1024)
+    const look = (path: string, like?: string) => lookAsAgent(macGuard, [{ path, like }], 1024).then(([seen]) => seen)
+    const report = realpathSync(join(work, 'report.txt'))
+    // A file with its size, and whether it has the bytes of a file that the engine kept.
+    expect(await look(join(work, 'report.txt'))).toEqual({ kind: 'file', size: 17, real: report, same: false })
+    expect(await look(join(work, 'report.txt'), join(into, 'report.txt'))).toMatchObject({ kind: 'file', same: true })
+    // By a link, it is the file that the link leads to.
+    expect(await look(join(work, 'link.txt'), join(into, 'report.txt'))).toMatchObject({ real: report, same: true })
+    writeFileSync(join(work, 'report.txt'), 'made by the agent, and changed')
+    expect(await look(join(work, 'report.txt'), join(into, 'report.txt'))).toMatchObject({ size: 30, same: false })
+    // As large, with other bytes.
+    writeFileSync(join(work, 'report.txt'), 'made by an agent!')
+    expect(await look(join(work, 'report.txt'), join(into, 'report.txt'))).toMatchObject({ size: 17, same: false })
+    expect(await look(join(work, 'shots'))).toEqual({ kind: 'folder', real: realpathSync(join(work, 'shots')) })
+    expect(await look(join(work, 'gone.txt'))).toEqual({ kind: 'missing' })
+    // The key, also behind a link, the folder of the accounts and a large file in it: closed, and nothing more is said.
+    // The same bytes as the key say nothing either: it is not read.
+    for (const closed of [
+      key,
+      join(work, 'notes.json'),
+      join(data, 'accounts'),
+      join(data, 'accounts', 'history.sqlite'),
+    ])
+      expect(await look(closed, join(into, 'key.json')), closed).toEqual({ kind: 'closed' })
+    // Many in one go, in their order, and a path of another computer is not even looked at.
+    expect(
+      (
+        await lookAsAgent(
+          macGuard,
+          [
+            { path: key },
+            { path: '//server/share/a' },
+            { path: join(work, 'shots') },
+            { path: join(work, 'gone.txt') },
+          ],
+          1024,
+        )
+      ).map(({ kind }) => kind),
+    ).toEqual(['closed', 'missing', 'folder', 'missing'])
+    // A guard that fails for another reason looks at nothing.
     const broken: Guard = () => {
       throw new Error('ENOTDIR')
     }
-    expect(await sameAsAgent(broken, join(into, 'key.json'), join(into, 'key.json'))).toBe(false)
-    expect(await sameAsAgent(null, '//server/share/a', '//server/share/a')).toBe(false)
+    expect(await lookAsAgent(broken, [{ path: join(work, 'report.txt') }], 1024)).toEqual([{ kind: 'failed' }])
+  },
+)
+
+notOnWindows(
+  'a look never waits for a pipe that was put in the place of a file, and reads no more than it may, with a guard or without',
+  async () => {
+    const { work, into } = places()
+    writeFileSync(join(into, 'kept.txt'), 'made')
+    execFileSync('mkfifo', [join(work, 'pipe.txt')])
+    // A file without an end, like one that a job of the agent still writes: larger than what is compared.
+    writeFileSync(join(work, 'huge.bin'), '')
+    truncateSync(join(work, 'huge.bin'), 3 * 1024 * 1024 * 1024)
+    writeFileSync(join(into, 'huge.bin'), '')
+    truncateSync(join(into, 'huge.bin'), 3 * 1024 * 1024 * 1024)
+    const guards: (Guard | null)[] = process.platform === 'darwin' ? [null, macGuard] : [null]
+    for (const guard of guards) {
+      const started = Date.now()
+      const seen = await lookAsAgent(
+        guard,
+        [
+          { path: join(work, 'pipe.txt'), like: join(into, 'kept.txt') },
+          { path: join(into, 'kept.txt'), like: join(work, 'pipe.txt') },
+          { path: join(work, 'huge.bin'), like: join(into, 'huge.bin') },
+        ],
+        1024 * 1024,
+      )
+      // The pipe is no file, a file is not like a pipe, and what is larger than a chat keeps is not read at all.
+      expect(seen).toMatchObject([
+        { kind: 'missing' },
+        { kind: 'file', size: 4, same: false },
+        { kind: 'file', size: 3 * 1024 * 1024 * 1024, same: false },
+      ])
+      expect(Date.now() - started).toBeLessThan(20_000)
+    }
+    // Without a guard nothing is closed to agents: the engine looks itself, in a process of its own.
+    expect(await lookAsAgent(null, [{ path: join(into, 'kept.txt'), like: join(into, 'kept.txt') }], 1024)).toEqual([
+      { kind: 'file', size: 4, real: realpathSync(join(into, 'kept.txt')), same: true },
+    ])
   },
 )
 

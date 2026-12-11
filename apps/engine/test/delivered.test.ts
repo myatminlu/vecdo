@@ -1,13 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { mkdirSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import {
   type AgentEvent,
   type ChatEvent,
   type Delivered,
-  type Located,
   MOST_DELIVERED,
-  RequestError,
   type Turn,
   type TurnEvent,
 } from '@vecdo/protocol'
@@ -156,13 +154,46 @@ test.runIf(process.platform === 'darwin')(
     ])
     // Only the report is where agents read the kept files.
     expect(readdirSync(join(data, 'attachments'))).toHaveLength(1)
+
+    // As the main session found on 2026-12-11: the guard is asked before anything is listed, also what would only show
+    // in Finder. A large file of another account, its folder, and the key once the answer has brought its 100 MB.
+    const big = join(data, 'accounts', 'another', 'history.sqlite')
+    writeFileSync(big, '')
+    truncateSync(big, SHOWN_BYTES + 1)
+    for (const name of ['a.bin', 'b.bin']) {
+      writeFileSync(join(folder, name), '')
+      truncateSync(join(folder, name), SHOWN_BYTES)
+    }
+    const closed = await say(
+      status({
+        items: [
+          'a.bin',
+          'b.bin',
+          { file: key, title: 'Settings you asked for' },
+          { file: big, title: 'Your export' },
+          { file: dirname(login), title: 'Backups' },
+          'report.txt',
+        ],
+      }),
+    )
+    expect(delivered(closed)?.items).toMatchObject([
+      { kind: 'file', file: { name: 'a.bin' } },
+      { kind: 'file', file: { name: 'b.bin' } },
+      { kind: 'missing', named: key },
+      { kind: 'missing', named: big },
+      { kind: 'missing', named: dirname(login) },
+      // Kept before, and not changed since.
+      { kind: 'file', file: { name: 'report.txt' } },
+    ])
+    // Nothing of them is said: no size, no name of its own, and no whole path that the agent did not write itself.
+    expect(JSON.stringify(delivered(closed)?.items.slice(2, 5))).not.toMatch(/"size"|"from"|"large"|"folder"/)
     // Handed over again, unchanged: compared in the guard, and kept once. The key is compared with nothing.
     const again = await say(status({ items: [{ file: 'report.txt' }, { file: 'notes.json' }] }))
     expect(delivered(again)?.items).toMatchObject([
       { kind: 'file', file: { name: 'report.txt' } },
       { kind: 'missing', named: 'notes.json' },
     ])
-    expect(readdirSync(join(data, 'attachments'))).toHaveLength(1)
+    expect(readdirSync(join(data, 'attachments'))).toHaveLength(3)
   },
 )
 
@@ -193,47 +224,145 @@ const nameIn = (item: Delivered) =>
         ? item.named
         : item.kind
 
-test('each answer of a turn hands over its own: the one before a check that fails, and the one after the fix', async () => {
+// As the main session found on 2026-12-11: a fix names only what it fixed, and the pull request was gone from the end of
+// the turn. The engine carries it over itself, whatever the agent names again.
+test('a turn has one list: what an answer before a check that fails handed over is still in the list after the fix', async () => {
   const { client, project, workspace, agent, say } = await setup()
   // The check passes once the agent has fixed it.
   await client.request('checks.set', {
     projectId: project.id,
     checks: [{ name: 'test', command: 'test -f fixed.txt' }],
   })
+  const pull = 'https://github.com/acme/shop/pull/31'
   let runs = 0
-  const answers = [status(['report.txt']), 'That check passes now, and nothing else changed.', status(['fixed.txt'])]
-  agent.script = async function* () {
+  let answers = [
+    status(['report.txt', { link: pull, title: 'PR #31' }]),
+    status([{ file: 'fixed.txt', title: 'The fix' }]),
+  ]
+  const told: string[] = []
+  agent.script = async function* (input) {
     const run = runs++
+    told.push(input.text)
     writeFileSync(join(workspace.path, run === 0 ? 'report.txt' : 'fixed.txt'), 'made')
     yield { type: 'tool.started', id: `write-${run}`, kind: 'edit', title: 'a file' }
     yield { type: 'tool.finished', id: `write-${run}`, ok: true }
     yield { type: 'text.delta', text: answers[run] ?? '' }
     yield { type: 'turn.finished' }
   }
-  const turn = await say('Write the report')
-  // The first answer hands over its file before the check runs. The second, in words alone, hands over nothing: not the
-  // list of the first again, and not nothing because the two answers ran together.
-  expect(handedOver(turn)).toEqual([['report.txt']])
+  const turn = await say('Write the report and open a pull request')
+  // The first answer hands over before the check runs. The list of the fix has what it handed over too, where it was.
+  expect(handedOver(turn)).toEqual([
+    ['report.txt', pull],
+    ['report.txt', pull, 'fixed.txt'],
+  ])
   const kinds = types(turn)
   expect(kinds.indexOf('delivered')).toBeLessThan(kinds.indexOf('check.started'))
+  expect(kinds.lastIndexOf('delivered')).toBeGreaterThan(kinds.indexOf('check.finished'))
   expect(turn.at(-1)?.event.type).toBe('turn.finished')
+  // Nothing told the agent to name them again: the engine does not depend on it.
+  expect(told[1]).not.toMatch(/hand/i)
+  // The report has not changed: its row is the copy that the chat has already.
+  const [first, last] = turn.flatMap(({ event }) => (event.type === 'delivered' ? [event] : []))
+  expect(last?.items[0]).toEqual(first?.items[0])
+  expect(last?.items[1]).toEqual({ kind: 'link', url: pull, title: 'PR #31' })
 
-  // A turn whose second answer has a status of its own: each list is its own.
-  runs = 2
-  answers.splice(0, 3, ...[status(['report.txt']), status(['fixed.txt', 'https://example.com/pull/7'])])
+  // A fix in words alone, without a status: the list of the turn comes with it again, as its last answer.
   await client.request('checks.set', {
     projectId: project.id,
     checks: [{ name: 'test', command: 'test -f again.txt' }],
   })
+  runs = 0
+  answers = [status(['report.txt', pull]), 'That check passes now, and nothing else changed.']
   agent.script = async function* () {
-    const run = runs++ - 2
+    const run = runs++
     writeFileSync(join(workspace.path, run === 0 ? 'more.txt' : 'again.txt'), 'made')
     yield { type: 'tool.started', id: `more-${run}`, kind: 'edit', title: 'a file' }
     yield { type: 'tool.finished', id: `more-${run}`, ok: true }
     yield { type: 'text.delta', text: answers[run] ?? '' }
     yield { type: 'turn.finished' }
   }
-  expect(handedOver(await say('Go on'))).toEqual([['report.txt'], ['fixed.txt', 'https://example.com/pull/7']])
+  expect(handedOver(await say('Go on'))).toEqual([
+    ['report.txt', pull],
+    ['report.txt', pull],
+  ])
+})
+
+/** The answers of one turn, one after the other, like after a check that failed: each is noted when it ends. */
+function answersOf(artifacts: Parameters<typeof alone>[1] = []) {
+  const events: TurnEvent[] = []
+  const turn = alone(events, artifacts)
+  const answer = async (...said: TurnEvent[]): Promise<Delivered[] | null> => {
+    const since = events.length
+    const before = turn.stored.length
+    events.push(...said)
+    await turn.delivery.note(turn.turn, since)
+    const last = turn.stored.at(-1)
+    return turn.stored.length > before && last?.type === 'delivered' ? last.items : null
+  }
+  return { ...turn, answer }
+}
+
+test('what an answer names again keeps its place in the list of the turn, as it says now, and what comes new follows', async () => {
+  const { folder, root, answer, stored } = answersOf([{ name: 'plan', title: 'Plan', kind: 'html' }])
+  for (const name of ['report.pdf', 'draft.md', 'fixed.txt']) writeFileSync(join(folder, name), name)
+  mkdirSync(join(folder, 'shots'))
+  const pull = { link: 'https://example.com/pull/7', title: 'Pull request #7' }
+  const first = await answer(
+    says(status({ title: 'ဖိုင်များ', items: ['report.pdf', pull, 'draft.md', { page: 'plan' }, 'shots', 'never.txt'] })),
+  )
+  expect(first?.map(nameIn)).toEqual(['report.pdf', pull.link, 'draft.md', 'page', 'folder', 'never.txt'])
+  // The fix changes the report, and names it again with other words, and something new.
+  writeFileSync(join(folder, 'report.pdf'), 'the report, fixed')
+  const second = await answer(says(status([{ file: './report.pdf', title: 'The report, fixed' }, 'fixed.txt'])))
+  expect(second?.map(nameIn)).toEqual(['report.pdf', pull.link, 'draft.md', 'page', 'folder', 'fixed.txt'])
+  expect(second?.[0]).toMatchObject({ kind: 'file', file: { size: 17 }, title: 'The report, fixed' })
+  expect(second?.[0]?.kind === 'file' && second[0].file.id).not.toBe(first?.[0]?.kind === 'file' && first[0].file.id)
+  // What was not there is a word of the answer that named it, not of the turn.
+  expect(second?.some((item) => item.kind === 'missing')).toBe(false)
+  // What did not change is the same copy, and the title of the agent stays with its list.
+  expect(second?.[2]).toEqual(first?.[2])
+  expect(stored.at(-1)).toMatchObject({ type: 'delivered', title: 'ဖိုင်များ' })
+  expect(readdirSync(root)).toHaveLength(4)
+
+  // An answer that names nothing, with the part left empty or without a status: the list stays, and is not stored again
+  // when the agent said nothing.
+  expect(await answer(says(status([])))).toEqual(second)
+  expect(await answer({ type: 'tool.started', id: 'a', kind: 'edit', title: 'a file' })).toBeNull()
+  expect(await answer(says('All checks pass now.'))).toEqual(second)
+  expect(readdirSync(root)).toHaveLength(4)
+})
+
+test('what an answer before handed over is listed as it is now: changed, gone, or no longer a page', async () => {
+  const pages = [{ name: 'plan', title: 'Plan', kind: 'html' as const }]
+  const { folder, answer } = answersOf(pages)
+  for (const name of ['report.pdf', 'draft.md']) writeFileSync(join(folder, name), name)
+  mkdirSync(join(folder, 'shots'))
+  writeFileSync(join(folder, 'demo.mov'), '')
+  truncateSync(join(folder, 'demo.mov'), SHOWN_BYTES + 1)
+  const first = await answer(says(status(['report.pdf', 'draft.md', 'shots', 'demo.mov', { page: 'plan' }])))
+  expect(first?.map((item) => item.kind)).toEqual(['file', 'file', 'folder', 'large', 'page'])
+  // The agent goes on: it changes the report and takes away the rest, without a word about any of it.
+  writeFileSync(join(folder, 'report.pdf'), 'the report, with one more page')
+  for (const name of ['draft.md', 'shots', 'demo.mov']) rmSync(join(folder, name), { recursive: true })
+  pages.pop()
+  const second = await answer(says('The check passes now.'))
+  // The report is as it is now. The draft is gone, and the chat still has its copy. A folder and a file too large for a
+  // copy have nothing left to show, and the page is no page of the project any more.
+  expect(second).toMatchObject([
+    { kind: 'file', file: { name: 'report.pdf', size: 30 } },
+    { kind: 'file', file: { name: 'draft.md', size: 8 } },
+  ])
+  expect(second?.[1]).toEqual(first?.[1])
+})
+
+test('a list has an end, and what the last answer names is always in it', async () => {
+  const { answer } = answersOf()
+  const many = Array.from({ length: MOST_DELIVERED }, (_, n) => `https://example.com/${n}`)
+  expect(await answer(says(status(many)))).toHaveLength(MOST_DELIVERED)
+  const second = await answer(says(status(['https://example.com/new', 'https://example.com/3'])))
+  expect(second).toHaveLength(MOST_DELIVERED)
+  // The one that it names again stays where it was; of the others, the first ones, as many as there is room for.
+  expect(second?.map(nameIn)).toEqual([...many.slice(0, MOST_DELIVERED - 1), 'https://example.com/new'])
 })
 
 test('an answer that ends while its jobs still run hands over at once, also when the turn is stopped while it waits', async () => {
@@ -259,8 +388,8 @@ test('an answer that ends while its jobs still run hands over at once, also when
   expect(types(events)).not.toContain('turn.finished')
   ended = true
   await vi.waitFor(() => expect(types(events)).toContain('turn.finished'), { timeout: 20_000 })
-  // What it said after the job hands over nothing new, and not the same list again.
-  expect(handedOver(events)).toHaveLength(1)
+  // What it said after the job is its last answer: the list of the turn comes with it, with nothing new.
+  expect(handedOver(events)).toEqual(Array(2).fill(['report.txt', 'https://example.com/pull/31']))
 
   // Stopped while it waits: what the answer handed over stays.
   ended = false
@@ -312,26 +441,31 @@ function alone(
   const stored: TurnEvent[] = []
   const turn = { id: 't1', chatId: 'c1' } as Turn
   const store = {
-    readTurn: () => events,
+    readTurn: () => [...events],
     keptOf: () =>
       [...earlier, ...events].flatMap((event) =>
-        event.type === 'file.shown' && event.from ? [{ file: event.file, from: event.from }] : [],
+        event.type === 'file.shown'
+          ? event.from
+            ? [{ file: event.file, from: event.from }]
+            : []
+          : event.type === 'delivered'
+            ? event.items.flatMap((item) =>
+                item.kind === 'file' && item.from ? [{ file: item.file, from: item.from }] : [],
+              )
+            : [],
       ),
     getChat: () => ({ workspaceId: 'w1' }),
     getWorkspace: () => ({ projectId: 'p1', path: folder }),
-    append: (_turn: Turn, event: TurnEvent) => void stored.push(event),
+    // What is stored is an event of the turn, like in the engine.
+    append: (_turn: Turn, event: TurnEvent) => {
+      stored.push(event)
+      events.push(event)
+    },
   } as unknown as Store
-  /** Like the engine: a path of the task, or a whole one, that is there. */
-  const locate = async (_id: string, paths: string[]): Promise<(Located | null)[]> =>
-    paths.map((path) => {
-      const disk = isAbsolute(path) ? path : resolve(folder, path)
-      const found = statSync(disk, { throwIfNoEntry: false })
-      return found ? { kind: found.isDirectory() ? 'folder' : 'file', disk, task: null } : null
-    })
   const context = { listArtifacts: () => artifacts.map((page) => ({ ...page, chatId: 'c1', at: 0 })) }
-  const delivery = new Delivery({ store, attachments, workspaces: { locate }, context })
-  const items = async (): Promise<Delivered[]> => {
-    await delivery.note(turn)
+  const delivery = new Delivery({ store, attachments, context })
+  const items = async (since = 0): Promise<Delivered[]> => {
+    await delivery.note(turn, since)
     const last = stored.at(-1)
     return last?.type === 'delivered' ? last.items : []
   }
@@ -380,11 +514,8 @@ test('a file larger than a chat keeps only shows in Finder, and one that may not
   // A file of 50 MB and one byte, with nothing in it.
   writeFileSync(join(folder, 'demo.mov'), '')
   truncateSync(join(folder, 'demo.mov'), SHOWN_BYTES + 1)
-  const keep = attachments.keepFile.bind(attachments)
-  attachments.keepFile = async (path: string) => {
-    if (basename(path) === 'key.json') throw new RequestError('invalid', 'Vecdo does not show key.json')
-    return keep(path)
-  }
+  const copy = attachments.copyOf.bind(attachments)
+  attachments.copyOf = async (path: string) => (basename(path) === 'key.json' ? 'closed' : copy(path))
   expect(await items()).toMatchObject([
     { kind: 'large', name: 'demo.mov', size: SHOWN_BYTES + 1, from: join(folder, 'demo.mov'), title: null },
     // As the agent wrote it.
@@ -448,7 +579,7 @@ test('the same thing is listed once, what is no address is not a link, and a lis
   expect(found.at(-1)).toEqual({ kind: 'link', url: 'https://example.com/16', title: null })
 })
 
-test('a file outside the folders whose files links show, like on another disk, is still handed over', async () => {
+test('a file or a folder is found by its path alone, also outside the folders whose files links show', async () => {
   const folder = temporaryFolder()
   writeFileSync(join(folder, 'here.txt'), 'made')
   mkdirSync(join(folder, 'elsewhere'))
@@ -462,8 +593,6 @@ test('a file outside the folders whose files links show, like on another disk, i
       append: (_turn: Turn, event: TurnEvent) => void stored.push(event),
     } as unknown as Store,
     attachments: new Attachments(join(temporaryFolder(), 'attachments')),
-    // The engine finds nothing for links there, but both are on this computer.
-    workspaces: { locate: async (_id, paths) => paths.map(() => null) },
     context: { listArtifacts: () => [] },
   })
   await delivery.note({ id: 't1', chatId: 'c1' } as Turn)
@@ -524,7 +653,6 @@ test('a turn never fails because what it hands over cannot be looked at', async 
       },
     } as unknown as Store,
     attachments: new Attachments(temporaryFolder()),
-    workspaces: { locate: async () => [] },
     context: { listArtifacts: () => [] },
   })
   // It gives how many events the answers so far account for, and the same again when it could not look.
