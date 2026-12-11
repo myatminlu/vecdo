@@ -110,7 +110,7 @@ export function deliveredLine(item: Delivered, quiet: (text: string) => string =
     case 'page':
       return `${item.title} ${quiet('(a page, in the app)')}`
     case 'missing':
-      return quiet(`${named(item.title, item.named)} (not found)`)
+      return quiet(`${named(item.title, item.named)} (${item.closed ? 'closed to agents' : 'not found'})`)
   }
 }
 

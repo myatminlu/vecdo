@@ -146,10 +146,11 @@ test.runIf(process.platform === 'darwin')(
     const turn = await say(
       status({ items: [{ file: key }, { file: 'notes.json' }, { file: login }, { file: 'report.txt' }] }),
     )
+    // As the agent wrote them, and why: they are there, and closed to agents.
     expect(delivered(turn)?.items).toMatchObject([
-      { kind: 'missing', named: key },
-      { kind: 'missing', named: 'notes.json' },
-      { kind: 'missing', named: login },
+      { kind: 'missing', named: key, closed: true },
+      { kind: 'missing', named: 'notes.json', closed: true },
+      { kind: 'missing', named: login, closed: true },
       { kind: 'file', file: { name: 'report.txt', size: 10 }, from: join(folder, 'report.txt') },
     ])
     // Only the report is where agents read the kept files.
@@ -179,9 +180,9 @@ test.runIf(process.platform === 'darwin')(
     expect(delivered(closed)?.items).toMatchObject([
       { kind: 'file', file: { name: 'a.bin' } },
       { kind: 'file', file: { name: 'b.bin' } },
-      { kind: 'missing', named: key },
-      { kind: 'missing', named: big },
-      { kind: 'missing', named: dirname(login) },
+      { kind: 'missing', named: key, title: 'Settings you asked for', closed: true },
+      { kind: 'missing', named: big, title: 'Your export', closed: true },
+      { kind: 'missing', named: dirname(login), title: 'Backups', closed: true },
       // Kept before, and not changed since.
       { kind: 'file', file: { name: 'report.txt' } },
     ])
@@ -519,7 +520,7 @@ test('a file larger than a chat keeps only shows in Finder, and one that may not
   expect(await items()).toMatchObject([
     { kind: 'large', name: 'demo.mov', size: SHOWN_BYTES + 1, from: join(folder, 'demo.mov'), title: null },
     // As the agent wrote it.
-    { kind: 'missing', named: 'key.json' },
+    { kind: 'missing', named: 'key.json', closed: true },
     { kind: 'file', file: { name: 'small.txt' } },
   ])
 })

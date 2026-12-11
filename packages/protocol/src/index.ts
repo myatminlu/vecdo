@@ -278,7 +278,13 @@ export const Delivered = z.discriminatedUnion('kind', [
   // A page that an agent showed, an artifact of the project.
   z.object({ kind: z.literal('page'), name: ArtifactName, title: z.string(), artifactKind: ArtifactKind }),
   // What the agent named and the engine did not find, as the agent wrote it, so that the user sees that it is not there.
-  z.object({ kind: z.literal('missing'), named: z.string(), title: z.string().nullable() }),
+  // `closed`: it is there, but agents may not read it, like a key of Vecdo, so nothing of it is handed over.
+  z.object({
+    kind: z.literal('missing'),
+    named: z.string(),
+    title: z.string().nullable(),
+    closed: z.boolean().optional(),
+  }),
 ])
 export type Delivered = z.infer<typeof Delivered>
 

@@ -63,6 +63,10 @@ test('a row names the thing and says what it is, how big and where', () => {
     'A recording · 80.0 MB · shop-app · too large to open here',
     'Not found',
   ])
+  // What is there and closed to agents, like a key of Vecdo, says so.
+  expect(factsOf({ kind: 'missing', named: '~/.ssh/id_ed25519', title: 'Your key', closed: true }, whereOf)).toBe(
+    'Your key · Closed to agents',
+  )
   expect(shortAddress('http://localhost:3000/orders/')).toBe('localhost:3000/orders')
   expect(shortAddress('https://example.com/search?q=guide#top')).toBe('example.com/search?q=guide#top')
   // A name before an "@" reads like the site: only where the address really goes is shown.

@@ -116,7 +116,11 @@ export class Delivery {
         if (other) looked.push(other)
         else if (one.kind === 'path') {
           const listed = disk ? await this.#listed({ disk, title: one.title }, known) : 'missing'
-          looked.push(typeof listed === 'string' ? { kind: 'missing', named: one.path, title: one.title } : listed)
+          const missing: Delivered = { kind: 'missing', named: one.path, title: one.title }
+          // What is there and closed to agents is not "not found": the user is told why it is not handed over.
+          looked.push(
+            typeof listed !== 'string' ? listed : listed === 'closed' ? { ...missing, closed: true } : missing,
+          )
         }
       }
       const found = looked.filter((item) => item.kind !== 'missing')

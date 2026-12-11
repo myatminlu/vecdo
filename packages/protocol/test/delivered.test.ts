@@ -150,4 +150,8 @@ test('a thing that was handed over is one line of plain words: what it is, and i
   expect(deliveredLine({ kind: 'missing', named: 'docs/gone.pdf', title: null }, quiet)).toBe(
     '<docs/gone.pdf (not found)>',
   )
+  // What is there, and closed to agents, like a key of Vecdo: not handed over, and it says why.
+  expect(deliveredLine({ kind: 'missing', named: '~/.ssh/id_ed25519', title: 'Your key', closed: true })).toBe(
+    'Your key: ~/.ssh/id_ed25519 (closed to agents)',
+  )
 })

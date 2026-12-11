@@ -109,7 +109,7 @@ export function factsOf(item: Delivered, whereOf: (disk: string) => string): str
       case 'page':
         return [item.artifactKind === 'html' ? 'Page' : 'Document']
       case 'missing':
-        return [item.title, 'Not found']
+        return [item.title, item.closed ? 'Closed to agents' : 'Not found']
     }
   })()
   return facts.filter(Boolean).join(' · ')

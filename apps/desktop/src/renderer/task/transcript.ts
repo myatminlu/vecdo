@@ -401,7 +401,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         // A turn has one list, which the engine carries from answer to answer: the one of an answer before it, like
         // before a check that failed, is in this one, so only this one shows, at the end.
         if (handed?.type === 'text') delete handed.handedOver
-        else if (handed) blocks.splice(blocks.indexOf(handed), 1)
+        else if (handed && blocks.includes(handed)) blocks.splice(blocks.indexOf(handed), 1)
         // With the answer it came with, also when a note of Vecdo came between: as the last group of the card of its
         // status, or a card of its own after an answer without one.
         const handedOver = handedOverOf(event.title, event.items)
