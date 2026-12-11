@@ -25,6 +25,7 @@ import {
   connect,
   ended,
   isAlive,
+  isEnd,
   memorySecrets,
   newChat,
   STOPS_WITHIN_MS,
@@ -37,7 +38,7 @@ const fake = (name: string) => [process.execPath, fileURLToPath(new URL(`fakes/$
 
 /** The engine's own tools in the hub, before those of the servers of the user. */
 const OWN_TOOLS = [
-  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file list_artifacts read_artifact message_task add_project move_to_trash run_outside_guard change_repository switch_branch stop_task',
+  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file ask_user list_artifacts read_artifact message_task add_project move_to_trash run_outside_guard change_repository switch_branch stop_task',
   'browser_open browser_look browser_click browser_type browser_press browser_scroll browser_history browser_screenshot browser_logs browser_run browser_wait',
 ].join(' ')
 
@@ -87,7 +88,9 @@ async function setup() {
     const id = randomUUID()
     await client.request('turn.start', { id, chatId: chat.id, accountId, model: 'any', text })
     await ended(events, ++turns)
-    return { id, events: events.slice(from), text: textOf(events.slice(from)), end: events.at(-1)?.event }
+    // What ended the turn, which is not always the last event: after a limit, how long to wait is said later.
+    const end = events.findLast(isEnd)?.event
+    return { id, events: events.slice(from), text: textOf(events.slice(from)), end }
   }
   return { folder, guard, client, account, chat, workspace, project, events, say, opened }
 }
@@ -262,13 +265,15 @@ test('an agent that does not react to a stop is killed together with what it sta
   const pidFile = join(folder, 'pid')
   const params = { id: randomUUID(), chatId: chat.id, accountId: await account('claude', 'one'), model: 'any' }
   await client.request('turn.start', { ...params, text: `hang ${pidFile}` })
-  await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), { timeout: 5_000 })
-  const pid = Number(readFileSync(pidFile, 'utf8'))
+  // A slow computer takes long to start the agent, and the file is there before the number in it is.
+  const started = () => (existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0)
+  await vi.waitFor(() => expect(started()).toBeGreaterThan(0), { timeout: 30_000 })
+  const pid = started()
   expect(isAlive(pid)).toBe(true)
   expect((await client.request('turn.stop', { id: params.id })).status).toBe('stopped')
   // The kill reaches it at once, but a slow computer takes a moment until it is gone.
   await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 20_000 })
-}, 40_000)
+}, 70_000)
 
 test('agents do not see variables that would change the account, only the key for the hub', async () => {
   vi.stubEnv('ANTHROPIC_API_KEY', 'costs money')
@@ -1211,3 +1216,49 @@ test('numbers of a context window that are no numbers of tokens are left out', (
     { type: 'turn.finished' },
   ])
 })
+
+test.each(['claude', 'codex', 'antigravity'] as const)(
+  '%s: ask_user of the hub asks with a picture on each choice that has one, and the agent hears the answer',
+  async (family) => {
+    const { account, client, say, workspace } = await setup()
+    const one = await account(family, 'one')
+    // Screenshots of designs that the agent made in its folder.
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      'base64',
+    )
+    writeFileSync(join(workspace.path, 'sheet.png'), png)
+    writeFileSync(join(workspace.path, 'page.png'), png)
+    const question = {
+      question: 'Which form should take the payments?',
+      options: [
+        { label: '1 Sheet (Recommended)', picture: 'sheet.png' },
+        { label: '2 Page', description: 'Two columns on a desktop', picture: join(workspace.path, 'page.png') },
+        { label: '3 In the money tab' },
+      ],
+    }
+    const said = say(one, `hubtool ask_user ${JSON.stringify(question)}`)
+    const asked = await vi.waitFor(
+      async () => {
+        const [waiting] = await client.request('decision.list', { status: 'waiting' })
+        if (!waiting) throw new Error('Nothing asked yet')
+        return waiting
+      },
+      { timeout: 20_000, interval: 50 },
+    )
+    expect(asked).toMatchObject({ category: 'question', title: question.question, multiple: false })
+    const [sheet, page, tab] = asked.options
+    expect(sheet).toMatchObject({ label: '1 Sheet (Recommended)', recommended: true, description: null })
+    expect(sheet?.picture).toMatchObject({ name: 'sheet.png', mediaType: 'image/png', size: png.length })
+    expect(sheet?.picture?.from).toBe(join(workspace.path, 'sheet.png'))
+    expect(page).toMatchObject({ label: '2 Page', description: 'Two columns on a desktop' })
+    expect(page?.picture?.name).toBe('page.png')
+    expect(tab?.picture).toBeUndefined()
+    // A copy that the chat keeps, also when the agent's file is gone.
+    rmSync(join(workspace.path, 'page.png'))
+    const kept = await client.request('attachment.read', { id: page?.picture?.id ?? '' })
+    expect(kept.data).toBe(png.toString('base64'))
+    await client.request('decision.answer', { id: asked.id, answer: '2 Page' })
+    expect((await said).text).toBe('The user answered: 2 Page')
+  },
+)

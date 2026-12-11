@@ -834,7 +834,10 @@ export class Store {
       .where(and(isNull(workspaces.deletedAt), where))
   }
 
-  /** The ids of the files of a task's chats: those of messages and those that agents showed. */
+  /**
+   * The ids of the files of a task's chats: those of messages, those that agents showed, and the pictures of the choices
+   * of their questions.
+   */
   attachmentsOf(workspaceId: string): string[] {
     const ofTask = this.#db.select({ id: chats.id }).from(chats).where(eq(chats.workspaceId, workspaceId))
     const kinds = sql`json_extract(${events.event}, '$.type') in ('turn.started', 'message.added', 'file.shown')`
@@ -843,13 +846,20 @@ export class Store {
       .from(events)
       .where(and(inArray(events.chatId, ofTask), kinds))
       .all()
-    return rows.flatMap(({ event }) =>
+    const files = rows.flatMap(({ event }) =>
       event.type === 'file.shown'
         ? [event.file.id]
         : event.type === 'turn.started' || event.type === 'message.added'
           ? (event.attachments ?? []).map(({ id }) => id)
           : [],
     )
+    const asked = this.#db
+      .select({ options: decisions.options })
+      .from(decisions)
+      .where(inArray(decisions.chatId, ofTask))
+      .all()
+    const pictures = asked.flatMap(({ options }) => options.flatMap(({ picture }) => (picture ? [picture.id] : [])))
+    return [...files, ...pictures]
   }
 
   /** The whole paths of the folders that the user shared with the messages of a task's chats. */

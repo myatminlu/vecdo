@@ -1,10 +1,11 @@
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { Check } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
-import { type Guard, UNGUARDED_GIT } from './guard.ts'
+import { type Guard, gitEnv, gitProgram, program, unguardedGit } from './guard.ts'
+import { readOwn } from './own-files.ts'
 import { inShell, isWindows, killTree } from './platform.ts'
 import { shellStart } from './windows-helper.ts'
 
@@ -200,7 +201,7 @@ export function runCheck(
 
 function packageScripts(root: string): Record<string, string> | null {
   try {
-    const json = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+    const json = JSON.parse(readOwn(join(root, 'package.json'))) // never through a link, never waiting for a pipe
     return json && typeof json === 'object' ? (json.scripts ?? {}) : null
   } catch {
     return null // no package.json, or one that cannot be read
@@ -218,9 +219,10 @@ function runScript(root: string): string {
   return { pnpm: 'pnpm run', yarn: 'yarn run', bun: 'bun run', npm: 'npm run' }[packageManager(root)]
 }
 
+/** Never through a link that the agent put in the workspace, and never waiting for a pipe. */
 function read(file: string): string {
   try {
-    return readFileSync(file, 'utf8')
+    return readOwn(file)
   } catch {
     return ''
   }
@@ -251,12 +253,12 @@ export function runInContainer({
   const name = `vecdo-ci-${randomUUID()}`
   const env = cleanEnv({ NO_COLOR: '1' })
   // The copy: only what the commit has, without .git and without what git ignores.
-  const archive = spawn('git', [...UNGUARDED_GIT, '-C', repository, 'archive', '--format=tar', sha], {
-    env,
+  const archive = spawn(gitProgram(), [...unguardedGit(repository), 'archive', '--format=tar', sha], {
+    env: gitEnv(env),
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   const docker = spawn(
-    'docker',
+    program('docker'),
     [
       ...['run', '--rm', '--interactive', '--init', '--name', name, '--security-opt', 'no-new-privileges'],
       ...['--env', 'CI=1', '--env', 'NO_COLOR=1', image],
@@ -277,7 +279,7 @@ export function runInContainer({
   const stop = () => {
     archive.kill('SIGKILL')
     docker.kill('SIGTERM')
-    execFile('docker', ['rm', '--force', name], { env, timeout: STOP_CONTAINER_MS }, () => {})
+    execFile(program('docker'), ['rm', '--force', name], { env, timeout: STOP_CONTAINER_MS }, () => {})
   }
   let why = ''
   const timer = setTimeout(() => {
@@ -316,8 +318,11 @@ export function runInContainer({
 /** Whether Docker runs on this computer, which a CI in a container needs. */
 export function dockerRuns(): Promise<boolean> {
   return new Promise((resolve) => {
-    execFile('docker', ['info', '--format', '{{.ServerVersion}}'], { timeout: 20_000, env: cleanEnv({}) }, (error) =>
-      resolve(error === null),
+    execFile(
+      program('docker'),
+      ['info', '--format', '{{.ServerVersion}}'],
+      { timeout: 20_000, env: cleanEnv({}) },
+      (error) => resolve(error === null),
     )
   })
 }

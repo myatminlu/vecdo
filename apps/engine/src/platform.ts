@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { accessSync, constants, readlinkSync, realpathSync, symlinkSync } from 'node:fs'
-import { delimiter, join, resolve, sep } from 'node:path'
+import { homedir } from 'node:os'
+import { delimiter, isAbsolute, join, resolve, sep } from 'node:path'
 
 // What differs between the systems the engine runs on, in one place, so that the rest of the engine reads the same on
 // macOS, Linux and Windows.
@@ -59,9 +60,100 @@ export function findOnPath(name: string): string | null {
   return null
 }
 
-/** PowerShell of this Windows: the newer one when it is installed, the one of Windows otherwise. */
+/**
+ * The folders where the CLIs of the agents are looked for after PATH (`findCli`), because an app started from the Dock
+ * has a short PATH. The guard closes them like those of PATH (`closedPrograms`): when one is not on PATH, an agent could
+ * otherwise put a CLI there that the engine runs outside the guard, like for the list of the agents (F1, the review of
+ * 2026-12-11).
+ */
+export function cliFolders(): string[] {
+  return [join(homedir(), '.local', 'bin'), ...(isWindows ? [] : ['/opt/homebrew/bin', '/usr/local/bin'])]
+}
+
+/**
+ * The programs of the user that the engine runs itself, outside the guard, by their whole paths as `findPrograms`
+ * found them. PowerShell 7 and winget are used only on Windows, ssh only elsewhere (`sshCommand`).
+ */
+const PROGRAMS = ['git', 'gh', 'docker', 'pwsh', 'winget', 'ssh'] as const
+const found = new Map<(typeof PROGRAMS)[number], string | null>()
+
+/**
+ * Finds the programs that the engine runs itself, outside the guard: when it starts, before any agent runs, and on
+ * Windows again after git was installed. PATH keeps only whole paths: a folder like `.` would name the folder that a
+ * program runs in, like a workspace, where an agent can make one (the review of 2026-12-11).
+ */
+export function findPrograms(): void {
+  process.env.PATH = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).join(delimiter)
+  for (const name of PROGRAMS) found.set(name, findOnPath(isWindows ? `${name}.exe` : name))
+}
+
+/** The whole path of a program as `findPrograms` found it, `null` when it was not there then. */
+export function foundProgram(name: (typeof PROGRAMS)[number]): string | null {
+  if (!found.has(name)) findPrograms()
+  return found.get(name) ?? null
+}
+
+/**
+ * A program that the engine runs itself, outside the guard: by the whole path that `findPrograms` found, never by its
+ * name, which an agent could give a program in a folder that comes earlier on PATH, or on Windows in the folder that it
+ * runs in, which is looked at first there. By its name only when it was not there then, like a CLI installed later; the
+ * guard keeps the folders of PATH closed too (`closedPrograms`).
+ */
+export function program(name: 'git' | 'gh' | 'docker' | 'ssh'): string {
+  return foundProgram(name) ?? name
+}
+
+/** The git that the engine runs itself, see `program`. */
+export const gitProgram = () => program('git')
+
+/**
+ * The ssh with which the git of the engine fetches and clones, never asking for anything (`BatchMode`), so that it never
+ * waits for a password or a host key: a line that git runs in a shell, with ssh by its whole path, see `program`. On
+ * Windows by its name, so that Git for Windows takes its own, as it always did: there nothing in the guard can make a
+ * program in a folder of PATH.
+ */
+export function sshCommand(): string {
+  const ssh = isWindows ? 'ssh' : `'${program('ssh').replaceAll("'", `'\\''`)}'`
+  return `${ssh} -o BatchMode=yes`
+}
+
+/**
+ * The folders of the programs of the system, which only an administrator can change: never a folder of PATH that the
+ * user may write in, and so an agent outside the guard, like ~/.local/bin or /opt/homebrew/bin. NixOS has its own.
+ */
+const SYSTEM_FOLDERS = isWindows
+  ? [join(process.env.SystemRoot || 'C:\\Windows', 'System32')]
+  : ['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/run/current-system/sw/bin']
+
+/**
+ * A program of the system that the engine runs itself, outside the guard, like du, ps, launchctl or taskkill.exe: by
+ * its whole path in a folder of the system, never by its name, with which it would run one that an agent made in a
+ * folder that comes earlier on PATH (the review of 2026-12-11). One that is not there is named in the first of them, so
+ * that it fails as a missing one does. On Windows the name may have folders in it, like that of Windows PowerShell.
+ */
+export function systemProgram(name: string): string {
+  const places = SYSTEM_FOLDERS.map((folder) => join(folder, name))
+  return (
+    places.find((place) => {
+      try {
+        accessSync(place, constants.X_OK)
+        return true
+      } catch {
+        return false
+      }
+    }) ?? (places[0] as string)
+  )
+}
+
+/** Windows PowerShell, which every Windows has, by its whole path. */
+export const windowsPowerShell = () => systemProgram(join('WindowsPowerShell', 'v1.0', 'powershell.exe'))
+
+/**
+ * PowerShell of this Windows: the newer one when it was there when the engine started (`findPrograms`), the one of
+ * Windows otherwise.
+ */
 export function powerShell(): string {
-  return findOnPath('pwsh.exe') ?? 'powershell.exe'
+  return foundProgram('pwsh') ?? windowsPowerShell()
 }
 
 /**
@@ -83,7 +175,7 @@ export function inPowerShell(command: string): string[] {
  * for their scripts too. Spawn it with `SHELL_OPTIONS`.
  */
 export function inShell(command: string): string[] {
-  return isWindows ? [process.env.ComSpec || 'cmd.exe', '/d', '/s', '/c', `"${command}"`] : ['/bin/sh', '-c', command]
+  return isWindows ? [systemProgram('cmd.exe'), '/d', '/s', '/c', `"${command}"`] : ['/bin/sh', '-c', command]
 }
 
 /**
@@ -102,7 +194,10 @@ export function killTree(child: ChildProcess, signal: NodeJS.Signals = 'SIGTERM'
   if (child.pid === undefined) return
   if (isWindows) {
     if (child.exitCode !== null || child.signalCode !== null) return
-    const taskkill = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+    const taskkill = spawn(systemProgram('taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    })
     taskkill.on('error', () => {}) // it has ended meanwhile
     return
   }

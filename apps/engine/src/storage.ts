@@ -4,8 +4,8 @@ import { lstat, readdir, statfs } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { Chat, ProjectStorage, Storage, StorageClean, TaskStorage, Workspace } from '@vecdo/protocol'
-import { UNGUARDED_GIT } from './guard.ts'
-import { isWindows } from './platform.ts'
+import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
+import { isWindows, systemProgram } from './platform.ts'
 import type { Store } from './store.ts'
 import { BUILT, type Workspaces } from './workspaces.ts'
 
@@ -169,7 +169,11 @@ export class StorageOfData {
     })
     const before = await sizesOf(repositories)
     for (const repository of repositories) {
-      await exec('git', [...UNGUARDED_GIT, '-C', repository, 'gc', '--quiet', '--prune=now']).catch(() => {})
+      await Promise.resolve()
+        .then(() =>
+          exec(gitProgram(), [...unguardedGit(repository), 'gc', '--quiet', '--prune=now'], { env: gitEnv() }),
+        )
+        .catch(() => {})
     }
     return Math.max(0, before - (await sizesOf(repositories)))
   }
@@ -209,9 +213,9 @@ export async function builtIn(folder: string): Promise<string[]> {
   // Exits with 1 when git ignores none of them. Git writes paths with forward slashes, also on Windows.
   const inGit = (path: string) => relative(folder, path).split(sep).join('/')
   const asked = found.map((path) => `${inGit(path)}/`)
-  const { stdout } = await exec('git', [...UNGUARDED_GIT, '-C', folder, 'check-ignore', '--', ...asked]).catch(
-    (error: { stdout?: string }) => ({ stdout: error.stdout ?? '' }),
-  )
+  const { stdout } = await Promise.resolve()
+    .then(() => exec(gitProgram(), [...unguardedGit(folder), 'check-ignore', '--', ...asked], { env: gitEnv() }))
+    .catch((error: { stdout?: string }) => ({ stdout: error.stdout ?? '' }))
   const ignored = new Set(stdout.split('\n').map((line) => line.replace(/\/$/, '')))
   return found.filter((path) => ignored.has(inGit(path)))
 }
@@ -224,7 +228,7 @@ export async function sizeOf(path: string): Promise<number> {
   if (!existsSync(path)) return 0
   if (isWindows) return await sizeOfFiles(path)
   // du says what it could read when it cannot read everything, and exits with 1.
-  const { stdout } = await exec('du', ['-sk', '--', path], { maxBuffer: 1024 * 1024 }).catch(
+  const { stdout } = await exec(systemProgram('du'), ['-sk', '--', path], { maxBuffer: 1024 * 1024 }).catch(
     (error: { stdout?: string }) => ({ stdout: error.stdout ?? '' }),
   )
   const kilobytes = Number.parseInt(stdout, 10)
