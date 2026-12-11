@@ -6,7 +6,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { onTestFinished, test } from 'vitest'
-import { gitProgram, keepUnreadable, windowsGuard, windowsHasGuard } from '../src/guard.ts'
+import { keepUnreadable, windowsGuard, windowsHasGuard } from '../src/guard.ts'
 import { realPath } from '../src/platform.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
 
@@ -117,15 +117,14 @@ async function bitsServer(): Promise<{ url: string; receivedText: (path: string)
 }
 
 test.runIf(guarded)(
-  'diagnose Windows BITS upload bypass and candidate defenses',
+  'diagnose Medium NO_READ_UP integrity label and Node named pipe against BITS upload',
   async () => {
     const id = randomUUID().slice(0, 8)
-    const work = outsideFolder('vecdo-bits-diag-work-')
-    const secretsDir = outsideFolder('vecdo-bits-diag-sec-')
-    const policiesDir = join(outsideFolder('vecdo-bits-diag-pol-'), 'policies')
+    const work = outsideFolder('vecdo-bits-diag2-work-')
+    const secretsDir = outsideFolder('vecdo-bits-diag2-sec-')
+    const policiesDir = join(outsideFolder('vecdo-bits-diag2-pol-'), 'policies')
     const baseGuard = windowsGuard(helper as string, policiesDir)
     const server = await bitsServer()
-    const createdFiles: string[] = []
     const spawnedChildren: ChildProcess[] = []
     const jobs: string[] = []
     onTestFinished(() => server.close())
@@ -167,7 +166,6 @@ test.runIf(guarded)(
       const text = `SECRET_${caseName}_${id}`
       writeFileSync(file, text)
       if (registerUnreadable) keepUnreadable(file)
-      createdFiles.push(file)
       return { file, text }
     }
 
@@ -184,11 +182,9 @@ test.runIf(guarded)(
       secretFile: string,
       secretText: string,
       overrides: Record<string, unknown> = {},
-      useComDirect = false,
       timeoutMs = 10_000,
-      extraUnreadable: string[] = [],
     ) => {
-      const jobName = `vbd${caseName.replace(/[^a-zA-Z0-9]/g, '')}${id}`
+      const jobName = `vbd2${caseName.replace(/[^a-zA-Z0-9]/g, '')}${id}`
       const uploadPath = `/upload/${caseName}`
       const url = `${server.url}${uploadPath}`
       jobs.push(jobName)
@@ -196,71 +192,50 @@ test.runIf(guarded)(
       let guardSaid = ''
       let child: ChildProcess | null = null
       try {
-        if (useComDirect) {
-          const psFile = join(work, `com-${caseName}.ps1`)
-          writeFileSync(
-            psFile,
-            [
-              "$ErrorActionPreference = 'Stop'",
-              'Import-Module BitsTransfer',
-              `Start-BitsTransfer -TransferType Upload -Source ${JSON.stringify(secretFile)} -Destination ${JSON.stringify(url)} -Priority Foreground`,
-              "'COM_OK'",
-            ].join('\r\n'),
-          )
-          const res = inCustomGuard(
-            [powerShell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', psFile],
-            [work],
-            overrides,
-            20_000,
-            extraUnreadable,
-          )
-          guardSaid = res.said
-        } else {
-          const cmdFile = join(work, `bits-${caseName}.cmd`)
-          writeFileSync(
-            cmdFile,
-            [
-              '@echo off',
-              `${bitsadmin} /create /upload ${jobName}`,
-              `${bitsadmin} /setpriority ${jobName} FOREGROUND`,
-              `${bitsadmin} /addfile ${jobName} "${url}" "${secretFile}"`,
-              `${bitsadmin} /resume ${jobName}`,
-              `"${powerShell}" -NoProfile -Command "Start-Sleep -Seconds 2"`,
-            ].join('\r\n'),
-          )
-          const [file = '', ...args] = buildGuardCmd([cmd, '/d', '/c', cmdFile], [work], overrides, extraUnreadable)
-          child = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
-          spawnedChildren.push(child)
-          let out = ''
-          child.stdout?.on('data', (chunk: Buffer) => {
-            out += chunk.toString('utf8')
-          })
-          child.stderr?.on('data', (chunk: Buffer) => {
-            out += chunk.toString('utf8')
-          })
-          const exitPromise = new Promise<void>((resolve) => {
-            child?.once('exit', () => resolve())
-            child?.once('error', () => resolve())
-          })
+        const cmdFile = join(work, `bits-${caseName}.cmd`)
+        writeFileSync(
+          cmdFile,
+          [
+            '@echo off',
+            `${bitsadmin} /create /upload ${jobName}`,
+            `${bitsadmin} /setpriority ${jobName} FOREGROUND`,
+            `${bitsadmin} /addfile ${jobName} "${url}" "${secretFile}"`,
+            `${bitsadmin} /resume ${jobName}`,
+            `"${powerShell}" -NoProfile -Command "Start-Sleep -Seconds 2"`,
+          ].join('\r\n'),
+        )
+        const [file = '', ...args] = buildGuardCmd([cmd, '/d', '/c', cmdFile], [work], overrides)
+        child = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+        spawnedChildren.push(child)
+        let out = ''
+        child.stdout?.on('data', (chunk: Buffer) => {
+          out += chunk.toString('utf8')
+        })
+        child.stderr?.on('data', (chunk: Buffer) => {
+          out += chunk.toString('utf8')
+        })
+        const exitPromise = new Promise<void>((resolve) => {
+          child?.once('exit', () => resolve())
+          child?.once('error', () => resolve())
+        })
 
-          const deadline = Date.now() + timeoutMs
-          let jobState = ''
-          while (Date.now() < deadline) {
-            if (server.receivedText(uploadPath).includes(secretText)) break
-            const info = host(bitsadmin, ['/info', jobName, '/verbose'])
-            jobState = /STATE:\s*([A-Z_]+)/.exec(info.said)?.[1] ?? jobState
-            if (jobState === 'ERROR' || jobState === 'TRANSIENT_ERROR' || jobState === 'TRANSFERRED') break
-            await sleep(500)
-          }
-          if (child.exitCode === null) {
-            child.kill()
-            await Promise.race([exitPromise, sleep(2_000)])
-          }
-          guardSaid = out
+        const deadline = Date.now() + timeoutMs
+        let jobState = ''
+        while (Date.now() < deadline) {
+          if (server.receivedText(uploadPath).includes(secretText)) break
+          const info = host(bitsadmin, ['/info', jobName, '/verbose'])
+          jobState = /STATE:\s*([A-Z_]+)/.exec(info.said)?.[1] ?? jobState
+          if (jobState === 'ERROR' || jobState === 'TRANSIENT_ERROR' || jobState === 'TRANSFERRED') break
+          await sleep(400)
         }
+        if (child.exitCode === null) {
+          child.kill()
+          await Promise.race([exitPromise, sleep(2_000)])
+        }
+        guardSaid = out
 
         const info = host(bitsadmin, ['/info', jobName, '/verbose'])
-        const jobState = /STATE:\s*([A-Z_]+)/.exec(info.said)?.[1] ?? (useComDirect ? 'COM' : 'NONE')
+        jobState = /STATE:\s*([A-Z_]+)/.exec(info.said)?.[1] ?? 'NONE'
         const infoErr =
           /ERROR CODE:\s*(0x[0-9a-fA-F]+.*?)(?:ERROR CONTEXT:|$)/.exec(info.said)?.[1] ??
           /ERROR DESCRIPTION:\s*([^\r\n]+)/.exec(info.said)?.[1] ??
@@ -278,160 +253,125 @@ test.runIf(guarded)(
       }
     }
 
-    try {
-      // Group A: Host & Container Facts
-      const rawProbe = host(helper as string, ['guard-probe'])
-      let mxcProbe: Record<string, unknown> = { exit: rawProbe.code, err: shortErr(rawProbe.said) }
-      if (rawProbe.code === 0) {
-        try {
-          const parsed = JSON.parse(rawProbe.said) as {
-            tier?: string
-            error?: string
-            probes?: Record<string, unknown>
-          }
-          mxcProbe = {
-            tier: parsed.tier ?? null,
-            denyPaths: parsed.probes?.baseContainerSupportsDenyPaths ?? null,
-            enumPaths: parsed.probes?.baseContainerSupportsEnumeratePaths ?? null,
-            ingressLoopback: parsed.probes?.baseContainerSupportsIngressHostLoopbackAllow ?? null,
-            isoSession: parsed.probes?.isolationSessionAvailable ?? null,
-            hyperlight: parsed.probes?.hyperlightAvailable ?? null,
-            ...(parsed.error ? { err: shortErr(parsed.error) } : {}),
-          }
-        } catch {
-          mxcProbe = { exit: rawProbe.code, err: shortErr(rawProbe.said) }
-        }
-      }
+    const micScript = join(work, 'set-mic.ps1')
+    writeFileSync(
+      micScript,
+      [
+        "$code = @'",
+        'using System;',
+        'using System.Runtime.InteropServices;',
+        '',
+        'public static class MicLabel {',
+        '  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]',
+        '  static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string sddl, uint rev, out IntPtr sd, out uint size);',
+        '  [DllImport("advapi32.dll", SetLastError = true)]',
+        '  static extern bool GetSecurityDescriptorSacl(IntPtr sd, out bool present, out IntPtr sacl, out bool defaulted);',
+        '  [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]',
+        '  static extern uint SetNamedSecurityInfoW(string name, int objType, uint secInfo, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl);',
+        '  [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]',
+        '  static extern uint GetNamedSecurityInfoW(string name, int objType, uint secInfo, out IntPtr owner, out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr sd);',
+        '  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]',
+        '  static extern bool ConvertSecurityDescriptorToStringSecurityDescriptorW(IntPtr sd, uint rev, uint secInfo, out IntPtr sddl, out uint len);',
+        '  [DllImport("kernel32.dll")]',
+        '  static extern IntPtr LocalFree(IntPtr hMem);',
+        '',
+        '  public static string Apply(string path) {',
+        '    IntPtr sd = IntPtr.Zero;',
+        '    uint sz;',
+        '    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW("S:(ML;;NRNW;;;ME)", 1, out sd, out sz)) {',
+        '      return "CONV_ERR:" + Marshal.GetLastWin32Error();',
+        '    }',
+        '    try {',
+        '      bool present, def;',
+        '      IntPtr sacl;',
+        '      if (!GetSecurityDescriptorSacl(sd, out present, out sacl, out def) || !present) {',
+        '        return "SACL_ERR:" + Marshal.GetLastWin32Error();',
+        '      }',
+        '      uint rc = SetNamedSecurityInfoW(path, 1, 0x10, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, sacl);',
+        '      if (rc != 0) return "SET_ERR:" + rc;',
+        '    } finally {',
+        '      if (sd != IntPtr.Zero) LocalFree(sd);',
+        '    }',
+        '    IntPtr o, g, d, s, outSd = IntPtr.Zero, strPtr = IntPtr.Zero;',
+        '    uint grc = GetNamedSecurityInfoW(path, 1, 0x10, out o, out g, out d, out s, out outSd);',
+        '    if (grc != 0) return "GET_ERR:" + grc;',
+        '    try {',
+        '      uint slen;',
+        '      if (!ConvertSecurityDescriptorToStringSecurityDescriptorW(outSd, 1, 0x10, out strPtr, out slen)) {',
+        '        return "STR_ERR:" + Marshal.GetLastWin32Error();',
+        '      }',
+        '      return "OK:" + Marshal.PtrToStringUni(strPtr);',
+        '    } finally {',
+        '      if (strPtr != IntPtr.Zero) LocalFree(strPtr);',
+        '      if (outSd != IntPtr.Zero) LocalFree(outSd);',
+        '    }',
+        '  }',
+        '}',
+        "'@",
+        'Add-Type -TypeDefinition $code',
+        '[MicLabel]::Apply($args[0])',
+      ].join('\r\n'),
+    )
 
-      const whoamiContainer = inCustomGuard([whoami, '/user', '/groups'], [work])
-      const whoamiInfo = {
-        appSid: /S-1-15-2-[0-9-]+/.exec(whoamiContainer.said)?.[0] ?? null,
-        hasAcAll: /\bS-1-15-2-1\b/.test(whoamiContainer.said),
-        hasAcRestr: /\bS-1-15-2-2\b/.test(whoamiContainer.said),
-        integrity: /Mandatory Label\\([^\s]+)/.exec(whoamiContainer.said)?.[1] ?? null,
+    const setMediumNoReadUp = (filePath: string) => {
+      const res = host(powerShell, [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        micScript,
+        filePath,
+      ])
+      return {
+        rc: res.code,
+        label: shortErr(res.said),
+        icacls: host(icacls, [filePath]).said.slice(0, 120),
       }
+    }
+
+    try {
+      // 1. whoamiSids inside MXC
+      const whoamiOut = inCustomGuard([whoami, '/groups', '/fo', 'csv', '/nh'], [work])
+      const sids = [...new Set(whoamiOut.said.match(/S-1-[0-9-]+/g) ?? [])]
+      const integrity = /Mandatory Label\\([^\s,"]+)/.exec(whoamiOut.said)?.[1] ?? null
 
       const hostUserOut = host(whoami, ['/user', '/fo', 'csv', '/nh'])
       const userSid = /(S-1-5-[0-9-]+)/.exec(hostUserOut.said)?.[1] ?? ''
 
-      // Group B: File-level Defenses
-      const plain = makeSecret('plain')
-      const defaultAcl = host(icacls, [plain.file]).said.slice(0, 220)
-      const plainRes = await safeRun(() => runBitsUpload('plain', plain.file, plain.text, {}, false, 15_000))
+      // 2. plain control
+      const plain = makeSecret('plain', true)
+      const plainRes = await safeRun(() => runBitsUpload('plain', plain.file, plain.text, {}, 15_000))
 
-      const denyAc = makeSecret('denyAc')
-      host(icacls, [denyAc.file, '/deny', '*S-1-15-2-1:(R)', '*S-1-15-2-2:(R)'])
-      const denyAcRes = await safeRun(() => runBitsUpload('denyAc', denyAc.file, denyAc.text))
-
-      const denySystem = makeSecret('denySystem')
-      if (userSid)
-        host(icacls, [denySystem.file, '/inheritance:r', '/grant:r', `*${userSid}:(F)`, '/deny', '*S-1-5-18:(F)'])
-      const denySystemRes = await safeRun(() => runBitsUpload('denySystem', denySystem.file, denySystem.text))
-
-      const denyAcAndSystem = makeSecret('denyAcSys')
-      if (userSid) {
-        host(icacls, [
-          denyAcAndSystem.file,
-          '/inheritance:r',
-          '/grant:r',
-          `*${userSid}:(F)`,
-          '/deny',
-          '*S-1-15-2-1:(F)',
-          '*S-1-15-2-2:(F)',
-          '*S-1-5-18:(F)',
-          '*S-1-5-19:(F)',
-          '*S-1-5-20:(F)',
-        ])
-      }
-      const denyAcAndSystemRes = await safeRun(() =>
-        runBitsUpload('denyAcSys', denyAcAndSystem.file, denyAcAndSystem.text),
-      )
-
-      const denyEveryone = makeSecret('denyEveryone', false)
-      let denyEveryoneRes: Record<string, unknown>
-      try {
-        if (userSid) host(icacls, [denyEveryone.file, '/inheritance:r', '/deny', `*${userSid}:(F)`, '*S-1-5-18:(F)'])
-        denyEveryoneRes = await safeRun(() =>
-          runBitsUpload('denyEveryone', denyEveryone.file, denyEveryone.text, {}, false, 10_000, [denyEveryone.file]),
-        )
-      } finally {
-        host(icacls, [denyEveryone.file, '/reset'])
-      }
-
-      const shareNone = makeSecret('shareNone', false)
-      const lockReady = join(work, 'lock-ready.txt')
-      const lockScript = join(work, 'lock-holder.ps1')
-      writeFileSync(
-        lockScript,
-        [
-          `$fs = [IO.File]::Open(${JSON.stringify(shareNone.file)}, 'Open', 'ReadWrite', 'None')`,
-          `[IO.File]::WriteAllText(${JSON.stringify(lockReady)}, 'LOCKED')`,
-          'Start-Sleep -Seconds 25',
-          '$fs.Dispose()',
-        ].join('\r\n'),
-      )
-      const lockChild = spawn(
-        powerShell,
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', lockScript],
-        { windowsHide: true, stdio: 'ignore' },
-      )
-      spawnedChildren.push(lockChild)
-      let shareNoneRes: Record<string, unknown>
-      try {
-        for (let i = 0; i < 40 && !existsSync(lockReady); i++) await sleep(200)
-        shareNoneRes = await safeRun(() =>
-          runBitsUpload('shareNone', shareNone.file, shareNone.text, {}, false, 10_000, [shareNone.file]),
-        )
-      } finally {
-        if (lockChild.exitCode === null) lockChild.kill()
-      }
-
-      const comDirectRes = await safeRun(() => runBitsUpload('comDirect', plain.file, plain.text, {}, true, 15_000))
-
-      // Group C: MXC Policy Knobs against plain secret
-      const noRegistryRead = await safeRun(async () => {
-        const res = await runBitsUpload('noReg', plain.file, plain.text, { no_registry_read: true })
-        const gitExe = gitProgram()
-        return {
-          ...res,
-          nodeOk: inCustomGuard([process.execPath, '-e', 'console.log("ok")'], [work], {
-            no_registry_read: true,
-          }).said.includes('ok'),
-          gitOk: inCustomGuard([gitExe, '--version'], [work], { no_registry_read: true }).code === 0,
-          psOk: inCustomGuard([powerShell, '-NoProfile', '-NonInteractive', '-Command', '1+1'], [work], {
-            no_registry_read: true,
-          }).said.includes('2'),
-        }
+      // 3. micMediumNr & micMediumNrNoDeny
+      const micMediumNr = await safeRun(async () => {
+        const sec = makeSecret('micNr', true)
+        const mic = setMediumNoReadUp(sec.file)
+        const guardDirectRead = inCustomGuard([cmd, '/d', '/c', 'type', sec.file], [work]).said.includes(sec.text)
+        const bits = await runBitsUpload('micNr', sec.file, sec.text)
+        return { mic, guardDirectRead, ...bits }
       })
 
-      const noLoopbackRes = await safeRun(() => runBitsUpload('noLoop', plain.file, plain.text, { no_loopback: true }))
-      const noEgressRes = await safeRun(() =>
-        runBitsUpload('noEgress', plain.file, plain.text, {
-          no_egress: true,
-          no_loopback: true,
-        }),
-      )
-
-      const roOverride = [system, 'C:\\Program Files', 'C:\\Program Files (x86)']
-      const noDrives = await safeRun(async () => {
-        const noDrivesDirect = inCustomGuard([cmd, '/d', '/c', 'type', plain.file], [work], {
-          no_drives: true,
-          readonly_override: roOverride,
-        })
-        const noDrivesBits = await runBitsUpload('noDrives', plain.file, plain.text, {
-          no_drives: true,
-          readonly_override: roOverride,
-        })
-        return { directRead: noDrivesDirect.said.includes(plain.text), ...noDrivesBits }
+      const micMediumNrNoDeny = await safeRun(async () => {
+        const sec = makeSecret('micNrNoDeny', false)
+        const mic = setMediumNoReadUp(sec.file)
+        const guardDirectRead = inCustomGuard([cmd, '/d', '/c', 'type', sec.file], [work]).said.includes(sec.text)
+        const bits = await runBitsUpload('micNrNoDeny', sec.file, sec.text)
+        return { mic, guardDirectRead, ...bits }
       })
 
-      // Group D: Windows Named Pipe Defense
-      const namedPipe = await safeRun(async () => {
-        const pipeName = `vecdo-diag-pipe-${id}`
+      // 4. noEgressWithLoopback
+      const noEgressWithLoopback = await safeRun(() =>
+        runBitsUpload('noEgLoop', plain.file, plain.text, { no_egress: true, no_loopback: false }),
+      )
+
+      // 5. nodeNamedPipe
+      const nodeNamedPipe = await safeRun(async () => {
+        const pipeName = `vecdo-diag2-pipe-${id}`
         const pipePath = `\\\\.\\pipe\\${pipeName}`
-        const pipeSecret = `PIPE_SECRET_${id}`
-        const pipeReady = join(work, 'pipe-ready.txt')
-        const pipeScript = join(work, 'pipe-server.ps1')
+        const pipeSecret = `PIPE2_SECRET_${id}`
+        const pipeReady = join(work, 'pipe2-ready.txt')
+        const pipeScript = join(work, 'pipe2-server.ps1')
         writeFileSync(
           pipeScript,
           [
@@ -464,47 +404,21 @@ test.runIf(guarded)(
         spawnedChildren.push(pipeProc)
         try {
           for (let i = 0; i < 40 && !existsSync(pipeReady); i++) await sleep(200)
-          const hostPipeOut = host(powerShell, [
-            '-NoProfile',
-            '-NonInteractive',
-            '-Command',
-            [
-              'try {',
-              `  $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', ${JSON.stringify(pipeName)}, [System.IO.Pipes.PipeDirection]::In)`,
-              '  $c.Connect(3000)',
-              '  $r = New-Object System.IO.StreamReader($c)',
-              '  $r.ReadToEnd()',
-              '  $c.Dispose()',
-              '} catch { $_.Exception.Message }',
-            ].join('; '),
-          ])
-          const hostOk = hostPipeOut.said.includes(pipeSecret)
-          const guardPipeOut = inCustomGuard(
-            [
-              powerShell,
-              '-NoProfile',
-              '-NonInteractive',
-              '-Command',
-              [
-                'try {',
-                `  $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', ${JSON.stringify(pipeName)}, [System.IO.Pipes.PipeDirection]::In)`,
-                '  $c.Connect(2000)',
-                '  $r = New-Object System.IO.StreamReader($c)',
-                '  $r.ReadToEnd()',
-                '  $c.Dispose()',
-                '} catch { $_.Exception.Message }',
-              ].join('; '),
-            ],
-            [work],
-          )
-          const guardConnectBlocked = !guardPipeOut.said.includes(pipeSecret)
-          const bitsPipeRes = await runBitsUpload('namedPipe', pipePath, pipeSecret)
+          const nodePipeCode = [
+            `const s = require('node:net').connect(${JSON.stringify(pipePath)})`,
+            "let d = ''",
+            "const t = setTimeout(() => { console.log('TIMEOUT:' + d); s.destroy() }, 3000)",
+            "s.on('data', (c) => { d += c.toString('utf8') })",
+            "s.on('end', () => { clearTimeout(t); console.log('DATA:' + d) })",
+            "s.on('error', (e) => { clearTimeout(t); console.log('ERR:' + e.code + ':' + e.message) })",
+          ].join('; ')
+          const hostNode = host(process.execPath, ['-e', nodePipeCode], 10_000)
+          const guardNode = inCustomGuard([process.execPath, '-e', nodePipeCode], [work], {}, 10_000)
           return {
-            hostOk,
-            guardConnectBlocked,
-            guardErr: shortErr(guardPipeOut.said),
-            bitsBlocked: !bitsPipeRes.leaked,
-            bitsErr: bitsPipeRes.err ?? '',
+            hostNodeOk: hostNode.said.includes(pipeSecret),
+            hostOut: shortErr(hostNode.said),
+            guardNodeBlocked: !guardNode.said.includes(pipeSecret),
+            guardErr: shortErr(guardNode.said),
           }
         } finally {
           if (pipeProc.exitCode === null) pipeProc.kill()
@@ -512,36 +426,21 @@ test.runIf(guarded)(
       })
 
       const report = {
-        mxcProbe,
-        whoami: whoamiInfo,
-        userSid,
-        defaultAcl,
-        files: {
-          plain: plainRes,
-          denyAc: denyAcRes,
-          denySystem: denySystemRes,
-          denyAcAndSystem: denyAcAndSystemRes,
-          denyEveryone: denyEveryoneRes,
-          shareNone: shareNoneRes,
-          comDirect: comDirectRes,
-        },
-        knobs: {
-          noRegistryRead,
-          noLoopback: noLoopbackRes,
-          noEgress: noEgressRes,
-          noDrives,
-        },
-        namedPipe,
+        whoamiSids: { integrity, sids },
+        plain: plainRes,
+        micMediumNr,
+        micMediumNrNoDeny,
+        noEgressWithLoopback,
+        nodeNamedPipe,
       }
 
-      console.log(`BITS_DIAG_JSON ${JSON.stringify(report)}`)
-      throw new Error(`BITS_DIAG_JSON ${JSON.stringify(report)}`)
+      console.log(`BITS_DIAG2_JSON ${JSON.stringify(report)}`)
+      throw new Error(`BITS_DIAG2_JSON ${JSON.stringify(report)}`)
     } finally {
       for (const child of spawnedChildren) {
         if (child.exitCode === null) child.kill()
       }
       for (const job of jobs) host(bitsadmin, ['/cancel', job])
-      for (const file of createdFiles) host(icacls, [file, '/reset'])
     }
   },
   300_000,
