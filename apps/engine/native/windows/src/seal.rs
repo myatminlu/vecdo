@@ -12,11 +12,12 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, FALSE, GetLastError, INVALID_HANDLE_VALUE,
-    LocalFree,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, FALSE, GetLastError,
+    INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT, SetSecurityInfo,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
     ACL, GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
@@ -24,7 +25,8 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING, WRITE_OWNER,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
+    WRITE_OWNER,
 };
 
 /// How strictly a sealed path blocks Low-integrity access.
@@ -108,7 +110,7 @@ fn apply_one(path: &Path, file_sacl: &ParsedSacl, dir_sacl: &ParsedSacl) -> Resu
     let handle = unsafe {
         CreateFileW(
             wide.as_ptr(),
-            WRITE_OWNER | FILE_READ_ATTRIBUTES,
+            READ_CONTROL | WRITE_OWNER | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             null(),
             OPEN_EXISTING,
@@ -137,7 +139,7 @@ fn apply_one(path: &Path, file_sacl: &ParsedSacl, dir_sacl: &ParsedSacl) -> Resu
 
     let is_dir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     let sacl = if is_dir { dir_sacl.sacl } else { file_sacl.sacl };
-    let rc = unsafe {
+    let mut rc = unsafe {
         SetSecurityInfo(
             handle,
             SE_FILE_OBJECT,
@@ -148,6 +150,21 @@ fn apply_one(path: &Path, file_sacl: &ParsedSacl, dir_sacl: &ParsedSacl) -> Resu
             sacl,
         )
     };
+    if rc == ERROR_ACCESS_DENIED {
+        // Fall back to SetNamedSecurityInfoW if ntmarta rejects handle-based LABEL_SECURITY_INFORMATION;
+        // `handle` already confirmed this path is not a reparse point and holds it open.
+        rc = unsafe {
+            SetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                LABEL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null(),
+                sacl,
+            )
+        };
+    }
     unsafe { CloseHandle(handle) };
     if rc != ERROR_SUCCESS {
         return Err(format!("Could not label {}: Windows error {rc}", path.display()));
