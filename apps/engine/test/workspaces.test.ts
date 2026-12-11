@@ -21,6 +21,7 @@ import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { findPrograms } from '../src/platform.ts'
 import { Store } from '../src/store.ts'
 import {
   addAccount,
@@ -95,7 +96,11 @@ async function look(client: Awaited<ReturnType<typeof setup>>['client'], id: str
   const trace = join(temporaryFolder(), 'git-trace.txt')
   writeFileSync(trace, '')
   vi.stubEnv('GIT_TRACE', trace)
-  const { behind } = await client.request('workspace.changes', { id }).finally(() => vi.unstubAllEnvs())
+  // The engine runs git by the whole path it found (`findPrograms`): it finds it again with the PATH of before.
+  const { behind } = await client.request('workspace.changes', { id }).finally(() => {
+    vi.unstubAllEnvs()
+    findPrograms()
+  })
   const started = readFileSync(trace, 'utf8')
     .split('\n')
     .flatMap((line) => /trace: built-in: git (.*)$/.exec(line)?.[1] ?? [])
@@ -832,6 +837,8 @@ test.skipIf(process.platform === 'win32')(
     )
     chmodSync(pretend, 0o755)
     vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH}`)
+    // The engine runs git by the whole path that it found when it started: here it finds the pretend one.
+    findPrograms()
     // `look` takes the pretend git away again when it is done.
     const failed = await look(client, task.id)
     expect(failed.behind).toEqual({

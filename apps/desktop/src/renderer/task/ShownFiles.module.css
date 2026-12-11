@@ -1,0 +1,132 @@
+/* Pictures and files that an agent showed: a row of pictures with what each shows, and cards of the other files. */
+.shown {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.label {
+  composes: meta quiet from "../type.module.css";
+}
+
+/* As many as fit in a row, the rest a little scroll to the side away. */
+.row {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-card) transparent;
+}
+
+.thumb {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 148px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: zoom-in;
+}
+
+.thumb:disabled {
+  cursor: default;
+}
+
+.thumb:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+  border-radius: 10px;
+}
+
+/* The whole picture, as large as fits, on the colour of code. */
+.frame {
+  display: block;
+  height: 104px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-code);
+  overflow: hidden;
+}
+
+.frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.thumb:not(:disabled):hover .frame {
+  border-color: var(--line-focus);
+}
+
+/* What it shows, in two lines at most, also in Burmese. */
+.caption {
+  composes: meta soft from "../type.module.css";
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 280px;
+  height: 34px;
+  padding: 0 12px 0 8px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  text-align: left;
+}
+
+.card:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.card:not(:disabled):hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, var(--bg-raised));
+}
+
+.badge {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 26px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--bg-control);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.name {
+  composes: meta main cut from "../type.module.css";
+}
+
+.size {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.open {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  margin-left: 4px;
+}

@@ -2,7 +2,8 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { type Params, RequestError, type Result } from '@vecdo/protocol'
-import { findOnPath, isWindows, killTree } from './platform.ts'
+import { findPrograms } from './guard.ts'
+import { findOnPath, foundProgram, isWindows, killTree } from './platform.ts'
 import type { Adapters } from './runner.ts'
 
 // Installing what Vecdo needs, when the user clicks Install on the first launch, as the owner chose on 2026-12-10: the
@@ -30,7 +31,10 @@ function gitPlaces(): string[] {
 export function findGit(): Result<'git.find'> {
   if (!isWindows) return { path: findOnPath('git') }
   const found = findOnPath('git.exe') ?? gitPlaces().find((place) => existsSync(place)) ?? null
-  if (found && !findOnPath('git.exe')) process.env.PATH = `${dirname(found)}${delimiter}${process.env.PATH ?? ''}`
+  if (found && !findOnPath('git.exe')) {
+    process.env.PATH = `${dirname(found)}${delimiter}${process.env.PATH ?? ''}`
+    findPrograms() // the git that the engine runs itself
+  }
   return { path: found }
 }
 
@@ -47,11 +51,13 @@ export function install({ what }: Params<'agent.install'>, adapters: Adapters): 
 }
 
 async function run(what: Params<'agent.install'>['what'], adapters: Adapters): Promise<Result<'agent.install'>> {
+  // winget as it was found when the engine started, never by its name (`findPrograms`).
+  const winget = isWindows ? foundProgram('winget') : null
   const command =
     what === 'git'
-      ? isWindows
+      ? winget
         ? [
-            ...['winget', 'install', '--id', 'Git.Git', '--exact', '--source', 'winget'],
+            ...[winget, 'install', '--id', 'Git.Git', '--exact', '--source', 'winget'],
             ...['--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'],
           ]
         : null
