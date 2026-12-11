@@ -932,8 +932,9 @@ export function withoutWrappers(words: readonly string[]): {
       else if (next === '--') {
         i++
         break
-      } else if (program === 'env' && next.includes('=')) {
-        // env sets every word with = before the program, also X+=1, a[0]=1 or foo.bar=1, which sh would not.
+      } else if ((program === 'env' || (program === 'sudo' && !next.startsWith('/'))) && next.includes('=')) {
+        // env sets every word with = before the program, also X+=1, a[0]=1 or foo.bar=1, which sh would not, and sudo
+        // each one that does not start with /.
         const [name = '', ...value] = next.split('=')
         env[name] = value.join('=')
         i++
