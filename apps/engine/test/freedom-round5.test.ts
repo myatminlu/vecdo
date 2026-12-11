@@ -271,11 +271,14 @@ test('B5: lerna exec runs the command after --, and its options with a value are
 
 test('B6: a line too long, too deep or too slow to read is asked at once, and the engine does not wait on it', () => {
   const task = folderWith()
+  // The time that the engine works on a line, which a computer busy with other work does not stretch, as the wall clock
+  // does: at a load of 48, the 7,680 paths of rm below took 9 s by the clock, while the whole test alone takes under 1 s.
   const timed = (command: string, computer: Outside = false) => {
-    const start = performance.now()
+    const start = process.cpuUsage()
     const found = titles(command, task, computer)
     const looked = forReadOnlyTurns(command, task)
-    return { found, looked, ms: performance.now() - start }
+    const { user, system } = process.cpuUsage(start)
+    return { found, looked, ms: (user + system) / 1000 }
   }
   // Longer than Vecdo reads: asked, without reading it.
   const long = timed(`echo ${'a'.repeat(1024 * 1024)}`)
