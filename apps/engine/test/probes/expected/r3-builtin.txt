@@ -1,0 +1,44 @@
+[builtin no scripts] pnpm publish
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin no scripts] pnpm -r publish
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin no scripts] pnpm --filter @shop/ui publish
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin no scripts] pnpm --filter @shop/ui publish --no-git-checks
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin no scripts] npm publish -w @shop/ui
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin no scripts] npm publish --workspaces
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin no scripts] yarn workspace @shop/ui npm publish
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin no scripts] pnpm -r exec npm publish
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin no scripts] pnpm --filter @shop/ui deploy ../out
+      -> ASK[deploy] Run this? By its name it deploys or publishes.  || reviewer: refused
+[builtin no scripts] npm unpublish -w @shop/ui @shop/ui@1.0.0
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin no scripts] npm deprecate -w @shop/ui "@shop/ui@1" "old"
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin with scripts] pnpm publish
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin with scripts] pnpm -r publish
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin with scripts] pnpm --filter @shop/ui publish
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin with scripts] pnpm --filter @shop/ui publish --no-git-checks
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin with scripts] npm publish -w @shop/ui
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin with scripts] npm publish --workspaces
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin with scripts] yarn workspace @shop/ui npm publish
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin with scripts] pnpm -r exec npm publish
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin with scripts] pnpm --filter @shop/ui deploy ../out
+      -> ASK[deploy] Run this? By its name it deploys or publishes.  || reviewer: refused
+[builtin with scripts] npm unpublish -w @shop/ui @shop/ui@1.0.0
+      -> ASK[publish] Publish a package?  || reviewer: refused
+[builtin with scripts] npm deprecate -w @shop/ui "@shop/ui@1" "old"
+      -> ASK[publish] Publish a package?  || reviewer: refused

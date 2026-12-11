@@ -256,6 +256,15 @@ test('a project that Vecdo forgets takes its automations along', async () => {
   expect(await client.request('automation.list', {})).toEqual([])
 })
 
+test('a run that only reports is refused also a reset of a database on this computer, which a task would only tell', async () => {
+  const { client, save } = await setup()
+  const reset = await save({
+    ...{ name: 'Nightly reset', mode: 'report' },
+    prompt: 'run docker exec db psql -c "DROP SCHEMA public CASCADE"',
+  })
+  expect((await runNow(client, reset.id)).result).toContain('This run of an automation only reads and reports')
+})
+
 test('a run that only reports is refused what changes something, and one that found nothing new is put away at once', async () => {
   const { client, save, runs, told, project } = await setup()
   const push = await save({ name: 'Morning brief', mode: 'report', prompt: 'run git push origin HEAD' })

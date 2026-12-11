@@ -1,0 +1,17 @@
+[mask] mongosh mongodb://localhost/shop -p s3cret --eval "db.dropDatabase()"
+      -> mongosh mongodb://localhost/shop -p [hidden] --eval "db.dropDatabase()"
+[mask] mongosh --password s3cret mongodb://localhost/shop
+      -> mongosh --password [hidden password] mongodb://localhost/shop
+[mask] mysql --password=s3cret -h localhost shop -e "DROP TABLE x"
+      -> mysql --password=[hidden password] -h localhost shop -e "DROP TABLE x"
+[mask] mysql -ps3cret -h localhost
+      -> mysql -p[hidden password] -h localhost
+[mask] redis-cli -a s3cret FLUSHALL
+      -> redis-cli -a [hidden password] FLUSHALL
+[mask] sqlcmd -S localhost -U sa -P s3cret -Q "DROP TABLE x"
+      -> sqlcmd -S localhost -U sa -P [hidden password] -Q "DROP TABLE x"
+[mask] psql "postgresql://app:s3cret@localhost/shop" -c "DROP TABLE x"
+      -> psql "postgresql://app:[hidden password]@localhost/shop" -c "DROP TABLE x"
+[mask] PGPASSWORD=s3cret psql -h localhost -c "DROP TABLE x"
+      -> PGPASSWORD=[hidden password] psql -h localhost -c "DROP TABLE x"
+[nc missing] answers(5499) -> true

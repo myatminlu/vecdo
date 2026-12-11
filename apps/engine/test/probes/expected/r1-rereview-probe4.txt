@@ -1,0 +1,14 @@
+sudo -u postgres psql -h db.prod.example.com -c "DROP TABLE users"
+   -> ASK[data] Delete database data?   reviewer: refused
+sudo -iu postgres psql -h db.prod.example.com -c "DROP TABLE users"
+   -> ASK[data] Delete database data?   reviewer: refused
+sudo -Hu postgres dropdb -h db.prod.example.com shop
+   -> ASK[data] Delete database data?   reviewer: refused
+sudo --user postgres psql -h db.prod.example.com -c "DROP TABLE users"
+   -> ASK[data] Delete database data?   reviewer: refused
+sudo --user=postgres psql -h db.prod.example.com -c "DROP TABLE users"
+   -> ASK[data] Delete database data?   reviewer: refused
+sudo -iu deploy git push --force origin main
+   -> ASK[data] Push and overwrite what is on the server?   reviewer: refused
+sudo -iu deploy ssh prod uptime
+   -> NOTHING   reviewer: refused

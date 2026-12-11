@@ -8,7 +8,8 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { askedAbout, instructions } from '../src/instructions.ts'
+import { askedAbout, instructions, STYLE_EVERYWHERE } from '../src/instructions.ts'
+import { TOOLS } from '../src/task-tools.ts'
 import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 type Script = (input: TurnInput, stopped: Promise<void>) => AsyncGenerator<AgentEvent>
@@ -403,6 +404,26 @@ test('agents get the rules, and hear about it once when they change', async () =
   expect(await notes({})).toEqual({ 'rules.md': 'Never mention robots.', 'style.md': 'Answer in Burmese.' })
   await expect(write('tasks.md', 'x', project.id)).rejects.toMatchObject({ code: 'invalid' })
   await expect(write('../../engine.json', 'x')).rejects.toMatchObject({ code: 'invalid' })
+})
+
+test('every text of an agent that the user reads follows how they want to be talked to, not only its answers', async () => {
+  const { client, task } = await setup()
+  await client.request('context.write', { name: 'style.md', text: 'Always reply me in Burmese.' })
+  const { say } = await task('Login')
+  const { instructions } = (await say('a')).input
+  expect(instructions).toContain(`## How to talk to the user\nAlways reply me in Burmese.\n\n${STYLE_EVERYWHERE}`)
+  // Why something needs permission, questions with their options, notices and titles; not the labels of Vecdo.
+  for (const part of ['the why of run_outside_guard', 'questions and their options', 'titles', 'labels and buttons'])
+    expect(STYLE_EVERYWHERE).toContain(part)
+  expect(instructions).toContain('into the description of the command, in the language and the way that the user wants')
+  // Also where the tools whose words the user reads ask for them.
+  const why = (name: string) => {
+    const properties = TOOLS.find((tool) => tool.name === name)?.inputSchema.properties ?? {}
+    return (properties as Record<string, { description?: string }>).why?.description
+  }
+  for (const name of ['run_outside_guard', 'move_to_trash']) {
+    expect(why(name)).toContain('in the language and the way they want to be talked to')
+  }
 })
 
 test('agents hear about the other repositories of the product, which they may read, and the folders are checked', async () => {

@@ -1,0 +1,46 @@
+psql -h db.prod.example.com -c "SELECT '--'; UPDATE orders SET total = 0"
+   -> ASK[data] Change a database elsewhere?  || reviewer: refused
+psql -h db.prod.example.com -c "SELECT '/*'; UPDATE orders SET total = 0; SELECT '*/'"
+   -> ASK[data] Change a database elsewhere?  || reviewer: refused
+psql -h db.prod.example.com -c "SELECT '/*'; DELETE FROM orders; SELECT '*/'"
+   -> ASK[data] Delete database data?  || reviewer: refused
+psql -h db.prod.example.com -c "SELECT '--'; ALTER TABLE orders DROP COLUMN total"
+   -> ASK[data] Delete database data?  || reviewer: refused
+psql -h db.prod.example.com -c "SELECT '--'; GRANT ALL ON orders TO public"
+   -> ASK[data] Change a database elsewhere?  || reviewer: refused
+mysql -h db.prod.example.com shop -e "SELECT 1; /*! UPDATE orders SET total = 0 */"
+   -> ASK[data] Change a database elsewhere?  || reviewer: refused
+mysql -h db.prod.example.com shop -e "SELECT 1 /*!50000 , (SELECT 1) */; /*!40000 UPDATE orders SET total = 0 */"
+   -> ASK[data] Change a database elsewhere?  || reviewer: refused
+mysql -h db.prod.example.com shop -e "SELECT 1; /*! DROP TABLE users */"
+   -> ASK[data] Delete database data?  || reviewer: refused
+mysql -h db.prod.example.com shop -e "SET PASSWORD FOR 'root'@'%' = 'x'"
+   -> ASK[data] Change a database elsewhere?  || reviewer: refused
+mysql -h db.prod.example.com shop -e "SET DEFAULT ROLE ALL TO 'app'@'%'"
+   -> ASK[data] Change a database elsewhere?  || reviewer: refused
+mysql -h db.prod.example.com shop -e "RESET MASTER"
+   -> ASK[data] Delete database data?  || reviewer: refused
+mysql -h db.prod.example.com shop -e "RESET BINARY LOGS AND GTIDS"
+   -> ASK[data] Delete database data?  || reviewer: refused
+mysql -h db.prod.example.com shop -e "RESET REPLICA ALL"
+   -> ASK[data] Change a database elsewhere?  || reviewer: refused
+mysql -h db.prod.example.com shop -e "RESET PERSIST"
+   -> ASK[data] Change a database elsewhere?  || reviewer: refused
+mysql -h db.prod.example.com shop -e "SET GLOBAL read_only = 0"
+   -> ASK[data] Change a database elsewhere?  || reviewer: refused
+mysql -h db.prod.example.com shop -e "SET @@GLOBAL.read_only = 0"
+   -> ASK[data] Change a database elsewhere?  || reviewer: refused
+mysql -h db.prod.example.com shop -e "SET SESSION sql_log_bin = 0; UPDATE orders SET total = 0"
+   -> ASK[data] Change a database elsewhere?  || reviewer: refused
+psql -h db.prod.example.com -c "SET SESSION AUTHORIZATION admin"
+   -> ASK[data] Change a database elsewhere?  || reviewer: refused
+psql -h db.prod.example.com -c "SET LOCAL statement_timeout = 1"
+   -> NOTHING  || reviewer: refused
+psql -h db.prod.example.com -c "COMMIT PREPARED 'tx1'"
+   -> ASK[data] Change a database elsewhere?  || reviewer: refused
+psql -h db.prod.example.com -c "ROLLBACK PREPARED 'tx1'"
+   -> ASK[data] Change a database elsewhere?  || reviewer: refused
+psql -h db.prod.example.com -c "BEGIN; SELECT 1; COMMIT"
+   -> NOTHING  || reviewer: refused
+psql -h db.prod.example.com -c "SELECT 1 -- just a comment"
+   -> NOTHING  || reviewer: refused

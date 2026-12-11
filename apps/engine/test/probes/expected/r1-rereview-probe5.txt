@@ -1,0 +1,10 @@
+DOCKER_CONFIG=<prod-config> docker compose down -v
+   -> ASK[deploy] Run this on another computer?   reviewer: refused
+docker --config <prod-config> compose down -v
+   -> ASK[deploy] Run this on another computer?   reviewer: refused
+docker --config <prod-config> exec db psql -c "DROP SCHEMA public CASCADE"
+   -> ASK[deploy] Run this on another computer? | ASK[data] Delete database data?   reviewer: refused
+DOCKER_CONFIG=<prod-config> docker run --rm -v /:/host alpine rm -rf /host/srv
+   -> ASK[deploy] Run this on another computer?   reviewer: refused
+docker --config <prod-config> ps
+   -> NOTHING   reviewer: refused

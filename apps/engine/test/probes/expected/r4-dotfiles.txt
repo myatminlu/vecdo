@@ -1,0 +1,8 @@
+[dotfiles] (guarded) source ~/.zshrc -> NOTHING
+[dotfiles] (full) source ~/.zshrc -> NOTHING
+[dotfiles] (guarded) source ~/.bashrc -> NOTHING
+[dotfiles] (full) source ~/.bashrc -> NOTHING
+[dotfiles] (guarded) source ~/.nvm/nvm.sh && nvm use 20 -> NOTHING
+[dotfiles] (full) source ~/.nvm/nvm.sh && nvm use 20 -> NOTHING
+[dotfiles] (guarded) . ~/.nvm/nvm.sh -> NOTHING
+[dotfiles] (full) . ~/.nvm/nvm.sh -> NOTHING

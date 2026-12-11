@@ -1,0 +1,5 @@
+profile lines: 15
+mentions Keychains: []
+secret rule (first 600 chars): (deny file-read* (subpath "~H/.aws/credentials") (subpath "~H/.aws/sso/cache") (subpath "~H/.config/gcloud/credentials.db") (subpath "~H/.config/gcloud/access_tokens.db") (subpath "~H/.config/gcloud/application_default_credentials.json") (subpath "~H/.config/gcloud/legacy_credentials") (subpath "~H/.azure/accessTokens.json") (subpath "~H/.azure/msal_token_cache.json") (subpath "~H/.azure/msal_token_cache.bin") (subpath "~H/.netrc") (subpath "~H/.git-credentials") (subpath "~H/.pypirc") (subpath "~H/.vault-token") (subpath "~H/.cargo/credentials") (subpath "~H/.cargo/credentials.toml") (subpath
+.npmrc closed in guard: true
+ssh key closed (agent holds none): false

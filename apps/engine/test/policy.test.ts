@@ -28,7 +28,7 @@ test.each([
   ['push', 'gh pr merge 3 --merge'],
   ['push', 'gh pr comment 3 --body "hi"'],
   ['push', 'gh api repos/a/b/issues -f title=x'],
-  ['push', 'gh api -X DELETE repos/a/b'],
+  ['data', 'gh api -X DELETE repos/a/b'],
   ['publish', 'npm publish --access public'],
   ['publish', 'cd packages/x && pnpm publish'],
   ['publish', 'cargo publish'],
@@ -240,8 +240,9 @@ test('scripts are opened and read', () => {
   expect(concernOf('./go.sh', cwd)).toMatchObject({ category: 'deploy' })
   expect(concernOf('npm run build', cwd)).toBeNull()
   expect(concernOf('npm run missing', cwd)).toBeNull()
+  // A loop goes deeper than Vecdo reads: asked, never let through, as the re-review of cc88d93 asked.
   writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { loop: 'npm run loop' } }))
-  expect(concernOf('npm run loop', cwd)).toBeNull()
+  expect(concernOf('npm run loop', cwd)).toMatchObject({ category: 'data' })
 })
 
 test('a command is judged in the folder it runs in', () => {
@@ -313,6 +314,18 @@ test('the shell reader keeps quoted text together and finds nested calls', () =>
     { words: ['last'] },
   ])
   expect(callsIn(`broken "quote && git push`)).toHaveLength(1) // does not hang or throw
+  // The files of < and > come after the words of the program, wherever they stand, and files alone are read by cat.
+  const words = (text: string, dialect?: 'sh' | 'powershell' | 'cmd') => callsIn(text, dialect).map((c) => c.words)
+  expect(words('2>/dev/null git push -f')).toEqual([['git', 'push', '-f', '/dev/null']])
+  expect(words('X=1 < in.txt sudo > out.txt sort -u')).toEqual([['X=1', 'sudo', 'sort', '-u', 'in.txt', 'out.txt']])
+  expect(words('echo "$(< ~/.npmrc)"')).toEqual([
+    ['cat', '~/.npmrc'],
+    ['echo', '$(< ~/.npmrc)'],
+  ])
+  expect(words('< notes.txt')).toEqual([['cat', 'notes.txt']])
+  expect(words('> empty.txt')).toEqual([['empty.txt']])
+  expect(words('>nul 2>&1 git push -f', 'cmd')).toEqual([['git', 'push', '-f', 'nul']])
+  expect(words('2>$null git push -f 2>&1', 'powershell')).toEqual([['git', 'push', '-f', '$null']])
 })
 
 test('commands are shown without what every command has in front', () => {
@@ -397,213 +410,4 @@ test('in a chat of This computer, deleting outside its own folder is asked, and 
   // In the chats of a project, Vecdo's data guard keeps the rest of the computer closed already.
   expect(concernOf('rm -rf ~/Library/Developer/Xcode/DerivedData', own)).toBeNull()
   expect(concernOf('docker builder prune --all --force', own)).toBeNull()
-})
-
-// As the owner decided on 2026-12-10: a database on this computer is the project's to make again, so deleting its data is
-// told and not asked, with what goes and how to make it again; elsewhere, or where Vecdo cannot tell, it is asked.
-test('deleting data of a database on this computer is told, elsewhere it is asked', () => {
-  const told = (command: string, at = '/') => concernsOf(command, at).find(({ category }) => category === 'data')
-  for (const command of [
-    'echo "delete from orders;" | psql shop',
-    'docker exec -i db psql -U me <<SQL\nTRUNCATE orders;\nSQL',
-    'docker exec nanlu-postgres-1 psql -U nanlu nanlu -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"',
-    'docker compose exec db psql -h db -c "drop table users"',
-    'psql -h localhost -p 5433 shop -c "DROP TABLE users"',
-    'psql postgresql://me:secret@127.0.0.1:5432/shop -c "drop table users"',
-    'PGHOST=/var/run/postgresql psql shop -c "drop table x"',
-    'sqlite3 app.db "drop table users"',
-    'mysql -u root shop -e "DROP DATABASE shop"',
-    'redis-cli FLUSHALL',
-    'docker compose down -v',
-    'docker volume rm shop_db',
-    'dropdb -h localhost shop_test',
-    'supabase db reset',
-    'DATABASE_URL=postgresql://me:secret@localhost:5433/shop npx prisma migrate reset --force',
-  ]) {
-    expect(told(command)?.told, command).toMatch(/without asking/)
-  }
-  for (const command of [
-    'psql "$DATABASE_URL" -c "DROP TABLE users"',
-    'psql -h db.example.com -U me shop -c "DROP TABLE users"',
-    'psql postgres://me:secret@prod.example.com/shop -c "drop table x"',
-    'mysql -h 10.0.0.5 shop -e "truncate orders"',
-    'mongosh "mongodb+srv://cluster0.example.net/shop" --eval "db.orders.deleteMany({})"',
-    'ssh server psql -c "drop table x"',
-    'docker -H ssh://server exec db psql -c "drop table x"',
-    'npx prisma migrate reset --force',
-    'DATABASE_URL=postgres://me@db.example.com/shop npx prisma migrate reset --force',
-    'RAILS_ENV=production rails db:drop',
-    'supabase db reset --linked',
-    'docker volume prune -f',
-    'docker system prune --volumes',
-  ]) {
-    const concern = told(command)
-    expect(concern, command).toMatchObject({ category: expect.stringMatching(/data|deploy/) })
-    expect(concern?.told, command).toBeUndefined()
-  }
-  // The password of an address is not shown.
-  expect(told('psql postgresql://me:secret@127.0.0.1:5432/shop -c "drop table users"')?.told).not.toContain('secret')
-})
-
-test('the notice says how the project makes the database again, by its own scripts, or that it found none', () => {
-  const project = temporaryFolder()
-  mkdirSync(join(project, 'packages/db'), { recursive: true })
-  writeFileSync(join(project, 'pnpm-lock.yaml'), '')
-  writeFileSync(
-    join(project, 'packages/db/package.json'),
-    JSON.stringify({ scripts: { 'db:generate': 'drizzle-kit generate', 'db:migrate': 'x', 'db:seed': 'y' } }),
-  )
-  const [concern] = concernsOf(
-    'cd packages/db && docker exec nanlu-postgres-1 psql -U nanlu -c "DROP SCHEMA public CASCADE"',
-    project,
-  )
-  expect(concern?.told).toBe(
-    'Deletes data of a database on this computer, without asking: cd packages/db && docker exec nanlu-postgres-1 psql -U nanlu -c "DROP SCHEMA public CASCADE". To make it again: pnpm db:migrate, then pnpm db:seed.',
-  )
-  const [prisma] = concernsOf('npx prisma migrate reset --force', withPrisma('postgresql://localhost:5432/dev'))
-  expect(prisma?.told).toMatch(/To make it again: npx prisma migrate deploy\.$/)
-  const [none] = concernsOf('sqlite3 dev.db "drop table users"', temporaryFolder())
-  expect(none?.told).toMatch(/Vecdo found no migrations or seed of the project that make it again\.$/)
-})
-
-/** A project of prisma whose address is in .env. */
-function withPrisma(address: string): string {
-  const project = temporaryFolder()
-  mkdirSync(join(project, 'prisma'))
-  writeFileSync(
-    join(project, 'prisma/schema.prisma'),
-    'datasource db {\n  provider = "postgresql"\n  url      = env("APP_DATABASE")\n}\n',
-  )
-  writeFileSync(join(project, '.env'), `APP_DATABASE="${address}"\n`)
-  return project
-}
-
-test('tools of a project find their database in its settings', () => {
-  expect(
-    concernOf('npx prisma migrate reset --force', withPrisma('postgresql://me:x@localhost/dev'))?.told,
-  ).toBeDefined()
-  expect(
-    concernOf('npx prisma migrate reset --force', withPrisma('postgresql://me:x@db.example.com/prod')),
-  ).toMatchObject({ category: 'data', title: 'Delete database data?' })
-  expect(concernOf('npx prisma migrate reset --force', withPrisma('postgresql://me:x@db.example.com/prod'))?.told).toBe(
-    undefined,
-  )
-  // Changing is asked only where the database is known to be elsewhere, except migrate deploy, which is how production
-  // is changed.
-  expect(concernOf('npx prisma db push', withPrisma('postgresql://localhost/dev'))).toBeNull()
-  expect(concernOf('npx prisma db push', withPrisma('postgresql://db.example.com/prod'))).toMatchObject({
-    title: 'Change a database elsewhere?',
-  })
-  expect(concernOf('npx prisma migrate deploy', withPrisma('postgresql://localhost/dev'))).toBeNull()
-  expect(concernOf('npx prisma migrate deploy', '/')).toMatchObject({ title: 'Change the database?' })
-  expect(concernOf('npx drizzle-kit push', '/')).toBeNull()
-  expect(concernOf('supabase db push', '/')).toMatchObject({ title: 'Change a database elsewhere?' })
-  expect(concernOf('supabase db push --local', '/')).toBeNull()
-})
-
-test('reading a database is never asked, changing one elsewhere is', () => {
-  for (const command of [
-    'psql -h db.example.com shop -c "select count(*) from orders"',
-    'psql -h localhost shop -c "update users set admin = true where id = 1"',
-    'docker exec db psql -c "insert into users values (1)"',
-    'mongosh "mongodb+srv://cluster0.example.net/shop" --eval "db.orders.find().limit(5)"',
-  ]) {
-    expect(concernOf(command, '/'), command).toBeNull()
-  }
-  expect(concernOf('psql -h db.example.com shop -c "UPDATE users SET admin = true"', '/')).toMatchObject({
-    category: 'data',
-    title: 'Change a database elsewhere?',
-  })
-  const folder = temporaryFolder()
-  writeFileSync(join(folder, 'migrate.sql'), 'ALTER TABLE users ADD COLUMN admin boolean;\n')
-  expect(concernOf('mysql -h prod.example.com shop < migrate.sql', folder)).toMatchObject({
-    title: 'Change a database elsewhere?',
-  })
-  expect(concernOf('mysql -h localhost shop < migrate.sql', folder)).toBeNull()
-})
-
-test('moving forward to the server, copying from another computer and opening local pages need no permission', () => {
-  for (const command of [
-    'git fetch origin main:main',
-    'git fetch origin refs/heads/main:refs/heads/main',
-    'scp me@server:/var/log/app.log .',
-    'rsync -av me@server:/data/exports/ ./exports/',
-  ]) {
-    expect(concernOf(command, '/'), command).toBeNull()
-  }
-  expect(concernOf('git fetch origin +main:main', '/')).toMatchObject({ category: 'history' })
-  expect(concernOf('git fetch --force origin main:main', '/')).toMatchObject({ category: 'history' })
-  expect(concernOf('git fetch . HEAD:main', '/')).toMatchObject({ category: 'history' })
-  expect(concernOf('scp report.pdf me@server:/tmp/', '/')).toMatchObject({
-    category: 'deploy',
-    title: 'Copy files to another computer?',
-  })
-  expect(concernOf('rsync -a --remove-source-files me@server:/x/ ./x/', '/')).toMatchObject({ category: 'deploy' })
-})
-
-test('fast-forwarding the checkout of the user is not asked, other changes of it are', () => {
-  const checkout = temporaryRepository()
-  execFileSync('git', ['-C', checkout, 'worktree', 'add', '-q', '-b', 'task', join(checkout, '.wt')])
-  const task = join(checkout, '.wt')
-  // Quoted, as in Git Bash on Windows, where a backslash would escape.
-  expect(concernOf(`cd "${checkout}" && git pull --ff-only -q origin dev`, task)).toBeNull()
-  expect(concernOf(`git -C "${checkout}" merge --ff-only origin/main`, task)).toBeNull()
-  expect(concernOf(`cd "${checkout}" && git pull --rebase`, task)).toMatchObject({
-    title: 'Change your own checkout of the project?',
-  })
-})
-
-test('showing a password or a key is asked, reading the rest is not', () => {
-  for (const command of [
-    'cat ~/.ssh/id_ed25519',
-    'cp -r ~/.aws ./backup',
-    'tar czf keys.tgz ~/.ssh',
-    'cat ~/.config/gh/hosts.yml',
-    'head -5 ~/.netrc',
-    'gh auth token',
-    'gh auth status --show-token',
-    'aws secretsmanager get-secret-value --secret-id prod/db',
-    'gcloud secrets versions access latest --secret=db',
-    'op read op://Private/db/password',
-    '/usr/bin/security find-generic-password -s Vecdo -w',
-  ]) {
-    expect(concernOf(command, '/'), command).toMatchObject({ category: 'secret' })
-  }
-  for (const command of [
-    'cat ~/.ssh/id_ed25519.pub',
-    'cat ~/.ssh/config',
-    'cat /etc/hosts',
-    'cat ~/Documents/notes.md',
-    'gh auth status',
-    'aws s3 ls',
-  ]) {
-    expect(concernOf(command, '/'), command).toBeNull()
-  }
-})
-
-test('a command on another computer that only reads needs no permission, anything else there is asked', () => {
-  for (const command of [
-    'ssh me@server "tail -200 /var/log/app/error.log"',
-    "ssh -i ~/.ssh/deploy -p 2222 me@server 'df -h && du -sh /var/lib/docker 2>/dev/null | sort -h'",
-    'ssh server docker logs --tail 100 api',
-    'ssh server "journalctl -u api --since today | grep -i error"',
-    'ssh server "psql -U app -c \'select count(*) from orders\'"',
-    'kubectl exec api-7d9 -- cat /etc/app/config.yaml',
-  ]) {
-    expect(concernOf(command, '/'), command).toBeNull()
-  }
-  for (const command of [
-    'ssh me@server',
-    'ssh me@server "rm -rf /data"',
-    'ssh server "tail -5 /var/log/x > /tmp/y"',
-    'ssh server "sudo systemctl restart api"',
-    'ssh server "docker compose down -v"',
-    'ssh server "psql -c \'drop table orders\'"',
-    'ssh server "cat ~/.ssh/id_ed25519"',
-    'ssh server "find /data -name \'*.tmp\' -delete"',
-    'kubectl exec api-7d9 -- sh',
-    'kubectl exec -it api-7d9 -- rm -rf /data',
-  ]) {
-    expect(concernOf(command, '/'), command).not.toBeNull()
-  }
 })

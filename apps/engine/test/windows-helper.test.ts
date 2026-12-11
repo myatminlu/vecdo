@@ -17,7 +17,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { copyAsAgent } from '../src/as-agent.ts'
 import { Attachments } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
-import { windowsGuard, windowsHasGuard } from '../src/guard.ts'
+import { keepLogins, windowsGuard, windowsHasGuard } from '../src/guard.ts'
 import { testCredentials } from '../src/secrets.ts'
 import { SkillInstaller } from '../src/skill-install.ts'
 import type { Store } from '../src/store.ts'
@@ -309,4 +309,37 @@ test.runIf(guarded)(
     expect(readdirSync(staging)).toEqual([])
   },
   180_000,
+)
+
+test.runIf(guarded)(
+  'in the guard of Windows the default login of a CLI outside the data of Vecdo is read only by the agents of that login',
+  () => {
+    const home = temporaryFolder()
+    // Like the first logins of Codex and Claude Code, which their adapters name.
+    const codex = join(home, '.codex', 'auth.json')
+    const claude = join(home, '.claude.json*')
+    keepLogins(codex, claude)
+    const files = { codex, claude: join(home, '.claude.json'), settings: join(home, '.codex', 'config.toml') }
+    for (const [name, path] of Object.entries(files)) {
+      mkdirSync(join(path, '..'), { recursive: true })
+      writeFileSync(path, name)
+    }
+    const guard = windowsGuard(helper as string, join(home, 'policies'))
+    const reads = (own: string[]) => {
+      const script = [
+        "const fs = require('node:fs')",
+        "const tryTo = (what, act) => { try { act(); console.log(what + ' yes') } catch { console.log(what + ' no') } }",
+        ...Object.entries(files).map(
+          ([name, path]) => `tryTo('${name}', () => fs.readFileSync(${JSON.stringify(path)}))`,
+        ),
+      ].join('; ')
+      // The folders of the test lie in the folder of temporary files, which the guard opens: what is closed in it wins.
+      const [file = '', ...args] = guard([process.execPath, '-e', script], [], [], own)
+      return execFileSync(file, args, { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/)
+    }
+    expect(reads([codex])).toEqual(['codex yes', 'claude no', 'settings yes'])
+    expect(reads([claude])).toEqual(['codex no', 'claude yes', 'settings yes'])
+    expect(reads([])).toEqual(['codex no', 'claude no', 'settings yes'])
+  },
+  120_000,
 )

@@ -1,0 +1,7 @@
+git status                                   N ms
+typical agent line (12 words)                N ms
+rg with 40 file args                         N ms
+echo 500 words                               N ms
+echo 2000 words                              N ms
+vitest with 200 test files                   N ms
+psql read                                    N ms

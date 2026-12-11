@@ -14,6 +14,7 @@ import {
   type TurnEvent,
 } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import type { TurnInput } from '../src/adapter.ts'
 import { AntigravityAdapter, AntigravityParser } from '../src/adapters/antigravity.ts'
 import { ClaudeAdapter, claudeInfo, claudeParser, KEYCHAIN_CLOSED } from '../src/adapters/claude.ts'
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
@@ -45,7 +46,7 @@ const OWN_TOOLS = [
 /** An engine with stand-ins for the CLIs, and a skill of the user. */
 async function setup() {
   const folder = temporaryFolder()
-  const guard = vi.fn((command: string[], _writable: string[], _closed?: string[]) => command)
+  const guard = vi.fn((command: string[], _writable: string[], _closed?: string[], _logins?: string[]) => command)
   const userSkills = join(folder, 'skills')
   mkdirSync(join(userSkills, 'review'), { recursive: true })
   writeFileSync(join(userSkills, 'review/SKILL.md'), '---\nname: review\ndescription: Reviews.\n---\n')
@@ -469,7 +470,7 @@ test('claude: Figma, which lets only certain apps sign in, is given to Claude it
   expect(figma).toMatchObject({ status: 'direct', error: null, tools: [] })
   const servers = (await say(id, 'servers')).text
   expect(servers).toContain('figma https://mcp.figma.com/mcp')
-  expect(servers).toContain('asks: Bash,PowerShell,mcp__figma')
+  expect(servers).toContain('asks: Bash,PowerShell,Read,Grep,Glob,NotebookRead,mcp__figma')
   const asked = answering(client, PERMISSION.once, PERMISSION.no)
   // A tool that only reads runs, one that may change something asks, like a tool of a server that is not trusted.
   expect((await say(id, 'mcptool mcp__figma__get_screenshot node-1')).text).toBe('it used it')
@@ -770,6 +771,39 @@ test.each(['claude', 'codex'] as const)(
     expect((await client.request('account.separate', { id })).home).toBe(separated.home) // asked again
   },
 )
+
+test.each([
+  ['claude', ['.claude/.credentials.json', '.claude.json*', '.claude/.claude.json*', '.claude/backups']],
+  ['codex', ['.codex/auth.json', '.codex/.credentials.json']],
+] as const)(
+  '%s: only an agent of the first login may read its login outside the data of Vecdo',
+  async (family, names) => {
+    // The first login of the CLI is in the home folder, here one of the test.
+    const home = temporaryFolder()
+    vi.stubEnv('HOME', home)
+    vi.stubEnv('USERPROFILE', home)
+    onTestFinished(() => void vi.unstubAllEnvs())
+    const { client, guard, account, say } = await setup()
+    const first = randomUUID()
+    await client.request('account.add', { id: first, family, label: 'First', home: null })
+    await say(first, 'a')
+    expect(guard.mock.lastCall?.[3]).toEqual(names.map((name) => join(home, name)))
+    // Another account has its login in its own folder of Vecdo, and may not read that of the first.
+    await say(await account(family, 'other'), 'b')
+    expect(guard.mock.lastCall?.[3]).toEqual([])
+  },
+)
+
+test('every agent of Antigravity may read its one login, which is the same for the whole computer', async () => {
+  const { folder, guard, account, say } = await setup()
+  await say(await account('antigravity', 'one'), 'a')
+  const gemini = join(folder, 'gemini') // that of the setup, not the one of this computer
+  expect(guard.mock.lastCall?.[3]).toEqual([
+    join(gemini, 'antigravity-cli', 'antigravity-oauth-token'),
+    join(gemini, 'oauth_creds.json'),
+    join(gemini, 'mcp-oauth-tokens.json'),
+  ])
+})
 
 test('only a login that shares the folder of the CLI can get one of its own', async () => {
   const { client } = await setup()
@@ -1262,3 +1296,44 @@ test.each(['claude', 'codex', 'antigravity'] as const)(
     expect((await said).text).toBe('The user answered: 2 Page')
   },
 )
+
+test('claude: when Vecdo cannot check a command, Claude hears a refusal with why, never nothing', async () => {
+  const folder = temporaryFolder()
+  // Like the policy throwing on a folder that it may not look into, before #176 made it ask.
+  class Failing extends ClaudeAdapter {
+    override run(input: TurnInput) {
+      return super.run({
+        ...input,
+        permit: async () => {
+          throw new Error('EACCES: permission denied, stat /var/root/.git')
+        },
+      })
+    }
+  }
+  const failing = new Failing({
+    guard: (command) => command,
+    command: fake('claude'),
+    historyDir: join(folder, 'history'),
+    linkDir: join(folder, 'links'),
+  })
+  const echo = echoAdapter({ delayMs: 0 })
+  const engine = await startEngine(
+    join(folder, 'data'),
+    { echo, claude: failing, codex: echo, antigravity: echo },
+    { secrets: memorySecrets(), guard: (command) => command },
+  )
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const accountId = await addAccount(client, 'claude', 'One', temporaryFolder())
+  const { chat } = await newChat(client)
+  const events = await collect(client, chat.id)
+  await client.request('turn.start', {
+    id: randomUUID(),
+    chatId: chat.id,
+    accountId,
+    model: 'sonnet',
+    text: 'run git -C /var/root fetch',
+  })
+  await ended(events, 1)
+  expect(textOf(events)).toContain('Vecdo could not check this, so it did not run (EACCES')
+}, 30_000)

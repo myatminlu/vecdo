@@ -24,7 +24,7 @@ import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnosti
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { findPrograms, type Guard, hostGuard, keepData, keepPrivate, keepUnreadable } from './guard.ts'
+import { findPrograms, type Guard, hostGuard, keepData, keepLogins, keepPrivate, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
@@ -125,7 +125,11 @@ export async function startEngine(
   // the accounts in their folders, like the auth.json of Codex: an agent reads only the folder of its own account.
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`)
+  // Nor Vecdo's own database, with the chats and decisions of every project.
+  keepUnreadable(...['data.db', 'data.db-wal', 'data.db-shm'].map((name) => join(dataDir, name)))
   keepPrivate(join(dataDir, 'accounts'))
+  // Nor the default logins of the CLIs outside the data, like ~/.codex/auth.json: only the agents of that login.
+  keepLogins(...Object.values(adapters).flatMap((adapter) => adapter.loginFiles?.() ?? []))
   // Nothing in the guard writes in the data folder but its own folders there, nor moves it (guard.ts).
   keepData(dataDir)
   // The git that the engine runs itself, by its whole path, found before any agent runs.

@@ -46,6 +46,7 @@ import { BACKGROUND } from '../instructions.ts'
 import { copyOwn, makeOwnFolder } from '../own-files.ts'
 import { inPowerShell, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
+import { secretInToolInput } from '../secret-paths.ts'
 import { withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
 import { onlyReads, readJson, serversOf } from './servers.ts'
@@ -111,6 +112,10 @@ export class ClaudeAdapter implements AgentAdapter {
     this.#options = options
   }
 
+  loginFiles(): string[] {
+    return defaultLogins()
+  }
+
   run(input: TurnInput): AgentRun {
     let process: AgentProcess | undefined
     const inbox = new Inbox()
@@ -143,7 +148,10 @@ export class ClaudeAdapter implements AgentAdapter {
             ...(input.effort === 'ultracode' ? { ultracode: true } : {}),
             // Also the tools of the servers it connects to itself, which the hub cannot ask about. PowerShell is the tool
             // for commands on Windows.
-            permissions: { ask: ['Bash', 'PowerShell', ...input.direct.map(({ name }) => `mcp__${name}`)] },
+            // And its own file tools, which never reach a command: Vecdo keeps files with keys from them.
+            permissions: {
+              ask: ['Bash', 'PowerShell', ...FILE_TOOLS, ...input.direct.map(({ name }) => `mcp__${name}`)],
+            },
           }),
         ],
         // A second net. The engine counts what all tasks spend and stops them earlier.
@@ -162,7 +170,13 @@ export class ClaudeAdapter implements AgentAdapter {
       if (!input.account.home) writable.push(join(homedir(), '.claude.json*'))
       const hub = input.hub ? { [TOKEN_VARIABLE]: input.hub.token, MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS) } : {}
       process = new AgentProcess(
-        guardFor(this.#options.guard, input)(command, writable, claudeSettings(input.account)),
+        guardFor(this.#options.guard, input)(
+          command,
+          writable,
+          claudeSettings(input.account),
+          // Another account has its login in its own folder of Vecdo.
+          input.account.home ? [] : defaultLogins(),
+        ),
         {
           cwd: input.cwd,
           env: { ...env(input.account), ...hub },
@@ -776,7 +790,20 @@ async function* follow(
     if (request) {
       answerRequest(request, input).then(
         (response) => process.send({ type: 'control_response', response }),
-        () => {}, // the turn is being stopped, Claude hears that in another way
+        (error: unknown) => {
+          // Never no answer, or Claude waits for it for ever, as the re-review of the freedom fixes found: a refusal that
+          // says why. When the turn is being stopped, Claude hears that in another way, and this goes nowhere.
+          const why = error instanceof Error ? error.message : String(error)
+          const message = `Vecdo could not check this, so it did not run (${why}). Try it in another way, or ask the user.`
+          try {
+            process.send({
+              type: 'control_response',
+              response: { subtype: 'success', request_id: request.request_id, response: { behavior: 'deny', message } },
+            })
+          } catch {
+            // Claude has ended.
+          }
+        },
       )
       continue
     }
@@ -882,7 +909,7 @@ function isRefusedKey(line: string): boolean {
 
 interface ControlRequest {
   request_id: string
-  request: { subtype: string; tool_name: string; input: Record<string, unknown> }
+  request: { subtype: string; tool_name: string; input: Record<string, unknown>; tool_use_id?: unknown }
 }
 
 function requestIn(line: string): ControlRequest | null {
@@ -891,14 +918,28 @@ function requestIn(line: string): ControlRequest | null {
   return message.type === 'control_request' ? message : null
 }
 
+/** The tools of Claude Code that read files themselves, which Vecdo checks for files with keys. */
+const FILE_TOOLS = ['Read', 'Grep', 'Glob', 'NotebookRead']
+
 /** Claude wants to use a tool that needs an answer first. */
-async function answerRequest({ request_id, request }: ControlRequest, { ask, permit, direct, useTool }: TurnInput) {
+async function answerRequest(
+  { request_id, request }: ControlRequest,
+  { ask, permit, direct, useTool, cwd }: TurnInput,
+) {
   if (request.subtype !== 'can_use_tool') {
     return { subtype: 'error', request_id, error: `Not supported by this client: ${request.subtype}` }
   }
   const { tool_name, input } = request
   let response: object = { behavior: 'allow', updatedInput: input }
-  if (tool_name === QUESTION_TOOL) {
+  if (FILE_TOOLS.includes(tool_name)) {
+    if (secretInToolInput(tool_name, input, cwd)) {
+      response = {
+        behavior: 'deny',
+        message:
+          'Vecdo keeps files with passwords, keys and tokens from agents. Let the tool that holds a key use it, like git, gh or aws, and ask the user when the work needs one.',
+      }
+    }
+  } else if (tool_name === QUESTION_TOOL) {
     const answers: Record<string, string> = {}
     await Promise.all(
       (input.questions as ClaudeQuestion[]).map(async ({ question, options, multiSelect }) => {
@@ -914,7 +955,9 @@ async function answerRequest({ request_id, request }: ControlRequest, { ask, per
   } else if (typeof input.command === 'string') {
     // Claude Code says in "description" what the command does.
     const about = typeof input.description === 'string' ? input.description : null
-    const permission = await permit(input.command, undefined, about, tool_name === 'PowerShell' ? 'powershell' : 'sh')
+    const shell = tool_name === 'PowerShell' ? 'powershell' : 'sh'
+    const tool = typeof request.tool_use_id === 'string' ? request.tool_use_id : undefined
+    const permission = await permit(input.command, undefined, about, shell, tool)
     if (!permission.allowed) response = { behavior: 'deny', message: permission.message }
   } else {
     // A tool of a server it connects to itself: those that only read run, the others ask, like the hub's.
@@ -1163,6 +1206,20 @@ function describeTool(name: string, input: Record<string, unknown>, cwd: string)
 
 function claudeHome(account: Account): string {
   return account.home ?? join(homedir(), '.claude')
+}
+
+/**
+ * The files of the first login of Claude Code: its token on Linux and Windows (macOS keeps it in the keychain), and its
+ * settings with their copies, which hold the keys of the user's MCP servers too.
+ */
+function defaultLogins(): string[] {
+  const home = homedir()
+  return [
+    join(home, '.claude', '.credentials.json'),
+    join(home, '.claude.json*'),
+    join(home, '.claude', '.claude.json*'),
+    join(home, '.claude', 'backups'),
+  ]
 }
 
 /** The folder without links, or as it is when it is not there. */

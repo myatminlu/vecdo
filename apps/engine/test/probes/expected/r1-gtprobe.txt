@@ -1,0 +1,4 @@
+"ssh prod \"psql -c 'select count(*) from orders where total > 100'\"" -> []
+"kubectl exec db-0 -- psql -c \"select count(*) from orders where total > 100\"" -> []
+"ssh prod \"awk '\\$9 >= 500' /var/log/nginx/access.log\"" -> ["Run this on another computer?"]
+"ssh prod \"grep -c ' 5[0-9][0-9] ' /var/log/nginx/access.log\"" -> []

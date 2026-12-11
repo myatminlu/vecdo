@@ -1,0 +1,4 @@
+cat ~/.npmrc -> []
+cat ~/.my.cnf -> []
+cd ~/.aws && cat credentials -> []
+cat ~/.docker/config.json -> []

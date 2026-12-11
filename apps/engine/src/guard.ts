@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   type Dirent,
@@ -13,14 +13,18 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { readItself, wayIsClear } from './own-files.ts'
-import { cliFolders, isInside, realPath } from './platform.ts'
+import { cliFolders, isInside, realPath, systemProgram } from './platform.ts'
 
 /**
  * Wraps a command so that it cannot destroy files outside the `writable` folders, nor change or make anything in the
  * `closed` ones, also inside `writable`. In an entry, `*` stands for any part of a name, and at the end for every path
  * that starts like it.
  */
-export type Guard = (command: string[], writable: string[], closed?: string[]) => string[]
+/**
+ * `logins`: the files of the agent's own default login of `keepLogins`, which it may read, like ~/.codex/auth.json for
+ * the first login of Codex. All others stay closed.
+ */
+export type Guard = (command: string[], writable: string[], closed?: string[], logins?: string[]) => string[]
 
 /**
  * What the engine adds to every git command that it runs itself, outside the guard, so that nothing an agent has put in
@@ -177,6 +181,22 @@ const SYSTEM_CONTAINER_SOCKETS = [
 ]
 
 /**
+ * Whether a socket is one of a container engine of this computer, by where those keep theirs, as the re-review of the
+ * freedom fixes asked: not one that DOCKER_HOST names elsewhere, which ssh may forward from another computer.
+ */
+export function isEngineSocket(path: string, home = homedir()): boolean {
+  const folders = [
+    ...CONTAINER_SOCKETS.map((folder) => join(home, folder)),
+    ...SYSTEM_CONTAINER_SOCKETS,
+    join(tmpdir(), 'podman'),
+  ]
+  const paths = new Set([path, real(path)])
+  return [...paths].some((candidate) =>
+    folders.some((folder) => candidate === folder || isInside(folder, candidate) || isInside(real(folder), candidate)),
+  )
+}
+
+/**
  * Files that nothing in the guard may read, like the address and the key of the engine in engine.json: with them, a
  * process of a task could talk to the engine as the user, and give its project Full access or answer its own questions.
  * The engine names them when it starts (`keepUnreadable`).
@@ -201,6 +221,31 @@ export function keepPrivate(...folders: string[]): void {
 }
 
 /**
+ * The default logins of the CLIs outside the data of Vecdo, like ~/.codex/auth.json of the first login of Codex or the
+ * token of Antigravity: nothing in the guard reads them but an agent of that login, whose adapter names them as its own,
+ * so that agents of other accounts and families cannot. The engine names them when it starts (`keepLogins`), from the
+ * adapters. A path may have `*` as in `Guard`.
+ */
+const LOGINS = new Set<string>()
+
+/** Keeps these files and folders from everything in the guard but the agents of their login, from now on. */
+export function keepLogins(...paths: string[]): void {
+  for (const path of paths) LOGINS.add(path)
+}
+
+/** The logins of `keepLogins` that a command may not read: all but its own. */
+function otherLogins(own: string[]): string[] {
+  const mine = new Set(own.flatMap((path) => [path, real(path)]))
+  return [...LOGINS].filter((path) => !mine.has(path) && !mine.has(real(path)))
+}
+
+/** The rule of a profile that keeps the logins of others from being read. */
+function closedLogins(own: string[]): string {
+  const paths = [...new Set(otherLogins(own).flatMap((path) => [path, real(path)]))]
+  return paths.length === 0 ? '' : `(deny file-read-data ${paths.map(filter).join(' ')})`
+}
+
+/**
  * The rules of a profile that keep the folders of `keepPrivate` from being read, but those inside them that are `open`.
  * Their names and sizes stay visible, so that a path through them still resolves.
  */
@@ -213,6 +258,125 @@ function privateFolders(open: string[]): string {
     ...(folders.length > 0 ? [`(deny file-read-data ${paths(folders)})`] : []),
     ...(folders.length > 0 && own.length > 0 ? [`(allow file-read-data ${paths(own)})`] : []),
   ].join('\n')
+}
+
+/**
+ * Files in the home folder with passwords, keys and tokens that nothing in the guard may read, as the review of #167
+ * asked: the agents' own tools use what they need through the keychain, like git, gh and their own logins.
+ */
+const SECRET_READS = [
+  '.aws/credentials',
+  '.aws/sso/cache',
+  '.config/gcloud/credentials.db',
+  '.config/gcloud/access_tokens.db',
+  '.config/gcloud/application_default_credentials.json',
+  '.config/gcloud/legacy_credentials',
+  '.azure/accessTokens.json',
+  '.azure/msal_token_cache.json',
+  '.azure/msal_token_cache.bin',
+  '.netrc',
+  '.git-credentials',
+  '.pypirc',
+  '.vault-token',
+  '.cargo/credentials',
+  '.cargo/credentials.toml',
+  '.gem/credentials',
+  '.terraform.d/credentials.tfrc.json',
+  '.password-store',
+  '.gnupg/private-keys-v1.d',
+  // Not the keychains: the Security framework reads their files in the process that asks, like Claude Code, gh and git
+  // over https do, as the re-review of the freedom fixes found. Reading them is asked in commands instead.
+  'Library/Cookies',
+  'Library/Containers/com.apple.Safari/Data/Library/Cookies',
+]
+
+/** The passwords and cookies of browsers, also of Vecdo's own, by a pattern in the home folder. */
+const SECRET_READ_PATTERNS = [
+  '^Library/Application Support/(Google/Chrome[^/]*|Chromium|BraveSoftware/[^/]+|Microsoft Edge[^/]*|Arc/User Data|Vivaldi|com\\.operasoftware\\.Opera[^/]*|Vecdo)/(.*/)?(Login Data|Cookies|Web Data)(-journal)?$',
+  '^Library/Application Support/Firefox/Profiles/[^/]+/(logins\\.json|key4\\.db|cookies\\.sqlite)(-wal|-shm)?$',
+]
+
+/**
+ * The public halves of the keys that ssh-agent holds, like "ssh-ed25519 AAAA…", asked again after a minute. Replaceable
+ * in tests.
+ */
+export const sshAgent = {
+  keys(): string[] {
+    try {
+      // By its whole path, never one that an agent put first on PATH (platform.ts).
+      const listed = execFileSync(systemProgram('ssh-add'), ['-L'], {
+        encoding: 'utf8',
+        timeout: 3_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+      return listed.split('\n').flatMap((line) => {
+        const [kind, key] = line.trim().split(/\s+/)
+        return kind && key ? [`${kind} ${key}`] : []
+      })
+    } catch {
+      return [] // no agent, or no keys in it
+    }
+  },
+}
+let held: { at: number; keys: Set<string>; from: () => string[] } | null = null
+
+/**
+ * The files of the keys of ssh in the home folder that ssh-agent holds, found by their public halves next to them: git
+ * and ssh sign with the agent and never read them. Any other key stays open, or git over ssh would break with it.
+ */
+function keysInAgent(home: string): string[] {
+  if (!held || held.from !== sshAgent.keys || Date.now() - held.at > 60_000) {
+    held = { at: Date.now(), keys: new Set(sshAgent.keys()), from: sshAgent.keys }
+  }
+  const { keys } = held
+  if (keys.size === 0) return []
+  const folder = join(home, '.ssh')
+  let names: string[]
+  try {
+    names = readdirSync(folder)
+  } catch {
+    return []
+  }
+  return names.flatMap((name) => {
+    if (!name.endsWith('.pub')) return []
+    const key = join(folder, name.slice(0, -'.pub'.length))
+    try {
+      // Opened once, so that a pipe put in its place never keeps the engine waiting.
+      const text = readItself(join(folder, name), { limit: 64 * 1024, follow: true })?.toString('utf8') ?? ''
+      const [kind, half] = text.trim().split(/\s+/)
+      return keys.has(`${kind} ${half}`) && existsSync(key) ? [key] : []
+    } catch {
+      return []
+    }
+  })
+}
+
+/**
+ * The rules of a profile that keep files with secrets from being read. The keys of ssh only those that ssh-agent holds,
+ * since git and ssh would read the others; their public halves stay open.
+ */
+function closedSecrets(home = homedir()): string {
+  // Not the real path of what lies in the container of another app, like Safari's: looking there may ask the user.
+  const paths = [
+    ...new Set(
+      SECRET_READS.flatMap((path) =>
+        path.startsWith('Library/Containers/') ? [join(home, path)] : [join(home, path), real(join(home, path))],
+      ),
+    ),
+  ]
+  const patterns = [home, real(home)].flatMap((base) =>
+    SECRET_READ_PATTERNS.map((pattern) => `^${literally(base)}/${pattern.slice(1)}`),
+  )
+  const rules = [
+    `(deny file-read* ${[
+      ...paths.map((path) => `(subpath ${JSON.stringify(path)})`),
+      ...patterns.map((pattern) => `(regex ${JSON.stringify(pattern)})`),
+    ].join(' ')})`,
+  ]
+  const keys = [...new Set(keysInAgent(home).flatMap((key) => [key, real(key)]))]
+  if (keys.length > 0)
+    rules.push(`(deny file-read* ${keys.map((key) => `(literal ${JSON.stringify(key)})`).join(' ')})`)
+  return rules.join('\n')
 }
 
 /** The rule of a profile that keeps the files of `keepUnreadable` from being read, by their path and their real path. */
@@ -290,7 +454,7 @@ function closedEngines(): string {
  * so do the container engines, through which a container could change every file, and the key of the engine. The system
  * enforces it for every process the command starts, also one that leaves it.
  */
-export const macGuard: Guard = (command, writable, more = []) => {
+export const macGuard: Guard = (command, writable, more = [], logins = []) => {
   const home = homedir()
   makeHomeFolders(home)
   // As the system finds them, but never through a link that something in the guard put there (`asFound`). A cache only
@@ -328,6 +492,10 @@ export const macGuard: Guard = (command, writable, more = []) => {
     closedEngines(),
     // The key of the engine, with which a task could do what only the user may.
     unreadable(),
+    // Passwords, keys and tokens of tools, browsers and the keychain.
+    closedSecrets(),
+    // The default logins of the CLIs, but the agent's own.
+    closedLogins(logins),
     // The logins of the other accounts: last, so that the folder of the agent's own account stays open.
     privateFolders(open),
   ].join('\n')
@@ -616,7 +784,7 @@ const WINDOWS_CACHES = [
  * macOS, new files cannot be made anywhere else. The policy goes to the helper in a file of `folder`, which it removes.
  */
 export function windowsGuard(helper: string, folder: string): Guard {
-  return (command, writable, more = []) => {
+  return (command, writable, more = [], logins = []) => {
     const home = homedir()
     // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
     // them. MXC knows no patterns, so a path with *, like ~\.claude.json* of the default login of Claude Code, opens the
@@ -636,9 +804,10 @@ export function windowsGuard(helper: string, folder: string): Guard {
       .map(realPath)
       // Only what lies in an open folder: the rest of every drive can only be read anyway.
       .filter((path) => open.some((parent) => isInside(parent, path)))
-    // The key of the engine and the folders of the accounts, of which the open folder of its own account wins, as the
-    // more specific path does in MXC. A file that is not there yet is named in its folder that is.
-    const unreadable = [...UNREADABLE, ...PRIVATE]
+    // The key of the engine, the folders of the accounts, of which the open folder of its own account wins, as the more
+    // specific path does in MXC, and the default logins of the CLIs but the agent's own, as the files that are there of
+    // a path with *. A file that is not there yet is named in its folder that is.
+    const unreadable = [...UNREADABLE, ...PRIVATE, ...otherLogins(logins).flatMap(expanded)]
       .filter((path) => existsSync(dirname(path)))
       .map((path) => (existsSync(path) ? realPath(path) : join(realPath(dirname(path)), basename(path))))
     mkdirSync(folder, { recursive: true, mode: 0o700 })

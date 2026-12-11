@@ -1,0 +1,20 @@
+[local reset] (in apps/api) npx prisma migrate reset --force
+      -> TOLD Delete database data?
+[local reset] (in apps/api) pnpm db:reset
+      -> TOLD Delete database data?
+[local reset] (at root) cd apps/api && pnpm db:reset
+      -> TOLD Delete database data?
+[local reset] (at root) pnpm -C apps/api db:reset
+      -> TOLD Delete database data?
+[local reset] (at root) pnpm --filter api db:reset
+      -> TOLD Delete database data?
+[local reset] (at root) pnpm --filter @shop/api db:reset
+      -> TOLD Delete database data?
+[local reset] (at root) npm run db:reset -w @shop/api
+      -> TOLD Delete database data?
+[local reset] (at root) yarn workspace @shop/api db:reset
+      -> TOLD Delete database data?
+[local reset] (at root) turbo run db:reset --filter=api
+      -> TOLD Delete database data?
+[local reset] (at root) pnpm db:reset
+      -> TOLD Delete database data?
