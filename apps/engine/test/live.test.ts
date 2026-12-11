@@ -782,7 +782,10 @@ test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'
     // In this process, so that it decides without 20 answers to learn from first.
     const guard = hostGuard()
     const adapters = {
-      claude: new ClaudeAdapter({ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') }),
+      claude: new ClaudeAdapter({
+        ...{ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') },
+        checkDir: join(dataDir, 'cli'),
+      }),
       codex: new CodexAdapter({ guard }),
       antigravity: new AntigravityAdapter({ guard, rootDir: join(dataDir, 'antigravity') }),
       echo: echoAdapter(),

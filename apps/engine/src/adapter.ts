@@ -141,6 +141,12 @@ export interface AgentAdapter {
   installer?(): string[] | null
   /** Uses this program as the CLI from now on. `null` looks for it again. */
   useCli?(path: string | null): void
+  /**
+   * What in the CLI's own folder of the user, that of its first login, would start programs or give it instructions later,
+   * outside the guard, like its settings with their hooks and servers. Nothing in a turn of any account may make or change
+   * them: the user's own CLI in a terminal reads them too (H2, the review of 2026-12-11).
+   */
+  userSettings?(): string[]
   /** The chats the CLI keeps for a login, as far as it shows them. Only reads. */
   chats?(account: Account): Promise<CliChat[]>
   /** Gets a chat of the CLI ready to be continued by a turn in `cwd`. The chat itself stays where it is. */
