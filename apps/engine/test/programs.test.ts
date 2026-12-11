@@ -100,8 +100,11 @@ const PROGRAM_NAMES = new Set([
   ...['pwsh', 'winget', 'gh'],
 ])
 
-/** The files that read the commands of agents, to ask about them, with the names of programs in them: they start none. */
-const READS_COMMANDS = new Set(['policy.ts', 'shell.ts'])
+/**
+ * The files that read the commands of agents, to ask about them or to show in Vecdo what one would open in another app
+ * (`open-here.ts`), with the names of programs in them: they start none.
+ */
+const READS_COMMANDS = new Set(['open-here.ts', 'policy.ts', 'shell.ts'])
 
 test('the engine starts no program by its name, only by a whole path', () => {
   const problems: string[] = []
