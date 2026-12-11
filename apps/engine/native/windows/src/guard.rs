@@ -22,7 +22,7 @@ const _: () = assert!(
 );
 
 /// What the engine allows a program, written to a file for `run --guard`.
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct Policy {
     /// Folders and files that may be changed, created and deleted.
     pub writable: Vec<String>,
@@ -32,6 +32,16 @@ pub struct Policy {
     /// A writable folder inside one of them stays open, as the more specific path wins in MXC.
     #[serde(default)]
     pub unreadable: Vec<String>,
+    #[serde(default)]
+    pub no_registry_read: bool,
+    #[serde(default)]
+    pub no_loopback: bool,
+    #[serde(default)]
+    pub no_egress: bool,
+    #[serde(default)]
+    pub no_drives: bool,
+    #[serde(default)]
+    pub readonly_override: Vec<String>,
 }
 
 /// The roots of the drives of this computer that are not removable or of the network, which the program may read.
@@ -50,8 +60,14 @@ fn local_drives() -> Vec<String> {
 /// A container for `command`, with the environment of this helper, which the engine chose.
 fn request(command: String, policy: &Policy) -> ContainerRequest {
     let mut container = ProcessContainerConfig::default();
-    container.capabilities = vec!["registryRead".into()];
-    let mut readonly = local_drives();
+    if !policy.no_registry_read {
+        container.capabilities = vec!["registryRead".into()];
+    }
+    let mut readonly = if policy.no_drives {
+        policy.readonly_override.clone()
+    } else {
+        local_drives()
+    };
     readonly.extend(policy.closed.iter().cloned());
     let mut request = ContainerRequest::new(command);
     request.filesystem = Some(FilesystemPolicy {
@@ -61,11 +77,14 @@ fn request(command: String, policy: &Policy) -> ContainerRequest {
         ..Default::default()
     });
     request.network = Some(NetworkPolicy {
-        egress: Some(NetworkEgressPolicy { default: Some(NetworkAction::Allow), ..Default::default() }),
+        egress: Some(NetworkEgressPolicy {
+            default: Some(if policy.no_egress { NetworkAction::Deny } else { NetworkAction::Allow }),
+            ..Default::default()
+        }),
         // The hub of Vecdo and the servers of the project on this computer, which ask for their token anyway.
         ingress: Some(NetworkIngressPolicy {
             default: Some(NetworkAction::Deny),
-            host_loopback: Some(NetworkAction::Allow),
+            host_loopback: Some(if policy.no_loopback { NetworkAction::Deny } else { NetworkAction::Allow }),
         }),
         ..Default::default()
     });
@@ -93,6 +112,11 @@ pub fn run(command: String, policy: &Policy) -> Result<u32, String> {
     }
 }
 
+pub fn probe_json() -> Result<String, String> {
+    let facts = v1::probe(None).map_err(|error| error.to_string())?;
+    serde_json::to_string(&facts).map_err(|error| error.to_string())
+}
+
 /// Whether this Windows has the guard: what MXC says about itself, and a program that really starts in it, because a
 /// computer can say yes and still fail to start one.
 pub fn check() -> Result<(), String> {
@@ -110,9 +134,8 @@ pub fn check() -> Result<(), String> {
     let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
     let denied = std::env::temp_dir().join("vecdo-guard-check-denied");
     let policy = Policy {
-        writable: Vec::new(),
-        closed: Vec::new(),
         unreadable: vec![denied.to_string_lossy().into_owned()],
+        ..Default::default()
     };
     match run(format!("\"{system}\\System32\\cmd.exe\" /d /c exit 0"), &policy)? {
         0 => Ok(()),

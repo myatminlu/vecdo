@@ -65,6 +65,13 @@ fn main() {
             Ok(()) => exit(0),
             Err(why) => fail(&why),
         },
+        ["guard-probe"] => match guard::probe_json() {
+            Ok(json) => {
+                println!("{json}");
+                exit(0);
+            }
+            Err(why) => fail(&why),
+        },
         ["run", "--", ..] if arguments.len() > 2 => run(command_line(&arguments[2..])),
         ["awake"] => awake(),
         ["secret", "get", name] => secret_get(name),
