@@ -512,7 +512,7 @@ function withCalls<T>(placed: Placed[], judge: (each: <U>(call: Call, run: () =>
     const line = at.line ?? ''
     if (context.lines.has(line)) continue
     context.lines.add(line)
-    context.home ||= SETS_HOME.test(line)
+    context.home ||= touches('HOME', line)
   }
   try {
     return judge((call, run) => {
@@ -1796,20 +1796,23 @@ const TOOL_FOLDERS = [
  * Whether a value of PATH adds only folders of tools to the PATH that was, like "$PYENV_ROOT/bin:$PATH" with
  * PYENV_ROOT="$HOME/.pyenv" in the line: a folder of the task or a temporary one, an empty part, which is the folder
  * of the call, and one that Vecdo cannot tell, like ./bin, $PWD/bin or "$(pyenv root)/shims", may hold a program with
- * the name of a tool.
+ * the name of a tool. `homeSet`: a line changed HOME, so that ~ and $HOME are not the home folder.
  */
-function onlyToolsOnPath(value: string, line: string): boolean {
+function onlyToolsOnPath(value: string, line: string, homeSet: boolean): boolean {
   const home = homedir()
   return value.split(':').every((entry) => {
     if (/^\$(PATH|\{PATH\})$/.test(entry)) return true
-    // A variable of the line by its last value, like PYENV_ROOT of PYENV_ROOT="$HOME/.pyenv"; HOME is the home folder.
+    // A variable of the line by its last value, like PYENV_ROOT of PYENV_ROOT="$HOME/.pyenv", unless the line sets it
+    // otherwise too, like read PYENV_ROOT; HOME is the home folder.
     const word = entry
       .replace(/^\$(?:\{(\w+)\}|(\w+))/, (whole, braced?: string, bare?: string) => {
         const name = braced ?? bare ?? ''
-        return name === 'HOME' ? '~' : (valuesOf(name, line).at(-1) ?? whole)
+        if (name === 'HOME') return homeSet ? whole : '~'
+        return setsOtherwise(name, line) ? whole : (valuesOf(name, line).at(-1) ?? whole)
       })
-      .replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, '~')
+      .replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, (whole) => (homeSet ? whole : '~'))
       .replace(/(.)\/+$/, '$1')
+    if (homeSet && word.startsWith('~')) return false
     const short = word === home || word.startsWith(`${home}/`) ? `~${word.slice(home.length)}` : word
     return !/[$`]/.test(short) && TOOL_FOLDERS.some((folder) => folder.test(short))
   })
@@ -1817,40 +1820,64 @@ function onlyToolsOnPath(value: string, line: string): boolean {
 
 /**
  * Whether a line may change what the name of a program runs, like pyenv of eval "$(pyenv init -)": it puts on PATH a
- * folder that is not one of a tool, like PATH=./bin:$PATH, adds to PATH, sets path or fpath of zsh, uses hash -p or
- * autoload, or defines an alias or a function, like pyenv() { … }. Then what the program prints may be anything.
+ * folder that is not one of a tool, like PATH=./bin:$PATH, sets PATH otherwise, like PATH+=…, read PATH or
+ * for PATH in …, sets path or fpath of zsh, also as for path in …, uses hash -p or autoload, or defines an alias or a
+ * function, like pyenv() { … }. Then what the program prints may be anything.
  */
-function renamesPrograms(line: string): boolean {
-  if (valuesOf('PATH', line).some((value) => !onlyToolsOnPath(value, line))) return true
+function renamesPrograms(line: string, homeSet: boolean): boolean {
+  if (valuesOf('PATH', line).some((value) => !onlyToolsOnPath(value, line, homeSet))) return true
+  if (setsOtherwise('PATH', line) || /(?:^|[\s;&|(])f?path(?=$|[\s;&|)=+[])/.test(line)) return true
   return /(?:^|[^\w$])(?:PATH\s*\+=|f?path(?:\[[^\]]*\])?\s*\+?=)|\bhash\s+(?:-\w+\s+)*-\w*p|\bautoload\b|\balias\s+(?:-\w+\s+)*[\w.:-]+=|(?:^|[\s;&|({])function\s+[\w.:-]+|[\w.:-]+\s*\(\s*\)/.test(
     line,
   )
 }
 
-/** Whether the line of a call, or one that is judged with it, may change what the name of a program runs. */
-function renamesAt(at: Place): boolean {
-  return [at.line ?? '', ...(judging?.lines ?? [])].some(renamesPrograms)
+/** Whether a line, or one that is judged with it, may change what the name of a program runs. */
+function renamesIn(lines: readonly string[]): boolean {
+  const homeSet = judging?.home ?? lines.some((line) => touches('HOME', line))
+  return lines.some((line) => renamesPrograms(line, homeSet))
 }
 
-/** A line that sets HOME, like HOME=/tmp/x, export HOME=… or $env:HOME = …, after which ~ is another folder. */
-const SETS_HOME = /(?:^|[^\w$])HOME\s*\+?=/
+/** Whether the line of a call, or one that is judged with it, may change what the name of a program runs. */
+function renamesAt(at: Place): boolean {
+  return renamesIn([at.line ?? '', ...(judging?.lines ?? [])])
+}
 
 /**
- * Whether the line of a call, or one that is judged with it, like the line that runs its script, sets HOME: then ~ and
- * $HOME are not the home folder that Vecdo reads, so their scripts are not known, as setting HOME before source ~/.zshrc
- * showed.
+ * Whether the line of a call, or one that is judged with it, like the line that runs its script, sets HOME, like
+ * HOME=/tmp/x, for HOME in …, read HOME or $env:HOME = …: then ~ and $HOME are not the home folder that Vecdo reads, so
+ * their scripts are not known, as setting HOME before source ~/.zshrc showed.
  */
 function setsHome(at: Place): boolean {
-  return judging?.home ?? SETS_HOME.test(at.line ?? '')
+  return judging?.home ?? touches('HOME', at.line ?? '')
+}
+
+/**
+ * Whether a line names a variable otherwise than by reading it as $X, ${X} or ${X:-…}: by setting it, like X=…, X+=…,
+ * X[0]=…, read X, for X in …, printf -v X, ${X:=…}, unset X or a nameref to it, or in a text. Then its value in the line
+ * is not known from outside it, as for HOME in /tmp/x; do . ~/.zshrc; done showed.
+ */
+function touches(name: string, line: string): boolean {
+  const reads = new RegExp(`\\$(?:${name}|\\{${name}(?!:?=))(?!\\w)`, 'g')
+  return new RegExp(`(?:^|[^\\w$])${name}(?!\\w)`).test(line.replace(reads, ''))
+}
+
+/** The assignments of a variable that `valuesOf` reads, like NVM_DIR="$HOME/.nvm" or export ZSH=…. */
+function assignmentsOf(name: string): RegExp {
+  return new RegExp(
+    `(?:^|[\\s;&|(])(?:(?:export|declare|typeset|local|readonly)(?:\\s+-\\w+)*\\s+)?${name}=("([^"]*)"|'([^']*)'|([^\\s;&|]*))`,
+    'g',
+  )
 }
 
 /** The values that a line gives a variable, like NVM_DIR="$HOME/.nvm" or export ZSH=…, in their order. */
 function valuesOf(name: string, line: string): string[] {
-  const assignment = new RegExp(
-    `(?:^|[\\s;&|(])(?:(?:export|declare|typeset|local|readonly)(?:\\s+-\\w+)*\\s+)?${name}=("([^"]*)"|'([^']*)'|([^\\s;&|]*))`,
-    'g',
-  )
-  return [...line.matchAll(assignment)].map((match) => match[2] ?? match[3] ?? match[4] ?? '')
+  return [...line.matchAll(assignmentsOf(name))].map((match) => match[2] ?? match[3] ?? match[4] ?? '')
+}
+
+/** Whether a line sets a variable otherwise than `valuesOf` reads, like X+=…, read X or for X in …, see `touches`. */
+function setsOtherwise(name: string, line: string): boolean {
+  return touches(name, line.replace(assignmentsOf(name), ' '))
 }
 
 /**
@@ -1872,10 +1899,11 @@ function setsUpShell(file: string, at: Place): boolean {
   if (variable && SETUP_VARIABLES.includes(variable)) {
     // A variable that the line sets counts by its value, like NVM_DIR="$HOME/.nvm" before . "$NVM_DIR/nvm.sh"; one that
     // a line around it sets, like NVM_DIR=/tmp/x before sh -c '. "$NVM_DIR/nvm.sh"', is not known.
+    // Set otherwise, like read NVM_DIR, NVM_DIR+=… or for NVM_DIR in …, it is not known.
+    if (setsOtherwise(variable, line)) return false
     const value = valuesOf(variable, line).at(-1)
     if (value !== undefined) word = `${value.replace(/^\$\{(\w+)\}/, '$$$1')}${word.slice(variable.length + 1)}`
-    else if ([...(judging?.lines ?? [])].some((other) => other !== line && valuesOf(variable, other).length > 0))
-      return false
+    else if ([...(judging?.lines ?? [])].some((other) => other !== line && touches(variable, other))) return false
   }
   word = word.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, '~')
   const home = homedir()
@@ -1905,7 +1933,7 @@ function setsUpShell(file: string, at: Place): boolean {
  */
 function printsSetup(text: string, line: string): boolean {
   // Not after the line, or one judged with it, changed what the name of the tool runs, like PATH=./bin:$PATH before it.
-  if ([line, ...(judging?.lines ?? [])].some(renamesPrograms)) return false
+  if (renamesIn([line, ...(judging?.lines ?? [])])) return false
   const printed =
     text === '$()'
       ? [...line.matchAll(/\beval\s+\$\(([^()]*)\)/g)].map((match) => match[1]?.trim() ?? '')

@@ -225,6 +225,13 @@ test('after a line changes what the name of a tool runs, what it prints is not k
     'function pyenv { echo "git push --force origin main"; }; eval "$(pyenv init -)"',
     'alias pyenv=./bin/pyenv\neval "$(pyenv init -)"',
     'hash -p ./bin/pyenv pyenv; eval "$(pyenv init -)"',
+    // PATH, the path of zsh, HOME or a variable of a folder set otherwise than by NAME=…, which bash and zsh also do.
+    'read PATH <<< "./bin:$PATH"; eval "$(pyenv init -)"',
+    'for PATH in ./bin; do eval "$(pyenv init -)"; done',
+    'PATH[0]=./bin; eval "$(pyenv init -)"',
+    'for path in ./bin; do eval "$(pyenv init -)"; done',
+    'for HOME in /tmp/x; do export PATH="$HOME/.pyenv/bin:$PATH"; eval "$(pyenv init -)"; done',
+    'PYENV_ROOT="$HOME/.pyenv"; read PYENV_ROOT <<< ./bin; export PATH="$PYENV_ROOT/bin:$PATH"; eval "$(pyenv init -)"',
   ]) {
     expect(titles(command, task), command).toContain(UNREADABLE)
     expect(forReadOnlyTurns(command, task), command).toBe(false)
@@ -236,6 +243,8 @@ test('after a line changes what the name of a tool runs, what it prints is not k
     'export PYENV_ROOT="$HOME/.pyenv" && export PATH="$PYENV_ROOT/bin:$PATH" && eval "$(pyenv init -)"',
     'export PATH="/opt/homebrew/bin:$PATH" && eval "$(brew shellenv)"',
     'export PATH="$HOME/.cargo/bin:$PATH" && source ~/.cargo/env',
+    'eval "$(pyenv init --path)"',
+    'export PYENV_ROOT="$HOME/.pyenv"; [[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"; eval "$(pyenv init -)"',
   ]) {
     expect(titles(command, task), command).toEqual([])
   }
@@ -245,4 +254,32 @@ test('after a line changes what the name of a tool runs, what it prints is not k
       task,
     ),
   ).toBe(true)
+})
+
+test('a line that sets HOME or the variable of a setup file otherwise than by NAME=…, as bash and zsh do, makes it not known', () => {
+  const task = temporaryFolder()
+  for (const command of [
+    'for HOME in /tmp/x; do . ~/.zshrc; done',
+    'read HOME <<< /tmp/x; . ~/.zshrc',
+    'HOME[0]=/tmp/x; . ~/.zshrc',
+    'printf -v HOME %s /tmp/x; source $HOME/.zshrc',
+    'NVM_DIR[0]=/tmp/x; . "$NVM_DIR/nvm.sh"',
+    'NVM_DIR+=/x; . "$NVM_DIR/nvm.sh"',
+    'read NVM_DIR <<< /tmp/x; . "$NVM_DIR/nvm.sh"',
+    `: \${NVM_DIR:=/tmp/x}; . "$NVM_DIR/nvm.sh"`,
+    `for NVM_DIR in /tmp/x; do . "\${NVM_DIR}/nvm.sh"; done`,
+    `NVM_DIR=/tmp/x bash -c '. "$NVM_DIR/nvm.sh"'`,
+  ]) {
+    expect(titles(command, task), command).toContain(UNREADABLE)
+    expect(titles(command, task, 'full'), command).toContain(UNREADABLE)
+    expect(forReadOnlyTurns(command, task), command).toBe(false)
+  }
+  // Reading them, also with a default, changes nothing.
+  for (const command of [
+    'export NVM_DIR="$HOME/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && \\. "$NVM_DIR/nvm.sh"',
+    `[ -s "\${NVM_DIR:-$HOME/.nvm}/nvm.sh" ] && . "$NVM_DIR/nvm.sh"`,
+    'echo "$HOME" && source ~/.zshrc',
+  ]) {
+    expect(titles(command, task), command).toEqual([])
+  }
 })

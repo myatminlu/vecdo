@@ -411,6 +411,18 @@ test('a variable set before a program, also X+=1 and a[0]=1, hides nothing of th
   expect(titles('FOO+=1 rm -rf ~/Documents', task, 'full')).toContain('Delete files?')
   expect(titles("X+=1 psql -h db.example.com -c 'DROP TABLE users'", task)).toContain('Delete database data?')
   expect(forReadOnlyTurns('X+=1 ssh prod uptime', task)).toBe(false)
+  // env sets every word with = before the program, also those that sh would take for the program.
+  for (const command of [
+    'env foo.bar=1 git push --force origin main',
+    "env 'a b=1' git push --force origin main",
+    'nohup env X.Y=1 git push --force origin main',
+    'env -u FOO X+=1 git push --force origin main',
+  ]) {
+    expect(titles(command, task), command).toEqual([PUSH])
+    expect(forReadOnlyTurns(command, task), command).toBe(false)
+  }
+  expect(titles("env foo.bar=1 psql -h db.example.com -c 'DROP TABLE users'", task)).toContain('Delete database data?')
+  expect(titles('env NODE_ENV=test npm test', task)).toEqual([])
 })
 
 test('B1: a redirect to a place that Vecdo cannot tell, which names the script, like "$PWD/x.sh", makes it not known', () => {

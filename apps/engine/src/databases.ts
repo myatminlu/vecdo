@@ -932,7 +932,8 @@ export function withoutWrappers(words: readonly string[]): {
       else if (next === '--') {
         i++
         break
-      } else if (program === 'env' && /^\w+=/.test(next)) {
+      } else if (program === 'env' && next.includes('=')) {
+        // env sets every word with = before the program, also X+=1, a[0]=1 or foo.bar=1, which sh would not.
         const [name = '', ...value] = next.split('=')
         env[name] = value.join('=')
         i++
@@ -1316,7 +1317,7 @@ const COPIES = new Set(['cp', 'mv', 'ln', 'tee', 'install', 'rsync', 'ditto'])
  */
 export function changesEnv(call: Call): boolean {
   const { words } = call
-  if (words.length > 0 && words.every((word) => /^\w+=/.test(word))) return true
+  if (words.length > 0 && words.every((word) => ASSIGNMENT.test(word))) return true
   const { start } = withoutWrappers(words)
   const program = programOf(words[start] ?? '').toLowerCase()
   const rest = words.slice(start + 1)
