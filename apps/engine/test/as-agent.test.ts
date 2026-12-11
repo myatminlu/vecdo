@@ -496,6 +496,32 @@ notOnWindows(
   },
 )
 
+test('paths as long as an agent may name them are looked at in goes that fit a command line of Windows, in their order', async () => {
+  const { work, into } = places()
+  writeFileSync(join(into, 'report.txt'), 'made by the agent')
+  // Nearly as long as a path may be on macOS, each compared with a file that is as far away.
+  const deep = (root: string, name: string) => join(root, ...Array(150).fill('deep'), name)
+  const asked = Array.from({ length: 40 }, (_, n) =>
+    n % 13 === 0
+      ? { path: join(work, 'report.txt'), like: join(into, 'report.txt') }
+      : { path: deep(work, `${n}.txt`), like: deep(into, `${n}.txt`) },
+  )
+  // A guard that lets everything through, and notes what it is asked to run.
+  const goes: string[][] = []
+  const guard: Guard = (command) => {
+    goes.push(command)
+    return command
+  }
+  const seen = await lookAsAgent(guard, asked, 1024)
+  expect(seen.map(({ kind }) => kind)).toEqual(asked.map((_, n) => (n % 13 === 0 ? 'file' : 'missing')))
+  expect(seen.filter(({ kind }) => kind === 'file')).toMatchObject(Array(4).fill({ size: 17, same: true }))
+  // All of them at once would not fit in the 32 767 letters of a command line of Windows, where the whole look would
+  // fail then. Each go fits, with room for what the guard puts in front.
+  expect(asked.reduce((all, { path, like }) => all + path.length + like.length, 0)).toBeGreaterThan(32_767)
+  expect(goes.length).toBeGreaterThan(1)
+  for (const command of goes) expect(command.join(' ').length).toBeLessThan(24_000)
+})
+
 test('a path of another computer is not even looked at', async () => {
   for (const path of ['\\\\server\\share\\report.txt', '//server/share/report.txt', '  \\\\?\\UNC\\server\\x'])
     expect(isElsewhere(path), path).toBe(true)

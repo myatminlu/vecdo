@@ -126,6 +126,44 @@ test('what the agent handed over is printed under its status, with whole paths a
   expect(out.indexOf('! PR #12')).toBeLessThan(out.indexOf('↧ Files and links'))
 })
 
+test('a status that only hands over prints its list, and no empty line in the place of its points', () => {
+  const only = `It is ready.\n\n\`\`\`vecdo-status\n${JSON.stringify({ deliver: ['report.pdf'] })}\n\`\`\`\n`
+  const items = [{ kind: 'link' as const, url: 'https://github.com/acme/shop/pull/31', title: null }]
+  const written: string[] = []
+  const log = vi.spyOn(console, 'log').mockImplementation((...words: unknown[]) => {
+    written.push(`${words.join(' ')}\n`)
+  })
+  const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  try {
+    const printer = new Printer([])
+    printer.show(event(1, { type: 'text.delta', text: only }))
+    printer.show(event(2, { type: 'delivered', title: null, items }))
+    printer.show(event(3, { type: 'turn.finished' }))
+  } finally {
+    write.mockRestore()
+    log.mockRestore()
+  }
+  const out = written.join('').replace(ANSI, '')
+  // The words and the list, with none of its JSON, and no line more between them than the words end with.
+  expect(out).toContain('↧ Files and links\n  ↧ https://github.com/acme/shop/pull/31')
+  expect(out).not.toContain('deliver')
+  expect(out).not.toContain('\n\n\n\n')
+
+  // The same on the screen: the words, and no line of a status under them.
+  const screen = new Screen()
+  screen.show(event(1, { type: 'text.delta', text: only }))
+  screen.show(event(2, { type: 'delivered', title: null, items }))
+  screen.show(event(3, { type: 'turn.finished' }))
+  const lines = screen.render(80).map((line) => line.replace(ANSI, '').trimEnd())
+  const words = lines.findIndex((line) => line.includes('It is ready.'))
+  const list = lines.findIndex((line) => line.includes('↧ Files and links'))
+  expect(lines.slice(words + 1, list).filter((line) => line !== '')).toEqual([])
+  expect(list - words).toBeLessThanOrEqual(2)
+})
+
 test('a point the user decides shows its options with the recommended one, and how to sign in', () => {
   const text = statusText(
     [

@@ -279,8 +279,13 @@ export interface Asked {
   like?: string | null
 }
 
-/** So many paths are looked at in one go: more would not fit in the command line of Windows. */
+/**
+ * So many paths are looked at in one go, and so many letters of them and of the files that they are compared with: the
+ * command line of Windows holds 32 767 letters, with the script and the guard, and a path that an agent names may have
+ * 2 000.
+ */
 const LOOKED_AT_ONCE = 32
+const LOOKED_LETTERS = 16_000
 
 /**
  * Looks at paths that an agent named without touching them in the engine: in the data guard, as the agent could see
@@ -293,9 +298,26 @@ const LOOKED_AT_ONCE = 32
  */
 export async function lookAsAgent(guard: Guard | null, asked: Asked[], most: number): Promise<Seen[]> {
   const seen: Seen[] = []
-  for (let at = 0; at < asked.length; at += LOOKED_AT_ONCE)
-    seen.push(...(await lookedAt(guard, asked.slice(at, at + LOOKED_AT_ONCE), most)))
+  for (const some of inGoes(asked)) seen.push(...(await lookedAt(guard, some, most)))
   return seen
+}
+
+/** The paths in the goes in which they are looked at, in their order: each fits in one command line. */
+function inGoes(asked: Asked[]): Asked[][] {
+  const goes: Asked[][] = []
+  let letters = 0
+  for (const one of asked) {
+    const more = one.path.length + (one.like?.length ?? 0)
+    const go = goes.at(-1)
+    if (go && go.length < LOOKED_AT_ONCE && letters + more <= LOOKED_LETTERS) {
+      go.push(one)
+      letters += more
+    } else {
+      goes.push([one])
+      letters = more
+    }
+  }
+  return goes
 }
 
 async function lookedAt(guard: Guard | null, asked: Asked[], most: number): Promise<Seen[]> {

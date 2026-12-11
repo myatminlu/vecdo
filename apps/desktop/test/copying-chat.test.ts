@@ -1169,12 +1169,19 @@ test('Copy at the end of a turn has what the answer handed over, in its status o
   const odd = handedOverOf('*Files* [v2]', [
     { kind: 'file', file: GUIDE, from: '/work/my_app/`out`/_draft_.pdf', title: 'The **final** one' },
     { kind: 'missing', named: '[gone](x).pdf', title: null },
+    // Nor does a title become a heading, a point of its own, struck words or a sign of HTML.
+    { kind: 'link', url: 'https://example.com/a', title: '# Results of #31' },
+    { kind: 'link', url: 'https://example.com/b', title: '1. First ~~old~~ &lt;b&gt;' },
+    { kind: 'link', url: 'https://example.com/c', title: '- R&D, 1.5 times - faster' },
   ])
   expect((await copyOf([{ type: 'delivered', key: 'd2', handedOver: odd }, worked])).markdown).toBe(
     [
       '**\\*Files\\* \\[v2\\]**',
       '- The \\*\\*final\\*\\* one: `` /work/my_app/`out`/_draft_.pdf ``',
       '- \\[gone\\](x).pdf (not found)',
+      '- \\# Results of #31: <https://example.com/a>',
+      '- 1\\. First \\~\\~old\\~\\~ \\&lt;b\\&gt;: <https://example.com/b>',
+      '- \\- R\\&D, 1.5 times - faster: <https://example.com/c>',
     ].join('\n'),
   )
   vi.unstubAllGlobals()

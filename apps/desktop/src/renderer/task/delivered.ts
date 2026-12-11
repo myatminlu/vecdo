@@ -35,8 +35,16 @@ export const titleOf = ({ title }: Pick<HandedOver, 'title'>) => title ?? DELIVE
 export const markdownOfHandedOver = (handedOver: HandedOver): string =>
   [`**${asWords(titleOf(handedOver))}**`, ...handedOver.items.map((item) => `- ${markdownOf(item)}`)].join('\n')
 
-/** Words of an agent as Markdown shows them as they are, like a title with a star or a bracket in it. */
-const asWords = (text: string) => text.replace(/[\\`*_[\]<>]/g, '\\$&')
+/**
+ * Words of an agent as Markdown shows them as they are, like a title with a star or a bracket in it, or one that
+ * begins like a heading or a point of its own.
+ */
+const asWords = (text: string) =>
+  text
+    .replace(/[\\`*_[\]<>~&]/g, '\\$&')
+    .replace(/^(\s*)(#+|[-+](?=\s)|\d+(?=[.)]\s))/, (_all, space: string, mark: string) =>
+      /\d/.test(mark) ? `${space}${mark}\\` : `${space}\\${mark}`,
+    )
 
 /** A path as Markdown shows it as it is, whatever is in its name. */
 const asCode = (text: string) => (text.includes('`') ? `\`\` ${text} \`\`` : `\`${text}\``)

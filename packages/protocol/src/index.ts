@@ -249,7 +249,6 @@ export const DeciderMerge = z.object({
 })
 export type DeciderMerge = z.infer<typeof DeciderMerge>
 
-/** Agent events plus the ones only the engine writes. */
 /**
  * One thing that an agent handed over at the end of an answer, as the engine found it on this computer: nothing of it
  * is taken from the words of the agent alone.
@@ -288,6 +287,7 @@ export const Delivered = z.discriminatedUnion('kind', [
 ])
 export type Delivered = z.infer<typeof Delivered>
 
+/** Agent events plus the ones only the engine writes. */
 export const TurnEvent = z.discriminatedUnion('type', [
   ...AgentEvent.options,
   z.object({
