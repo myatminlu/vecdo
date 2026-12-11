@@ -39,6 +39,7 @@ import {
   nameOf,
   type Part,
   partsOf,
+  SECRET_SAYS_SHORT,
   textOf,
   thumbOf,
 } from './chips.ts'
@@ -68,7 +69,7 @@ export const CHIP_LOOK: ChipLook = {
 
 /** What a chip says besides its name: the size of a file, what is in a folder. */
 function detailOf(chip: Chip): string | null {
-  if (chip.k === 'secret') return 'A secret: only the agent of this task reads it'
+  if (chip.k === 'secret') return SECRET_SAYS_SHORT
   if (chip.k === 'file') {
     const kept = keptFile(chip.id)
     return kept ? sizeOf(kept.size) : null
@@ -767,8 +768,13 @@ export function Composer({
           sections={[
             {
               key: 'chip',
+              // A secret by its name, like in the chat, and never by where its file is.
               heading: [
-                chipMenu.chip.k === 'file' ? chipMenu.chip.name : homeShort(chipMenu.chip.path),
+                chipMenu.chip.k === 'file'
+                  ? chipMenu.chip.name
+                  : chipMenu.chip.k === 'secret'
+                    ? `🔑 ${chipMenu.chip.name}`
+                    : homeShort(chipMenu.chip.path),
                 detailOf(chipMenu.chip),
               ]
                 .filter(Boolean)

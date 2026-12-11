@@ -5,7 +5,14 @@ import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconHide from '../assets/icon-hide.svg'
 import iconShow from '../assets/icon-show.svg'
 import chipStyles from '../composer/Chip.module.css'
-import { type Chip, pathOfSecret, plainOf, chipOf as wholeChip } from '../composer/chips.ts'
+import {
+  type Chip,
+  pathOfSecret,
+  plainOf,
+  SECRET_SAYS,
+  SECRET_SAYS_SHORT,
+  chipOf as wholeChip,
+} from '../composer/chips.ts'
 import { shortName } from '../composer/editor.ts'
 import { bridge } from '../engine.ts'
 import { Menu } from '../parts/Menu.tsx'
@@ -167,7 +174,7 @@ function SecretMenu({
       ? `${secret.value} · hides in ${secret.left} s`
       : secret.copied
         ? 'Copied · it leaves the clipboard in 60 s'
-        : (secret.problem ?? `🔑 ${name} · only the agent of this task reads it`)
+        : (secret.problem ?? `🔑 ${name} · ${SECRET_SAYS_SHORT}`)
   return (
     <Menu
       anchor={anchor}
@@ -217,7 +224,7 @@ function ChipOfWords({
     chip.k === 'file'
       ? chip.name
       : chip.k === 'secret'
-        ? `${chip.name}\nA secret of this task: only its agent reads it, never the chat.`
+        ? `${chip.name}\n${SECRET_SAYS}`
         : `${chip.path}${detail ? `\n${detail.files} files · read where it is` : ''}`
   // A copy takes the chip along for Vecdo's composers. One that is not whole, like a secret in a chat that does not know
   // its task, is copied as its words alone, so that it is never left out of what was selected.

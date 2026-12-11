@@ -7,7 +7,8 @@ import { type Draft, FILES_ONLY, FOLDERS_ONLY } from './attachments.ts'
 
 /**
  * A chip: a file of the message (`file`, its bytes kept by `keepFile`), a folder that its agent reads where it is, or a
- * secret of its task (`secret`), whose value only its agent reads, at `path`: the chip has its name, never its value.
+ * secret of its task (`secret`), whose value its agent reads from the file at `path`: the chip has its name, never its
+ * value.
  */
 export type Chip =
   | { k: 'file'; id: string; name: string }
@@ -140,6 +141,18 @@ export const keyOf = (chip: Chip) =>
     : chip.k === 'folder'
       ? `folder:${chip.path}`
       : `secret:${chip.chatId}:${chip.name}`
+
+/**
+ * What the app says of a secret wherever it shows one, and no more than holds, from the review of PR #201: its value is
+ * kept out of the chat and Vecdo's database, and the agent of its task reads it from a file. It never says that only
+ * that agent reads it: the transcript of a CLI keeps what its agent read, and an agent of a project with Full access
+ * runs without the guard.
+ */
+export const SECRET_SAYS =
+  "A secret of this task, kept out of the chat and Vecdo's database. Its agent reads it from a file when it needs it."
+
+/** The same in a few words, for one line, like the heading of a menu. */
+export const SECRET_SAYS_SHORT = 'kept out of the chat'
 
 /** What a chip shows: the name of a file or a secret, the last folder of a path. */
 export function nameOf(chip: Chip): string {

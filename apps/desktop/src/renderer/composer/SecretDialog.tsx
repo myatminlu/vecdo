@@ -99,8 +99,8 @@ export function SecretDialog({
           </span>
         </label>
         <p className={styles.help}>
-          Only the agent of this task reads it, from a file of the task. It never goes into the chat, the database or
-          git, and it goes away with the task.
+          Kept out of the chat and Vecdo's database. The agent of this task reads it from a file when it needs it, and
+          it goes away with the task.
         </p>
         {problem && (
           <p className={styles.problem} role="alert">

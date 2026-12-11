@@ -3,7 +3,7 @@ import { act, createElement, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Composer } from '../src/renderer/composer/Composer.tsx'
-import { type Chip, partsOf } from '../src/renderer/composer/chips.ts'
+import { type Chip, partsOf, SECRET_SAYS } from '../src/renderer/composer/chips.ts'
 
 // The composer as the app draws it, with a paste that looks like a password or a key, from the review of PR #201 (B4):
 // after "Make it a secret" the message never has the value. jsdom has no editing of its own, so what the window does
@@ -259,4 +259,24 @@ test('a kept secret whose value the message no longer has is never added without
   expect(partsOf(screen.text()).filter((part) => typeof part !== 'string')).toEqual([chip('password')])
   await screen.click('Close')
   expect(screen.offer()).toBeNull()
+})
+
+test('the dialog, the chip and its menu say what holds of a secret, never that only its agent reads it', async () => {
+  const { add } = keeps()
+  const screen = await composer(add)
+  await screen.paste(`password: ${PASSWORD}`)
+  await screen.click('Make it a secret')
+  expect(screen.dialog()?.textContent).toContain(
+    "Kept out of the chat and Vecdo's database. The agent of this task reads it from a file when it needs it",
+  )
+  expect(screen.dialog()?.textContent).not.toMatch(/only/i)
+  await screen.click('Add secret')
+  const made = document.querySelector('[data-composer] [data-chip]') as HTMLElement
+  expect(made.title).toBe(`password\n${SECRET_SAYS}`)
+  expect(SECRET_SAYS).toContain("kept out of the chat and Vecdo's database. Its agent reads it from a file")
+  // Its menu names it like the chat does, and not by where its file is.
+  await act(async () => void made.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+  expect(document.body.textContent).toContain('🔑 password · kept out of the chat')
+  expect(document.body.textContent).not.toContain(pathOf('password'))
+  expect(document.body.textContent).not.toMatch(/only (the|its) agent/i)
 })

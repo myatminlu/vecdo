@@ -1,4 +1,4 @@
-import { type Chip, chipOf, nameOf, type Part, partsOf } from './chips.ts'
+import { type Chip, chipOf, nameOf, type Part, partsOf, SECRET_SAYS } from './chips.ts'
 
 // The words of a composer with its chips, in a box that the user edits in place (`contenteditable`). Chromium keeps the
 // words in text nodes, with line breaks as "\n" because the box keeps its white space, and a chip is an element that
@@ -26,7 +26,7 @@ export interface ChipShown {
 
 /** What a chip is said to be, for its title and for screen readers. */
 function titleOf(chip: Chip, detail: string | null): string {
-  if (chip.k === 'secret') return `${chip.name}\nA secret of this task: only its agent reads it, never the chat.`
+  if (chip.k === 'secret') return `${chip.name}\n${SECRET_SAYS}`
   const what = chip.k === 'file' ? chip.name : chip.path
   return detail ? `${what}\n${detail}` : what
 }
