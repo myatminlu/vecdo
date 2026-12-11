@@ -133,7 +133,7 @@ test('each CLI says where it keeps skills: Claude Code also those of the plugins
       plugins: { 'figma@official': [{ installPath: figma }], 'vercel@official': [{ installPath: join(home, 'v') }] },
     }),
   )
-  const claude = new ClaudeAdapter({ guard: (command) => command, historyDir: home, linkDir: home })
+  const claude = new ClaudeAdapter({ guard: (command) => command, historyDir: home, linkDir: home, checkDir: home })
   expect(claude.skillFolders({ family: 'claude', home, kind: 'login' } as Account)).toEqual([
     { folder: join(home, 'skills'), from: 'Claude Code' },
     { folder: join(figma, 'skills'), from: 'the figma plugin of Claude Code' },

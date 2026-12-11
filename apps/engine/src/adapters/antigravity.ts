@@ -42,6 +42,12 @@ interface Options {
 
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+
+/**
+ * What would make the user's own Antigravity start programs or follow instructions later, outside the guard: its
+ * settings, its servers and skills in `config`, its skills, instructions, extensions, commands and hooks.
+ */
+const ANTIGRAVITY_SETTINGS = ['settings.json', 'config', 'skills', 'GEMINI.md', 'extensions', 'commands', 'hooks']
 const LOGIN_TIMEOUT_MS = 5 * 60_000
 const QUESTION_TOOL = 'ask_question'
 
@@ -151,6 +157,14 @@ export class AntigravityAdapter implements AgentAdapter {
 
   useCli(path: string | null): void {
     this.#chosen = path
+  }
+
+  /**
+   * What would start programs or give instructions later in the user's own Antigravity (`ANTIGRAVITY_SETTINGS`). A turn
+   * of Vecdo has a folder of its own (`rootDir`), so Antigravity writes none of them in a turn.
+   */
+  userSettings(): string[] {
+    return ANTIGRAVITY_SETTINGS.map((name) => join(this.#home(), name))
   }
 
   /** The servers in the settings of the user's own Antigravity, which has one login for the whole computer. */

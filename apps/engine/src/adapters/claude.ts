@@ -70,6 +70,13 @@ interface Options {
   historyDir: string
   /** Where the folders are made that show the skills to Claude. */
   linkDir: string
+  /**
+   * An empty folder of the engine, in its data folder, where Claude Code starts for the check of a login and of the
+   * sign-ins of servers, outside the guard. Claude Code runs the hooks and helpers of the settings of the project of the
+   * folder it starts in, also in one it never trusted: in a folder that agents may write, like the temporary one, an
+   * agent could put settings there that the next check runs as the user (H1, the review of 2026-12-11).
+   */
+  checkDir: string
   /** The CLI to start. Found automatically when empty. */
   command?: string[]
 }
@@ -211,9 +218,9 @@ export class ClaudeAdapter implements AgentAdapter {
       '-p',
       ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
-      ...['--settings', JSON.stringify({ ...SAFE, ...keySetting(keyCommand) })],
+      ...['--settings', JSON.stringify({ ...SAFE, ...CHECKING, ...keySetting(keyCommand) })],
     ]
-    const process = new AgentProcess(command, { cwd: tmpdir(), env: env(account) })
+    const process = new AgentProcess(command, { cwd: this.#checkFolder(), env: env(account) })
     const timer = setTimeout(() => process.kill(), CHECK_TIMEOUT_MS)
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
     const answers = new Map<string, any>()
@@ -290,6 +297,13 @@ export class ClaudeAdapter implements AgentAdapter {
     return said
   }
 
+  /** The folder where Claude Code starts outside the guard (`checkDir`), as the engine made it, never through a link. */
+  #checkFolder(): string {
+    const folder = this.#options.checkDir
+    if (!makeOwnFolder(folder, dirname(folder), { heal: true })) throw new Error(`${folder} could not be made`)
+    return folder
+  }
+
   /** The skills of the login, and those of the plugins the user has turned on, each in the version that is installed. */
   skillFolders(account: Account): SkillSource[] {
     const home = claudeHome(account)
@@ -316,6 +330,11 @@ export class ClaudeAdapter implements AgentAdapter {
 
   useCli(path: string | null): void {
     this.#chosen = path
+  }
+
+  /** What would start programs later in the user's own Claude Code, in the folder of its first login (`CLAUDE_SETTINGS`). */
+  userSettings(): string[] {
+    return claudeSettings({ home: null })
   }
 
   /** The conversations in the folder of the login. Each is a file of its own, below a name made from its folder. */
@@ -434,6 +453,9 @@ const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
  * settings of the repository still count, so only trusted repositories belong in Vecdo, as in Claude Code itself.
  */
 const SAFE = { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } }
+
+/** A check runs no hooks, also none that came from elsewhere than its own folder (`checkDir`). */
+const CHECKING = { disableAllHooks: true }
 
 /**
  * Commits and pull requests are the user's, under their own git name: without the trailer and the line of Claude Code.
@@ -1043,7 +1065,7 @@ function describeTool(name: string, input: Record<string, unknown>, cwd: string)
   return { kind, title: String(input.pattern ?? input.url ?? input.query ?? input.skill ?? name) }
 }
 
-function claudeHome(account: Account): string {
+function claudeHome(account: Pick<Account, 'home'>): string {
   return account.home ?? join(homedir(), '.claude')
 }
 
@@ -1088,7 +1110,7 @@ const CLAUDE_SETTINGS = [
   ...['local', 'policy-limits.json*', 'projects/*/memory', '.claude.json'],
 ]
 
-function claudeSettings(account: Account): string[] {
+function claudeSettings(account: Pick<Account, 'home'>): string[] {
   const home = claudeHome(account)
   // Beside the folder, for the first login: its servers and the trusted folders of the user's projects.
   return [

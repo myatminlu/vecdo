@@ -17,7 +17,10 @@ import { windowsHelper } from './windows-helper.ts'
 const helper = windowsHelper()
 const guard = hostGuard(helper && (await windowsHasGuard(helper)) ? windowsGuard(helper, join(dataDir, 'guard')) : null)
 const adapters = {
-  claude: new ClaudeAdapter({ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') }),
+  claude: new ClaudeAdapter({
+    ...{ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') },
+    checkDir: join(dataDir, 'cli'),
+  }),
   codex: new CodexAdapter({ guard }),
   antigravity: new AntigravityAdapter({ guard, rootDir: join(dataDir, 'antigravity') }),
   echo: echoAdapter(),

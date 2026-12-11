@@ -23,7 +23,7 @@ import { Decisions } from './decisions.ts'
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { findPrograms, type Guard, hostGuard, keepData, keepPrivate, keepUnreadable } from './guard.ts'
+import { findPrograms, type Guard, hostGuard, keepClosed, keepData, keepPrivate, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
@@ -127,6 +127,9 @@ export async function startEngine(
   keepPrivate(join(dataDir, 'accounts'))
   // Nothing in the guard writes in the data folder but its own folders there, nor moves it (guard.ts).
   keepData(dataDir)
+  // Nor makes or changes what the user's own CLIs would run later, like their settings with hooks, in a turn of any
+  // account (H2).
+  keepClosed(...Object.values(adapters).flatMap((adapter) => adapter.userSettings?.() ?? []))
   // The git that the engine runs itself, by its whole path, found before any agent runs.
   findPrograms()
   const logDir = join(dataDir, 'logs')

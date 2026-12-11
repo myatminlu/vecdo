@@ -201,6 +201,18 @@ export function keepPrivate(...folders: string[]): void {
 }
 
 /**
+ * Places in which nothing in the guard may change or make anything, like the settings of the user's own CLIs, which
+ * would start programs or give instructions later, outside the guard, also when a turn of another account made them
+ * (H2, the review of 2026-12-11). The engine names them when it starts (`keepClosed`).
+ */
+const CLOSED = new Set<string>()
+
+/** Keeps everything in the guard from changing or making these places, from now on. */
+export function keepClosed(...places: string[]): void {
+  for (const place of places) CLOSED.add(place)
+}
+
+/**
  * The rules of a profile that keep the folders of `keepPrivate` from being read, but those inside them that are `open`.
  * Their names and sizes stay visible, so that a path through them still resolves.
  */
@@ -305,6 +317,7 @@ export const macGuard: Guard = (command, writable, more = []) => {
     ...SYSTEM_AUTORUN,
     ...opened.flatMap(worktreeFiles),
     ...gits.flatMap(settingsOf),
+    ...CLOSED,
     ...more,
   ]
   const profile = [
@@ -630,6 +643,7 @@ export function windowsGuard(helper: string, folder: string): Guard {
       ...WINDOWS_AUTORUN.map((path) => join(home, path)),
       ...writable.flatMap(gitSettings),
       ...DATA,
+      ...CLOSED,
       ...more,
     ]
       .flatMap(expanded)
