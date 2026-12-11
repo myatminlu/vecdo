@@ -122,9 +122,12 @@ export async function startEngine(
 ): Promise<Engine> {
   // The address and the key of the engine are for the user's apps: nothing in the guard may read them. Nor the logins of
   // the accounts in their folders, like the auth.json of Codex: an agent reads only the folder of its own account.
+  // Nor what a later Vecdo keeps keys in: the key that seals its secrets in the keychain, the files with secrets before
+  // they are moved into place, and the keys of the turns of API keys. They are closed before any of them is there, so
+  // that a process that a guard of this Vecdo started, and that still runs after an update made them, cannot read them.
   const file = join(dataDir, 'engine.json')
-  keepUnreadable(file, `${file}.new`)
-  keepPrivate(join(dataDir, 'accounts'))
+  keepUnreadable(file, `${file}.new`, join(dataDir, 'seal.key'))
+  keepPrivate(join(dataDir, 'accounts'), join(dataDir, 'private'), join(dataDir, 'turn-keys'))
   // Nothing in the guard writes in the data folder but its own folders there, nor moves it (guard.ts).
   keepData(dataDir)
   // Nor makes or changes what the user's own CLIs would run later, like their settings with hooks, in a turn of any
