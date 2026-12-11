@@ -181,6 +181,26 @@ async function setup() {
 const notices = (events: ChatEvent[]) =>
   events.flatMap(({ event }) => (event.type === 'notice' && event.text.startsWith('The Decider') ? [event.text] : []))
 
+test('the Decider looks at the pictures of the choices: the copies that the user sees, which come with its request', async () => {
+  const { plan, ask, mode, thought, told, answer, end } = await setup()
+  const sheet = { id: randomUUID(), name: 'sheet.png', mediaType: 'image/png', size: 70 }
+  plan.question.options = [
+    { label: 'Sheet (Recommended)', description: null, picture: sheet },
+    { label: 'Page', description: null },
+  ] as typeof plan.question.options
+  await mode('learn')
+  const question = await ask('Draw the payment form')
+  await thought()
+  const decider = told.find(({ instructions }) => instructions === DECIDER_INSTRUCTIONS)
+  const kept = expect.stringMatching(new RegExp(`[/\\\\]attachments[/\\\\]${sheet.id}[/\\\\]sheet\\.png$`))
+  expect(decider?.attachments).toEqual([{ name: 'sheet.png', mediaType: 'image/png', size: 70, path: kept }])
+  const path = decider?.attachments[0]?.path ?? ''
+  expect(decider?.text).toContain(`1. Sheet (Recommended) (its picture: ${path})\n2. Page`)
+  expect(decider?.text).toContain('The user sees each option with its picture')
+  await answer(question.id, 'Page')
+  await end()
+})
+
 /** What the Decider left to the user, which the chat shows open, with its words. */
 const lefts = (events: ChatEvent[]) =>
   events.flatMap(({ event }) => (event.type === 'notice' && event.left ? [{ ...event.left, text: event.text }] : []))
