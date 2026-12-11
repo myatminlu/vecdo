@@ -318,9 +318,13 @@ test('while the app of Vecdo is not open, where nothing could show it, the comma
   const close = await openApp()
   expect(await say(`run ${OPEN} report.pdf`)).toContain('The user sees report.pdf in the chat now')
   close()
-  await vi.waitFor(async () => {
-    expect(await say(`run ${OPEN} report.pdf`)).toBe(asWritten(`${OPEN} report.pdf`))
-  })
+  // Each try is a whole turn, which takes more than a second on a slow computer, like the Windows of GitHub.
+  await vi.waitFor(
+    async () => {
+      expect(await say(`run ${OPEN} report.pdf`)).toBe(asWritten(`${OPEN} report.pdf`))
+    },
+    { timeout: 30_000, interval: 50 },
+  )
   expect(commands).toEqual([])
 })
 
