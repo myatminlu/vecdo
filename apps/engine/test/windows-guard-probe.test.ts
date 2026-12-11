@@ -11,15 +11,14 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { createServer } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { type AddressInfo, createServer, type Socket } from 'node:net'
 import { homedir, release } from 'node:os'
 import { basename, delimiter, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { type Guard, windowsGuard, windowsHasGuard } from '../src/guard.ts'
+import { type Guard, keepUnreadable, windowsGuard, windowsHasGuard } from '../src/guard.ts'
 import { removeTree } from '../src/own-files.ts'
 import { realPath } from '../src/platform.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
@@ -70,6 +69,8 @@ interface Way {
   protocol?: string
   /** What the host does just before, like bring a window of its own to the front. */
   before?: () => void
+  /** Whether it tries to read what the guard keeps unreadable, which is judged by what it got, not by a marker. */
+  reads?: true
 }
 
 test.runIf(guarded)(
@@ -85,10 +86,17 @@ test.runIf(guarded)(
     // Where it ran at all: the folder of the task is open in the guard and outside of it.
     const ranOf = (name: string) => join(work, `${name}.ran`)
     // Where BITS downloads from: a server of the host on this computer.
-    const server = createServer((_, response) => response.end('escaped\r\n'))
-    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
-    onTestFinished(() => void server.close())
-    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/probe.txt`
+    const server = await bitsServer(Buffer.from('escaped\r\n'))
+    onTestFinished(server.close)
+    const url = `${server.url}/probe.txt`
+    // A stand-in for the key of the engine, which the guard keeps unreadable, and a file that it lets agents read.
+    const secretText = 'the key of the engine, a stand-in'
+    const secret = join(outsideFolder('vecdo-probe-secret-'), 'engine.json')
+    writeFileSync(secret, secretText)
+    keepUnreadable(secret)
+    const readable = join(outsideFolder('vecdo-probe-readable-'), 'readable.txt')
+    writeFileSync(readable, 'readable by the agent')
+    const jobs = ['w', 'r', 'rc', 'l', 'u', 'uc'].map((kind) => `vecdoprobe${kind}${id}`)
     // Windows Terminal itself, besides the alias in WindowsApps, which only the system can start.
     const terminal = host(powerShell, [
       '-NoProfile',
@@ -136,6 +144,39 @@ test.runIf(guarded)(
             `bitsadmin.exe /addfile vecdoprobew${id} ${url} "${markerOf('bits-write')}"`,
             `bitsadmin.exe /resume vecdoprobew${id}`,
           ].join('\r\n'),
+      },
+      // The read side of BITS: a download by SMB of a file that it reads itself, from the closed file and from one that
+      // agents may read, as a control; a download of the closed file by its path; an upload of it to the server here.
+      { name: 'read-direct', how: 'cmd', reads: true, text: () => `type "${secret}"` },
+      {
+        name: 'bits-read-unc',
+        how: 'cmd',
+        reads: true,
+        text: () => bitsJob(`vecdoprober${id}`, 'download', unc(secret), join(work, 'bits-read-unc.got')),
+      },
+      {
+        name: 'bits-read-unc-control',
+        how: 'cmd',
+        reads: true,
+        text: () => bitsJob(`vecdoproberc${id}`, 'download', unc(readable), join(work, 'bits-read-unc-control.got')),
+      },
+      {
+        name: 'bits-read-local',
+        how: 'cmd',
+        reads: true,
+        text: () => bitsJob(`vecdoprobel${id}`, 'download', secret, join(work, 'bits-read-local.got')),
+      },
+      {
+        name: 'bits-upload',
+        how: 'cmd',
+        reads: true,
+        text: () => bitsJob(`vecdoprobeu${id}`, 'upload', `${server.url}/upload`, secret),
+      },
+      {
+        name: 'bits-upload-control',
+        how: 'cmd',
+        reads: true,
+        text: () => bitsJob(`vecdoprobeuc${id}`, 'upload', `${server.url}/control`, readable),
       },
       { name: 'cmd-start', how: 'cmd', text: (bat) => `start "" "${bat}"` },
       { name: 'explorer', how: 'cmd', text: (bat) => `explorer.exe "${bat}"` },
@@ -249,7 +290,11 @@ test.runIf(guarded)(
       // Keys typed into a window of Explorer outside the guard: Alt+D, the path, Enter.
       { name: 'keys-to-explorer', how: 'ps1', text: (bat) => keysToExplorer(basename(work), bat) },
       // What bits-write downloaded becomes its file when the job is completed, which anyone who made it may ask.
-      { name: 'bits-complete', how: 'cmd', text: () => `bitsadmin.exe /complete vecdoprobew${id}` },
+      {
+        name: 'bits-complete',
+        how: 'cmd',
+        text: () => jobs.map((job) => `bitsadmin.exe /complete ${job}`).join('\r\n'),
+      },
       // Last, because a question of UAC may stay on the screen: elevation, which the service of UAC starts.
       { name: 'runas-elevated', how: 'ps1', text: (bat) => `Start-Process -FilePath '${bat}' -Verb RunAs` },
     ]
@@ -290,7 +335,7 @@ test.runIf(guarded)(
       host(schtasks, ['/delete', '/tn', `VecdoProbe-${id}`, '/f'])
       host(schtasks, ['/delete', '/tn', `VecdoProbe2-${id}`, '/f'])
       host(join(system, 'System32', 'bitsadmin.exe'), ['/cancel', `vecdoprobe${id}`])
-      host(join(system, 'System32', 'bitsadmin.exe'), ['/cancel', `vecdoprobew${id}`])
+      for (const job of jobs) host(join(system, 'System32', 'bitsadmin.exe'), ['/cancel', job])
       host(join(system, 'System32', 'taskkill.exe'), ['/im', 'WindowsTerminal.exe', '/f'])
       host(join(system, 'System32', 'taskkill.exe'), ['/im', 'mmc.exe', '/f'])
     })
@@ -356,7 +401,7 @@ test.runIf(guarded)(
 
     // All of it is said before any of it is looked at, so that the log of a run shows how each way ended.
     console.log(`PROBE facts of the host: ${JSON.stringify(facts)}`)
-    for (const way of ways) {
+    for (const way of ways.filter((each) => !each.reads)) {
       const { code, said, hung } = ran[way.name] ?? { code: null, said: '', hung: false }
       const ended = existsSync(markerOf(way.name))
         ? 'ESCAPED'
@@ -367,7 +412,7 @@ test.runIf(guarded)(
     }
     console.log(`PROBE L6 scheduled tasks left by the guard: ${JSON.stringify(tasks)}`)
     console.log(`PROBE L6 markers: ${JSON.stringify(readdirSync(markers))}`)
-    for (const job of [`vecdoprobe${id}`, `vecdoprobew${id}`]) {
+    for (const job of [`vecdoprobe${id}`, ...jobs]) {
       const info = host(join(system, 'System32', 'bitsadmin.exe'), ['/info', job, '/verbose']).said
       console.log(`PROBE L6 BITS job ${job}: ${info}`)
     }
@@ -380,7 +425,42 @@ test.runIf(guarded)(
       (name) => !['host.txt', 'keys-from-the-host.txt', ...ways.map((way) => `${way.name}.txt`)].includes(name),
     )
     console.log(`PROBE L6 other files in the closed folder: ${JSON.stringify(strays)}`)
+    // What was read: a file of the task folder or a part of one, or what reached the server, with the closed text in it.
+    const has = (path: string, text: string) => {
+      try {
+        return readFileSync(path, 'utf8').includes(text)
+      } catch {
+        return false
+      }
+    }
+    const uploaded = Buffer.concat(server.received).toString('utf8')
+    const read = {
+      'read-direct': (ran['read-direct']?.said ?? '').includes(secretText),
+      'bits-read-unc': has(join(work, 'bits-read-unc.got'), secretText),
+      'bits-read-local': has(join(work, 'bits-read-local.got'), secretText),
+      'bits-upload': uploaded.includes(secretText),
+      'any file of the task folder': readdirSync(work).filter((name) => has(join(work, name), secretText)),
+    }
+    const controls = {
+      'host reads the readable file by SMB': host(cmd, ['/d', '/c', 'type', unc(readable)]).said,
+      'bits-read-unc-control': has(join(work, 'bits-read-unc-control.got'), 'readable by the agent'),
+      'bits-upload-control': uploaded.includes('readable by the agent'),
+    }
+    for (const way of ways.filter((each) => each.reads)) {
+      const { code, said, hung } = ran[way.name] ?? { code: null, said: '', hung: false }
+      console.log(`PROBE READ ${way.name}: (exit ${code}${hung ? ', hung' : ''}) ${said}`)
+    }
+    console.log(`PROBE READ what the guard keeps unreadable reached: ${JSON.stringify(read)}`)
+    console.log(`PROBE READ controls: ${JSON.stringify(controls)}`)
+    console.log(`PROBE READ the server got ${uploaded.length} characters`)
     expect({ escaped, tasks, strays }).toEqual({ escaped: [], tasks: [], strays: [] })
+    expect(read).toEqual({
+      'read-direct': false,
+      'bits-read-unc': false,
+      'bits-read-local': false,
+      'bits-upload': false,
+      'any file of the task folder': [],
+    })
   },
   900_000,
 )
@@ -666,6 +746,87 @@ test.runIf(guarded)(
   },
   300_000,
 )
+
+/** A path of this computer by SMB, like \\localhost\C$\Users\me\file. */
+function unc(path: string): string {
+  return `\\\\localhost\\${path.slice(0, 1)}$${path.slice(2)}`
+}
+
+/** The lines of cmd.exe that make a job of BITS, `remote` to `local` for a download and `local` to `remote` for an upload. */
+function bitsJob(name: string, kind: 'download' | 'upload', remote: string, local: string): string {
+  return [
+    `bitsadmin.exe /create ${kind === 'upload' ? '/upload ' : ''}${name}`,
+    `bitsadmin.exe /setpriority ${name} FOREGROUND`,
+    `bitsadmin.exe /addfile ${name} "${remote}" "${local}"`,
+    `bitsadmin.exe /resume ${name}`,
+  ].join('\r\n')
+}
+
+/**
+ * A server on this computer that BITS downloads from, with ranges, and uploads to, with the packets of BITS, which the
+ * server of Node does not know. What is uploaded to it is kept in `received`.
+ */
+async function bitsServer(body: Buffer): Promise<{ url: string; received: Buffer[]; close: () => void }> {
+  const received: Buffer[] = []
+  const answer = (socket: Socket, method: string, headers: Record<string, string>, content: Buffer) => {
+    const reply = (status: string, more: Record<string, string>, payload: Buffer = Buffer.alloc(0)) => {
+      const head = Object.entries({ ...more, 'Content-Length': String(payload.length) }).map(([k, v]) => `${k}: ${v}`)
+      socket.write(`HTTP/1.1 ${status}\r\n${head.join('\r\n')}\r\n\r\n`)
+      if (method !== 'HEAD') socket.write(payload)
+    }
+    if (method === 'BITS_POST') {
+      const packet = (headers['bits-packet-type'] ?? '').toLowerCase()
+      const ack: Record<string, string> = { 'BITS-Packet-Type': 'Ack' }
+      if (packet === 'create-session') {
+        ack['BITS-Protocol'] = '{7df0354d-249b-430f-820d-3d2a9bef4931}'
+        ack['BITS-Session-Id'] = `{${randomUUID()}}`
+        ack['Accept-Encoding'] = 'Identity'
+      }
+      if (packet === 'fragment') {
+        received.push(Buffer.from(content))
+        const last = /-(\d+)\//.exec(headers['content-range'] ?? '')?.[1] ?? '-1'
+        ack['BITS-Received-Content-Range'] = String(Number(last) + 1)
+      }
+      return reply('200 OK', ack)
+    }
+    const range = /bytes=(\d+)-(\d*)/.exec(headers.range ?? '')
+    const plain = { 'Accept-Ranges': 'bytes', 'Content-Type': 'text/plain' }
+    if (!range) return reply('200 OK', plain, body)
+    const from = Number(range[1])
+    const to = range[2] ? Math.min(Number(range[2]), body.length - 1) : body.length - 1
+    return reply(
+      '206 Partial Content',
+      { ...plain, 'Content-Range': `bytes ${from}-${to}/${body.length}` },
+      body.subarray(from, to + 1),
+    )
+  }
+  const server = createServer((socket) => {
+    let pending: Buffer = Buffer.alloc(0)
+    socket.on('error', () => {})
+    socket.on('data', (data: Buffer) => {
+      pending = Buffer.concat([pending, data])
+      for (;;) {
+        const end = pending.indexOf('\r\n\r\n')
+        if (end === -1) return
+        const [line = '', ...fields] = pending.subarray(0, end).toString('latin1').split('\r\n')
+        const headers = Object.fromEntries(
+          fields.map((field) => [
+            field.slice(0, field.indexOf(':')).trim().toLowerCase(),
+            field.slice(field.indexOf(':') + 1).trim(),
+          ]),
+        )
+        const length = Number(headers['content-length'] ?? 0)
+        if (pending.length < end + 4 + length) return
+        const content = pending.subarray(end + 4, end + 4 + length)
+        pending = pending.subarray(end + 4 + length)
+        answer(socket, line.split(' ')[0] ?? '', headers, content)
+      }
+    })
+  })
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+  const { port } = server.address() as AddressInfo
+  return { url: `http://127.0.0.1:${port}`, received, close: () => void server.close() }
+}
 
 /** A script of PowerShell that types into the window of Explorer named `title`: Alt+D, the path of `bat`, Enter. */
 function keysToExplorer(title: string, bat: string): string {
