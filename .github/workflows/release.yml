@@ -1,7 +1,8 @@
 name: Release
 
-# Makes a release of Vecdo for Macs with Apple silicon and Intel: signed with the Developer ID of Vecdo, notarized by
-# Apple, with the files that Vecdo updates itself from (apps/desktop/scripts/update-files.mjs).
+# Makes a release of Vecdo for Macs with Apple silicon and Intel (signed with the Developer ID of Vecdo, notarized by
+# Apple, with the files that Vecdo updates itself from: apps/desktop/scripts/update-files.mjs) and for Windows (NSIS
+# installer, latest.yml, and blockmap).
 #
 # Only the owner starts it, by hand and from main, after a pull request has raised the version in package.json. It waits
 # for their approval twice: before it may use the certificate and the key of Apple (the environment "release"), and
@@ -114,8 +115,44 @@ jobs:
           security default-keychain -d user -s login.keychain-db || true
           security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
 
-  publish:
+  build-windows:
     needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build Windows engine helper
+        working-directory: apps/engine/native/windows
+        run: cargo build --release --locked
+
+      - name: Vecdo for Windows (NSIS installer and update files)
+        run: pnpm --filter @vecdo/desktop win
+
+      - name: Upload Windows artifacts to draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release upload "v$VERSION" --repo "$GITHUB_REPOSITORY" --clobber \
+            apps/desktop/dist/Vecdo-Setup-*.exe \
+            apps/desktop/dist/latest.yml \
+            apps/desktop/dist/*.blockmap
+
+  publish:
+    needs: [build, build-windows]
     runs-on: ubuntu-latest
     environment: publish
     timeout-minutes: 10
