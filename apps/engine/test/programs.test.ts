@@ -60,7 +60,6 @@ const ALLOWED = [/^systemProgram\(.+\)$/, /^program\('(git|gh|docker)'\)$/, /^gi
  */
 const REVIEWED: Record<string, Record<string, string>> = {
   'adapters/antigravity.ts': { file: 'the CLI by the whole path that findCli found, or the fake of a test' },
-  'adapters/claude.ts': { cli: 'the CLI by the whole path that findCli found, or the fake of a test' },
   'adapters/codex.ts': { command: 'the CLI by the whole path that findCli found, or the fake of a test' },
   'agent-process.ts': {
     file: 'what a guard starts, by its whole path, or the CLI by the whole path that findCli found',

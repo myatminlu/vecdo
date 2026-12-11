@@ -265,26 +265,3 @@ test('the guard of Windows keeps the closed places closed also in its open folde
   expect(policy.writable).toContain(realPath(open))
   expect(policy.closed).toContain(realPath(settings))
 })
-
-// Only in the security update of 0.1.0, which signs in to such a server with commands of Claude Code (#169 took them
-// away on main).
-test('for the sign-in to a server, Claude Code looks for the server and adds it in the folder of the engine', async () => {
-  const folder = temporaryFolder()
-  const data = join(folder, 'data')
-  const login = join(folder, 'login')
-  mkdirSync(data)
-  mkdirSync(login)
-  const { command, started } = standIn(folder)
-  const checkDir = join(data, 'cli')
-  const claude = new ClaudeAdapter({
-    ...{ guard: (words: string[]) => words, historyDir: join(data, 'history'), linkDir: join(data, 'links') },
-    ...{ checkDir, command },
-  })
-  const account = { id: 'work', family: 'claude', label: 'Work', home: login, kind: 'login' } as Account
-  await claude.mcpLogin(account, { name: 'figma', url: 'https://mcp.figma.com/mcp' })
-  const runs = started()
-  expect(runs.map(({ args }) => args.slice(0, 2).join(' '))).toEqual(['mcp get', 'mcp add', 'mcp login'])
-  // Not where the engine happens to run, like the folder of the terminal that started it (H3). The sign-in itself starts
-  // in the home folder, like `claude auth login`.
-  for (const { cwd } of runs.slice(0, 2)) expect(realpathSync(cwd)).toBe(realpathSync(checkDir))
-})
