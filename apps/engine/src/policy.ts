@@ -827,14 +827,14 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
     program !== 'osascript'
       ? null
       : xargsOf(call, path)
-        ? { text: null, shell: null }
+        ? { text: null, commands: null }
         : appleScriptOf(args, call, at, dialect)
   const ofAppleScript =
     apple === null
       ? []
-      : apple.shell === null
+      : apple.commands === null
         ? [{ ...data(UNREADABLE), rule: wordsShown(words) }]
-        : [...appleScriptConcerns(apple.text ?? ''), ...apple.shell.flatMap((line) => script(line, 'sh'))]
+        : [...appleScriptConcerns(apple.text ?? ''), ...apple.commands.flatMap((line) => script(line, 'sh'))]
   // Programs that run another one with variables from elsewhere, like dotenv -e .env.production -- prisma …: what they run
   // counts, and where its database is cannot be known.
   const inner = runnerCommand(program, args)
@@ -2065,8 +2065,8 @@ function appleScriptOf(
   call: Call,
   at: Place,
   dialect: Dialect,
-): { text: string | null; shell: string[] | null } {
-  const unknown = { text: null, shell: null }
+): { text: string | null; commands: string[] | null } {
+  const unknown = { text: null, commands: null }
   const lines: string[] = []
   let file: string | undefined
   let javaScript = false
@@ -2100,7 +2100,7 @@ function appleScriptOf(
     lines.length > 0 ? lines.join('\n') : file !== undefined ? scriptFile(file, at) : inputOf(call, dialect, at)
   // A compiled script, like one of Script Editor, cannot be read.
   if (text === null || text.includes('\0') || text.startsWith('FasdUAS')) return unknown
-  return { text, shell: javaScript ? javaScriptShell(text) : appleScriptShell(text) }
+  return { text, commands: javaScript ? javaScriptShell(text) : appleScriptShell(text) }
 }
 
 /**

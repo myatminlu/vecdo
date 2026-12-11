@@ -101,7 +101,7 @@ const PROGRAM_NAMES = new Set([
 ])
 
 /** The files that read the commands of agents, to ask about them, with the names of programs in them: they start none. */
-const READS_COMMANDS = new Set(['policy.ts', 'shell.ts'])
+const READS_COMMANDS = new Set(['policy.ts', 'shell.ts', 'databases.ts', 'secret-paths.ts'])
 
 test('the engine starts no program by its name, only by a whole path', () => {
   const problems: string[] = []
