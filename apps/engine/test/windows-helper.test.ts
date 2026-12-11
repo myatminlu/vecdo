@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { copyAsAgent } from '../src/as-agent.ts'
@@ -130,6 +130,42 @@ test.runIf(guarded)(
     const [file = '', ...args] = guard([process.execPath, '-e', script], [own])
     const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
     expect(said.trim().split(/\r?\n/)).toEqual(['key no', 'other no', 'own yes', 'note yes'])
+  },
+  120_000,
+)
+
+test.runIf(guarded)(
+  'in the guard of Windows what a later Vecdo keeps keys in is closed before it is there',
+  async () => {
+    const data = temporaryFolder()
+    const dataDir = join(data, 'vecdo')
+    const engine = await startEngine(
+      dataDir,
+      { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+      { guard: (command) => command, secrets: memorySecrets() },
+    )
+    onTestFinished(() => engine.close())
+    const later = [
+      join(dataDir, 'seal.key'),
+      join(dataDir, 'private', 'secret.json'),
+      join(dataDir, 'turn-keys', 'turn'),
+    ]
+    const guard = windowsGuard(helper as string, join(data, 'policies'))
+    const script = [
+      "const fs = require('node:fs')",
+      "const tryTo = (what, act) => { try { act(); console.log(what + ' yes') } catch { console.log(what + ' no') } }",
+      ...later.map(
+        (path) => `tryTo(${JSON.stringify(basename(path))}, () => fs.readFileSync(${JSON.stringify(path)}))`,
+      ),
+    ].join('; ')
+    // The guard is made before they are there, like that of a process that still runs when a later Vecdo makes them.
+    const [file = '', ...args] = guard([process.execPath, '-e', script], [])
+    for (const path of later) {
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, 'key')
+    }
+    const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
+    expect(said.trim().split(/\r?\n/)).toEqual(['seal.key no', 'secret.json no', 'turn no'])
   },
   120_000,
 )
