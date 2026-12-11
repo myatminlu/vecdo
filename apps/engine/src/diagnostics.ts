@@ -3,7 +3,7 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { arch, cpus, homedir, hostname, release, totalmem, userInfo, version } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { type Account, type Decision, FAMILY_NAMES, type Family, type Turn } from '@vecdo/protocol'
+import { type Account, type Decision, FAMILY_NAMES, type Family, KnownValues, type Turn } from '@vecdo/protocol'
 import { codeOf } from './code.ts'
 import { gitProgram, windowsGuardState } from './guard.ts'
 import { isPlaceholder, lineUpTo, looksLikeCode, unspacedAt, withoutSecrets } from './masking.ts'
@@ -51,6 +51,11 @@ export interface DiagnosticsParts {
   dataDir: string
   /** Secrets that the text must not hold, like the token of the engine. */
   secrets: string[]
+  /**
+   * The values of the secrets of the tasks as they are when the file is made, those of the task in the file first: the
+   * log of a CLI has them as the agent gave them to `save_secret` or read them from their files.
+   */
+  kept?: (chatId: string | null) => string[]
 }
 
 export interface DiagnosticsAsk {
@@ -69,7 +74,7 @@ export function lastTaskOf(store: Store): { turnId: string; title: string } | nu
 }
 
 export async function collectDiagnostics(
-  { store, adapters, dataDir, secrets }: DiagnosticsParts,
+  { store, adapters, dataDir, secrets: engineOwn, kept }: DiagnosticsParts,
   { client, turnId }: DiagnosticsAsk = {},
 ): Promise<{ name: string; text: string }> {
   const now = new Date()
@@ -79,7 +84,16 @@ export async function collectDiagnostics(
   // In what the agents and the CLIs said, also the names of the accounts, which are free text, and the answers of the
   // user to questions about a secret in every chat, which an agent may use again in a later task: also those of tasks
   // that were deleted since, as the notes of the project keep what was decided in them.
-  const { ids, ...answered } = secretAnswers(store.listDecisions({ status: 'answered', deleted: true }))
+  const { ids, ...asked } = secretAnswers(store.listDecisions({ status: 'answered', deleted: true }))
+  // And the secrets of the tasks, wherever a CLI or an agent repeated one: as a whole like a key of the engine, and like
+  // the answer to a question for a password, which also finds a short one and one written with a \ before its signs.
+  const values = [...new Set((kept?.(turn?.chatId ?? null) ?? []).map((value) => value.trim()))].filter(Boolean)
+  const secrets = [...engineOwn, ...values]
+  const answered = {
+    ...asked,
+    answers: [...asked.answers, ...values],
+    passwords: [...asked.passwords, ...values],
+  }
   const hide = (text: string) => redacted(text, secrets, { ...who, accounts, ...answered })
   const parts = [
     section('Vecdo', [
@@ -420,6 +434,26 @@ const NO_WORDS = new Map<string, string[]>()
 /** No answers, the same list each time, so that its patterns are made once. */
 const NONE: string[] = []
 
+/** The secrets of a list in the ways they are written, made once for the list: see `writtenOf`. */
+const WRITTEN = new WeakMap<string[], KnownValues>()
+
+/**
+ * The given secrets as the log of a CLI has them: a value with a line break, a quote or a letter that is not ASCII is
+ * written as JSON there, and a tool that reads a file gives a key line by line. More than the chat hides: every line of
+ * 8 characters and more, also one of words.
+ */
+function writtenOf(secrets: string[]): KnownValues {
+  let written = WRITTEN.get(secrets)
+  if (!written) {
+    written = new KnownValues(
+      secrets.map((value) => ({ name: 'key', value })),
+      { line: 8, spaced: true },
+    )
+    WRITTEN.set(secrets, written)
+  }
+  return written
+}
+
 /** A sign of ASCII written as \u0073 in JSON within a text, or as %22 in a link. */
 const WRITTEN_SIGN = /\\u00([2-7][0-9a-fA-F])|%([2-7][0-9a-fA-F])/g
 
@@ -446,6 +480,7 @@ function redactedAsWritten(text: string, secrets: string[], who: Who): string {
   const { home = homedir(), user = userName(), computer, people = [], accounts = [] } = who
   let out = text
   for (const secret of secrets) if (secret.length >= 8) out = out.split(secret).join('[hidden key]')
+  out = writtenOf(secrets).hide(out, () => '[hidden key]')
   for (const answer of answersIn(who.answers ?? NONE, who.passwords ?? NONE, who.plain ?? NO_WORDS))
     out = out.replace(answer, '[hidden answer]')
   out = withoutSecrets(out)

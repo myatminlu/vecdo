@@ -48,6 +48,11 @@ export interface TurnInput {
   /** It may only look, like a reviewer: the guard keeps `cwd` closed. Its CLI's own folders stay open. */
   readOnly: boolean
   /**
+   * Folders that the guard keeps from everything else, which it may read but not change: the secrets of its own task.
+   * Never for one that may only look, like a reviewer or the Decider.
+   */
+  readable?: string[]
+  /**
    * The project has Full access, as the user chose: the agent runs without the data guard. Never for one that may only
    * look, like a reviewer or the Decider.
    */
@@ -186,16 +191,33 @@ export interface AgentAdapter {
 }
 
 /**
- * The data guard for a turn: none for an agent of a project with Full access, but always for one that only looks. One
- * that only looks, like a reviewer, cannot make new files in the workspace, which the guard keeps closed, so on macOS
- * the tools that would make caches there, like Python and pytest, are told not to.
+ * The data guard for a turn: none for an agent of a project with Full access, but always for one that only looks. The
+ * agent of a task also reads its secrets, and one that only looks never does, whatever its turn or the one that starts
+ * a command names for reading. One that only looks, like a reviewer, cannot make new files in the workspace, which the
+ * guard keeps closed, so on macOS the tools that would make caches there, like Python and pytest, are told not to.
+ * Every argument that the guard gets after those goes on as it is, also one that it has only later.
  */
-export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly'>): Guard {
-  if (input.readOnly && process.platform === 'darwin') {
-    // Every other argument as it is, also those that the guard gets later.
-    return (command, ...rest) => guard(['/usr/bin/env', ...lookingEnv(), ...asProgram(command), ...command], ...rest)
+export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly' | 'readable'>): Guard {
+  const all = guard as (...args: unknown[]) => string[]
+  type Wrapped = (
+    command: string[],
+    writable: string[],
+    closed?: string[],
+    more?: string[],
+    ...later: unknown[]
+  ) => string[]
+  if (input.readOnly) {
+    const looking = (command: string[]) =>
+      process.platform === 'darwin' ? ['/usr/bin/env', ...lookingEnv(), ...asProgram(command), ...command] : command
+    const only: Wrapped = (command, writable, closed, _more, ...later) =>
+      all(looking(command), writable, closed, [], ...later)
+    return only
   }
-  return input.unguarded && !input.readOnly ? (command) => command : guard
+  if (input.unguarded) return (command) => command
+  const readable = input.readable ?? []
+  const own: Wrapped = (command, writable, closed, more = [], ...later) =>
+    all(command, writable, closed, [...readable, ...more], ...later)
+  return own
 }
 
 /**

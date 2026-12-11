@@ -340,3 +340,66 @@
   flex: 1;
   min-width: 0;
 }
+
+/*
+ * A paste that clearly looks like a password or a key: a quiet line that offers to keep it as a secret of the task, as
+ * the owner decided on 2026-12-10 (4a). Small, once for each paste, and never in the way of typing.
+ */
+.offer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 4px 4px 10px;
+  border-radius: 8px;
+  background: var(--bg-control);
+  color: var(--status-decide);
+}
+
+.offerWords {
+  composes: meta soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
+.offerStrong {
+  color: var(--text-main);
+  font-weight: 500;
+}
+
+.offerButton {
+  composes: meta main from "../type.module.css";
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  font-weight: 500;
+}
+
+.offerButton:hover {
+  background: var(--line-card);
+}
+
+.offerClose {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-soft);
+}
+
+.offerClose:hover {
+  background: var(--line-card);
+}
+
+.offerButton:focus-visible,
+.offerClose:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}

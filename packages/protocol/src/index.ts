@@ -79,16 +79,37 @@ export const SharedFolder = z.object({
 })
 export type SharedFolder = z.infer<typeof SharedFolder>
 
+/** The name of a secret of a task: small letters, digits and dashes, like "test-admin". */
+export const SecretName = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/)
+export type SecretName = z.infer<typeof SecretName>
+
 /**
- * A file or a folder of a message that its words name in their place, which clients draw as a chip, as the owner chose
- * on 2026-12-10: `text.slice(at, at + length)` are its words for the agent, the name of a file or the whole path of a
- * folder. Exactly one of `attachment`, a file of the message by its id, and `folder`, one of its folders by its path.
+ * A password, a key or a token of a task, without its value, as the owner decided on 2026-12-10: the value is a file of
+ * the task that only its agent reads, at `path`, and never in the chat or the database. `by`: who gave it, the user or
+ * the agent, with `save_secret` or by writing it in the chat, where Vecdo hid it.
+ */
+export const TaskSecret = z.object({
+  chatId: Id,
+  name: SecretName,
+  note: z.string(),
+  by: z.enum(['agent', 'user']),
+  at: z.int(),
+  path: z.string(),
+})
+export type TaskSecret = z.infer<typeof TaskSecret>
+
+/**
+ * A file, a folder or a secret of a message that its words name in their place, which clients draw as a chip, as the
+ * owner chose on 2026-12-10: `text.slice(at, at + length)` are its words for the agent, the name of a file, the whole
+ * path of a folder or "🔑 name". Exactly one of `attachment`, a file of the message by its id, `folder`, one of its
+ * folders by its path, and `secret`, a secret of the task by its name.
  */
 export const TextChip = z.object({
   at: z.int().min(0),
   length: z.int().positive(),
   attachment: z.uuid().optional(),
   folder: z.string().min(1).max(4096).optional(),
+  secret: SecretName.optional(),
 })
 export type TextChip = z.infer<typeof TextChip>
 
@@ -336,6 +357,9 @@ export const TurnEvent = z.discriminatedUnion('type', [
      */
     unseen: z.string().optional(),
   }),
+  // The agent kept a secret of the task with save_secret, or wrote one in the chat, where Vecdo kept and hid it. Only
+  // its name and a note: the value never is in the chat (`secret.reveal`).
+  z.object({ type: z.literal('secret.saved'), name: SecretName, note: z.string(), by: z.enum(['agent', 'user']) }),
   // A merge that the Decider decided, as the engine verifies and does it: the whole of it again each time it changes,
   // so that a client shows the newest of a run as one card, and a terminal adds a line.
   z.object({ type: z.literal('merge'), runId: Id, merge: DeciderMerge }),
@@ -2793,6 +2817,24 @@ export const methods = {
     params: z.object({ id: Id, text: z.string().max(100_000) }),
     result: z.object({ notes: z.string(), decided: z.string() }),
   },
+  /** The secrets of a task, or of all tasks, without their values, for the chat and Settings › Storage. */
+  'secret.list': { params: z.object({ chatId: Id.optional() }), result: z.array(TaskSecret) },
+  /**
+   * The user gives a task a secret, like the password of a test server, which its agent reads from `path`. The value
+   * goes only into the file. The same value keeps the name it has; another one with a taken name gets a number.
+   */
+  'secret.add': {
+    params: z.object({
+      chatId: Id,
+      name: z.string().min(1).max(40),
+      value: z.string().min(1).max(65_536),
+      note: z.string().max(200).optional(),
+    }),
+    result: TaskSecret,
+  },
+  /** The value of a secret, which the app shows for a moment or copies, as the user asked. */
+  'secret.reveal': { params: z.object({ chatId: Id, name: SecretName }), result: z.object({ value: z.string() }) },
+  'secret.remove': { params: z.object({ chatId: Id, name: SecretName }), result: z.object({ removed: z.boolean() }) },
 } as const
 
 export type Method = keyof typeof methods
@@ -2837,4 +2879,5 @@ export class RequestError extends Error {
 export * from './left.ts'
 export * from './review.ts'
 export * from './schedule.ts'
+export * from './secrets.ts'
 export * from './status.ts'

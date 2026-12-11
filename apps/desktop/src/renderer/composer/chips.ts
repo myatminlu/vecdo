@@ -5,8 +5,15 @@ import { type Draft, FILES_ONLY, FOLDERS_ONLY } from './attachments.ts'
 // where the cursor is, selected, copied and pasted with the words, also into the composer of another task. Without
 // React and the DOM, so that tests can check it.
 
-/** A chip: a file of the message (`file`, its bytes kept by `keepFile`), or a folder that its agent reads where it is. */
-export type Chip = { k: 'file'; id: string; name: string } | { k: 'folder'; path: string }
+/**
+ * A chip: a file of the message (`file`, its bytes kept by `keepFile`), a folder that its agent reads where it is, or a
+ * secret of its task (`secret`), whose value its agent reads from the file at `path`: the chip has its name, never its
+ * value.
+ */
+export type Chip =
+  | { k: 'file'; id: string; name: string }
+  | { k: 'folder'; path: string }
+  | { k: 'secret'; chatId: string; name: string; path: string }
 
 /** A part of the words of a message: words, or a chip. */
 export type Part = string | Chip
@@ -32,6 +39,8 @@ export function chipOf(value: unknown): Chip | null {
   if (chip.k === 'file' && text('id') && text('name'))
     return { k: 'file', id: text('id') ?? '', name: text('name') ?? '' }
   if (chip.k === 'folder' && text('path')) return { k: 'folder', path: text('path') ?? '' }
+  if (chip.k === 'secret' && text('chatId') && text('name') && text('path'))
+    return { k: 'secret', chatId: text('chatId') ?? '', name: text('name') ?? '', path: text('path') ?? '' }
   return null
 }
 
@@ -125,20 +134,78 @@ export function chipsIn(text: string): Chip[] {
   })
 }
 
-/** What tells two chips apart: a file by its id, a folder by its path. */
-export const keyOf = (chip: Chip) => (chip.k === 'file' ? `file:${chip.id}` : `folder:${chip.path}`)
+/** What tells two chips apart: a file by its id, a folder by its path, a secret by its task and name. */
+export const keyOf = (chip: Chip) =>
+  chip.k === 'file'
+    ? `file:${chip.id}`
+    : chip.k === 'folder'
+      ? `folder:${chip.path}`
+      : `secret:${chip.chatId}:${chip.name}`
 
-/** What a chip shows: the name of a file, the last folder of a path. */
+/**
+ * What the app says of a secret wherever it shows one, and no more than holds, from the review of PR #201: its value is
+ * kept out of the chat and Vecdo's database, and the agent of its task reads it from a file. It never says that only
+ * that agent reads it: the transcript of a CLI keeps what its agent read, and an agent of a project with Full access
+ * runs without the guard.
+ */
+export const SECRET_SAYS =
+  "A secret of this task, kept out of the chat and Vecdo's database. Its agent reads it from a file when it needs it."
+
+/** The same in a few words, for one line, like the heading of a menu. */
+export const SECRET_SAYS_SHORT = 'kept out of the chat'
+
+/** What a chip shows: the name of a file or a secret, the last folder of a path. */
 export function nameOf(chip: Chip): string {
-  if (chip.k === 'file') return chip.name
+  if (chip.k === 'file' || chip.k === 'secret') return chip.name
   return chip.path.split(/[\\/]/).filter(Boolean).at(-1) ?? chip.path
 }
 
 /**
- * The words that an agent reads for a chip, in the place where it is: the whole path of a folder, and the name of a
- * file, which comes with the message.
+ * The words that an agent reads for a chip, in the place where it is: the whole path of a folder, the name of a file,
+ * which comes with the message, and for a secret where its file is, never its value. And how to use it: inside a
+ * command, so that the value stays out of the conversation that its CLI keeps, which a tool that reads the file would
+ * put there.
  */
-export const wordOf = (chip: Chip): string => (chip.k === 'file' ? chip.name : chip.path)
+export const wordOf = (chip: Chip): string =>
+  chip.k === 'file'
+    ? chip.name
+    : chip.k === 'folder'
+      ? chip.path
+      : `the secret "${chip.name}" (in ${chip.path}: use it only inside a command, straight from this file, and never print or write its value)`
+
+/** The words of `wordOf` for a secret, with its name and where its file is. */
+const SECRET_WORDS =
+  /^the secret "([a-z0-9-]{1,40})" \(in (.+): use it only inside a command, straight from this file, and never print or write its value\)$/s
+
+/**
+ * Where the file of a secret is, from the words that `wordOf` wrote for it in a message: the chat makes the chip again
+ * from them, whole, so that it is copied and pasted like the one in the composer. `null` for other words.
+ */
+export function pathOfSecret(words: string, name: string): string | null {
+  const [, named, path] = SECRET_WORDS.exec(words) ?? []
+  return named === name && path ? path : null
+}
+
+/**
+ * The words of a sent message as the chat shows them, for Copy under it: a secret as its name, like `plainOf` says it,
+ * instead of the words about its file that its agent got.
+ */
+export function shownOf(text: string, chips: TextChip[]): string {
+  let shown = ''
+  let at = 0
+  for (const chip of chips) {
+    if (!chip.secret || chip.at < at || chip.at + chip.length > text.length) continue
+    shown += `${text.slice(at, chip.at)}🔑 ${chip.secret}`
+    at = chip.at + chip.length
+  }
+  return shown + text.slice(at)
+}
+
+/** A secret of another task, like one pasted into its composer: its agent could not read it, so only its name goes. */
+export const forChat = (parts: Part[], chatId: string | null): Part[] =>
+  joined(
+    parts.map((part) => (typeof part !== 'string' && part.k === 'secret' && part.chatId !== chatId ? part.name : part)),
+  )
 
 /** The words of a message for its agent, each chip as `wordOf` says. */
 export const wordsOf = (text: string): string =>
@@ -176,6 +243,10 @@ export function outgoing(text: string): Outgoing {
     if (part.k === 'folder') {
       chips.push({ ...at, folder: part.path })
       if (!folders.includes(part.path)) folders.push(part.path)
+      continue
+    }
+    if (part.k === 'secret') {
+      chips.push({ ...at, secret: part.name })
       continue
     }
     const kept = keptFile(part.id)
@@ -218,6 +289,8 @@ export function plainOf(parts: Part[], fromOf: (id: string) => string | null, ho
     .map((part) => {
       if (typeof part === 'string') return part
       if (part.k === 'folder') return short(part.path)
+      // Never its value, nor where its file is: its name.
+      if (part.k === 'secret') return `🔑 ${part.name}`
       const from = fromOf(part.id)
       return from ? short(from) : part.name
     })

@@ -18,9 +18,10 @@ import { cliFolders, isInside, realPath } from './platform.ts'
 /**
  * Wraps a command so that it cannot destroy files outside the `writable` folders, nor change or make anything in the
  * `closed` ones, also inside `writable`. In an entry, `*` stands for any part of a name, and at the end for every path
- * that starts like it.
+ * that starts like it. `readable`: folders inside those of `keepPrivate` that it may read but not change, like the
+ * secrets of its own task.
  */
-export type Guard = (command: string[], writable: string[], closed?: string[]) => string[]
+export type Guard = (command: string[], writable: string[], closed?: string[], readable?: string[]) => string[]
 
 /**
  * What the engine adds to every git command that it runs itself, outside the guard, so that nothing an agent has put in
@@ -189,9 +190,10 @@ export function keepUnreadable(...paths: string[]): void {
 }
 
 /**
- * Folders that nothing in the guard may read but the folders of them that it may change: those of the accounts of Vecdo,
- * with their logins, like the auth.json of Codex. An agent reads only the folder of its own account, which its adapter
- * opens. The engine names them when it starts (`keepPrivate`).
+ * Folders that nothing in the guard may read but the folders of them that it may change or read: those of the accounts
+ * of Vecdo, with their logins, like the auth.json of Codex, and the secrets of the tasks. An agent reads only the folder
+ * of its own account, which its adapter opens, and the secrets of its own task (`readable`). The engine names them when
+ * it starts (`keepPrivate`).
  */
 const PRIVATE = new Set<string>()
 
@@ -213,6 +215,28 @@ function privateFolders(open: string[]): string {
     ...(folders.length > 0 ? [`(deny file-read-data ${paths(folders)})`] : []),
     ...(folders.length > 0 && own.length > 0 ? [`(allow file-read-data ${paths(own)})`] : []),
   ].join('\n')
+}
+
+/**
+ * Folders of the engine's own in which nothing in the guard may change or make anything: no new file, folder or link
+ * either, which the engine would find in the place of its own later and follow outside the guard. The secrets of the
+ * tasks, which only the engine writes. Also when they are in an open folder, like a data folder in /tmp. The engine names
+ * them when it starts (`keepClosed`).
+ */
+const CLOSED = new Set<string>()
+
+/** Keeps everything in the guard from changing or making anything in these folders, from now on. */
+export function keepClosed(...folders: string[]): void {
+  for (const folder of folders) CLOSED.add(folder)
+}
+
+/** The rule of a profile that keeps the folders of `keepClosed` as they are, by their path and their real path. */
+function closedFolders(): string {
+  const paths = [...new Set([...CLOSED].flatMap((path) => [path, real(path)]))]
+  // The operations that the open folders allow are named too (WRITES): "file-write*" alone would not win against them.
+  return paths.length === 0
+    ? ''
+    : `(deny ${WRITES} ${paths.map((path) => `(subpath ${JSON.stringify(path)})`).join(' ')})`
 }
 
 /** The rule of a profile that keeps the files of `keepUnreadable` from being read, by their path and their real path. */
@@ -290,7 +314,7 @@ function closedEngines(): string {
  * so do the container engines, through which a container could change every file, and the key of the engine. The system
  * enforces it for every process the command starts, also one that leaves it.
  */
-export const macGuard: Guard = (command, writable, more = []) => {
+export const macGuard: Guard = (command, writable, more = [], readable = []) => {
   const home = homedir()
   makeHomeFolders(home)
   // As the system finds them, but never through a link that something in the guard put there (`asFound`). A cache only
@@ -324,12 +348,15 @@ export const macGuard: Guard = (command, writable, more = []) => {
     aboveAutorun(home),
     // The folders of the programs that the engine and the user run by their names.
     closedPrograms(),
+    // The secrets of the tasks, which only the engine writes: nothing new there either, wherever the folder is.
+    closedFolders(),
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
     closedEngines(),
     // The key of the engine, with which a task could do what only the user may.
     unreadable(),
-    // The logins of the other accounts: last, so that the folder of the agent's own account stays open.
-    privateFolders(open),
+    // The logins of the other accounts and the secrets of other tasks: last, so that the folder of the agent's own
+    // account and the secrets of its own task stay open, as the guard found them: never through a link either.
+    privateFolders([...open, ...readable.flatMap((path) => asFound(path))]),
   ].join('\n')
   return ['/usr/bin/sandbox-exec', '-p', profile, ...command]
 }
@@ -616,7 +643,7 @@ const WINDOWS_CACHES = [
  * macOS, new files cannot be made anywhere else. The policy goes to the helper in a file of `folder`, which it removes.
  */
 export function windowsGuard(helper: string, folder: string): Guard {
-  return (command, writable, more = []) => {
+  return (command, writable, more = [], readable = []) => {
     const home = homedir()
     // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
     // them. MXC knows no patterns, so a path with *, like ~\.claude.json* of the default login of Claude Code, opens the
@@ -636,8 +663,13 @@ export function windowsGuard(helper: string, folder: string): Guard {
       .map(realPath)
       // Only what lies in an open folder: the rest of every drive can only be read anyway.
       .filter((path) => open.some((parent) => isInside(parent, path)))
+      // And the secrets of its own task, inside a folder that cannot be read, which MXC reads only: the more specific
+      // path wins. Only a folder that is there itself, where it should be: never what a link in its place leads to, like
+      // the secrets of another task.
+      .concat(readable.filter((path) => kindOf(path, false) === 'folder' && isWhereItShouldBe(path)).map(realPath))
     // The key of the engine and the folders of the accounts, of which the open folder of its own account wins, as the
-    // more specific path does in MXC. A file that is not there yet is named in its folder that is.
+    // more specific path does in MXC. A file that is not there yet is named in its folder that is. The folders of
+    // `keepClosed` are among them (`keepPrivate`), so nothing is made in them either, also in an open folder.
     const unreadable = [...UNREADABLE, ...PRIVATE]
       .filter((path) => existsSync(dirname(path)))
       .map((path) => (existsSync(path) ? realPath(path) : join(realPath(dirname(path)), basename(path))))

@@ -90,6 +90,13 @@ export interface Bridge {
    */
   reveal(path: string): Promise<void>
   /**
+   * Puts a secret of a task on the clipboard, which is cleared after a minute if it still holds exactly that secret, as
+   * the owner decided on 2026-12-10.
+   */
+  copySecret(value: string): Promise<void>
+  /** The words on the clipboard, for ⌥⌘V, which keeps them as a secret of the task. */
+  clipboardText(): Promise<string>
+  /**
    * Saves a copy of a file of a message, given as base64, where the user chooses. `false` when they cancel. `onlyMe`:
    * only the user may read it, like the diagnostics.
    */

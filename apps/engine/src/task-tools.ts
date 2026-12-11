@@ -21,11 +21,13 @@ import { isElsewhere } from './as-agent.ts'
 import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
 import { type Decisions, TurnEnded } from './decisions.ts'
-import { handedArtifacts, repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
+import { handedArtifacts, repositoryComing, repositoryOpened, savedSecret, TASK_TOOLS } from './instructions.ts'
+import { withoutSecrets } from './masking.ts'
 import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
+import { SecretRefused, secretName, type TaskSecrets } from './task-secrets.ts'
 import {
   bytesInWords,
   hostTrash,
@@ -238,6 +240,19 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     annotations: CHANGES,
   },
   {
+    name: 'save_secret',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: words('A short name of small letters, digits and dashes, like test-admin'),
+        value: words('The password, key or token itself'),
+        note: words('What it is for, like "the admin of the local test server", without the value'),
+      },
+      required: ['name', 'value'],
+    },
+    annotations: CHANGES,
+  },
+  {
     name: 'move_to_trash',
     inputSchema: {
       type: 'object',
@@ -367,6 +382,7 @@ export class TaskTools {
   readonly #attachments: Attachments
   /** Vecdo's own data, which never goes to the Trash. */
   readonly #dataDir: string
+  readonly #taskSecrets: TaskSecrets
   readonly #trashCan: Trash
 
   constructor(parts: {
@@ -377,6 +393,7 @@ export class TaskTools {
     context: Context
     attachments: Attachments
     dataDir: string
+    taskSecrets: TaskSecrets
     trash?: Trash | undefined
   }) {
     this.#store = parts.store
@@ -386,6 +403,7 @@ export class TaskTools {
     this.#context = parts.context
     this.#attachments = parts.attachments
     this.#dataDir = parts.dataDir
+    this.#taskSecrets = parts.taskSecrets
     this.#trashCan = parts.trash ?? hostTrash()
   }
 
@@ -400,6 +418,7 @@ export class TaskTools {
 
   async #call(caller: Caller, name: string, args: Record<string, unknown>): Promise<string> {
     const text = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '')
+    const told = (key: string) => this.#toldOthers(caller, text(key))
     switch (name) {
       case 'list_projects':
         return this.#listProjects()
@@ -411,7 +430,7 @@ export class TaskTools {
         return this.#listAccounts()
       case 'new_task':
         return this.#newTask(caller, {
-          ...{ task: text('task'), name: text('name'), project: text('project'), account: text('account') },
+          ...{ task: told('task'), name: told('name'), project: text('project'), account: text('account') },
           ...{ model: text('model'), effort: text('effort'), from: text('from'), artifacts: names(args.artifacts) },
         })
       case 'new_tasks':
@@ -427,7 +446,7 @@ export class TaskTools {
       case 'read_artifact':
         return this.#readArtifact(caller, text('name'), text('project'))
       case 'message_task':
-        return this.#message(caller, this.#other(caller, text('task')), text('message'), names(args.artifacts))
+        return this.#message(caller, this.#other(caller, text('task')), told('message'), names(args.artifacts))
       case 'stop_task':
         return this.#stop(caller, this.#other(caller, text('task')))
       case 'add_project':
@@ -438,10 +457,43 @@ export class TaskTools {
         return this.#outsideGuard(caller, text('command'), text('why'))
       case 'move_to_trash':
         return this.#trash(caller, args.paths, text('why'))
+      case 'save_secret':
+        return this.#saveSecret(caller, text('name'), typeof args.value === 'string' ? args.value : '', text('note'))
       case 'switch_branch':
         return this.#switchBranch(caller, text('branch'), text('task'), text('project'))
     }
     throw new Refused(`There is no tool ${name}`)
+  }
+
+  /**
+   * What an agent tells another task, or calls it: without the values that its own task keeps as secrets, which only its
+   * own agent reads. The words would be in the chat and the database of the other task as they are, like those of the
+   * user, and its agent could not read the file anyway. It gets the name, like the chat.
+   */
+  #toldOthers(caller: Caller, words: string): string {
+    return this.#taskSecrets.known(caller.turn.chatId).hide(words)
+  }
+
+  /** A password or a key of the task, kept outside the chat and the database, as the owner decided on 2026-12-10. */
+  #saveSecret(caller: Caller, name: string, value: string, note: string): string {
+    if (!secretName(name)) throw new Refused('Give the secret a name, like test-admin')
+    const { chatId } = caller.turn
+    try {
+      // The note is for the chat and the database: hidden like the notes of a task, should it have a password in it.
+      // The value itself, and those of the other secrets, are taken out of it when it is kept.
+      const kept = this.#taskSecrets.keep(
+        chatId,
+        { name, value, note: withoutSecrets(note), by: 'agent' },
+        { replace: true },
+      )
+      if (kept.added)
+        this.#store.append(caller.turn, { type: 'secret.saved', name: kept.name, note: kept.note, by: 'agent' })
+      // A secret that the user gave under this name stays theirs: the agent's has a name of its own, and hears so.
+      return savedSecret(kept.name, this.#taskSecrets.pathOf(chatId, kept.name), kept.added, secretName(name))
+    } catch (error) {
+      if (error instanceof SecretRefused) throw new Refused(error.message)
+      throw error
+    }
   }
 
   #listProjects(): string {
@@ -527,8 +579,9 @@ export class TaskTools {
         const value = (one as Record<string, unknown> | null)?.[key]
         return typeof value === 'string' ? value.trim() : ''
       }
+      const told = (key: string) => this.#toldOthers(caller, text(key))
       return {
-        ...{ task: text('task'), name: text('name'), project, account: text('account') },
+        ...{ task: told('task'), name: told('name'), project, account: text('account') },
         ...{ model: text('model'), effort: text('effort'), from },
         artifacts: names((one as Record<string, unknown> | null)?.artifacts),
       }

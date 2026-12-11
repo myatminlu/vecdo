@@ -16,6 +16,7 @@ import {
   type FoundProject,
   newTaskModel,
   PERMISSION,
+  SecretName,
   type Workspace,
 } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
@@ -46,6 +47,7 @@ import {
   printAccounts,
   printDecision,
 } from './print.ts'
+import { copySecret } from './secret.ts'
 import {
   accountWithMostLeft,
   createTask,
@@ -124,6 +126,10 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo edit memory                       what agents have learned about this repository
   vecdo notes                             all that agents know about this repository
   vecdo notes <task>                      what was asked and done in a task
+  vecdo secret <task>                     the passwords and keys of a task, without their values
+  vecdo secret reveal <task> <name>       show one
+  vecdo secret copy <task> <name>         copy one. On a Mac the clipboard is cleared after 60 seconds
+  vecdo secret rm <task> <name>           remove one that is no longer needed. Its agent can no longer read it
 
   vecdo review                            who reviews a change in a clean session, after the checks
   vecdo review on                         review every change that is more than documentation (the default)
@@ -389,6 +395,35 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     for (const { name, text } of files.filter(({ text }) => text.trim())) {
       console.log(`\n${dim(`--- ${name}`)}\n${text.trim()}`)
     }
+  },
+
+  async secret(client, [what = '', task = '', name = '']) {
+    if (what !== 'reveal' && what !== 'copy' && what !== 'rm') {
+      const { chat, workspace } = await findTask(client, what)
+      const secrets = await client.request('secret.list', { chatId: chat.id })
+      if (secrets.length === 0) return console.log(`${taskName(workspace)} has no secrets.`)
+      for (const secret of secrets) {
+        const by = secret.by === 'user' ? 'from you' : 'from its agent'
+        console.log(`🔑 ${bold(secret.name)} (hidden)${dim(`${secret.note ? ` · ${secret.note}` : ''} · ${by}`)}`)
+      }
+      const how = `Show one: vecdo secret reveal ${taskName(workspace)} <name>`
+      return console.log(dim(`${how}. Copy it: vecdo secret copy. Remove it: vecdo secret rm`))
+    }
+    const { chat, workspace } = await findTask(client, task)
+    const its = taskName(workspace)
+    if (!name) throw new Error(`Which one: vecdo secret ${what} ${its} <name>`)
+    const none = new Error(`${its} has no secret "${name}". Its secrets: vecdo secret ${its}`)
+    // Words that are no name of a secret, like with a space, are the name of none.
+    if (!SecretName.safeParse(name).success) throw none
+    if (what === 'rm') {
+      // Asked for by its name, like `rm`: the file of the value goes, and the chat keeps the name it was shown by.
+      const { removed } = await client.request('secret.remove', { chatId: chat.id, name })
+      if (!removed) throw none
+      return console.log(`Removed ${name}. The agent of ${its} can no longer read it.`)
+    }
+    const { value } = await client.request('secret.reveal', { chatId: chat.id, name })
+    if (what === 'reveal') return console.log(value)
+    console.log(`Copied ${name}. ${await copySecret(value)}`)
   },
 
   async models(client, [agent, model, effort]) {

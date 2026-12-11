@@ -21,6 +21,7 @@ import { windowsGuard, windowsHasGuard } from '../src/guard.ts'
 import { testCredentials } from '../src/secrets.ts'
 import { SkillInstaller } from '../src/skill-install.ts'
 import type { Store } from '../src/store.ts'
+import { TaskSecrets } from '../src/task-secrets.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
 import { memorySecrets, temporaryFolder } from './helpers.ts'
 
@@ -130,6 +131,74 @@ test.runIf(guarded)(
     const [file = '', ...args] = guard([process.execPath, '-e', script], [own])
     const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
     expect(said.trim().split(/\r?\n/)).toEqual(['key no', 'other no', 'own yes', 'note yes'])
+  },
+  120_000,
+)
+
+test.runIf(guarded)(
+  'in the guard of Windows an agent reads the secrets of its own task, cannot change them, and never those of others',
+  async () => {
+    const data = temporaryFolder()
+    const dataDir = join(data, 'vecdo')
+    const engine = await startEngine(
+      dataDir,
+      { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+      { guard: (command) => command, secrets: memorySecrets() },
+    )
+    onTestFinished(() => engine.close())
+    const secrets = new TaskSecrets(join(dataDir, 'secrets'))
+    const [mine, theirs] = [randomUUID(), randomUUID()]
+    secrets.keep(mine, { name: 'test-admin', value: 'own password', note: '', by: 'user' })
+    secrets.keep(theirs, { name: 'test-admin', value: 'their password', note: '', by: 'user' })
+    const log = join(dataDir, 'logs', `${randomUUID()}.jsonl`)
+    writeFileSync(log, '{"name":"save_secret","input":{"value":"their password"}}')
+    const guard = windowsGuard(helper as string, join(data, 'policies'))
+    const start = [
+      "const fs = require('node:fs')",
+      "const tryTo = (what, act) => { try { act(); console.log(what + ' yes') } catch { console.log(what + ' no') } }",
+    ]
+    const script = [
+      ...start,
+      `tryTo('own', () => fs.readFileSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}))`,
+      `tryTo('change', () => fs.writeFileSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}, 'changed'))`,
+      `tryTo('other', () => fs.readFileSync(${JSON.stringify(secrets.pathOf(theirs, 'test-admin'))}))`,
+      // Nor does it put anything into the folder of the secrets, where the engine would find it in the place of a file
+      // or a folder of its own: in the folder of its own task, of another task or next to them.
+      `tryTo('new', () => fs.writeFileSync(${JSON.stringify(join(secrets.folderOf(mine), 'new'))}, 'x'))`,
+      `tryTo('remove', () => fs.rmSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}))`,
+      `tryTo('theirs', () => fs.writeFileSync(${JSON.stringify(join(secrets.folderOf(theirs), 'new'))}, 'x'))`,
+      `tryTo('folder', () => fs.mkdirSync(${JSON.stringify(join(secrets.root, randomUUID()))}))`,
+      // The log of a turn has what its CLI said as it said it, like a value given to save_secret: no task reads it.
+      `tryTo('log', () => fs.readFileSync(${JSON.stringify(log)}))`,
+    ].join('; ')
+    // The data of Vecdo lies in the folder of temporary files here, which the guard opens: what is closed in it wins.
+    const [file = '', ...args] = guard([process.execPath, '-e', script], [], [], [secrets.folderOf(mine)])
+    const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
+    expect(said.trim().split(/\r?\n/)).toEqual([
+      'own yes',
+      'change no',
+      'other no',
+      'new no',
+      'remove no',
+      'theirs no',
+      'folder no',
+      'log no',
+    ])
+    expect(readFileSync(secrets.pathOf(mine, 'test-admin'), 'utf8')).toBe('own password')
+    expect(readdirSync(secrets.folderOf(mine)).sort()).toEqual(['.secrets.json', 'test-admin'])
+    expect(readdirSync(secrets.root).sort()).toEqual([mine, theirs].sort())
+    // A junction in the place of the folder of its own task, which only something outside the guard could put there,
+    // opens nothing: the guard never goes through it to the secrets of another task.
+    rmSync(secrets.folderOf(mine), { recursive: true })
+    symlinkSync(secrets.folderOf(theirs), secrets.folderOf(mine), 'junction')
+    const through = `tryTo('through', () => fs.readFileSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}))`
+    const [again = '', ...more] = guard(
+      [process.execPath, '-e', [...start, through].join('; ')],
+      [],
+      [],
+      [secrets.folderOf(mine)],
+    )
+    expect(execFileSync(again, more, { encoding: 'utf8', windowsHide: true }).trim()).toBe('through no')
   },
   120_000,
 )

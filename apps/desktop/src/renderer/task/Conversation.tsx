@@ -33,7 +33,7 @@ import iconProblem from '../assets/icon-problem-12.svg'
 import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
-import { keptFile } from '../composer/chips.ts'
+import { keptFile, shownOf } from '../composer/chips.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
 import { MergeCard } from '../decider/MergeCard.tsx'
 import { runOfDecision, runOfMessage } from '../decider/plan.ts'
@@ -68,6 +68,7 @@ import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
 import type { Locator } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated, useOnDisk, useWhereOf } from './places.tsx'
+import { type SecretActions, SecretCard } from './Secret.tsx'
 import { ShownFiles } from './ShownFiles.tsx'
 import { fileOfStep, folderOfStep, type PlaceInTask, type TaskPlace } from './steps.ts'
 import {
@@ -119,6 +120,7 @@ export function Conversation({
   onAnswers,
   onAnswerQuestion,
   onSignIn,
+  secrets = null,
   skills = [],
   onOpenSkill,
 }: {
@@ -173,6 +175,8 @@ export function Conversation({
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   /** Signs the login of the task in to an MCP server, by its name, for a point that asks only that. */
   onSignIn?: ((server: string) => Promise<void>) | undefined
+  /** What the chat does with the secrets of its task: shows or copies one for a moment. */
+  secrets?: SecretActions | null
   /** The skills of the user, whose description shows on the line of a skill that the agent used. */
   skills?: { name: string; description: string }[]
   /** Opens a skill that the agent used in Settings › MCP and skills. */
@@ -231,6 +235,7 @@ export function Conversation({
                     folders={block.folders}
                     chips={block.chips}
                     readAttachment={readAttachment}
+                    secrets={secrets}
                     byDecider={block.byDecider ?? false}
                     byVecdo={block.byVecdo ?? false}
                     byAutomation={block.byAutomation ?? false}
@@ -374,6 +379,8 @@ export function Conversation({
               )
             case 'split':
               return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
+            case 'secret':
+              return <SecretCard key={block.key} name={block.name} note={block.note} by={block.by} actions={secrets} />
             case 'left':
               // The agent's points give way to what the Decider leaves to the user, which it took from them.
               if (block.superseded) return null
@@ -699,6 +706,7 @@ const UserMessage = memo(function UserMessage({
   folders = [],
   chips = [],
   readAttachment,
+  secrets = null,
   byDecider = false,
   byVecdo = false,
   byAutomation = false,
@@ -714,6 +722,8 @@ const UserMessage = memo(function UserMessage({
   /** Where its words name its files and folders, drawn as chips there. */
   chips?: TextChip[] | undefined
   readAttachment?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
+  /** For a secret of the task in its words, which shows or copies for a moment. */
+  secrets?: SecretActions | null
   /** Written by the Decider in the place of the user. */
   byDecider?: boolean
   /** Written by Vecdo, to go on while the user was away. */
@@ -727,7 +737,7 @@ const UserMessage = memo(function UserMessage({
   const [viewing, setViewing] = useState<number | null>(null)
   useLaterThanJustNow(at)
   const copy = () => {
-    void navigator.clipboard.writeText(text).then(() => {
+    void navigator.clipboard.writeText(shownOf(text, chips)).then(() => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     })
@@ -773,6 +783,7 @@ const UserMessage = memo(function UserMessage({
                 chips={chips}
                 attachments={attachments}
                 folders={folders}
+                secrets={secrets}
                 read={readAttachment}
                 onView={(id) => readAttachment && setViewing(attachments.findIndex((file) => file.id === id))}
               />

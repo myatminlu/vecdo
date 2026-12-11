@@ -3,49 +3,16 @@
 // they find in the history, have them hidden. The notes are long, so no pattern may start again inside a long word,
 // nor look further than a secret can be long: that would take time that grows with the square of its length.
 
+import { KEY_SHAPES } from '@vecdo/protocol'
+
 /** What a hidden secret was, in the words that replace it. */
 export type SecretKind = 'password' | 'key'
 
 /** How a hidden secret begins, so that it is not hidden twice. */
 const HIDDEN = '[hidden'
 
-/** A slash of a link, also as \/, as PHP writes it in JSON. */
-const S = String.raw`\\{0,2}/`
-
-/** Hidden as a whole wherever they appear: keys and tokens with a known format. */
-const KEYS: RegExp[] = [
-  // Also of PGP, and no longer than a key, so that a start without its end takes no time.
-  /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]{0,20000}?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g,
-  // The private lines of a key of PuTTY.
-  /Private-Lines:\s*\d+\r?\n(?:[A-Za-z0-9+/=]{16,}\r?\n?){1,100}/g,
-  /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{30,}\b/g,
-  /\bgithub_pat_[A-Za-z0-9_]{40,}\b/g,
-  /\bglpat-[A-Za-z0-9_-]{20,}/g,
-  /\bxox[abposre]-[A-Za-z0-9-]{10,}/g,
-  /\bxapp-\d-[A-Za-z0-9-]{10,}/g,
-  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
-  /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g,
-  /\bya29\.[0-9A-Za-z_-]{20,}/g,
-  // A refresh token of Google, like 1//0g….
-  /(?<![\w/])1\/\/0[A-Za-z0-9_-]{20,}/g,
-  /\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}\b/g,
-  /\bwhsec_[A-Za-z0-9+/=]{20,}/g,
-  /\bnpm_[A-Za-z0-9]{36}\b/g,
-  /\bhf_[A-Za-z0-9]{30,}\b/g,
-  // The token of a Telegram bot.
-  /(?<!\d)\d{8,10}:AA[A-Za-z0-9_-]{30,}/g,
-  // A JWT, also one that was cut after its second part.
-  /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]*)?/g,
-  // Links of webhooks, which post with nothing else: of Slack, Discord, Office and Zapier.
-  new RegExp(`https:${S}${S}hooks\\.slack\\.com${S}(?:services|workflows|triggers)${S}[\\w/\\\\-]{8,}`, 'g'),
-  new RegExp(`https:${S}${S}(?:ptb\\.|canary\\.)?discord(?:app)?\\.com${S}api${S}webhooks${S}\\d+${S}[\\w-]{20,}`, 'g'),
-  new RegExp(`https:${S}${S}[\\w.-]+\\.webhook\\.office\\.com${S}[^\\s"'<>]{10,}`, 'g'),
-  new RegExp(`https:${S}${S}outlook\\.office(?:365)?\\.com${S}webhook${S}[^\\s"'<>]{10,}`, 'g'),
-  new RegExp(`https:${S}${S}hooks\\.zapier\\.com${S}hooks${S}catch${S}[\\w/\\\\-]{6,}`, 'g'),
-  /\bAGE-SECRET-KEY-1[0-9A-Z]{50,}/g,
-  /\bGOCSPX-[A-Za-z0-9_-]{20,}/g,
-]
+/** Hidden as a whole wherever they appear: keys and tokens with a known format, one list with the chat's. */
+const KEYS = KEY_SHAPES.map(({ find }) => find)
 
 /** A value in quotes, or up to the next space or comma, or the \n of a text in JSON. */
 const VALUE = String.raw`("[^"\n]{4,1024}"|'[^'\n]{4,1024}'|(?:[^\s"',;\\]|\\(?![nrt])){4,1024})`
@@ -394,8 +361,14 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
   hidden = withoutKeyTails(hidden, () => kinds.add('key'))
   for (const { kind, find, always = false, named = false, strict = false, check } of NAMED) {
     hidden = hidden.replace(find, (match, before: string, value: string, at: number, all: string) => {
-      // Not the word "password" of a secret hidden before, nor that secret again.
-      if (all.startsWith(`${HIDDEN} `, at - HIDDEN.length - 1) || value.startsWith(HIDDEN)) return match
+      // Not the word "password" of a secret hidden before, nor that secret again, nor the name of one that the chat
+      // hid as "🔑 password (hidden)" (secrets.ts of the protocol).
+      if (
+        all.startsWith(`${HIDDEN} `, at - HIDDEN.length - 1) ||
+        value.startsWith(HIDDEN) ||
+        value.startsWith('(hidden)')
+      )
+        return match
       const bare = bareOf(value)
       if (PLACEHOLDER.test(bare)) return match
       // In a sentence, a value without quotes ends where a script without spaces begins: the ပါ of "password က

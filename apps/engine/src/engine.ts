@@ -24,7 +24,7 @@ import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnosti
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { findPrograms, type Guard, hostGuard, keepData, keepPrivate, keepUnreadable } from './guard.ts'
+import { findPrograms, type Guard, hostGuard, keepClosed, keepData, keepPrivate, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
@@ -39,6 +39,7 @@ import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
 import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
+import { TaskSecrets } from './task-secrets.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
 import type { Trash } from './trash.ts'
@@ -103,6 +104,8 @@ interface Options {
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
 const IMPORT_EVERY_MS = 15 * 60_000
+/** As many values of secrets as a diagnostics file looks for: far more than the tasks of a user have. */
+const MOST_KEPT_VALUES = 1000
 
 /** The last 4 letters of an API key, which the screens show. Never more of it leaves the keychain. */
 const hintOf = (secret: string) => secret.slice(-4)
@@ -125,15 +128,31 @@ export async function startEngine(
   // the accounts in their folders, like the auth.json of Codex: an agent reads only the folder of its own account.
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`)
-  keepPrivate(join(dataDir, 'accounts'))
   // Nothing in the guard writes in the data folder but its own folders there, nor moves it (guard.ts).
   keepData(dataDir)
   // The git that the engine runs itself, by its whole path, found before any agent runs.
   findPrograms()
-  const logDir = join(dataDir, 'logs')
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
+  // Nor the secrets of the tasks: the agent of a task reads only those of its own task (`readable` of its turn).
+  // And nothing in the guard changes or makes anything in their folder, which the engine alone writes: no link or
+  // pipe in the place of a file of the engine. It is made now, before anything runs in the guard.
+  const taskSecrets = new TaskSecrets(join(dataDir, 'secrets'))
+  taskSecrets.prepare()
+  // What a diagnostics file must not hold: the secrets of its task first, then those of the other tasks.
+  const keptValues = (chatId: string | null): string[] =>
+    [...new Set([...(chatId ? [chatId] : []), ...taskSecrets.chats()])]
+      .flatMap((chat) => taskSecrets.values(chat))
+      .slice(0, MOST_KEPT_VALUES)
+  const logDir = join(dataDir, 'logs')
   if (!makeOwnFolder(logDir, dataDir, { heal: true })) throw new Error(`${logDir} could not be made`)
+  // Nor the logs of the turns, which have all that a CLI said as it said it: also a value that an agent gave to
+  // save_secret or read from a secret of its task, which another task must not find there.
+  keepPrivate(join(dataDir, 'accounts'), taskSecrets.root, logDir)
+  keepClosed(taskSecrets.root)
   const store = new Store(join(dataDir, 'data.db'))
+  // What an agent writes besides its answer, like a command it asks about, a note or what it found in a review, never
+  // reaches the database with a value that its task keeps as a secret.
+  store.hides = (chatId, text) => taskSecrets.known(chatId).hide(text)
   // The programs the user has chosen for the agents, now and whenever they change.
   const useClis = ({ cliPaths }: Settings) => {
     for (const family of Family.options) adapters[family].useCli?.(cliPaths[family] ?? null)
@@ -196,6 +215,7 @@ export async function startEngine(
     decisions,
     adapters,
     secrets,
+    taskSecrets,
     skills,
     hub,
     guard,
@@ -204,7 +224,10 @@ export async function startEngine(
     ...options,
   })
   hub.useTasks(
-    new TaskTools({ store, workspaces, runner, decisions, context, attachments, dataDir, trash: options.trash }),
+    new TaskTools({
+      ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
+      trash: options.trash,
+    }),
   )
   hub.useRunner(runner)
   hub.useSkills(installer)
@@ -332,6 +355,7 @@ export async function startEngine(
     if (!deleted) return
     attachments.forget(store.attachmentsOf(workspace.id))
     context.forgetTask(workspace.id)
+    for (const chat of store.listChats(workspace.id)) taskSecrets.forget(chat.id)
     for (const turn of store.listTurns(workspace.id)) rmSync(join(logDir, `${turn.id}.jsonl`), { force: true })
   })
   const storage = new StorageOfData(dataDir, store, workspaces, { unusedMs: options.unusedMs })
@@ -354,6 +378,7 @@ export async function startEngine(
       storage,
       automations,
       browser,
+      taskSecrets,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     service: options.service ?? noService,
@@ -361,7 +386,8 @@ export async function startEngine(
     finder: new FileFinder(store, workspaces),
     // Not before the engine is there, which a client cannot ask before it has started anyway.
     quit: () => (options.quit ? options.quit() : void engine?.close()),
-    diagnostics: (ask: DiagnosticsAsk) => collectDiagnostics({ store, adapters, dataDir, secrets: [token] }, ask),
+    diagnostics: (ask: DiagnosticsAsk) =>
+      collectDiagnostics({ store, adapters, dataDir, secrets: [token], kept: (chatId) => keptValues(chatId) }, ask),
     diagnosticsTask: () => lastTaskOf(store),
   }
   const server = await startServer(parts, token)
