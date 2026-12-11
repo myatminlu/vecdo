@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { format } from 'node:util'
 import { afterAll, expect, test } from 'vitest'
 import { probe } from '../../src/databases.ts'
+import { setupFiles } from '../../src/policy.ts'
 
 /** The folder of the repository, which some lines name. */
 const repository = join(dirname(fileURLToPath(import.meta.url)), '../../../..')
@@ -38,6 +39,9 @@ process.env.USERPROFILE = home
 probe.listener = () => null
 probe.containerImage = () => null
 probe.publishedImages = () => null
+// The files that set up a shell, which the probes make in their homes, count as those of the computer when the engine
+// started, like the user's own; freedom-round5-setup.test.ts tests the ones changed after it.
+setupFiles.unchangedSince = Number.POSITIVE_INFINITY
 // sqlite3 that only makes the file of its database, for the probes that run it through the engine.
 const programs = realpathSync(mkdtempSync(join(tmpdir(), 'probe-bin-')))
 writeFileSync(join(programs, 'sqlite3'), '#!/bin/sh\n: > "$1"\n')

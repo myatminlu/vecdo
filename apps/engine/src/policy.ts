@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { DecisionCategory } from '@vecdo/protocol'
@@ -72,10 +72,17 @@ export function concernOf(
  * other computer, as the review of #167 asked, so also not ssh or kubectl exec that only read.
  */
 export function forReadOnlyTurns(command: string, cwd: string, folder?: string, dialect: Dialect = 'sh'): boolean {
-  return (
-    concernsOf(command, cwd, folder, 0, false, dialect).length === 0 &&
-    !reachesOtherComputers(command, folder ?? cwd, 0, dialect)
-  )
+  // The files that set up a shell are read, like every file that source runs.
+  const trusted = trustsSetup
+  trustsSetup = false
+  try {
+    return (
+      concernsOf(command, cwd, folder, 0, false, dialect).length === 0 &&
+      !reachesOtherComputers(command, folder ?? cwd, 0, dialect)
+    )
+  } finally {
+    trustsSetup = trusted
+  }
 }
 
 /**
@@ -1705,17 +1712,125 @@ const SETUP_FILES = [
   /^(~\/\.rvm|\/usr\/local\/rvm)\/scripts\/rvm$/,
   /^(~\/\.asdf|\$ASDF_DIR|\$\(brew --prefix asdf\)\/libexec|\/(opt\/homebrew|usr\/local)\/opt\/asdf\/libexec)\/asdf\.sh$/,
   /^(~|\/opt|\/opt\/homebrew|\/opt\/homebrew\/Caskroom\/miniconda)\/(miniconda3|anaconda3|miniforge3|mambaforge|conda|base)\/(etc\/profile\.d\/(conda|mamba)\.sh|bin\/activate)$/,
-  /^(\$CONDA_PREFIX|\$\(conda info --base\))\/etc\/profile\.d\/(conda|mamba)\.sh$/,
+  /^\$CONDA_PREFIX\/etc\/profile\.d\/(conda|mamba)\.sh$/,
   /^(~\/\.nix-profile|\/nix\/var\/nix\/profiles\/default)\/etc\/profile\.d\/nix(-daemon)?\.sh$/,
   /^(~|\$\(brew --prefix\)\/share|\/opt\/homebrew\/share|\/usr\/local\/share)\/google-cloud-sdk\/(path|completion)\.(zsh|bash)\.inc$/,
   /^(~\/\.oh-my-zsh|\$ZSH)\/oh-my-zsh\.sh$/,
   /^\/opt\/ros\/\w+\/setup\.(bash|zsh|sh)$/,
-  /^(\$VIRTUAL_ENV|\$\(poetry env info --path\)|\$\(pipenv --venv\)|~\/\.(virtualenvs|pyenv\/versions|local\/share\/virtualenvs)\/[\w.-]+)\/bin\/activate$/,
-  /^activate$/,
+  /^(\$VIRTUAL_ENV|~\/\.(virtualenvs|pyenv\/versions|local\/share\/virtualenvs)\/[\w.-]+)\/bin\/activate$/,
 ]
 
 /** The variables of the places of `SETUP_FILES`: one that the line sets counts by its value, see `setsUpShell`. */
 const SETUP_VARIABLES = ['NVM_DIR', 'CARGO_HOME', 'SDKMAN_DIR', 'ASDF_DIR', 'CONDA_PREFIX', 'ZSH', 'VIRTUAL_ENV']
+
+/** Their places when neither the line nor the engine sets them, as the tools make them; the others have none. */
+const SETUP_DEFAULTS: Record<string, string> = {
+  NVM_DIR: '~/.nvm',
+  CARGO_HOME: '~/.cargo',
+  SDKMAN_DIR: '~/.sdkman',
+  ASDF_DIR: '~/.asdf',
+  ZSH: '~/.oh-my-zsh',
+}
+
+/**
+ * The files that set up a shell count without reading them only when nothing changed them since `unchangedSince`, the
+ * start of the engine: what an agent changes or makes, or a link to an older file that it puts in a place, gets the
+ * time of then, which only the clock of the system sets back. `brew`: where Homebrew may be, for $(brew --prefix) and
+ * $(brew --prefix nvm), on a Mac with Apple's chips, with Intel, and on Linux. Tests set both.
+ */
+export const setupFiles = {
+  unchangedSince: Date.now() - process.uptime() * 1000,
+  brew: ['/opt/homebrew', '/usr/local', '/home/linuxbrew/.linuxbrew'],
+}
+
+/**
+ * Whether the files that set up a shell count without reading them. A turn that may only look reads them, as it never
+ * reaches another computer, also through a file of the home folder (`forReadOnlyTurns`).
+ */
+let trustsSetup = true
+
+/**
+ * The places of a file that sets up a shell, with the variables that neither the line nor the engine sets at the places
+ * that the tools make: `null` when one is not known, like $VIRTUAL_ENV of no environment. Each place of Homebrew counts.
+ */
+function placesOfSetup(word: string, at: Place): string[] | null {
+  const brew = /^\$\(brew --prefix(?: (\w+))?\)(.*)$/.exec(word)
+  if (brew) return setupFiles.brew.map((prefix) => join(prefix, brew[1] ? `opt/${brew[1]}` : '', brew[2] ?? ''))
+  const variable = /^\$(\w+)(?=\/|$)/.exec(word)?.[1]
+  const value = variable === undefined ? undefined : (process.env[variable] ?? SETUP_DEFAULTS[variable])
+  const place =
+    variable === undefined ? word : value === undefined ? null : `${value}${word.slice(variable.length + 1)}`
+  return place === null || /[$`]/.test(place) ? null : [placeOf(place, at)]
+}
+
+/**
+ * Whether a file that sets up a shell is as it was when the engine started: the file as the system finds it, and every
+ * link on the way to it, like ~/.cargo/env made a link to an older script.
+ */
+function unchangedSinceStart(path: string): boolean {
+  try {
+    if (statSync(path).ctimeMs > setupFiles.unchangedSince) return false
+    for (let place = path; place !== dirname(place); place = dirname(place)) {
+      const found = lstatSync(place)
+      if (found.isSymbolicLink() && found.ctimeMs > setupFiles.unchangedSince) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The folders of tools that a line may put on PATH, like /opt/homebrew/bin or ~/.pyenv/bin of the usual setup of
+ * pyenv: none of them is one that a task in the data guard can write, so a program found there by its name is the tool,
+ * and not a script of the task.
+ */
+const TOOL_FOLDERS = [
+  /^\/(usr\/(local\/)?|opt\/homebrew\/|opt\/local\/|home\/linuxbrew\/\.linuxbrew\/)?s?bin$/,
+  /^\/(usr\/local\/go|nix\/var\/nix\/profiles\/default|run\/current-system\/sw|snap)\/bin$/,
+  /^~\/(bin|go\/bin|\.local\/bin|\.(cargo|pyenv|rbenv|nodenv|goenv|jenv|plenv|volta|bun|deno|asdf|ghcup|elan|wasmtime|poetry|nix-profile|dotnet|npm-global|yarn)\/(bin|shims|tools))$/,
+  /^~\/(miniconda3|anaconda3|miniforge3|mambaforge)\/(bin|condabin)$/,
+]
+
+/**
+ * Whether a value of PATH adds only folders of tools to the PATH that was, like "$PYENV_ROOT/bin:$PATH" with
+ * PYENV_ROOT="$HOME/.pyenv" in the line: a folder of the task or a temporary one, an empty part, which is the folder
+ * of the call, and one that Vecdo cannot tell, like ./bin, $PWD/bin or "$(pyenv root)/shims", may hold a program with
+ * the name of a tool.
+ */
+function onlyToolsOnPath(value: string, line: string): boolean {
+  const home = homedir()
+  return value.split(':').every((entry) => {
+    if (/^\$(PATH|\{PATH\})$/.test(entry)) return true
+    // A variable of the line by its last value, like PYENV_ROOT of PYENV_ROOT="$HOME/.pyenv"; HOME is the home folder.
+    const word = entry
+      .replace(/^\$(?:\{(\w+)\}|(\w+))/, (whole, braced?: string, bare?: string) => {
+        const name = braced ?? bare ?? ''
+        return name === 'HOME' ? '~' : (valuesOf(name, line).at(-1) ?? whole)
+      })
+      .replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, '~')
+      .replace(/(.)\/+$/, '$1')
+    const short = word === home || word.startsWith(`${home}/`) ? `~${word.slice(home.length)}` : word
+    return !/[$`]/.test(short) && TOOL_FOLDERS.some((folder) => folder.test(short))
+  })
+}
+
+/**
+ * Whether a line may change what the name of a program runs, like pyenv of eval "$(pyenv init -)": it puts on PATH a
+ * folder that is not one of a tool, like PATH=./bin:$PATH, adds to PATH, sets path or fpath of zsh, uses hash -p or
+ * autoload, or defines an alias or a function, like pyenv() { … }. Then what the program prints may be anything.
+ */
+function renamesPrograms(line: string): boolean {
+  if (valuesOf('PATH', line).some((value) => !onlyToolsOnPath(value, line))) return true
+  return /(?:^|[^\w$])(?:PATH\s*\+=|f?path(?:\[[^\]]*\])?\s*\+?=)|\bhash\s+(?:-\w+\s+)*-\w*p|\bautoload\b|\balias\s+(?:-\w+\s+)*[\w.:-]+=|(?:^|[\s;&|({])function\s+[\w.:-]+|[\w.:-]+\s*\(\s*\)/.test(
+    line,
+  )
+}
+
+/** Whether the line of a call, or one that is judged with it, may change what the name of a program runs. */
+function renamesAt(at: Place): boolean {
+  return [at.line ?? '', ...(judging?.lines ?? [])].some(renamesPrograms)
+}
 
 /** A line that sets HOME, like HOME=/tmp/x, export HOME=… or $env:HOME = …, after which ~ is another folder. */
 const SETS_HOME = /(?:^|[^\w$])HOME\s*\+?=/
@@ -1748,11 +1863,10 @@ function valuesOf(name: string, line: string): string[] {
  */
 function setsUpShell(file: string, at: Place): boolean {
   const line = at.line ?? ''
-  if (setsHome(at)) return false
+  // Nor after the line changed what the names of programs run, which such a file runs, like PATH=./bin:$PATH.
+  if (!trustsSetup || setsHome(at) || renamesAt(at)) return false
   // $(…) that the reader gave without its text, like $(brew --prefix nvm) without quotes, by its text in the line.
-  const printed = file.startsWith('$()')
-    ? /\$\((brew --prefix(?: \w+)?|conda info --base|poetry env info --path|pipenv --venv)\)/.exec(line)?.[0]
-    : undefined
+  const printed = file.startsWith('$()') ? /\$\(brew --prefix(?: \w+)?\)/.exec(line)?.[0] : undefined
   let word = (printed ? `${printed}${file.slice(3)}` : file).replace(/^\$\{(\w+)\}/, '$$$1')
   const variable = /^\$(\w+)(?=\/)/.exec(word)?.[1]
   if (variable && SETUP_VARIABLES.includes(variable)) {
@@ -1767,8 +1881,17 @@ function setsUpShell(file: string, at: Place): boolean {
   const home = homedir()
   if (word === home || word.startsWith(`${home}/`)) word = `~${word.slice(home.length)}`
   if (SETUP_FILES.some((pattern) => pattern.test(word))) {
-    const path = /[$`]/.test(word) ? null : placeOf(word, at)
-    return path === null || writtenText(path) === undefined
+    // Only where the task cannot have changed it: outside the folders of the task and the temporary ones, not written by
+    // the line, and as it was when the engine started. Of the places of Homebrew, those that are there.
+    const places = placesOfSetup(word, at)
+    if (places === null) return false
+    const own = (path: string) =>
+      writtenText(path) === undefined && !at.workspace.some((folder) => isInside(path, folder)) && !isTemporary(path)
+    const found = places.filter((path) => existsSync(path))
+    // Not there, nothing runs. A line that makes it names it, like cp … ~/.deno/env, or writes it in a way that Vecdo
+    // does not read anyway, like python -c "…"; a command before makes it newer than the start.
+    if (found.length === 0) return places.every(own)
+    return found.every((path) => own(path) && unchangedSinceStart(path))
   }
   // The environment of a Python project that the line makes, like python3 -m venv .venv && source .venv/bin/activate.
   if (!/(^|\/)bin\/activate(\.(fish|csh))?$/.test(word) || /[$`]/.test(word)) return false
@@ -1781,6 +1904,8 @@ function setsUpShell(file: string, at: Place): boolean {
  * functions. In double quotes, $(…) keeps its text; without, it is $() and its text is in the line.
  */
 function printsSetup(text: string, line: string): boolean {
+  // Not after the line, or one judged with it, changed what the name of the tool runs, like PATH=./bin:$PATH before it.
+  if ([line, ...(judging?.lines ?? [])].some(renamesPrograms)) return false
   const printed =
     text === '$()'
       ? [...line.matchAll(/\beval\s+\$\(([^()]*)\)/g)].map((match) => match[1]?.trim() ?? '')
