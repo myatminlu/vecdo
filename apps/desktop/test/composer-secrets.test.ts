@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { act, createElement, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Composer } from '../src/renderer/composer/Composer.tsx'
 import { type Chip, partsOf, SECRET_SAYS } from '../src/renderer/composer/chips.ts'
+import dialogStyles from '../src/renderer/composer/SecretDialog.module.css'
 
 // The composer as the app draws it, with a paste that looks like a password or a key, from the review of PR #201 (B4):
 // after "Make it a secret" the message never has the value. jsdom has no editing of its own, so what the window does
@@ -279,4 +282,58 @@ test('the dialog, the chip and its menu say what holds of a secret, never that o
   expect(document.body.textContent).toContain('🔑 password · kept out of the chat')
   expect(document.body.textContent).not.toContain(pathOf('password'))
   expect(document.body.textContent).not.toMatch(/only (the|its) agent/i)
+})
+
+test('⌥⌘V keeps what was copied whole, with its lines, in a field that hides them until the eye shows them', async () => {
+  const { kept, add } = keeps()
+  // Not the clipboard of this computer: jsdom has none.
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { readText: async () => `${PEM.join('\r\n')}\r\n` },
+  })
+  const screen = await composer(add)
+  await screen.paste('Deploy with ')
+  await screen.key('v', { code: 'KeyV', altKey: true, metaKey: true })
+  const field = screen.dialog()?.querySelector('textarea') as HTMLTextAreaElement
+  expect(field.value).toBe(PEM.join('\n'))
+  expect(field.rows).toBe(PEM.length)
+  // Hidden like a password, a dot for each letter, and not copied out while it is.
+  expect(dialogStyles.hidden).toBeTruthy()
+  expect(field.classList.contains(dialogStyles.hidden ?? '')).toBe(true)
+  const css = readFileSync(join(import.meta.dirname, '../src/renderer/composer/SecretDialog.module.css'), 'utf8')
+  expect(css).toMatch(/\.hidden \{\s*-webkit-text-security: disc;\s*\}/)
+  const copy = new Event('copy', { bubbles: true, cancelable: true })
+  await act(async () => void field.dispatchEvent(copy))
+  expect(copy.defaultPrevented).toBe(true)
+  await screen.click('Show the value')
+  expect(field.classList.contains(dialogStyles.hidden ?? '')).toBe(false)
+  await screen.click('Hide the value')
+  expect(field.classList.contains(dialogStyles.hidden ?? '')).toBe(true)
+  await screen.click('Add secret')
+  expect(kept).toEqual([{ name: 'private-key', value: PEM.join('\n') }])
+  expect(partsOf(screen.text())).toEqual(['Deploy with ', chip('private-key'), ' '])
+})
+
+test('Enter in the field of the value adds the secret, and Shift+Enter or the end of a typed word does not', async () => {
+  const { kept, add } = keeps()
+  const screen = await composer(add)
+  await screen.paste(`password: ${PASSWORD}`)
+  await screen.click('Make it a secret')
+  const field = screen.dialog()?.querySelector('textarea') as HTMLTextAreaElement
+  const press = async (more: KeyboardEventInit) => {
+    const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...more })
+    await act(async () => void field.dispatchEvent(event))
+    return event
+  }
+  // A new line of the value, which the field makes itself, and the Enter that ends a word of an input method.
+  expect((await press({ shiftKey: true })).defaultPrevented).toBe(false)
+  expect((await press({ isComposing: true })).defaultPrevented).toBe(false)
+  expect(kept).toEqual([])
+  expect(screen.dialog()).not.toBeNull()
+  await screen.type('Value', `${PASSWORD}\nsecond line`)
+  expect(field.rows).toBe(2)
+  expect((await press({})).defaultPrevented).toBe(true)
+  expect(kept).toEqual([{ name: 'password', value: `${PASSWORD}\nsecond line` }])
+  expect(screen.dialog()).toBeNull()
+  expect(screen.words()).toBe('password: ')
 })

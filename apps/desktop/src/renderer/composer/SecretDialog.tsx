@@ -1,17 +1,22 @@
-import { useEffect, useState } from 'react'
+import { type KeyboardEvent as KeyOfField, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import dialog from '../accounts/AddAccount.module.css'
 import iconHide from '../assets/icon-hide.svg'
 import iconShow from '../assets/icon-show.svg'
 import { Button, Icon } from '../parts/parts.tsx'
+import { composing } from './MessageEditor.tsx'
 import styles from './SecretDialog.module.css'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+/** At most so many lines of a value show at once, like those of a private key. The rest scrolls. */
+const SHOWN_LINES = 6
+
 /**
  * Gives the task a password, a key or a token, as the owner decided on 2026-12-10: from "Add a secret…" in +, from ⌥⌘V
  * with what was copied, or from a paste that looks like one. The value goes to the engine only, into a file of the task
- * that its agent reads; the message gets a chip with its name.
+ * that its agent reads; the message gets a chip with its name. The value keeps its lines, like those of a private key
+ * or of a file of credentials: Enter adds the secret, and Shift+Enter starts a new line, like in the composer.
  */
 export function SecretDialog({
   name: named,
@@ -51,7 +56,11 @@ export function SecretDialog({
       setBusy(false)
     }
   }
-  const enter = (event: { key: string }) => event.key === 'Enter' && void add()
+  const enter = (event: KeyOfField<HTMLElement>) => {
+    if (event.key !== 'Enter' || event.shiftKey || composing(event)) return
+    event.preventDefault()
+    void add()
+  }
 
   return createPortal(
     <div className={dialog.dim} data-dim>
@@ -75,17 +84,23 @@ export function SecretDialog({
         </label>
         <label className={dialog.field}>
           <span className={dialog.label}>Value</span>
-          <span className={dialog.input}>
-            <input
-              className={`${dialog.value} ${styles.value}`}
-              type={shown ? 'text' : 'password'}
+          <span className={styles.lines}>
+            <textarea
+              className={shown ? styles.value : `${styles.value} ${styles.hidden}`}
+              rows={Math.min(SHOWN_LINES, value.split('\n').length)}
+              wrap="off"
               value={value}
               // biome-ignore lint/a11y/noAutofocus: with a name given, the value is what is left
               autoFocus={Boolean(named)}
               spellCheck={false}
               autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
               onChange={(event) => setValue(event.target.value)}
               onKeyDown={enter}
+              // Like a field of a password: what is hidden is not copied out of it.
+              onCopy={(event) => !shown && event.preventDefault()}
+              onCut={(event) => !shown && event.preventDefault()}
             />
             <button
               type="button"
