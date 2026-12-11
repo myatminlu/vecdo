@@ -4,6 +4,7 @@ import {
   constants,
   fchmodSync,
   fstatSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -13,7 +14,7 @@ import {
   writeSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { isSignIn } from '@vecdo/protocol'
+import { isSignIn, KnownValues } from '@vecdo/protocol'
 import { readFileItself, removeItself } from './as-agent.ts'
 
 // The secrets of a task, as the owner decided on 2026-12-10: passwords, keys and tokens that the user or an agent gives
@@ -30,6 +31,11 @@ import { readFileItself, removeItself } from './as-agent.ts'
 // only from a file itself, and it is written as a new file of a name of its own, which is then moved into its place.
 // And the engine removes no folder that it did not make, nor what is where a folder of the secrets belongs, like a link
 // or a file: those stay as they are, whosever they are, and no secret is kept there until they are moved away.
+//
+// The engine remembers the values of a chat once it has read them (`#remember`), so that a new one is not compared with
+// every file again, and so that the chat can hide a value wherever an agent writes it again (`known`). What it remembers
+// is compared with the folder, by what each file is and when it changed, before every secret that is kept and at most
+// once a second otherwise.
 
 /** A secret without its value: what the chat, Storage and the terminal show. */
 export interface SecretInfo {
@@ -56,6 +62,37 @@ const NOTE_LENGTH = 200
 const CHAT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** A file that is still being written, or was when the engine stopped: never a secret, whose name has no dot. */
 const PART = /^\..+\.[0-9a-f]{16}\.new$/
+/** The values of so many chats are remembered at once, those that were asked for last. */
+const MOST_REMEMBERED = 32
+/** And of so many letters together, so that tasks with many long secrets never fill the memory of the engine. */
+const MOST_REMEMBERED_LENGTH = 4_000_000
+/** For so long what is remembered of a chat counts without a look at its folder. */
+const REMEMBERED_MS = 1_000
+
+/** What the engine remembers of the secrets of a chat, as its folder had them when it last looked. */
+interface Remembered {
+  /** What the list of the secrets and each of their files was: which file, how long and changed when. */
+  listed: string
+  looks: Map<string, string>
+  index: Map<string, About>
+  values: Map<string, string>
+  /** The name that has a value: the first that was kept with it. */
+  names: Map<string, string>
+  /** Made when it is asked for, and again only when something changed. */
+  known: KnownValues | null
+  /** How long the values are together. */
+  length: number
+  checked: number
+}
+
+const NO_VALUES = new KnownValues([])
+
+/** What is at a path, to see whether it changed since: `-` when nothing is there. */
+function lookOf(path: string): string {
+  const at = itself(path)
+  if (!at) return '-'
+  return `${at.ino}:${at.size}:${at.mtimeMs}:${at.isFile() ? 'file' : 'other'}`
+}
 
 /** A name of a secret: small letters, digits and dashes, like "test-admin". */
 export function secretName(words: string): string {
@@ -170,6 +207,8 @@ function writeWhole(folder: string, name: string, text: string): void {
     const bytes = Buffer.from(text)
     for (let at = 0; at < bytes.length; ) at += writeSync(opened, bytes, at)
     fchmodSync(opened, 0o600)
+    // On the disk before it takes its place: a power cut leaves the secret that was there, or this one, never an empty one.
+    fsyncSync(opened)
     closeSync(opened)
     opened = null
     moveOver(part, file)
@@ -183,6 +222,7 @@ function writeWhole(folder: string, name: string, text: string): void {
 export class TaskSecrets {
   readonly #root: string
   readonly #most: number
+  readonly #remembered = new Map<string, Remembered>()
 
   /** `most`: as many secrets as a task can have. */
   constructor(root: string, { most = MOST_SECRETS }: { most?: number } = {}) {
@@ -225,6 +265,11 @@ export class TaskSecrets {
         // A file that the engine made, never a folder of such a name with all that is in it.
         if (PART.test(name) && !itself(join(folder, name))?.isDirectory()) rmSync(join(folder, name), { force: true })
       }
+      const index = this.#index(folder)
+      if (this.#takeIn(folder, index)) {
+        this.#write(folder, index)
+        this.#remembered.delete(chatId)
+      }
       return folder
     } catch (error) {
       console.error('The folder for the secrets of a task could not be made:', error)
@@ -265,15 +310,44 @@ export class TaskSecrets {
   /** The values of the secrets of a chat, for what must never hold one, like a diagnostics file. Never fails. */
   values(chatId: string): string[] {
     if (!CHAT.test(chatId)) return []
-    const folder = this.#there(chatId)
-    if (folder === null) return []
-    return [...this.#index(folder).keys()].flatMap((name) => this.#value(folder, name) ?? [])
+    try {
+      return [...this.#remember(chatId, true).values.values()]
+    } catch {
+      return []
+    }
+  }
+
+  /**
+   * The values that a chat has as secrets, to hide one wherever an agent writes it again, under the name it has. As the
+   * folder had them at most a second ago, and at once what the engine kept itself. Never fails.
+   */
+  known(chatId: string): KnownValues {
+    if (!CHAT.test(chatId)) return NO_VALUES
+    try {
+      const remembered = this.#remember(chatId)
+      remembered.known ??= new KnownValues([...remembered.values].map(([name, value]) => ({ name, value })))
+      return remembered.known
+    } catch {
+      return NO_VALUES
+    }
+  }
+
+  /** The name that a value has as a secret of a chat already, or `null`. Never fails. */
+  nameOf(chatId: string, value: string): string | null {
+    if (!CHAT.test(chatId)) return null
+    try {
+      return this.#remember(chatId).names.get(value.toWellFormed()) ?? null
+    } catch {
+      return null
+    }
   }
 
   /**
    * Keeps a value and gives its name. The same value keeps the name it has. `replace`: a secret of this name gets the new
-   * value, like a password that the agent made again; otherwise the name gets a number, like password-2. Never a sign-in
-   * of Claude, ChatGPT or Google, which the app does not keep.
+   * value, like a password that the agent made again, but only one that the same side kept: a secret that the user gave
+   * is never written over by an agent, nor one of the agent by the user, since nothing else has its value. Then, and
+   * without `replace`, the name gets a number, like password-2. Never a sign-in of Claude, ChatGPT or Google, nor a
+   * value that has one in it, which the app does not keep.
    */
   keep(
     chatId: string,
@@ -284,7 +358,7 @@ export class TaskSecrets {
     const value = secret.value.toWellFormed()
     if (!value.trim()) throw new SecretRefused('The secret is empty')
     if (Buffer.byteLength(value) > MOST_SECRET) throw new SecretRefused('A secret can have at most 64 KB')
-    if (isSignIn(value.trim())) {
+    if (isSignIn(value)) {
       throw new SecretRefused(
         'This is the sign-in of Claude, ChatGPT or Google, which Vecdo never keeps. Sign in with the CLI of the account.',
       )
@@ -312,21 +386,31 @@ export class TaskSecrets {
     const folder = this.#make(chatId)
     const index = this.#index(folder)
     // Those whose file is gone, like one that the user deleted in Finder, are forgotten with the next one kept.
-    for (const name of [...index.keys()]) if (!this.#isFile(folder, name)) index.delete(name)
-    for (const [name, about] of index) {
-      if (this.#value(folder, name) === value) return { name, note: about.note, added: false }
-    }
+    let tidied = false
+    for (const name of [...index.keys()]) if (!this.#isFile(folder, name)) tidied = index.delete(name) || tidied
+    // And a value without its name, like one that was written when the engine stopped, has it again.
+    if (this.#takeIn(folder, index) || tidied) this.#write(folder, index)
+    const remembered = this.#remember(chatId, true)
+    const same = remembered.names.get(value)
+    const about = same === undefined ? undefined : index.get(same)
+    if (same !== undefined && about) return { name: same, note: about.note, added: false }
     let name = base
     // A name is taken by its secret, and by anything else that is there, which is never written over for another value.
     const taken = (other: string) => index.has(other) || itself(join(folder, other)) !== undefined
-    if (!replace) for (let n = 2; taken(name); n++) name = numbered(base, n)
+    // But with `replace` the secret of this name gets the new value, when the same side kept it. A secret of the other
+    // side keeps its value: that of the user is never gone because an agent chose the same name.
+    const own = (other: string) => replace && (index.get(other)?.by ?? secret.by) === secret.by
+    for (let n = 2; taken(name) && !own(name); n++) name = numbered(base, n)
     if (!index.has(name) && index.size >= this.#most) {
       throw new SecretRefused(
-        `A task can have at most ${this.#most} secrets, and this one has as many. Remove one that is no longer needed.`,
+        `A task can have at most ${this.#most} secrets, and this one has as many. The user can remove one that is no longer needed with "vecdo secret rm <task> <name>" in a terminal.`,
       )
     }
     writeWhole(folder, name, value)
-    const note = noted(secret.note)
+    // A note says what the secret is for, and never has its value, nor another one of the task.
+    const exact = value.trim()
+    const words = exact.length >= 4 ? secret.note.split(exact).join('…') : secret.note
+    const note = noted(new KnownValues([{ name, value }]).hide(this.known(chatId).hide(words)))
     const was = index.has(name)
     // Last among the names, so that the list has it last also when another was kept in the same millisecond.
     index.delete(name)
@@ -338,6 +422,7 @@ export class TaskSecrets {
       if (!was) rmSync(join(folder, name), { force: true })
       throw error
     }
+    this.#remember(chatId, true)
     return { name, note, added: true }
   }
 
@@ -350,12 +435,16 @@ export class TaskSecrets {
     if (!itself(join(folder, name))?.isDirectory()) rmSync(join(folder, name), { force: true })
     index.delete(name)
     this.#write(folder, index)
+    this.#remembered.delete(chatId)
     return true
   }
 
   /** Removes all secrets of a task that is deleted. A link in the place of its folder goes itself. Never fails. */
   forget(chatId: string): void {
     if (!CHAT.test(chatId)) return
+    this.#remembered.delete(chatId)
+    // Only in the folder of all secrets itself: through a link in its place, a folder of someone else would go.
+    if (!itself(this.#root)?.isDirectory()) return
     const folder = this.folderOf(chatId)
     try {
       rmSync(folder, { recursive: true, force: true })
@@ -383,6 +472,75 @@ export class TaskSecrets {
   #there(chatId: string): string | null {
     const folder = this.folderOf(chatId)
     return itself(this.#root)?.isDirectory() && itself(folder)?.isDirectory() ? folder : null
+  }
+
+  /**
+   * What the engine remembers of the secrets of a chat, as its folder has them now. `sure`: looked at now; otherwise what
+   * it saw less than a second ago counts. Only the values of files that changed since are read again.
+   */
+  #remember(chatId: string, sure = false): Remembered {
+    const before = this.#remembered.get(chatId)
+    const now = Date.now()
+    if (before && !sure && now - before.checked < REMEMBERED_MS) return before
+    const folder = this.#there(chatId)
+    const listed = folder === null ? '-' : lookOf(join(folder, INDEX))
+    const index = before && before.listed === listed ? before.index : this.#index(folder)
+    const looks = new Map<string, string>()
+    const values = new Map<string, string>()
+    const names = new Map<string, string>()
+    // What is new since the last look, and whether anything that was there changed or went.
+    const added: { name: string; value: string }[] = []
+    let same = before !== undefined
+    for (const name of index.keys()) {
+      const look = folder === null ? '-' : lookOf(join(folder, name))
+      looks.set(name, look)
+      const was = before?.looks.get(name)
+      let value = was === look ? before?.values.get(name) : undefined
+      if (was !== look) {
+        if (was !== undefined) same = false
+        value = look.endsWith(':file') && folder ? (this.#value(folder, name) ?? undefined) : undefined
+        if (value !== undefined) added.push({ name, value })
+      }
+      if (value === undefined) continue
+      values.set(name, value)
+      if (!names.has(value)) names.set(value, name)
+    }
+    for (const name of before?.looks.keys() ?? []) same &&= looks.has(name)
+    // With only new ones, those are added to what is known; anything else makes it anew when it is asked for.
+    const known = same ? (before?.known ?? null) : null
+    for (const secret of known ? added : []) known?.add(secret)
+    let length = 0
+    for (const value of values.values()) length += value.length
+    const remembered: Remembered = { listed, looks, index, values, names, known, length, checked: now }
+    // The last one asked for is the last one to go, and it stays however long its values are.
+    this.#remembered.delete(chatId)
+    this.#remembered.set(chatId, remembered)
+    let all = 0
+    for (const each of this.#remembered.values()) all += each.length
+    for (const [oldest, { length: gone }] of this.#remembered) {
+      if (oldest === chatId || (this.#remembered.size <= MOST_REMEMBERED && all <= MOST_REMEMBERED_LENGTH)) break
+      this.#remembered.delete(oldest)
+      all -= gone
+    }
+    return remembered
+  }
+
+  /**
+   * Gives a value without a name its name again: a file of a secret that the list does not have, like one that was
+   * written when the engine stopped before its name was. Its name is taken anyway, and nothing else would show or remove
+   * it. Only files themselves with the name of a secret; nothing in the guard can make one here. As one of the user, so
+   * that no agent writes over it by its name. Whether any was found.
+   */
+  #takeIn(folder: string, index: Map<string, About>): boolean {
+    let found = false
+    for (const name of readdirSync(folder)) {
+      if (index.has(name) || name === INDEX || PART.test(name) || secretName(name) !== name) continue
+      const file = itself(join(folder, name))
+      if (!file?.isFile() || file.size > MOST_SECRET || index.size >= this.#most) continue
+      index.set(name, { note: '', by: 'user', at: Math.round(file.mtimeMs) })
+      found = true
+    }
+    return found
   }
 
   /** Whether a secret has its file: a file itself, not a link to one. */

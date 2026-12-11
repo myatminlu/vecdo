@@ -89,7 +89,7 @@ test('the list is in the order in which they were kept, also within one millisec
       secrets.keep(chat, { name, value: `${name}-1111`, note: '', by: 'agent' })
     expect(secrets.list(chat).map(({ name }) => name)).toEqual(['first', 'second', 'third'])
     // One that is replaced is the newest again, and another store reads the same order from the file.
-    secrets.keep(chat, { name: 'first', value: 'again-2222', note: '', by: 'user' }, { replace: true })
+    secrets.keep(chat, { name: 'first', value: 'again-2222', note: '', by: 'agent' }, { replace: true })
     expect(secrets.list(chat).map(({ name }) => name)).toEqual(['second', 'third', 'first'])
     expect(new TaskSecrets(secrets.root).list(chat).map(({ name }) => name)).toEqual(['second', 'third', 'first'])
   } finally {
@@ -275,12 +275,17 @@ test.skipIf(process.platform === 'win32')('a pipe in the place of a secret never
     'piped',
   )
   expect(secrets.read(chat, 'piped')).toBe('Zz9!yy8X')
-  // The list itself as a pipe: no names, and the next secret makes it a file again.
+  // The list itself as a pipe: no names, and the next secret makes it a file again, with the values that are there.
   execFileSync('rm', [join(folder, '.secrets.json')])
   execFileSync('mkfifo', [join(folder, '.secrets.json')])
   expect(secrets.list(chat)).toEqual([])
   secrets.keep(chat, { name: 'again', value: 'Qq1!ww2E', note: '', by: 'user' })
-  expect(secrets.list(chat).map(({ name }) => name)).toEqual(['again'])
+  expect(
+    secrets
+      .list(chat)
+      .map(({ name }) => name)
+      .sort(),
+  ).toEqual(['again', 'other', 'piped', 'test-admin'])
   expect(Date.now() - started).toBeLessThan(5_000)
 })
 
@@ -476,4 +481,208 @@ test('a value with half a character is kept as it is read again, so that the sam
   expect(secrets.keep(chat, { name: 'odd', value, note: '', by: 'agent' })).toMatchObject({ name: 'odd', added: true })
   expect(secrets.keep(chat, { name: 'odd', value, note: '', by: 'agent' })).toMatchObject({ name: 'odd', added: false })
   expect(secrets.list(chat)).toHaveLength(1)
+})
+
+test('a secret that the user gave is never written over by an agent that names its own the same, nor the other way', () => {
+  const { secrets, chat } = setup()
+  secrets.keep(chat, { name: 'db-password', value: 'USER-GIVEN-1', note: 'from me', by: 'user' })
+  // What save_secret does: the same name again replaces the value, but only of what the agent kept itself.
+  const made = secrets.keep(
+    chat,
+    { name: 'db-password', value: 'AGENT-MADE-2', note: '', by: 'agent' },
+    { replace: true },
+  )
+  expect(made).toMatchObject({ name: 'db-password-2', added: true })
+  expect(secrets.read(chat, 'db-password')).toBe('USER-GIVEN-1')
+  // Made again, it replaces its own, and takes no third name.
+  const again = secrets.keep(
+    chat,
+    { name: 'db-password', value: 'AGENT-MADE-3', note: '', by: 'agent' },
+    { replace: true },
+  )
+  expect(again).toMatchObject({ name: 'db-password-2', added: true })
+  expect(secrets.read(chat, 'db-password-2')).toBe('AGENT-MADE-3')
+  expect(secrets.list(chat).map(({ name, by, note }) => [name, by, note])).toEqual([
+    ['db-password', 'user', 'from me'],
+    ['db-password-2', 'agent', ''],
+  ])
+  // Nor does the user's replace one of the agent.
+  secrets.keep(chat, { name: 'api-key', value: 'AGENT-KEY-11', note: '', by: 'agent' })
+  expect(
+    secrets.keep(chat, { name: 'api-key', value: 'USER-KEY-22', note: '', by: 'user' }, { replace: true }).name,
+  ).toBe('api-key-2')
+  expect(secrets.read(chat, 'api-key')).toBe('AGENT-KEY-11')
+})
+
+test('a value that has a sign-in of Claude, ChatGPT or Google in it is never kept, nor the token that gets a new one', () => {
+  const { secrets, chat } = setup()
+  const access = `sk-ant-oat01-${'Ab9_'.repeat(20)}`
+  for (const value of [
+    `sk-ant-ort01-${'Ab9_'.repeat(20)}`,
+    `Bearer ya29.${'a0Af'.repeat(8)}`,
+    JSON.stringify({ claudeAiOauth: { accessToken: access } }),
+    `  ${access}\n`,
+  ]) {
+    expect(() => secrets.keep(chat, { name: 'login', value, note: '', by: 'agent' }), value).toThrow(/never keeps/)
+    expect(() => secrets.keep(chat, { name: 'login', value, note: '', by: 'user' }), value).toThrow(SecretRefused)
+  }
+  expect(secrets.list(chat)).toEqual([])
+})
+
+test('a note never has the value of its secret, nor of another one of the task', () => {
+  const { secrets, chat } = setup()
+  secrets.keep(chat, { name: 'staging-db', value: 'Hunter2-xyz-999', note: '', by: 'user' })
+  const kept = secrets.keep(
+    chat,
+    {
+      name: 'admin',
+      value: 'AGENT-FAKE-2',
+      note: 'admin login: admin / AGENT-FAKE-2, db Hunter2-xyz-999',
+      by: 'agent',
+    },
+    { replace: true },
+  )
+  expect(kept.note).toBe('admin login: admin / …, db 🔑 staging-db (hidden)')
+  // Also a short one, and one as JSON has it.
+  expect(secrets.keep(chat, { name: 'pin', value: 'ab12', note: 'the pin ab12 of the door', by: 'agent' }).note).toBe(
+    'the pin … of the door',
+  )
+  expect(
+    secrets.keep(chat, {
+      name: 'odd',
+      value: 'two"quotes"-1234',
+      note: String.raw`set "two\"quotes\"-1234"`,
+      by: 'agent',
+    }).note,
+  ).toBe('set "🔑 odd (hidden)"')
+  expect(JSON.stringify(secrets.list(chat))).not.toMatch(/AGENT-FAKE-2|Hunter2|ab12|quotes/)
+})
+
+test('the values of a chat are known at once when one is kept or removed, and within a second when a file changed', () => {
+  const { secrets, chat } = setup()
+  const other = randomUUID()
+  const hidden = (text: string, of = chat) => secrets.known(of).hide(text)
+  expect(hidden('mysql -pHunter2-xyz-999')).toBe('mysql -pHunter2-xyz-999')
+  secrets.keep(chat, { name: 'staging-db', value: 'Hunter2-xyz-999\n', note: '', by: 'user' })
+  expect(hidden('mysql -pHunter2-xyz-999')).toBe('mysql -p🔑 staging-db (hidden)')
+  expect(secrets.nameOf(chat, 'Hunter2-xyz-999\n')).toBe('staging-db')
+  expect(secrets.nameOf(chat, 'something else')).toBeNull()
+  // Only of its own chat.
+  expect(hidden('mysql -pHunter2-xyz-999', other)).toBe('mysql -pHunter2-xyz-999')
+  expect(secrets.known('not a chat').hide('Hunter2-xyz-999')).toBe('Hunter2-xyz-999')
+  // The same values are not made ready again while nothing changes.
+  expect(secrets.known(chat)).toBe(secrets.known(chat))
+  // A file that the user changed by hand, like in an editor from Finder.
+  const now = vi.spyOn(Date, 'now')
+  const at = Date.now()
+  writeFileSync(secrets.pathOf(chat, 'staging-db'), 'Changed-by-hand-77')
+  now.mockReturnValue(at + 1_500)
+  expect(hidden('use Changed-by-hand-77 and Hunter2-xyz-999')).toBe('use 🔑 staging-db (hidden) and Hunter2-xyz-999')
+  now.mockRestore()
+  expect(secrets.remove(chat, 'staging-db')).toBe(true)
+  expect(hidden('use Changed-by-hand-77')).toBe('use Changed-by-hand-77')
+  secrets.keep(chat, { name: 'again', value: 'Qq1!ww2E-again', note: '', by: 'agent' })
+  secrets.forget(chat)
+  expect(hidden('Qq1!ww2E-again')).toBe('Qq1!ww2E-again')
+})
+
+test('keeping one more secret takes no longer with many, and a full task refuses at once', () => {
+  const secrets = new TaskSecrets(join(temporaryFolder(), 'secrets'), { most: 200 })
+  const chat = randomUUID()
+  // Each as long as a private key: read once, not again for every new one.
+  const value = (n: number) => `value-${n}-${'x9Y8'.repeat(1_000)}`
+  let started = performance.now()
+  for (let n = 0; n < 200; n++) secrets.keep(chat, { name: 'token', value: value(n), note: 'n', by: 'agent' })
+  const filled = performance.now() - started
+  expect(secrets.list(chat).length).toBe(200)
+  started = performance.now()
+  for (let n = 0; n < 100; n++) {
+    expect(() => secrets.keep(chat, { name: 'token', value: `more-${n}`, note: '', by: 'agent' })).toThrow(
+      /at most 200/,
+    )
+    // And one that is there already has its name, without a look into the files.
+    expect(secrets.keep(chat, { name: 'x', value: value(n), note: '', by: 'agent' }).added).toBe(false)
+  }
+  const refused = performance.now() - started
+  // Before, each of them read every value again: 200 of them took longer than keeping all 200.
+  expect(refused, `${filled} ms to keep them`).toBeLessThan(Math.max(2_000, filled))
+})
+
+test('a link in the place of the folder of all secrets is not gone through when a task is deleted', () => {
+  const dir = temporaryFolder()
+  const victim = join(dir, 'victim')
+  const chat = randomUUID()
+  mkdirSync(join(victim, chat), { recursive: true })
+  writeFileSync(join(victim, chat, 'keep-me'), 'years of work')
+  symlinkSync(victim, join(dir, 'secrets'))
+  const secrets = new TaskSecrets(join(dir, 'secrets'))
+  quiet()
+  secrets.prepare()
+  secrets.forget(chat)
+  expect(readFileSync(join(victim, chat, 'keep-me'), 'utf8')).toBe('years of work')
+  expect(lstatSync(join(dir, 'secrets')).isSymbolicLink()).toBe(true)
+})
+
+test('a value whose name was not written, like when the engine stopped in between, has its name again', () => {
+  const { secrets, chat } = setup()
+  secrets.keep(chat, { name: 'a', value: 'A-VALUE-1234', note: '', by: 'user' })
+  const folder = secrets.folderOf(chat)
+  // The engine stopped after the file of b, before the list of names.
+  writeFileSync(join(folder, 'b'), 'ORPHAN-VALUE-1', { mode: 0o600 })
+  // Not what is no secret: a name that none can have, a folder, a link, or half a file.
+  writeFileSync(join(folder, 'Not A Name.txt'), 'x')
+  mkdirSync(join(folder, 'folder'))
+  symlinkSync(join(folder, 'a'), join(folder, 'link'))
+  writeFileSync(join(folder, '.c.0123456789abcdef.new'), 'half')
+  expect(secrets.list(chat).map(({ name }) => name)).toEqual(['a'])
+  // The next turn finds it, and the chat hides its value from then on.
+  secrets.ensure(chat)
+  expect(secrets.list(chat).map(({ name, by }) => [name, by])).toEqual([
+    ['a', 'user'],
+    ['b', 'user'],
+  ])
+  expect(secrets.read(chat, 'b')).toBe('ORPHAN-VALUE-1')
+  expect(secrets.known(chat).hide('it is ORPHAN-VALUE-1')).toBe('it is 🔑 b (hidden)')
+  // The same value again keeps that name, and no agent writes over it by the name.
+  expect(secrets.keep(chat, { name: 'x', value: 'ORPHAN-VALUE-1', note: '', by: 'agent' })).toMatchObject({
+    name: 'b',
+    added: false,
+  })
+  expect(secrets.keep(chat, { name: 'b', value: 'B-NEW-5678', note: '', by: 'agent' }, { replace: true }).name).toBe(
+    'b-2',
+  )
+  // Also when it is found only with the next secret that is kept.
+  writeFileSync(join(folder, 'late'), 'LATE-VALUE-99', { mode: 0o600 })
+  expect(secrets.keep(chat, { name: 'late', value: 'LATE-VALUE-99', note: '', by: 'agent' })).toMatchObject({
+    name: 'late',
+    added: false,
+  })
+  expect(readdirSync(folder).sort()).toEqual([
+    '.secrets.json',
+    'Not A Name.txt',
+    'a',
+    'b',
+    'b-2',
+    'folder',
+    'late',
+    'link',
+  ])
+})
+
+test('the values of many long secrets are not all remembered at once, and are right when they are read again', () => {
+  const secrets = new TaskSecrets(join(temporaryFolder(), 'secrets'))
+  const [first, second] = [randomUUID(), randomUUID()]
+  // More letters in each task than the engine remembers of all tasks together.
+  const value = (chat: string, n: number) => `${chat}-${n}-${'k7Q2'.repeat(15_000)}`
+  for (const chat of [first, second]) {
+    for (let n = 0; n < 70; n++) secrets.keep(chat, { name: 'key', value: value(chat, n), note: '', by: 'user' })
+  }
+  for (const chat of [first, second, first]) {
+    expect(secrets.nameOf(chat, value(chat, 0))).toBe('key')
+    expect(secrets.nameOf(chat, value(chat, 69))).toBe('key-70')
+    expect(secrets.known(chat).hide(`use ${value(chat, 1)} now`)).toBe('use 🔑 key-2 (hidden) now')
+    expect(secrets.values(chat)).toHaveLength(70)
+  }
+  // Only of its own task, also after the other one was read.
+  expect(secrets.nameOf(first, value(second, 0))).toBeNull()
 })

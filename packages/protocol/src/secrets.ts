@@ -460,21 +460,27 @@ export class KnownValues {
   /** Every shorter start of a form, for words that end in the middle of one. */
   readonly #starts = new Set<string>()
   readonly #firsts = new Set<number>()
+  readonly #forms: { line?: number; spaced?: boolean }
 
-  constructor(secrets: Iterable<KnownSecret>) {
-    for (const { name, value } of secrets) {
-      for (const form of formsOf(value)) {
-        const start = form.slice(0, LEAST_KNOWN)
-        const forms = this.#byStart.get(start) ?? []
-        if (forms.length === 0) this.#byStart.set(start, forms)
-        if (forms.some((other) => other.form === form)) continue
-        forms.push({ form, name })
-        for (let length = 1; length < LEAST_KNOWN; length++) this.#starts.add(form.slice(0, length))
-        this.#firsts.add(form.charCodeAt(0))
-      }
+  /** `forms`: which lines of a value of many lines count, see `formsOf`. */
+  constructor(secrets: Iterable<KnownSecret> = [], forms: { line?: number; spaced?: boolean } = {}) {
+    this.#forms = forms
+    for (const secret of secrets) this.add(secret)
+  }
+
+  /** One more secret that the task has now. The first name of a value stays the name it is hidden under. */
+  add({ name, value }: KnownSecret): void {
+    for (const form of formsOf(value, this.#forms)) {
+      const start = form.slice(0, LEAST_KNOWN)
+      const forms = this.#byStart.get(start) ?? []
+      if (forms.length === 0) this.#byStart.set(start, forms)
+      if (forms.some((other) => other.form === form)) continue
+      // The longest first, so that a value is hidden whole where another one is its start.
+      const before = forms.findIndex((other) => other.form.length < form.length)
+      forms.splice(before === -1 ? forms.length : before, 0, { form, name })
+      for (let length = 1; length < LEAST_KNOWN; length++) this.#starts.add(form.slice(0, length))
+      this.#firsts.add(form.charCodeAt(0))
     }
-    // The longest first, so that a value is hidden whole where another one is its start.
-    for (const forms of this.#byStart.values()) forms.sort((a, b) => b.form.length - a.form.length)
   }
 
   /** Where the values are in some words, in their order, with the name of each. */
@@ -490,6 +496,23 @@ export class KnownValues {
       at += whole.form.length - 1
     }
     return found
+  }
+
+  /**
+   * The words with every value in them hidden under its name, for what an agent wrote that is no answer, like a note.
+   * `mark`: what stands for a value, when it is not its name in the chat.
+   */
+  hide(text: string, mark: (name: string) => string = secretMark): string {
+    const found = this.find(text)
+    if (found.length === 0) return text
+    const hidden: string[] = []
+    let at = 0
+    for (const { start, end, name } of found) {
+      hidden.push(text.slice(at, start), mark(name))
+      at = end
+    }
+    hidden.push(text.slice(at))
+    return hidden.join('')
   }
 
   /**
