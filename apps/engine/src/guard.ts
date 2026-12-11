@@ -342,10 +342,20 @@ function closedEngines(): string {
 }
 
 /**
+ * macOS: what a command asks the system to do for it runs outside the guard: an app that the system opens for it, like
+ * with `open`, an app that it sends an event to, like with `osascript`, and a job that launchd starts. So the guard
+ * refuses the three requests themselves, and a command that needs one runs outside the guard, when the user says yes. A
+ * program that a command starts itself, like the Electron of a project or the browser of a test, stays in the guard
+ * and needs none of them.
+ */
+const ASKED_OUTSIDE = '(deny lsopen)\n(deny appleevent-send)\n(deny job-creation)'
+
+/**
  * macOS: new files may be created anywhere, but existing files outside the list cannot be changed, replaced or
  * deleted. The settings and hooks of git and the places that start programs stay closed, also in the open folders, and
- * so do the container engines, through which a container could change every file, and the key of the engine. The system
- * enforces it for every process the command starts, also one that leaves it.
+ * so do the container engines, through which a container could change every file, and the key of the engine. Nothing
+ * in it can ask the system to open an app, send an event to one or start a job. The system enforces it for every
+ * process the command starts, also one that leaves it.
  */
 export const macGuard: Guard = (command, writable, more = []) => {
   const home = homedir()
@@ -385,6 +395,8 @@ export const macGuard: Guard = (command, writable, more = []) => {
     closedPrograms(),
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
     closedEngines(),
+    // Nor an app or a job that the system would start for it, outside the guard.
+    ASKED_OUTSIDE,
     // The key of the engine, with which a task could do what only the user may.
     unreadable(),
     // The logins of the other accounts: last, so that the folder of the agent's own account stays open.
