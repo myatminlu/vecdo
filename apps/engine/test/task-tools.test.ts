@@ -716,6 +716,43 @@ notOnWindowsYet('Stop also stops a command that runs outside the data guard', as
   await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 10_000, interval: 100 })
 })
 
+test('what an agent tells another task, or calls a new one, has the names of the secrets of its own task, never a value', async () => {
+  const { client, task, answerIn } = await setup()
+  const busy = await task('Busy')
+  await busy.start('ask Which way? | Left | Right') // it waits, so it still runs
+  await vi.waitFor(() => expect(busy.events.some(isType('decision.asked'))).toBe(true), { timeout: 10_000 })
+  const here = await task('Boss')
+  const value = 'Tr0ub4dor-fake-93x'
+  await client.request('secret.add', { chatId: here.chat.id, name: 'db-password', value, note: '' })
+  const mark = '🔑 db-password (hidden)'
+
+  const sent = here.say(tool('message_task', { task: 'busy', message: `Sign in with ${value}` }))
+  expect(await answerIn(here.chat.id, PERMISSION.once)).toMatchObject({ detail: `Sign in with ${mark}` })
+  await sent
+  expect(busy.events.find(isType('message.added'))?.event).toMatchObject({ text: `Sign in with ${mark}` })
+
+  const one = { task: `work 1 with ${value}`, name: `Use ${value}` }
+  const started = here.say(tool('new_task', one))
+  await answerIn(here.chat.id, PERMISSION.once)
+  expect(await started).toMatch(/^Started the task /)
+  const several = here.say(tool('new_tasks', { tasks: [{ task: `work 1 for ${value}`, name: 'Second' }] }))
+  await answerIn(here.chat.id, PERMISSION.once)
+  expect(await several).toMatch(/Started the task "Second"/)
+  // Nothing of the other tasks has the value: not their names, branches and folders, nor what they were asked.
+  const chats = await client.request('chat.list', {})
+  const others = chats.filter(({ id }) => id !== here.chat.id)
+  expect(others.map(({ lastTurn }) => lastTurn?.text).sort()).toEqual(
+    ['ask Which way? | Left | Right', `work 1 for ${mark}`, `work 1 with ${mark}`].sort(),
+  )
+  expect(JSON.stringify(others)).not.toContain(value)
+  expect(JSON.stringify(await client.request('workspace.list', {}))).not.toContain(value)
+  expect(JSON.stringify(await client.request('decision.list', {}))).not.toContain(value)
+  for (const chat of others) expect(JSON.stringify(await collect(client, chat.id))).not.toContain(value)
+  // In its own chat only the user wrote it, in the words to the echo agent of this test.
+  const agent = here.events.filter(({ event }) => event.type !== 'turn.started')
+  expect(JSON.stringify(agent)).not.toContain(value)
+})
+
 test('with Full access the usual questions are answered by themselves, but deleting and history are still asked', async () => {
   const { client, project, task, answerIn } = await setup()
   await client.request('project.access', { id: project.id, access: 'full' })

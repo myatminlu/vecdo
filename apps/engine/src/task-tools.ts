@@ -418,6 +418,7 @@ export class TaskTools {
 
   async #call(caller: Caller, name: string, args: Record<string, unknown>): Promise<string> {
     const text = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '')
+    const told = (key: string) => this.#toldOthers(caller, text(key))
     switch (name) {
       case 'list_projects':
         return this.#listProjects()
@@ -429,7 +430,7 @@ export class TaskTools {
         return this.#listAccounts()
       case 'new_task':
         return this.#newTask(caller, {
-          ...{ task: text('task'), name: text('name'), project: text('project'), account: text('account') },
+          ...{ task: told('task'), name: told('name'), project: text('project'), account: text('account') },
           ...{ model: text('model'), effort: text('effort'), from: text('from'), artifacts: names(args.artifacts) },
         })
       case 'new_tasks':
@@ -445,7 +446,7 @@ export class TaskTools {
       case 'read_artifact':
         return this.#readArtifact(caller, text('name'), text('project'))
       case 'message_task':
-        return this.#message(caller, this.#other(caller, text('task')), text('message'), names(args.artifacts))
+        return this.#message(caller, this.#other(caller, text('task')), told('message'), names(args.artifacts))
       case 'stop_task':
         return this.#stop(caller, this.#other(caller, text('task')))
       case 'add_project':
@@ -462,6 +463,15 @@ export class TaskTools {
         return this.#switchBranch(caller, text('branch'), text('task'), text('project'))
     }
     throw new Refused(`There is no tool ${name}`)
+  }
+
+  /**
+   * What an agent tells another task, or calls it: without the values that its own task keeps as secrets, which only its
+   * own agent reads. The words would be in the chat and the database of the other task as they are, like those of the
+   * user, and its agent could not read the file anyway. It gets the name, like the chat.
+   */
+  #toldOthers(caller: Caller, words: string): string {
+    return this.#taskSecrets.known(caller.turn.chatId).hide(words)
   }
 
   /** A password or a key of the task, kept outside the chat and the database, as the owner decided on 2026-12-10. */
@@ -569,8 +579,9 @@ export class TaskTools {
         const value = (one as Record<string, unknown> | null)?.[key]
         return typeof value === 'string' ? value.trim() : ''
       }
+      const told = (key: string) => this.#toldOthers(caller, text(key))
       return {
-        ...{ task: text('task'), name: text('name'), project, account: text('account') },
+        ...{ task: told('task'), name: told('name'), project, account: text('account') },
         ...{ model: text('model'), effort: text('effort'), from },
         artifacts: names((one as Record<string, unknown> | null)?.artifacts),
       }
