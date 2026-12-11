@@ -74,6 +74,19 @@ function numbered(base: string, n: number): string {
   return `${base.slice(0, NAME_LENGTH - end.length).replace(/-+$/, '')}${end}`
 }
 
+/**
+ * A note as it is kept: one line, not longer than a note, and without the colon or "=" at its end that led to the value
+ * where it was written, like in "Staging DB:", after which the card goes on with who kept it.
+ */
+function noted(words: string): string {
+  // The end is looked at only once it is short: before, a long run of colons would take a step for each pair of them.
+  return words
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, NOTE_LENGTH)
+    .replace(/[\s:：=]+$/, '')
+}
+
 /** What is at a path itself, not what a link there leads to. `undefined` when nothing is, or it cannot be looked at. */
 function itself(path: string) {
   try {
@@ -313,7 +326,7 @@ export class TaskSecrets {
       )
     }
     writeWhole(folder, name, value)
-    const note = secret.note.replace(/\s+/g, ' ').trim().slice(0, NOTE_LENGTH)
+    const note = noted(secret.note)
     const was = index.has(name)
     // Last among the names, so that the list has it last also when another was kept in the same millisecond.
     index.delete(name)

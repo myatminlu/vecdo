@@ -91,6 +91,43 @@ describe('what is hidden and kept', () => {
     expect(kept).toEqual([{ value: 'Xy7!pq9Z', name: 'password', note: 'Test login: admin@example.com / password' }])
   })
 
+  test('the note is the words before it, without the colon or the start of the address that led to it', () => {
+    const notes = (words: string) => {
+      const { kept, keep } = store()
+      hideInChat(words, prose, keep)
+      return kept.map(({ note }) => note)
+    }
+    // The card goes on with who kept it after the note: "Staging DB · kept by the agent".
+    expect(notes('Staging DB: `postgres://app:hunter2-Xk9!@localhost:5432/shop`')).toEqual(['Staging DB'])
+    expect(notes('Staging DB: postgres://app:hunter2-Xk9!@localhost:5432/shop')).toEqual(['Staging DB'])
+    expect(notes('- **Staging DB**: <postgres://app:hunter2-Xk9!@localhost:5432/shop>')).toEqual(['Staging DB'])
+    expect(notes('**Host**: db.example.com, **password**: `hunter2-Xk9!`')).toEqual(['Host: db.example.com, password'])
+    expect(notes('Staging DB password: hunter2-Xk9!')).toEqual(['Staging DB password'])
+    expect(notes('စမ်းသပ် server ရဲ့ စကားဝှက်: hunter2-Xk9!')).toEqual(['စမ်းသပ် server ရဲ့ စကားဝှက်'])
+    expect(notes(`GitHub token： ${GITHUB}`)).toEqual(['GitHub token'])
+    expect(notes(`The key (${GITHUB}) is set`)).toEqual(['The key'])
+    // An address alone is all that says what it is.
+    expect(notes('postgres://app:hunter2-Xk9!@localhost:5432/shop')).toEqual(['postgres://app'])
+    // Only the start of the address the password is in, never an address in the words before it.
+    expect(notes('See https://example.com/docs: password: hunter2-Xk9!')).toEqual([
+      'See https://example.com/docs: password',
+    ])
+  })
+
+  test('the note of a very long line is its end, at once, also after a long run of marks', () => {
+    for (const mark of ['=', '(', ' :', '🔑']) {
+      const { kept, keep } = store()
+      const started = performance.now()
+      hideInChat(`${mark.repeat(200_000)} the admin password: hunter2-Xk9!`, prose, keep)
+      expect(performance.now() - started, mark).toBeLessThan(2_000)
+      const [note = ''] = kept.map((secret) => secret.note)
+      expect(note.length, mark).toBeLessThanOrEqual(80)
+      expect(note.startsWith('…') && note.endsWith(' the admin password'), `${mark}: ${note}`).toBe(true)
+      // Never half of a letter of two parts.
+      expect(note.isWellFormed(), mark).toBe(true)
+    }
+  })
+
   test('the same value has one name, and another value a new one', () => {
     const { kept, keep } = store()
     const text = 'password: one-1111\npassword: two-2222\nagain password: one-1111'

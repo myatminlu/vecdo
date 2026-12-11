@@ -24,6 +24,24 @@ const setup = () => {
   return { secrets, chat: randomUUID() }
 }
 
+test('a note is kept as one line, without the colon or "=" at its end that led to the value', () => {
+  const { secrets, chat } = setup()
+  const note = (words: string, by: 'agent' | 'user' = 'agent') =>
+    secrets.keep(chat, { name: 'x', value: `${words}-1111`, note: words, by }).note
+  // After it the card goes on with who kept it: "Staging DB · kept by the agent".
+  expect(note('Staging DB:')).toBe('Staging DB')
+  expect(note('Staging DB :\n', 'user')).toBe('Staging DB')
+  expect(note('API_KEY =')).toBe('API_KEY')
+  expect(note('စကားဝှက်：')).toBe('စကားဝှက်')
+  // A colon inside it stays, and so does a note that ends in other marks.
+  expect(note('Test login: admin@example.com')).toBe('Test login: admin@example.com')
+  expect(note('Is this the one?')).toBe('Is this the one?')
+  expect(note(' : ')).toBe('')
+  // Also when the end of a note that is too long is cut off at one.
+  expect(note(`${'a'.repeat(198)}: b`)).toBe('a'.repeat(198))
+  expect(secrets.list(chat).map((secret) => secret.note)).toContain('Staging DB')
+})
+
 test('a value is a file that only the user can read, and the folder only they can open', () => {
   const { secrets, chat } = setup()
   const kept = secrets.keep(chat, {

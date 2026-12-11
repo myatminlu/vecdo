@@ -150,6 +150,8 @@ const PLAIN_NAME = /^(?:token|secret|key|api-key|apikey|access-token|auth-token|
 
 /** A password in a link, like postgres://app:password@localhost. */
 const LINK_LOGIN = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}):\/\/([^\s:/@]{1,128}):([^\s@/]{1,256})@/gi
+/** What is before the password of such an address, at the end of some words. */
+const LOGIN_START = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{1,128}:$/i
 
 /** Values that are no secret, whatever names them. */
 const NOT_SECRET: RegExp[] = [
@@ -392,10 +394,18 @@ export function secretsIn(text: string, place: WordsPlace = { fence: null }): { 
     .filter(({ value }) => !isSignIn(value))
 }
 
+/**
+ * A note is made of no more than so much of the line before a secret, its end: a long run of marks, like a line of "=",
+ * would take a step for each pair of them.
+ */
+const NOTE_FROM = 400
+
 /** The words before a secret on its line, to remember what it is, without the other secrets. */
 function noteOf(text: string, at: Found, all: Found[]): string {
   let before = ''
-  let from = text.lastIndexOf('\n', at.start - 1) + 1
+  const line = text.lastIndexOf('\n', at.start - 1) + 1
+  let from = Math.max(line, at.start - NOTE_FROM)
+  const whole = from === line
   for (const other of all) {
     if (other.start >= at.start) break
     if (other.end <= from) continue
@@ -403,13 +413,22 @@ function noteOf(text: string, at: Found, all: Found[]): string {
     from = other.end
   }
   before += text.slice(from, at.start)
-  const words = before
-    .replace(/[`*_>#|"']+/g, ' ')
-    .replace(/^\s*[-+]\s+/, '')
-    .replace(/\s+/g, ' ')
-    .replace(/[\s:=]+$/, '')
-    .trim()
-  return words.length > 80 ? `…${words.slice(-79)}` : words
+  const tidy = (words: string) =>
+    words
+      .replace(/[`*_>#|"']+/g, ' ')
+      .replace(/^\s*[-+]\s+/, '')
+      .replace(/\s+/g, ' ')
+      // What was bold before a colon, like **Host**: …, has no space before it.
+      .replace(/ (?=[:：,;])/g, '')
+      // Nor what led to the value at the end: a colon, "=" or the bracket it is in.
+      .replace(/[\s:：=<([{]+$/, '')
+      .trim()
+  // The start of the address that a password is in, like "postgres://app:", is no word about it: the words before it
+  // are, where there are any.
+  const words = tidy(before.replace(LOGIN_START, '')) || tidy(before)
+  if (words.length <= 80 && (whole || !words)) return words
+  // Never half of a letter of two parts, like 🔑, at its start.
+  return `…${words.slice(-79).replace(/^[\uDC00-\uDFFF]/, '')}`
 }
 
 /**
