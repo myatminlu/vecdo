@@ -6,6 +6,23 @@ export const SECRET_ON_CLIPBOARD_MS = 60_000
 /** How long a revealed secret shows its value, before it is hidden again by itself. */
 export const SECRET_SHOWN_MS = 10_000
 
+/** At most so many letters of a shown value go into one line, like the heading of a menu, with the seconds left. */
+export const SHOWN_START = 24
+
+/**
+ * The start of a shown value for one line, like the heading of the menu of a 🔑: its first line, and of a long one its
+ * first letters, with … where more comes. A key of many lines does not fit a line, and its start says which one it is;
+ * Copy still gives all of it.
+ */
+export function startOf(value: string, most = SHOWN_START): string {
+  const whole = value.trim()
+  const line = whole.split(/[\r\n]/, 1)[0] ?? ''
+  // By whole letters, never half of one of two parts, like an emoji.
+  const letters = Array.from(line)
+  const start = letters.length > most ? letters.slice(0, most).join('') : line
+  return start.length < whole.length ? `${start}…` : start
+}
+
 /** The clipboard as the app uses it for a secret, like the one of Electron, which answers a moment later. */
 export interface Clipboard {
   readText(): string | Promise<string>

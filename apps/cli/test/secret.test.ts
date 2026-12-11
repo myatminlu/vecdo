@@ -1,7 +1,7 @@
 import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
 import { afterEach, expect, test, vi } from 'vitest'
 import { Transcript as Printer, secretWords } from '../src/print.ts'
-import { copySecret } from '../src/secret.ts'
+import { copySecret, NOT_A_TERMINAL } from '../src/secret.ts'
 import { Transcript as Screen } from '../src/ui/transcript.ts'
 
 // A secret that an agent kept shows in the terminal as its name and note, never its value, with how to show it.
@@ -49,10 +49,28 @@ test('the screen of vecdo shows a kept secret in a line added at the end', () =>
 test('where the terminal cannot read the clipboard back, a copied secret stays, and vecdo says so', async () => {
   Object.defineProperty(process, 'platform', { value: 'linux' })
   const written: string[] = []
-  const said = await copySecret('Xy7!pq9Z', (text) => {
-    written.push(text)
-    return true
-  })
+  const said = await copySecret('Xy7!pq9Z', { isTTY: true, write: (text) => written.push(text) })
   expect(written).toEqual([`\x1b]52;c;${Buffer.from('Xy7!pq9Z').toString('base64')}\x07`])
   expect(said).toBe('It stays on the clipboard until you copy something else.')
+})
+
+test('a secret is never written for the clipboard where the output of vecdo is no terminal, like a file or a pipe', async () => {
+  Object.defineProperty(process, 'platform', { value: 'linux' })
+  const written: string[] = []
+  const write = (text: string) => written.push(text)
+  for (const out of [{ isTTY: false, write }, { write }]) {
+    await expect(copySecret('Xy7!pq9Z', out)).rejects.toThrow(NOT_A_TERMINAL)
+  }
+  expect(written).toEqual([])
+  // The output of a test is no terminal either: nothing of the secret goes to it, in any shape.
+  const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+  try {
+    expect(process.stdout.isTTY).toBeFalsy()
+    await expect(copySecret('Xy7!pq9Z')).rejects.toThrow('Run it in a terminal, or show it with: vecdo secret reveal')
+    expect(output).not.toHaveBeenCalled()
+  } finally {
+    output.mockRestore()
+  }
+  // One line, which says why and what to do.
+  expect(NOT_A_TERMINAL).not.toContain('\n')
 })

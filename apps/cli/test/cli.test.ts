@@ -481,6 +481,50 @@ test('an account gets another name and is removed, and an old task still names i
   expect((await vecdo('say', 'fix-the-login', 'More')).output).toContain('No account is signed in')
 }, 150_000)
 
+test('the secrets of a task are listed without their values, and one is removed by its name', async () => {
+  const { home, vecdo } = setup()
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  await vecdo('new', 'Fix the login')
+  expect((await vecdo('secret', 'fix-the-login')).output).toBe('fix-the-login has no secrets.\n')
+  // A secret is given in the app, or kept by an agent. Its value is made of parts: no password of anyone.
+  const client = await EngineClient.connect(JSON.parse(readFileSync(join(home, 'engine.json'), 'utf8')))
+  onTestFinished(() => client.close())
+  const [chat] = await client.request('chat.list', {})
+  const chatId = chat?.id ?? ''
+  const value = ['Xy7', 'pq9', 'Zz4'].join('-')
+  await client.request('secret.add', { chatId, name: 'test-admin', value })
+  await client.request('secret.add', { chatId, name: 'staging-db', value: `${value}-2` })
+  const listed = (await vecdo('secret', 'fix-the-login')).output
+  expect(listed).toContain('🔑 test-admin (hidden) · from you')
+  expect(listed).toContain('🔑 staging-db (hidden) · from you')
+  expect(listed).toContain('Remove it: vecdo secret rm')
+  expect(listed).not.toContain(value)
+
+  const which = await vecdo('secret', 'rm', 'fix-the-login')
+  expect(which.output).toBe('Which one: vecdo secret rm fix-the-login <name>\n')
+  expect(which.code).toBe(1)
+  const removed = await vecdo('secret', 'rm', 'fix-the-login', 'test-admin')
+  expect(removed.output).toBe('Removed test-admin. The agent of fix-the-login can no longer read it.\n')
+  expect(removed.code).toBe(0)
+  // Only that one is gone, with its value: the other stays as it was.
+  expect((await client.request('secret.list', { chatId })).map(({ name }) => name)).toEqual(['staging-db'])
+  expect((await client.request('secret.reveal', { chatId, name: 'staging-db' })).value).toBe(`${value}-2`)
+  await expect(client.request('secret.reveal', { chatId, name: 'test-admin' })).rejects.toThrow('no such secret')
+  const again = await vecdo('secret', 'rm', 'fix-the-login', 'test-admin')
+  expect(again.output).toBe('fix-the-login has no secret "test-admin". Its secrets: vecdo secret fix-the-login\n')
+  expect(again.code).toBe(1)
+  // Words that are no name of a secret are explained in one line too, whatever is asked of them.
+  for (const what of ['rm', 'reveal', 'copy']) {
+    const wrong = await vecdo('secret', what, 'fix-the-login', 'Not A Name')
+    expect(wrong.output).toBe('fix-the-login has no secret "Not A Name". Its secrets: vecdo secret fix-the-login\n')
+    expect(wrong.code).toBe(1)
+  }
+  expect((await vecdo('secret', 'rm', 'missing', 'x')).output).toContain('There is no task "missing"')
+  expect((await vecdo('--help')).output).toContain(
+    'vecdo secret rm <task> <name>           remove one that is no longer needed. Its agent can no longer read it',
+  )
+}, 150_000)
+
 notOnWindowsYet(
   'repositories with chats of Claude Code are brought in, and their chats are listed',
   async () => {

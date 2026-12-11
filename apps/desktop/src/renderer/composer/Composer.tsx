@@ -5,7 +5,6 @@ import {
   MESSAGE_ATTACHMENT_BYTES,
   type Settings,
   type SharedFolder,
-  secretsIn,
 } from '@vecdo/protocol'
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
@@ -37,8 +36,10 @@ import {
   keepFolder,
   keptFile,
   keptFolder,
+  nameOf,
   type Part,
   partsOf,
+  SECRET_SAYS_SHORT,
   textOf,
   thumbOf,
 } from './chips.ts'
@@ -49,6 +50,7 @@ import { LimitsMenu } from './LimitsMenu.tsx'
 import { type Added, composing, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
 import { ModelMenu } from './ModelMenu.tsx'
 import { inserted, type Suggestion, typedAt } from './mentions.ts'
+import { chipInPlaceOf, chipsInPlace, inWords, notFound, type PastedSecret, secretsOfPaste } from './pasted-secrets.ts'
 import { SecretDialog } from './SecretDialog.tsx'
 import type { Mentions } from './useMentions.ts'
 
@@ -67,7 +69,7 @@ export const CHIP_LOOK: ChipLook = {
 
 /** What a chip says besides its name: the size of a file, what is in a folder. */
 function detailOf(chip: Chip): string | null {
-  if (chip.k === 'secret') return 'A secret: only the agent of this task reads it'
+  if (chip.k === 'secret') return SECRET_SAYS_SHORT
   if (chip.k === 'file') {
     const kept = keptFile(chip.id)
     return kept ? sizeOf(kept.size) : null
@@ -251,13 +253,24 @@ export function Composer({
   const addButton = useRef<HTMLButtonElement>(null)
   const [adding, setAdding] = useState(false)
   const [dropping, setDropping] = useState(false)
-  /** The dialog that keeps a secret: its name and value at first, where its chip goes, and the words it replaces. */
+  /**
+   * The dialog that keeps a secret: its name and value at first, and where its chip goes. `pasted`: the value is in the
+   * words of the message, as it was pasted, and its chip takes its place there.
+   */
   const [keeping, setKeeping] = useState<{ name: string; value: string; range: Range | null; pasted: boolean } | null>(
     null,
   )
-  /** A paste that clearly looks like a password or a key, which is offered once to be kept as a secret (4a). */
-  const [offer, setOffer] = useState<{ name: string; value: string } | null>(null)
+  /**
+   * What was pasted and clearly looks like a password or a key, which is offered to be kept as a secret, each value
+   * once (4a), and all of them in one line.
+   */
+  const [offer, setOffer] = useState<PastedSecret[]>([])
   const offered = useRef(new Set<string>())
+  /** What the line of the offer says when keeping did not go as asked, like a value that the message no longer has. */
+  const [offerNote, setOfferNote] = useState<string | null>(null)
+  /** Several secrets are being kept, which a second click does not start again, also before the button says so. */
+  const [keepingAll, setKeepingAll] = useState(false)
+  const keepingNow = useRef(false)
   const low = lowProp ?? (left !== null && left <= LOW_LEFT)
   const accountButton = useRef<HTMLButtonElement>(null)
   const usageButton = useRef<HTMLButtonElement>(null)
@@ -438,40 +451,82 @@ export function Composer({
     place(out, range)
   }
 
+  /** The chip of a secret that the engine keeps for the task. */
+  const chipOfKept = (chatId: string, kept: { name: string; path: string }): Chip => ({
+    k: 'secret',
+    chatId,
+    name: kept.name,
+    path: kept.path,
+  })
   /**
-   * Keeps a secret for the task and puts its chip where it was asked for, or in the place of the words it was pasted as,
-   * so that the message never has the value.
+   * Keeps a secret for the task and puts its chip where it was asked for. One that was pasted gets its chip in every
+   * place of the words where its value is, as it was pasted, so that the message never has the value: when the words no
+   * longer have it, the line of the offer says so, and never the chip alone.
    */
   const keepSecret = async (name: string, value: string) => {
     if (!secrets || !keeping) return
     const kept = await secrets.add(name, value)
-    const chip: Part = { k: 'secret', chatId: secrets.chatId, name: kept.name, path: kept.path }
+    const chip = chipOfKept(secrets.chatId, kept)
     if (keeping.pasted) {
-      const parts = partsOf(words.current)
-      const at = parts.findIndex((part) => typeof part === 'string' && part.includes(value))
-      const part = parts[at]
-      if (typeof part === 'string') {
-        const index = part.indexOf(value)
-        parts.splice(at, 1, part.slice(0, index), chip, part.slice(index + value.length))
-        onText(textOf(parts))
-      } else place([chip], keeping.range)
+      const next = chipInPlaceOf(words.current, keeping.value, chip)
+      if (next.places > 0) onText(next.text)
+      else place([chip], null)
+      setOfferNote(next.places > 0 ? null : notFound([kept.name]))
+      setOffer((now) => now.filter((other) => other.value !== keeping.value))
     } else place([chip], keeping.range)
     setKeeping(null)
-    setOffer(null)
     editor.current?.focus()
   }
-  /** Offers to keep what was pasted as a secret, when it clearly looks like one: once for each value, never in the way. */
+  /**
+   * Keeps every secret that is offered, each under the name that its words gave it, and puts their chips in the places
+   * of their values. One that could not be kept stays offered, with why.
+   */
+  const keepOffered = async (all: PastedSecret[]) => {
+    if (!secrets || keepingNow.current) return
+    const { chatId } = secrets
+    keepingNow.current = true
+    setKeepingAll(true)
+    setOfferNote(null)
+    const kept: { value: string; chip: Chip }[] = []
+    let problem: string | null = null
+    for (const { name, value } of all) {
+      try {
+        kept.push({ value, chip: chipOfKept(chatId, await secrets.add(name, value)) })
+      } catch (error) {
+        problem = `${name} was not kept: ${error instanceof Error ? error.message : String(error)}`
+        break
+      }
+    }
+    // The words as they are now, after the engine answered: what was typed meanwhile stays.
+    const next = chipsInPlace(words.current, kept)
+    if (next.text !== words.current) onText(next.text)
+    setOffer((now) => now.filter((other) => !kept.some(({ value }) => value === other.value)))
+    setOfferNote(problem ?? (next.missing.length > 0 ? notFound(next.missing.map(({ chip }) => nameOf(chip))) : null))
+    keepingNow.current = false
+    setKeepingAll(false)
+    editor.current?.focus()
+  }
+  /**
+   * Offers to keep what was pasted as secrets, when it clearly looks like passwords or keys: every one of a paste, once
+   * for each value, never in the way. A later paste with another one is offered with those that still wait.
+   */
   const pastedWords = (pasted: string) => {
     if (!secrets) return
-    const [found] = secretsIn(pasted)
-    if (!found || offered.current.has(found.value)) return
-    offered.current.add(found.value)
-    setOffer(found)
+    const found = secretsOfPaste(pasted, offered.current)
+    if (found.length === 0) return
+    for (const { value } of found) offered.current.add(value)
+    setOffer((now) => [...now, ...found])
+    setOfferNote(null)
   }
-  // The offer goes once its words are no longer there, like after Send.
+  // An offer goes once its words are no longer in the message, like after Send, and what the line said with it.
   useEffect(() => {
-    if (offer && !text.includes(offer.value)) setOffer(null)
-  }, [offer, text])
+    setOffer((now) =>
+      now.every(({ value }) => inWords(text, value)) ? now : now.filter(({ value }) => inWords(text, value)),
+    )
+    if (text === '') setOfferNote(null)
+  }, [text])
+  /** What is offered now: only what the words of the message still have. */
+  const offering = offer.filter(({ value }) => inWords(text, value))
 
   /** What the menu of a chip offers: open a file, show it or a folder in Finder, copy it, take it out. */
   const chipRows = (chip: Chip, element: HTMLElement): MenuRow[] => {
@@ -517,7 +572,7 @@ export function Composer({
       const range = editor.current?.selection() ?? null
       void (bridge?.clipboardText() ?? navigator.clipboard.readText()).then(
         (copied) => {
-          const [found] = secretsIn(copied)
+          const [found] = secretsOfPaste(copied)
           setKeeping({ name: found?.name ?? '', value: found?.value ?? copied.trim(), range, pasted: false })
         },
         () => setKeeping({ name: '', value: '', range, pasted: false }),
@@ -649,21 +704,48 @@ export function Composer({
           onWords={pastedWords}
         />
       </div>
-      {offer && (
+      {(offering.length > 0 || offerNote) && (
         <div className={styles.offer} role="status">
           <Icon src={iconKey} size={14} />
           <span className={styles.offerWords}>
-            <span className={styles.offerStrong}>This looks like a password.</span> Keep it as a secret, out of the
-            chat?
+            {offerNote ??
+              (offering.length === 1 ? (
+                <>
+                  <span className={styles.offerStrong}>This looks like a password.</span> Keep it as a secret, out of
+                  the chat?
+                </>
+              ) : (
+                <>
+                  <span className={styles.offerStrong}>This looks like {offering.length} passwords or keys.</span> Keep
+                  them as secrets, out of the chat?
+                </>
+              ))}
           </span>
+          {offering.length > 0 && (
+            <button
+              type="button"
+              className={styles.offerButton}
+              disabled={keepingAll}
+              onClick={() => {
+                // One opens the dialog, with its name to change. Several are kept at once, under the names that
+                // their words gave them.
+                const [one] = offering
+                if (one && offering.length === 1) setKeeping({ ...one, range: null, pasted: true })
+                else void keepOffered(offering)
+              }}
+            >
+              {offering.length === 1 ? 'Make it a secret' : 'Make them secrets'}
+            </button>
+          )}
           <button
             type="button"
-            className={styles.offerButton}
-            onClick={() => setKeeping({ ...offer, range: null, pasted: true })}
+            className={styles.offerClose}
+            aria-label={offering.length > 0 ? 'Not now' : 'Close'}
+            onClick={() => {
+              setOffer([])
+              setOfferNote(null)
+            }}
           >
-            Make it a secret
-          </button>
-          <button type="button" className={styles.offerClose} aria-label="Not now" onClick={() => setOffer(null)}>
             <Icon src={iconRemove} size={12} />
           </button>
         </div>
@@ -686,8 +768,13 @@ export function Composer({
           sections={[
             {
               key: 'chip',
+              // A secret by its name, like in the chat, and never by where its file is.
               heading: [
-                chipMenu.chip.k === 'file' ? chipMenu.chip.name : homeShort(chipMenu.chip.path),
+                chipMenu.chip.k === 'file'
+                  ? chipMenu.chip.name
+                  : chipMenu.chip.k === 'secret'
+                    ? `🔑 ${chipMenu.chip.name}`
+                    : homeShort(chipMenu.chip.path),
                 detailOf(chipMenu.chip),
               ]
                 .filter(Boolean)

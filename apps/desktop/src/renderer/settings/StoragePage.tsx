@@ -1,5 +1,5 @@
 import type { Storage, StorageClean, TaskSecret } from '@vecdo/protocol'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import { bridge } from '../engine.ts'
 import { relativeDay } from '../new-conversation/plan.ts'
@@ -14,6 +14,9 @@ import own from './StoragePage.module.css'
 import { formatBytes, projectBytes, type StorageLine, storageLines, unusedTasks } from './storage.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** The list of the secrets is asked for again at most so often while the page is open. */
+const ASK_SECRETS_EVERY_MS = 1_000
 
 /**
  * What Vecdo's own folder takes on this disk, as the owner asked: by kind and by project and task, and what can be freed
@@ -33,9 +36,38 @@ export function StoragePage({ state }: { state: EngineState }) {
   /** The secrets of all tasks, without their values, as the owner decided on 2026-12-10. */
   const [secrets, setSecrets] = useState<TaskSecret[]>([])
   const home = bridge?.home ?? null
+  /** When the list of the secrets was last asked for, and whether the page is still there for the answer. */
+  const asked = useRef(0)
+  const there = useRef(false)
   useEffect(() => {
-    client.request('secret.list', {}).then(setSecrets, () => setSecrets([]))
-  }, [client])
+    there.current = true
+    return () => {
+      there.current = false
+    }
+  }, [])
+  // Asked for again when a task changes, like at the end of a turn in which its agent kept a password, and when the
+  // window is looked at again: a secret that was kept while this page is open shows without opening the page again. At
+  // most once a second, however often the tasks change while agents work. A list that could not be asked for again
+  // leaves what is shown.
+  const { chats } = data
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a change of the chats asks again; nothing of them is read
+  useEffect(() => {
+    const load = () => {
+      asked.current = Date.now()
+      client.request('secret.list', {}).then(
+        (all) => {
+          if (there.current) setSecrets(all)
+        },
+        () => {},
+      )
+    }
+    const timer = setTimeout(load, Math.max(0, asked.current + ASK_SECRETS_EVERY_MS - Date.now()))
+    window.addEventListener('focus', load)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('focus', load)
+    }
+  }, [client, chats])
 
   const measure = useCallback(() => {
     setMeasuring(true)
