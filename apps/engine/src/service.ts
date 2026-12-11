@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { APP, RequestError } from '@vecdo/protocol'
+import { systemProgram } from './platform.ts'
 
 const exec = promisify(execFile)
 
@@ -90,12 +91,12 @@ export function hostService(
       get: () => ({ supported: true, on: existsSync(file) }),
       async set(on) {
         // Taken out first, also when it is set up again with another program.
-        await run('launchctl', ['bootout', `${domain}/${LABEL}`]).catch(() => {}) // it was not loaded
+        await run(systemProgram('launchctl'), ['bootout', `${domain}/${LABEL}`]).catch(() => {}) // it was not loaded
         if (!on) rmSync(file, { force: true })
         else {
           mkdirSync(dirname(file), { recursive: true })
           writeFileSync(file, launchAgent(program), { mode: 0o644 })
-          await run('launchctl', ['bootstrap', domain, file]).catch((error: Error) => {
+          await run(systemProgram('launchctl'), ['bootstrap', domain, file]).catch((error: Error) => {
             rmSync(file, { force: true })
             throw new RequestError('internal', `macOS did not take the service: ${error.message}`)
           })
@@ -110,13 +111,13 @@ export function hostService(
       get: () => ({ supported: true, on: existsSync(file) }),
       async set(on) {
         if (!on) {
-          await run('systemctl', ['--user', 'disable', UNIT]).catch(() => {})
+          await run(systemProgram('systemctl'), ['--user', 'disable', UNIT]).catch(() => {})
           rmSync(file, { force: true })
         } else {
           mkdirSync(dirname(file), { recursive: true })
           writeFileSync(file, systemdUnit(program), { mode: 0o644 })
-          await run('systemctl', ['--user', 'daemon-reload']).catch(() => {})
-          await run('systemctl', ['--user', 'enable', UNIT]).catch((error: Error) => {
+          await run(systemProgram('systemctl'), ['--user', 'daemon-reload']).catch(() => {})
+          await run(systemProgram('systemctl'), ['--user', 'enable', UNIT]).catch((error: Error) => {
             rmSync(file, { force: true })
             throw new RequestError('internal', `systemd did not take the service: ${error.message}`)
           })

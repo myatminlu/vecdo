@@ -20,7 +20,9 @@ jobs:
         # check is: a test that cannot run there yet is marked with notOnWindowsYet (apps/engine/test/helpers.ts).
         os: [macos-15-intel, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    # Windows took 24 of the 25 minutes on main on 2026-12-11, and a slow Mac of GitHub as long: a check stops only when
+    # something hangs, not because a runner is slow that day.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6

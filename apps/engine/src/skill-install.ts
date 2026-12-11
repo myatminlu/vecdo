@@ -20,7 +20,8 @@ import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve,
 import { inflateRawSync } from 'node:zlib'
 import { type FoundSkill, RequestError, type SkillOrigin, type SkillSource } from '@vecdo/protocol'
 import { copyAsAgent, copyFolder, type Most, notPlainFolder, readFileItself, removeItself } from './as-agent.ts'
-import type { Guard } from './guard.ts'
+import { type Guard, gitProgram } from './guard.ts'
+import { sshCommand } from './platform.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
 
@@ -470,14 +471,16 @@ export class SkillInstaller {
     const root = join(this.#ownStaging(), id)
     rmSync(root, { recursive: true, force: true })
     const args = [
-      // A skill is copied as its repository has it, also where git would change its line ends, like on Windows.
+      // A skill is copied as its repository has it, also where git would change its line ends, like on Windows, and
+      // without the files of git's template folder, which an agent may have changed (C8, see `UNGUARDED_GIT`).
       ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.autocrlf=false'],
+      ...['-c', 'init.templateDir='],
       ...['clone', '--depth', '1', '--quiet', ...(git.ref ? ['--branch', git.ref] : []), '--', git.url, root],
     ]
-    await run('git', args, this.#staging).catch((error: Error) => {
+    await runGit(args, this.#staging).catch((error: Error) => {
       throw new RequestError('not_found', `${git.from} could not be cloned: ${error.message.split('\n')[0]}`)
     })
-    const commit = (await run('git', ['rev-parse', 'HEAD'], root)).trim()
+    const commit = (await runGit(['rev-parse', 'HEAD'], root)).trim()
     const found = skillFolders(join(root, git.sub ?? ''))
     const folders = new Map([...found].map(([name, folder]) => [name, posix.join(git.sub ?? '', folder)]))
     if (folders.size === 0) throw new RequestError('not_found', `There is no SKILL.md in ${git.from}`)
@@ -709,7 +712,7 @@ const entryGit = (entry: LockEntry): NonNullable<Looked['git']> => ({
 /** The hash of git for the folder of a skill, which `npx skills` compares to see whether it changed. */
 async function treeHash(root: string, folder: string): Promise<string | null> {
   const spec = folder && folder !== '.' ? `HEAD:${folder}` : 'HEAD^{tree}'
-  return (await run('git', ['rev-parse', spec], root).catch(() => '')).trim() || null
+  return (await runGit(['rev-parse', spec], root).catch(() => '')).trim() || null
 }
 
 /**
@@ -796,12 +799,16 @@ function yamlText(text: string): string {
   return /^[\w(][^:#]*$/.test(line) && !/^(true|false|null|yes|no)$/i.test(line) ? line : JSON.stringify(line)
 }
 
-function run(command: string, args: string[], cwd: string): Promise<string> {
+/** Runs the git that the engine runs itself (`gitProgram`), in `cwd`. */
+function runGit(args: string[], cwd: string): Promise<string> {
   return new Promise((done, fail) =>
     execFile(
-      command,
+      gitProgram(),
       args,
-      { cwd, timeout: CLONE_TIMEOUT_MS, maxBuffer: 10_000_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      {
+        ...{ cwd, timeout: CLONE_TIMEOUT_MS, maxBuffer: 10_000_000 },
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand() },
+      },
       (error, stdout, stderr) => (error ? fail(new Error(String(stderr || error.message))) : done(String(stdout))),
     ),
   )

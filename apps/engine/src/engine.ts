@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   type Account,
@@ -24,11 +24,13 @@ import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnosti
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { type Guard, hostGuard, keepPrivate, keepUnreadable } from './guard.ts'
+import { findPrograms, type Guard, hostGuard, keepData, keepPrivate, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
+import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
+import { systemProgram } from './platform.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
@@ -124,8 +126,13 @@ export async function startEngine(
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`)
   keepPrivate(join(dataDir, 'accounts'))
+  // Nothing in the guard writes in the data folder but its own folders there, nor moves it (guard.ts).
+  keepData(dataDir)
+  // The git that the engine runs itself, by its whole path, found before any agent runs.
+  findPrograms()
   const logDir = join(dataDir, 'logs')
-  mkdirSync(logDir, { recursive: true, mode: 0o700 })
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 })
+  if (!makeOwnFolder(logDir, dataDir, { heal: true })) throw new Error(`${logDir} could not be made`)
   const store = new Store(join(dataDir, 'data.db'))
   // The programs the user has chosen for the agents, now and whenever they change.
   const useClis = ({ cliPaths }: Settings) => {
@@ -387,9 +394,14 @@ export async function startEngine(
     })
   }
 
-  // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it.
-  writeFileSync(`${file}.new`, JSON.stringify(info), { mode: 0o600 })
-  renameSync(`${file}.new`, file)
+  // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it: first as
+  // engine.json.new, which no guard lets read, also not the guard of an older Vecdo, then moved into place. Never through
+  // a link that something put there, which would write the key of the engine into a file of its choice. Only the engine
+  // that holds the database gets here, so no other engine writes it at the same moment.
+  const part = `${file}.new`
+  rmSync(part, { force: true }) // a link itself, never what it leads to
+  createOwn(part, JSON.stringify(info))
+  renameOver(part, file) // tried again on Windows while something has it open for a moment
 
   engine = {
     ...info,
@@ -421,15 +433,12 @@ const noService: Service = {
 
 /** The browser of the user. On Windows through the shell of Windows, without cmd.exe, which would read `&` in the address. */
 async function openInBrowser(url: string): Promise<void> {
-  const [command = '', ...args] =
-    process.platform === 'darwin'
-      ? ['open', url]
-      : process.platform === 'win32'
-        ? ['rundll32', 'url.dll,FileProtocolHandler', url]
-        : ['xdg-open', url]
-  await new Promise<void>((resolve, reject) =>
-    execFile(command, args, { windowsHide: true }, (error) =>
-      error ? reject(new Error(`Open this page to sign in: ${url}`)) : resolve(),
-    ),
-  )
+  await new Promise<void>((resolve, reject) => {
+    const done = (error: Error | null) => (error ? reject(new Error(`Open this page to sign in: ${url}`)) : resolve())
+    const options = { windowsHide: true }
+    if (process.platform === 'darwin') execFile(systemProgram('open'), [url], options, done)
+    else if (process.platform === 'win32') {
+      execFile(systemProgram('rundll32.exe'), ['url.dll,FileProtocolHandler', url], options, done)
+    } else execFile(systemProgram('xdg-open'), [url], options, done)
+  })
 }
