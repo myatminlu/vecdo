@@ -12,6 +12,7 @@ import {
   truncateSync,
   writeFileSync,
 } from 'node:fs'
+import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import { copyAsAgent, copyFolder, isElsewhere, notPlainFolder, readFileItself, removeItself } from '../src/as-agent.ts'
@@ -167,11 +168,54 @@ test('a copy is only ever a new file or a new folder: what is already in its pla
   expect(await copyAsAgent(same, 'folder', join(work, 'skill'), join(into, 'skill'), into)).toBe('failed')
   expect(readdirSync(elsewhere)).toEqual([])
   // A file that the user cannot read either is no secret of Vecdo: it fails like anything else. Not for root, who can.
+  // Windows cannot tell the two apart, see the next test.
   if (process.platform !== 'win32' && process.getuid?.() !== 0) {
     chmodSync(join(work, 'report.txt'), 0o000)
     expect(await copyAsAgent(same, 'file', join(work, 'report.txt'), join(into, 'unread.txt'), into)).toBe('failed')
   }
 })
+
+// Windows has one error for every refusal. So a file that its own rights keep from the user ends in the guard like one
+// that the guard keeps from agents: refused either way, with the words "agents may not read it", which are true of it.
+test.runIf(process.platform === 'win32')(
+  'on Windows a file that its rights keep from the user is refused like one that the guard keeps closed',
+  async () => {
+    const { work, into } = places()
+    const same: Guard = (command) => command
+    const report = join(work, 'report.txt')
+    const user = userInfo().username
+    for (const file of [report, join(work, 'skill', 'SKILL.md')]) {
+      execFileSync('icacls', [file, '/deny', `${user}:(R)`])
+      // So that the folder of the test can be looked through and removed again.
+      onTestFinished(() => void execFileSync('icacls', [file, '/remove:d', user]))
+    }
+    const told = () => {
+      try {
+        return readFileSync(report, 'utf8')
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code
+      }
+    }
+    const ends = {
+      'what Node is told': told(),
+      file: await copyAsAgent(same, 'file', report, join(into, 'unread.txt'), into),
+      folder: await copyAsAgent(same, 'folder', join(work, 'skill'), join(into, 'skill'), into),
+      // Without a guard nothing is closed to agents, so there it is a failure like any other.
+      'a file without a guard': await copyAsAgent(null, 'file', report, join(into, 'unguarded.txt'), into),
+      'a folder without a guard': await copyAsAgent(null, 'folder', join(work, 'skill'), join(into, 'unguarded'), into),
+    }
+    // In the log before it is checked, so that one run shows all that Windows says.
+    console.log(`A file that its rights keep from the user, on Windows: ${JSON.stringify(ends)}`)
+    expect(ends).toEqual({
+      'what Node is told': 'EPERM',
+      file: 'closed',
+      folder: 'closed',
+      'a file without a guard': 'failed',
+      'a folder without a guard': 'failed',
+    })
+    for (const name of ['unread.txt', 'unguarded.txt']) expect(existsSync(join(into, name)), name).toBe(false)
+  },
+)
 
 onMac('a folder of submodules that cannot be read does not keep the guard from being made, and stays closed', () => {
   const { work } = places()

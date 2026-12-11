@@ -29,8 +29,11 @@ export type Copied =
 const ENDS = { 3: 'missing', 4: 'large', 5: 'closed' } as const
 
 /**
- * How the scripts end when something is not there, or when the guard refuses it: that is EPERM, while a file that the
- * user cannot read either is EACCES, which is no secret of Vecdo and ends like any other failure.
+ * How the scripts end when something is not there, or when the guard refuses it: that is EPERM. On macOS and Linux a
+ * file that the user cannot read either is EACCES, which is no secret of Vecdo and ends like any other failure. Windows
+ * has one error for both: Node is told EPERM for every refusal there, also for a file that its own rights keep from
+ * the user, so in the guard that one ends as closed too. It is refused either way, and only the words to the user
+ * differ: "agents may not read it" is true of it as well.
  */
 const ENDS_BY_ERROR =
   "const ends = (error) => process.exit(error.code === 'ENOENT' || error.code === 'ENOTDIR' ? 3 : error.code === 'EPERM' ? 5 : 1);"
