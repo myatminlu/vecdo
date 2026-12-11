@@ -28,18 +28,35 @@ export const NOTHING_NEW =
 export const onlyReports = (what: string) =>
   `This run of an automation only reads and reports, as the user set it up, so it cannot ${what}. Nothing of it has run. Say in your answer what you would do, and the user decides.`
 
+/** As many secrets of a task are named in what its agent is told, the newest: the folder has them all. */
+export const MOST_NAMED_SECRETS = 30
+
 /**
  * What the agent of a task is told about passwords and keys, as the owner decided on 2026-12-10: to keep new ones with
- * save_secret, and where the secrets of its task are, which only it can read.
+ * save_secret, and where the secrets of its task are. It uses one only inside a command, from its file, so that the
+ * value reaches neither its own conversation, which other agents of the account can read, nor the chat.
  */
 export const aboutSecrets = (folder: string, secrets: { name: string; note: string }[]) => {
-  const named = secrets.map(({ name, note }) => (note ? `${name} (${note})` : name)).join(', ')
-  return `\n\nPasswords, keys and tokens: when you make or get one that the user needs, like the login of a test server or a password that you generated, keep it with save_secret of ${HUB} and name it, instead of writing the value in your answer, a commit or a file of the project. Vecdo hides what looks like one in your answers anyway. The secrets of this task are files in ${folder}, which only you can read: read one when you need it, like when the user names it as 🔑 and its name, and never write its value.${named ? ` There are: ${named}.` : ''}`
+  const newest = secrets.slice(-MOST_NAMED_SECRETS)
+  const named = newest.map(({ name, note }) => (note ? `${name} (${note})` : name)).join(', ')
+  const more = secrets.length - newest.length
+  const there = named
+    ? ` ${more > 0 ? `The newest of ${secrets.length} are` : 'There are'}: ${named}.${more > 0 ? ' The folder has a file for each of the others too.' : ''}`
+    : ''
+  return `\n\nPasswords, keys and tokens: when you make or get one that the user needs, like the login of a test server or a password that you generated, keep it with save_secret of ${HUB} and name it, instead of writing the value in your answer, a commit or a file of the project. Vecdo hides what looks like one in your answers anyway. The secrets of this task are files in ${folder}, one for each, with the name of the secret. Use one only inside a command, straight from its file, like "$(cat ${folder}/<name>)" or an option that takes a file with the password, when the user names it as 🔑 and its name or the work needs it. Never open the file with a tool that reads files, never print its value, and never write the value itself: not in a command, an answer, a question, a commit or a file.${there}`
 }
 
-/** What `save_secret` says to the agent: where the value is, and that it never writes it. */
-export const savedSecret = (name: string, path: string, added: boolean) =>
-  `${added ? 'Kept' : 'This value is kept already'} as the secret 🔑 ${name} of this task. The user sees its name in the chat and can show or copy it. Read it from ${path} when you need it, and never write the value in an answer, a commit or a file of the project: name it.`
+/** What `save_secret` says to the agent: where the value is, and that it never writes it. `asked`: the name it gave. */
+export const savedSecret = (name: string, path: string, added: boolean, asked = name) =>
+  `${added ? 'Kept' : 'This value is kept already'} as the secret 🔑 ${name} of this task.${
+    name !== asked && added
+      ? ` The user has given a secret named ${asked} themselves, which is theirs and stays as it is, so yours has this name.`
+      : ''
+  } The user sees its name in the chat and can show or copy it. Use it only inside a command, straight from its file, like "$(cat ${path})", and never write the value in a command, an answer, a commit or a file of the project: name it.`
+
+/** For the user, when an agent wrote more passwords and keys in one go than are kept as secrets of the task. */
+export const manySecrets = (kept: number) =>
+  `The agent wrote more than ${kept} passwords, keys or tokens in one go, like in a log. The first ${kept} are kept as secrets of the task. The others are only hidden in the chat, not kept.`
 
 /** The descriptions of the hub's tools for the tasks of Vecdo. Those that change something ask the user first. */
 export const TASK_TOOLS = {
@@ -60,7 +77,7 @@ export const TASK_TOOLS = {
   move_to_trash:
     'Moves files and folders of this computer to the Trash, from where the user can put them back: give their whole paths and why they can go. Vecdo measures each and asks the user with the list and the sizes, every time. Use it instead of rm or trash for what is outside your own folder, after the user chose what goes. It refuses the system, the folders of the user as a whole, like Documents, logins and keys, and the data and projects of Vecdo.',
   save_secret:
-    'Keeps a password, a key or a token for this task, like the login of a test server that you made, a password that you generated or a key of a local service: the user sees it in the chat as 🔑 with its name, without the value, and can show or copy it. Use it instead of writing such a value in your answer, a commit or a file of the project, and name it instead. Give a short name, like test-admin, the value, and a note on what it is for, without the value. The same name again replaces the value. You read it from the file that this gives back. Never for the sign-ins of Claude, ChatGPT or Google.',
+    'Keeps a password, a key or a token for this task, like the login of a test server that you made, a password that you generated or a key of a local service: the user sees it in the chat as 🔑 with its name, without the value, and can show or copy it. Use it instead of writing such a value in your answer, a commit or a file of the project, and name it instead. Give a short name, like test-admin, the value, and a note on what it is for, without the value. The same name again replaces the value that you kept, never a secret that the user gave. It gives back the file of the secret, which you use only inside a command, like "$(cat <file>)". Never for the sign-ins of Claude, ChatGPT or Google.',
   show_file:
     'Shows the user a file that you made in the chat, where they can look at it, play it or open it: a screenshot of the app you tested, a short video of it, a PDF, audio or a document. Give its path, absolute or in the folder of this task, and what it is. Vecdo keeps a copy with the chat, at most 50 MB.',
   ask_user:

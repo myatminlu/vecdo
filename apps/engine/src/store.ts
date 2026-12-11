@@ -152,6 +152,13 @@ export class Store {
   readonly #changeListeners = new Set<(change: Change) => void>()
   /** When old checks of limits were last removed. */
   #prunedChecks = 0
+  /**
+   * Hides the values that a chat has as secrets in words that an agent wrote or a command gave out, before they are
+   * stored: the engine sets it when it starts (task-secrets.ts). Here, in the one place that stores the events and the
+   * questions of a chat, so that no way into the database is left out. What the user wrote themselves stays as it is.
+   * Without it nothing is hidden, like in a test of the store alone.
+   */
+  hides: (chatId: string, text: string) => string = (_chatId, text) => text
 
   constructor(file: string) {
     this.#sqlite = new Database(file, { timeout: 500 })
@@ -1187,8 +1194,12 @@ export class Store {
     return row && this.findTurn(row.turnId)
   }
 
-  /** Adds an event to the log. An event that ends the turn also sets its status. */
-  append(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, event: TurnEvent): void {
+  /**
+   * Adds an event to the log. An event that ends the turn also sets its status. Its words go through `hides` first,
+   * but for those of the user.
+   */
+  append(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, said: TurnEvent): void {
+    const event = withoutValues(said, (text) => this.hides(turn.chatId, text))
     const dropped: string[] = []
     let charged: string | null = null
     const record = this.#db.transaction((tx) => {
@@ -1247,6 +1258,21 @@ export class Store {
   ): void {
     // At a limit, another account may have gone on with the turn.
     const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
+    // What an agent asks, and the command or the arguments of a tool that it wants to use, never have a value that the
+    // task keeps as a secret: `mysql -p<value>` is asked as `mysql -p🔑 name (hidden)`.
+    const hide = (text: string) => this.hides(turn.chatId, text)
+    decision = {
+      ...decision,
+      title: hide(decision.title),
+      detail: decision.detail === null ? null : hide(decision.detail),
+      ...(decision.about ? { about: hide(decision.about) } : {}),
+      options: decision.options.map((option) => ({
+        ...option,
+        label: hide(option.label),
+        description: option.description === null ? null : hide(option.description),
+      })),
+      ...(decision.also ? { also: decision.also.map((each) => ({ ...each, title: hide(each.title) })) } : {}),
+    }
     const row = {
       ...{ ...decision, about: decision.about ?? null, trash: decision.trash ?? null, also: decision.also ?? [] },
       ...{ chatId: turn.chatId, turnId: turn.id, accountId, status: 'waiting' as const },
@@ -1954,3 +1980,39 @@ const sortedSchedule = ({ days, times }: Automation['schedule']) => ({
   days: days.toSorted((a, b) => a - b),
   times: times.toSorted(),
 })
+
+/**
+ * An event with `hide` over the words in it that an agent wrote or a command gave out. Not what the user wrote, like
+ * their message or their answer, nor names and ids, which are no words.
+ */
+function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEvent {
+  switch (event.type) {
+    case 'text.delta':
+    case 'notice':
+      return { ...event, text: hide(event.text) }
+    case 'tool.started':
+    case 'artifact':
+    case 'decision.asked':
+      return { ...event, title: hide(event.title) }
+    case 'file.shown':
+      return event.title === null ? event : { ...event, title: hide(event.title) }
+    case 'jobs':
+      return { ...event, jobs: event.jobs.map((job) => ({ ...job, title: hide(job.title) })) }
+    case 'turn.failed':
+      return { ...event, message: hide(event.message) }
+    case 'review.finished':
+      return {
+        ...event,
+        findings: hide(event.findings),
+        ...(event.unseen === undefined ? {} : { unseen: hide(event.unseen) }),
+      }
+    case 'secret.saved':
+      return { ...event, note: hide(event.note) }
+    case 'check.started':
+      return { ...event, command: hide(event.command) }
+    case 'check.finished':
+      return { ...event, output: hide(event.output) }
+    default:
+      return event
+  }
+}

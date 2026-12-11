@@ -413,6 +413,12 @@ export class Decisions {
   ): Given | null {
     // What can lose data is asked every time, as the card of the app says: not even "for this task" lets it pass.
     if (ALWAYS_ASKED.has(category)) return null
+    // As the store has the questions before and the rules of the project: without the values that the task keeps as
+    // secrets, so that a command with one is the same command again, and no rule has a value.
+    const hide = (text: string) => this.#store.hides(turn.chatId, text)
+    title = hide(title)
+    detail = detail === null ? null : hide(detail)
+    rule = rule === null ? null : hide(rule)
     const permissions = before.filter(isPermission)
     if (permissions.some((earlier) => earlier.answer === PERMISSION.forTask && asksAbout(earlier, category, title))) {
       return { by: 'task' }
@@ -494,8 +500,14 @@ export class Decisions {
       return { allowed: true }
     }
     if (answer === PERMISSION.always && canAlways) {
+      const hide = (text: string) => this.#store.hides(turn.chatId, text)
       for (const each of asked) {
-        const rule = { category: each.category, title: each.title, detail: each.rule }
+        // A rule of the project never has a value that the task keeps as a secret.
+        const rule = {
+          category: each.category,
+          title: hide(each.title),
+          detail: each.rule === null ? null : hide(each.rule),
+        }
         this.#store.addAllowed({ id: randomUUID(), projectId, ...rule, decisionId: id })
       }
       return { allowed: true }

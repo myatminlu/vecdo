@@ -150,6 +150,9 @@ export async function startEngine(
   keepPrivate(join(dataDir, 'accounts'), taskSecrets.root, logDir)
   keepClosed(taskSecrets.root)
   const store = new Store(join(dataDir, 'data.db'))
+  // What an agent writes besides its answer, like a command it asks about, a note or what it found in a review, never
+  // reaches the database with a value that its task keeps as a secret.
+  store.hides = (chatId, text) => taskSecrets.known(chatId).hide(text)
   // The programs the user has chosen for the agents, now and whenever they change.
   const useClis = ({ cliPaths }: Settings) => {
     for (const family of Family.options) adapters[family].useCli?.(cliPaths[family] ?? null)

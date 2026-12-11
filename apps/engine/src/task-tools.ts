@@ -22,6 +22,7 @@ import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
 import { type Decisions, TurnEnded } from './decisions.ts'
 import { handedArtifacts, repositoryComing, repositoryOpened, savedSecret, TASK_TOOLS } from './instructions.ts'
+import { withoutSecrets } from './masking.ts'
 import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
@@ -468,10 +469,17 @@ export class TaskTools {
     if (!secretName(name)) throw new Refused('Give the secret a name, like test-admin')
     const { chatId } = caller.turn
     try {
-      const kept = this.#taskSecrets.keep(chatId, { name, value, note, by: 'agent' }, { replace: true })
+      // The note is for the chat and the database: hidden like the notes of a task, should it have a password in it.
+      // The value itself, and those of the other secrets, are taken out of it when it is kept.
+      const kept = this.#taskSecrets.keep(
+        chatId,
+        { name, value, note: withoutSecrets(note), by: 'agent' },
+        { replace: true },
+      )
       if (kept.added)
         this.#store.append(caller.turn, { type: 'secret.saved', name: kept.name, note: kept.note, by: 'agent' })
-      return savedSecret(kept.name, this.#taskSecrets.pathOf(chatId, kept.name), kept.added)
+      // A secret that the user gave under this name stays theirs: the agent's has a name of its own, and hears so.
+      return savedSecret(kept.name, this.#taskSecrets.pathOf(chatId, kept.name), kept.added, secretName(name))
     } catch (error) {
       if (error instanceof SecretRefused) throw new Refused(error.message)
       throw error

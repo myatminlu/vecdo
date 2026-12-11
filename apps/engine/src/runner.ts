@@ -62,6 +62,7 @@ import {
   fixesReviewRequest,
   goOn,
   instructions,
+  manySecrets,
   mentionsIn,
   mergeReviewRequest,
   notRead,
@@ -117,6 +118,8 @@ type Running = {
 
 /** A command of an agent, which is read like a line of a shell: `TOKEN=…` names its value. */
 const IN_SHELL: WordsPlace = { fence: { mark: '```', language: 'sh' }, command: true }
+/** As many passwords and keys of what an agent writes in one go are kept as secrets of the task; see `#attempt`. */
+export const MOST_KEPT_AT_ONCE = 20
 /** The agent that writes the title of a chat. */
 type Titling = { chatId: string; run: AgentRun | null; done: Promise<void> }
 
@@ -1825,13 +1828,14 @@ export class Runner {
 
   /**
    * Keeps a password or a key that the agent wrote as a secret of the task, and says so in the chat, before the words
-   * are stored with its name in its place. `null` when it could not be kept: then it is only hidden.
+   * are stored with its name in its place. `null` when it could not be kept: then it is only hidden. `added`: it is a
+   * new one.
    */
-  #keepSecret(turn: Turn, value: string, name: string, note: string): string | null {
+  #keepSecret(turn: Turn, value: string, name: string, note: string): { name: string; added: boolean } | null {
     try {
       const kept = this.#taskSecrets.keep(turn.chatId, { name, value, note, by: 'agent' })
       if (kept.added) this.#store.append(turn, { type: 'secret.saved', name: kept.name, note: kept.note, by: 'agent' })
-      return kept.name
+      return kept
     } catch (error) {
       // Never the value, only why.
       console.error('A secret of the chat could not be kept:', error instanceof Error ? error.message : String(error))
@@ -1861,8 +1865,24 @@ export class Runner {
       running.run?.stop()
     }, this.#silenceMs)
     // What the agent writes, with its passwords and keys kept and hidden before they are stored (see the loop below).
-    const keep: Keep = (value, name, note) => this.#keepSecret(turn, value, name, note)
-    const masker = new ChatMasker(keep)
+    // Only so many new ones in one go: an answer with hundreds of tokens, like a log or fixtures, would fill the task
+    // with secrets that nobody asked for. The rest is hidden and not kept, and the chat says so once.
+    let keptNow = 0
+    let toldMany = false
+    const keep: Keep = (value, name, note) => {
+      if (keptNow >= MOST_KEPT_AT_ONCE) {
+        const has = this.#taskSecrets.nameOf(turn.chatId, value)
+        if (has === null && !toldMany) this.#notice(turn, manySecrets(MOST_KEPT_AT_ONCE))
+        toldMany ||= has === null
+        return has
+      }
+      const kept = this.#keepSecret(turn, value, name, note)
+      if (kept?.added) keptNow++
+      return kept?.name ?? null
+    }
+    // And the values that the task has as secrets already, wherever the agent writes one again, as they are now.
+    const known = () => this.#taskSecrets.known(turn.chatId)
+    const masker = new ChatMasker(keep, known)
     const shownAll = () => {
       const text = masker.flush()
       if (text) this.#store.append(turn, { type: 'text.delta', text })
@@ -1926,7 +1946,9 @@ export class Runner {
         shownAll()
         this.#store.append(
           turn,
-          event.type === 'tool.started' ? { ...event, title: hideInChat(event.title, IN_SHELL, keep) } : event,
+          event.type === 'tool.started'
+            ? { ...event, title: hideInChat(event.title, IN_SHELL, keep, 0, known()) }
+            : event,
         )
         // Other tasks spend from the same budget, and this task only what the user has allowed.
         if (

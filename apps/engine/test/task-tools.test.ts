@@ -741,7 +741,9 @@ test('an agent keeps a password with save_secret: the chat has its name, a file 
   const said = await here.say(
     tool('save_secret', { name: 'test-admin', value: 'Xy7!pq9Z', note: 'the admin of the local test server' }),
   )
-  expect(said).toMatch(/^Kept as the secret 🔑 test-admin of this task\. .*Read it from .*test-admin when you need it/s)
+  expect(said).toMatch(
+    /^Kept as the secret 🔑 test-admin of this task\. .*Use it only inside a command, straight from its file, like "\$\(cat [^"]*test-admin\)"/s,
+  )
   // The user wrote the tool call here, as the echo agent wants it; nothing that the agent did has the value.
   const agent = here.events.filter(({ event }) => event.type !== 'turn.started')
   expect(JSON.stringify(agent)).not.toContain('Xy7!pq9Z')
@@ -786,6 +788,51 @@ test('an agent keeps a password with save_secret: the chat has its name, a file 
   // A deleted task takes its secrets along.
   await client.request('workspace.delete', { id: here.workspace.id })
   expect(existsSync(dirname(secret?.path ?? ''))).toBe(false)
+})
+
+test('save_secret never replaces a secret that the user gave, and its note never has a value', async () => {
+  const { client, task } = await setup()
+  const here = await task('Staging')
+  const reveal = async (name: string) => (await client.request('secret.reveal', { chatId: here.chat.id, name })).value
+  await client.request('secret.add', {
+    ...{ chatId: here.chat.id, name: 'db-password', value: 'User-given-fake-1', note: 'the staging database' },
+  })
+  // The agent chose the same name: the user's stays as it is, and the agent hears which name its own has.
+  const said = await here.say(
+    tool('save_secret', {
+      ...{ name: 'db-password', value: 'Agent-made-fake-2' },
+      note: 'admin login: admin / Agent-made-fake-2, next to User-given-fake-1',
+    }),
+  )
+  expect(said).toMatch(
+    /^Kept as the secret 🔑 db-password-2 of this task\. The user has given a secret named db-password themselves, which is theirs and stays as it is, so yours has this name\. /,
+  )
+  expect(said).toMatch(/like "\$\(cat [^"]*db-password-2\)"/)
+  expect(await reveal('db-password')).toBe('User-given-fake-1')
+  expect(await reveal('db-password-2')).toBe('Agent-made-fake-2')
+  // The note says what it is for, without its value and without that of another secret of the task.
+  const note = 'admin login: admin / …, next to 🔑 db-password (hidden)'
+  expect(await client.request('secret.list', { chatId: here.chat.id })).toMatchObject([
+    { name: 'db-password', by: 'user', note: 'the staging database' },
+    { name: 'db-password-2', by: 'agent', note },
+  ])
+  expect(here.events.filter(isType('secret.saved')).map(({ event }) => event)).toEqual([
+    { type: 'secret.saved', name: 'db-password-2', note, by: 'agent' },
+  ])
+  // The same name again replaces the agent's own, never the user's.
+  expect(await here.say(tool('save_secret', { name: 'db-password', value: 'Agent-made-fake-3' }))).toMatch(
+    /^Kept as the secret 🔑 db-password-2 of this task\./,
+  )
+  expect(await reveal('db-password')).toBe('User-given-fake-1')
+  expect(await reveal('db-password-2')).toBe('Agent-made-fake-3')
+  // And a value that the user gave is theirs under their name, whatever the agent calls it.
+  expect(await here.say(tool('save_secret', { name: 'mine', value: 'User-given-fake-1' }))).toMatch(
+    /^This value is kept already as the secret 🔑 db-password of this task\./,
+  )
+  expect((await client.request('secret.list', { chatId: here.chat.id })).map(({ name }) => name)).toEqual([
+    'db-password',
+    'db-password-2',
+  ])
 })
 
 test('the agent of a task reads its secrets, is told where they are, and one that only looks never is', async () => {
