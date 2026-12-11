@@ -514,8 +514,10 @@ test('an automation that waits for a service asks its MCP server with a tool tha
   const automation = await save({ name: 'Fix new Sentry errors', trigger, prompt: 'Fixed it.' })
 
   // The first look notes the error that was there; the next one finds the new one.
-  await vi.waitFor(() => expect(existsSync(`${answers}.calls`)).toBe(true), PATIENTLY)
-  const [first] = readFileSync(`${answers}.calls`, 'utf8').trim().split('\n')
+  // The file of the calls is there before its first line is, so the line is waited for.
+  const called = () => (existsSync(`${answers}.calls`) ? readFileSync(`${answers}.calls`, 'utf8') : '')
+  await vi.waitFor(() => expect(called()).toMatch(/\n$/), PATIENTLY)
+  const [first] = called().trim().split('\n')
   expect(JSON.parse(first ?? '{}')).toEqual({
     tool: 'search_issues',
     args: {
