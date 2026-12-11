@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { copyFileSync, globSync, mkdirSync, readFileSync } from 'node:fs'
+import { globSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -30,6 +30,7 @@ import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { builtinSkills } from '../instructions.ts'
+import { copyOwn, makeOwnFolder, readItself } from '../own-files.ts'
 import { inPowerShell } from '../platform.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
@@ -344,11 +345,9 @@ const directSetting = ({ name, url }: DirectServer) =>
  */
 function withoutOwnServers(account: Account, direct: DirectServer[]): string[] {
   let settings = ''
-  try {
-    settings = readFileSync(join(codexHome(account), 'config.toml'), 'utf8')
-  } catch {
-    return [] // no settings of its own
-  }
+  // The settings of the user may be a link, but never a pipe, which would keep the engine waiting.
+  settings = readItself(join(codexHome(account), 'config.toml'), { follow: true })?.toString('utf8') ?? ''
+  if (!settings) return [] // no settings of its own
   const names = [...settings.matchAll(/^\s*\[mcp_servers\.([\w-]+)\]/gm)].flatMap(([, name]) => (name ? [name] : []))
   const own = new Set([HUB_NAME, ...direct.map(({ name }) => name)])
   return [...new Set(names)].filter((name) => !own.has(name)).map((name) => `mcp_servers.${name}.enabled=false`)
@@ -829,9 +828,16 @@ function bringSession({ id, account: from }: { id: string; account: Account }, t
   const source = find(from)
   if (!source) return null
   if (codexHome(from) !== codexHome(to)) {
-    const copy = join(codexHome(to), 'sessions', source.file)
-    mkdirSync(dirname(copy), { recursive: true, mode: 0o700 })
-    copyFileSync(join(source.root, source.file), copy)
+    // Both folders are open to the agents of their accounts: only the file itself, never what a link in its place or on
+    // the way leads to, like the key of the engine, never into what one leads to, and never waiting for a pipe.
+    const [fromRoot, toRoot] = [codexHome(from), codexHome(to)]
+    const copy = join(toRoot, 'sessions', source.file)
+    mkdirSync(toRoot, { recursive: true, mode: 0o700 }) // the folder of the account, which Vecdo made
+    if (!makeOwnFolder(dirname(copy), toRoot)) return null
+    if (!copyOwn(join(source.root, source.file), copy, { limit: SESSION_LIMIT, fromRoot, toRoot })) return null
   }
   return id
 }
+
+/** The biggest conversation that another account takes over: one that big has never been. */
+const SESSION_LIMIT = 1024 * 1024 * 1024
