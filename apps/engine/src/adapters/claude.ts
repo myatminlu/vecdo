@@ -14,7 +14,7 @@ import {
   rmSync,
   statSync,
 } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
@@ -250,12 +250,10 @@ export class ClaudeAdapter implements AgentAdapter {
    */
   async mcpLogin(account: Account, { name, url }: DirectServer, signal?: AbortSignal): Promise<void> {
     const [cli = '', ...first] = this.#command()
+    // In the folder of the checks, not in the one the engine happens to run in (H3, the review of 2026-12-11).
+    const options = { cwd: this.#checkFolder(), env: env(account), timeout: CHECK_TIMEOUT_MS }
     const run = (args: string[]) =>
-      new Promise<boolean>((resolve) =>
-        execFile(cli, [...first, ...args], { env: env(account), timeout: CHECK_TIMEOUT_MS }, (error) =>
-          resolve(!error),
-        ),
-      )
+      new Promise<boolean>((resolve) => execFile(cli, [...first, ...args], options, (error) => resolve(!error)))
     if (!(await run(['mcp', 'get', name])))
       await run(['mcp', 'add', '--scope', 'user', '--transport', 'http', name, url])
     await runLogin([...this.#command(), 'mcp', 'login', name], env(account), signal)
@@ -272,9 +270,9 @@ export class ClaudeAdapter implements AgentAdapter {
       '-p',
       ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
-      ...['--settings', JSON.stringify(SAFE), '--mcp-config', JSON.stringify(config)],
+      ...['--settings', JSON.stringify({ ...SAFE, ...CHECKING }), '--mcp-config', JSON.stringify(config)],
     ]
-    const process = new AgentProcess(command, { cwd: tmpdir(), env: env(account) })
+    const process = new AgentProcess(command, { cwd: this.#checkFolder(), env: env(account) })
     const timer = setTimeout(() => process.kill(), SIGN_IN_CHECK_MS)
     const ask = () =>
       process.send({ type: 'control_request', request_id: 'mcp_status', request: { subtype: 'mcp_status' } })
