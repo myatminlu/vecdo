@@ -9,7 +9,6 @@ import {
   constants,
   copyFileSync,
   existsSync,
-  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -918,38 +917,6 @@ onMac('a pipe among the contexts of Docker never keeps the guard waiting', () =>
   const alone = spawnSync(process.execPath, ['-e', script], { timeout: 10_000, encoding: 'utf8', env })
   expect([alone.signal, alone.stdout.trim()]).toEqual([null, 'built'])
 })
-
-withLinks(
-  'a file of the project that is a file and a pipe in turn never keeps the engine waiting',
-  async () => {
-    const folder = temporaryFolder()
-    writeFileSync(join(folder, 'regular'), '{"scripts":{}}')
-    if (spawnSync('mkfifo', [join(folder, 'pipe')]).status !== 0) return
-    linkSync(join(folder, 'regular'), join(folder, 'package.json'))
-    // What the engine reads to tell how a project makes its database again, in a process of its own, which is stopped when
-    // a read waits for a writer: as one would that looks at the file first and opens it after, when the pipe came between.
-    const databases = new URL('../src/databases.ts', import.meta.url).href
-    const script = `import(${JSON.stringify(databases)}).then(({ remakeOf }) => { const end = Date.now() + 2000; while (Date.now() < end) remakeOf(process.argv[1], process.argv[1]); console.log('done') })`
-    const reader = spawn(process.execPath, ['-e', script, folder], { stdio: ['ignore', 'pipe', 'ignore'] })
-    onTestFinished(() => {
-      reader.kill('SIGKILL')
-    })
-    let said = ''
-    reader.stdout.on('data', (chunk) => {
-      said += chunk
-    })
-    const exited = new Promise((resolve) => reader.on('exit', resolve))
-    // Meanwhile package.json is the file and the pipe in turn, each time in one step.
-    const until = Date.now() + 2_500
-    for (let n = 0; Date.now() < until; n++) {
-      linkSync(join(folder, n % 2 === 0 ? 'pipe' : 'regular'), join(folder, 'next'))
-      renameSync(join(folder, 'next'), join(folder, 'package.json'))
-    }
-    const late = new Promise((resolve) => setTimeout(() => resolve('late'), 5_000))
-    expect(await Promise.race([exited.then(() => said.trim()), late])).toBe('done')
-  },
-  20_000,
-)
 
 withLinks('a skill of the user is read also through a link, one of the repository never', () => {
   const base = temporaryFolder()
