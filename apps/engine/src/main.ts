@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { APP } from '@vecdo/protocol'
 import { AntigravityAdapter } from './adapters/antigravity.ts'
-import { ClaudeAdapter } from './adapters/claude.ts'
+import { ClaudeAdapter, claudeCheckDir } from './adapters/claude.ts'
 import { CodexAdapter } from './adapters/codex.ts'
 import { echoAdapter } from './adapters/echo.ts'
 import { dataDir } from './data-dir.ts'
@@ -19,7 +19,7 @@ const guard = hostGuard(helper && (await windowsHasGuard(helper)) ? windowsGuard
 const adapters = {
   claude: new ClaudeAdapter({
     ...{ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') },
-    checkDir: join(dataDir, 'cli'),
+    checkDir: claudeCheckDir(dataDir),
   }),
   codex: new CodexAdapter({ guard }),
   antigravity: new AntigravityAdapter({ guard, rootDir: join(dataDir, 'antigravity') }),
