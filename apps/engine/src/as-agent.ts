@@ -273,7 +273,10 @@ export type Seen =
   | { kind: 'missing' }
   /** The guard keeps it from agents, like the key of the engine or the login of another account. */
   | { kind: 'closed' }
-  /** It could not be looked at, like a file that the user cannot read either, or when the guard could not start. */
+  /**
+   * It could not be looked at, like when the guard could not start, or on macOS and Linux a file that the user cannot
+   * read either. On Windows such a file is closed in the guard, as for a copy (see `ENDS_BY_ERROR`).
+   */
   | { kind: 'failed' }
 
 /** A path to look at, and a file of the engine's own that it may have the bytes of. Both are whole paths. */
