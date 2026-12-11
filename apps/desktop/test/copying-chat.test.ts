@@ -16,7 +16,7 @@ import left from '../src/renderer/task/LeftCard.module.css'
 import type { CardLeft } from '../src/renderer/task/left.ts'
 import { keep } from '../src/renderer/task/left-answers.ts'
 import markdown from '../src/renderer/task/Markdown.module.css'
-import { Markdown } from '../src/renderer/task/Markdown.tsx'
+import { Linked, Markdown } from '../src/renderer/task/Markdown.tsx'
 import shownFiles from '../src/renderer/task/ShownFiles.module.css'
 import statusCard from '../src/renderer/task/StatusCard.module.css'
 import type { Block } from '../src/renderer/task/transcript.ts'
@@ -537,11 +537,11 @@ test('an address with a %-code that is no letter is copied once too, as written'
 
 test('an address before the ။ of its sentence leads where it leads as written, also with a % that is no code', () => {
   // Markdown codes a % by itself as %25. Read back for the link without the ။, it was another address: /100%/.
-  for (const [written, leads] of [
-    ['https://example.com/100%/x', 'https://example.com/100%25/x'],
-    ['https://example.com/100%/%E1%80', 'https://example.com/100%25/%E1%80'],
-    ['https://example.com/a', 'https://example.com/a'],
-    ['https://my.wikipedia.org/wiki/မြန်မာ', ENCODED],
+  for (const [written, leads, tip] of [
+    ['https://example.com/100%/x', 'https://example.com/100%25/x', 'https://example.com/100%25/x'],
+    ['https://example.com/100%/%E1%80', 'https://example.com/100%25/%E1%80', 'https://example.com/100%25/%E1%80'],
+    ['https://example.com/a', 'https://example.com/a', 'https://example.com/a'],
+    ['https://my.wikipedia.org/wiki/မြန်မာ', ENCODED, 'https://my.wikipedia.org/wiki/မြန်မာ'],
   ] as const) {
     for (const end of ['။', '၊', '.', '?!']) {
       const said = drawn(`ဒီမှာ ဖတ်ပါ ${written}${end}`)
@@ -552,9 +552,101 @@ test('an address before the ။ of its sentence leads where it leads as written,
       expect(all(said).plain).toBe(`ဒီမှာ ဖတ်ပါ ${written}${end}`)
       expect(all(said).html).toContain(`<a href="${leads}">${written}</a>${end}`)
     }
-    // Where the chat ends the address itself, before ။ and ၊, its tip is still the address as it was written.
-    for (const end of ['။', '၊']) expect(drawn(`${written}${end}`).querySelector('a')?.title).toBe(written)
+    // Its tip says where it leads, in letters, the same before ။ and ၊, where the chat ends the address itself, as
+    // before a full stop, where Markdown does.
+    for (const end of ['။', '၊', '.']) expect(drawn(`${written}${end}`).querySelector('a')?.title).toBe(tip)
   }
+})
+
+test('an address with a code that is read and one that is not still ends before the ။ of its sentence', () => {
+  // The words and the address are the same address, written with %20 in both. Read back, the words have a space
+  // where the address as it is read has one too, and the code that was cut off stays in both.
+  for (const written of [
+    'https://example.com/a%20b/%E1%80',
+    'https://example.com/a%20b',
+    'https://example.com/a%20b/100%/x',
+    'https://example.com/q?x=%5Ba%5D&y=%E1%80',
+  ]) {
+    for (const end of ['။', '၊']) {
+      const said = drawn(`ဒီမှာ ဖတ်ပါ ${written}${end} နောက်စာ`)
+      const link = said.querySelector('a') as HTMLAnchorElement
+      // The link is the address, as it was written, and leads there; the ။ is the sentence's.
+      expect(link.textContent).toBe(written)
+      expect(link.getAttribute('href')).toBe(written.replace('100%/', '100%25/'))
+      expect(link.title).toBe(written.replace('100%/', '100%25/'))
+      expect(all(said).plain).toBe(`ဒီမှာ ဖတ်ပါ ${written}${end} နောက်စာ`)
+    }
+  }
+  // Words that are another address than where the link leads are no address written in a sentence: as before.
+  const other = drawn('[https://example.com/a%20b။](https://example.com/a%2520c)')
+  expect(other.querySelector('a')?.textContent).toBe('https://example.com/a%20b။')
+  expect(other.querySelector('a')?.getAttribute('href')).toBe('https://example.com/a%2520c')
+})
+
+test('the tip of a link says where it leads in letters, and keeps the codes of what does not show', () => {
+  const tip = (markdown: string) => drawn(markdown).querySelector('a')?.title
+  // An address that the chat does not end itself, like before a full stop or a space: its letters, not their codes.
+  expect(tip('ဖတ်ပါ https://my.wikipedia.org/wiki/မြန်မာ. နောက်စာ')).toBe('https://my.wikipedia.org/wiki/မြန်မာ')
+  expect(tip('ဖတ်ပါ https://my.wikipedia.org/wiki/မြန်မာ နောက်စာ')).toBe('https://my.wikipedia.org/wiki/မြန်မာ')
+  expect(tip('[ဝီကီ](https://my.wikipedia.org/wiki/မြန်မာ)')).toBe('https://my.wikipedia.org/wiki/မြန်မာ')
+  // It still leads to the coded address.
+  expect(drawn('[ဝီကီ](https://my.wikipedia.org/wiki/မြန်မာ)').querySelector('a')?.getAttribute('href')).toBe(ENCODED)
+  // Codes that mean something in an address stay, and so do letters that do not show or turn the words around.
+  expect(tip('[the file](https://example.com/a%20b?x=1%2F2)')).toBe('https://example.com/a%20b?x=1%2F2')
+  expect(tip('[invoice](https://files.example/%E2%80%AEfdp.exe)')).toBe('https://files.example/%E2%80%AEfdp.exe')
+  expect(tip('[report](https://example.com/my%C2%A0report.pdf)')).toBe('https://example.com/my%C2%A0report.pdf')
+  // A code that was cut off stays as it is.
+  expect(tip('[x](https://example.com/%E1%80/a)')).toBe('https://example.com/%E1%80/a')
+})
+
+test('the tip of a link never has a letter that does not show or that turns the words around, however it came', () => {
+  const tip = (root: ParentNode) => root.querySelector('a')?.title
+  /** Words as they were written, like a message of the user or the words of a card of what is left to them. */
+  const linked = (text: string) => {
+    const words = document.createElement('p')
+    words.innerHTML = renderToStaticMarkup(createElement(Linked, { text }))
+    return words
+  }
+  for (const [unseen, codes] of [
+    // Turns the words after it around: `fdp.exe` reads as `exe.pdf`.
+    ['\u202E', '%E2%80%AE'],
+    ['\u2066', '%E2%81%A6'],
+    ['\u2067', '%E2%81%A7'],
+    ['\u2068', '%E2%81%A8'],
+    ['\u2069', '%E2%81%A9'],
+    // Do not show: a zero width space, a Hangul filler, which is a letter, and the blank of Braille, which is a sign.
+    ['\u200B', '%E2%80%8B'],
+    ['\u3164', '%E3%85%A4'],
+    ['\u2800', '%E2%A0%80'],
+  ] as const) {
+    const written = `https://files.example/${unseen}fdp.exe`
+    const safe = `https://files.example/${codes}fdp.exe`
+    // In an answer: with words of its own, by itself, before a full stop, and before ။ and ၊, where the chat ends it.
+    expect(tip(drawn(`[invoice](${written})`))).toBe(safe)
+    expect(tip(drawn(`[invoice](${safe})`))).toBe(safe)
+    for (const end of [' now', '. Now', '။ နောက်စာ', '၊ နောက်စာ', '။', ')။']) {
+      const said = drawn(`See ${written}${end}`)
+      // The words stay as they were written, and it leads where it led.
+      expect(said.querySelector('a')?.textContent).toBe(written)
+      expect(said.querySelector('a')?.getAttribute('href')).toBe(safe)
+      expect(tip(said)).toBe(safe)
+    }
+    // In words as they were written, where the address has the letter itself and no codes.
+    for (const end of ['', ' now', '.', '။', '၊ နောက်စာ']) {
+      const said = linked(`See ${written}${end}`)
+      expect(said.querySelector('a')?.textContent).toBe(written)
+      expect(tip(said)).toBe(safe)
+    }
+    expect(tip(linked(`See ${safe}။`))).toBe(safe)
+  }
+  // Letters that show stay letters around it, in an answer and in words as they were written.
+  expect(tip(drawn('ဖတ်ပါ https://my.wikipedia.org/wiki/မြန်\u200Bမာ။'))).toBe(
+    'https://my.wikipedia.org/wiki/မြန်%E2%80%8Bမာ',
+  )
+  expect(tip(linked('ဖတ်ပါ https://my.wikipedia.org/wiki/မြန်\u200Bမာ။'))).toBe(
+    'https://my.wikipedia.org/wiki/မြန်%E2%80%8Bမာ',
+  )
+  expect(tip(linked('ဖတ်ပါ https://my.wikipedia.org/wiki/မြန်မာ။'))).toBe('https://my.wikipedia.org/wiki/မြန်မာ')
 })
 
 test('the address after the words of a link keeps the codes of letters that do not show or turn the words around', () => {
@@ -566,6 +658,11 @@ test('the address after the words of a link keeps the codes of letters that do n
   )
   expect(all(drawn('[x](https://example.com/a%E2%80%A8b%E2%80%8Bc)')).plain).toBe(
     'x (https://example.com/a%E2%80%A8b%E2%80%8Bc)',
+  )
+  // A letter that does not show though it is a letter, like a Hangul filler, and one among letters that show.
+  expect(all(drawn('[x](https://example.com/a%E3%85%A4b)')).plain).toBe('x (https://example.com/a%E3%85%A4b)')
+  expect(all(drawn('[ဝီကီ](https://my.wikipedia.org/wiki/မြန်%E2%80%8Bမာ)')).plain).toBe(
+    'ဝီကီ (https://my.wikipedia.org/wiki/မြန်%E2%80%8Bမာ)',
   )
   // Burmese letters and their marks show.
   expect(all(drawn('[ဝီကီ](https://my.wikipedia.org/wiki/မြန်မာ)')).plain).toBe('ဝီကီ (https://my.wikipedia.org/wiki/မြန်မာ)')

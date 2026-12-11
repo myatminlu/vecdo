@@ -69,7 +69,10 @@ export function besidePlacementOf(
 ): Placement | null {
   const left = edge - GAP - size.width
   if (left < Math.max(MARGIN, from)) return null
-  const top = Math.max(MARGIN, Math.min(line.top - RISE, view.height - MARGIN - size.height))
+  // It ends at the margin of the window, or with a line that ends lower, in the last pixels of the window: the pointer
+  // that goes left from such a line still comes onto it.
+  const end = Math.max(view.height - MARGIN, Math.min(line.bottom, view.height))
+  const top = Math.max(MARGIN, Math.min(line.top - RISE, end - size.height))
   return { above: false, beside: true, top, left, maxHeight: Math.max(0, view.height - 2 * MARGIN) }
 }
 
