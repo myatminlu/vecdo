@@ -885,6 +885,11 @@ test('what the check of 910402d found goes: a pair with fields between, what say
     [JSON.stringify(vault), 'Hunter2Hunter2'],
     [JSON.stringify(vault, null, 2), 'Hunter2Hunter2'],
     [JSON.stringify(JSON.stringify(vault)), 'Hunter2Hunter2'],
+    // In JSON within JSON too, with texts between the name and the value.
+    [
+      String.raw`{\"name\":\"db-password\",\"contentType\":\"text/plain\",\"enabled\":true,\"tags\":{},\"value\":\"Hunter2Hunter2\"}`,
+      'Hunter2Hunter2',
+    ],
     [JSON.stringify(outputs), 'Hunter2Hunter2'],
     [JSON.stringify(outputs, null, 2), 'Hunter2Hunter2'],
     [JSON.stringify(JSON.stringify(outputs)), 'Hunter2Hunter2'],
@@ -1428,4 +1433,36 @@ test('long runs of spaces take no time, since no pattern looks at them twice', (
     redacted(text, [], who)
     expect(performance.now() - started, JSON.stringify(text.slice(0, 12))).toBeLessThan(limit)
   }
+})
+
+test('a pair in JSON within JSON takes no time, however many fields follow its name', () => {
+  const who = { home: '/home/me', user: 'me' }
+  // A text of JSON within JSON can end at each later \" too. Every field between the name and the value is taken once,
+  // as it first ends: trying every way to split them took 27 s for 64 fields, in 794 signs.
+  const fields = (count: number) => String.raw`{\"name\":\"db_password\"${String.raw`,\"f\":\"x\"`.repeat(count)}}`
+  const swallowed = (count: number) =>
+    String.raw`{\"name\":\"db_password\",\"f\":\"${String.raw`\",\"f\":\"`.repeat(count)}x\"}`
+  // What kubectl get configmap -o json prints for a config.json with a name and many settings, as the result of a tool
+  // in the line of a CLI and as a line of a log: 38 settings took 1.5 s, and four more doubled it.
+  const settings = Array.from({ length: 300 }, (_, n) => [`setting${n}`, `v${n}`])
+  const config = JSON.stringify(Object.fromEntries([['name', 'billing-api'], ...settings]))
+  const map = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'billing' }, data: { 'config.json': config } }
+  const printed = JSON.stringify(map, null, 2)
+  const result = { type: 'user', message: { content: [{ type: 'tool_result', content: printed, is_error: false }] } }
+  const hide = (text: string) => redacted(text, [], who)
+  const runs: [what: string, run: () => string][] = [
+    ['64 fields', () => hide(fields(64))],
+    ['4 000 fields', () => hide(fields(4_000))],
+    ['64 fields in one text', () => hide(swallowed(64))],
+    ['4 000 fields in one text', () => hide(swallowed(4_000))],
+    ['a ConfigMap in a log', () => hide(printed)],
+    ['a ConfigMap as the result of a tool', () => hide(cleanedLine(JSON.stringify(result), hide))],
+  ]
+  for (const [what, run] of runs) {
+    const started = performance.now()
+    run()
+    expect(performance.now() - started, what).toBeLessThan(2_000)
+  }
+  // Nothing of it is a secret, so it stays.
+  expect(hide(printed)).toBe(printed)
 })

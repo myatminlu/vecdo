@@ -543,9 +543,11 @@ const PAIR_VALUED = /(?<!\\)((\\*)"\w{0,40}value\2"\s*:\s*)\2"(?:[^"\\\n]|\\.){0
 const SENSITIVE = /"sensitive\\*"\s*:\s*true\b/i
 /**
  * A few other fields between the name of a pair and its value, each a text, a word or a small object or list without
- * another one in it: "tags": {} of az keyvault secret show, whose object FLAT_OBJECT does not take.
+ * another one in it: "tags": {} of az keyvault secret show, whose object FLAT_OBJECT does not take. Each field is taken
+ * once as it first ends (a lookahead and its group, as JavaScript has no atomic group): a text of JSON within JSON could
+ * else also end at any later \\", which tries every way to split the fields, and that grows with the power of their count.
  */
-const FIELDS_BETWEEN = String.raw`(?:\s*,\s*\2"[\w$.-]{1,60}\2"\s*:\s*(?:\2"(?:[^"\\\n]|\\.){0,300}?\2"|\{[^{}]{0,300}\}|\[[^\][]{0,300}\]|[\w.+-]{1,40})){0,6}?`
+const FIELDS_BETWEEN = String.raw`(?:(?=(\s*,\s*\2"[\w$.-]{1,60}\2"\s*:\s*(?:\2"(?:[^"\\\n]|\\.){0,300}?\2"|\{[^{}]{0,300}\}|\[[^\][]{0,300}\]|[\w.+-]{1,40})))\4){0,6}?`
 /** A pair whose value follows its name, also in an object that holds another one or is longer. */
 const PAIR = new RegExp(
   String.raw`(?<!\\)((\\*)"\w{0,40}(?:name|key)\2"\s*:\s*\2"((?:[^"\\\n]|\\.){1,200}?)\2"${FIELDS_BETWEEN}\s*,\s*\2"\w{0,40}value\2"\s*:\s*)\2"(?:[^"\\\n]|\\.){0,4000}?\2"`,
