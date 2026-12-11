@@ -434,14 +434,25 @@ const noService: Service = {
   },
 }
 
-/** The browser of the user. On Windows through the shell of Windows, without cmd.exe, which would read `&` in the address. */
-async function openInBrowser(url: string): Promise<void> {
+/**
+ * The browser of the user, with a sign-in page. On Windows through the shell of Windows, without cmd.exe, which would read
+ * `&` in the address. Only an https page: the address comes from outside, like from a server or from the CLI that signs
+ * in to it, and `open`, `rundll32` and `xdg-open` run outside the data guard, where a file, another scheme or `-a
+ * Terminal` would start a program. Anything else is not opened, and nothing is started for it.
+ */
+export async function openInBrowser(url: string): Promise<void> {
+  let page: URL | null = null
+  try {
+    page = new URL(url)
+  } catch {}
+  if (page?.protocol !== 'https:') throw new Error(`Vecdo opens only https pages, so it did not open this one: ${url}`)
+  const { href } = page
   await new Promise<void>((resolve, reject) => {
-    const done = (error: Error | null) => (error ? reject(new Error(`Open this page to sign in: ${url}`)) : resolve())
+    const done = (error: Error | null) => (error ? reject(new Error(`Open this page to sign in: ${href}`)) : resolve())
     const options = { windowsHide: true }
-    if (process.platform === 'darwin') execFile(systemProgram('open'), [url], options, done)
+    if (process.platform === 'darwin') execFile(systemProgram('open'), [href], options, done)
     else if (process.platform === 'win32') {
-      execFile(systemProgram('rundll32.exe'), ['url.dll,FileProtocolHandler', url], options, done)
-    } else execFile(systemProgram('xdg-open'), [url], options, done)
+      execFile(systemProgram('rundll32.exe'), ['url.dll,FileProtocolHandler', href], options, done)
+    } else execFile(systemProgram('xdg-open'), [href], options, done)
   })
 }
