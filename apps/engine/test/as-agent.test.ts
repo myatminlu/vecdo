@@ -226,6 +226,37 @@ test.runIf(process.platform === 'win32')(
   },
 )
 
+// The same for a look at what an agent named (delivered.ts): in the guard what its rights keep from the user is closed,
+// and without a guard it is a failure like any other.
+test.runIf(process.platform === 'win32')(
+  'on Windows a look at a file or a folder that its rights keep from the user says closed in the guard, as a copy does',
+  async () => {
+    const { work } = places()
+    const same: Guard = (command) => command
+    const user = userInfo().username
+    // A file that may not be read, and a folder that may not be listed.
+    const denied = [
+      [join(work, 'report.txt'), '(R)'],
+      [join(work, 'skill'), '(RD)'],
+    ] as const
+    for (const [path, right] of denied) execFileSync('icacls', [path, '/deny', `${user}:${right}`])
+    let ends: Record<string, string[]> = {}
+    try {
+      const asked = denied.map(([path]) => ({ path }))
+      ends = {
+        'in the guard': (await lookAsAgent(same, asked, 1024)).map(({ kind }) => kind),
+        'without a guard': (await lookAsAgent(null, asked, 1024)).map(({ kind }) => kind),
+      }
+    } finally {
+      // So that the folder of the test can be looked through and removed again.
+      for (const [path] of denied) execFileSync('icacls', [path, '/remove:d', user])
+    }
+    // In the log before it is checked, so that one run shows all that Windows says.
+    console.log(`A look at what its rights keep from the user, on Windows: ${JSON.stringify(ends)}`)
+    expect(ends).toEqual({ 'in the guard': ['closed', 'closed'], 'without a guard': ['failed', 'failed'] })
+  },
+)
+
 onMac('a folder of submodules that cannot be read does not keep the guard from being made, and stays closed', () => {
   const { work } = places()
   mkdirSync(join(work, '.git', 'modules', 'lib'), { recursive: true })
