@@ -16,6 +16,10 @@
 //! `vecdo-windows awake`
 //!     Keeps Windows from sleeping while it runs. The engine ends it when nothing has to stay awake any more.
 //!
+//! `vecdo-windows seal closed|private <path>...`
+//!     Sets Windows Mandatory Integrity Labels (`Medium` + `NO_READ_UP`, with `NO_WRITE_UP` for `closed`) on the
+//!     engine's secret files and folders so Low-integrity containers and services like BITS cannot read them.
+//!
 //! `vecdo-windows secret get <name>`, `secret set <name>`, `secret delete <name>`
 //!     A secret of the user in the Credential Manager of Windows, as "Vecdo/<name>", or with the prefix that
 //!     `VECDO_SECRETS` names. `set` reads it from stdin, so that no other program sees it in the arguments, and `get`
@@ -23,6 +27,7 @@
 //!     allows.
 
 mod guard;
+mod seal;
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -67,10 +72,19 @@ fn main() {
         },
         ["run", "--", ..] if arguments.len() > 2 => run(command_line(&arguments[2..])),
         ["awake"] => awake(),
+        ["seal", "closed", ..] if arguments.len() > 2 => seal_paths(seal::Mode::Closed, &arguments[2..]),
+        ["seal", "private", ..] if arguments.len() > 2 => seal_paths(seal::Mode::Private, &arguments[2..]),
         ["secret", "get", name] => secret_get(name),
         ["secret", "set", name] => secret_set(name),
         ["secret", "delete", name] => secret_delete(name),
-        _ => fail("Usage: vecdo-windows run -- <program> [<argument>...] | run --line <command line> | awake | secret get|set|delete <name>"),
+        _ => fail("Usage: vecdo-windows run -- <program> [<argument>...] | run --line <command line> | awake | seal closed|private <path>... | secret get|set|delete <name>"),
+    }
+}
+
+fn seal_paths(mode: seal::Mode, paths: &[OsString]) -> ! {
+    match seal::apply(mode, paths) {
+        Ok(()) => exit(0),
+        Err(why) => fail(&why),
     }
 }
 

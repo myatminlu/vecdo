@@ -78,6 +78,7 @@ const REVIEWED: Record<string, Record<string, string>> = {
   'task-tools.ts': { shell: 'the shell of inShell or PowerShell of inPowerShell, maybe in a job of the helper' },
   'terminals.ts': { file: 'the shell of the user by its whole path (userShell)' },
   'watchers.ts': { cli: "gh by program('gh'), or the fake of a test" },
+  'windows-helper.ts': { helper: 'the helper of Windows by its whole path' },
 }
 
 /**

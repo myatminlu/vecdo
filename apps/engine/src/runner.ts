@@ -87,6 +87,7 @@ import { sharedFolder } from './shared-folders.ts'
 import type { Dialect } from './shell.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
+import { sealPrivate } from './windows-helper.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
 
 export type Adapters = Record<Family, AgentAdapter>
@@ -326,7 +327,11 @@ export class Runner {
     const account = this.#store.usableAccount(id)
     if (account.kind === 'key')
       throw new RequestError('invalid', `"${account.label}" uses an API key, it has no sign-in`)
-    await this.#adapters[account.family].login(account)
+    try {
+      await this.#adapters[account.family].login(account)
+    } finally {
+      if (account.home) sealPrivate([account.home])
+    }
     const checked = await this.check(id)
     if (!checked.info?.signedIn) throw new RequestError('unauthorized', `${account.label} is still not signed in`)
     // Signed in through Vecdo on purpose: this is who the account is now.

@@ -270,9 +270,18 @@ export function renameOver(from: string, to: string): void {
  * Makes `file` as a new file with `text`, only where nothing is: never through a link or into a file that is there.
  * `mode` is set on the file itself, not through its name. `flags` are more for the open, like NO_LINK_ON_THE_WAY.
  */
-export function createOwn(file: string, text: string | Buffer, mode = 0o600, flags = 0): void {
+export function createOwn(
+  file: string,
+  text: string | Buffer,
+  mode = 0o600,
+  flags = 0,
+  beforeWrite?: () => void,
+): void {
   const bytes = typeof text === 'string' ? Buffer.from(text) : text
-  createOwnWith(file, mode, flags, (fd) => writeAll(fd, bytes))
+  createOwnWith(file, mode, flags, (fd) => {
+    beforeWrite?.()
+    return writeAll(fd, bytes)
+  })
 }
 
 /** `createOwn` with what `write` writes into the new file. `false` when `write` says so; the file is there all the same. */

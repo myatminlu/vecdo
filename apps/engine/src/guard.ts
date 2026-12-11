@@ -14,6 +14,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { readItself, wayIsClear } from './own-files.ts'
 import { cliFolders, isInside, realPath } from './platform.ts'
+import { sealClosed } from './windows-helper.ts'
 
 /**
  * Wraps a command so that it cannot destroy files outside the `writable` folders, nor change or make anything in the
@@ -675,6 +676,7 @@ const WINDOWS_CACHES = [
  * macOS, new files cannot be made anywhere else. The policy goes to the helper in a file of `folder`, which it removes.
  */
 export function windowsGuard(helper: string, folder: string): Guard {
+  let sealed = false
   return (command, writable, more = []) => {
     const home = homedir()
     // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
@@ -698,10 +700,21 @@ export function windowsGuard(helper: string, folder: string): Guard {
       .filter((path) => open.some((parent) => isInside(parent, path)))
     // The key of the engine and the folders of the accounts, of which the open folder of its own account wins, as the
     // more specific path does in MXC. A file that is not there yet is named in its folder that is.
+    const realEntry = (path: string) => {
+      try {
+        return realPath(path)
+      } catch {
+        return join(realPath(dirname(path)), basename(path))
+      }
+    }
     const unreadable = [...UNREADABLE, ...PRIVATE]
       .filter((path) => existsSync(dirname(path)))
-      .map((path) => (existsSync(path) ? realPath(path) : join(realPath(dirname(path)), basename(path))))
+      .map((path) => (existsSync(path) ? realEntry(path) : join(realPath(dirname(path)), basename(path))))
     mkdirSync(folder, { recursive: true, mode: 0o700 })
+    if (!sealed) {
+      sealClosed([folder], helper)
+      sealed = true
+    }
     const file = join(folder, `${randomUUID()}.json`)
     writeFileSync(file, JSON.stringify({ writable: open, closed, unreadable }), { mode: 0o600 })
     return [helper, 'run', '--guard', file, '--', ...command]
