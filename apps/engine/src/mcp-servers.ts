@@ -786,7 +786,13 @@ export class McpServers {
           ? `Sign in first: vecdo mcp login ${server.name}`
           : refused
             ? `It did not accept ${server.headers.join(', ')}. Remove it and add it again with the right value.`
-            : [isFigmaApp(server.url) && FIGMA_APP_HINT, short(error, live.stderr)].filter(Boolean).join('\n'),
+            : [
+                isFigmaApp(server.url) && FIGMA_APP_HINT,
+                short(error, live.stderr),
+                browserHint(server, error, live.stderr),
+              ]
+                .filter(Boolean)
+                .join('\n'),
         tools: [],
       })
       tell()
@@ -978,12 +984,31 @@ async function listAll(client: Client): Promise<Tool[]> {
   return tools
 }
 
+/** A server that did not answer in time. */
+export class NoAnswer extends Error {}
+
+/**
+ * What helps when a server that is a program did not answer and named an address meanwhile: it may wait for the user in
+ * the browser, like to sign in, and on a Mac nothing in the data guard opens a page there (`ASKED_OUTSIDE` of guard.ts),
+ * so the user would wait for nothing. Vecdo signs in itself to a server that is added by its address.
+ */
+export function browserHint(
+  server: { name: string; command: string[] | null },
+  error: unknown,
+  said: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const waits = server.command !== null && error instanceof NoAnswer && /https?:\/\/\S/.test(said)
+  if (platform !== 'darwin' || !waits) return null
+  return `If it waits for you in the browser, like to sign in: a server that is a program runs in the data guard, where nothing opens a page in your browser. When the server has an address, add it by that instead, and Vecdo signs in itself: vecdo mcp add <name> --url <address>, then vecdo mcp login <name>`
+}
+
 async function withTimeout<T>(work: Promise<T>, ms: number, cancel: () => unknown): Promise<T> {
   let timer: NodeJS.Timeout | undefined
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       cancel()
-      reject(new Error(`No answer within ${ms / 1_000} seconds`))
+      reject(new NoAnswer(`No answer within ${ms / 1_000} seconds`))
     }, ms)
   })
   try {

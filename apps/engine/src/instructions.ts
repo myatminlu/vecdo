@@ -190,11 +190,11 @@ const CONTAINERS =
 
 /**
  * Why `open` and `osascript` fail in the data guard of a Mac, and what to do: what another app does when it is asked is
- * outside the guard, so the guard refuses the asking.
+ * outside the guard, so the guard refuses the asking, also of an app that the user named. See `ASKED_OUTSIDE` of guard.ts.
  */
 const OTHER_APPS =
   process.platform === 'darwin'
-    ? ' Asking the system to open something with another app, like with open, or to drive another app, like with osascript and "tell application", fails in it too, open with "failed with error -54", because what that app then does is outside the guard. Show a file or a page in Vecdo, start the programs of the project yourself, and when the work truly needs another app, like the Simulator, run that command with run_outside_guard and say why.'
+    ? ` Asking the system to open something with another app, like with open, also with open -a, to drive another app, like with osascript and "tell application", or to start something later, like with launchctl, crontab, at or a login item, fails in it too, open with "failed with error -54", because what that app or job then does is outside the guard. Show a file with show_file of ${HUB} and a page in the browser of this task, and start the programs of the project yourself. Only when the user asked for another app by name, or the work truly needs one, like the Simulator, run that command with run_outside_guard and say why.`
     : ''
 
 /**

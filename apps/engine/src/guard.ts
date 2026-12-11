@@ -343,12 +343,26 @@ function closedEngines(): string {
 
 /**
  * macOS: what a command asks the system to do for it runs outside the guard: an app that the system opens for it, like
- * with `open`, an app that it sends an event to, like with `osascript`, and a job that launchd starts. So the guard
- * refuses the three requests themselves, and a command that needs one runs outside the guard, when the user says yes. A
- * program that a command starts itself, like the Electron of a project or the browser of a test, stays in the guard
- * and needs none of them.
+ * with `open`, an app that it sends an event to, like with `osascript`, a job that launchd starts, and a login item or
+ * a background item, which the system starts at the next login (its services, as the lists of the system name them).
+ * So the guard refuses the requests themselves, and a command that needs one runs outside the guard, when the user
+ * says yes. A program that a command starts itself, like the Electron of a project or the browser of a test, stays in
+ * the guard and needs none of them. The jobs of cron and at are files, closed with `SYSTEM_AUTORUN`.
  */
-const ASKED_OUTSIDE = '(deny lsopen)\n(deny appleevent-send)\n(deny job-creation)'
+const ASKED_OUTSIDE = [
+  '(deny lsopen)',
+  '(deny appleevent-send)',
+  '(deny job-creation)',
+  `(deny mach-lookup ${[
+    'com.apple.xpc.smd',
+    'com.apple.backgroundtaskmanagement',
+    'com.apple.backgroundtaskmanagement.registrar',
+    'com.apple.backgroundtaskmanagement.responses',
+    'com.apple.backgroundtaskmanagement.sfl',
+  ]
+    .map((name) => `(global-name ${JSON.stringify(name)})`)
+    .join(' ')})`,
+].join('\n')
 
 /**
  * macOS: new files may be created anywhere, but existing files outside the list cannot be changed, replaced or
