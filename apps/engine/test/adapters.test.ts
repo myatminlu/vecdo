@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { EngineClient } from '@vecdo/client'
 import {
+  type Account,
   type ChatEvent,
   type Decision,
   type Effort,
@@ -509,6 +510,32 @@ test('claude: a sign-in that fails says why in the words of Claude, on the row o
     type: 'notice',
     text: `one could not sign in to refuses. Claude Code said: ${why}`,
   })
+})
+
+// Skip, or the end of the five minutes, comes nearly always while the sign-in waits a second before it asks Claude again
+// whether the server is connected. That question went to the Claude that had just ended and waited for its answer.
+test('claude: a sign-in that the user skips ends at once, also when it comes while the sign-in waits to ask again', async () => {
+  const folder = temporaryFolder()
+  const claude = new ClaudeAdapter({
+    ...{ guard: (command: string[]) => command, historyDir: join(folder, 'history'), linkDir: join(folder, 'links') },
+    ...{ checkDir: join(folder, 'cli'), command: fake('claude') },
+  })
+  const home = join(folder, 'claude-one')
+  mkdirSync(home)
+  const account = { id: 'one', family: 'claude', label: 'one', home, kind: 'login' } as Account
+  const skip = new AbortController()
+  const opened: string[] = []
+  const figma = { name: 'figma', url: 'https://mcp.figma.com/mcp' }
+  const signingIn = claude.mcpLogin(account, figma, skip.signal, async (url) => {
+    opened.push(url) // the page is open, and the user does nothing there
+  })
+  signingIn.catch(() => {}) // looked at below
+  await vi.waitFor(() => expect(opened).toHaveLength(1), { timeout: STOPS_WITHIN_MS })
+  await new Promise((resolve) => setTimeout(resolve, 1_500)) // into a wait between two questions
+  const skipped = Date.now()
+  skip.abort()
+  await expect(signingIn).rejects.toThrow()
+  expect(Date.now() - skipped).toBeLessThan(STOPS_WITHIN_MS)
 })
 
 test('claude: no task signs in itself inside the data guard, which keeps the keychain closed, and the user hears when a CLI tried', async () => {
