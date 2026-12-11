@@ -463,6 +463,19 @@ test.runIf(process.platform === 'darwin')(
     mkdirSync(dirname(login), { recursive: true })
     writeFileSync(login, '{"tokens":"of another account"}')
     expect(await here.say(tool('show_file', { path: login }))).toContain(closed('auth.json'))
+    // A secret of the task itself, which its agent reads: never as a file of the chat, where its value would be kept
+    // outside the secrets, also for other tasks. Nor as the picture of a choice of ask_user.
+    await here.say(tool('save_secret', { name: 'test-admin', value: 'Xy7!pq9Z', note: '' }))
+    const secret = join(data, 'secrets', here.chat.id, 'test-admin')
+    expect(readFileSync(secret, 'utf8')).toBe('Xy7!pq9Z')
+    expect(await here.say(tool('show_file', { path: secret }))).toContain(closed('test-admin'))
+    symlinkSync(secret, join(here.workspace.path, 'shot.png'))
+    expect(await here.say(tool('show_file', { path: 'shot.png' }))).toContain(closed('shot.png'))
+    const asked = await here.say(
+      tool('ask_user', { question: 'Which?', options: [{ label: 'One', picture: secret }, { label: 'Two' }] }),
+    )
+    expect(asked).toMatch(/^Failed: /)
+    expect(here.events.filter(isType('decision.asked'))).toEqual([])
     expect(here.events.filter(isType('file.shown'))).toEqual([])
     // Nothing of them is left where agents read the kept files.
     expect(readdirSync(join(data, 'attachments'))).toEqual([])
