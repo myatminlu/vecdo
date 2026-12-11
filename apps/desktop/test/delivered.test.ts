@@ -15,6 +15,7 @@ import {
 } from '../src/renderer/task/delivered.ts'
 import { familyLines } from '../src/renderer/task/family.ts'
 import { Markdown } from '../src/renderer/task/Markdown.tsx'
+import { placesOfTask, TaskPlaces } from '../src/renderer/task/places.tsx'
 import { transcript } from '../src/renderer/task/transcript.ts'
 
 // What an agent handed over at the end of an answer shows in one place of the last message, as the owner asked on
@@ -346,6 +347,37 @@ test('the list has a row for each thing, with what opens it', () => {
   expect(html.match(/<button/g)).toHaveLength(4)
   expect(html).toMatch(/demo\.mov<\/span>.*?too large to open here/)
   expect(html).toMatch(/docs\/gone\.pdf<\/span>.*?Not found/)
+})
+
+test('in a main chat, a file of a task says where it is by the folders of its task', () => {
+  // The folders of a task: its own, named after its project, and those of the other repositories it changes.
+  const workspace = {
+    path: '/work/vecdo/workspaces/shop-app/guide',
+    repositories: [{ repository: '/code/site', path: '/work/vecdo/workspaces/shop-app/guide-site' }],
+  } as unknown as Workspace
+  const places = placesOfTask(workspace, { path: '/code/shop-app' })
+  expect(places).toEqual([
+    { repository: null, path: '/work/vecdo/workspaces/shop-app/guide', name: 'shop-app' },
+    { repository: '/code/site', path: '/work/vecdo/workspaces/shop-app/guide-site', name: 'site' },
+  ])
+  expect(placesOfTask(workspace, null)[0]).toEqual({ repository: null, path: workspace.path })
+  const handedOver = {
+    title: null,
+    items: [
+      { kind: 'file', file: pdf, from: `${workspace.path}/docs/support-guide-2026-12.pdf`, title: null },
+      { kind: 'folder', from: '/work/vecdo/workspaces/shop-app/guide-site/pages/help', title: null },
+    ] satisfies Delivered[],
+  }
+  const list = createElement(DeliveredList, { handedOver, read })
+  // In the chat of another task, like the main chat, they are in none of its folders: their whole paths.
+  const others = [{ repository: null, path: '/work/vecdo/workspaces/shop-app/main', name: 'shop-app' }]
+  const elsewhere = renderToStaticMarkup(createElement(TaskPlaces.Provider, { value: others }, list))
+  expect(elsewhere).toContain('2.4 MB · /work/vecdo/workspaces/shop-app/guide/docs<')
+  // With the folders of their own task around the line: the same short words as in the chat of that task.
+  const own = renderToStaticMarkup(createElement(TaskPlaces.Provider, { value: places }, list))
+  expect(own).toContain('2.4 MB · shop-app › docs<')
+  expect(own).toContain('Folder · site › pages<')
+  expect(own).not.toContain('· /work/')
 })
 
 test('the list is the last group of the card of the status it came with', () => {

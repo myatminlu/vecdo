@@ -1,4 +1,4 @@
-import type { ArtifactKind, Located } from '@vecdo/protocol'
+import type { ArtifactKind, Located, Project, Workspace } from '@vecdo/protocol'
 import { createContext, useContext, useEffect, useReducer } from 'react'
 import { bridge } from '../engine.ts'
 import type { TaskFile } from '../panel/files.ts'
@@ -12,6 +12,20 @@ import type { PlaceInTask, TaskPlace } from './steps.ts'
 
 /** The folders of the task on the disk, its own first, for the parts of a task deep below it. */
 export const TaskPlaces = createContext<TaskPlace[]>([])
+
+/**
+ * The folders of a task on the disk, its own first, each named after its repository, for the files and folders of the
+ * steps of agents and the links of the chat. `project`: the one of the task, whose name its own folder has.
+ */
+export function placesOfTask(
+  workspace: Pick<Workspace, 'path' | 'repositories'>,
+  project: Pick<Project, 'path'> | null | undefined,
+): TaskPlace[] {
+  return [
+    { repository: null, path: workspace.path, ...(project ? { name: lastName(project.path) } : {}) },
+    ...workspace.repositories.map(({ repository, path }) => ({ repository, path, name: lastName(repository) })),
+  ]
+}
 
 /** What the menus call it on this computer. */
 export const REVEAL_LABEL =

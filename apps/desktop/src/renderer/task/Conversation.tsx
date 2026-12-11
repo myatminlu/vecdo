@@ -71,7 +71,7 @@ import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
 import type { Locator } from './paths.ts'
-import { type ChatLinks, REVEAL_LABEL, useLocated, useOnDisk, useWhereOf } from './places.tsx'
+import { type ChatLinks, REVEAL_LABEL, TaskPlaces, useLocated, useOnDisk, useWhereOf } from './places.tsx'
 import { ShownFiles } from './ShownFiles.tsx'
 import { fileOfStep, folderOfStep, type PlaceInTask, type TaskPlace } from './steps.ts'
 import {
@@ -120,6 +120,7 @@ export function Conversation({
   onOpenTask,
   onQuestion,
   locatorOf,
+  placesOf,
   onAnswers,
   onAnswerQuestion,
   onSignIn,
@@ -171,6 +172,8 @@ export function Conversation({
   onQuestion?: (order: number) => void
   /** In a main chat: where the files of one of its tasks are, by its workspace, for Show in Finder. */
   locatorOf?: (workspaceId: string) => Locator
+  /** In a main chat: the folders of one of its tasks, by its workspace, after which its files say where they are. */
+  placesOf?: (workspaceId: string) => TaskPlace[] | null
   /** Sends the answers given in a card of what was left to the user, as one message with this id. */
   onAnswers?: ((words: string, id: string) => Promise<void>) | undefined
   /** Answers a question that waits, from the card of what the Decider left to the user. */
@@ -399,6 +402,7 @@ export function Conversation({
                   onQuestion={onQuestion}
                   read={readAttachment}
                   locatorOf={locatorOf}
+                  placesOf={placesOf}
                 />
               )
             case 'split':
@@ -1483,12 +1487,14 @@ function MemberLine({
   onQuestion,
   read,
   locatorOf,
+  placesOf,
 }: {
   line: FamilyLine
   onArtifact?: (artifact: PageTab) => void
   onQuestion?: (order: number) => void
   read?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
   locatorOf?: ((workspaceId: string) => Locator) | undefined
+  placesOf?: ((workspaceId: string) => TaskPlace[] | null) | undefined
 }) {
   const who = (
     <span className={styles.memberWho}>
@@ -1506,6 +1512,10 @@ function MemberLine({
     (page: PageTab) => pageNow.current?.(projectId ? { ...page, projectId } : page),
     [projectId],
   )
+  // The files of the task are in its own folders, not in those of the main chat: where each is, is said after them.
+  const places = line.kind === 'delivered' || line.kind === 'files' ? (placesOf?.(line.workspaceId) ?? null) : null
+  const inItsPlaces = (files: ReactNode) =>
+    places ? <TaskPlaces.Provider value={places}>{files}</TaskPlaces.Provider> : files
   switch (line.kind) {
     case 'to':
       return (
@@ -1590,12 +1600,14 @@ function MemberLine({
         <div className={styles.memberLine}>
           <TaskNumber member={line.member} tone="quiet" />
           <div className={styles.memberBody}>
-            <DeliveredList
-              handedOver={line.handedOver}
-              read={read}
-              locator={locatorOf?.(line.workspaceId) ?? null}
-              onArtifact={openPage}
-            />
+            {inItsPlaces(
+              <DeliveredList
+                handedOver={line.handedOver}
+                read={read}
+                locator={locatorOf?.(line.workspaceId) ?? null}
+                onArtifact={openPage}
+              />,
+            )}
           </div>
         </div>
       )
@@ -1606,7 +1618,7 @@ function MemberLine({
           <TaskNumber member={line.member} tone="quiet" />
           <div className={styles.memberBody}>
             {who}
-            <ShownFiles files={line.files} read={read} locator={locatorOf?.(line.workspaceId) ?? null} />
+            {inItsPlaces(<ShownFiles files={line.files} read={read} locator={locatorOf?.(line.workspaceId) ?? null} />)}
           </div>
         </div>
       )

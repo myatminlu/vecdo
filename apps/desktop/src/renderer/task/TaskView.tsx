@@ -57,7 +57,7 @@ import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fold.ts'
 import { signInProblem } from './left.ts'
 import { Locator } from './paths.ts'
-import { TaskPlaces } from './places.tsx'
+import { placesOfTask, TaskPlaces } from './places.tsx'
 import { shownBefore } from './shown.ts'
 import type { TaskPlace } from './steps.ts'
 import { TasksTool } from './TasksTool.tsx'
@@ -529,10 +529,23 @@ export function TaskView({
    * The folders of the task on the disk, its own first, each named after its repository, for the files and folders of
    * the steps of agents and the links of the chat.
    */
-  const places: TaskPlace[] = [
-    { repository: null, path: task.workspace.path, ...(project ? { name: lastName(project.path) } : {}) },
-    ...task.workspace.repositories.map(({ repository, path }) => ({ repository, path, name: lastName(repository) })),
-  ]
+  const places: TaskPlace[] = placesOfTask(task.workspace, project)
+  // Those of the tasks of a main chat, each named after its own project, so that a file of a task says where it is in
+  // the same short words in the main chat as in the chat of its task, like "shop-app › docs".
+  const memberPlaces = useMemo(
+    () =>
+      new Map(
+        members.map(({ task: { workspace } }) => [
+          workspace.id,
+          placesOfTask(
+            workspace,
+            data.projects.find(({ id }) => id === workspace.projectId),
+          ),
+        ]),
+      ),
+    [members, data.projects],
+  )
+  const placesOf = useCallback((workspaceId: string) => memberPlaces.get(workspaceId) ?? null, [memberPlaces])
   /** A folder that a command worked in, shown open and lit among the files of the panel. */
   const [revealed, setRevealed] = useState<{ repository: string | null; path: string; at: number } | null>(null)
   const showFolder = useSteady((place: { repository: string | null; path: string }) => {
@@ -693,6 +706,7 @@ export function TaskView({
                     fold(false)
                   }}
                   locatorOf={locatorOf}
+                  placesOf={placesOf}
                   onAnswers={answerLeft}
                   onAnswerQuestion={answerQuestion}
                   onSignIn={signIn}
