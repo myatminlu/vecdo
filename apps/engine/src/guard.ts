@@ -141,6 +141,50 @@ function aboveAutorun(home: string): string {
 }
 
 /**
+ * The same for the folders above the places that the guard keeps closed for the CLIs, up to the home folder, like
+ * ~/.codex of the settings of Codex and ~/.claude/projects of the memories of Claude Code (B2, the review of 2026-12-11).
+ * Outside the open folders none may be made, as a link to a folder of the agent either, or as a folder of the agent moved
+ * there with the settings already in it, and none moved away. In an open folder, like the folder of the first login of
+ * Claude Code in a turn of its own, the CLI makes some itself, like the folder of a new project, so there one may still
+ * be made, but never as a link. A folder with `*`, like that of each project above its memory, by its pattern.
+ */
+function aboveClosed(places: string[], open: string[], home: string): string {
+  const outside = new Set<string>()
+  const inside = new Set<string>()
+  const isOpen = (path: string) => {
+    const star = path.indexOf('*')
+    const fixed = star === -1 ? path : dirname(path.slice(0, star + 1))
+    return open.some((folder) => isInside(folder, fixed))
+  }
+  for (const place of places) {
+    for (let up = dirname(place); up !== home && up !== dirname(up); up = dirname(up)) {
+      const forms = [up, real(up)]
+      // And the folders above where the system finds it, like those of a folder of the user that is a link.
+      if (!up.includes('*'))
+        for (let found = dirname(real(up)); found !== dirname(found); found = dirname(found)) forms.push(found)
+      for (const form of forms) (isOpen(form) ? inside : outside).add(form)
+    }
+  }
+  const entries = (paths: string[]) =>
+    paths
+      .map((path) =>
+        path.includes('*')
+          ? `(regex ${JSON.stringify(`^${path.split('*').map(escaped).join('[^/]*')}$`)})`
+          : `(literal ${JSON.stringify(path)})`,
+      )
+      .join(' ')
+  const kept = [...inside].filter((path) => !path.includes('*'))
+  return [
+    ...(outside.size > 0 ? [`(deny file-write-unlink file-write-create ${entries([...outside])})`] : []),
+    ...(kept.length > 0 ? [`(deny file-write-unlink ${entries(kept)})`] : []),
+    // Only together: links elsewhere, like those of node_modules, are made all the time.
+    ...(inside.size > 0
+      ? [`(deny file-write-create (require-all (vnode-type SYMLINK) (require-any ${entries([...inside])})))`]
+      : []),
+  ].join('\n')
+}
+
+/**
  * The same outside the home folder: the jobs of cron and at, and the settings of Homebrew's programs, which are the
  * user's and so open to new files: the system settings and attributes of its git, with which the git of the engine and
  * of the user would run a filter of an agent (C6, the review of 2026-12-11), and those of its npm and shells.
@@ -203,6 +247,21 @@ export function keepPrivate(...folders: string[]): void {
 }
 
 /**
+ * Places in which nothing in the guard may change or make anything, like the settings of the user's own CLIs, which
+ * would start programs or give instructions later, outside the guard, also when a turn of another account made them
+ * (H2, the review of 2026-12-11), and on macOS the folders above them too (`aboveClosed`). And the folders of the
+ * engine's own that only the engine writes, like the secrets of the tasks: no new file, folder or link there either,
+ * which the engine would find in the place of its own later and follow outside the guard, also when they are in an open
+ * folder, like a data folder in /tmp. The engine names them when it starts (`keepClosed`).
+ */
+const CLOSED = new Set<string>()
+
+/** Keeps everything in the guard from changing or making these places, or anything in them, from now on. */
+export function keepClosed(...places: string[]): void {
+  for (const place of places) CLOSED.add(place)
+}
+
+/**
  * The rules of a profile that keep the folders of `keepPrivate` from being read, but those inside them that are `open`.
  * Their names and sizes stay visible, so that a path through them still resolves.
  */
@@ -218,25 +277,13 @@ function privateFolders(open: string[]): string {
 }
 
 /**
- * Folders of the engine's own in which nothing in the guard may change or make anything: no new file, folder or link
- * either, which the engine would find in the place of its own later and follow outside the guard. The secrets of the
- * tasks, which only the engine writes. Also when they are in an open folder, like a data folder in /tmp. The engine names
- * them when it starts (`keepClosed`).
+ * The rule of a profile that keeps the places of `keepClosed` as they are, by their path and their real path, in every
+ * way of writing: also their flags and attributes, with which a file would stay when the engine removes it.
  */
-const CLOSED = new Set<string>()
-
-/** Keeps everything in the guard from changing or making anything in these folders, from now on. */
-export function keepClosed(...folders: string[]): void {
-  for (const folder of folders) CLOSED.add(folder)
-}
-
-/** The rule of a profile that keeps the folders of `keepClosed` as they are, by their path and their real path. */
-function closedFolders(): string {
+function closedPlaces(): string {
   const paths = [...new Set([...CLOSED].flatMap((path) => [path, real(path)]))]
   // The operations that the open folders allow are named too (WRITES): "file-write*" alone would not win against them.
-  return paths.length === 0
-    ? ''
-    : `(deny ${WRITES} ${paths.map((path) => `(subpath ${JSON.stringify(path)})`).join(' ')})`
+  return paths.length === 0 ? '' : `(deny ${WRITES} ${paths.map(filter).join(' ')})`
 }
 
 /** The rule of a profile that keeps the files of `keepUnreadable` from being read, by their path and their real path. */
@@ -329,6 +376,7 @@ export const macGuard: Guard = (command, writable, more = [], readable = []) => 
     ...SYSTEM_AUTORUN,
     ...opened.flatMap(worktreeFiles),
     ...gits.flatMap(settingsOf),
+    ...CLOSED,
     ...more,
   ]
   const profile = [
@@ -344,12 +392,14 @@ export const macGuard: Guard = (command, writable, more = [], readable = []) => 
     pinned(open, gits),
     // Last, so that it wins in the open folders too.
     `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
-    // And the folders above those of the home folder, like ~/.config.
+    // And the folders above those of the home folder, like ~/.config, and above the closed places, like ~/.codex.
     aboveAutorun(home),
+    aboveClosed([...CLOSED, ...more], open, home),
     // The folders of the programs that the engine and the user run by their names.
     closedPrograms(),
-    // The secrets of the tasks, which only the engine writes: nothing new there either, wherever the folder is.
-    closedFolders(),
+    // The places of `keepClosed` in every way of writing, like the secrets of the tasks, which only the engine writes:
+    // nothing new there either, wherever the folder is.
+    closedPlaces(),
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
     closedEngines(),
     // The key of the engine, with which a task could do what only the user may.
@@ -657,6 +707,9 @@ export function windowsGuard(helper: string, folder: string): Guard {
       ...WINDOWS_AUTORUN.map((path) => join(home, path)),
       ...writable.flatMap(gitSettings),
       ...DATA,
+      // But those that cannot be read either (`keepPrivate`), like the secrets of the tasks: here they would be named
+      // as folders that can be read, next to the same folders that cannot.
+      ...[...CLOSED].filter((place) => !PRIVATE.has(place)),
       ...more,
     ]
       .flatMap(expanded)
@@ -668,8 +721,8 @@ export function windowsGuard(helper: string, folder: string): Guard {
       // the secrets of another task.
       .concat(readable.filter((path) => kindOf(path, false) === 'folder' && isWhereItShouldBe(path)).map(realPath))
     // The key of the engine and the folders of the accounts, of which the open folder of its own account wins, as the
-    // more specific path does in MXC. A file that is not there yet is named in its folder that is. The folders of
-    // `keepClosed` are among them (`keepPrivate`), so nothing is made in them either, also in an open folder.
+    // more specific path does in MXC. A file that is not there yet is named in its folder that is. The secrets of the
+    // tasks are among them (`keepPrivate`), so nothing is made in them either, also in an open folder.
     const unreadable = [...UNREADABLE, ...PRIVATE]
       .filter((path) => existsSync(dirname(path)))
       .map((path) => (existsSync(path) ? realPath(path) : join(realPath(dirname(path)), basename(path))))

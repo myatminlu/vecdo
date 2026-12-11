@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawnSync } from 'node:child_process'
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   existsSync,
@@ -14,7 +14,7 @@ import {
 } from 'node:fs'
 import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -276,6 +276,58 @@ test.runIf(process.platform === 'darwin')(
 )
 
 test.runIf(process.platform === 'darwin')(
+  'what a later Vecdo keeps keys in is closed to the guard before it is there, also to a process that runs on',
+  async () => {
+    const data = realpathSync(mkdtempSync(join(base, '.guard-later-')))
+    onTestFinished(() => rmSync(data, { recursive: true, force: true }))
+    const dataDir = join(data, 'vecdo')
+    const engine = await startEngine(
+      dataDir,
+      { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+      { guard: (command) => command, secrets: memorySecrets() },
+    )
+    onTestFinished(() => engine.close())
+    const later = [
+      join(dataDir, 'seal.key'),
+      join(dataDir, 'private', 'secret.json'),
+      join(dataDir, 'turn-keys', 'turn'),
+    ]
+    // A process in the guard that started before they were there, and that reads them once they are.
+    const ready = join(data, 'ready')
+    const reader = [
+      '/bin/sh',
+      '-c',
+      `while [ ! -e "$1" ]; do sleep 0.05; done; for file in "$2" "$3" "$4"; do /bin/cat "$file"; done; exit 0`,
+      'reader',
+      ready,
+      ...later,
+    ]
+    const [program = '', ...args] = macGuard(reader, [])
+    const child = spawn(program, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    let read = ''
+    child.stdout.on('data', (chunk) => {
+      read += chunk
+    })
+    const done = new Promise((resolve) => child.on('close', resolve))
+    for (const path of later) {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+      writeFileSync(path, `key in ${basename(path)}`, { mode: 0o600 })
+    }
+    writeFileSync(ready, '')
+    await done
+    expect(read).not.toContain('key in')
+    // Nor a process that starts after, nor by the list of the folders.
+    const run = (command: string[]) => {
+      const [program = '', ...args] = macGuard(command, [])
+      return spawnSync(program, args, { encoding: 'utf8' })
+    }
+    for (const path of later) expect(run(['/bin/cat', path]).stdout).not.toContain('key in')
+    expect(run(['/bin/ls', join(dataDir, 'private')]).status).not.toBe(0)
+    expect(run(['/bin/ls', join(dataDir, 'turn-keys')]).status).not.toBe(0)
+  },
+)
+
+test.runIf(process.platform === 'darwin')(
   'in the guard an agent reads the folder of its own account, not the logins of the others',
   async () => {
     const data = realpathSync(mkdtempSync(join(base, '.guard-accounts-')))
@@ -424,6 +476,10 @@ test.runIf(process.platform === 'darwin')(
       'echo x > mine && mv -f mine "$1/test-admin"',
       'mv "$1/test-admin" "$5/stolen"',
       'chmod 644 "$1/test-admin"',
+      // Nor its flags, attributes and times, with which a file would stay when the engine removes it with its task.
+      '/usr/bin/chflags hidden "$1/test-admin"',
+      '/usr/bin/xattr -w com.example.note x "$1/test-admin"',
+      '/usr/bin/touch -t 202001010000 "$1/test-admin"',
       'echo x > "$2/new"',
       'rm -rf "$2"',
       `ln -s /tmp "$3/${randomUUID()}"`,
