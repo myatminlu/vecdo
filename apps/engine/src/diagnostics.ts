@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { type Account, type Decision, FAMILY_NAMES, type Family, KnownValues, type Turn } from '@vecdo/protocol'
 import { codeOf } from './code.ts'
 import { gitProgram, windowsGuardState } from './guard.ts'
-import { isPlaceholder, looksLikeCode, unspacedAt, withoutSecrets } from './masking.ts'
+import { isPlaceholder, lineUpTo, looksLikeCode, unspacedAt, withoutSecrets } from './masking.ts'
 import type { Adapters } from './runner.ts'
 import type { Store } from './store.ts'
 import { windowsHelper } from './windows-helper.ts'
@@ -307,15 +307,18 @@ function cleaned(value: unknown, hide: Hide, length = TEXT_LENGTH, depth = 0, se
   const entries = Object.entries(value)
   // A pair of a name and a value, wherever the two are in the object: {"name": "DB_PASSWORD", "value": …} of kubectl or
   // a cookie of a HAR file, {"Name": "/prod/db/password", "Type": …, "Value": …} of AWS, {"key": …, "value": …} of
-  // Postman, or {"ParameterKey": …, "ParameterValue": …} of CloudFormation.
+  // Postman, or {"ParameterKey": …, "ParameterValue": …} of CloudFormation. And the value of an object that says it is
+  // a secret, like an output of Terraform: {"sensitive": true, "value": …}.
   const pairName = entries.find(
     ([name, item]) => PAIR_NAME.test(name) && typeof item === 'string' && isSecretName(item),
   )?.[1] as string | undefined
+  const sensitive = entries.some(([name, item]) => name.toLowerCase() === 'sensitive' && item === true)
   const kept = entries.slice(0, FIELDS).map(([name, item]) => {
-    const pairValue = pairName !== undefined && PAIR_VALUE.test(name)
+    const pairValue = (pairName !== undefined || sensitive) && PAIR_VALUE.test(name)
     const inSecret = (isSecretName(name) && holdsSecret(name, item)) || pairValue || (secret && !aboutASecret(name))
+    const secretNumber = isSecretNumber(name) || (pairValue && (sensitive || isSecretNumber(pairName ?? '')))
     const shown =
-      typeof item === 'number' && inSecret && (isSecretNumber(name) || (pairValue && isSecretNumber(pairName)))
+      typeof item === 'number' && inSecret && secretNumber
         ? '[hidden key]'
         : cleaned(item, hide, length, depth + 1, inSecret)
     return [shortened(name, hide), shown]
@@ -483,7 +486,7 @@ function redactedAsWritten(text: string, secrets: string[], who: Who): string {
   out = withoutSecrets(out)
   out = out.replace(COOKIE_JAR, '$1[hidden key]')
   out = out.replace(FLAT_OBJECT, (object) =>
-    [...object.matchAll(PAIR_NAMED)].some(([, , name = '']) => isSecretName(name))
+    SENSITIVE.test(object) || [...object.matchAll(PAIR_NAMED)].some(([, , name = '']) => isSecretName(name))
       ? object.replace(PAIR_VALUED, (_, before: string, slash: string) => `${before}${slash}"[hidden key]${slash}"`)
       : object,
   )
@@ -515,8 +518,16 @@ function redactedAsWritten(text: string, secrets: string[], who: Who): string {
       ? `${slash}"${name}${slash}"${between}${slash}"[hidden key]${slash}"`
       : field,
   )
-  out = out.replace(NAMED_VALUE, (named, name: string, between: string, value: string) =>
-    isSecretName(name) && hidesValue(name, value, between) && holdsSecret(name, value.replace(/^["']|["']$/g, ''))
+  out = out.replace(SET_LINE, (said, before: string, name: string, between: string, value: string) => {
+    // Only where its start alone is hidden below: not the tag of "Key=team,Value=web", nor what holds a hidden secret.
+    const start = value.slice(0, value.search(/[,;]/))
+    const secret = isSecretName(name) && hidesValue(name, start, between) && holdsSecret(name, start)
+    return secret && !value.includes('[hidden') ? `${before}[hidden key]` : said
+  })
+  out = out.replace(NAMED_VALUE, (named, name: string, between: string, value: string, at: number, all: string) =>
+    isSecretName(name) &&
+    hidesValue(name, value, between, `${lineUpTo(all, at)}${name}${between}`) &&
+    holdsSecret(name, value.replace(/^["']|["']$/g, ''))
       ? `${name}${between}[hidden key]`
       : named,
   )
@@ -550,8 +561,8 @@ function redactedAsWritten(text: string, secrets: string[], who: Who): string {
   return onComputer ? out.replace(onComputer, '[computer]') : out
 }
 
-/** What masking.ts leaves in a link, as it may be a word elsewhere: ?key=…, &code=…, &auth=…. */
-const SECRET_IN_LINK = /([?&#](?:key|code|session|session_?id|sid|auth|pass|pwd)=)([^&#\s"'\\`)]{4,4096})/gi
+/** What masking.ts leaves in a link, as it may be a word elsewhere: ?key=…, &code=…, &auth=…, &pw=…. */
+const SECRET_IN_LINK = /([?&#](?:key|code|session|session_?id|sid|auth|pass|pwd|pw)=)([^&#\s"'\\`)]{4,4096})/gi
 
 /** A field of JSON in a text, also in JSON within JSON with its \". The name is the second group. */
 const FIELD = /(?<!\\)(\\*)"([\w$.-]{1,60})\1"(\s*:\s*)\1"((?:[^"\\\n]|\\.){0,4000}?)\1"/g
@@ -566,9 +577,20 @@ const FLAT_OBJECT = /\{[^{}]{1,4000}\}/g
 const PAIR_NAMED = /(?<!\\)(\\*)"\w{0,40}(?:name|key)\1"\s*:\s*\1"((?:[^"\\\n]|\\.){1,200}?)\1"/gi
 /** The value of a pair, up to its text, and the \ of its quotes. */
 const PAIR_VALUED = /(?<!\\)((\\*)"\w{0,40}value\2"\s*:\s*)\2"(?:[^"\\\n]|\\.){0,4000}?\2"/gi
-/** A pair whose value follows its name at once, also in an object that holds another one or is longer. */
-const PAIR =
-  /(?<!\\)((\\*)"\w{0,40}(?:name|key)\2"\s*:\s*\2"((?:[^"\\\n]|\\.){1,200}?)\2"\s*,\s*\2"\w{0,40}value\2"\s*:\s*)\2"(?:[^"\\\n]|\\.){0,4000}?\2"/gi
+/** An object that says of its value that it is a secret, like an output of Terraform: {"sensitive": true, "value": "…"}. */
+const SENSITIVE = /"sensitive\\*"\s*:\s*true\b/i
+/**
+ * A few other fields between the name of a pair and its value, each a text, a word or a small object or list without
+ * another one in it: "tags": {} of az keyvault secret show, whose object FLAT_OBJECT does not take. Each field is taken
+ * once as it first ends (a lookahead and its group, as JavaScript has no atomic group): a text of JSON within JSON could
+ * else also end at any later \\", which tries every way to split the fields, and that grows with the power of their count.
+ */
+const FIELDS_BETWEEN = String.raw`(?:(?=(\s*,\s*\2"[\w$.-]{1,60}\2"\s*:\s*(?:\2"(?:[^"\\\n]|\\.){0,300}?\2"|\{[^{}]{0,300}\}|\[[^\][]{0,300}\]|[\w.+-]{1,40})))\4){0,6}?`
+/** A pair whose value follows its name, also in an object that holds another one or is longer. */
+const PAIR = new RegExp(
+  String.raw`(?<!\\)((\\*)"\w{0,40}(?:name|key)\2"\s*:\s*\2"((?:[^"\\\n]|\\.){1,200}?)\2"${FIELDS_BETWEEN}\s*,\s*\2"\w{0,40}value\2"\s*:\s*)\2"(?:[^"\\\n]|\\.){0,4000}?\2"`,
+  'gi',
+)
 
 /**
  * The same in YAML, like env of kubectl: "- name: DB_PASSWORD" with "value: …" in the next line. No run of spaces is
@@ -617,17 +639,25 @@ const NAMED_VALUE =
   /(?<![\w$.-])([A-Za-z_$][\w$.-]{0,60})(["']?[^\S\n]{0,4}(?::=|[:=])[^\S\n]{0,4})("[^"\n]{1,4096}"|'[^'\n]{1,4096}'|[^\s"',;}\])]{1,4096})/g
 
 /**
- * Whether the value after the name of a secret is one, not a placeholder like ${TOKEN}, code after `before`, like the
- * property of "token = response.data.token", nor a count like max_tokens=8.
+ * A line that sets a name to a value with a comma or a semicolon in it, which ends at the next space, as an .env file,
+ * the set of cmd.exe and an INI file have it: "db_password=pa,ss99word", "set DB_PASSWORD=pa,ss" or "DB_PASSWORD =
+ * pa;ss". Elsewhere a value ends at its comma, like in "connect(password=pw, port=p)". The value is the fourth group.
  */
-function hidesValue(name: string, value: string, before: string): boolean {
+const SET_LINE =
+  /(^[ \t]{0,40}(?:(?:export|set|SET|ENV)[ \t]{1,8}|-[ \t]{1,8})?([A-Za-z_][\w.-]{0,60})([ \t]{0,4}=[ \t]{0,4}))(?=[^\s"',;]{1,1024}[,;][^\s"']{1,1024}(?:\s|$))([^\s"']{3,1024})/gm
+
+/**
+ * Whether the value after the name of a secret is one, not a placeholder like ${TOKEN}, code after `before`, like the
+ * property of "token = response.data.token", nor a count like max_tokens=8. `line`: its line up to the value.
+ */
+function hidesValue(name: string, value: string, before: string, line = before): boolean {
   const bare = value.replace(/^["']|["']$/g, '')
   if (!bare || bare.startsWith('[hidden') || /^(?:true|false|null|none|yes|no|on|off)$/i.test(bare)) return false
   // Only signs, like the = of := in Go, whose value follows, or the >- of a block of YAML before the \n of JSON.
   if (!/[\p{L}\p{N}]/u.test(bare.replace(/\\[nrt]/g, ''))) return false
   // The scheme of an Authorization, whose secret after it masking.ts hides.
   if (/^(?:bearer|basic|token|digest|bot|negotiate|ntlm)$/i.test(bare)) return false
-  if (/^[<{[$%]/.test(bare) || /^your[_-]/i.test(bare) || looksLikeCode(value, before)) return false
+  if (/^[<{[$%]/.test(bare) || /^your[_-]/i.test(bare) || looksLikeCode(value, before, line)) return false
   return !/^\d+$/.test(bare) || isSecretNumber(name)
 }
 
@@ -658,12 +688,14 @@ export function secretAnswers(
     const asked = `${title}\n${detail ?? ''}`
     // A code that was sent, by its digits or by its capital letters with a digit, like X7K9P2: "code" alone is a word
     // of most questions about code. Not the code of an error, like TS2345 to "Which error code does the build show?",
-    // which the file needs.
+    // which the file needs: letters count unless every code that the question names is of such a kind, so X7K9P2 to
+    // "The build failed with exit code 1. What is the code you received by email?" is one that was sent.
     const said = answer.trim()
-    const code =
-      category === 'question' &&
-      /\bcodes?\b/i.test(asked) &&
-      (/^\d[\d -]{2,10}\d$/.test(said) || (CODE_WITH_LETTERS.test(said) && !PLAIN_CODE.test(asked)))
+    const codes = asked.match(/\bcodes?\b/gi)?.length ?? 0
+    const sent =
+      /^\d[\d -]{2,10}\d$/.test(said) ||
+      (CODE_WITH_LETTERS.test(said) && codes > (asked.match(PLAIN_CODES)?.length ?? 0))
+    const code = category === 'question' && codes > 0 && sent
     if (!code && category !== 'secret' && !SECRET_QUESTION.test(asked)) continue
     // Not an option that was chosen, like "Allow" of a permission, "Bitwarden" or "Yes, use 1Password", also several of
     // them chosen together. But an option of a question that is one word and looks like a password is one: Starlight2028
@@ -695,9 +727,11 @@ export function secretAnswers(
   return { answers, passwords, plain, ids }
 }
 
-/** A kind of code that is no secret, which the file needs: an error code, an exit code or a status code. */
-const PLAIN_CODE =
-  /\b(?:error|exit|status|return|response|result|http|source|country|language|colou?r|zip|postal|area)[- ]codes?\b/i
+/**
+ * Each kind of code in a question that is no secret, which the file needs: an error code, an exit code or a status code.
+ * Not a response code or a result code, as a card reader and a bank call the code that they send.
+ */
+const PLAIN_CODES = /\b(?:error|exit|status|return|http|source|country|language|colou?r|zip|postal|area)[- ]codes?\b/gi
 /** A code that was sent with letters, which has a digit too: X7K9P2 or A1B2-C3D4. */
 const CODE_WITH_LETTERS = /^(?=[A-Z-]*\d)[A-Z0-9]{4,12}(?:-[A-Z0-9]{3,12}){0,3}$/
 /** What stands between the words of a question. */
@@ -730,8 +764,20 @@ const unended = (word: string) => unquoted(word).replace(/[.,!?:;။၊"'`“”
  */
 function likePassword(word: string): boolean {
   if (word.length < 6 || word.length > LONGEST_SECRET || /^[<{[$%]/.test(word)) return false
+  if (SERVER.test(word) || FILE.test(word)) return false
   return /^[A-Za-z]{16,}$/.test(word) || (/\p{L}/u.test(word) && /[\d!"#$%&()*+<>?@[\]^`{|}~]/.test(word))
 }
+
+/**
+ * The address of a server, which has digits but is no password, like the answer to "Which URL should the login
+ * callback use?": with its port, like localhost:3000, with two dots and more, like staging-02.example.com, or with an
+ * ending that only addresses have. In small letters, as addresses are written.
+ */
+const SERVER =
+  /^(?:(?:localhost|(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}):\d{1,5}|(?:[a-z0-9-]{1,63}\.){2,8}[a-z]{2,24}|[a-z0-9-]{1,63}\.(?:com|org|net|io|dev|app|ai|co|me|sh|cloud|local|internal|test|example))$/
+/** The name of a file by its ending, also with its folders: login2.ts or src/step-1.md. */
+const FILE =
+  /(?:^|[\\/])[\w.@-]{1,100}\.(?:[cm]?[jt]sx?|json|md|py|rb|go|rs|java|kt|swift|c|h|cpp|cs|php|html?|s?css|ya?ml|toml|xml|sql|sh|txt|log|lock|png|jpe?g|gif|svg|pdf|csv)$/
 
 /**
  * The password of a login in an answer that is nothing else, whatever it looks like: sunshinedaisy of "admin /
@@ -806,9 +852,13 @@ function answersIn(answers: string[], passwords: string[], plain: Map<string, st
       for (const form of [said, unended(said)]) if (form.length >= 10) hidden.add(form)
     }
     const second = link ? '' : unended(LOGIN.exec(said)?.[1] ?? '')
-    if (!second || isPlain(answer, second) || likePassword(second)) continue
+    // A login as it was written, also a short one like "sa / pass": no phrase of the file looks like it.
+    if (second && said.length <= LONGEST_SECRET) hidden.add(said)
+    if (!second || likePassword(second)) continue
     const first = /^[^\s/|:]+/.exec(said)?.[0] ?? ''
-    if (/^\d{4,}$/.test(second) || LONG_WORD.test(second)) hidden.add(second)
+    // Alone only what is no word of a sentence nor of the question; else the two parts together, as a command takes
+    // them, also when the second is a word of the question or a placeholder like changeme.
+    if ((/^\d{4,}$/.test(second) || LONG_WORD.test(second)) && !isPlain(answer, second)) hidden.add(second)
     else if (first) for (const between of [':', ' ']) hidden.add(`${first}${between}${second}`)
   }
   for (const answer of passwords) {
@@ -829,11 +879,13 @@ function answersIn(answers: string[], passwords: string[], plain: Map<string, st
 
 /**
  * The pattern of a secret as a command or JSON may write it: with a \ before its signs, like "Pa55word\!" in a shell,
- * and any space between its words.
+ * and any space between its words, also with a \ before it, like "correct\ horse" in a shell.
  */
 const asUsed = (secret: string) =>
   [...secret]
-    .map((sign) => (sign === ' ' ? String.raw`\s+` : /[\p{L}\p{N}_]/u.test(sign) ? sign : `\\\\{0,4}${escaped(sign)}`))
+    .map((sign) =>
+      sign === ' ' ? String.raw`(?:\\{0,4}\s)+` : /[\p{L}\p{N}_]/u.test(sign) ? sign : `\\\\{0,4}${escaped(sign)}`,
+    )
     .join('')
 
 /** Questions for a secret itself, like the password of an account to test with, a PIN or a code that was sent. */

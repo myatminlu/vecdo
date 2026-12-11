@@ -28,8 +28,13 @@ const PASSWORD_NAME = '(?:PASSWORD|PASSWD|PASSPHRASE|_PWD|_PASS)'
  * Not what only starts with it and says something about passwords, like PASSWORD_HASH_ROUNDS.
  */
 const ENV_PASSWORD = `(?:(?:[A-Z][A-Z0-9_]{0,60})?${PASSWORD_NAME}|[A-Z][A-Z0-9_]{0,60}${PASSWORD_NAME}[A-Z0-9_]{1,40})`
-/** What its line starts with: also export, the ENV of a Dockerfile or the "- " of a list of Compose. */
-const ENV_START = String.raw`[ \t]{0,40}(?:export[ \t]{1,8}|ENV[ \t]{1,8}|-[ \t]{1,8})?`
+/** What its line starts with: also export, the set of cmd.exe, the ENV of a Dockerfile or the "- " of a list of Compose. */
+const ENV_START = String.raw`[ \t]{0,40}(?:(?:export|set|SET|ENV)[ \t]{1,8}|-[ \t]{1,8})?`
+/**
+ * Such a name up to its value: with =, or the ": " of a map. With spaces around the = as in an INI file, "DB_PASSWORD =
+ * pa,ss", only a name that ends like a password: MAX_PASSWORD_AGE_DAYS = 365 is a constant of code.
+ */
+const ENV_NAMED = String.raw`(?:${ENV_PASSWORD}(?:=|:[ \t]{1,8})|(?:[A-Z][A-Z0-9_]{0,60})?${PASSWORD_NAME}(?:[ \t]{1,4}=[ \t]{0,4}|=[ \t]{1,4}))`
 /** What is set instead of a password. */
 const NOT_SET = '(?:true|false|yes|no|on|off|null|none)'
 
@@ -155,11 +160,12 @@ const NAMED: Named[] = [
     named: true,
   },
   // A password of an .env file up to a space, also with a comma or a semicolon in it: DB_PASSWORD=pa,ss;word. Also
-  // after export, the ENV of a Dockerfile or the "- " of a list of Compose, and as "DB_PASSWORD: pa,ss" of its map.
+  // after export, the set of cmd.exe, the ENV of a Dockerfile or the "- " of a list of Compose, as "DB_PASSWORD: pa,ss"
+  // of its map, and as "DB_PASSWORD = pa,ss" of an INI file.
   {
     kind: 'password',
     find: new RegExp(
-      String.raw`(^${ENV_START}${ENV_PASSWORD}(?:=|:[ \t]{1,8}))(?!${NOT_SET}(?:\s|$))("[^"\n]{1,1024}"|'[^'\n]{1,1024}'|\S{3,1024})`,
+      String.raw`(^${ENV_START}${ENV_NAMED})(?!${NOT_SET}(?:\s|$))("[^"\n]{1,1024}"|'[^'\n]{1,1024}'|\S{3,1024})`,
       'gm',
     ),
     always: true,
@@ -168,7 +174,7 @@ const NAMED: Named[] = [
   {
     kind: 'password',
     find: new RegExp(
-      String.raw`((?<=\\[nrt])${ENV_START}${ENV_PASSWORD}(?:=|:[ \t]{1,8}))(?!${NOT_SET}(?:[\s"'\\]|$))((?:[^\s"'\\]|\\(?![nrt"'])){3,1024})`,
+      String.raw`((?<=\\[nrt])${ENV_START}${ENV_NAMED})(?!${NOT_SET}(?:[\s"'\\]|$))((?:[^\s"'\\]|\\(?![nrt"'])){3,1024})`,
       'g',
     ),
     always: true,
@@ -221,14 +227,40 @@ const NOT_A_VALUE =
 const PROPERTY = /^[A-Za-z_$][A-Za-z_$]*(?:\.[A-Za-z_$][A-Za-z_$]*)+$/
 /** What stands before a value that is assigned: "name = ". Not ":=", "==" or "=>". */
 const ASSIGNS = /(?:^|[^:=!<>])=\s*$/
+/**
+ * Where what is assigned is a value and no code, though it has dots: after the key of a properties file, which has dots
+ * itself, starts its line and has nothing around its =, like "spring.datasource.password=correct.horse.battery", also
+ * after the number of its line, as a file tool or grep -n shows it. Not after "this.token=" or "self.token=".
+ */
+const PROPERTIES_KEY =
+  /^[ \t]{0,40}(?:\d{1,7}(?:[→:\t]|\\t)[ \t]{0,40})?(?!(?:this|self)\.)[A-Za-z_][\w-]{0,60}(?:\.[\w-]{1,60}){1,12}=$/
+/** And after a name of two words, which no code has, like "client secret = correct.horse.battery". */
+const NAME_OF_WORDS = /^[A-Za-z]{2,20} [A-Za-z]{2,20}\b/
 
 /**
  * Whether the value after `before` is code instead of a secret, like ConvertTo-SecureString, process.env.TOKEN, or the
- * property of "token = response.data.token".
+ * property of "token = response.data.token". `line`: its line up to the value, when more of it is known than `before`.
  */
-export function looksLikeCode(value: string, before: string): boolean {
+export function looksLikeCode(value: string, before: string, line = before): boolean {
   const bare = bareOf(value)
-  return NOT_A_VALUE.test(bare) || (!/^["']/.test(value) && ASSIGNS.test(before) && PROPERTY.test(bare))
+  if (NOT_A_VALUE.test(bare)) return true
+  if (/^["']/.test(value) || !ASSIGNS.test(before) || !PROPERTY.test(bare)) return false
+  return !PROPERTIES_KEY.test(line) && !NAME_OF_WORDS.test(before)
+}
+
+/** How far back the start of a line is looked for. */
+const LINE = 200
+
+/**
+ * The line of a text up to `at`, also the line of a text in JSON after its \n. Of a longer line only its end, after a
+ * sign that says so, as no line starts there.
+ */
+export function lineUpTo(text: string, at: number): string {
+  const from = Math.max(0, at - LINE)
+  const lead = text.slice(from, at)
+  const written = lead.lastIndexOf('\\n')
+  const start = Math.max(lead.lastIndexOf('\n') + 1, lead.lastIndexOf('\r') + 1, written < 0 ? 0 : written + 2)
+  return start > 0 ? lead.slice(start) : from > 0 ? `…${lead}` : lead
 }
 
 /**
@@ -238,8 +270,11 @@ export function looksLikeCode(value: string, before: string): boolean {
 const UNSPACED =
   /[\p{Script=Myanmar}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u
 
-/** What ends what is said about a word in Burmese: ပါ, လို့, and the marks ။ and ၊, with nothing of ASCII after it. */
-const ENDS_SAYING = /^(?:ပါ|လို့|။|၊)\P{ASCII}*$/u
+/**
+ * What ends what is said about a word in Burmese: ပါ, လို့, and the marks ။ and ၊, with nothing of ASCII after it. The
+ * same in Thai, ครับ, ค่ะ and คะ, and in Japanese, です.
+ */
+const ENDS_SAYING = /^(?:ပါ|လို့|။|၊|ครับ|ค่ะ|คะ|です)\P{ASCII}*$/u
 
 /** Where in a value such a script begins, like at the ပ of "hunter-two!ပါ", or -1. */
 export const unspacedAt = (value: string) => value.search(UNSPACED)
@@ -345,10 +380,11 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
       // sunshineပါ" or qwert of "password ကို qwertလို့ ပြောင်းထားတယ်". Not a word that goes on, like the reset of
       // "password က resetလုပ်ဖို့ လိုတယ်".
       const ended = word !== '' && !strict && ENDS_SAYING.test(value.slice(end)) && bareOf(word).length >= 4
+      const line = `${lineUpTo(all, at)}${before}`
       if (
         word &&
         !PLACEHOLDER.test(bareOf(word)) &&
-        !looksLikeCode(word, before) &&
+        !looksLikeCode(word, before, line) &&
         (ended || looksSecret(word, strict))
       ) {
         kinds.add(kind)
@@ -357,7 +393,7 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
       const secret = check
         ? check(value, before)
         : always ||
-          (!looksLikeCode(value, before) &&
+          (!looksLikeCode(value, before, line) &&
             ((named && /[:=]\s*$/.test(before) && bare.length >= 4) || looksSecret(value, strict)))
       if (!secret) return match
       kinds.add(kind)

@@ -1947,6 +1947,13 @@ const BITBUCKET_MERGE = /^Merged in .+ \(pull request (#\d+)\)$/
 const GITLAB_MERGE = /^Merge branch '.+' into '.+'$/
 /** The last line of GitLab's message, with the number of the merge request: "See merge request me/shop!16". */
 const GITLAB_REQUEST = /^See merge request \S*(!\d+)$/
+/**
+ * A line at the end of a message that says who and not what, in the form of a trailer of git: "Signed-off-by: …" of a
+ * sign-off on GitHub, "Co-authored-by: …", "Approved-by: …" of Bitbucket, "Reviewed-by: …" of a template of GitLab.
+ * Only one whose name ends with "-by": a title can have the form of a trailer too, like "fix: close the redirect" or
+ * "SHOP-12: prices in kyat", which git itself reads as one.
+ */
+const BY_TRAILER = /^[a-z0-9-]*-by\s*:/i
 /** What a commit without a message is called among what came to main. */
 const NO_MESSAGE = '(no message)'
 
@@ -2042,9 +2049,10 @@ async function behindBetween(
 /**
  * What commits along main brought: each its subject. A merge of a pull request with GitHub's own message, "Merge pull
  * request #16 from me/fix-redirect", has the title of the pull request on its next line, which comes with its number
- * instead; the same goes for Bitbucket's own message and for GitLab's, whose merge request is "!16". Any other merge
- * says what it brought in its subject, like the title of the pull request where a repository chose that, and its next
- * lines may be a description.
+ * instead; the same goes for Bitbucket's own message and for GitLab's, whose merge request is "!16". Where such a
+ * message has no title, like one that is only who signed it off, a pull request of GitHub is called by its branch, with
+ * its number, and the others say their subject. Any other merge says what it brought in its subject, like the title of
+ * the pull request where a repository chose that, and its next lines may be a description.
  */
 async function titlesOf(path: string, commits: string[]): Promise<string[]> {
   if (commits.length === 0) return []
@@ -2058,16 +2066,46 @@ async function titlesOf(path: string, commits: string[]): Promise<string[]> {
   }
   return commits.map((hash) => {
     const { subject = '', body = [] } = messages.get(hash) ?? {}
-    const lines = body.map((line) => line.trim()).filter(Boolean)
     // Only GitLab's own message names its merge request: a merge by hand has the same subject.
     const request = GITLAB_MERGE.test(subject)
-      ? lines.flatMap((line) => GITLAB_REQUEST.exec(line)?.[1] ?? []).at(-1)
+      ? body.flatMap((line) => GITLAB_REQUEST.exec(line.trim())?.[1] ?? []).at(-1)
       : undefined
-    const pull = PULL_MERGE.exec(subject)?.[1] ?? BITBUCKET_MERGE.exec(subject)?.[1] ?? request
-    const title = lines.find((line) => !request || !GITLAB_REQUEST.test(line))
-    if (pull && title) return `${title} (${pull})`
-    return subject.trim() || NO_MESSAGE
+    const github = PULL_MERGE.exec(subject)?.[1]
+    const pull = github ?? BITBUCKET_MERGE.exec(subject)?.[1] ?? request
+    if (!pull) return subject.trim() || NO_MESSAGE
+    const title = titleIn(body.filter((line) => !request || !GITLAB_REQUEST.test(line.trim())))
+    if (title) return `${title} (${pull})`
+    const branch = github ? pullBranch(subject) : null
+    return branch ? `${branch} (${pull})` : subject.trim() || NO_MESSAGE
   })
+}
+
+/**
+ * The title in what follows the subject of a host's own message of a merge: its first line that says what came. Not a
+ * line of its last paragraph that says who, see `BY_TRAILER`, nor the next lines of that one, which begin with a space
+ * and go on with it. `undefined` when it has no such line: nothing, or only who signed it off, approved it or wrote it.
+ */
+function titleIn(body: string[]): string | undefined {
+  let end = body.length
+  while (end > 0 && !body[end - 1]?.trim()) end--
+  let last = end
+  while (last > 0 && body[last - 1]?.trim()) last--
+  let who = false
+  for (const [index, line] of body.slice(0, end).entries()) {
+    if (!line.trim()) continue
+    who = index >= last && (BY_TRAILER.test(line) || (who && /^\s/.test(line)))
+    if (!who) return line.trim()
+  }
+  return undefined
+}
+
+/**
+ * The branch of a pull request in GitHub's own message of its merge, "… from me/fix-redirect": what is after its last
+ * slash, so without its owner. `null` when the message does not end with one.
+ */
+function pullBranch(subject: string): string | null {
+  const from = subject.trim().replace(PULL_MERGE, '')
+  return /\s/.test(from) ? null : from.split('/').at(-1) || null
 }
 
 /**

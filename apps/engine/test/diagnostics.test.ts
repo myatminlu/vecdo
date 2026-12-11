@@ -976,6 +976,171 @@ test('what the re-check of c97ca60 found goes: passwords of words, emails in pat
   expect(inJson.env).toEqual([{ name: 'DB_PASSWORD', value: '[hidden key]' }])
 })
 
+test('what the check of 910402d found goes: a pair with fields between, what says it is sensitive, pw in a link, set lines', () => {
+  // The secret of az keyvault secret show, whose "tags": {} stands between the name and the value, and an output of
+  // Terraform, which says of its value that it is a secret, whatever its name: on one line and as the two print them.
+  const vault = {
+    attributes: { enabled: true },
+    contentType: null,
+    id: 'https://kv.vault.azure.net/secrets/db-password/0a1b',
+    name: 'db-password',
+    tags: {},
+    value: 'Hunter2Hunter2',
+  }
+  const outputs = {
+    admin_login: { sensitive: true, type: 'string', value: 'Hunter2Hunter2' },
+    region: { sensitive: false, type: 'string', value: 'eu-west-1' },
+    port: { sensitive: false, type: 'number', value: 5432 },
+  }
+  const gone: [line: string, secret: string][] = [
+    ['{"name":"db-password","tags":{},"value":"Hunter2Hunter2"}', 'Hunter2Hunter2'],
+    ['{"name":"db-password","tags":{"env":"prod"},"contentType":null,"value":"Hunter2Hunter2"}', 'Hunter2Hunter2'],
+    ['{"Name":"db-password","Labels":["a","b"],"Version":3,"Value":"Hunter2Hunter2"}', 'Hunter2Hunter2'],
+    [JSON.stringify(vault), 'Hunter2Hunter2'],
+    [JSON.stringify(vault, null, 2), 'Hunter2Hunter2'],
+    [JSON.stringify(JSON.stringify(vault)), 'Hunter2Hunter2'],
+    // In JSON within JSON too, with texts between the name and the value.
+    [
+      String.raw`{\"name\":\"db-password\",\"contentType\":\"text/plain\",\"enabled\":true,\"tags\":{},\"value\":\"Hunter2Hunter2\"}`,
+      'Hunter2Hunter2',
+    ],
+    [JSON.stringify(outputs), 'Hunter2Hunter2'],
+    [JSON.stringify(outputs, null, 2), 'Hunter2Hunter2'],
+    [JSON.stringify(JSON.stringify(outputs)), 'Hunter2Hunter2'],
+    // A password in a link under a short name.
+    ['GET /login?user=admin&pw=Hunter2Hunter2', 'Hunter2Hunter2'],
+    ['https://staging.example.com/cb?next=/home&pw=Hunter2Hunter2#top', 'Hunter2Hunter2'],
+    // A line that sets a name to a value with a comma or a semicolon: after the set of cmd.exe, with a name in small
+    // letters, with spaces around the =, and in an INI file.
+    ['set DB_PASSWORD=pa,ss99word', 'ss99word'],
+    ['db_password=pa,ss99word', 'ss99word'],
+    ['SET db_password=pa,ss99word', 'ss99word'],
+    ['DB_PASSWORD = pa,ss99word', 'ss99word'],
+    ['[client]\nuser = root\npassword = pa;ss99word\n', 'ss99word'],
+    ['      - api_token=abc,def456ghi', 'def456ghi'],
+    // Words with dots after the key of a properties file, and after a name of two words.
+    ['spring.datasource.password=correct.horse.battery', 'correct.horse.battery'],
+    ['     4\tdb.password=correct.horse.battery', 'correct.horse.battery'],
+    ['client secret = correct.horse.battery', 'correct.horse.battery'],
+  ]
+  for (const [line, secret] of gone) expect(redacted(line, [], FRIEND), line).not.toContain(secret)
+  // And as a line of JSON of a CLI, in which only the value goes.
+  const parsed = JSON.parse(inTheFile(JSON.stringify({ type: 'x', secret: vault, outputs })))
+  expect(parsed.secret).toMatchObject({ name: 'db-password', tags: {}, value: '[hidden key]' })
+  expect(parsed.outputs).toEqual({ ...outputs, admin_login: { ...outputs.admin_login, value: '[hidden key]' } })
+
+  // Only the value goes, and what stands around it stays as it was written.
+  const shown: [string, string][] = [
+    [
+      '{"name":"db-password","tags":{},"value":"Hunter2Hunter2"}',
+      '{"name":"db-password","tags":{},"value":"[hidden key]"}',
+    ],
+    [
+      String.raw`{\"name\":\"db-password\",\"tags\":{},\"value\":\"Hunter2Hunter2\"}`,
+      String.raw`{\"name\":\"db-password\",\"tags\":{},\"value\":\"[hidden key]\"}`,
+    ],
+    [
+      '{"admin_login":{"sensitive":true,"type":"string","value":"Hunter2Hunter2"}}',
+      '{"admin_login":{"sensitive":true,"type":"string","value":"[hidden key]"}}',
+    ],
+    ['GET /login?user=admin&pw=Hunter2Hunter2', 'GET /login?user=admin&pw=[hidden key]'],
+    ['set DB_PASSWORD=pa,ss99word', 'set DB_PASSWORD=[hidden password]'],
+    ['db_password=pa,ss99word\nport=5432', 'db_password=[hidden key]\nport=5432'],
+  ]
+  for (const [line, hidden] of shown) expect(redacted(line, [], FRIEND), line).toBe(hidden)
+
+  // What only looks like these stays: a pair and an output without a secret, a short word in a link, a tag and a list
+  // of schemes with a comma, an argument with a comma after it, and a property that code assigns.
+  const same = [
+    '{"name":"region","tags":{},"value":"eu-west-1"}',
+    '{"region":{"sensitive":false,"type":"string","value":"eu-west-1"}}',
+    '{"port":{"sensitive":false,"type":"number","value":5432}}',
+    'https://x.dev/cb?pw=1&next=/home',
+    'Key=team,Value=web',
+    'auth=basic,digest',
+    'this.password=req.body.password',
+    '    self.token=response.data.token',
+    'user.password = req.body.password',
+    'if (user.password=req.body.password) {',
+  ]
+  for (const line of same) expect(redacted(line, [], FRIEND), line).toBe(line)
+  expect(redacted('connect(host=h, password=pw, port=p)', [], FRIEND)).toContain(', port=p)')
+})
+
+test('an answer that is a server or a file is no password, and a password goes with the \\ of a shell before its signs', () => {
+  // One word about a login that has a digit, as a password does, but names a server or a file: it stays in the file.
+  const kept: [question: string, answer: string, said: string][] = [
+    ['Which URL should the login callback use?', 'localhost:3000', 'Server listening on http://localhost:3000'],
+    ['Which host has the login page?', 'staging-02.example.com', 'curl https://staging-02.example.com/login'],
+    ['Which host has the login page?', 'db-2.internal', 'psql -h db-2.internal app'],
+    ['Which file has the login form?', 'login2.ts', 'Read src/login2.ts'],
+    ['Which file has the login form?', 'src/login2.ts', 'Read src/login2.ts'],
+    ['Which file holds the credentials?', 'config/secrets2.yml', 'cat config/secrets2.yml'],
+  ]
+  for (const [title, answer, said] of kept) {
+    const told = secretAnswers([answered('question', title, ['Ask me later'], answer)])
+    expect(told.answers, title).toEqual([answer])
+    expect(redacted(said, [], { ...FRIEND, ...told }), answer).toBe(said)
+  }
+  // The answer to a question for the password itself goes, whatever it looks like, and so does a password with dots.
+  const gone: [question: string, answer: string, said: string, shown: string][] = [
+    [
+      'What is the password of the test user?',
+      'localhost:3000',
+      'login admin localhost:3000 now',
+      'login admin [hidden answer] now',
+    ],
+    [
+      'What is the password of the test user?',
+      'Pa55.word',
+      'login admin Pa55.word now',
+      'login admin [hidden answer] now',
+    ],
+    [
+      'What are the login credentials for staging?',
+      'admin / Pa55.word.com',
+      'curl -u admin:Pa55.word.com https://x.dev',
+      'curl -u admin:[hidden answer] https://x.dev',
+    ],
+    // A login whose password looks like a file goes as the two together.
+    [
+      'What are the login credentials for staging?',
+      'admin / hunter2.ts',
+      'curl -u admin:hunter2.ts https://x.dev',
+      'curl -u [hidden answer] https://x.dev',
+    ],
+    // As a shell takes a password of words or with signs: a \ before each space and sign, also in JSON, where it is two.
+    [
+      'What is the passphrase of the key?',
+      'correct horse battery staple',
+      String.raw`echo correct\ horse\ battery\ staple | ssh-add -`,
+      'echo [hidden answer] | ssh-add -',
+    ],
+    [
+      'What is the passphrase of the key?',
+      'correct horse battery staple',
+      JSON.stringify({ command: String.raw`echo correct\ horse\ battery\ staple | ssh-add -` }),
+      '{"command":"echo [hidden answer] | ssh-add -"}',
+    ],
+    [
+      'What is the password of the test user?',
+      'Pa$$ word!9',
+      String.raw`node login.js admin Pa\$\$\ word\!9 --once`,
+      'node login.js admin [hidden answer] --once',
+    ],
+    [
+      'What is the password of the test user?',
+      'Pa$$ word!9',
+      'login admin "Pa$$ word!9"',
+      'login admin "[hidden answer]"',
+    ],
+  ]
+  for (const [title, answer, said, shown] of gone) {
+    const told = secretAnswers([answered('question', title, ['Ask me later'], answer)])
+    expect(redacted(said, [], { ...FRIEND, ...told }), `${answer} in ${said}`).toBe(shown)
+  }
+})
+
 const PERMISSION = ['Allow', 'Allow for this task', 'Always allow in this project', "Don't allow"]
 const answered = (
   category: Decision['category'],
@@ -1077,6 +1242,33 @@ test('of the answers, those about a secret count, and of these only what looks l
   expect(redacted('Signed in with the password, not with a token', [], who)).toBe(
     'Signed in with the password, not with a token',
   )
+})
+
+test('a code with letters counts as one that was sent unless every code of its question is that of an error or the like', () => {
+  const codes: [question: string, answer: string, sent: boolean][] = [
+    ['What is the code you received by email?', 'X7K9P2', true],
+    // A question that names another code too, and the names that a card reader or a bank gives to what it sends.
+    ['The build failed with exit code 1. What is the code you received by email?', 'X7K9P2', true],
+    ['What is the response code from the SMS?', 'AB12CD', true],
+    ['What is the result code shown in the authenticator?', 'K9P2X7', true],
+    ['What is the source code access code?', 'ZX81QW', true],
+    // What the file needs.
+    ['Which error code does the build show?', 'TS2345', false],
+    ['Which exit code should the script return on failure?', 'E2BIG1', false],
+    ['What is the HTTP status code of the error page?', 'HTTP404', false],
+    ['Which country code should the phone field use?', 'MM95', false],
+    ['Which language code should the docs use?', 'MY1', false],
+    ['What is the error code and the status code?', 'E1234', false],
+  ]
+  for (const [question, answer, sent] of codes) {
+    const told = secretAnswers([answered('question', question, [], answer)])
+    expect(told.passwords, question).toEqual(sent ? [answer] : [])
+    expect(told.ids.length, question).toBe(sent ? 1 : 0)
+    const said = `The agent tried ${answer} again`
+    expect(redacted(said, [], { ...FRIEND, ...told }), question).toBe(
+      sent ? 'The agent tried [hidden answer] again' : said,
+    )
+  }
 })
 
 test('an answer hides its password however it was written, and never the common words of the file', () => {
@@ -1251,6 +1443,10 @@ test('an answer about a secret goes wherever the agent or a CLI repeats it, what
     ['xoxbsecretword', 'xoxbsecretword'],
     ['admin / sunshine', 'sunshine'],
     ["Don't, use sunshinedaisy instead", 'sunshinedaisy'],
+    // A login shorter than any phrase that is hidden as it was written: no words of the file look like it.
+    ['sa / pass', 'sa / pass'],
+    ['pi / rasp', 'pi / rasp'],
+    ['sa:pass', 'sa:pass'],
   ]
   for (const [answer, secret] of answers) {
     for (const line of repeated(answer)) {
@@ -1271,6 +1467,31 @@ test('an answer about a secret goes wherever the agent or a CLI repeats it, what
   expect(redacted('node scripts/login.js admin sunshine', [], short)).toBe('node scripts/login.js [hidden answer]')
   expect(redacted('The sunshine theme of the admin page is done', [], short)).toBe(
     'The sunshine theme of the admin page is done',
+  )
+  // The same when the second part only stands for a password, which may be the real one, like changeme, and when the
+  // question itself names it: alone it is a word of the file, together with the first part it is the login.
+  const weak = { ...FRIEND, answers: ['admin / changeme'] }
+  expect(redacted('curl -u admin:changeme https://staging.example.com', [], weak)).toBe(
+    'curl -u [hidden answer] https://staging.example.com',
+  )
+  expect(redacted('node scripts/login.js admin changeme', [], weak)).toBe('node scripts/login.js [hidden answer]')
+  expect(redacted('Set it to changeme in the example, the admin page says so', [], weak)).toBe(
+    'Set it to changeme in the example, the admin page says so',
+  )
+  const named = secretAnswers([
+    answered(
+      'question',
+      'The README says the staging login is admin / sunshinedaisy. Is that still right?',
+      ['Ask me later'],
+      'admin / sunshinedaisy',
+    ),
+  ])
+  expect(named.plain.get('admin / sunshinedaisy')).toEqual(['admin', 'sunshinedaisy'])
+  expect(redacted('node scripts/login.js admin sunshinedaisy', [], { ...FRIEND, ...named })).toBe(
+    'node scripts/login.js [hidden answer]',
+  )
+  expect(redacted('curl -u admin:sunshinedaisy https://staging.example.com', [], { ...FRIEND, ...named })).toBe(
+    'curl -u [hidden answer] https://staging.example.com',
   )
 
   // What a login only has in common with the file stays: the second word of two ways to sign in, a name, a word of the
@@ -1326,4 +1547,36 @@ test('long runs of spaces take no time, since no pattern looks at them twice', (
     redacted(text, [], who)
     expect(performance.now() - started, JSON.stringify(text.slice(0, 12))).toBeLessThan(limit)
   }
+})
+
+test('a pair in JSON within JSON takes no time, however many fields follow its name', () => {
+  const who = { home: '/home/me', user: 'me' }
+  // A text of JSON within JSON can end at each later \" too. Every field between the name and the value is taken once,
+  // as it first ends: trying every way to split them took 27 s for 64 fields, in 794 signs.
+  const fields = (count: number) => String.raw`{\"name\":\"db_password\"${String.raw`,\"f\":\"x\"`.repeat(count)}}`
+  const swallowed = (count: number) =>
+    String.raw`{\"name\":\"db_password\",\"f\":\"${String.raw`\",\"f\":\"`.repeat(count)}x\"}`
+  // What kubectl get configmap -o json prints for a config.json with a name and many settings, as the result of a tool
+  // in the line of a CLI and as a line of a log: 38 settings took 1.5 s, and four more doubled it.
+  const settings = Array.from({ length: 300 }, (_, n) => [`setting${n}`, `v${n}`])
+  const config = JSON.stringify(Object.fromEntries([['name', 'billing-api'], ...settings]))
+  const map = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'billing' }, data: { 'config.json': config } }
+  const printed = JSON.stringify(map, null, 2)
+  const result = { type: 'user', message: { content: [{ type: 'tool_result', content: printed, is_error: false }] } }
+  const hide = (text: string) => redacted(text, [], who)
+  const runs: [what: string, run: () => string][] = [
+    ['64 fields', () => hide(fields(64))],
+    ['4 000 fields', () => hide(fields(4_000))],
+    ['64 fields in one text', () => hide(swallowed(64))],
+    ['4 000 fields in one text', () => hide(swallowed(4_000))],
+    ['a ConfigMap in a log', () => hide(printed)],
+    ['a ConfigMap as the result of a tool', () => hide(cleanedLine(JSON.stringify(result), hide))],
+  ]
+  for (const [what, run] of runs) {
+    const started = performance.now()
+    run()
+    expect(performance.now() - started, what).toBeLessThan(2_000)
+  }
+  // Nothing of it is a secret, so it stays.
+  expect(hide(printed)).toBe(printed)
 })
