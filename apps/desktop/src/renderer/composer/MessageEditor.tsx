@@ -120,7 +120,7 @@ export function MessageEditor({
   onParts: (parts: Part[], range: Range | null) => void
   /** A click on a chip, for its menu. */
   onChip: (chip: Chip, element: HTMLElement) => void
-  /** Words that were pasted, after they went in, like a password that may be kept as a secret instead. */
+  /** Words that were pasted, after they went in and as they went in, like a password that may be kept as a secret. */
   onWords?: (words: string) => void
   /** The key that focuses it, like ⌘L, for the list of keys. */
   shortcut?: string
@@ -266,7 +266,8 @@ export function MessageEditor({
       else files.push(file)
     }
     if (files.length > 0 || folders.length > 0) return onAdd({ files, folders }, range)
-    const words = withoutSigns(data.getData('text/plain'))
+    // With the line breaks of the box, so that what is found in these words is found in the message again.
+    const words = oneLineBreak(withoutSigns(data.getData('text/plain')))
     if (!words) return
     insert([words], range)
     onWords?.(words)
