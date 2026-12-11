@@ -1,9 +1,9 @@
-import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync,
-  copyFileSync,
+  constants,
   existsSync,
+  fstatSync,
   globSync,
   lstatSync,
   mkdirSync,
@@ -13,7 +13,7 @@ import {
   rmSync,
   statSync,
 } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
@@ -43,6 +43,7 @@ import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
+import { copyOwn, makeOwnFolder } from '../own-files.ts'
 import { inPowerShell, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
@@ -68,6 +69,13 @@ interface Options {
   historyDir: string
   /** Where the folders are made that show the skills to Claude. */
   linkDir: string
+  /**
+   * An empty folder of the engine, in its data folder, where Claude Code starts for the check of a login and of the
+   * sign-ins of servers, outside the guard. Claude Code runs the hooks and helpers of the settings of the project of the
+   * folder it starts in, also in one it never trusted: in a folder that agents may write, like the temporary one, an
+   * agent could put settings there that the next check runs as the user (H1, the review of 2026-12-11).
+   */
+  checkDir: string
   /** The CLI to start. Found automatically when empty. */
   command?: string[]
 }
@@ -78,6 +86,20 @@ const CHECK_TIMEOUT_MS = 20_000
 /** How long Claude may take to connect to the servers whose sign-in is asked about, and how often it is asked. */
 const SIGN_IN_CHECK_MS = 30_000
 const STATUS_EVERY_MS = 500
+/** How long the sign-in to a server may wait for the user in the browser, like the CLI's own sign-in. */
+const SIGN_IN_MS = 5 * 60_000
+/** How often a sign-in that waits for the browser asks whether the server is connected now. */
+const SIGN_IN_STATUS_EVERY_MS = 1_000
+/**
+ * The tools that Claude gives the agent for each server that needs a sign-in. They would sign in inside the data guard,
+ * which keeps the keychain closed, and macOS then shows "Keychain Not Found". `sign_in` of the hub signs in outside it.
+ */
+const SIGN_IN_TOOLS = ['authenticate', 'complete_authentication']
+/** What the CLI says on stderr when it could not use the keychain. */
+const KEYCHAIN = /keychain/i
+/** What the user is told then, in plain words, since macOS may show a dialog of its own. */
+export const KEYCHAIN_CLOSED =
+  'Claude Code tried to save a sign-in in the keychain from inside the data guard, which keeps the keychain closed. If macOS just showed "Keychain Not Found", that was all: nothing else touched your Mac, and nothing was saved. Sign-ins run outside the guard, from the card in this chat or in Settings › MCP and skills.'
 /** How often a running Claude is asked whether a server it connects to again is there, every `STATUS_EVERY_MS`. */
 const RECONNECT_TRIES = 40
 /** How long a question of ours to a running Claude may wait for its answer. */
@@ -138,8 +160,7 @@ export class ClaudeAdapter implements AgentAdapter {
         // Every account has to behave the same, so its own settings, skills and servers are left out. The hub and the
         // skills of Vecdo take their place.
         ...['--setting-sources', 'project', '--strict-mcp-config'],
-        // Git Bash does not run in the guard of Windows: there its commands go through the PowerShell tool.
-        ...(ON_WINDOWS && (!input.unguarded || input.readOnly) ? ['--disallowedTools', 'Bash'] : []),
+        ...disallowedTools(input),
         ...(input.hub || input.direct.length > 0 ? ['--mcp-config', JSON.stringify(mcpConfig(input))] : []),
         ...showSkills(this.#options.linkDir, input.skills).flatMap((folder) => ['--add-dir', folder]),
       ]
@@ -209,9 +230,9 @@ export class ClaudeAdapter implements AgentAdapter {
       '-p',
       ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
-      ...['--settings', JSON.stringify({ ...SAFE, ...keySetting(keyCommand) })],
+      ...['--settings', JSON.stringify({ ...SAFE, ...CHECKING, ...keySetting(keyCommand) })],
     ]
-    const process = new AgentProcess(command, { cwd: tmpdir(), env: env(account) })
+    const process = new AgentProcess(command, { cwd: this.#checkFolder(), env: env(account) })
     const timer = setTimeout(() => process.kill(), CHECK_TIMEOUT_MS)
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
     const answers = new Map<string, any>()
@@ -236,20 +257,55 @@ export class ClaudeAdapter implements AgentAdapter {
 
   /**
    * Claude's own sign-in to a server it connects to itself, like Figma, which keeps the token in Claude's keychain, where
-   * Vecdo never sees it. Claude signs in only to a server of its settings, so it is added there first when it is missing,
-   * which the first login of a computer often has already.
+   * Vecdo never sees it. `claude mcp login` wants a terminal ("this isn't an interactive terminal", 2.1.340), so a session
+   * of the login without one starts it (`mcp_authenticate`): Claude registers itself with the server, listens for the
+   * browser on this computer, and gives the address of the page, which Vecdo opens. It is done when the server is
+   * connected in that session. It runs outside the data guard, which keeps the keychain closed; the sessions of tasks only
+   * connect again afterwards.
    */
-  async mcpLogin(account: Account, { name, url }: DirectServer, signal?: AbortSignal): Promise<void> {
-    const [cli = '', ...first] = this.#command()
-    const run = (args: string[]) =>
-      new Promise<boolean>((resolve) =>
-        execFile(cli, [...first, ...args], { env: env(account), timeout: CHECK_TIMEOUT_MS }, (error) =>
-          resolve(!error),
-        ),
-      )
-    if (!(await run(['mcp', 'get', name])))
-      await run(['mcp', 'add', '--scope', 'user', '--transport', 'http', name, url])
-    await runLogin([...this.#command(), 'mcp', 'login', name], env(account), signal)
+  async mcpLogin(
+    account: Account,
+    server: DirectServer,
+    signal?: AbortSignal,
+    open?: (url: string) => Promise<void>,
+  ): Promise<void> {
+    signal?.throwIfAborted()
+    const process = this.#serversSession(account, [server])
+    const inbox = new Inbox()
+    const reading = (async () => {
+      for await (const line of process.lines) inbox.answered(line)
+      inbox.ended(process.stderr.trim() || 'Claude ended')
+    })()
+    let late = false
+    const timer = setTimeout(() => {
+      late = true
+      process.kill()
+    }, SIGN_IN_MS)
+    const stop = () => process.kill()
+    signal?.addEventListener('abort', stop, { once: true })
+    const connected = async () => {
+      const row = serverRow((await inbox.request(process, { subtype: 'mcp_status' })).mcpServers, server.name)
+      if (row?.status === 'failed') throw new Error(typeof row.error === 'string' ? row.error : 'It did not connect')
+      return row?.status === 'connected'
+    }
+    try {
+      const started = await inbox
+        .request(process, { subtype: 'mcp_authenticate', serverName: server.name })
+        .catch(async (error: unknown) => {
+          if (await connected().catch(() => false)) return { requiresUserAction: false } // signed in already
+          throw error
+        })
+      if (typeof started.authUrl === 'string' && started.requiresUserAction !== false) await open?.(started.authUrl)
+      while (!(await connected())) await sleep(SIGN_IN_STATUS_EVERY_MS)
+    } catch (error) {
+      if (late) throw new Error('The sign-in was not finished within 5 minutes')
+      throw error
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', stop)
+      process.kill()
+      await reading.catch(() => {})
+    }
   }
 
   /**
@@ -257,15 +313,7 @@ export class ClaudeAdapter implements AgentAdapter {
    * with the settings of a turn. Nothing is sent to a model.
    */
   async mcpSignedIn(account: Account, servers: DirectServer[]): Promise<Record<string, boolean | null>> {
-    const config = mcpConfig({ hub: null, direct: servers })
-    const command = [
-      ...this.#command(),
-      '-p',
-      ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
-      ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
-      ...['--settings', JSON.stringify(SAFE), '--mcp-config', JSON.stringify(config)],
-    ]
-    const process = new AgentProcess(command, { cwd: tmpdir(), env: env(account) })
+    const process = this.#serversSession(account, servers)
     const timer = setTimeout(() => process.kill(), SIGN_IN_CHECK_MS)
     const ask = () =>
       process.send({ type: 'control_request', request_id: 'mcp_status', request: { subtype: 'mcp_status' } })
@@ -286,6 +334,37 @@ export class ClaudeAdapter implements AgentAdapter {
       process.kill()
     }
     return said
+  }
+
+  /**
+   * A session of the login with these servers and no others, as in a turn, outside the data guard. It only answers
+   * questions about them, and sends nothing to a model.
+   */
+  #serversSession(account: Account, servers: DirectServer[]): AgentProcess {
+    const config = mcpConfig({ hub: null, direct: servers })
+    const command = [
+      ...this.#command(),
+      '-p',
+      ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
+      ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
+      ...['--settings', JSON.stringify({ ...SAFE, ...CHECKING }), '--mcp-config', JSON.stringify(config)],
+    ]
+    return new AgentProcess(command, { cwd: this.#checkFolder(), env: env(account) })
+  }
+
+  /**
+   * The folder where Claude Code starts outside the guard (`checkDir`), as the engine made it, never through a link, and
+   * without settings of a project in it, whose helpers, like apiKeyHelper, Claude Code would run there. Neither the engine
+   * nor anything in the guard puts any there (`keepData`).
+   */
+  #checkFolder(): string {
+    const folder = this.#options.checkDir
+    if (!makeOwnFolder(folder, dirname(folder), { heal: true })) throw new Error(`${folder} could not be made`)
+    const settings = join(folder, '.claude')
+    if (lstatSync(settings, { throwIfNoEntry: false })) {
+      throw new Error(`${settings} is there, but Vecdo never puts settings there. Remove it, then check again.`)
+    }
+    return folder
   }
 
   /** The skills of the login, and those of the plugins the user has turned on, each in the version that is installed. */
@@ -314,6 +393,11 @@ export class ClaudeAdapter implements AgentAdapter {
 
   useCli(path: string | null): void {
     this.#chosen = path
+  }
+
+  /** What would start programs later in the user's own Claude Code, in the folder of its first login (`CLAUDE_SETTINGS`). */
+  userSettings(): string[] {
+    return claudeSettings({ home: null })
   }
 
   /** The conversations in the folder of the login. Each is a file of its own, below a name made from its folder. */
@@ -358,9 +442,16 @@ export class ClaudeAdapter implements AgentAdapter {
   /** Claude finds a conversation below the name of the folder it works in, which is shared by all accounts. */
   adopt(chat: CliChat, cwd: string): void {
     if (!chat.file) throw new Error('This conversation has no file')
-    const shared = join(this.#options.historyDir, 'claude', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
-    mkdirSync(shared, { recursive: true, mode: 0o700 })
-    copyFileSync(chat.file, join(shared, `${chat.sessionId}.jsonl`))
+    const root = this.#options.historyDir
+    const shared = join(root, 'claude', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
+    // Agents may write both folders: only the file itself, never what a link in its place leads to, like the key of the
+    // engine, never into what one leads to, and never waiting for a pipe.
+    mkdirSync(root, { recursive: true, mode: 0o700 })
+    if (!makeOwnFolder(shared, root, { heal: true })) throw new Error(`${shared} could not be made`)
+    const copy = join(shared, `${chat.sessionId}.jsonl`)
+    if (!copyOwn(chat.file, copy, { limit: 1024 * 1024 * 1024, toRoot: root })) {
+      throw new Error('This conversation is no file of its own any more')
+    }
   }
 
   #command(): string[] {
@@ -377,10 +468,11 @@ const TITLE_LENGTH = 100
 /** The folder, the title and whether it belongs to an agent that Claude started, from the start of a conversation. */
 function readStart(file: string): { cwd: string | null; title: string; isSidechain: boolean } {
   const buffer = Buffer.alloc(START_BYTES)
-  const handle = openSync(file, 'r')
+  // Never waiting for a pipe in its place, which an agent of the login may have put there.
+  const handle = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
   let length = 0
   try {
-    length = readSync(handle, buffer, 0, START_BYTES, 0)
+    if (fstatSync(handle).isFile()) length = readSync(handle, buffer, 0, START_BYTES, 0)
   } finally {
     closeSync(handle)
   }
@@ -424,6 +516,14 @@ const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
  * settings of the repository still count, so only trusted repositories belong in Vecdo, as in Claude Code itself.
  */
 const SAFE = { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } }
+
+/**
+ * A check runs no hooks and no status line of other settings. That is all this does: their helpers, like apiKeyHelper or
+ * awsAuthRefresh, would still run. Settings of agents stay out of a check through its folder (`checkDir`), the only one
+ * from which it takes the settings of a project, in the data folder of the engine, where nothing in the guard may write
+ * (`keepData`), and which the engine refuses with settings in it (the review of 2026-12-11).
+ */
+const CHECKING = { disableAllHooks: true }
 
 /**
  * Commits and pull requests are the user's, under their own git name: without the trailer and the line of Claude Code.
@@ -499,16 +599,23 @@ export class Inbox {
   /** After the end, a message would come too late. */
   closed = false
   /** Our own questions to the CLI that wait for its answer, by their id. */
-  readonly #asked = new Map<string, (response: Json | null) => void>()
+  readonly #asked = new Map<string, (answer: { response: Json } | { error: string }) => void>()
 
-  /** Asks the running CLI something, like the status of its servers. `null` when it does not answer in time. */
+  /** Asks the running CLI something, like the status of its servers. `null` when it refuses or does not answer in time. */
   ask(process: AgentProcess, request: Json): Promise<Json | null> {
+    return this.request(process, request).catch(() => null)
+  }
+
+  /** Asks the running CLI something. Fails with its own words when it refuses, ends, or does not answer in time. */
+  request(process: AgentProcess, request: Json): Promise<Json> {
+    // A CLI that has ended answers nothing, like after the user skipped a sign-in: no waiting for its answer.
+    if (this.#gone !== null) return Promise.reject(new Error(this.#gone))
     const id = randomUUID()
-    return new Promise((resolve) => {
-      this.#asked.set(id, resolve)
+    return new Promise((resolve, reject) => {
+      this.#asked.set(id, (answer) => ('error' in answer ? reject(new Error(answer.error)) : resolve(answer.response)))
       process.send({ type: 'control_request', request_id: id, request })
       setTimeout(() => {
-        if (this.#asked.delete(id)) resolve(null)
+        if (this.#asked.delete(id)) reject(new Error('Claude did not answer'))
       }, ASK_TIMEOUT_MS).unref()
     })
   }
@@ -520,8 +627,24 @@ export class Inbox {
     const resolve = this.#asked.get(response?.request_id)
     if (!resolve) return false
     this.#asked.delete(response.request_id)
-    resolve(response.subtype === 'error' ? null : (response.response ?? {}))
+    resolve(
+      response.subtype === 'error'
+        ? { error: String(response.error ?? 'Claude refused it') }
+        : { response: response.response ?? {} },
+    )
     return true
+  }
+
+  /** Why the CLI ended, once it has. */
+  #gone: string | null = null
+
+  /** The CLI has ended: what it was asked, and what it is asked after this, gets no answer any more. */
+  ended(why: string): void {
+    this.#gone = why
+    for (const [id, resolve] of this.#asked) {
+      this.#asked.delete(id)
+      resolve({ error: why })
+    }
   }
   /** Older versions of the CLI say nothing about the queue. */
   #reports = false
@@ -677,7 +800,16 @@ async function* follow(
   const usage = new UsageMeter(fresh)
   // A reviewer or the Decider only looks: what it left running ends with it.
   const background = new Background(!input.readOnly)
+  // When the CLI said on stderr that it could not use the keychain: right after macOS shows its own dialog about it, or
+  // before. A login that could not be renewed is renewed outside the guard, and the runner says so itself.
+  let keychain = false
+  const keychainNotice = (): AgentEvent[] => {
+    if (keychain || !KEYCHAIN.test(process.stderr)) return []
+    keychain = true
+    return [{ type: 'notice', text: KEYCHAIN_CLOSED }]
+  }
   for await (const line of process.lines) {
+    yield* keychainNotice()
     if (!line.includes('"type":"stream_event"')) input.log(line) // the full text follows in one piece
     if (line.startsWith('{"type":"system"')) heardSignIns(line, input)
     if (inbox.answered(line)) continue
@@ -719,6 +851,7 @@ async function* follow(
         yield* background.ended()
         // The conversation has to be completely on disk before another turn can continue it.
         await process.finish()
+        yield* keychainNotice()
         yield event
         return
       }
@@ -827,7 +960,14 @@ async function answerRequest({ request_id, request }: ControlRequest, { ask, per
   } else {
     // A tool of a server it connects to itself: those that only read run, the others ask, like the hub's.
     const [, server, tool] = /^mcp__(.+?)__(.+)$/.exec(tool_name) ?? []
-    if (server && tool && direct.some(({ name }) => name === server) && !onlyReads(tool)) {
+    const isDirect = server !== undefined && direct.some(({ name }) => name === server)
+    if (isDirect && tool && SIGN_IN_TOOLS.includes(tool)) {
+      // Left out of the turn already. Inside the data guard it could not save the sign-in.
+      response = {
+        behavior: 'deny',
+        message: `Sign in to ${server} with sign_in of ${HUB_NAME} instead: Vecdo runs the sign-in outside the data guard.`,
+      }
+    } else if (isDirect && tool && !onlyReads(tool)) {
       const permission = await useTool(server, tool, input)
       if (!permission.allowed) response = { behavior: 'deny', message: permission.message }
     }
@@ -952,6 +1092,23 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
 
 const LOGIN_PROBLEM = /Failed to refresh OAuth token|not logged in|please run \/login|claude auth login/i
 
+/**
+ * The tools a turn leaves out: Git Bash in the guard of Windows, whose commands go through the PowerShell tool there, and
+ * Claude's own sign-in tools of the servers it connects to itself (`SIGN_IN_TOOLS`).
+ */
+function disallowedTools(input: TurnInput): string[] {
+  const tools = [
+    ...(ON_WINDOWS && (!input.unguarded || input.readOnly) ? ['Bash'] : []),
+    ...input.direct.flatMap(({ name }) => SIGN_IN_TOOLS.map((tool) => `mcp__${name}__${tool}`)),
+  ]
+  return tools.length > 0 ? ['--disallowedTools', tools.join(',')] : []
+}
+
+/** What Claude says of one server in `mcp_status`. */
+function serverRow(rows: unknown, name: string): { status?: unknown; error?: unknown } | undefined {
+  return Array.isArray(rows) ? rows.find((row) => row && typeof row === 'object' && row.name === name) : undefined
+}
+
 /** What the context window holds after a request: what it sent, also from the cache, and got back. */
 // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
 function usedBy(usage: any): number {
@@ -1033,9 +1190,12 @@ function describeTool(name: string, input: Record<string, unknown>, cwd: string)
   return { kind, title: String(input.pattern ?? input.url ?? input.query ?? input.skill ?? name) }
 }
 
-function claudeHome(account: Account): string {
+function claudeHome(account: Pick<Account, 'home'>): string {
   return account.home ?? join(homedir(), '.claude')
 }
+
+/** Where Claude Code starts for checks (`checkDir`): in the data folder of the engine, where nothing in the guard writes. */
+export const claudeCheckDir = (dataDir: string) => join(dataDir, 'cli')
 
 /** The folder without links, or as it is when it is not there. */
 function realFolder(folder: string): string {
@@ -1068,17 +1228,22 @@ function pluginServers(home: string): CliServer[] {
 /**
  * What would make Claude Code start programs or follow instructions later, outside the guard: its settings with their
  * hooks and servers, its memory, agents, commands, skills and plugins, the memories of projects, the parts that start
- * on their own, and the program when it is installed there. The first login of a computer shares its folder with the
- * user's own Claude Code. Claude itself writes none of it during a turn.
+ * on their own, and the program when it is installed there. Its global config with the servers of the user, also the
+ * older .config.json, which Claude Code takes instead of .claude.json when it is there (B1, the review of 2026-12-11).
+ * The scripts that Claude Code runs before or in place of commands of Bash, as it says itself: the snapshots of the shell,
+ * the variables of a session and rm-guard, and the lock files of the editors, whose servers it connects to (S1). Without
+ * them Bash still works in a turn, only without the aliases of the user's shell. The first login of a computer shares
+ * its folder with the user's own Claude Code. Claude itself writes nothing else of it during a turn.
  */
 const CLAUDE_SETTINGS = [
   ...['settings.json', 'settings.local.json', 'CLAUDE.md', 'agents', 'commands', 'skills', 'plugins', 'hooks'],
   ...['rules', 'output-styles', 'workflows', 'routines', 'scheduled_tasks.json', 'launch.json', 'loop.md', 'jobs'],
   ...['daemon', 'daemon.json', 'bridge-spawn', 'seed-admin', 'remote', 'ssh', 'chrome', 'dev-mods', 'cowork_plugins'],
-  ...['local', 'policy-limits.json*', 'projects/*/memory', '.claude.json'],
+  ...['local', 'policy-limits.json*', 'projects/*/memory', '.claude.json', '.config.json'],
+  ...['shell-snapshots', 'session-env', 'rm-guard', 'ide'],
 ]
 
-function claudeSettings(account: Account): string[] {
+function claudeSettings(account: Pick<Account, 'home'>): string[] {
   const home = claudeHome(account)
   // Beside the folder, for the first login: its servers and the trusted folders of the user's projects.
   return [

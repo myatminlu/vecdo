@@ -24,9 +24,19 @@ if (process.argv[2] === 'login') {
   writeFileSync(join(home, 'signed-in'), '')
   process.exit(0)
 }
-// The sign-in to a server it connects to itself, which keeps what it was given.
+// The sign-in to a server it connects to itself, which keeps what it was given. Like the real one (0.174.0), it needs no
+// terminal. A server whose name says so refuses it.
 if (process.argv[2] === 'mcp' && process.argv[3] === 'login') {
+  const name = process.argv.at(-1) ?? ''
+  console.log(
+    `Authorize \`${name}\` by opening this URL in your browser:\nhttps://mcp.figma.com/authorize?client=codex`,
+  )
+  if (name.includes('refuses')) {
+    console.error(`Error: OAuth login failed for \`${name}\`: the authorization server refused the registration`)
+    process.exit(1)
+  }
   writeFileSync(join(home, 'mcp-login'), process.argv.slice(4).join(' '))
+  console.log(`Successfully logged in to MCP server '${name}'.`)
   process.exit(0)
 }
 // The servers it is given with -c, and whether the login has signed in to each, like the real one says in its list.

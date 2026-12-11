@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
-import { isWindows, killTree } from './platform.ts'
+import { cliFolders, isWindows, killTree, systemProgram } from './platform.ts'
 import { jobbed } from './windows-helper.ts'
 
 const KILL_AFTER_MS = 3_000
@@ -17,10 +17,12 @@ const STDERR_TAIL = 2_000
  * only the engine holds, and then ends the group: politely first, then for sure, itself last. It ignores the polite end
  * that it sends to its own group, holds none of the pipes of the CLI, and is no child of the CLI, which never has to wait
  * for it. So a CLI never runs without its watcher, also when the engine is killed while it starts one, and agents do not
- * keep working when the engine is gone.
+ * keep working when the engine is gone. It runs outside the guard, so cat and sleep by their whole paths, never by their
+ * names, with which it would run what an agent made in a folder of PATH that stays open, like a temporary one; kill and
+ * trap are of sh itself.
  */
 export const START = [
-  '( (trap "" TERM; cat <&3 >/dev/null; kill -TERM 0; sleep 3; kill -KILL 0) & ) </dev/null >/dev/null 2>&1',
+  `( (trap "" TERM; '${systemProgram('cat')}' <&3 >/dev/null; kill -TERM 0; '${systemProgram('sleep')}' 3; kill -KILL 0) & ) </dev/null >/dev/null 2>&1`,
   'exec 3<&-',
   'exec "$0" "$@"',
 ].join('\n')
@@ -82,6 +84,11 @@ export class AgentProcess {
     this.#child.stdin.write(`${JSON.stringify(message)}\n`)
   }
 
+  /** How the CLI ended: its exit code, `null` while it runs or when it was stopped. */
+  get exitCode(): number | null {
+    return this.#child.exitCode
+  }
+
   /** Tells the CLI that nothing more will come, and ends it if it does not finish by itself. */
   async finish(graceMs = 10_000): Promise<void> {
     this.#child.stdin.end()
@@ -101,6 +108,13 @@ export class AgentProcess {
   }
 }
 
+/** How a sign-in command of a CLI ended, and the last that it said, which says why when it failed. */
+export interface LoginEnd {
+  /** `null` when it was stopped, like after five minutes or when the user skipped it. */
+  code: number | null
+  said: string
+}
+
 /**
  * Runs the sign-in command of a CLI. It opens the browser and ends when the user is done there, or when `signal` stops
  * it, like when the user skips it.
@@ -109,19 +123,22 @@ export async function runLogin(
   command: string[],
   env: Record<string, string | undefined>,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<LoginEnd> {
   signal?.throwIfAborted()
   const login = new AgentProcess(command, { cwd: homedir(), env })
   const stop = () => login.kill()
   const timer = setTimeout(stop, LOGIN_TIMEOUT_MS)
   signal?.addEventListener('abort', stop, { once: true })
+  // The address of the page, in case the browser did not open, and why it failed.
+  const said: string[] = []
   try {
-    for await (const _ of login.lines); // the address of the page, in case the browser did not open
+    for await (const line of login.lines) if (line.trim()) said.push(line.trim())
     await login.finish()
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', stop)
   }
+  return { code: login.exitCode, said: [...said.slice(-3), login.stderr.trim()].filter(Boolean).join('\n') }
 }
 
 /** The environment without variables that would change the account or the behavior of a CLI. */
@@ -165,12 +182,9 @@ export function findCli(name: string, chosen: string | null = null, places: stri
       throw new RequestError('not_found', `The program chosen for ${name} is not at ${chosen} any more`)
     }
   }
-  const folders = [
-    ...(process.env.PATH ?? '').split(delimiter),
-    join(homedir(), '.local', 'bin'),
-    ...(isWindows ? [] : ['/opt/homebrew/bin', '/usr/local/bin']),
-    ...places,
-  ].filter((folder) => isAbsolute(folder))
+  const folders = [...(process.env.PATH ?? '').split(delimiter), ...cliFolders(), ...places].filter((folder) =>
+    isAbsolute(folder),
+  )
   for (const folder of folders) {
     const file = join(folder, isWindows ? `${name}.exe` : name)
     try {

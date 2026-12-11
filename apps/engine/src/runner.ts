@@ -24,7 +24,16 @@ import {
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
-import { type CheckResult, detectChecks, dockerRuns, isChecking, runCheck, scriptsOf, setupFor } from './checks.ts'
+import {
+  type CheckResult,
+  detectChecks,
+  dockerRuns,
+  isChecking,
+  runCheck,
+  runInContainer,
+  scriptsOf,
+  setupFor,
+} from './checks.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
@@ -605,6 +614,12 @@ export class Runner {
    */
   goOnAfter(turnId: string, text: string): void {
     this.#goOnAfter.set(turnId, text)
+  }
+
+  /** A line in the chat of a turn, from Vecdo itself, like what a CLI said when a sign-in failed. */
+  notice(turnId: string, text: string): void {
+    const turn = this.#store.findTurn(turnId)
+    if (turn) this.#notice(turn, text)
   }
 
   /**
@@ -1219,18 +1234,17 @@ export class Runner {
     const running = this.#runningFor(signal)
     // With Full access the checks run as the agents do, without the guard, like the tests of Vecdo itself need.
     const guard = this.#store.getProject(projectId).access === 'full' ? (command: string[]) => command : this.#guard
-    for (const { name, command } of commands) {
+    for (const { name, command, container, image } of commands) {
       const shown = `${name} (CI here)`
       this.#store.append(turn, { type: 'check.started', name: shown, command })
       running.check = new AbortController()
       const writable = [path, gitCommonDir(path)]
-      const { ok, seconds, output } = await runCheck(
-        command,
-        path,
-        guard,
-        writable,
-        running.check.signal,
-        LOCAL_CI_MS,
+      const { signal: stop } = running.check
+      // A container of the CI is started by the engine itself, with a copy of the commit and no folder of this
+      // computer: the guard closes Docker for everything else, also for a script of the project that starts one.
+      const { ok, seconds, output } = await (container
+        ? runInContainer({ repository: path, sha, image: image ?? '', command, signal: stop, timeoutMs: LOCAL_CI_MS })
+        : runCheck(command, path, guard, writable, stop, LOCAL_CI_MS)
       ).catch((error: unknown) => ({ ok: false, seconds: 0, output: (error as Error).message }))
       running.check = null
       this.#store.append(turn, { type: 'check.finished', name: shown, ok, seconds, output: ok ? '' : output })
@@ -1252,10 +1266,18 @@ export class Runner {
   localCi(projectId: string): LocalCi {
     const set = this.#store.getCi(projectId)
     if (set && set.length > 0) return { commands: set, automatic: false }
-    return { commands: this.checks(projectId).checks.map((check) => ({ ...check, container: false })), automatic: true }
+    const commands = this.checks(projectId).checks.map((check) => ({ ...check, container: false, image: null }))
+    return { commands, automatic: true }
   }
 
   setLocalCi(projectId: string, commands: CiCommand[] | null): LocalCi {
+    // Vecdo starts the container itself, from an image the user chose.
+    const imageless = commands?.find(({ container, image }) => container && !image)
+    if (imageless)
+      throw new RequestError(
+        'invalid',
+        `"${imageless.command}" runs in a container, which needs the image to start, like: vecdo ci set --container "${imageless.command}" --image node:26`,
+      )
     this.#store.setCi(projectId, commands && commands.length > 0 ? commands : null)
     return this.localCi(projectId)
   }
@@ -1436,7 +1458,10 @@ export class Runner {
         const checked = await this.check(account.id).catch(() => null)
         if (running.stoppedBy) return running.stoppedBy
         if (checked?.info?.signedIn) {
-          this.#notice(turn, `The login of ${account.label} had to be renewed. The agent goes on.`)
+          this.#notice(
+            turn,
+            `The login of ${account.label} could not be renewed in the data guard, which keeps the keychain closed, so Vecdo renewed it outside. The agent goes on.`,
+          )
           input = this.#again(turn, { ...input, account: checked }, worked, 'the login had to be renewed')
           continue
         }

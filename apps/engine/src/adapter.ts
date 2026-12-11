@@ -141,6 +141,12 @@ export interface AgentAdapter {
   installer?(): string[] | null
   /** Uses this program as the CLI from now on. `null` looks for it again. */
   useCli?(path: string | null): void
+  /**
+   * What in the CLI's own folder of the user, that of its first login, would start programs or give it instructions later,
+   * outside the guard, like its settings with their hooks and servers. Nothing in a turn of any account may make or change
+   * them: the user's own CLI in a terminal reads them too (H2, the review of 2026-12-11).
+   */
+  userSettings?(): string[]
   /** The chats the CLI keeps for a login, as far as it shows them. Only reads. */
   chats?(account: Account): Promise<CliChat[]>
   /** Gets a chat of the CLI ready to be continued by a turn in `cwd`. The chat itself stays where it is. */
@@ -153,10 +159,17 @@ export interface AgentAdapter {
    */
   mcpServers?(account: Account, projects: string[]): Promise<CliServer[]>
   /**
-   * Runs the CLI's own sign-in to a server it connects to itself, in the browser. Ends when the user is done there, or
-   * when `signal` stops it. Not there: the CLI cannot connect to such servers.
+   * Runs the CLI's own sign-in to a server it connects to itself, in the browser, outside the data guard: the CLI keeps
+   * the sign-in in the keychain, which the guard keeps closed. Ends when the user is done there, or when `signal` stops it,
+   * and fails with the CLI's own words. `open` shows a page in the user's browser, for a CLI that leaves that to its app.
+   * Not there: the CLI cannot connect to such servers.
    */
-  mcpLogin?(account: Account, server: DirectServer, signal?: AbortSignal): Promise<void>
+  mcpLogin?(
+    account: Account,
+    server: DirectServer,
+    signal?: AbortSignal,
+    open?: (url: string) => Promise<void>,
+  ): Promise<void>
   /**
    * Asks the CLI whether the login is signed in to each of these servers that it connects to itself, by their names:
    * `null` when it cannot tell, like without the network. The CLI looks at its own sign-in; Vecdo never sees it.
@@ -178,7 +191,32 @@ export interface AgentAdapter {
   login(account: Account): Promise<void>
 }
 
-/** The data guard for a turn: none for an agent of a project with Full access, but always for one that only looks. */
+/**
+ * The data guard for a turn: none for an agent of a project with Full access, but always for one that only looks. One
+ * that only looks, like a reviewer, cannot make new files in the workspace, which the guard keeps closed, so on macOS
+ * the tools that would make caches there, like Python and pytest, are told not to.
+ */
 export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly'>): Guard {
+  if (input.readOnly && process.platform === 'darwin') {
+    // Every other argument as it is, also those that the guard gets later.
+    return (command, ...rest) => guard(['/usr/bin/env', ...lookingEnv(), ...asProgram(command), ...command], ...rest)
+  }
   return input.unguarded && !input.readOnly ? (command) => command : guard
 }
+
+/**
+ * How the tools of an agent that only looks make no caches: Python writes no bytecode and pytest keeps no cache. Not in
+ * a folder of the temporary folder either, which every task can write: another task could put its bytecode there for the
+ * files of this one, and the review would run it (the review of 2026-12-11). Python still reads the bytecode of the
+ * task's own folder, which only the task itself made.
+ */
+function lookingEnv(): string[] {
+  const pytest = `${process.env.PYTEST_ADDOPTS ?? ''} -p no:cacheprovider`.trim()
+  return ['PYTHONDONTWRITEBYTECODE=1', `PYTEST_ADDOPTS=${pytest}`]
+}
+
+/**
+ * What env needs before `command` so that it runs it: env takes every word with `=` before the program for a variable,
+ * so a program whose path has one runs through the shell, which takes it as it is.
+ */
+const asProgram = ([program = '']: string[]) => (program.includes('=') ? ['/bin/sh', '-c', 'exec "$0" "$@"'] : [])

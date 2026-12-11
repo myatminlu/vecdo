@@ -3,7 +3,8 @@ name: Release
 # Makes a release of Vecdo for Macs with Apple silicon and Intel: signed with the Developer ID of Vecdo, notarized by
 # Apple, with the files that Vecdo updates itself from (apps/desktop/scripts/update-files.mjs).
 #
-# Only the owner starts it, by hand and from main, after a pull request has raised the version in package.json. It waits
+# Only the owner starts it, by hand, after a pull request has raised the version in package.json: from main, or from
+# hotfix/0.1.x, the branch of the security update of 0.1.0, which has 0.1.0 and only the fixes. It waits
 # for their approval twice: before it may use the certificate and the key of Apple (the environment "release"), and
 # before the draft it made is published (the environment "publish"), which they approve after the update was tested.
 # Until then the release is a draft, which no Vecdo sees: the feed of the app is the one of the newest published release.
@@ -23,7 +24,8 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    # The two branches that the environments "release" and "publish" allow.
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/hotfix/0.1.x'
     # Apple silicon. It makes the app for Intel too: Electron and Node.js come for each, the native modules for both.
     runs-on: macos-15
     environment: release

@@ -500,12 +500,13 @@ export function describeCi({ commands, automatic }: LocalCi): string[] {
     return [
       `The checks of this repository are its CI on this computer. ${when}`,
       ...commands.map(({ name, command }) => (name === command ? `  ${command}` : `  ${name}: ${command}`)),
-      dim('Your own: vecdo ci set "pnpm check" --container "pnpm check:slow"'),
+      dim('Your own: vecdo ci set "pnpm check" --container "pnpm install && pnpm check" --image node:26'),
     ]
   return [
     `Set by you. ${when}`,
     ...commands.map(
-      ({ command, container }) => `  ${command}${container ? dim('  (in a container, needs Docker)') : ''}`,
+      ({ command, container, image }) =>
+        `  ${command}${container ? dim(`  (in a container of ${image ?? 'no image'} that Vecdo starts, needs Docker)`) : ''}`,
     ),
     dim('The checks again: vecdo ci auto'),
   ]

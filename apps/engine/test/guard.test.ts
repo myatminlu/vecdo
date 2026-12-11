@@ -1,9 +1,22 @@
-import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { type AddressInfo, createServer } from 'node:net'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { startEngine } from '../src/engine.ts'
 import { hostGuard, macGuard } from '../src/guard.ts'
+import { memorySecrets } from './helpers.ts'
 
 // Temporary folders are always writable, so the files to protect have to be somewhere else.
 const base = fileURLToPath(new URL('../node_modules', import.meta.url))
@@ -132,3 +145,218 @@ test.runIf(process.platform !== 'darwin')('without a data guard no agent starts'
   const why = process.platform === 'win32' ? 'This Windows has no data guard' : 'only run on macOS'
   expect(() => hostGuard()(['true'], [])).toThrow(why)
 })
+
+/** A server on a unix socket that says hello, until the test ends. */
+async function listening(path: string): Promise<void> {
+  mkdirSync(dirname(path), { recursive: true })
+  const server = createServer((socket) => socket.end('hello'))
+  await new Promise<void>((resolve) => server.listen(path, resolve))
+  onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())))
+}
+
+/** The same on a port of this computer, which the system chooses. */
+async function listeningOnPort(): Promise<number> {
+  const server = createServer((socket) => socket.end('hello'))
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())))
+  return (server.address() as AddressInfo).port
+}
+
+/** Whether a program connects to a socket or a port, in the guard or without it. */
+const reaches = (target: string | number, guarded: boolean): Promise<boolean> => {
+  const script = `const s = require('node:net').connect(${JSON.stringify(target)}${typeof target === 'number' ? ", '127.0.0.1'" : ''}); s.on('data', () => process.exit(0)); s.on('error', () => process.exit(3))`
+  const command = [process.execPath, '-e', script]
+  const [file = '', ...args] = guarded ? macGuard(command, []) : command
+  return new Promise((resolve) => execFile(file, args, { timeout: 20_000 }, (error) => resolve(error === null)))
+}
+
+test.runIf(process.platform === 'darwin')(
+  'the sockets of container engines are closed in the guard, also through a link, an own address or a context',
+  async () => {
+    // Sockets are short: macOS allows at most 104 bytes for their paths, so all of it is in a short folder.
+    const home = realpathSync(mkdtempSync('/tmp/vh-'))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+    const saved = { HOME: process.env.HOME, DOCKER_HOST: process.env.DOCKER_HOST }
+    onTestFinished(() => {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+    })
+    const short = realpathSync(mkdtempSync('/tmp/vg-'))
+    onTestFinished(() => rmSync(short, { recursive: true, force: true }))
+    process.env.HOME = home
+    const own = join(short, 'engine.sock')
+    process.env.DOCKER_HOST = `unix://${own}`
+    const desktop = join(home, '.docker/run/docker.sock')
+    const orbstack = join(home, '.orbstack/run/docker.sock')
+    const colima = join(home, '.colima/default/docker.sock')
+    const rancher = join(home, '.rd/docker.sock')
+    const elsewhere = join(short, 'other.sock')
+    for (const path of [desktop, orbstack, colima, rancher, own, elsewhere]) await listening(path)
+    // A context of Docker that names a socket somewhere else.
+    const context = join(short, 'ctx.sock')
+    await listening(context)
+    mkdirSync(join(home, '.docker/contexts/meta/abc'), { recursive: true })
+    writeFileSync(
+      join(home, '.docker/contexts/meta/abc/meta.json'),
+      JSON.stringify({ Name: 'colleague', Endpoints: { docker: { Host: `unix://${context}` } } }),
+    )
+    // A link that an agent made in its own folder.
+    const link = join(short, 'link.sock')
+    symlinkSync(desktop, link)
+    const port = await listeningOnPort()
+
+    for (const path of [desktop, orbstack, colima, rancher, own, context, link]) {
+      expect(await reaches(path, false)).toBe(true)
+      expect(await reaches(path, true)).toBe(false)
+    }
+    // Only those: other sockets and ports stay open, like the hub of Vecdo or a dev server.
+    expect(await reaches(elsewhere, true)).toBe(true)
+    expect(await reaches(port, true)).toBe(true)
+    process.env.DOCKER_HOST = `tcp://localhost:${port}`
+    expect(await reaches(port, true)).toBe(false)
+    expect(await reaches(port, false)).toBe(true)
+  },
+)
+
+/** Whether Docker runs here, which GitHub's Macs and the Linux container of the slow checks do not have. */
+const dockerHere = process.platform === 'darwin' && spawnSync('docker', ['info'], { timeout: 20_000 }).status === 0
+
+test.runIf(dockerHere)('Docker answers outside the guard, and not in it', () => {
+  const version = (guarded: boolean) => {
+    const command = ['docker', 'version', '--format', '{{.Server.Version}}']
+    const [file = '', ...args] = guarded ? macGuard(command, []) : command
+    return spawnSync(file, args, { encoding: 'utf8', timeout: 30_000 })
+  }
+  expect(version(false).status).toBe(0)
+  const inside = version(true)
+  expect(inside.status).not.toBe(0)
+  expect(inside.stderr).toMatch(/permission denied|operation not permitted|cannot connect/i)
+})
+
+test.runIf(process.platform === 'darwin')(
+  'the key of the engine cannot be read in the guard, so a task cannot talk to the engine as the user',
+  async () => {
+    const data = realpathSync(mkdtempSync(join(base, '.guard-engine-')))
+    onTestFinished(() => rmSync(data, { recursive: true, force: true }))
+    const engine = await startEngine(
+      join(data, 'vecdo'),
+      { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+      {
+        guard: (command) => command,
+        secrets: memorySecrets(),
+      },
+    )
+    onTestFinished(() => engine.close())
+    const file = join(data, 'vecdo', 'engine.json')
+    const read = (path: string, guarded: boolean) => {
+      const command = ['/bin/cat', path]
+      const [program = '', ...args] = guarded ? macGuard(command, []) : command
+      return spawnSync(program, args, { encoding: 'utf8' })
+    }
+    expect(read(file, false).stdout).toContain(engine.token)
+    const inside = read(file, true)
+    expect(inside.status).not.toBe(0)
+    expect(inside.stdout).not.toContain(engine.token)
+    // Also not by another name, and the rest of the data stays readable, like the notes of the tasks.
+    const link = join(data, 'engine-link.json')
+    symlinkSync(file, link)
+    expect(read(link, true).stdout).not.toContain(engine.token)
+    const note = join(data, 'vecdo', 'context', 'note.md')
+    mkdirSync(dirname(note), { recursive: true })
+    writeFileSync(note, 'notes')
+    expect(read(note, true).stdout).toBe('notes')
+  },
+)
+
+test.runIf(process.platform === 'darwin')(
+  'what a later Vecdo keeps keys in is closed to the guard before it is there, also to a process that runs on',
+  async () => {
+    const data = realpathSync(mkdtempSync(join(base, '.guard-later-')))
+    onTestFinished(() => rmSync(data, { recursive: true, force: true }))
+    const dataDir = join(data, 'vecdo')
+    const engine = await startEngine(
+      dataDir,
+      { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+      { guard: (command) => command, secrets: memorySecrets() },
+    )
+    onTestFinished(() => engine.close())
+    const later = [
+      join(dataDir, 'seal.key'),
+      join(dataDir, 'private', 'secret.json'),
+      join(dataDir, 'turn-keys', 'turn'),
+    ]
+    // A process in the guard that started before they were there, and that reads them once they are.
+    const ready = join(data, 'ready')
+    const reader = [
+      '/bin/sh',
+      '-c',
+      `while [ ! -e "$1" ]; do sleep 0.05; done; for file in "$2" "$3" "$4"; do /bin/cat "$file"; done; exit 0`,
+      'reader',
+      ready,
+      ...later,
+    ]
+    const [program = '', ...args] = macGuard(reader, [])
+    const child = spawn(program, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    let read = ''
+    child.stdout.on('data', (chunk) => {
+      read += chunk
+    })
+    const done = new Promise((resolve) => child.on('close', resolve))
+    for (const path of later) {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+      writeFileSync(path, `key in ${basename(path)}`, { mode: 0o600 })
+    }
+    writeFileSync(ready, '')
+    await done
+    expect(read).not.toContain('key in')
+    // Nor a process that starts after, nor by the list of the folders.
+    const run = (command: string[]) => {
+      const [program = '', ...args] = macGuard(command, [])
+      return spawnSync(program, args, { encoding: 'utf8' })
+    }
+    for (const path of later) expect(run(['/bin/cat', path]).stdout).not.toContain('key in')
+    expect(run(['/bin/ls', join(dataDir, 'private')]).status).not.toBe(0)
+    expect(run(['/bin/ls', join(dataDir, 'turn-keys')]).status).not.toBe(0)
+  },
+)
+
+test.runIf(process.platform === 'darwin')(
+  'in the guard an agent reads the folder of its own account, not the logins of the others',
+  async () => {
+    const data = realpathSync(mkdtempSync(join(base, '.guard-accounts-')))
+    onTestFinished(() => rmSync(data, { recursive: true, force: true }))
+    const dataDir = join(data, 'vecdo')
+    const engine = await startEngine(
+      dataDir,
+      { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+      { guard: (command) => command, secrets: memorySecrets() },
+    )
+    onTestFinished(() => engine.close())
+    // Like the auth.json of Codex in the folder of each account.
+    const own = join(dataDir, 'accounts', 'own')
+    const other = join(dataDir, 'accounts', 'other')
+    for (const [folder, login] of [
+      [own, 'own login'],
+      [other, 'other login'],
+    ] as const) {
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(join(folder, 'auth.json'), login)
+    }
+    const run = (command: string[]) => {
+      const [program = '', ...args] = macGuard(command, [own])
+      return spawnSync(program, args, { encoding: 'utf8' })
+    }
+    expect(run(['/bin/cat', join(own, 'auth.json')]).stdout).toBe('own login')
+    const others = run(['/bin/cat', join(other, 'auth.json')])
+    expect(others.status).not.toBe(0)
+    expect(others.stdout).not.toContain('other login')
+    expect(run(['/bin/ls', join(dataDir, 'accounts')]).status).not.toBe(0)
+    // The rest of the data of Vecdo stays readable.
+    const note = join(dataDir, 'context', 'note.md')
+    mkdirSync(dirname(note), { recursive: true })
+    writeFileSync(note, 'notes')
+    expect(run(['/bin/cat', note]).stdout).toBe('notes')
+  },
+)

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { copyFileSync, globSync, mkdirSync, readFileSync } from 'node:fs'
+import { globSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -30,6 +30,7 @@ import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { builtinSkills } from '../instructions.ts'
+import { copyOwn, makeOwnFolder, readItself } from '../own-files.ts'
 import { inPowerShell } from '../platform.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
@@ -166,7 +167,13 @@ export class CodexAdapter implements AgentAdapter {
    * The server is given for this command only, so the settings of the login stay as they are.
    */
   async mcpLogin(account: Account, server: DirectServer, signal?: AbortSignal): Promise<void> {
-    await runLogin([...this.#cli(), 'mcp', 'login', '-c', directSetting(server), server.name], env(account), signal)
+    const command = [...this.#cli(), 'mcp', 'login', '-c', directSetting(server), server.name]
+    // Codex opens the page itself, also without a terminal (0.174.0), and says why when it fails.
+    const { code, said } = await runLogin(command, env(account), signal)
+    if (signal?.aborted || code === 0) return
+    throw new Error(
+      code === null ? 'The sign-in was not finished within 5 minutes' : said || `Codex ended with ${code}`,
+    )
   }
 
   /** Whether the login is signed in to servers that Codex connects to itself, as Codex lists them with its sign-ins. */
@@ -203,6 +210,11 @@ export class CodexAdapter implements AgentAdapter {
 
   useCli(path: string | null): void {
     this.#chosen = path
+  }
+
+  /** What would start programs later in the user's own Codex, in the folder of its first login (`CODEX_SETTINGS`). */
+  userSettings(): string[] {
+    return codexSettings({ home: null })
   }
 
   moveSessions(from: Account, to: Account, sessionIds: string[]): void {
@@ -344,11 +356,9 @@ const directSetting = ({ name, url }: DirectServer) =>
  */
 function withoutOwnServers(account: Account, direct: DirectServer[]): string[] {
   let settings = ''
-  try {
-    settings = readFileSync(join(codexHome(account), 'config.toml'), 'utf8')
-  } catch {
-    return [] // no settings of its own
-  }
+  // The settings of the user may be a link, but never a pipe, which would keep the engine waiting.
+  settings = readItself(join(codexHome(account), 'config.toml'), { follow: true })?.toString('utf8') ?? ''
+  if (!settings) return [] // no settings of its own
   const names = [...settings.matchAll(/^\s*\[mcp_servers\.([\w-]+)\]/gm)].flatMap(([, name]) => (name ? [name] : []))
   const own = new Set([HUB_NAME, ...direct.map(({ name }) => name)])
   return [...new Set(names)].filter((name) => !own.has(name)).map((name) => `mcp_servers.${name}.enabled=false`)
@@ -790,15 +800,16 @@ function env(account: Account): Record<string, string | undefined> {
   return cleanEnv(account.home ? { CODEX_HOME: account.home } : {})
 }
 
-function codexHome(account: Account): string {
+function codexHome(account: Pick<Account, 'home'>): string {
   return account.home ?? join(homedir(), '.codex')
 }
 
 /**
  * What would make Codex start programs or follow instructions later, outside the guard: its settings with their
- * servers, hooks and rules, its instructions, memories, skills and plugins, the parts of its app that start programs,
- * and the program itself, which it installs in this folder. The first login of a computer shares the folder with the
- * user's own Codex. Codex itself writes none of it during a turn.
+ * servers, hooks and rules, the variables of its `.env`, which Codex sets for itself and for every program it starts,
+ * like `PATH` or `NODE_OPTIONS`, its instructions, memories, skills and plugins, the parts of its app that start
+ * programs, and the program itself, which it installs in this folder. The first login of a computer shares the folder
+ * with the user's own Codex. Codex itself writes none of it during a turn.
  */
 const CODEX_SETTINGS = [
   ...[
@@ -806,6 +817,7 @@ const CODEX_SETTINGS = [
     'managed_config.toml',
     'requirements.toml',
     'hooks.json',
+    '.env',
     'rules',
     'AGENTS.md',
     'AGENTS.override.md',
@@ -814,7 +826,7 @@ const CODEX_SETTINGS = [
   ...['browser', 'chrome-native-hosts*', 'app-server-daemon', 'code-review-plugin', 'vendor_imports'],
 ]
 
-const codexSettings = (account: Account) => CODEX_SETTINGS.map((name) => join(codexHome(account), name))
+const codexSettings = (account: Pick<Account, 'home'>) => CODEX_SETTINGS.map((name) => join(codexHome(account), name))
 
 /**
  * Codex keeps a conversation in one file below the folder of the account. When another account continues it, that
@@ -829,9 +841,16 @@ function bringSession({ id, account: from }: { id: string; account: Account }, t
   const source = find(from)
   if (!source) return null
   if (codexHome(from) !== codexHome(to)) {
-    const copy = join(codexHome(to), 'sessions', source.file)
-    mkdirSync(dirname(copy), { recursive: true, mode: 0o700 })
-    copyFileSync(join(source.root, source.file), copy)
+    // Both folders are open to the agents of their accounts: only the file itself, never what a link in its place or on
+    // the way leads to, like the key of the engine, never into what one leads to, and never waiting for a pipe.
+    const [fromRoot, toRoot] = [codexHome(from), codexHome(to)]
+    const copy = join(toRoot, 'sessions', source.file)
+    mkdirSync(toRoot, { recursive: true, mode: 0o700 }) // the folder of the account, which Vecdo made
+    if (!makeOwnFolder(dirname(copy), toRoot)) return null
+    if (!copyOwn(join(source.root, source.file), copy, { limit: SESSION_LIMIT, fromRoot, toRoot })) return null
   }
   return id
 }
+
+/** The biggest conversation that another account takes over: one that big has never been. */
+const SESSION_LIMIT = 1024 * 1024 * 1024

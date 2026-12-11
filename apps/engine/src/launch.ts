@@ -85,6 +85,9 @@ export async function openEngine({
   const logFile = join(dataDir, 'engine.log')
   const log = openSync(logFile, 'a', 0o600)
   const engine = spawn(node, [fileURLToPath(import.meta.resolve('@vecdo/engine/main'))], {
+    // Not the folder of whoever starts it, like a terminal in a folder that agents may write: what the engine starts
+    // without a folder of its own starts there too (H3, the review of 2026-12-11).
+    cwd: dataDir,
     detached: true,
     stdio: ['ignore', log, log],
     windowsHide: true,

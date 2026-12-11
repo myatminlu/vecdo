@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
-import { basename } from 'node:path'
+import { basename, isAbsolute } from 'node:path'
 import { type Params, RequestError } from '@vecdo/protocol'
 import { type IPty, spawn } from 'node-pty'
 import { cleanEnv } from './agent-process.ts'
@@ -47,7 +47,8 @@ interface Terminal {
  */
 export function userShell(): string[] {
   if (isWindows) return [powerShell(), '-NoLogo']
-  const shell = process.env.SHELL || userInfo().shell || '/bin/sh'
+  // By its whole path, as a login sets it, never one found by its name on PATH.
+  const shell = [process.env.SHELL, userInfo().shell].find((path) => path && isAbsolute(path)) ?? '/bin/sh'
   return ['bash', 'zsh', 'fish', 'sh', 'ksh', 'dash', 'tcsh', 'csh'].includes(basename(shell)) ? [shell, '-l'] : [shell]
 }
 

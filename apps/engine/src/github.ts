@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { type GithubRepo, RequestError } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
+import { program } from './guard.ts'
 
 const exec = promisify(execFile)
 
@@ -90,7 +91,7 @@ export class GitHub {
   #kept: { at: number; repos: GithubRepo[] } | null = null
   #login: string | null = null
 
-  constructor(command: string[] = ['gh']) {
+  constructor(command: string[] = [program('gh')]) {
     this.#command = command
   }
 
@@ -99,7 +100,7 @@ export class GitHub {
    * checks` while checks still run. Fails with what the user can do, in their words.
    */
   async #gh(args: string[], allowed: number[] = []): Promise<string> {
-    const [cli = 'gh', ...first] = this.#command
+    const [cli = program('gh'), ...first] = this.#command
     try {
       const { stdout } = await exec(cli, [...first, ...args], {
         env: cleanEnv({ GH_PROMPT_DISABLED: '1', NO_COLOR: '1', GH_NO_UPDATE_NOTIFIER: '1' }),

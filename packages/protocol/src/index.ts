@@ -1788,6 +1788,8 @@ export const McpLogin = z.object({
    */
   state: z.enum(['signedIn', 'signedOut', 'unknown', 'signingIn', 'unsupported']),
   checkedAt: z.int().nullable(),
+  /** Why its last sign-in did not work, in the words of its CLI. */
+  error: z.string().nullable().optional(),
 })
 export type McpLogin = z.infer<typeof McpLogin>
 
@@ -1878,8 +1880,15 @@ export type Check = z.infer<typeof Check>
 export const ProjectChecks = z.object({ checks: z.array(Check), automatic: z.boolean() })
 export type ProjectChecks = z.infer<typeof ProjectChecks>
 
-/** A command of the CI of a project on this computer. `container`: it starts a container itself, like with Docker. */
-export const CiCommand = Check.extend({ container: z.boolean() })
+/**
+ * A command of the CI of a project on this computer. `container`: it runs in a Linux container that Vecdo starts itself
+ * from `image`, like node:26, with a copy of exactly the commit and no folder of this computer in it, since the data
+ * guard closes Docker and the like. Else it runs like the checks: in the data guard unless the project has Full access.
+ */
+export const CiCommand = Check.extend({
+  container: z.boolean(),
+  image: z.string().trim().min(1).max(300).nullable().default(null),
+})
 export type CiCommand = z.infer<typeof CiCommand>
 
 /**

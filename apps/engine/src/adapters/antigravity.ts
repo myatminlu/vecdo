@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, relative } from 'node:path'
 import { promisify } from 'node:util'
@@ -17,6 +17,7 @@ import {
 import { cleanEnv, detectCli, findCli } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME } from '../hub.ts'
+import { makeOwnFolder, writeOwn } from '../own-files.ts'
 import { inPowerShell } from '../platform.ts'
 import { type Json, RpcError, RpcProcess } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
@@ -41,6 +42,16 @@ interface Options {
 
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+
+/**
+ * What would make the user's own Antigravity start programs or follow instructions later, outside the guard: its
+ * settings, its servers and skills in `config`, its skills, instructions, extensions, commands and hooks, and the
+ * variables of a `.env`, which Gemini CLI sets for itself and every program it starts (L4, the review of 2026-12-11).
+ */
+const ANTIGRAVITY_SETTINGS = [
+  ...['settings.json', 'config', 'skills', 'GEMINI.md', 'extensions', 'commands', 'hooks'],
+  ...['.env'],
+]
 const LOGIN_TIMEOUT_MS = 5 * 60_000
 const QUESTION_TOOL = 'ask_question'
 
@@ -81,9 +92,12 @@ export class AntigravityAdapter implements AgentAdapter {
     let server: RpcProcess | undefined
     let cancel: (() => void) | undefined
     const start = () => {
-      mkdirSync(join(folder, 'config'), { recursive: true, mode: 0o700 })
+      // Folders and files of the engine, in which something in the guard may have put a link: never followed.
+      const root = this.#options.rootDir
+      mkdirSync(root, { recursive: true, mode: 0o700 })
+      if (!makeOwnFolder(join(folder, 'config'), root, { heal: true })) throw new Error(`${folder} could not be made`)
       // The CLI reads this with every message, so a change reaches conversations that are already running.
-      writeFileSync(join(folder, 'GEMINI.md'), input.instructions, { mode: 0o600 })
+      writeOwn(join(folder, 'GEMINI.md'), input.instructions, { root })
       // Its global settings are in this folder too. Those of the user are left out, so that the hub and the skills of
       // Vecdo are the same as for every other agent. It reads the skills of the repository itself.
       const hub = input.hub && {
@@ -91,8 +105,8 @@ export class AntigravityAdapter implements AgentAdapter {
       }
       const folders = [input.skills.builtin, input.skills.user].filter((folder) => folder !== null)
       const skills = folders.length > 0 ? { entries: folders.map((path) => ({ path })) } : null
-      writeOrRemove(join(folder, 'config', 'mcp_config.json'), hub)
-      writeOrRemove(join(folder, 'config', 'skills.json'), skills)
+      writeOrRemove(join(folder, 'config', 'mcp_config.json'), hub, root)
+      writeOrRemove(join(folder, 'config', 'skills.json'), skills, root)
       const command = [...this.#cli(), '--settings', JSON.stringify(SETTINGS), 'acp', '--gemini-dir', folder]
       const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, folder]
       server = connect(guardFor(this.#options.guard, input)(command, writable), input.cwd)
@@ -149,6 +163,14 @@ export class AntigravityAdapter implements AgentAdapter {
     this.#chosen = path
   }
 
+  /**
+   * What would start programs or give instructions later in the user's own Antigravity (`ANTIGRAVITY_SETTINGS`). A turn
+   * of Vecdo has a folder of its own (`rootDir`), so Antigravity writes none of them in a turn.
+   */
+  userSettings(): string[] {
+    return ANTIGRAVITY_SETTINGS.map((name) => join(this.#home(), name))
+  }
+
   /** The servers in the settings of the user's own Antigravity, which has one login for the whole computer. */
   async mcpServers(): Promise<CliServer[]> {
     const settings = readJson(join(this.#home(), 'config', 'mcp_config.json'))
@@ -174,8 +196,9 @@ export class AntigravityAdapter implements AgentAdapter {
   }
 }
 
-function writeOrRemove(file: string, json: object | null): void {
-  if (json) writeFileSync(file, JSON.stringify(json, null, 2), { mode: 0o600 })
+/** Only as a file of its own, never through a link, which `rmSync` also removes without following it. */
+function writeOrRemove(file: string, json: object | null, root: string): void {
+  if (json) writeOwn(file, JSON.stringify(json, null, 2), { root })
   else rmSync(file, { force: true })
 }
 

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   type Account,
@@ -23,11 +23,13 @@ import { Decisions } from './decisions.ts'
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { type Guard, hostGuard } from './guard.ts'
+import { findPrograms, type Guard, hostGuard, keepClosed, keepData, keepPrivate, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
+import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
+import { systemProgram } from './platform.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
@@ -118,8 +120,24 @@ export async function startEngine(
     ...options
   }: Options = {},
 ): Promise<Engine> {
+  // The address and the key of the engine are for the user's apps: nothing in the guard may read them. Nor the logins of
+  // the accounts in their folders, like the auth.json of Codex: an agent reads only the folder of its own account.
+  // Nor what a later Vecdo keeps keys in: the key that seals its secrets in the keychain, the files with secrets before
+  // they are moved into place, and the keys of the turns of API keys. They are closed before any of them is there, so
+  // that a process that a guard of this Vecdo started, and that still runs after an update made them, cannot read them.
+  const file = join(dataDir, 'engine.json')
+  keepUnreadable(file, `${file}.new`, join(dataDir, 'seal.key'))
+  keepPrivate(join(dataDir, 'accounts'), join(dataDir, 'private'), join(dataDir, 'turn-keys'))
+  // Nothing in the guard writes in the data folder but its own folders there, nor moves it (guard.ts).
+  keepData(dataDir)
+  // Nor makes or changes what the user's own CLIs would run later, like their settings with hooks, in a turn of any
+  // account (H2).
+  keepClosed(...Object.values(adapters).flatMap((adapter) => adapter.userSettings?.() ?? []))
+  // The git that the engine runs itself, by its whole path, found before any agent runs.
+  findPrograms()
   const logDir = join(dataDir, 'logs')
-  mkdirSync(logDir, { recursive: true, mode: 0o700 })
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 })
+  if (!makeOwnFolder(logDir, dataDir, { heal: true })) throw new Error(`${logDir} could not be made`)
   const store = new Store(join(dataDir, 'data.db'))
   // The programs the user has chosen for the agents, now and whenever they change.
   const useClis = ({ cliPaths }: Settings) => {
@@ -153,7 +171,10 @@ export async function startEngine(
     })
   }
   // Adding skills, as the owner chose on 2026-12-10: into the folder for every project, with the list of npx skills.
-  const installer = new SkillInstaller({ user: userSkills, staging: join(dataDir, 'skill-staging'), store })
+  const installer = new SkillInstaller({ user: userSkills, staging: join(dataDir, 'skill-staging'), store, guard })
+  // What was copied to be looked at before the engine last ended is not used again. It never keeps the engine from
+  // starting, whatever was left there.
+  await installer.forgetStaged()
   const skills = new Skills(userSkills, {
     ...{ linkDir: join(dataDir, 'skills'), off: () => store.getSettings().skillsOff },
     others: skillSources,
@@ -167,7 +188,7 @@ export async function startEngine(
   const hub = new Hub({ store, decisions, servers: mcp })
   await hub.start()
   mcp.connectAll()
-  const attachments = new Attachments(join(dataDir, 'attachments'))
+  const attachments = new Attachments(join(dataDir, 'attachments'), guard)
   const runner = new Runner({
     attachments,
     store,
@@ -376,10 +397,14 @@ export async function startEngine(
     })
   }
 
-  // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it.
-  const file = join(dataDir, 'engine.json')
-  writeFileSync(`${file}.new`, JSON.stringify(info), { mode: 0o600 })
-  renameSync(`${file}.new`, file)
+  // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it: first as
+  // engine.json.new, which no guard lets read, also not the guard of an older Vecdo, then moved into place. Never through
+  // a link that something put there, which would write the key of the engine into a file of its choice. Only the engine
+  // that holds the database gets here, so no other engine writes it at the same moment.
+  const part = `${file}.new`
+  rmSync(part, { force: true }) // a link itself, never what it leads to
+  createOwn(part, JSON.stringify(info))
+  renameOver(part, file) // tried again on Windows while something has it open for a moment
 
   engine = {
     ...info,
@@ -409,17 +434,34 @@ const noService: Service = {
   },
 }
 
-/** The browser of the user. On Windows through the shell of Windows, without cmd.exe, which would read `&` in the address. */
-async function openInBrowser(url: string): Promise<void> {
-  const [command = '', ...args] =
-    process.platform === 'darwin'
-      ? ['open', url]
-      : process.platform === 'win32'
-        ? ['rundll32', 'url.dll,FileProtocolHandler', url]
-        : ['xdg-open', url]
-  await new Promise<void>((resolve, reject) =>
-    execFile(command, args, { windowsHide: true }, (error) =>
-      error ? reject(new Error(`Open this page to sign in: ${url}`)) : resolve(),
-    ),
-  )
+/** The names of this computer, whose pages may come without https, like the sign-in of a server that runs here. */
+const THIS_COMPUTER = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+/**
+ * The browser of the user, with a sign-in page. On Windows through the shell of Windows, without cmd.exe, which would read
+ * `&` in the address. Only a page on the web, by https, or one of this computer, by http too: the address comes from
+ * outside, like from a server or from the CLI that signs in to it, and `open`, `rundll32` and `xdg-open` run outside the
+ * data guard, where a file, another scheme or `-a Terminal` would start a program. Anything else is not opened, and
+ * nothing is started for it.
+ */
+export async function openInBrowser(url: string): Promise<void> {
+  let page: URL | null = null
+  try {
+    page = new URL(url)
+  } catch {}
+  const here = page?.protocol === 'http:' && THIS_COMPUTER.has(page.hostname)
+  if (!page || (page.protocol !== 'https:' && !here)) {
+    throw new Error(`Vecdo opens only https pages and pages of this computer, so it did not open this one: ${url}`)
+  }
+  const { href } = page
+  await new Promise<void>((resolve, reject) => {
+    // The sign-in that gave the page stops with this, so the page is of no use any more.
+    const done = (error: Error | null) =>
+      error ? reject(new Error('Vecdo could not open your browser for the sign-in. Try again.')) : resolve()
+    const options = { windowsHide: true }
+    if (process.platform === 'darwin') execFile(systemProgram('open'), [href], options, done)
+    else if (process.platform === 'win32') {
+      execFile(systemProgram('rundll32.exe'), ['url.dll,FileProtocolHandler', href], options, done)
+    } else execFile(systemProgram('xdg-open'), [href], options, done)
+  })
 }

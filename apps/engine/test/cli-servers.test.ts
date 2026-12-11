@@ -62,7 +62,7 @@ test('Claude Code: the servers of the login, of the projects, in .mcp.json and o
   })
   json(join(plugin, '.mcp.json'), { design: { command: `${'$'}{CLAUDE_PLUGIN_ROOT}/bin/design-mcp` } })
   json(join(home, 'off', '.mcp.json'), { off: { command: 'off-mcp' } })
-  const adapter = new ClaudeAdapter({ guard: (command) => command, historyDir: home, linkDir: home })
+  const adapter = new ClaudeAdapter({ guard: (command) => command, historyDir: home, linkDir: home, checkDir: home })
   const account = { family: 'claude', home, kind: 'login' } as Account
   const servers = await adapter.mcpServers(account, [shop])
   expect(servers.map(({ name, command, url, project }) => [name, command?.join(' ') ?? url, project])).toEqual([

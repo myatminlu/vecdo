@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -51,7 +51,7 @@ async function setup({
   waitMs = 3_000,
 }: {
   plan?: Partial<Plan>
-  ci?: { name: string; command: string; container: boolean }[] | null
+  ci?: { name: string; command: string; container: boolean; image?: string | null }[] | null
   merge?: boolean
   review?: string
   waitMs?: number
@@ -111,7 +111,8 @@ async function setup({
   const accountId = await addAccount(client, 'claude', 'Worker', temporaryFolder())
   const project = await client.request('project.add', { id: randomUUID(), path: repository })
   await client.request('checks.set', { projectId: project.id, checks: [{ name: 'test', command: 'true' }] })
-  if (ci) await client.request('ci.set', { projectId: project.id, commands: ci })
+  if (ci)
+    await client.request('ci.set', { projectId: project.id, commands: ci.map((one) => ({ image: null, ...one })) })
   const workspace = await client.request('workspace.create', {
     ...{ id: randomUUID(), projectId: project.id, name: 'Login API' },
   })
@@ -268,6 +269,75 @@ test('a check that ran and failed on GitHub is never merged: the user decides, w
   expect(left.some((text) => text.startsWith('The Decider leaves this to you') && text.includes('exit code 1'))).toBe(
     true,
   )
+})
+
+/** Whether Docker runs here, which GitHub's Macs and the Linux container of the slow checks do not have. */
+const dockerHere = process.platform !== 'win32' && spawnSync('docker', ['info'], { timeout: 20_000 }).status === 0
+
+test.runIf(dockerHere)(
+  'the CI here in a container runs in one that Vecdo starts, with a copy of exactly the commit and nothing else',
+  async () => {
+    const notRun = {
+      checkRuns: [
+        {
+          id: 7,
+          name: 'check (ubuntu-latest)',
+          status: 'completed',
+          conclusion: 'failure',
+          app: { slug: 'github-actions' },
+        },
+      ],
+      jobs: { 7: { steps: [], runner_name: null } },
+      annotations: { 7: [{ annotation_level: 'failure', message: BILLING }] },
+    }
+    const ok = await setup({ plan: notRun })
+    // The commit is there, its git and the folders of this computer are not.
+    const inside = `test -f login.ts && test ! -e .git && test ! -e '${ok.workspace.path}' && echo "linux $(uname -s)"`
+    const [project] = await ok.client.request('project.list', {})
+    await ok.client.request('ci.set', {
+      projectId: project?.id ?? '',
+      commands: [{ name: 'linux', command: inside, container: true, image: 'alpine:3' }],
+    })
+    await ok.say('Build the login API')
+    const merged = await ok.thought()
+    expect(stepOf(merged.merge, 'local')).toMatchObject({ state: 'ok', text: `linux passes on ${ok.sha.slice(0, 7)}` })
+    expect(merged.merge?.state).toBe('merged')
+    expect(
+      ok.events.some(({ event }) => event.type === 'check.finished' && event.name === 'linux (CI here)' && event.ok),
+    ).toBe(true)
+
+    const failing = await setup({
+      plan: notRun,
+      ci: [{ name: 'linux', command: 'echo broken && exit 3', container: true, image: 'alpine:3' }],
+    })
+    await failing.say('Build the login API')
+    const left = await failing.thought()
+    expect(failing.merges()).toEqual([])
+    expect(left.merge?.why).toContain('its CI on this computer failed: linux.')
+    const output = failing.events.flatMap(({ event }) =>
+      event.type === 'check.finished' && event.name === 'linux (CI here)' ? [event.output] : [],
+    )
+    expect(output.join('')).toContain('broken')
+  },
+)
+
+test('a command of the CI in a container needs its image', async () => {
+  const { client } = await setup()
+  const [project] = await client.request('project.list', {})
+  await expect(
+    client.request('ci.set', {
+      projectId: project?.id ?? '',
+      commands: [{ name: 'linux', command: 'pnpm check', container: true, image: null }],
+    }),
+  ).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining('--image node:26') })
+  const set = await client.request('ci.set', {
+    projectId: project?.id ?? '',
+    commands: [{ name: 'linux', command: 'pnpm check', container: true, image: 'node:26' }],
+  })
+  expect(set).toEqual({
+    commands: [{ name: 'linux', command: 'pnpm check', container: true, image: 'node:26' }],
+    automatic: false,
+  })
 })
 
 test('when GitHub could not run its CI, the CI on this computer stands in, on exactly the commit, before it merges', async () => {

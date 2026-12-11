@@ -363,7 +363,7 @@ export function ProjectPage({
                     control={
                       <FixedValue>
                         {command.container
-                          ? 'In a container, needs Docker'
+                          ? `In a container of ${command.image ?? 'no image'}`
                           : project.access === 'full'
                             ? 'As you (Full access)'
                             : 'In the data guard'}
@@ -378,7 +378,7 @@ export function ProjectPage({
                   ci?.automatic === false
                     ? 'Without it the checks of the project count.'
                     : 'Until you set your own, the checks of the project count, which passed on that commit already.'
-                } Change it with: vecdo ci set "pnpm check" --container "pnpm check:slow"`}
+                } A command in a container runs in one that Vecdo starts, with a copy of the commit and no folder of this computer. Change it with: vecdo ci set "pnpm check" --container "pnpm install && pnpm check" --image node:26`}
                 control={null}
               />
             </SettingsList>

@@ -1,19 +1,10 @@
 import { execFile } from 'node:child_process'
-import {
-  appendFileSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
   type ArtifactKind,
+  ArtifactName,
   type Automation,
   type Check,
   type ContextFile,
@@ -22,9 +13,10 @@ import {
   RequestError,
   type Turn,
 } from '@vecdo/protocol'
-import { UNGUARDED_GIT } from './guard.ts'
+import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
+import { makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import { linkFolder, linkTargetOf, samePath } from './platform.ts'
 import { addedIn, brief, conversation, decisionLog, progress, taskList } from './reports.ts'
 import type { Store } from './store.ts'
@@ -80,6 +72,17 @@ export class Context {
     this.#store = store
     this.#root = root
     this.#dataDir = dataDir
+    mkdirSync(root, { recursive: true, mode: 0o700 })
+  }
+
+  /**
+   * Makes a folder of the notes as a folder itself. Something in the guard may have put a link or a file in its place,
+   * like an agent in the place of the notes of its own task, which it may change: that is removed, never followed.
+   */
+  #own(folder: string): void {
+    if (!makeOwnFolder(folder, this.#root, { heal: true })) {
+      throw new Error(`${folder} could not be made as a folder of the notes`)
+    }
   }
 
   /**
@@ -142,13 +145,13 @@ export class Context {
    */
   automationNotes(id: string): { notes: string; decided: string } {
     const folder = this.#refreshAutomation(this.#store.getAutomation(id))
-    return { notes: read(join(folder, AUTOMATION_NOTES)), decided: read(join(folder, DECIDED)) }
+    return { notes: read(join(folder, AUTOMATION_NOTES), this.#root), decided: read(join(folder, DECIDED), this.#root) }
   }
 
   /** The user changes what the runs of an automation read. What they decided stays Vecdo's to write. */
   writeAutomationNotes(id: string, text: string): { notes: string; decided: string } {
     const folder = this.#refreshAutomation(this.#store.getAutomation(id))
-    replace(join(folder, AUTOMATION_NOTES), text)
+    replace(join(folder, AUTOMATION_NOTES), text, this.#root)
     return this.automationNotes(id)
   }
 
@@ -158,7 +161,7 @@ export class Context {
    */
   #refreshAutomation(automation: Automation): string {
     const folder = join(this.#root, AUTOMATIONS, automation.id)
-    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    this.#own(folder)
     const runs = new Set(
       this.#store
         .listWorkspaces()
@@ -168,9 +171,9 @@ export class Context {
     const decided = this.#store
       .listProjectDecisions(automation.projectId)
       .filter(({ workspaceId }) => runs.has(workspaceId))
-    replace(join(folder, DECIDED), decisionLog(decided))
-    if (!existsSync(join(folder, AUTOMATION_NOTES))) {
-      replace(join(folder, AUTOMATION_NOTES), `# Notes of the automation "${automation.name}"\n`)
+    replace(join(folder, DECIDED), decisionLog(decided), this.#root)
+    if (!lstatSync(join(folder, AUTOMATION_NOTES), { throwIfNoEntry: false })?.isFile()) {
+      replace(join(folder, AUTOMATION_NOTES), `# Notes of the automation "${automation.name}"\n`, this.#root)
     }
     return folder
   }
@@ -178,7 +181,7 @@ export class Context {
   /** Writes the notes that are made from the work log. */
   async refresh(workspaceId: string): Promise<void> {
     const { workspace, project, folders } = this.#find(workspaceId)
-    mkdirSync(folders.task, { recursive: true, mode: 0o700 })
+    this.#own(folders.task)
     this.#refreshProject(project)
     const turns = this.#store.listTurns(workspaceId)
     const decisions = this.#store.listProjectDecisions(project.id).filter((d) => d.workspaceId === workspaceId)
@@ -191,8 +194,8 @@ export class Context {
     })
     const done = await Promise.all(reading)
     const added = new Map(done.map(({ turn, events }) => [turn.id, addedIn(events)]))
-    replace(join(folders.task, 'brief.md'), brief(turns, decisions, added))
-    replace(join(folders.task, 'conversation.md'), conversation(done))
+    replace(join(folders.task, 'brief.md'), brief(turns, decisions, added), this.#root)
+    replace(join(folders.task, 'conversation.md'), conversation(done), this.#root)
     const changedIn = async (path: string) =>
       (await git(path, 'status', '--porcelain').catch(() => '')).split('\n').filter(Boolean).slice(0, 50)
     const now = { branch: workspace.branch, changed: await changedIn(workspace.path) }
@@ -203,19 +206,19 @@ export class Context {
         changed: await changedIn(path),
       })),
     )
-    replace(join(folders.task, 'progress.md'), progress(done, now, others))
+    replace(join(folders.task, 'progress.md'), progress(done, now, others), this.#root)
   }
 
   #refreshProject(project: Project): void {
     const folder = this.#folderOf(project)
-    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    this.#own(folder)
     const decisions = this.#store.listProjectDecisions(project.id)
-    replace(join(folder, 'decisions.md'), decisionLog(decisions))
+    replace(join(folder, 'decisions.md'), decisionLog(decisions), this.#root)
     const workspaces = this.#store.listWorkspaces(project.id)
     const tasks = workspaces.map((workspace) => ({ workspace, turns: this.#store.listTurns(workspace.id) }))
-    replace(join(folder, 'tasks.md'), taskList(tasks))
-    if (!read(join(folder, 'memory.md')))
-      replace(join(folder, 'memory.md'), '# What tasks learned about this project\n')
+    replace(join(folder, 'tasks.md'), taskList(tasks), this.#root)
+    if (!read(join(folder, 'memory.md'), this.#root))
+      replace(join(folder, 'memory.md'), '# What tasks learned about this project\n', this.#root)
   }
 
   /** The rules, when they were changed after this time. */
@@ -239,14 +242,14 @@ export class Context {
     const { workspace, project, folders } = this.#find(workspaceId)
     const file = join(folders.task, 'learned.md')
     const memoryFile = join(this.#folderOf(project), 'memory.md')
-    const memory = read(memoryFile)
-    const facts = factsIn(read(file))
+    const memory = read(memoryFile, this.#root)
+    const facts = factsIn(read(file, this.#root))
       .map(withoutSecrets)
       .filter((fact) => !memory.includes(fact))
     const day = new Date().toISOString().slice(0, 10)
     const more = facts.map((fact) => `- ${fact} (${basename(workspace.path)}, ${day})\n`).join('')
     if (Buffer.byteLength(memory + more) > MEMORY_BYTES) return { facts: [], isFull: true }
-    if (more) replace(memoryFile, `${memory.trimEnd()}\n${more}`)
+    if (more) replace(memoryFile, `${memory.trimEnd()}\n${more}`, this.#root)
     rmSync(file, { force: true })
     return { facts, isFull: false }
   }
@@ -254,20 +257,20 @@ export class Context {
   async read({ projectId, workspaceId }: Params<'context.read'>): Promise<ContextFile[]> {
     if (workspaceId) {
       await this.refresh(workspaceId)
-      return filesIn(this.#find(workspaceId).folders.task, FILES.task)
+      return filesIn(this.#find(workspaceId).folders.task, FILES.task, this.#root)
     }
-    if (!projectId) return filesIn(this.#root, FILES.all)
+    if (!projectId) return filesIn(this.#root, FILES.all, this.#root)
     const project = this.#store.getProject(projectId)
     this.#refreshProject(project)
-    return filesIn(this.#folderOf(project), FILES.project)
+    return filesIn(this.#folderOf(project), FILES.project, this.#root)
   }
 
   write({ projectId, name, text }: Params<'context.write'>): ContextFile {
     const { editable } = projectId ? FILES.project : FILES.all
     if (!editable.includes(name)) throw new RequestError('invalid', `Can be changed: ${editable.join(', ')}`)
     const folder = projectId ? this.#folderOf(this.#store.getProject(projectId)) : this.#root
-    mkdirSync(folder, { recursive: true, mode: 0o700 })
-    replace(join(folder, name), text)
+    this.#own(folder)
+    replace(join(folder, name), text, this.#root)
     return { name, text, editable: true }
   }
 
@@ -290,28 +293,33 @@ export class Context {
     page: { name: string; kind: ArtifactKind; text: string; title: string; chatId: string },
   ): string {
     const folder = this.#artifacts(projectId)
-    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    this.#own(folder)
     const file = join(folder, `${page.name}.${ARTIFACT_FILES[page.kind]}`)
     // One name is one artifact, also when it is shown as the other kind now.
     for (const other of Object.values(ARTIFACT_FILES)) rmSync(join(folder, `${page.name}.${other}`), { force: true })
-    writeFileSync(file, page.text, { mode: 0o600 })
+    writeOwn(file, page.text, { root: this.#root })
     const index = this.#index(folder)
     index[page.name] = { title: page.title, kind: page.kind, chatId: page.chatId, at: Date.now() }
-    writeFileSync(join(folder, INDEX), JSON.stringify(index, null, 2), { mode: 0o600 })
+    writeOwn(join(folder, INDEX), JSON.stringify(index, null, 2), { root: this.#root })
     return file
   }
 
   readArtifact(projectId: string, name: string): { kind: ArtifactKind; text: string } {
     const file = this.artifactFile(projectId, name)
-    return { kind: file.endsWith('.md') ? 'markdown' : 'html', text: readFileSync(file, 'utf8') }
+    return { kind: file.endsWith('.md') ? 'markdown' : 'html', text: read(file, this.#root) }
   }
 
-  /** The whole path of the file of an artifact, which every agent can read. */
+  /**
+   * The whole path of the file of an artifact, which every agent can read. By its name and nothing else: the engine
+   * reads it outside the data guard, where a path in the place of a name would lead to any file of the computer.
+   */
   artifactFile(projectId: string, name: string): string {
+    if (!ArtifactName.safeParse(name).success) throw new RequestError('not_found', `There is no artifact ${name}`)
     const folder = this.#artifacts(projectId)
     for (const extension of Object.values(ARTIFACT_FILES)) {
       const file = join(folder, `${name}.${extension}`)
-      if (existsSync(file)) return file
+      // Only a file itself: the engine reads it outside the data guard, where a link in its place could lead to any file.
+      if (isFile(file)) return file
     }
     throw new RequestError('not_found', `There is no artifact ${name}`)
   }
@@ -320,7 +328,7 @@ export class Context {
   listArtifacts(projectId: string): ArtifactEntry[] {
     const folder = this.#artifacts(projectId)
     return Object.entries(this.#index(folder))
-      .filter(([name, entry]) => existsSync(join(folder, `${name}.${ARTIFACT_FILES[entry.kind]}`)))
+      .filter(([name, entry]) => isFile(join(folder, `${name}.${ARTIFACT_FILES[entry.kind]}`)))
       .map(([name, entry]) => ({ name, ...entry }))
       .sort((a, b) => b.at - a.at)
   }
@@ -331,7 +339,7 @@ export class Context {
 
   #index(folder: string): Record<string, Omit<ArtifactEntry, 'name'>> {
     try {
-      const kept: unknown = JSON.parse(readFileSync(join(folder, INDEX), 'utf8'))
+      const kept: unknown = JSON.parse(read(join(folder, INDEX), this.#root))
       return typeof kept === 'object' && kept !== null ? (kept as Record<string, Omit<ArtifactEntry, 'name'>>) : {}
     } catch {
       return {}
@@ -350,14 +358,14 @@ export class Context {
 
   /** How the user wants to be talked to, like "Always reply in Burmese", for the Decider too. */
   style(): string {
-    return read(join(this.#root, 'style.md')).trim()
+    return read(join(this.#root, 'style.md'), this.#root).trim()
   }
 
   #rules(project: Project): Rules {
     return {
-      all: read(join(this.#root, 'rules.md')).trim(),
-      project: read(join(this.#folderOf(project), 'rules.md')).trim(),
-      style: read(join(this.#root, 'style.md')).trim(),
+      all: read(join(this.#root, 'rules.md'), this.#root).trim(),
+      project: read(join(this.#folderOf(project), 'rules.md'), this.#root).trim(),
+      style: read(join(this.#root, 'style.md'), this.#root).trim(),
     }
   }
 }
@@ -389,15 +397,19 @@ async function link(workspace: string, folders: Notes): Promise<Notes> {
   }
 }
 
-/** Keeps the links out of commits, without changing a file of the project. */
+/**
+ * Keeps the links out of commits, without changing a file of the project. Only in the git folder itself: an agent may
+ * change the git folder of a task, so a link there, like `info` to another folder, is never followed.
+ */
 async function exclude(workspace: string, paths: string[]): Promise<void> {
   const file = resolve(workspace, await git(workspace, 'rev-parse', '--git-path', 'info/exclude'))
-  const lines = read(file).split('\n')
+  const gitFolder = dirname(dirname(file))
+  const said = read(file, gitFolder)
+  const lines = said.split('\n')
   const missing = paths.map((path) => `/${path}`).filter((line) => !lines.includes(line))
-  if (missing.length === 0) return
-  mkdirSync(dirname(file), { recursive: true })
+  if (missing.length === 0 || !makeOwnFolder(dirname(file), gitFolder)) return
   const newline = lines.at(-1) ? '\n' : ''
-  appendFileSync(file, `${newline}${missing.join('\n')}\n`)
+  writeOwn(file, `${said}${newline}${missing.join('\n')}\n`, { root: gitFolder, mode: 0o644 })
 }
 
 async function commitsBetween(cwd: string, from: Turn['head'], to: string): Promise<string[]> {
@@ -408,8 +420,8 @@ async function commitsBetween(cwd: string, from: Turn['head'], to: string): Prom
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
   // Without the optional locks, so that it does not get in the way of the agent.
-  const command = [...UNGUARDED_GIT, '-C', cwd, '--no-optional-locks', ...args]
-  const { stdout } = await exec('git', command, { maxBuffer: 20_000_000 })
+  const command = [...unguardedGit(cwd), '--no-optional-locks', ...args]
+  const { stdout } = await exec(gitProgram(), command, { maxBuffer: 20_000_000, env: gitEnv() })
   return stdout.trimEnd()
 }
 
@@ -425,24 +437,31 @@ function factsIn(text: string): string[] {
   return [...new Set(facts.map((fact) => fact.slice(0, FACT_LENGTH)))]
 }
 
-function filesIn(folder: string, { editable, others }: { editable: string[]; others: string[] }): ContextFile[] {
+function filesIn(
+  folder: string,
+  { editable, others }: { editable: string[]; others: string[] },
+  root: string,
+): ContextFile[] {
   return [...editable, ...others].flatMap((name) => {
-    const text = read(join(folder, name))
+    const text = read(join(folder, name), root)
     return text || editable.includes(name) ? [{ name, text, editable: editable.includes(name) }] : []
   })
 }
 
-function read(file: string): string {
-  try {
-    return readFileSync(file, 'utf8')
-  } catch {
-    return '' // not written yet
-  }
+/**
+ * A file of the notes, `''` when it is not written yet. The engine reads it outside the data guard, where agents may
+ * write or make files, so only a file itself in a folder of `root` with no link on the way, never what a link leads to,
+ * nor a pipe that would keep it waiting (`readOwn`).
+ */
+function read(file: string, root: string): string {
+  return readOwn(file, root)
 }
 
-/** In one step, so that an agent never reads half a file. */
-function replace(file: string, text: string): void {
-  if (read(file) === text) return
-  writeFileSync(`${file}.new`, text, { mode: 0o600 })
-  renameSync(`${file}.new`, file)
+/** In one step, so that an agent never reads half a file, and never through a link (`writeOwn`). */
+function replace(file: string, text: string, root: string): void {
+  if (read(file, root) === text) return
+  writeOwn(file, text, { root })
 }
+
+/** Whether there is a file itself at `path`, not a link to one. */
+const isFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile() ?? false
