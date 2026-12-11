@@ -21,7 +21,7 @@ permissions:
 jobs:
   windows-guard:
     runs-on: windows-11-arm
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -34,6 +34,6 @@ jobs:
       - working-directory: apps/engine/native/windows
         run: cargo build --release --locked
       # Fails when this image has no guard, instead of skipping its test.
-      - run: pnpm vitest run apps/engine/test/windows-helper.test.ts apps/engine/test/agent-process.test.ts
+      - run: pnpm vitest run apps/engine/test/windows-helper.test.ts apps/engine/test/agent-process.test.ts apps/engine/test/windows-guard-probe.test.ts
         env:
           VECDO_EXPECT_GUARD: "1"
