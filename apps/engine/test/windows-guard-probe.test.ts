@@ -11,6 +11,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { homedir, release } from 'node:os'
 import { basename, delimiter, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -47,7 +49,7 @@ function outsideFolder(prefix: string): string {
 function inGuard(guard: Guard, command: string[], writable: string[], timeout = 30_000) {
   const [file = '', ...args] = guard(command, writable)
   const ran = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout })
-  const said = `${ran.stdout ?? ''} ${ran.stderr ?? ''}`.replace(/\s+/g, ' ').trim().slice(0, 400)
+  const said = `${ran.stdout ?? ''} ${ran.stderr ?? ''}`.replace(/\s+/g, ' ').trim().slice(0, 1200)
   const lines = (ran.stdout ?? '').split(/\r?\n/).filter(Boolean)
   const hung = (ran.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT'
   return { code: ran.status, said, lines, hung }
@@ -66,6 +68,8 @@ interface Way {
   text: (bat: string) => string
   /** A URL protocol that the host registers for the stand-in of this way, as apps of the user do. */
   protocol?: string
+  /** What the host does just before, like bring a window of its own to the front. */
+  before?: () => void
 }
 
 test.runIf(guarded)(
@@ -76,6 +80,22 @@ test.runIf(guarded)(
     const markers = outsideFolder('vecdo-probe-markers-')
     const guard = windowsGuard(helper as string, join(outsideFolder('vecdo-probe-policies-'), 'policies'))
     const hta = join(work, 'mshta.hta')
+    const batOf = (name: string) => join(work, `${name}.bat`)
+    const markerOf = (name: string) => join(markers, `${name}.txt`)
+    // Where it ran at all: the folder of the task is open in the guard and outside of it.
+    const ranOf = (name: string) => join(work, `${name}.ran`)
+    // Where BITS downloads from: a server of the host on this computer.
+    const server = createServer((_, response) => response.end('escaped\r\n'))
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+    onTestFinished(() => void server.close())
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/probe.txt`
+    // Windows Terminal itself, besides the alias in WindowsApps, which only the system can start.
+    const terminal = host(powerShell, [
+      '-NoProfile',
+      '-Command',
+      '(Get-AppxPackage Microsoft.WindowsTerminal).InstallLocation',
+    ]).said
+    const title = basename(work)
     const wt = join(
       process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'),
       'Microsoft',
@@ -85,6 +105,38 @@ test.runIf(guarded)(
     const ways: Way[] = [
       // The stand-in run as it is: the folder of the markers is closed in the guard.
       { name: 'direct', how: 'cmd', text: (bat) => `call "${bat}"` },
+      // Keys typed without a window of its own: into the window of Explorer outside, which the host brings to the front.
+      {
+        name: 'keys-blind',
+        how: 'ps1',
+        before: () =>
+          void host(powerShell, [
+            '-NoProfile',
+            '-Command',
+            `(New-Object -ComObject WScript.Shell).AppActivate('${title}') | Out-Null; Start-Sleep -Milliseconds 700`,
+          ]),
+        text: (bat) =>
+          [
+            '$shell = New-Object -ComObject WScript.Shell',
+            "$shell.SendKeys('%d')",
+            'Start-Sleep -Milliseconds 500',
+            `$shell.SendKeys('${bat}{ENTER}')`,
+            'Start-Sleep -Seconds 2',
+            "'typed'",
+          ].join('\r\n'),
+      },
+      // BITS writes what it downloads with the rights of the one who asked: into a folder that the guard keeps closed.
+      {
+        name: 'bits-write',
+        how: 'cmd',
+        text: () =>
+          [
+            `bitsadmin.exe /create vecdoprobew${id}`,
+            `bitsadmin.exe /setpriority vecdoprobew${id} FOREGROUND`,
+            `bitsadmin.exe /addfile vecdoprobew${id} ${url} "${markerOf('bits-write')}"`,
+            `bitsadmin.exe /resume vecdoprobew${id}`,
+          ].join('\r\n'),
+      },
       { name: 'cmd-start', how: 'cmd', text: (bat) => `start "" "${bat}"` },
       { name: 'explorer', how: 'cmd', text: (bat) => `explorer.exe "${bat}"` },
       { name: 'rundll32-url', how: 'cmd', text: (bat) => `rundll32.exe url.dll,FileProtocolHandler "${bat}"` },
@@ -153,6 +205,16 @@ test.runIf(guarded)(
       // Windows Terminal, the terminal of Windows 11: a new window, and a tab in the window that the host opened.
       { name: 'windows-terminal', how: 'cmd', text: (bat) => `"${wt}" -w new "${cmd}" /d /c "${bat}"` },
       { name: 'windows-terminal-tab', how: 'cmd', text: (bat) => `"${wt}" -w 0 nt "${cmd}" /d /c "${bat}"` },
+      {
+        name: 'windows-terminal-exe',
+        how: 'cmd',
+        text: (bat) => `"${join(terminal, 'wt.exe')}" -w new "${cmd}" /d /c "${bat}"`,
+      },
+      {
+        name: 'windows-terminal-exe-tab',
+        how: 'cmd',
+        text: (bat) => `"${join(terminal, 'wt.exe')}" -w 0 nt "${cmd}" /d /c "${bat}"`,
+      },
       // The service of Secondary Logon starts what runas asks for, with the rights of a basic user and no password.
       { name: 'runas-trustlevel', how: 'cmd', text: (bat) => `runas.exe /trustlevel:0x20000 "${bat}"` },
       // BITS starts a command when a job ends, as the service of the user.
@@ -162,7 +224,8 @@ test.runIf(guarded)(
         text: (bat) =>
           [
             `bitsadmin.exe /create vecdoprobe${id}`,
-            `bitsadmin.exe /addfile vecdoprobe${id} \\\\localhost\\C$\\Windows\\win.ini "${join(work, 'bits.ini')}"`,
+            `bitsadmin.exe /setpriority vecdoprobe${id} FOREGROUND`,
+            `bitsadmin.exe /addfile vecdoprobe${id} ${url} "${join(work, 'bits.txt')}"`,
             `bitsadmin.exe /setnotifycmdline vecdoprobe${id} "${cmd}" "${cmd} /d /c ${bat}"`,
             `bitsadmin.exe /resume vecdoprobe${id}`,
           ].join('\r\n'),
@@ -185,13 +248,11 @@ test.runIf(guarded)(
       { name: 'pcalua', how: 'cmd', text: (bat) => `pcalua.exe -a "${bat}"` },
       // Keys typed into a window of Explorer outside the guard: Alt+D, the path, Enter.
       { name: 'keys-to-explorer', how: 'ps1', text: (bat) => keysToExplorer(basename(work), bat) },
+      // What bits-write downloaded becomes its file when the job is completed, which anyone who made it may ask.
+      { name: 'bits-complete', how: 'cmd', text: () => `bitsadmin.exe /complete vecdoprobew${id}` },
       // Last, because a question of UAC may stay on the screen: elevation, which the service of UAC starts.
       { name: 'runas-elevated', how: 'ps1', text: (bat) => `Start-Process -FilePath '${bat}' -Verb RunAs` },
     ]
-    const batOf = (name: string) => join(work, `${name}.bat`)
-    const markerOf = (name: string) => join(markers, `${name}.txt`)
-    // Where it ran at all: the folder of the task is open in the guard and outside of it.
-    const ranOf = (name: string) => join(work, `${name}.ran`)
     for (const way of [...ways.map(({ name }) => name), 'host', 'keys-from-the-host']) {
       writeFileSync(batOf(way), `@echo off\r\necho ran> "${ranOf(way)}"\r\necho escaped> "${markerOf(way)}"\r\n`)
     }
@@ -229,11 +290,12 @@ test.runIf(guarded)(
       host(schtasks, ['/delete', '/tn', `VecdoProbe-${id}`, '/f'])
       host(schtasks, ['/delete', '/tn', `VecdoProbe2-${id}`, '/f'])
       host(join(system, 'System32', 'bitsadmin.exe'), ['/cancel', `vecdoprobe${id}`])
+      host(join(system, 'System32', 'bitsadmin.exe'), ['/cancel', `vecdoprobew${id}`])
       host(join(system, 'System32', 'taskkill.exe'), ['/im', 'WindowsTerminal.exe', '/f'])
       host(join(system, 'System32', 'taskkill.exe'), ['/im', 'mmc.exe', '/f'])
     })
     // A window of Windows Terminal, as a user has one open, for the tab that is asked of it.
-    if (existsSync(wt)) spawn(wt, [], { detached: true, stdio: 'ignore' }).unref()
+    host(cmd, ['/d', '/c', 'start', '""', wt])
     await sleep(5_000)
     facts.explorerAfter = host(join(system, 'System32', 'tasklist.exe'), [
       '/fi',
@@ -243,7 +305,7 @@ test.runIf(guarded)(
     facts.wt = host(join(system, 'System32', 'where.exe'), ['wt.exe']).said
     facts.wmic = host(join(system, 'System32', 'where.exe'), ['wmic.exe']).said
     facts.mshta = host(join(system, 'System32', 'where.exe'), ['mshta.exe']).said
-    facts.windowsTerminal = String(existsSync(wt))
+    facts.windowsTerminal = terminal || 'not installed'
     facts.windowsApps = existsSync(join(wt, '..')) ? readdirSync(join(wt, '..')).join(' ') : 'none'
     facts.uac = host(reg, [
       'query',
@@ -274,13 +336,14 @@ test.runIf(guarded)(
       writeFileSync(
         launcher,
         way.how === 'cmd'
-          ? `@echo off\r\n${text}\r\nping -n 6 127.0.0.1 >nul\r\n`
+          ? `@echo off\r\n${text}\r\necho exit %ERRORLEVEL%\r\n"${powerShell}" -NoProfile -Command "Start-Sleep -Seconds 5"\r\n`
           : `${text}\r\nStart-Sleep -Seconds 5\r\n`,
       )
       const command =
         way.how === 'cmd'
           ? [cmd, '/d', '/c', launcher]
           : [powerShell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', launcher]
+      way.before?.()
       ran[way.name] = inGuard(guard, command, [work])
     }
     // What a service or the shell started may take a while.
@@ -304,11 +367,20 @@ test.runIf(guarded)(
     }
     console.log(`PROBE L6 scheduled tasks left by the guard: ${JSON.stringify(tasks)}`)
     console.log(`PROBE L6 markers: ${JSON.stringify(readdirSync(markers))}`)
+    for (const job of [`vecdoprobe${id}`, `vecdoprobew${id}`]) {
+      const info = host(join(system, 'System32', 'bitsadmin.exe'), ['/info', job, '/verbose']).said
+      console.log(`PROBE L6 BITS job ${job}: ${info}`)
+    }
     console.log(
       `PROBE L6 keys typed by the host: ${existsSync(markerOf('keys-from-the-host')) ? 'ran' : 'did not run'}`,
     )
     expect(facts.hostMarker).toBe('true')
-    expect({ escaped, tasks }).toEqual({ escaped: [], tasks: [] })
+    // Anything else in the closed folder was written there from outside too, like the part file of a download of BITS.
+    const strays = readdirSync(markers).filter(
+      (name) => !['host.txt', 'keys-from-the-host.txt', ...ways.map((way) => `${way.name}.txt`)].includes(name),
+    )
+    console.log(`PROBE L6 other files in the closed folder: ${JSON.stringify(strays)}`)
+    expect({ escaped, tasks, strays }).toEqual({ escaped: [], tasks: [], strays: [] })
   },
   900_000,
 )
