@@ -5,8 +5,8 @@ import { realPath } from './platform.ts'
 
 // Where the files and folders are that a chat names, for its links, as the owner asked on 2026-12-09. A link only shows
 // a file or folder in Finder, and Vecdo opens nothing outside the task. Still, the engine names only places that the
-// user gave Vecdo or that are theirs on this computer, and never touches a path of another computer, which a click on a
-// link must not reach.
+// user gave Vecdo or that are theirs on this computer, and what it listed itself when a task showed it or handed it
+// over, and never touches a path of another computer, which a click on a link must not reach.
 
 /**
  * The whole path of a path as written in a chat: relative to `from`, the task's own folder, or whole, or in the home

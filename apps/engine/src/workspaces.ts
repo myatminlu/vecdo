@@ -1521,7 +1521,9 @@ export class Workspaces {
   /**
    * Where the files and folders are that a chat of the task names, for its links, as `workspace.locate` says. What lies
    * in a folder of the task is looked for in the same tree as `files`, so that what git leaves out, like `.env`, is only
-   * shown in Finder, and never opened in Vecdo.
+   * shown in Finder, and never opened in Vecdo. Outside the folders that links show, only what the chats of the task
+   * showed or handed over is named, like a folder of another disk: the engine listed it itself, after the look in the
+   * data guard, and here it does not touch it again.
    */
   async locate(id: string, paths: string[]): Promise<(Located | null)[]> {
     const workspace = this.#store.getWorkspace(id)
@@ -1562,13 +1564,25 @@ export class Workspaces {
     }
     /** Whether a path lies in one of the folders that links may show, also once its links are followed. */
     const isShown = (path: string) => shown.some((folder) => isInside(folder, path))
+    let originals: Map<string, 'file' | 'folder'> | null = null
+    /**
+     * What the chats of the task showed or handed over from this very path, as it was listed: for Show in Finder, which
+     * selects what is at the path, a link itself too, and opens nothing.
+     */
+    const listed = (disk: string): Located | null => {
+      originals ??= this.#store.originalsOf(id)
+      const kind = originals.get(disk)
+      return kind ? { kind, disk, task: null } : null
+    }
     return Promise.all(
       paths.map(async (written) => {
         const disk = wholePath(written, workspace.path)
-        if (!disk || !isShown(disk)) return null
-        // A link that an agent made does not lead out of them.
+        if (!disk) return null
+        if (!isShown(disk)) return listed(disk)
+        // A link that an agent made does not lead out of them: only one that was listed is named, as the link it is.
         const real = realOrNull(disk)
-        const kind = real && isShown(real) ? kindOf(real) : null
+        if (real && !isShown(real)) return listed(disk)
+        const kind = real ? kindOf(real) : null
         return real && kind ? { kind, disk, task: await inTask(disk, real, kind) } : null
       }),
     )

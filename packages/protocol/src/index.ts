@@ -2462,7 +2462,8 @@ export const methods = {
    * path as written, relative to the task's own folder, whole, or starting with `~/`. In the same order, each is `null`
    * when it is not there or Vecdo does not show it. Outside the folders of the task Vecdo only shows what is in a folder
    * of its project, in a folder shared with a message of the task, in the home folder or in a temporary folder, and
-   * never a path of another computer. It opens none of them.
+   * what a chat of the task showed or handed over from that very path, like a folder of another disk; never a path of
+   * another computer. It opens none of them.
    */
   'workspace.locate': {
     params: z.object({ id: Id, paths: z.array(z.string().min(1).max(1_000)).max(LOCATE_PATHS) }),

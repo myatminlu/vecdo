@@ -889,6 +889,32 @@ export class Store {
     )
   }
 
+  /**
+   * The originals of what the chats of a task showed or handed over, by their whole paths, each with whether it was a
+   * file or a folder when it was listed last. The engine stored them itself, after the look in the data guard said that
+   * agents may read them: they are no claim of an agent.
+   */
+  originalsOf(workspaceId: string): Map<string, 'file' | 'folder'> {
+    const ofTask = this.#db.select({ id: chats.id }).from(chats).where(eq(chats.workspaceId, workspaceId))
+    const kinds = sql`json_extract(${events.event}, '$.type') in ('file.shown', 'delivered')`
+    const rows = this.#db
+      .select({ event: events.event })
+      .from(events)
+      .where(and(inArray(events.chatId, ofTask), kinds))
+      .orderBy(asc(events.at), asc(events.seq))
+      .all()
+    const originals = new Map<string, 'file' | 'folder'>()
+    for (const { event } of rows) {
+      if (event.type === 'file.shown' && event.from) originals.set(event.from, 'file')
+      if (event.type !== 'delivered') continue
+      for (const item of event.items) {
+        if (item.kind === 'folder') originals.set(item.from, 'folder')
+        else if ((item.kind === 'file' || item.kind === 'large') && item.from) originals.set(item.from, 'file')
+      }
+    }
+    return originals
+  }
+
   /** The whole paths of the folders that the user shared with the messages of a task's chats. */
   sharedFoldersOf(workspaceId: string): string[] {
     const ofTask = this.#db.select({ id: chats.id }).from(chats).where(eq(chats.workspaceId, workspaceId))

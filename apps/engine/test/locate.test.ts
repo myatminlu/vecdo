@@ -121,6 +121,64 @@ test('outside the task, only places that are the user’s are shown, and never o
   ])
 })
 
+test('what a task handed over or showed from another place shows in Finder as it was listed, and nothing else there', async () => {
+  const { client, project } = await setup()
+  const accountId = await addAccount(client, 'echo')
+  const task = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Export' })
+  const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: task.id, title: 'Export' })
+  const events = await collect(client, chat.id)
+  const locate = (...paths: string[]) => client.request('workspace.locate', { id: task.id, paths })
+  let turns = 0
+  const say = async (text: string) => {
+    await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text })
+    await ended(events, ++turns)
+  }
+  const handOver = (...deliver: string[]) =>
+    say(`It is there.\n\n\`\`\`vecdo-status\n${JSON.stringify({ deliver })}\n\`\`\``)
+  // A place that nobody gave Vecdo, like another disk.
+  const disk = temporaryFolder()
+  mkdirSync(join(disk, 'export'))
+  writeFileSync(join(disk, 'export/report.pdf'), '%PDF-1.7\n')
+  writeFileSync(join(disk, 'shot.png'), 'png')
+  writeFileSync(join(disk, 'other.txt'), 'not handed over\n')
+  const [folder, report, shot, other] = ['export', 'export/report.pdf', 'shot.png', 'other.txt'].map((name) =>
+    join(disk, name),
+  ) as [string, string, string, string]
+  expect(await locate(folder, report, shot, other)).toEqual([null, null, null, null])
+
+  // The engine looked at them itself when the answer ended, and stored where they are.
+  await handOver(folder, report)
+  await say(`tool show_file ${JSON.stringify({ path: shot, title: 'The export' })}`)
+  expect(await locate(folder, report, shot, other, disk)).toEqual([
+    { kind: 'folder', disk: folder, task: null },
+    { kind: 'file', disk: report, task: null },
+    { kind: 'file', disk: shot, task: null },
+    // Only those very paths: not what lies beside them, nor the folder above.
+    null,
+    null,
+  ])
+  // Words alone hand nothing over: a path that an answer only names stays closed.
+  await say(`The rest is in ${other}`)
+  expect(await locate(other)).toEqual([null])
+
+  // A link in the task that leads out is named only once it was listed, and then as the link that it is.
+  symlinkSync(other, join(task.path, 'rest.txt'))
+  expect(await locate('rest.txt')).toEqual([null])
+  await handOver('rest.txt')
+  expect(await locate('rest.txt', other)).toEqual([
+    { kind: 'file', disk: join(task.path, 'rest.txt'), task: null },
+    null,
+  ])
+
+  // Another task of the project is told nothing about them.
+  const next = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Next' })
+  expect(await client.request('workspace.locate', { id: next.id, paths: [folder, report, shot] })).toEqual([
+    null,
+    null,
+    null,
+  ])
+})
+
 test('a file of another repository that the task changes opens in its folder there', async () => {
   const { client, project } = await setup()
   const backend = temporaryRepository()
