@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import {
   type DeciderAgent,
@@ -62,6 +62,7 @@ import {
 } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Merged, Merging } from './merging.ts'
+import { readItself } from './own-files.ts'
 import { addedIn } from './reports.ts'
 import type { Store } from './store.ts'
 
@@ -915,13 +916,11 @@ export function found(cwd: string, source: string): boolean | null {
   const path = resolve(cwd, place[1])
   const inside = relative(cwd, path)
   if (inside.startsWith('..') || isAbsolute(inside)) return false
-  try {
-    if (!statSync(path).isFile()) return false
-  } catch {
-    return false
-  }
+  // Opened once, so that a pipe put in its place after a look never keeps the engine waiting.
+  const text = readItself(path, { limit: 64 * 1024 * 1024, follow: true })
+  if (!text) return false
   const line = Number(place[2] ?? 0)
-  return line === 0 || readFileSync(path, 'utf8').split('\n').length >= line
+  return line === 0 || text.toString('utf8').split('\n').length >= line
 }
 
 /** Midnight of today, in the time of this computer. */

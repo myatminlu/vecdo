@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { hostGuard, macGuard } from '../src/guard.ts'
+import { hostGuard, keepClosed, macGuard } from '../src/guard.ts'
 import { TaskSecrets } from '../src/task-secrets.ts'
 import { memorySecrets } from './helpers.ts'
 
@@ -381,11 +381,12 @@ test.runIf(process.platform === 'darwin')(
 )
 
 test.runIf(process.platform === 'darwin')(
-  'the folder of the secrets stays closed also where the guard opens the folder around it, like a data folder in /tmp',
+  'the folder of the secrets stays closed also where the guard opens the folder around it, like /tmp',
   async () => {
     // The folder of temporary files, in which everything in the guard may change and make files.
-    const dataDir = join(realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-guard-secrets-'))), 'vecdo')
-    onTestFinished(() => rmSync(dirname(dataDir), { recursive: true, force: true }))
+    const around = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-guard-secrets-')))
+    const dataDir = join(around, 'vecdo')
+    onTestFinished(() => rmSync(around, { recursive: true, force: true }))
     const engine = await startEngine(
       dataDir,
       { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
@@ -397,13 +398,19 @@ test.runIf(process.platform === 'darwin')(
     secrets.keep(mine, { name: 'test-admin', value: 'own password', note: '', by: 'user' })
     secrets.keep(theirs, { name: 'test-admin', value: 'their password', note: '', by: 'user' })
     const own = secrets.pathOf(mine, 'test-admin')
-    const places = [secrets.folderOf(mine), secrets.folderOf(theirs), secrets.root, dataDir]
-    const run = (script: string) => {
-      const [program = '', ...args] = macGuard(['/bin/sh', '-c', script, 'sh', ...places], [], [], [places[0] ?? ''])
+    // And secrets that are in no data folder of an engine, which only `keepClosed` keeps closed.
+    const elsewhere = new TaskSecrets(join(around, 'elsewhere'))
+    for (const chat of [mine, theirs])
+      elsewhere.keep(chat, { name: 'test-admin', value: 'a password', note: '', by: 'user' })
+    keepClosed(elsewhere.root)
+    const places = (of: TaskSecrets) => [of.folderOf(mine), of.folderOf(theirs), of.root, dataDir, around]
+    const run = (script: string, of = secrets) => {
+      const [own = '', ...others] = places(of)
+      const [program = '', ...args] = macGuard(['/bin/sh', '-c', script, 'sh', own, ...others], [], [], [own])
       return spawnSync(program, args, { encoding: 'utf8' })
     }
-    // The folder around it is open: a file next to the secrets can be made and changed there.
-    expect(run('echo x > "$4/note" && echo y > "$4/note" && rm "$4/note"').status).toBe(0)
+    // The folder around them is open: a file can be made and changed there.
+    expect(run('echo x > "$5/note" && echo y > "$5/note" && rm "$5/note"').status).toBe(0)
     expect(run('cat "$1/test-admin"').stdout).toBe('own password')
     expect(run('cat "$2/test-admin"').stdout).not.toContain('their password')
     for (const script of [
@@ -415,20 +422,37 @@ test.runIf(process.platform === 'darwin')(
       'mkdir "$1/folder"',
       'mkfifo "$1/pipe"',
       'echo x > mine && mv -f mine "$1/test-admin"',
-      'mv "$1/test-admin" "$4/stolen"',
+      'mv "$1/test-admin" "$5/stolen"',
       'chmod 644 "$1/test-admin"',
       'echo x > "$2/new"',
       'rm -rf "$2"',
       `ln -s /tmp "$3/${randomUUID()}"`,
-      'mv "$3" "$4/moved"',
-      'mv "$1" "$4/moved"',
+      'mv "$3" "$5/moved"',
+      'mv "$1" "$5/moved"',
     ]) {
-      expect(run(`cd "$4" && ${script}`).status, script).not.toBe(0)
+      // From the open folder, where a script can make its own files, like the one it would put in the place of a secret.
+      for (const of of [secrets, elsewhere]) {
+        expect(run(`cd "$5" && ${script}`, of).status, `${script} in ${of.root}`).not.toBe(0)
+      }
     }
+    expect(readdirSync(around)).not.toContain('moved')
+    expect(readdirSync(around)).not.toContain('stolen')
+    for (const chat of [mine, theirs]) {
+      expect(readFileSync(elsewhere.pathOf(chat, 'test-admin'), 'utf8')).toBe('a password')
+      expect(readdirSync(elsewhere.folderOf(chat)).sort()).toEqual(['.secrets.json', 'test-admin'])
+    }
+    expect(readdirSync(elsewhere.root).sort()).toEqual([mine, theirs].sort())
     expect(readFileSync(own, 'utf8')).toBe('own password')
     expect(readFileSync(secrets.pathOf(theirs, 'test-admin'), 'utf8')).toBe('their password')
     expect(readdirSync(secrets.folderOf(mine)).sort()).toEqual(['.secrets.json', 'test-admin'])
     expect(readdirSync(secrets.root).sort()).toEqual([mine, theirs].sort())
     expect(statSync(own).mode & 0o777).toBe(0o600)
+    // A link in the place of the folder of its own task, which only something outside the guard could put there, opens
+    // nothing: the guard never goes through it to the secrets of another task.
+    rmSync(secrets.folderOf(mine), { recursive: true })
+    symlinkSync(secrets.folderOf(theirs), secrets.folderOf(mine))
+    const through = run('cat "$1/test-admin"')
+    expect(through.status).not.toBe(0)
+    expect(through.stdout).not.toContain('their password')
   },
 )

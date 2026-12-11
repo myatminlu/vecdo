@@ -25,6 +25,7 @@ import {
   connect,
   ended,
   isAlive,
+  isEnd,
   memorySecrets,
   newChat,
   STOPS_WITHIN_MS,
@@ -87,7 +88,9 @@ async function setup() {
     const id = randomUUID()
     await client.request('turn.start', { id, chatId: chat.id, accountId, model: 'any', text })
     await ended(events, ++turns)
-    return { id, events: events.slice(from), text: textOf(events.slice(from)), end: events.at(-1)?.event }
+    // What ended the turn, which is not always the last event: after a limit, how long to wait is said later.
+    const end = events.findLast(isEnd)?.event
+    return { id, events: events.slice(from), text: textOf(events.slice(from)), end }
   }
   return { folder, guard, client, account, chat, workspace, project, events, say, opened }
 }
@@ -262,13 +265,15 @@ test('an agent that does not react to a stop is killed together with what it sta
   const pidFile = join(folder, 'pid')
   const params = { id: randomUUID(), chatId: chat.id, accountId: await account('claude', 'one'), model: 'any' }
   await client.request('turn.start', { ...params, text: `hang ${pidFile}` })
-  await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), { timeout: 5_000 })
-  const pid = Number(readFileSync(pidFile, 'utf8'))
+  // A slow computer takes long to start the agent, and the file is there before the number in it is.
+  const started = () => (existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0)
+  await vi.waitFor(() => expect(started()).toBeGreaterThan(0), { timeout: 30_000 })
+  const pid = started()
   expect(isAlive(pid)).toBe(true)
   expect((await client.request('turn.stop', { id: params.id })).status).toBe('stopped')
   // The kill reaches it at once, but a slow computer takes a moment until it is gone.
   await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 20_000 })
-}, 40_000)
+}, 70_000)
 
 test('agents do not see variables that would change the account, only the key for the hub', async () => {
   vi.stubEnv('ANTHROPIC_API_KEY', 'costs money')
