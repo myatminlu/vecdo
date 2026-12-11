@@ -46,9 +46,13 @@ const CHECK_TIMEOUT_MS = 20_000
 
 /**
  * What would make the user's own Antigravity start programs or follow instructions later, outside the guard: its
- * settings, its servers and skills in `config`, its skills, instructions, extensions, commands and hooks.
+ * settings, its servers and skills in `config`, its skills, instructions, extensions, commands and hooks, and the
+ * variables of a `.env`, which Gemini CLI sets for itself and every program it starts (L4, the review of 2026-12-11).
  */
-const ANTIGRAVITY_SETTINGS = ['settings.json', 'config', 'skills', 'GEMINI.md', 'extensions', 'commands', 'hooks']
+const ANTIGRAVITY_SETTINGS = [
+  ...['settings.json', 'config', 'skills', 'GEMINI.md', 'extensions', 'commands', 'hooks'],
+  ...['.env'],
+]
 const LOGIN_TIMEOUT_MS = 5 * 60_000
 const QUESTION_TOOL = 'ask_question'
 
