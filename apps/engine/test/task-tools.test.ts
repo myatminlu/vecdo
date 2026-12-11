@@ -85,6 +85,12 @@ async function setup(guard: Guard = (command: string[]) => command) {
 }
 
 const tool = (name: string, args: object = {}) => `tool ${name} ${JSON.stringify(args)}`
+
+/** A tiny PNG, like a screenshot of a design. */
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  'base64',
+)
 const isType = (type: string) => (record: ChatEvent) => record.event.type === type
 
 test('an agent reads the projects, tasks and accounts without asking', async () => {
@@ -248,6 +254,121 @@ test('an agent shows a file it made in the chat, like a screenshot of the app it
   expect(await here.say(tool('show_file', { path: 'gone.mp4' }))).toContain('No file')
 })
 
+test('ask_user refuses what it cannot show, keeps nothing then, and the user may answer in their own words', async () => {
+  const { task, data } = await setup()
+  const here = await task('Payment form')
+  writeFileSync(join(here.workspace.path, 'sheet.png'), PNG)
+  writeFileSync(join(here.workspace.path, 'notes.pdf'), 'a pdf')
+  // Named like a picture, but none: what it is counts, not its name.
+  writeFileSync(join(here.workspace.path, 'fake.png'), 'not a picture')
+  const kept = () => (existsSync(join(data, 'attachments')) ? readdirSync(join(data, 'attachments')).length : 0)
+  const ask = (options: object[]) => tool('ask_user', { question: 'Which form?', options })
+  expect(await here.say(ask([{ label: 'Sheet', picture: 'sheet.png' }]))).toContain('at least two options')
+  expect(await here.say(ask([{ label: 'Sheet' }, { label: 'Sheet' }]))).toContain('a label of its own')
+  const before = kept()
+  expect(
+    await here.say(
+      ask([
+        { label: 'Sheet', picture: 'sheet.png' },
+        { label: 'Notes', picture: 'notes.pdf' },
+      ]),
+    ),
+  ).toContain('notes.pdf of "Notes" is no picture that Vecdo shows')
+  expect(
+    await here.say(
+      ask([
+        { label: 'Sheet', picture: 'sheet.png' },
+        { label: 'Fake', picture: 'fake.png' },
+      ]),
+    ),
+  ).toContain('fake.png of "Fake" is no picture that Vecdo shows')
+  // The copy of the picture before it went with the refusal.
+  expect(kept()).toBe(before)
+  // At most 10 MB each, because a question card reads all of its pictures at once.
+  const large = join(here.workspace.path, 'large.png')
+  writeFileSync(large, PNG)
+  truncateSync(large, 10 * 1024 * 1024 + 1)
+  expect(
+    await here.say(
+      ask([
+        { label: 'Sheet', picture: 'sheet.png' },
+        { label: 'Large', picture: 'large.png' },
+      ]),
+    ),
+  ).toContain('large.png is larger than 10 MB')
+  expect(kept()).toBe(before)
+  expect(await here.say(ask([{ label: 'Sheet', picture: 'gone.png' }, { label: 'Page' }]))).toContain('No file')
+  expect(kept()).toBe(before)
+  expect(await here.say(ask([{ label: 'Sheet', picture: 'sheet.png' }, { label: 'Page' }]), 'Neither, a dialog')).toBe(
+    'The user answered: Neither, a dialog',
+  )
+})
+
+test('a deleted task takes the pictures of its questions along, like the files it showed', async () => {
+  const { client, task, data } = await setup()
+  const here = await task('Payment form')
+  writeFileSync(join(here.workspace.path, 'sheet.png'), PNG)
+  writeFileSync(join(here.workspace.path, 'shot.png'), 'a shot')
+  await here.say(tool('show_file', { path: 'shot.png' }))
+  const options = [{ label: 'Sheet', picture: 'sheet.png' }, { label: 'Page' }]
+  await here.say(tool('ask_user', { question: 'Which form?', options }), 'Sheet')
+  const kept = () => readdirSync(join(data, 'attachments'))
+  expect(kept()).toHaveLength(2)
+  await client.request('workspace.delete', { id: here.workspace.id })
+  expect(kept()).toEqual([])
+})
+
+// Copying the pictures of a question takes a moment, longer with a slow disk or many pictures. A turn that ends meanwhile
+// must not leave its question behind: nothing would ever take it away, and its chat would look like it waits for good.
+test('a turn stopped while ask_user copies its pictures asks nothing and keeps no copy', async () => {
+  // Copies like no guard, but two seconds later.
+  const later =
+    'setTimeout(() => { const [program, ...args] = process.argv.slice(1); process.exitCode = require("node:child_process").spawnSync(program, args, { stdio: "inherit" }).status ?? 1 }, 2_000)'
+  const { client, task, data } = await setup((command) => [process.execPath, '-e', later, '--', ...command])
+  const here = await task('Stopped')
+  writeFileSync(join(here.workspace.path, 'sheet.png'), PNG)
+  const kept = () => (existsSync(join(data, 'attachments')) ? readdirSync(join(data, 'attachments')) : [])
+  const options = [{ label: 'Sheet', picture: 'sheet.png' }, { label: 'Page' }]
+  const turn = await here.start(tool('ask_user', { question: 'Which form?', options }))
+  // The folder of the copy is there as soon as the copy starts.
+  await vi.waitFor(() => expect(kept()).toHaveLength(1), { timeout: 20_000, interval: 20 })
+  await client.request('turn.stop', { id: turn.id })
+  await ended(here.events, 1)
+  // When the copy is done, the engine finds the turn ended: it asks nothing, and the copy goes.
+  await vi.waitFor(() => expect(kept()).toEqual([]), { timeout: 20_000, interval: 50 })
+  expect((await client.request('decision.list', {})).filter(({ chatId }) => chatId === here.chat.id)).toEqual([])
+  expect(here.events.filter(isType('decision.asked'))).toEqual([])
+  const chats = await client.request('chat.list', { workspaceId: here.workspace.id })
+  expect(chats.find(({ id }) => id === here.chat.id)?.status).not.toBe('waiting')
+})
+
+// The window reads the kept files through the engine, outside the data guard, from where agents read them too.
+test('a kept file is read only itself, never through a link put in its place', async () => {
+  const root = join(temporaryFolder(), 'attachments')
+  const victim = join(temporaryFolder(), 'zshrc')
+  writeFileSync(victim, 'export PATH=/usr/bin')
+  const shot = join(temporaryFolder(), 'shot.png')
+  writeFileSync(shot, PNG)
+  const attachments = new Attachments(root)
+  const { id } = await attachments.keepFile(shot)
+  const data = PNG.toString('base64')
+  // What the system adds, like the .DS_Store of Finder, is not what was kept.
+  writeFileSync(join(root, id, '.DS_Store'), 'finder')
+  expect(attachments.read(id)).toEqual({ name: 'shot.png', mediaType: 'image/png', data })
+  // A link in the place of the media type: what it leads to is not read.
+  rmSync(join(root, id, '.media-type'))
+  symlinkSync(victim, join(root, id, '.media-type'))
+  expect(attachments.read(id)).toEqual({ name: 'shot.png', mediaType: 'application/octet-stream', data })
+  // A link in the place of the copy, or another file beside it, and the kept file is not read at all.
+  writeFileSync(join(root, id, 'another.png'), 'another')
+  expect(() => attachments.read(id)).toThrow(`No attachment ${id}`)
+  rmSync(join(root, id, 'another.png'))
+  rmSync(join(root, id, 'shot.png'))
+  symlinkSync(victim, join(root, id, 'shot.png'))
+  expect(() => attachments.read(id)).toThrow(`No attachment ${id}`)
+  expect(readFileSync(victim, 'utf8')).toBe('export PATH=/usr/bin')
+})
+
 // While a file is copied in the guard, which takes a moment, an agent that watches the folder of the kept files could
 // put links into the new folder: the engine must never write or read through one.
 test('a kept file has its media type before the copy starts, and a link in the place of the copy is not kept', async () => {
@@ -352,6 +473,43 @@ test.runIf(process.platform === 'darwin')(
     expect(await here.say(tool('show_file', { path: '//server/share/x.png' }))).toContain(
       'Give a file of this computer',
     )
+    expect(readdirSync(join(data, 'attachments'))).toHaveLength(1)
+  },
+)
+
+// The pictures of ask_user are kept like the files of show_file, in the data guard, so that a picture that is a link
+// to what agents may not read, like the key of the engine, never lands where they read the kept files.
+test.runIf(process.platform === 'darwin')(
+  'ask_user keeps no picture that the data guard closes to agents, like the key of the engine, also behind a link',
+  async () => {
+    const { task, data } = await setup(macGuard)
+    const here = await task('Payment form')
+    writeFileSync(join(here.workspace.path, 'sheet.png'), PNG)
+    symlinkSync(join(data, 'engine.json'), join(here.workspace.path, 'leak.png'))
+    const login = join(data, 'accounts', 'another', 'auth.json')
+    mkdirSync(dirname(login), { recursive: true })
+    writeFileSync(login, '{"tokens":"of another account"}')
+    symlinkSync(login, join(here.workspace.path, 'other.png'))
+    const closed = (name: string) =>
+      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account`
+    const ask = (picture: string) =>
+      tool('ask_user', {
+        question: 'Which form?',
+        options: [
+          { label: 'Sheet', picture: 'sheet.png' },
+          { label: 'Other', picture },
+        ],
+      })
+    expect(await here.say(ask('leak.png'))).toContain(closed('leak.png'))
+    expect(await here.say(ask('other.png'))).toContain(closed('other.png'))
+    // The picture kept before the refused one went too: nothing is left where agents read the kept files.
+    expect(readdirSync(join(data, 'attachments'))).toEqual([])
+    // A picture of the task is kept as before.
+    const sheet = tool('ask_user', {
+      question: 'Which form?',
+      options: [{ label: 'Sheet', picture: 'sheet.png' }, { label: 'Page' }],
+    })
+    expect(await here.say(sheet, 'Sheet')).toBe('The user answered: Sheet')
     expect(readdirSync(join(data, 'attachments'))).toHaveLength(1)
   },
 )

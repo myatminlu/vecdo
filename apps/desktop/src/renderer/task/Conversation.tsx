@@ -69,6 +69,7 @@ import { PagePreview } from './PagePreview.tsx'
 import type { Locator } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated, useOnDisk, useWhereOf } from './places.tsx'
 import { type SecretActions, SecretCard } from './Secret.tsx'
+import { ShownFiles } from './ShownFiles.tsx'
 import { fileOfStep, folderOfStep, type PlaceInTask, type TaskPlace } from './steps.ts'
 import {
   type Added,
@@ -115,6 +116,7 @@ export function Conversation({
   beside = null,
   onOpenTask,
   onQuestion,
+  locatorOf,
   onAnswers,
   onAnswerQuestion,
   onSignIn,
@@ -165,6 +167,8 @@ export function Conversation({
   onOpenTask?: (workspaceId: string) => void
   /** In a main chat: shows the question at this place among those that wait, above the composer. */
   onQuestion?: (order: number) => void
+  /** In a main chat: where the files of one of its tasks are, by its workspace, for Show in Finder. */
+  locatorOf?: (workspaceId: string) => Locator
   /** Sends the answers given in a card of what was left to the user, as one message with this id. */
   onAnswers?: ((words: string, id: string) => Promise<void>) | undefined
   /** Answers a question that waits, from the card of what the Decider left to the user. */
@@ -363,7 +367,16 @@ export function Conversation({
                 />
               )
             case 'member':
-              return <MemberLine key={block.key} line={block.line} onArtifact={onArtifact} onQuestion={onQuestion} />
+              return (
+                <MemberLine
+                  key={block.key}
+                  line={block.line}
+                  onArtifact={onArtifact}
+                  onQuestion={onQuestion}
+                  read={readAttachment}
+                  locatorOf={locatorOf}
+                />
+              )
             case 'split':
               return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
             case 'secret':
@@ -1438,10 +1451,14 @@ function MemberLine({
   line,
   onArtifact,
   onQuestion,
+  read,
+  locatorOf,
 }: {
   line: FamilyLine
   onArtifact?: (artifact: { name: string; title: string; kind: ArtifactKind }) => void
   onQuestion?: (order: number) => void
+  read?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
+  locatorOf?: ((workspaceId: string) => Locator) | undefined
 }) {
   const who = (
     <span className={styles.memberWho}>
@@ -1521,6 +1538,17 @@ function MemberLine({
                 Open
               </span>
             </button>
+          </div>
+        </div>
+      )
+    case 'files':
+      // What the task showed, like screenshots of designs, so that the user sees them here and decides.
+      return (
+        <div className={styles.memberLine}>
+          <TaskNumber member={line.member} tone="quiet" />
+          <div className={styles.memberBody}>
+            {who}
+            <ShownFiles files={line.files} read={read} locator={locatorOf?.(line.workspaceId) ?? null} />
           </div>
         </div>
       )

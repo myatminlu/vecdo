@@ -321,11 +321,13 @@ class App {
   #question(width: number): string[] {
     const decision = this.#decision
     if (!decision) return []
-    const options = decision.options.flatMap(({ label, description }, n) => {
+    const options = decision.options.flatMap(({ label, description, picture }, n) => {
       const text = `${n + 1}  ${label}`
       const isHighlighted = n === this.#highlighted && this.#prompt.getText() === ''
       const about = description ? new Text(quiet(description), 6, 0).render(width) : []
-      return [` ${isHighlighted ? strongBlue(`❯ ${text}`) : `  ${text}`}`, ...about]
+      // Its picture, which the app shows on the choice: here where it is, which most terminals open with a ⌘-click.
+      const shown = picture ? new Text(quiet(`Picture: ${picture.from ?? picture.name}`), 6, 0).render(width) : []
+      return [` ${isHighlighted ? strongBlue(`❯ ${text}`) : `  ${text}`}`, ...about, ...shown]
     })
     const title = new Text(strongAmber(decision.title), 1, 0).render(width)
     // One answer for the whole line: the question is about the most severe of what it does, and names the others.

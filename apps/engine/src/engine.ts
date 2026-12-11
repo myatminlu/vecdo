@@ -160,7 +160,11 @@ export async function startEngine(
   })
   const decisions = new Decisions(store, { minuteMs: options.minuteMs })
   // Its words follow how the user wants to be talked to, like in Burmese, from the notes made below.
-  const decider = new Decider(store, adapters, { style: () => context.style() })
+  const decider = new Decider(store, adapters, {
+    style: () => context.style(),
+    // Made below, and only asked once the engine runs.
+    pictureAt: (picture) => attachments.pathOf(picture),
+  })
   decisions.useDecider(decider)
   decider.useAnswer((id, answer) => void decisions.answer(id, answer, 'decider'))
   const backups = new Backups(join(dataDir, 'backups'))

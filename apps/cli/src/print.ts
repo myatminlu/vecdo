@@ -748,8 +748,10 @@ export function printDecision({ about, detail, options, multiple }: Decision): v
   // What the agent says its command does, before the command.
   if (about) console.log(about)
   if (detail) console.log(dim(detail))
-  for (const [n, { label, description }] of options.entries()) {
+  for (const [n, { label, description, picture }] of options.entries()) {
     console.log(`  ${n + 1}  ${label}${description ? dim(`  ${description}`) : ''}`)
+    // Its picture, which the app shows on the choice: here where it is.
+    if (picture) console.log(dim(`     Picture: ${picture.from ?? picture.name}`))
   }
   if (multiple) console.log(dim('  Several are possible, like 1,3'))
 }

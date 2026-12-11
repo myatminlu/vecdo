@@ -18,6 +18,7 @@ import markdown from '../src/renderer/task/Markdown.module.css'
 import { Markdown } from '../src/renderer/task/Markdown.tsx'
 import secretCard from '../src/renderer/task/Secret.module.css'
 import type { SecretActions } from '../src/renderer/task/Secret.tsx'
+import shownFiles from '../src/renderer/task/ShownFiles.module.css'
 import type { Block } from '../src/renderer/task/transcript.ts'
 import { loadCss } from './css.ts'
 
@@ -31,6 +32,7 @@ beforeAll(() => {
   loadCss('task/DecisionCard.module.css', cards as unknown as Record<string, string>)
   loadCss('task/LeftCard.module.css', left as unknown as Record<string, string>)
   loadCss('task/Secret.module.css', secretCard as unknown as Record<string, string>)
+  loadCss('task/ShownFiles.module.css', shownFiles as unknown as Record<string, string>)
 })
 
 afterEach(() => {
@@ -377,6 +379,42 @@ test('a decision card copies its question and its options as points, without its
   expect(permission).toContain('Installs the packages again')
   for (const button of ['Allow once', 'Always allow', 'Don’t allow', 'Show all', 'Hide the command'])
     expect(permission).not.toContain(button)
+})
+
+test('a question with pictures copies its options and what its turn showed as words, without View or labels', () => {
+  const file = (id: number, name: string, mediaType = 'image/png') => ({
+    id: `00000000-0000-4000-8000-00000000010${id}`,
+    ...{ name, mediaType, size: 70 },
+  })
+  const asked = (options: unknown[], shown: Parameters<typeof DecisionCard>[0]['shown']) => {
+    document.body.innerHTML = renderToStaticMarkup(
+      createElement(DecisionCard, {
+        decision: {
+          ...DECISION,
+          ...{ category: 'question', title: 'Which checkout should it be?', detail: null, options },
+        } as unknown as Parameters<typeof DecisionCard>[0]['decision'],
+        ...{ account: 'Claude A', task: 'Checkout', position: 1, count: 1 },
+        ...{ onMove: () => {}, onAnswer: async () => true, folded: false, onFold: () => {} },
+        shown,
+        read: async () => ({ mediaType: 'image/png', data: '' }),
+      }),
+    )
+    return all(document.body.firstElementChild as Element).plain
+  }
+  const flow = { file: file(3, 'flow.pdf', 'application/pdf'), title: null, from: null }
+  // Pictures on the options: the options as points, like those without pictures, and the rest that was shown.
+  const choices = [
+    { label: 'Dark', description: 'like the app', picture: file(1, 'dark.png') },
+    { label: 'Light', description: null, picture: file(2, 'light.png') },
+  ]
+  expect(asked(choices, [flow])).toBe('Which checkout should it be?\n\n- Dark\n- Light\n\nflow.pdf')
+  // Pictures shown before it asked: what they show and the names of the files, and the options.
+  const before = [{ file: file(4, 'dark.png'), title: 'Checkout, dark', from: null }, flow]
+  const plain = [
+    { label: 'Dark', description: null },
+    { label: 'Light', description: null },
+  ]
+  expect(asked(plain, before)).toBe('Which checkout should it be?\n\nCheckout, dark\n\nflow.pdf\n\n- Dark\n- Light')
 })
 
 function Label() {

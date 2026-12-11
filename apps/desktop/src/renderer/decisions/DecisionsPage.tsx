@@ -1,8 +1,10 @@
 import type { Allowed, Decision } from '@vecdo/protocol'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import iconRepository from '../assets/icon-repository.svg'
 import { Icon, projectIcon, Tile } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { LazyPicture } from '../task/ShownFiles.tsx'
+import { pickedPicture } from '../task/shown.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import { DeciderLearned } from './DeciderLearned.tsx'
 import { DeciderLog } from './DeciderLog.tsx'
@@ -26,6 +28,8 @@ export function DecisionsPage({
   onOpen: (workspaceId: string) => void
 }) {
   const { client } = state
+  // The same while the page shows, so that a picture that could not be read is not read again with every change.
+  const read = useCallback((id: string) => client.request('attachment.read', { id }), [client])
   const [tab, setTab] = useState<'decided' | 'decider' | 'allowed'>('decided')
   const [decided, setDecided] = useState<Decision[] | null>(null)
   const [allowed, setAllowed] = useState<Allowed[] | null>(null)
@@ -112,6 +116,8 @@ export function DecisionsPage({
               {decisions.map((decision) => {
                 const account = accountOf(decision.accountId)
                 const workspaceId = workspaceOf(decision.chatId)
+                // The picture of the choice that was picked, as the owner chose on 2026-12-10, when it had one.
+                const picture = pickedPicture(decision)
                 return (
                   <button
                     key={decision.id}
@@ -125,6 +131,11 @@ export function DecisionsPage({
                       <Tile name={account.label} family={account.family} />
                     ) : (
                       <span className={styles.noTile} />
+                    )}
+                    {picture && (
+                      <span className={styles.picked} title={picture.title ?? undefined}>
+                        <LazyPicture file={picture.file} read={read} className={styles.pickedFrame} />
+                      </span>
                     )}
                     {/* What the agent said its command does, when it said it, else the question. */}
                     <span className={styles.what}>{decision.about ?? decision.title}</span>
