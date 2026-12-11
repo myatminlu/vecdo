@@ -800,9 +800,10 @@ function codexHome(account: Pick<Account, 'home'>): string {
 
 /**
  * What would make Codex start programs or follow instructions later, outside the guard: its settings with their
- * servers, hooks and rules, its instructions, memories, skills and plugins, the parts of its app that start programs,
- * and the program itself, which it installs in this folder. The first login of a computer shares the folder with the
- * user's own Codex. Codex itself writes none of it during a turn.
+ * servers, hooks and rules, the variables of its `.env`, which Codex sets for itself and for every program it starts,
+ * like `PATH` or `NODE_OPTIONS`, its instructions, memories, skills and plugins, the parts of its app that start
+ * programs, and the program itself, which it installs in this folder. The first login of a computer shares the folder
+ * with the user's own Codex. Codex itself writes none of it during a turn.
  */
 const CODEX_SETTINGS = [
   ...[
@@ -810,6 +811,7 @@ const CODEX_SETTINGS = [
     'managed_config.toml',
     'requirements.toml',
     'hooks.json',
+    '.env',
     'rules',
     'AGENTS.md',
     'AGENTS.override.md',

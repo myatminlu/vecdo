@@ -106,8 +106,11 @@ test('every adapter names the settings of the user’s own CLI that would start 
       join(homedir(), '.claude.json'),
     ]),
   )
+  // Codex sets the variables of its .env for itself and every program it starts, like a PATH to programs of an agent.
   expect(new CodexAdapter({ guard }).userSettings()).toEqual(
-    expect.arrayContaining(['config.toml', 'hooks.json', 'AGENTS.md'].map((name) => join(homedir(), '.codex', name))),
+    expect.arrayContaining(
+      ['config.toml', 'hooks.json', '.env', 'AGENTS.md'].map((name) => join(homedir(), '.codex', name)),
+    ),
   )
   expect(new AntigravityAdapter({ guard, rootDir: '/data/antigravity' }).userSettings()).toEqual(
     expect.arrayContaining(['settings.json', 'config', 'GEMINI.md'].map((name) => join(homedir(), '.gemini', name))),
