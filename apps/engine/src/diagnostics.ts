@@ -3,7 +3,7 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { arch, cpus, homedir, hostname, release, totalmem, userInfo, version } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { type Account, type Decision, FAMILY_NAMES, type Family, type Turn } from '@vecdo/protocol'
+import { type Account, type Decision, FAMILY_NAMES, type Family, KnownValues, type Turn } from '@vecdo/protocol'
 import { codeOf } from './code.ts'
 import { gitProgram, windowsGuardState } from './guard.ts'
 import { isPlaceholder, looksLikeCode, unspacedAt, withoutSecrets } from './masking.ts'
@@ -431,6 +431,26 @@ const NO_WORDS = new Map<string, string[]>()
 /** No answers, the same list each time, so that its patterns are made once. */
 const NONE: string[] = []
 
+/** The secrets of a list in the ways they are written, made once for the list: see `writtenOf`. */
+const WRITTEN = new WeakMap<string[], KnownValues>()
+
+/**
+ * The given secrets as the log of a CLI has them: a value with a line break, a quote or a letter that is not ASCII is
+ * written as JSON there, and a tool that reads a file gives a key line by line. More than the chat hides: every line of
+ * 8 characters and more, also one of words.
+ */
+function writtenOf(secrets: string[]): KnownValues {
+  let written = WRITTEN.get(secrets)
+  if (!written) {
+    written = new KnownValues(
+      secrets.map((value) => ({ name: 'key', value })),
+      { line: 8, spaced: true },
+    )
+    WRITTEN.set(secrets, written)
+  }
+  return written
+}
+
 /** A sign of ASCII written as \u0073 in JSON within a text, or as %22 in a link. */
 const WRITTEN_SIGN = /\\u00([2-7][0-9a-fA-F])|%([2-7][0-9a-fA-F])/g
 
@@ -457,6 +477,7 @@ function redactedAsWritten(text: string, secrets: string[], who: Who): string {
   const { home = homedir(), user = userName(), computer, people = [], accounts = [] } = who
   let out = text
   for (const secret of secrets) if (secret.length >= 8) out = out.split(secret).join('[hidden key]')
+  out = writtenOf(secrets).hide(out, () => '[hidden key]')
   for (const answer of answersIn(who.answers ?? NONE, who.passwords ?? NONE, who.plain ?? NO_WORDS))
     out = out.replace(answer, '[hidden answer]')
   out = withoutSecrets(out)

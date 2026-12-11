@@ -181,6 +181,8 @@ test('the secrets of the tasks never show in the file, wherever a CLI or the age
   const short = 'ab12'
   const signs = 'p@ss "w0rd" \\x!'
   const elsewhere = 'tulip-meadow-lantern'
+  // And one of two lines, which a log has as JSON and a tool that reads its file line by line.
+  const lines = 'first-line-fake-77\nsecond-line-fake-88'
   const said = [
     JSON.stringify({
       type: 'assistant',
@@ -199,6 +201,9 @@ test('the secrets of the tasks never show in the file, wherever a CLI or the age
       message: { content: [{ type: 'tool_result', content: JSON.stringify({ out: signs }) }] },
     }),
     `logged in with ${elsewhere} and ${made}`,
+    `{"type":"result","result":${JSON.stringify(lines)}}`,
+    '     1\tfirst-line-fake-77',
+    '     2\tsecond-line-fake-88',
   ]
   const echo = echoAdapter()
   const talks: AgentAdapter = {
@@ -227,6 +232,7 @@ test('the secrets of the tasks never show in the file, wherever a CLI or the age
   await client.request('secret.add', { chatId: chat.id, name: 'test-admin', value: made })
   await client.request('secret.add', { chatId: chat.id, name: 'pin', value: short })
   await client.request('secret.add', { chatId: chat.id, name: 'db', value: `${signs}\n` })
+  await client.request('secret.add', { chatId: chat.id, name: 'two-lines', value: lines })
   await client.request('secret.add', { chatId: other.chat.id, name: 'staging', value: elsewhere })
   const events = await collect(client, chat.id)
   await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: 'Sign in' })
@@ -238,12 +244,46 @@ test('the secrets of the tasks never show in the file, wherever a CLI or the age
   expect(text).toContain('mcp__vecdo__save_secret')
   expect(text).toContain('"name":"test-admin"')
   expect(text).toContain('http://localhost:3000')
-  for (const value of [made, signs, 'w0rd', elsewhere, `admin:${short}`, `:${short} `])
+  for (const value of [made, signs, 'w0rd', elsewhere, `admin:${short}`, `:${short} `, ...lines.split('\n')])
     expect(text, value).not.toContain(value)
   expect(text).toMatch(/something said \[hidden (key|answer)\]/)
   // A secret that was removed is no longer looked for, and the file is made without any, too.
   await client.request('secret.remove', { chatId: other.chat.id, name: 'staging' })
   expect((await client.request('diagnostics.collect', {})).text).toContain(elsewhere)
+})
+
+test('a secret is hidden as a log writes it: in JSON, line by line, with a tab or a letter that is not ASCII', () => {
+  // Each with the parts of it that would show when only the value as it is were looked for.
+  const values: [value: string, parts: string[]][] = [
+    ['line-one-secret\nline-two-secret', ['line-one-secret', 'line-two-secret']],
+    ['quote"inside-secret-1', ['inside-secret-1']],
+    ['back\\slash-secret-2', ['slash-secret-2']],
+    ['tab\tsecret-value-3', ['secret-value-3']],
+    ['ünïcødé-sëcret-4', ['cret-4', 'sëcret']],
+    [
+      '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAA\n-----END OPENSSH PRIVATE KEY-----',
+      ['b3BlbnNzaC1rZXktdjEAAAAA', 'AAAAAAAAAAAAAAAAAAAAAAAA'],
+    ],
+  ]
+  for (const [value, parts] of values) {
+    const secrets = [value]
+    const use = { type: 'tool_use', name: 'mcp__vecdo__save_secret', input: { name: 'x', value } }
+    const json = JSON.stringify({ type: 'assistant', message: { content: [use] } })
+    const ascii = json.replace(/[\u007f-\uffff]/g, (sign) => `\\u${sign.charCodeAt(0).toString(16).padStart(4, '0')}`)
+    const numbered = value
+      .split('\n')
+      .map((line, n) => `     ${n + 1}\t${line}`)
+      .join('\n')
+    for (const text of [json, ascii, `cat said: ${value} and more`, numbered]) {
+      const shown = redacted(text, secrets, FRIEND)
+      for (const part of parts) expect(shown, `${part} of ${text}`).not.toContain(part)
+    }
+    expect(redacted(json, secrets, FRIEND)).toContain('mcp__vecdo__save_secret')
+    expect(redacted(`cat said: ${value} and more`, secrets, FRIEND)).toMatch(/^cat said: .* and more$/s)
+  }
+  // Nothing of it is looked for when the task has no such secret, and a short line of a value is no secret alone.
+  expect(redacted('line-one-secret and yes', [], FRIEND)).toBe('line-one-secret and yes')
+  expect(redacted('yes and more', ['yes\nline-two-secret'], FRIEND)).toBe('yes and more')
 })
 
 test('what the user answered to a question about a password is hidden everywhere, also after its task was deleted', async () => {
