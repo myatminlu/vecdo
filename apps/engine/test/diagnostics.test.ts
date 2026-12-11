@@ -407,7 +407,7 @@ test('every kind of secret a log holds is hidden', () => {
     ],
     ['development:\n  secret_key_base: 3b7cd727ee24e844', 'development:\n  secret_key_base: [hidden key]'],
     ["{'access_token': 'opaque-AbCdEf0123456789xyz'}", "{'access_token': [hidden key]}"],
-    ['2→db_password=Sunshine2026', '2→db_password=[hidden key]'],
+    ['2→db_password=Sunshine2026', '2→db_password=[hidden password]'],
     [
       '{"otp": 482913, "pin": 1234, "max_tokens": 4096}',
       '{"otp": [hidden key], "pin": [hidden key], "max_tokens": 4096}',
@@ -931,7 +931,10 @@ test('what the check of 910402d found goes: a pair with fields between, what say
     ],
     ['GET /login?user=admin&pw=Hunter2Hunter2', 'GET /login?user=admin&pw=[hidden key]'],
     ['set DB_PASSWORD=pa,ss99word', 'set DB_PASSWORD=[hidden password]'],
-    ['db_password=pa,ss99word\nport=5432', 'db_password=[hidden key]\nport=5432'],
+    ['db_password=pa,ss99word\nport=5432', 'db_password=[hidden password]\nport=5432'],
+    // Also after its object or section, where the start of the value alone would leave the rest to be read.
+    ['config.db_password=pa,ss99word\nport=5432', 'config.db_password=[hidden password]\nport=5432'],
+    ['self.db_password = pa;ss99word', 'self.db_password = [hidden password]'],
   ]
   for (const [line, hidden] of shown) expect(redacted(line, [], FRIEND), line).toBe(hidden)
 
