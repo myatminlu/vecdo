@@ -81,7 +81,8 @@ test('a password after what names it is hidden, in English and Burmese', () => {
   expect(withoutSecrets('password က Abc12345 ပါ')).toBe('password က [hidden password] ပါ')
   expect(withoutSecrets('စကားဝှက်က Qwe!2345')).toBe('စကားဝှက်က [hidden password]')
   // Words with dots between them are a password too, after a colon and in quotes. Only after an = and without quotes
-  // they are a property of code, like in "const token = response.data.token".
+  // they are a property of code, like in "const token = response.data.token". Not after the key of a properties file,
+  // which has dots itself, starts its line and has no space at its =, nor after a name of two words, which no code has.
   const dotted: [string, string][] = [
     ['password: correct.horse.battery', 'password: [hidden password]'],
     ['    password = "correct.horse.battery"', '    password = [hidden password]'],
@@ -89,6 +90,20 @@ test('a password after what names it is hidden, in English and Burmese', () => {
     ['the password is Correct.Horse.Battery', 'the password is [hidden password]'],
     ['{"password":"correct.horse.battery"}', '{"password":[hidden password]}'],
     ['token: response.data.token', 'token: [hidden key]'],
+    ['spring.datasource.password=correct.horse.battery', 'spring.datasource.password=[hidden password]'],
+    [
+      'quarkus.http.port=8080\n  quarkus.datasource.password=correct.horse.battery\n',
+      'quarkus.http.port=8080\n  quarkus.datasource.password=[hidden password]\n',
+    ],
+    // As a file tool, cat -n and grep -n show the line, and in a text of JSON.
+    ['    12→db.password=correct.horse.battery', '    12→db.password=[hidden password]'],
+    ['12:mail.smtp.password=correct.horse.battery', '12:mail.smtp.password=[hidden password]'],
+    [
+      String.raw`"     3\tdb.port=5432\n     4\tdb.password=correct.horse.battery\n"`,
+      String.raw`"     3\tdb.port=5432\n     4\tdb.password=[hidden password]\n"`,
+    ],
+    ['client secret = correct.horse.battery', 'client secret = [hidden key]'],
+    ['The api key = correct.horse.battery', 'The api key = [hidden key]'],
   ]
   for (const [text, hidden] of dotted) expect(withoutSecrets(text), text).toBe(hidden)
   expect(withoutSecrets('token: 9f8e7d6c5b4a')).toBe('token: [hidden key]')
@@ -116,6 +131,11 @@ test('a password after what names it is hidden, in English and Burmese', () => {
     ['admin ရဲ့ password က Sunshine!ပါ', 'admin ရဲ့ password က [hidden password]ပါ'],
     ['စကားဝှက်က sunshineပါ', 'စကားဝှက်က [hidden password]ပါ'],
     ['password က 54321ပါ။', 'password က [hidden password]ပါ။'],
+    // The same before what ends a sentence in Thai, ครับ, ค่ะ and คะ, and in Japanese, です.
+    ['password is sunshineครับ', 'password is [hidden password]ครับ'],
+    ['the password is sunshineค่ะ', 'the password is [hidden password]ค่ะ'],
+    ['password is qwertคะ', 'password is [hidden password]คะ'],
+    ['password => Sunshine!です', 'password => [hidden password]です'],
     // After a : or an = all of it is the value, also in such a script, and so is a word with a digit after its letters.
     ['password=パスワード123', 'password=[hidden password]'],
     ['password: 密码abc123', 'password: [hidden password]'],
@@ -129,6 +149,8 @@ test('a password after what names it is hidden, in English and Burmese', () => {
   expect(hideSecrets('admin ရဲ့ password က hunter-two!ပါ').kinds).toEqual(['password'])
   expect(hideSecrets('staging ရဲ့ password က sunshineပါ').kinds).toEqual(['password'])
   expect(hideSecrets('password ကို qwertလို့ ပြောင်းထားတယ်').kinds).toEqual(['password'])
+  expect(hideSecrets('password is sunshineครับ').kinds).toEqual(['password'])
+  expect(hideSecrets('spring.datasource.password=correct.horse.battery').kinds).toEqual(['password'])
   expect(withoutSecrets('api key = abcd-efgh-ijkl')).toBe('api key = [hidden key]')
   expect(withoutSecrets('curl -H "Authorization: Bearer abcdefghijklmnop1234"')).toBe(
     'curl -H "Authorization: Bearer [hidden key]"',
@@ -151,7 +173,8 @@ test('a login in a link, in an .env file and after an email address is hidden', 
     'use root@10.0.0.5, [hidden password] to get in',
   )
   // A comma or a semicolon is a sign of a password like any other: in an .env file, after export, after ENV of a
-  // Dockerfile, in the list and the map of Compose, in quotes, and in the Env of docker inspect.
+  // Dockerfile, in the list and the map of Compose, in quotes, and in the Env of docker inspect. Also after the set of
+  // cmd.exe, and with spaces around the = as in an INI file.
   const lines: [string, string][] = [
     ['DB_PASSWORD=pa,ss;word99', 'DB_PASSWORD=[hidden password]'],
     ['DB_PASSWORD_PROD=pa,ss99word', 'DB_PASSWORD_PROD=[hidden password]'],
@@ -168,6 +191,12 @@ test('a login in a link, in an .env file and after an email address is hidden', 
       '"Env": ["DB_PASSWORD=[hidden password]", "PATH=/usr/bin"]',
     ],
     [String.raw`"a\nexport DB_PASSWORD=pa,ss99word\nb"`, String.raw`"a\nexport DB_PASSWORD=[hidden password]\nb"`],
+    ['set DB_PASSWORD=pa,ss99word', 'set DB_PASSWORD=[hidden password]'],
+    ['SET DB_PASSWORD=pa,ss99word', 'SET DB_PASSWORD=[hidden password]'],
+    ['C:\\app> echo on\r\nset SMTP_PASS=pa;ss99word\r\n', 'C:\\app> echo on\r\nset SMTP_PASS=[hidden password]\r\n'],
+    ['DB_PASSWORD = pa,ss99word', 'DB_PASSWORD = [hidden password]'],
+    ['[client]\nMYSQL_PWD= pa,ss99word\n', '[client]\nMYSQL_PWD= [hidden password]\n'],
+    [String.raw`"a\nset DB_PASSWORD = pa,ss99word\nb"`, String.raw`"a\nset DB_PASSWORD = [hidden password]\nb"`],
   ]
   for (const [text, hidden] of lines) expect(withoutSecrets(text), text).toBe(hidden)
 })
@@ -285,6 +314,21 @@ test('words of a sentence and code stay as they are', () => {
     'ssh root@10.0.0.5 ls /srv/app2',
     'PASSWORD_HASH_ROUNDS=100000',
     'PASSWORD_MIN_LENGTH: 12',
+    // What the check of 910402d found that must stay: a property that code assigns, also to one with dots, a constant
+    // of code about passwords, a word that only stands for a password, and a word that goes on in Thai or Japanese.
+    'this.password=req.body.password',
+    '    self.token=response.data.token',
+    'user.password = req.body.password',
+    'if (user.password=req.body.password) {',
+    'return user.token = response.data.token',
+    'const next = { ...state, auth.token=response.data.token }',
+    'token = response.data.token',
+    'MAX_PASSWORD_AGE_DAYS = 365',
+    'set USE_PASSWORD=true',
+    'DB_PASSWORD = None',
+    'password is requiredです',
+    'password is resetしてください',
+    'password is resetแล้วนะ',
   ]
   for (const text of plain) expect(hideSecrets(text), text).toEqual({ text, kinds: [] })
 })
