@@ -153,7 +153,7 @@ test('a status that only hands over prints its list, and no empty line in the pl
   expect(out).not.toContain('\n\n\n\n')
 
   // The same on the screen: the words, and no line of a status under them.
-  const screen = new Screen()
+  const screen = new Screen(() => 'Parrot')
   screen.show(event(1, { type: 'text.delta', text: only }))
   screen.show(event(2, { type: 'delivered', title: null, items }))
   screen.show(event(3, { type: 'turn.finished' }))
