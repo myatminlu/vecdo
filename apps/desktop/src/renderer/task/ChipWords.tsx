@@ -1,5 +1,6 @@
 import type { Attachment, SharedFolder, TextChip } from '@vecdo/protocol'
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import { startOf } from '../../shared/secrets.ts'
 import iconCopy from '../assets/icon-copy.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconHide from '../assets/icon-hide.svg'
@@ -169,12 +170,15 @@ function SecretMenu({
   onClose: () => void
 }) {
   const secret = useSecret(name, actions)
+  // The heading is one line: a long value, or one of many lines, shows its start there, and Copy gives all of it. What
+  // went wrong, and what Copy did, are said first, for their moment, also while the value shows.
   const heading =
-    secret.value !== null
-      ? `${secret.value} · hides in ${secret.left} s`
-      : secret.copied
-        ? 'Copied · it leaves the clipboard in 60 s'
-        : (secret.problem ?? `🔑 ${name} · ${SECRET_SAYS_SHORT}`)
+    secret.problem ??
+    (secret.copied
+      ? 'Copied · it leaves the clipboard in 60 s'
+      : secret.value !== null
+        ? `${startOf(secret.value)} · hides in ${secret.left} s`
+        : `🔑 ${name} · ${SECRET_SAYS_SHORT}`)
   return (
     <Menu
       anchor={anchor}
@@ -185,13 +189,15 @@ function SecretMenu({
           heading,
           searched: false,
           rows: [
+            // The menu stays open after Show and Copy: its heading says what they did.
             {
               key: 'show',
               icon: secret.value === null ? iconShow : iconHide,
               name: secret.value === null ? 'Show for 10 seconds' : 'Hide',
+              stays: true,
               onPick: () => void (secret.value === null ? secret.show() : secret.hide()),
             },
-            { key: 'copy', icon: iconCopy, name: 'Copy', onPick: () => void secret.copy() },
+            { key: 'copy', icon: iconCopy, name: 'Copy', stays: true, onPick: () => void secret.copy() },
             ...(bridge?.reveal
               ? [{ key: 'reveal', icon: iconFolderOpen, name: REVEAL_LABEL, onPick: () => void secret.reveal() }]
               : []),
