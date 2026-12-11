@@ -11,7 +11,8 @@ import type { SecretActions } from '../src/renderer/task/Secret.tsx'
 // what they say of it is what holds, and a shown value fits the one line of the menu.
 
 const CHAT = '44444444-4444-4444-8444-444444444444'
-const chip: Chip = { k: 'secret', chatId: CHAT, name: 'stripe-test-key', path: `/data/secrets/${CHAT}/stripe-test-key` }
+const PATH = `/data/secrets/${CHAT}/stripe-test-key`
+const chip: Chip = { k: 'secret', chatId: CHAT, name: 'stripe-test-key', path: PATH }
 
 const flags = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 let done: (() => Promise<void>) | null = null
@@ -29,7 +30,7 @@ afterEach(async () => {
 /** The words of a message with the chip of the secret in them, drawn as the chat draws them, and its menu opened. */
 async function menuOf(value: string) {
   const sent = outgoing(textOf(['Use ', chip, ' for checkout']))
-  const secrets: SecretActions = { chatId: CHAT, reveal: async () => value, where: async () => chip.path }
+  const secrets: SecretActions = { chatId: CHAT, reveal: async () => value, where: async () => PATH }
   const holder = document.createElement('div')
   document.body.append(holder)
   const root = createRoot(holder)
