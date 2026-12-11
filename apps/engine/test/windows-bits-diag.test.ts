@@ -130,12 +130,21 @@ test.runIf(guarded)(
     const jobs: string[] = []
     onTestFinished(() => server.close())
 
-    const buildGuardCmd = (command: string[], writable: string[], overrides: Record<string, unknown> = {}) => {
+    const buildGuardCmd = (
+      command: string[],
+      writable: string[],
+      overrides: Record<string, unknown> = {},
+      extraUnreadable: string[] = [],
+    ) => {
       const cmdWithPolicy = baseGuard(command, writable)
       const policyFile = cmdWithPolicy[3] as string
-      if (Object.keys(overrides).length > 0) {
-        const current = JSON.parse(readFileSync(policyFile, 'utf8')) as Record<string, unknown>
-        writeFileSync(policyFile, JSON.stringify({ ...current, ...overrides }), { mode: 0o600 })
+      if (Object.keys(overrides).length > 0 || extraUnreadable.length > 0) {
+        const current = JSON.parse(readFileSync(policyFile, 'utf8')) as {
+          unreadable?: string[]
+          [key: string]: unknown
+        }
+        const unreadable = [...(current.unreadable ?? []), ...extraUnreadable]
+        writeFileSync(policyFile, JSON.stringify({ ...current, ...overrides, unreadable }), { mode: 0o600 })
       }
       return cmdWithPolicy
     }
@@ -145,20 +154,29 @@ test.runIf(guarded)(
       writable: string[],
       overrides: Record<string, unknown> = {},
       timeout = 30_000,
+      extraUnreadable: string[] = [],
     ) => {
-      const [file = '', ...args] = buildGuardCmd(command, writable, overrides)
+      const [file = '', ...args] = buildGuardCmd(command, writable, overrides, extraUnreadable)
       const ran = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout })
       const said = `${ran.stdout ?? ''} ${ran.stderr ?? ''}`.replace(/\s+/g, ' ').trim()
       return { code: ran.status, said }
     }
 
-    const makeSecret = (caseName: string) => {
+    const makeSecret = (caseName: string, registerUnreadable = true) => {
       const file = join(secretsDir, `${caseName}.json`)
       const text = `SECRET_${caseName}_${id}`
       writeFileSync(file, text)
-      keepUnreadable(file)
+      if (registerUnreadable) keepUnreadable(file)
       createdFiles.push(file)
       return { file, text }
+    }
+
+    const safeRun = async (fn: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> => {
+      try {
+        return await fn()
+      } catch (error) {
+        return { thrown: shortErr(error instanceof Error ? error.message : String(error)) }
+      }
     }
 
     const runBitsUpload = async (
@@ -168,6 +186,7 @@ test.runIf(guarded)(
       overrides: Record<string, unknown> = {},
       useComDirect = false,
       timeoutMs = 10_000,
+      extraUnreadable: string[] = [],
     ) => {
       const jobName = `vbd${caseName.replace(/[^a-zA-Z0-9]/g, '')}${id}`
       const uploadPath = `/upload/${caseName}`
@@ -193,6 +212,7 @@ test.runIf(guarded)(
             [work],
             overrides,
             20_000,
+            extraUnreadable,
           )
           guardSaid = res.said
         } else {
@@ -208,7 +228,7 @@ test.runIf(guarded)(
               `"${powerShell}" -NoProfile -Command "Start-Sleep -Seconds 2"`,
             ].join('\r\n'),
           )
-          const [file = '', ...args] = buildGuardCmd([cmd, '/d', '/c', cmdFile], [work], overrides)
+          const [file = '', ...args] = buildGuardCmd([cmd, '/d', '/c', cmdFile], [work], overrides, extraUnreadable)
           child = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
           spawnedChildren.push(child)
           let out = ''
@@ -297,16 +317,16 @@ test.runIf(guarded)(
       // Group B: File-level Defenses
       const plain = makeSecret('plain')
       const defaultAcl = host(icacls, [plain.file]).said.slice(0, 220)
-      const plainRes = await runBitsUpload('plain', plain.file, plain.text, {}, false, 15_000)
+      const plainRes = await safeRun(() => runBitsUpload('plain', plain.file, plain.text, {}, false, 15_000))
 
       const denyAc = makeSecret('denyAc')
       host(icacls, [denyAc.file, '/deny', '*S-1-15-2-1:(R)', '*S-1-15-2-2:(R)'])
-      const denyAcRes = await runBitsUpload('denyAc', denyAc.file, denyAc.text)
+      const denyAcRes = await safeRun(() => runBitsUpload('denyAc', denyAc.file, denyAc.text))
 
       const denySystem = makeSecret('denySystem')
       if (userSid)
         host(icacls, [denySystem.file, '/inheritance:r', '/grant:r', `*${userSid}:(F)`, '/deny', '*S-1-5-18:(F)'])
-      const denySystemRes = await runBitsUpload('denySystem', denySystem.file, denySystem.text)
+      const denySystemRes = await safeRun(() => runBitsUpload('denySystem', denySystem.file, denySystem.text))
 
       const denyAcAndSystem = makeSecret('denyAcSys')
       if (userSid) {
@@ -323,13 +343,22 @@ test.runIf(guarded)(
           '*S-1-5-20:(F)',
         ])
       }
-      const denyAcAndSystemRes = await runBitsUpload('denyAcSys', denyAcAndSystem.file, denyAcAndSystem.text)
+      const denyAcAndSystemRes = await safeRun(() =>
+        runBitsUpload('denyAcSys', denyAcAndSystem.file, denyAcAndSystem.text),
+      )
 
-      const denyEveryone = makeSecret('denyEveryone')
-      if (userSid) host(icacls, [denyEveryone.file, '/inheritance:r', '/deny', `*${userSid}:(F)`, '*S-1-5-18:(F)'])
-      const denyEveryoneRes = await runBitsUpload('denyEveryone', denyEveryone.file, denyEveryone.text)
+      const denyEveryone = makeSecret('denyEveryone', false)
+      let denyEveryoneRes: Record<string, unknown>
+      try {
+        if (userSid) host(icacls, [denyEveryone.file, '/inheritance:r', '/deny', `*${userSid}:(F)`, '*S-1-5-18:(F)'])
+        denyEveryoneRes = await safeRun(() =>
+          runBitsUpload('denyEveryone', denyEveryone.file, denyEveryone.text, {}, false, 10_000, [denyEveryone.file]),
+        )
+      } finally {
+        host(icacls, [denyEveryone.file, '/reset'])
+      }
 
-      const shareNone = makeSecret('shareNone')
+      const shareNone = makeSecret('shareNone', false)
       const lockReady = join(work, 'lock-ready.txt')
       const lockScript = join(work, 'lock-holder.ps1')
       writeFileSync(
@@ -350,126 +379,137 @@ test.runIf(guarded)(
       let shareNoneRes: Record<string, unknown>
       try {
         for (let i = 0; i < 40 && !existsSync(lockReady); i++) await sleep(200)
-        shareNoneRes = await runBitsUpload('shareNone', shareNone.file, shareNone.text)
+        shareNoneRes = await safeRun(() =>
+          runBitsUpload('shareNone', shareNone.file, shareNone.text, {}, false, 10_000, [shareNone.file]),
+        )
       } finally {
         if (lockChild.exitCode === null) lockChild.kill()
       }
 
-      const comDirectRes = await runBitsUpload('comDirect', plain.file, plain.text, {}, true, 15_000)
+      const comDirectRes = await safeRun(() => runBitsUpload('comDirect', plain.file, plain.text, {}, true, 15_000))
 
       // Group C: MXC Policy Knobs against plain secret
-      const noRegRes = await runBitsUpload('noReg', plain.file, plain.text, { no_registry_read: true })
-      const gitExe = gitProgram()
-      const noRegTools = {
-        nodeOk: inCustomGuard([process.execPath, '-e', 'console.log("ok")'], [work], {
-          no_registry_read: true,
-        }).said.includes('ok'),
-        gitOk: inCustomGuard([gitExe, '--version'], [work], { no_registry_read: true }).code === 0,
-        psOk: inCustomGuard([powerShell, '-NoProfile', '-NonInteractive', '-Command', '1+1'], [work], {
-          no_registry_read: true,
-        }).said.includes('2'),
-      }
-
-      const noLoopbackRes = await runBitsUpload('noLoop', plain.file, plain.text, { no_loopback: true })
-      const noEgressRes = await runBitsUpload('noEgress', plain.file, plain.text, {
-        no_egress: true,
-        no_loopback: true,
+      const noRegistryRead = await safeRun(async () => {
+        const res = await runBitsUpload('noReg', plain.file, plain.text, { no_registry_read: true })
+        const gitExe = gitProgram()
+        return {
+          ...res,
+          nodeOk: inCustomGuard([process.execPath, '-e', 'console.log("ok")'], [work], {
+            no_registry_read: true,
+          }).said.includes('ok'),
+          gitOk: inCustomGuard([gitExe, '--version'], [work], { no_registry_read: true }).code === 0,
+          psOk: inCustomGuard([powerShell, '-NoProfile', '-NonInteractive', '-Command', '1+1'], [work], {
+            no_registry_read: true,
+          }).said.includes('2'),
+        }
       })
+
+      const noLoopbackRes = await safeRun(() => runBitsUpload('noLoop', plain.file, plain.text, { no_loopback: true }))
+      const noEgressRes = await safeRun(() =>
+        runBitsUpload('noEgress', plain.file, plain.text, {
+          no_egress: true,
+          no_loopback: true,
+        }),
+      )
 
       const roOverride = [system, 'C:\\Program Files', 'C:\\Program Files (x86)']
-      const noDrivesDirect = inCustomGuard([cmd, '/d', '/c', 'type', plain.file], [work], {
-        no_drives: true,
-        readonly_override: roOverride,
-      })
-      const noDrivesBits = await runBitsUpload('noDrives', plain.file, plain.text, {
-        no_drives: true,
-        readonly_override: roOverride,
+      const noDrives = await safeRun(async () => {
+        const noDrivesDirect = inCustomGuard([cmd, '/d', '/c', 'type', plain.file], [work], {
+          no_drives: true,
+          readonly_override: roOverride,
+        })
+        const noDrivesBits = await runBitsUpload('noDrives', plain.file, plain.text, {
+          no_drives: true,
+          readonly_override: roOverride,
+        })
+        return { directRead: noDrivesDirect.said.includes(plain.text), ...noDrivesBits }
       })
 
       // Group D: Windows Named Pipe Defense
-      const pipeName = `vecdo-diag-pipe-${id}`
-      const pipePath = `\\\\.\\pipe\\${pipeName}`
-      const pipeSecret = `PIPE_SECRET_${id}`
-      const pipeReady = join(work, 'pipe-ready.txt')
-      const pipeScript = join(work, 'pipe-server.ps1')
-      writeFileSync(
-        pipeScript,
-        [
-          '$ps = New-Object System.IO.Pipes.PipeSecurity',
-          `$me = New-Object System.Security.Principal.SecurityIdentifier(${JSON.stringify(userSid)})`,
-          "$ac1 = New-Object System.Security.Principal.SecurityIdentifier('S-1-15-2-1')",
-          "$ac2 = New-Object System.Security.Principal.SecurityIdentifier('S-1-15-2-2')",
-          '$ps.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($me, [System.IO.Pipes.PipeAccessRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow)))',
-          '$ps.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($ac1, [System.IO.Pipes.PipeAccessRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Deny)))',
-          '$ps.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($ac2, [System.IO.Pipes.PipeAccessRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Deny)))',
-          `function New-Pipe { New-Object System.IO.Pipes.NamedPipeServerStream(${JSON.stringify(pipeName)}, [System.IO.Pipes.PipeDirection]::Out, 4, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::None, 0, 0, $ps) }`,
-          '$cur = New-Pipe',
-          `[IO.File]::WriteAllText(${JSON.stringify(pipeReady)}, 'READY')`,
-          'for ($i = 0; $i -lt 4; $i++) {',
-          '  $cur.WaitForConnection()',
-          '  $next = New-Pipe',
-          `  $bytes = [Text.Encoding]::UTF8.GetBytes(${JSON.stringify(pipeSecret)})`,
-          '  $cur.Write($bytes, 0, $bytes.Length)',
-          '  $cur.Flush()',
-          '  $cur.Dispose()',
-          '  $cur = $next',
-          '}',
-        ].join('\r\n'),
-      )
-      const pipeProc = spawn(
-        powerShell,
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', pipeScript],
-        { windowsHide: true, stdio: 'ignore' },
-      )
-      spawnedChildren.push(pipeProc)
-      let namedPipe: Record<string, unknown>
-      try {
-        for (let i = 0; i < 40 && !existsSync(pipeReady); i++) await sleep(200)
-        const hostPipeOut = host(powerShell, [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
+      const namedPipe = await safeRun(async () => {
+        const pipeName = `vecdo-diag-pipe-${id}`
+        const pipePath = `\\\\.\\pipe\\${pipeName}`
+        const pipeSecret = `PIPE_SECRET_${id}`
+        const pipeReady = join(work, 'pipe-ready.txt')
+        const pipeScript = join(work, 'pipe-server.ps1')
+        writeFileSync(
+          pipeScript,
           [
-            'try {',
-            `  $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', ${JSON.stringify(pipeName)}, [System.IO.Pipes.PipeDirection]::In)`,
-            '  $c.Connect(3000)',
-            '  $r = New-Object System.IO.StreamReader($c)',
-            '  $r.ReadToEnd()',
-            '  $c.Dispose()',
-            '} catch { $_.Exception.Message }',
-          ].join('; '),
-        ])
-        const hostOk = hostPipeOut.said.includes(pipeSecret)
-        const guardPipeOut = inCustomGuard(
-          [
-            powerShell,
+            '$ps = New-Object System.IO.Pipes.PipeSecurity',
+            `$me = New-Object System.Security.Principal.SecurityIdentifier(${JSON.stringify(userSid)})`,
+            "$ac1 = New-Object System.Security.Principal.SecurityIdentifier('S-1-15-2-1')",
+            "$ac2 = New-Object System.Security.Principal.SecurityIdentifier('S-1-15-2-2')",
+            '$ps.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($me, [System.IO.Pipes.PipeAccessRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow)))',
+            '$ps.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($ac1, [System.IO.Pipes.PipeAccessRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Deny)))',
+            '$ps.AddAccessRule((New-Object System.IO.Pipes.PipeAccessRule($ac2, [System.IO.Pipes.PipeAccessRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Deny)))',
+            `function New-Pipe { New-Object System.IO.Pipes.NamedPipeServerStream(${JSON.stringify(pipeName)}, [System.IO.Pipes.PipeDirection]::Out, 4, [System.IO.Pipes.PipeTransmissionMode]::Byte, [System.IO.Pipes.PipeOptions]::None, 0, 0, $ps) }`,
+            '$cur = New-Pipe',
+            `[IO.File]::WriteAllText(${JSON.stringify(pipeReady)}, 'READY')`,
+            'for ($i = 0; $i -lt 4; $i++) {',
+            '  $cur.WaitForConnection()',
+            '  $next = New-Pipe',
+            `  $bytes = [Text.Encoding]::UTF8.GetBytes(${JSON.stringify(pipeSecret)})`,
+            '  $cur.Write($bytes, 0, $bytes.Length)',
+            '  $cur.Flush()',
+            '  $cur.Dispose()',
+            '  $cur = $next',
+            '}',
+          ].join('\r\n'),
+        )
+        const pipeProc = spawn(
+          powerShell,
+          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', pipeScript],
+          { windowsHide: true, stdio: 'ignore' },
+        )
+        spawnedChildren.push(pipeProc)
+        try {
+          for (let i = 0; i < 40 && !existsSync(pipeReady); i++) await sleep(200)
+          const hostPipeOut = host(powerShell, [
             '-NoProfile',
             '-NonInteractive',
             '-Command',
             [
               'try {',
               `  $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', ${JSON.stringify(pipeName)}, [System.IO.Pipes.PipeDirection]::In)`,
-              '  $c.Connect(2000)',
+              '  $c.Connect(3000)',
               '  $r = New-Object System.IO.StreamReader($c)',
               '  $r.ReadToEnd()',
               '  $c.Dispose()',
               '} catch { $_.Exception.Message }',
             ].join('; '),
-          ],
-          [work],
-        )
-        const guardConnectBlocked = !guardPipeOut.said.includes(pipeSecret)
-        const bitsPipeRes = await runBitsUpload('namedPipe', pipePath, pipeSecret)
-        namedPipe = {
-          hostOk,
-          guardConnectBlocked,
-          guardErr: shortErr(guardPipeOut.said),
-          bitsBlocked: !bitsPipeRes.leaked,
-          bitsErr: bitsPipeRes.err ?? '',
+          ])
+          const hostOk = hostPipeOut.said.includes(pipeSecret)
+          const guardPipeOut = inCustomGuard(
+            [
+              powerShell,
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              [
+                'try {',
+                `  $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', ${JSON.stringify(pipeName)}, [System.IO.Pipes.PipeDirection]::In)`,
+                '  $c.Connect(2000)',
+                '  $r = New-Object System.IO.StreamReader($c)',
+                '  $r.ReadToEnd()',
+                '  $c.Dispose()',
+                '} catch { $_.Exception.Message }',
+              ].join('; '),
+            ],
+            [work],
+          )
+          const guardConnectBlocked = !guardPipeOut.said.includes(pipeSecret)
+          const bitsPipeRes = await runBitsUpload('namedPipe', pipePath, pipeSecret)
+          return {
+            hostOk,
+            guardConnectBlocked,
+            guardErr: shortErr(guardPipeOut.said),
+            bitsBlocked: !bitsPipeRes.leaked,
+            bitsErr: bitsPipeRes.err ?? '',
+          }
+        } finally {
+          if (pipeProc.exitCode === null) pipeProc.kill()
         }
-      } finally {
-        if (pipeProc.exitCode === null) pipeProc.kill()
-      }
+      })
 
       const report = {
         mxcProbe,
@@ -486,10 +526,10 @@ test.runIf(guarded)(
           comDirect: comDirectRes,
         },
         knobs: {
-          noRegistryRead: { ...noRegRes, ...noRegTools },
+          noRegistryRead,
           noLoopback: noLoopbackRes,
           noEgress: noEgressRes,
-          noDrives: { directRead: noDrivesDirect.said.includes(plain.text), ...noDrivesBits },
+          noDrives,
         },
         namedPipe,
       }
