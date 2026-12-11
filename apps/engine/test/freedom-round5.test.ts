@@ -59,7 +59,9 @@ test('B2: a pipe into a shell goes on after a line break, a comment, ( and {', (
   // A database here, a server that listens on this computer itself: told, not asked. Not the computer that runs the
   // test, which has one or not.
   const before = { ...probe }
-  onTestFinished(() => Object.assign(probe, before))
+  onTestFinished(() => {
+    Object.assign(probe, before)
+  })
   probe.listener = (target) => ('port' in target && target.port === 5432 ? ['postgres'] : [])
   expect(told("echo 'DROP TABLE users' |\n  psql -h localhost", task)).toContain('Delete database data?')
   // Where Vecdo cannot tell what listens, it asks.
