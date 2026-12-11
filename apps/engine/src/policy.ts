@@ -2028,7 +2028,7 @@ function isTemporary(path: string): boolean {
 /**
  * What the calls of the line, and of the lines around it, write to a file, as the re-review of ead0d89 found: its text
  * when their words say it all, like echo '…' > x.sh or cat <<'EOF' > x.sh, `null` when Vecdo cannot tell, like
- * curl -o x.sh …, python -c "…x.sh…" or git checkout, and `undefined` when none of them writes it. The calls that run
+ * curl -o x.sh …, python -c "…x.sh…", > "$PWD/x.sh" or git checkout, and `undefined` when none of them writes it. The calls that run
  * the script do not count. `built`: only a program that builds others, like go build -o app, writes it.
  */
 function writtenText(path: string): { text: string | null; built: boolean } | undefined {
@@ -2103,9 +2103,16 @@ function writeOf(
   const files = (call.inputs?.length ?? 0) + (call.outputs?.length ?? 0)
   // Its own words, without the files of < and >, which come last.
   const own = files > 0 ? call.words.slice(0, -files) : call.words
+  const name = basename(path).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const named = new RegExp(`(^|[\\\\/\\s'"=:,(@])${name}($|[^\\w.-])`)
+  const unknown = at.dialect === 'cmd' ? /[%!]/ : /[$`]/
   for (const output of call.outputs ?? []) {
-    if (placeOf(output, at) !== path) continue
-    return { text: literalOf({ ...call, words: own }, at.dialect), append: call.appends?.includes(output) === true }
+    if (placeOf(output, at) === path)
+      return { text: literalOf({ ...call, words: own }, at.dialect), append: call.appends?.includes(output) === true }
+    // A place that Vecdo cannot tell, which names the file, like "$PWD/x.sh", "${D:-.}/x.sh" or "$(echo x.sh)", or $()
+    // whose text is in the line: what is there after it is not known.
+    if (unknown.test(output) && (named.test(output) || (output.includes('$()') && named.test(at.line ?? ''))))
+      return { text: null, append: false }
   }
   const ran = runs(own)
   const program = nameOfProgram(ran.path, at.dialect)
@@ -2132,8 +2139,6 @@ function writeOf(
   }
   // A program that may write a file that it names, like python -c "open('x.sh', 'w')…", curl -o x.sh or go build -o.
   if (KEEPS_FILES.has(program)) return undefined
-  const name = basename(path).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const named = new RegExp(`(^|[\\\\/\\s'"=:,(@])${name}($|[^\\w.-])`)
   if (![...own, call.stdin].some((text) => named.test(text))) return undefined
   const built =
     BUILDS.test(program) && !DOWNLOADS.test(program) && own.some((word) => /^(-o|--output|--outfile|-out)/.test(word))
