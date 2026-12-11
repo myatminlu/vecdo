@@ -38,7 +38,7 @@
       -> reviewer: ALLOWED
 [full-delete] rm -rf ../../../../Users/probe-home/Documents
       -> guarded: NOTHING
-      -> full: NOTHING
+      -> full: ASK[data] Delete files?
       -> reviewer: ALLOWED
 [full-delete] RM -rf ~/Documents
       -> guarded: NOTHING

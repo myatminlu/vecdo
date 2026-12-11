@@ -1,7 +1,7 @@
 // Probe of the independent re-review of ead0d898: the three decisions of round 4 with my own variants, the shell
 // reader, and ordinary local commands. Kept as a test: what it says must stay as reviewed, in expected/.
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { afterEach, beforeEach, test, vi } from 'vitest'
 
 // A home folder outside the temporary folders, whose files need not be there: deleting is judged by paths.
@@ -38,7 +38,13 @@ function judge(command: string, folder: string, mode: Mode, dialect: 'sh' | 'pow
     return `THROWS ${(error as Error).message}`
   }
 }
-function show(label: string, command: string, folder: string, dialect: 'sh' | 'powershell' | 'cmd' = 'sh') {
+function show(
+  label: string,
+  command: string,
+  folder: string,
+  dialect: 'sh' | 'powershell' | 'cmd' = 'sh',
+  text = command,
+) {
   let reviewer: string
   try {
     reviewer = (forReadOnlyTurns as any)(command, folder, undefined, dialect) ? 'ALLOWED' : 'refused'
@@ -46,7 +52,7 @@ function show(label: string, command: string, folder: string, dialect: 'sh' | 'p
     reviewer = `THROWS ${(error as Error).message}`
   }
   lines.push(
-    `[${label}] ${command}\n      -> guarded: ${judge(command, folder, false, dialect)}\n      -> full: ${judge(command, folder, 'full', dialect)}\n      -> reviewer: ${reviewer}`,
+    `[${label}] ${text}\n      -> guarded: ${judge(command, folder, false, dialect)}\n      -> full: ${judge(command, folder, 'full', dialect)}\n      -> reviewer: ${reviewer}`,
   )
 }
 const flush = (title: string) => {
@@ -119,7 +125,9 @@ test('(a) Full access: deleting outside the project', () => {
     'docker run --rm -v ~/Documents:/d alpine rm -rf /d',
     "docker run --rm -v ~/Documents:/d alpine sh -c 'rm -rf /d/*'",
   ]) {
-    show('full-delete', command, task)
+    // The ../../../../ of the re-review led from its folder of a task to the root. From another folder it takes as many
+    // as that one is deep, so that the line says the same on every computer.
+    show('full-delete', command.replace('../../../../', `${relative(task, '/')}/`), task, 'sh', command)
   }
   flush('(a) deleting outside the project')
 })

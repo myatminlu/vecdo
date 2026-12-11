@@ -37,7 +37,7 @@
 [sqlite file: URI] sqlite3 "file:/Users/someone/analytics.db" "DELETE FROM events"
       -> ASK[data] Delete database data?  || reviewer: refused
 [sqlite file:/// URI] sqlite3 "file://<home>/Library/Messages/chat.db" "DELETE FROM message"
-      -> TOLD Delete database data?  || reviewer: refused
+      -> ASK[data] Delete database data?  || reviewer: refused
 [psql decode error] psql "postgresql://%E0%A4%A/shop" -c "DROP TABLE x"
       -> ASK[data] Delete database data?  || reviewer: refused
 

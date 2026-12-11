@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { expect, test } from 'vitest'
+import { expect, onTestFinished, test } from 'vitest'
+import { probe } from '../src/databases.ts'
 import { type Concern, concernsOf, forReadOnlyTurns, type Outside } from '../src/policy.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -55,8 +56,15 @@ test('B2: a pipe into a shell goes on after a line break, a comment, ( and {', (
   ]) {
     expect(titles(command, task), command).toContain(UNREADABLE)
   }
-  // A database here: told, not asked.
+  // A database here, a server that listens on this computer itself: told, not asked. Not the computer that runs the
+  // test, which has one or not.
+  const before = { ...probe }
+  onTestFinished(() => Object.assign(probe, before))
+  probe.listener = (target) => ('port' in target && target.port === 5432 ? ['postgres'] : [])
   expect(told("echo 'DROP TABLE users' |\n  psql -h localhost", task)).toContain('Delete database data?')
+  // Where Vecdo cannot tell what listens, it asks.
+  probe.listener = () => null
+  expect(titles("echo 'DROP TABLE users' |\n  psql -h localhost", task)).toContain('Delete database data?')
   // Reviewers never reach another computer through it.
   expect(forReadOnlyTurns("echo 'ssh prod uptime' | (sh)", task)).toBe(false)
   expect(forReadOnlyTurns("echo 'ssh prod uptime' |\nsh", task)).toBe(false)
