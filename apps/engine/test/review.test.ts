@@ -533,8 +533,8 @@ test('what is still there after two fixes is left to the user, in the report of 
   expect(last?.text).toContain('> - code.txt:1 is not version 3\n> - README.md says nothing about it')
   expect(last?.text).toContain('Do not change anything any more: they are left to the user now.')
   expect(last?.text).toContain('end with your status')
-  // The user looks for what a turn hands over in its last answer, which this one is.
-  expect(last?.text).toContain('name in it again what the turn hands over')
+  // What the turn handed over comes with this last answer by itself: the agent is not asked to name it again.
+  expect(last?.text).not.toMatch(/hands? over/)
   // It may not change files any more: the guard keeps the worktree closed. Like a reviewer, it has none of the task's
   // tools and servers, nothing that it runs is allowed by what the user allowed the task, and it has nobody to ask.
   expect(last).toMatchObject({ readOnly: true, writable: [], unguarded: false, hub: null, direct: [] })

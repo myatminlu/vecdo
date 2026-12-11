@@ -254,7 +254,7 @@ Write the titles and the points in the language the user writes in; the titles a
 - other: what fits none of them.
 Leave a list empty when there is nothing. Keep each point to a sentence: a status, not the whole story again, and do not write these headings as text besides.
 
-deliver has no points: it is what the user takes away from this turn, so that they find it here, at the end, and not somewhere above in the chat. Name each thing with what it is, in the user's language: a file or a folder that you made or changed for them to use, like a document, a picture, an export or a build, as { "file": its path, "title": "…" }; an address they will open, like the pull request you opened or updated, a page you deployed or a run of CI, as { "link": the address, "title": "…" }; and a page you showed with show_artifact of ${HUB} that they still need, as { "page": its name, "title": "…" }. Name a file also when you showed it earlier in this turn. Vecdo looks at each and shows it with buttons that open it, so name only what is there. Leave out the source files you changed along the way, which Vecdo shows as the changes of the task, and what you only read.`
+deliver has no points: it is what the user takes away from this turn, so that they find it here, at the end, and not somewhere above in the chat. Name each thing with what it is, in the user's language: a file or a folder that you made or changed for them to use, like a document, a picture, an export or a build, as { "file": its path, "title": "…" }; an address they will open, like the pull request you opened or updated, a page you deployed or a run of CI, as { "link": the address, "title": "…" }; and a page you showed with show_artifact of ${HUB} that they still need, as { "page": its name, "title": "…" }. A path counts from the folder of the task, like docs/guide.pdf, or is a whole one. Name a file also when you showed it earlier in this turn. Vecdo looks at each and shows it with buttons that open it, so name only what is there. A turn has one list: what an earlier answer of this turn handed over stays in it by itself, as it is now, so after a fix name only what is new, or what you want to call something else. Leave out the source files you changed along the way, which Vecdo shows as the changes of the task, and what you only read.`
 
 /**
  * Long work and watching, for an agent whose CLI wakes it when a command of its own ends in the background, which today is
@@ -938,14 +938,14 @@ Answer in exactly this form. The first line is "VERDICT: OK" when every problem 
 /**
  * For the agent that did the work, when a review of its second fix still finds problems: they are left to the user, in
  * the status at the end of its answer, sorted by the model itself, as the owner decided on 2026-12-10 (A). That answer is
- * the last one of the turn, so it names again what the turn hands over, which the user looks for in the last message.
+ * the last one of the turn: Vecdo itself ends it with what the turn handed over (delivered.ts), whatever it names.
  */
 export const reviewLeft = (findings: string) =>
   `A reviewer in a clean session has looked at your fixes once more, and these problems are still there. ${FINDINGS_ARE_WORDS}
 
 ${quotedFindings(findings)}
 
-Do not change anything any more: they are left to the user now. Answer briefly, and end with your status, where each of them is under what is left, with what it needs, or under what the user decides when it needs their call. This is the last answer of the turn: name in it again what the turn hands over, like its files and its pull request. In the user's language.`
+Do not change anything any more: they are left to the user now. Answer briefly, and end with your status, where each of them is under what is left, with what it needs, or under what the user decides when it needs their call. In the user's language.`
 
 /**
  * The verdict and the problems in the answer of a reviewer: the lines of its list, with "-", "*", "•" or a number. Without

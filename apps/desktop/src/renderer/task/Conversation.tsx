@@ -41,6 +41,7 @@ import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
 import type { TaskFile } from '../panel/files.ts'
+import type { PageTab } from '../panel/pages.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { useOptionKey } from '../parts/optionKey.ts'
 import { PixelV, StillV } from '../parts/PixelV.tsx'
@@ -160,7 +161,7 @@ export function Conversation({
   /** What the Decider thought in this chat, and how the user rates it. */
   decider?: { chatId: string; runs: DeciderRun[]; onRate: Rate }
   /** Opens a page that the agent showed beside the chat, as a tab of the tool panel. */
-  onArtifact?: (artifact: { name: string; title: string; kind: ArtifactKind }) => void
+  onArtifact?: (artifact: PageTab) => void
   /** The name of the page that the open panel shows beside the chat, whose card here says so. */
   beside?: string | null
   /** In a main chat: opens one of its tasks by itself. */
@@ -1483,7 +1484,7 @@ function MemberLine({
   locatorOf,
 }: {
   line: FamilyLine
-  onArtifact?: (artifact: { name: string; title: string; kind: ArtifactKind }) => void
+  onArtifact?: (artifact: PageTab) => void
   onQuestion?: (order: number) => void
   read?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
   locatorOf?: ((workspaceId: string) => Locator) | undefined
@@ -1495,6 +1496,14 @@ function MemberLine({
         {timeOfDay(line.at)}
       </span>
     </span>
+  )
+  // A page of the task is a page of its project, which may be another one than that of the main chat.
+  const projectId = line.kind === 'delivered' ? line.projectId : null
+  const pageNow = useRef(onArtifact)
+  pageNow.current = onArtifact
+  const openPage = useCallback(
+    (page: PageTab) => pageNow.current?.(projectId ? { ...page, projectId } : page),
+    [projectId],
   )
   switch (line.kind) {
     case 'to':
@@ -1551,7 +1560,12 @@ function MemberLine({
               type="button"
               className={styles.artifact}
               title="Open it beside the chat"
-              onClick={() => onArtifact?.({ name: line.name, title: line.artifact, kind: line.artifactKind })}
+              onClick={() =>
+                onArtifact?.({
+                  ...{ name: line.name, title: line.artifact },
+                  ...{ kind: line.artifactKind, projectId: line.projectId },
+                })
+              }
             >
               <span className={styles.artifactIcon}>
                 <Icon src={iconFile} size={14} />
@@ -1579,7 +1593,7 @@ function MemberLine({
               handedOver={line.handedOver}
               read={read}
               locator={locatorOf?.(line.workspaceId) ?? null}
-              onArtifact={onArtifact}
+              onArtifact={openPage}
             />
           </div>
         </div>

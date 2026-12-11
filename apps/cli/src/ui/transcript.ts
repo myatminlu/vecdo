@@ -307,6 +307,8 @@ export class Transcript extends Container {
     if (found?.end != null && found.status) {
       said.component.setText(`${said.text.slice(0, found.start)}${said.text.slice(found.end)}`.trimEnd())
       const rows = statusText(found.status, (kind, words) => STATUS_PAINT[kind](words))
+      // A status that only hands over has no points: its list comes by itself, and nothing empty stands for it.
+      if (!rows) return
       if (said.status) said.status.setText(rows)
       else {
         said.status = new Text(rows, 2, 0)

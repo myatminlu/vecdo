@@ -190,6 +190,11 @@ test('a page opened beside the chat becomes the tab shown in the panel, after th
   })
   // A tool shown in its place: no page is shown, and none slides in any more.
   expect(showPage(both, null)).toEqual({ list: [logo, colours], shown: null, arriving: null })
+  // In a main chat, a page of a task of another project: its tab is read from that project, and the page of the same
+  // name of the chat's own project takes its place again when it is opened.
+  const theirs = { ...logo, projectId: 'another-project' }
+  expect(openPage(both, theirs).list).toEqual([theirs, colours])
+  expect(openPage(openPage(both, theirs), logo).list).toEqual([logo, colours])
 })
 
 test('closing a page shows the tab before it, the tool of the panel before the first page', () => {

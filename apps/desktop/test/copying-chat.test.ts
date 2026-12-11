@@ -1033,6 +1033,14 @@ const HANDED_LINES = [
   '- The plan (a page, in the app)',
   '- docs/gone.pdf (not found)',
 ]
+/** As Markdown: a path as code and an address as a link, so that nothing in them is read as Markdown. */
+const HANDED_MARKDOWN = [
+  '- လမ်းညွှန်: `/work/shop/docs/guide.pdf`',
+  '- `/work/shop/docs/shots`',
+  '- Pull request #31: <https://github.com/acme/shop/pull/31>',
+  '- The plan (a page, in the app)',
+  '- docs/gone.pdf (not found)',
+]
 const GUIDE_STATUS = '```vecdo-status\n{"done":["The guide is written"]}\n```'
 
 test('what the agent handed over is copied with a line for each thing, with its whole path or its address', () => {
@@ -1095,6 +1103,7 @@ test('Copy at the end of a turn has what the answer handed over, in its status o
   }
   const worked = { type: 'worked', key: 'w1', ms: 1000 } as const
   const lines = HANDED_LINES.join('\n')
+  const points = HANDED_MARKDOWN.join('\n')
   // In the card of its status, as its last group.
   const inStatus = await copyOf([
     { type: 'text', key: 'x1', text: `The guide is **ready**.\n\n${GUIDE_STATUS}`, handedOver: HANDED_OVER },
@@ -1104,7 +1113,7 @@ test('Copy at the end of a turn has what the answer handed over, in its status o
     ['The guide is ready.', 'Done', '- The guide is written', 'ဖိုင်နဲ့ link များ', lines].join('\n\n'),
   )
   expect(inStatus.markdown).toBe(
-    ['The guide is **ready**.', '**Done**\n- The guide is written', `**ဖိုင်နဲ့ link များ**\n${lines}`].join('\n\n'),
+    ['The guide is **ready**.', '**Done**\n- The guide is written', `**ဖိုင်နဲ့ link များ**\n${points}`].join('\n\n'),
   )
   // After an answer without a status it is a card of its own, and still what the agent said in that turn.
   const own = await copyOf([
@@ -1113,10 +1122,22 @@ test('Copy at the end of a turn has what the answer handed over, in its status o
     worked,
   ])
   expect(own.plain).toBe(['The guide is ready.', 'ဖိုင်နဲ့ link များ', lines].join('\n\n'))
-  expect(own.markdown).toBe(['The guide is **ready**.', `**ဖိုင်နဲ့ link များ**\n${lines}`].join('\n\n'))
+  expect(own.markdown).toBe(['The guide is **ready**.', `**ဖိုင်နဲ့ link များ**\n${points}`].join('\n\n'))
   // A turn that only handed something over, without a word, has that to copy.
   const only = await copyOf([{ type: 'delivered', key: 'd1', handedOver: HANDED_OVER }, worked])
   expect(only.plain).toBe(['ဖိုင်နဲ့ link များ', lines].join('\n\n'))
-  expect(only.markdown).toBe(`**ဖိုင်နဲ့ link များ**\n${lines}`)
+  expect(only.markdown).toBe(`**ဖိုင်နဲ့ link များ**\n${points}`)
+  // What an agent wrote stays words: nothing in a title or a name is read as Markdown.
+  const odd = handedOverOf('*Files* [v2]', [
+    { kind: 'file', file: GUIDE, from: '/work/my_app/`out`/_draft_.pdf', title: 'The **final** one' },
+    { kind: 'missing', named: '[gone](x).pdf', title: null },
+  ])
+  expect((await copyOf([{ type: 'delivered', key: 'd2', handedOver: odd }, worked])).markdown).toBe(
+    [
+      '**\\*Files\\* \\[v2\\]**',
+      '- The \\*\\*final\\*\\* one: `` /work/my_app/`out`/_draft_.pdf ``',
+      '- \\[gone\\](x).pdf (not found)',
+    ].join('\n'),
+  )
   vi.unstubAllGlobals()
 })

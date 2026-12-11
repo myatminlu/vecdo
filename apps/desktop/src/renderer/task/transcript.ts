@@ -215,6 +215,8 @@ export function transcript(events: ChatEvent[]): Block[] {
   let waiting: Added[] = []
   /** What the agent of the running turn said last, whose status ends its answer. */
   let said: Extract<Block, { type: 'text' }> | null = null
+  /** Where the list of what this turn handed over shows now: with an answer, or as a card of its own. */
+  let handed: Extract<Block, { type: 'text' | 'delivered' }> | null = null
   /** The skills that the answer of the turn has used, by their names. */
   let skills = new Map<string, Extract<Block, { type: 'skill' }>>()
   /**
@@ -247,6 +249,7 @@ export function transcript(events: ChatEvent[]): Block[] {
     switch (event.type) {
       case 'turn.started':
         said = null
+        handed = null
         skills = new Map()
         unanswered('turn')
         blocks.push({
@@ -395,13 +398,22 @@ export function transcript(events: ChatEvent[]): Block[] {
         blocks.push({ type: 'file', key, file: event.file, title: event.title, from: event.from ?? null })
         break
       case 'delivered': {
+        // A turn has one list, which the engine carries from answer to answer: the one of an answer before it, like
+        // before a check that failed, is in this one, so only this one shows, at the end.
+        if (handed?.type === 'text') delete handed.handedOver
+        else if (handed) blocks.splice(blocks.indexOf(handed), 1)
         // With the answer it came with, also when a note of Vecdo came between: as the last group of the card of its
         // status, or a card of its own after an answer without one.
         const handedOver = handedOverOf(event.title, event.items)
         const answer = blocks.findLast((block) => block.type !== 'note')
         const json = answer?.type === 'text' ? lastStatusJson(answer.text) : null
-        if (answer?.type === 'text' && json !== null && readStatus(json) !== null) answer.handedOver = handedOver
-        else blocks.push({ type: 'delivered', key, handedOver })
+        if (answer?.type === 'text' && json !== null && readStatus(json) !== null) {
+          answer.handedOver = handedOver
+          handed = answer
+        } else {
+          handed = { type: 'delivered', key, handedOver }
+          blocks.push(handed)
+        }
         break
       }
       case 'turn.waits':

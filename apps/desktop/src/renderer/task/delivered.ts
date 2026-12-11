@@ -33,10 +33,43 @@ export const titleOf = ({ title }: Pick<HandedOver, 'title'>) => title ?? DELIVE
  * address, like a copy of its rows gives them.
  */
 export const markdownOfHandedOver = (handedOver: HandedOver): string =>
-  [`**${titleOf(handedOver)}**`, ...handedOver.items.map((item) => `- ${deliveredLine(item)}`)].join('\n')
+  [`**${asWords(titleOf(handedOver))}**`, ...handedOver.items.map((item) => `- ${markdownOf(item)}`)].join('\n')
 
-/** An address as a person reads it: without https:// and the slash at its end. */
-export const shortAddress = (url: string) => url.replace(/^https?:\/\//i, '').replace(/\/$/, '')
+/** Words of an agent as Markdown shows them as they are, like a title with a star or a bracket in it. */
+const asWords = (text: string) => text.replace(/[\\`*_[\]<>]/g, '\\$&')
+
+/** A path as Markdown shows it as it is, whatever is in its name. */
+const asCode = (text: string) => (text.includes('`') ? `\`\` ${text} \`\`` : `\`${text}\``)
+
+/** One thing as a point of Markdown: what it is in words, its path as code, its address as a link. */
+function markdownOf(item: Delivered): string {
+  const named = (where: string) => (item.title ? `${asWords(item.title)}: ${where}` : where)
+  switch (item.kind) {
+    case 'file':
+      return named(asCode(item.from ?? item.file.name))
+    case 'large':
+    case 'folder':
+      return named(asCode(item.from))
+    case 'link':
+      return named(`<${item.url}>`)
+    case 'page':
+    case 'missing':
+      return asWords(deliveredLine(item))
+  }
+}
+
+/**
+ * An address as a person reads it: where it goes, without https:// and the slash at its end, and without a name before
+ * an "@", which reads like the site, as in https://github.com@evil.example/.
+ */
+export function shortAddress(url: string): string {
+  try {
+    const { host, pathname, search, hash } = new URL(url)
+    return `${host}${pathname}${search}${hash}`.replace(/\/$/, '')
+  } catch {
+    return url.replace(/^https?:\/\//i, '').replace(/\/$/, '')
+  }
+}
 
 /** The name of a thing, in the strong words of its row. */
 export function nameOf(item: Delivered): string {

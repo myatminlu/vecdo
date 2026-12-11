@@ -673,7 +673,9 @@ export class Transcript {
       this.#write(text.slice(this.#printed, Math.max(this.#printed, found.start)))
       const colours = process.stdout.isTTY === true && !process.env.NO_COLOR
       const paint = (kind: StatusKind, words: string) => trueColour(STATUS_COLOURS[kind], words, colours)
-      this.#line(found.status ? statusText(found.status, paint) : text.slice(found.start, found.end).trimEnd())
+      // A status that only hands over has no points: its list comes by itself, and no empty line stands for it.
+      const rows = found.status ? statusText(found.status, paint) : text.slice(found.start, found.end).trimEnd()
+      if (rows) this.#line(rows)
       this.#printed = found.end
       this.#statusShown = true
     }

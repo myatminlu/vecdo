@@ -64,6 +64,9 @@ test('a row names the thing and says what it is, how big and where', () => {
     'Not found',
   ])
   expect(shortAddress('http://localhost:3000/orders/')).toBe('localhost:3000/orders')
+  expect(shortAddress('https://example.com/search?q=guide#top')).toBe('example.com/search?q=guide#top')
+  // A name before an "@" reads like the site: only where the address really goes is shown.
+  expect(shortAddress('https://github.com@evil.example/acme/shop/pull/31')).toBe('evil.example/acme/shop/pull/31')
   expect(titleOf({ title: null })).toBe('Files and links')
   expect(titleOf({ title: 'ဖိုင်နဲ့ link များ' })).toBe('ဖိုင်နဲ့ link များ')
 })
@@ -116,25 +119,61 @@ test('what was handed over goes with its answer: into the card of its status, or
   ])
   expect(plain[2]).toMatchObject({ type: 'delivered', handedOver: { items } })
 
-  // A note of Vecdo between the answer and its list does not part them, and each answer of a turn keeps its own.
-  const two = transcript([
+  // A note of Vecdo between the answer and its list does not part them.
+  const first = [
     started(1, 'Write the guide'),
     at(2, { type: 'text.delta', text: answer }),
     at(3, { type: 'notice', text: 'The login was renewed.' }),
     at(4, { type: 'delivered', title: 'First', items: items.slice(0, 1) }),
     at(5, { type: 'check.started', name: 'test', command: 'pnpm test' }),
     at(6, { type: 'check.finished', name: 'test', ok: false, seconds: 1, output: 'x' }),
+  ]
+  const lists = (events: ChatEvent[]) =>
+    transcript(events).flatMap((block) =>
+      block.type === 'text'
+        ? [block.handedOver?.title ?? null]
+        : block.type === 'delivered'
+          ? [`card ${block.handedOver.title}`]
+          : [],
+    )
+  expect(lists(first)).toEqual(['First'])
+  // A turn has one list, at its end: the engine carries what an answer handed over into the list of the next one, like
+  // after a check that failed, so the list of the answer before no longer shows above, a second time.
+  const fixed = [
+    ...first,
     at(7, { type: 'text.delta', text: `Fixed.\n\n${status({ done: ['The check'] })}` }),
-    at(8, { type: 'delivered', title: 'Second', items: items.slice(1, 2) }),
-    at(9, { type: 'turn.finished' }),
+    at(8, { type: 'delivered', title: 'Both', items: items.slice(0, 2) }),
+  ]
+  expect(lists(fixed)).toEqual([null, 'Both'])
+  // Also when the last answer has no status, and its list is a card of its own, and the other way around.
+  const words = [...first, at(7, { type: 'text.delta', text: 'That check passes now.' })]
+  expect(lists([...words, at(8, { type: 'delivered', title: 'Both', items: items.slice(0, 2) })])).toEqual([
+    null,
+    null,
+    'card Both',
   ])
-  const lists = two.flatMap((block) => (block.type === 'text' ? [block.handedOver?.title ?? null] : []))
-  expect(lists).toEqual(['First', 'Second'])
-  expect(two.some((block) => block.type === 'delivered')).toBe(false)
+  const cards = transcript([
+    started(1, 'Show it'),
+    at(2, { type: 'text.delta', text: 'Here it is.' }),
+    at(3, { type: 'delivered', title: 'First', items: items.slice(0, 1) }),
+    at(4, { type: 'check.started', name: 'test', command: 'pnpm test' }),
+    at(5, { type: 'check.finished', name: 'test', ok: false, seconds: 1, output: 'x' }),
+    at(6, { type: 'text.delta', text: 'Fixed.' }),
+    at(7, { type: 'delivered', title: 'Both', items: items.slice(0, 2) }),
+    at(8, { type: 'turn.finished' }),
+    // The next turn has its own.
+    started(9, 'Again'),
+    at(10, { type: 'text.delta', text: 'Once more.' }),
+    at(11, { type: 'delivered', title: 'Next', items: items.slice(2, 3) }),
+  ])
+  expect(cards.flatMap((block) => (block.type === 'delivered' ? [block.handedOver.title] : []))).toEqual([
+    'Both',
+    'Next',
+  ])
 })
 
 const member = (() => {
-  const workspace = { id: 'w3', name: 'Guide' } as Workspace
+  const workspace = { id: 'w3', projectId: 'p9', name: 'Guide' } as Workspace
   return { number: 3, task: { workspace, chat: { title: 'Guide for the support team' } as Chat } } as Member
 })()
 const linesOf = (events: ChatEvent[]) =>
@@ -159,16 +198,20 @@ test('a main chat shows the last answer of a turn, also after the checks, with w
     new Map(),
   )
   // The checks of Vecdo run after the answer: it is still what the task said. A turn that did not end well shows that,
-  // and what it said and handed over stays in the task.
+  // after what an answer of it handed over, which is in the chat of the task too.
   expect(lines.map(({ kind, at: time }) => [kind, time])).toEqual([
     ['said', 140],
     ['delivered', 140],
     ['to', 150],
+    ['delivered', 180],
     ['ended', 180],
   ])
   expect(lines[1]).toMatchObject({
     member: 3,
     workspaceId: 'w3',
+    // Its files are in its workspace, and its pages are those of its project, which may be another one than the main
+    // chat's.
+    projectId: 'p9',
     handedOver: { title: 'Files', items: items.slice(0, 2) },
   })
 })
@@ -187,7 +230,7 @@ test('of several answers in a turn, a main chat shows the last, never two run to
       at(8, { type: 'turn.finished' }),
     ]),
   ).toEqual(['That check passes now.', 'list First'])
-  // The second answer hands over its own.
+  // The list of the second answer has what the first handed over too: the engine carries it. One line for the turn.
   expect(
     linesOf([
       started(1, 'Write the guide'),
@@ -212,6 +255,27 @@ test('of several answers in a turn, a main chat shows the last, never two run to
       at(7, { type: 'turn.finished' }),
     ]),
   ).toEqual(['The checks are green.', 'list Pull request'])
+  // The same list as in the chat of the task, as the owner chose (4a), also before the turn has ended: while the jobs of
+  // an answer still run, which may take hours, and when the user stops the turn while it waits.
+  const waiting = [
+    started(1, 'Open the pull request and watch it'),
+    at(2, { type: 'text.delta', text: 'It is open. I watch its checks.' }),
+    at(3, { type: 'jobs', jobs: [{ id: 'ci', title: 'Watching', since: 0 }], waiting: true }),
+    at(4, { type: 'delivered', title: 'Pull request', items: items.slice(1, 2) }),
+  ]
+  expect(linesOf(waiting)).toEqual(['list Pull request'])
+  expect(familyLines(member, waiting, new Map())[0]).toMatchObject({ at: 4, workspaceId: 'w3' })
+  expect(linesOf([...waiting, at(5, { type: 'turn.stopped', by: 'user' })])).toEqual(['list Pull request', 'ended'])
+  // Once, also with a turn after it.
+  expect(
+    linesOf([
+      ...waiting,
+      at(5, { type: 'turn.stopped', by: 'user' }),
+      started(6, 'Go on'),
+      at(7, { type: 'text.delta', text: 'Done.' }),
+      at(8, { type: 'turn.finished' }),
+    ]),
+  ).toEqual(['list Pull request', 'ended', 'to', 'Done.'])
   // What the agent wrote before it did something is no answer, and a turn that only worked says nothing.
   expect(
     linesOf([
