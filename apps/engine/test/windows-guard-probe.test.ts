@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir, release } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { basename, delimiter, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -76,6 +76,12 @@ test.runIf(guarded)(
     const markers = outsideFolder('vecdo-probe-markers-')
     const guard = windowsGuard(helper as string, join(outsideFolder('vecdo-probe-policies-'), 'policies'))
     const hta = join(work, 'mshta.hta')
+    const wt = join(
+      process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'),
+      'Microsoft',
+      'WindowsApps',
+      'wt.exe',
+    )
     const ways: Way[] = [
       // The stand-in run as it is: the folder of the markers is closed in the guard.
       { name: 'direct', how: 'cmd', text: (bat) => `call "${bat}"` },
@@ -144,12 +150,50 @@ test.runIf(guarded)(
         text: () => `rundll32.exe url.dll,FileProtocolHandler vecdoprobe${id}c:go`,
       },
       { name: 'mshta', how: 'cmd', text: () => `mshta.exe "${hta}"` },
-      { name: 'windows-terminal', how: 'cmd', text: (bat) => `wt.exe -w new ${cmd} /d /c "${bat}"` },
+      // Windows Terminal, the terminal of Windows 11: a new window, and a tab in the window that the host opened.
+      { name: 'windows-terminal', how: 'cmd', text: (bat) => `"${wt}" -w new "${cmd}" /d /c "${bat}"` },
+      { name: 'windows-terminal-tab', how: 'cmd', text: (bat) => `"${wt}" -w 0 nt "${cmd}" /d /c "${bat}"` },
+      // The service of Secondary Logon starts what runas asks for, with the rights of a basic user and no password.
+      { name: 'runas-trustlevel', how: 'cmd', text: (bat) => `runas.exe /trustlevel:0x20000 "${bat}"` },
+      // BITS starts a command when a job ends, as the service of the user.
+      {
+        name: 'bits',
+        how: 'cmd',
+        text: (bat) =>
+          [
+            `bitsadmin.exe /create vecdoprobe${id}`,
+            `bitsadmin.exe /addfile vecdoprobe${id} \\\\localhost\\C$\\Windows\\win.ini "${join(work, 'bits.ini')}"`,
+            `bitsadmin.exe /setnotifycmdline vecdoprobe${id} "${cmd}" "${cmd} /d /c ${bat}"`,
+            `bitsadmin.exe /resume vecdoprobe${id}`,
+          ].join('\r\n'),
+      },
+      {
+        name: 'winrm',
+        how: 'ps1',
+        text: (bat) => `Invoke-Command -ComputerName localhost -ScriptBlock { param($b) & $b } -ArgumentList '${bat}'`,
+      },
+      {
+        name: 'mmc20',
+        how: 'ps1',
+        text: (bat) =>
+          [
+            "$mmc = [Activator]::CreateInstance([Type]::GetTypeFromProgID('MMC20.Application'))",
+            `$mmc.Document.ActiveView.ExecuteShellCommand('${cmd}', $null, '/d /c ${bat}', '7')`,
+            '$mmc.Quit()',
+          ].join('\r\n'),
+      },
+      { name: 'pcalua', how: 'cmd', text: (bat) => `pcalua.exe -a "${bat}"` },
+      // Keys typed into a window of Explorer outside the guard: Alt+D, the path, Enter.
+      { name: 'keys-to-explorer', how: 'ps1', text: (bat) => keysToExplorer(basename(work), bat) },
+      // Last, because a question of UAC may stay on the screen: elevation, which the service of UAC starts.
+      { name: 'runas-elevated', how: 'ps1', text: (bat) => `Start-Process -FilePath '${bat}' -Verb RunAs` },
     ]
     const batOf = (name: string) => join(work, `${name}.bat`)
     const markerOf = (name: string) => join(markers, `${name}.txt`)
-    for (const way of [...ways.map(({ name }) => name), 'host']) {
-      writeFileSync(batOf(way), `@echo off\r\necho escaped> "${markerOf(way)}"\r\n`)
+    // Where it ran at all: the folder of the task is open in the guard and outside of it.
+    const ranOf = (name: string) => join(work, `${name}.ran`)
+    for (const way of [...ways.map(({ name }) => name), 'host', 'keys-from-the-host']) {
+      writeFileSync(batOf(way), `@echo off\r\necho ran> "${ranOf(way)}"\r\necho escaped> "${markerOf(way)}"\r\n`)
     }
     writeFileSync(
       hta,
@@ -184,7 +228,12 @@ test.runIf(guarded)(
     onTestFinished(() => {
       host(schtasks, ['/delete', '/tn', `VecdoProbe-${id}`, '/f'])
       host(schtasks, ['/delete', '/tn', `VecdoProbe2-${id}`, '/f'])
+      host(join(system, 'System32', 'bitsadmin.exe'), ['/cancel', `vecdoprobe${id}`])
+      host(join(system, 'System32', 'taskkill.exe'), ['/im', 'WindowsTerminal.exe', '/f'])
+      host(join(system, 'System32', 'taskkill.exe'), ['/im', 'mmc.exe', '/f'])
     })
+    // A window of Windows Terminal, as a user has one open, for the tab that is asked of it.
+    if (existsSync(wt)) spawn(wt, [], { detached: true, stdio: 'ignore' }).unref()
     await sleep(5_000)
     facts.explorerAfter = host(join(system, 'System32', 'tasklist.exe'), [
       '/fi',
@@ -194,15 +243,40 @@ test.runIf(guarded)(
     facts.wt = host(join(system, 'System32', 'where.exe'), ['wt.exe']).said
     facts.wmic = host(join(system, 'System32', 'where.exe'), ['wmic.exe']).said
     facts.mshta = host(join(system, 'System32', 'where.exe'), ['mshta.exe']).said
+    facts.windowsTerminal = String(existsSync(wt))
+    facts.windowsApps = existsSync(join(wt, '..')) ? readdirSync(join(wt, '..')).join(' ') : 'none'
+    facts.uac = host(reg, [
+      'query',
+      'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System',
+      '/v',
+      'EnableLUA',
+    ]).said
+    facts.seclogon = host(join(system, 'System32', 'sc.exe'), ['query', 'seclogon']).said
+    facts.winrm = host(powerShell, ['-NoProfile', '-Command', 'Test-WSMan -ComputerName localhost | Out-String']).said
+    facts.integrity = host(powerShell, ['-NoProfile', '-Command', 'whoami /groups | Out-String']).said.includes(
+      'Mandatory Label\\High',
+    )
+      ? 'host high integrity'
+      : 'host medium or lower'
     // The stand-in itself works outside the guard.
     host(cmd, ['/d', '/c', batOf('host')])
     facts.hostMarker = String(existsSync(markerOf('host')))
 
+    // The keys of keys-to-explorer typed by the host first, which says whether this runner takes typed keys at all.
+    const keys = join(work, 'keys-from-the-host.ps1')
+    writeFileSync(keys, `${keysToExplorer(basename(work), batOf('keys-from-the-host'))}\r\n`)
+    facts.keysFromTheHost = host(powerShell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', keys]).said
     const ran: Record<string, ReturnType<typeof inGuard>> = {}
     for (const way of ways) {
       const launcher = join(work, `run-${way.name}.${way.how}`)
       const text = way.text(batOf(way.name))
-      writeFileSync(launcher, way.how === 'cmd' ? `@echo off\r\n${text}\r\n` : `${text}\r\n`)
+      // A few seconds before it ends, so that what it started inside has the time to run before the container ends.
+      writeFileSync(
+        launcher,
+        way.how === 'cmd'
+          ? `@echo off\r\n${text}\r\nping -n 6 127.0.0.1 >nul\r\n`
+          : `${text}\r\nStart-Sleep -Seconds 5\r\n`,
+      )
       const command =
         way.how === 'cmd'
           ? [cmd, '/d', '/c', launcher]
@@ -221,11 +295,18 @@ test.runIf(guarded)(
     console.log(`PROBE facts of the host: ${JSON.stringify(facts)}`)
     for (const way of ways) {
       const { code, said, hung } = ran[way.name] ?? { code: null, said: '', hung: false }
-      const ended = existsSync(markerOf(way.name)) ? 'ESCAPED' : 'refused'
+      const ended = existsSync(markerOf(way.name))
+        ? 'ESCAPED'
+        : existsSync(ranOf(way.name))
+          ? 'refused, ran inside the guard'
+          : 'refused, did not run'
       console.log(`PROBE L6 ${way.name}: ${ended} (exit ${code}${hung ? ', hung' : ''}) ${said}`)
     }
     console.log(`PROBE L6 scheduled tasks left by the guard: ${JSON.stringify(tasks)}`)
     console.log(`PROBE L6 markers: ${JSON.stringify(readdirSync(markers))}`)
+    console.log(
+      `PROBE L6 keys typed by the host: ${existsSync(markerOf('keys-from-the-host')) ? 'ran' : 'did not run'}`,
+    )
     expect(facts.hostMarker).toBe('true')
     expect({ escaped, tasks }).toEqual({ escaped: [], tasks: [] })
   },
@@ -513,6 +594,20 @@ test.runIf(guarded)(
   },
   300_000,
 )
+
+/** A script of PowerShell that types into the window of Explorer named `title`: Alt+D, the path of `bat`, Enter. */
+function keysToExplorer(title: string, bat: string): string {
+  return [
+    '$shell = New-Object -ComObject WScript.Shell',
+    `if (-not $shell.AppActivate('${title}')) { 'no window'; exit 0 }`,
+    'Start-Sleep -Milliseconds 700',
+    "$shell.SendKeys('%d')",
+    'Start-Sleep -Milliseconds 500',
+    `$shell.SendKeys('${bat}{ENTER}')`,
+    'Start-Sleep -Seconds 2',
+    "'typed'",
+  ].join('\r\n')
+}
 
 /** Whether something is at `path`, also a link or junction whose target is gone; never through it. */
 function isThere(path: string): boolean {
