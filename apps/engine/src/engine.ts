@@ -42,6 +42,7 @@ import { Store } from './store.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
 import type { Trash } from './trash.ts'
+import { sealClosed, sealPrivate } from './windows-helper.ts'
 
 import { Workspaces } from './workspaces.ts'
 
@@ -139,6 +140,18 @@ export async function startEngine(
   const logDir = join(dataDir, 'logs')
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
   if (!makeOwnFolder(logDir, dataDir, { heal: true })) throw new Error(`${logDir} could not be made`)
+  const accountsDir = join(dataDir, 'accounts')
+  if (!makeOwnFolder(accountsDir, dataDir)) throw new Error(`${accountsDir} could not be made`)
+  const closedSecrets = [
+    file,
+    `${file}.new`,
+    join(dataDir, 'seal.key'),
+    join(dataDir, 'private'),
+    join(dataDir, 'turn-keys'),
+    join(dataDir, 'guard'),
+  ].filter((path) => existsSync(path))
+  sealClosed(closedSecrets)
+  sealPrivate([accountsDir])
   const store = new Store(join(dataDir, 'data.db'))
   // The programs the user has chosen for the agents, now and whenever they change.
   const useClis = ({ cliPaths }: Settings) => {
@@ -319,7 +332,11 @@ export async function startEngine(
     const folder = join(dataDir, 'accounts', id)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const moved = { ...account, home: folder }
-    await adapter.login(moved)
+    try {
+      await adapter.login(moved)
+    } finally {
+      sealPrivate([folder])
+    }
     const info = await adapter.check(moved, null)
     if (!info.signedIn) throw new RequestError('unauthorized', `${account.label} is not signed in in its own folder`)
     // Whoever signs in is who it is from now on: the email Vecdo had for a login of the terminal may be the terminal's
@@ -410,7 +427,7 @@ export async function startEngine(
   // that holds the database gets here, so no other engine writes it at the same moment.
   const part = `${file}.new`
   rmSync(part, { force: true }) // a link itself, never what it leads to
-  createOwn(part, JSON.stringify(info))
+  createOwn(part, JSON.stringify(info), 0o600, 0, () => sealClosed([part]))
   renameOver(part, file) // tried again on Windows while something has it open for a moment
 
   engine = {

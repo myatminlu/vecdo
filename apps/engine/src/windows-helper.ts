@@ -1,4 +1,4 @@
-import type { SpawnOptions } from 'node:child_process'
+import { execFileSync, type SpawnOptions } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -53,4 +53,26 @@ export function shellStart(
 ): { command: string[]; options: Pick<SpawnOptions, 'windowsHide' | 'windowsVerbatimArguments'> } {
   if (!helper) return { command, options: SHELL_OPTIONS }
   return { command: lineInJob(helper, command.join(' ')), options: { windowsHide: true } }
+}
+
+function seal(mode: 'closed' | 'private', paths: string[], helper: string | null): void {
+  if (process.platform !== 'win32' || !helper || !isAbsolute(helper) || !existsSync(helper) || paths.length === 0)
+    return
+  execFileSync(helper, ['seal', mode, ...paths], { windowsHide: true, stdio: 'pipe' })
+}
+
+/**
+ * Marks secret files and folders on Windows with a `Medium` + `NO_READ_UP` + `NO_WRITE_UP` integrity label so
+ * Low-integrity guard containers and Windows services like BITS cannot read or modify them.
+ */
+export function sealClosed(paths: string[], helper = windowsHelper()): void {
+  seal('closed', paths, helper)
+}
+
+/**
+ * Marks the accounts directory tree on Windows with a `Medium` + `NO_READ_UP` integrity label so BITS cannot read
+ * logins while an agent's own account folder stays writable when opened by MXC.
+ */
+export function sealPrivate(paths: string[], helper = windowsHelper()): void {
+  seal('private', paths, helper)
 }

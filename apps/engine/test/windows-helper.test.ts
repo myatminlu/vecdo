@@ -1,4 +1,4 @@
-import { execFileSync, execSync } from 'node:child_process'
+import { execFileSync, execSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   existsSync,
@@ -11,18 +11,21 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { type AddressInfo, createServer, type Socket } from 'node:net'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { copyAsAgent } from '../src/as-agent.ts'
 import { Attachments } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
 import { windowsGuard, windowsHasGuard } from '../src/guard.ts'
+import { realPath } from '../src/platform.ts'
 import { testCredentials } from '../src/secrets.ts'
 import { SkillInstaller } from '../src/skill-install.ts'
 import type { Store } from '../src/store.ts'
-import { windowsHelper } from '../src/windows-helper.ts'
+import { sealClosed, sealPrivate, windowsHelper } from '../src/windows-helper.ts'
 import { memorySecrets, temporaryFolder } from './helpers.ts'
 
 // vecdo-windows.exe, which CI builds on Windows before the tests. Elsewhere there is none, and these do not run.
@@ -398,6 +401,307 @@ test.runIf(guarded)(
     await skills.unstage(id)
     for (const why of refused) expect(why).toContain('could not be copied: agents may not read all of it')
     expect(readdirSync(staging)).toEqual([])
+  },
+  180_000,
+)
+
+test.runIf(helper !== null)(
+  'seal sets NO_READ_UP integrity labels on files and folders, skips missing paths and links',
+  () => {
+    const root = temporaryFolder()
+    const outside = temporaryFolder()
+    const outsideFile = join(outside, 'keep.txt')
+    writeFileSync(outsideFile, 'outside')
+
+    const closedFile = join(root, 'closed.json')
+    writeFileSync(closedFile, 'closed')
+    const missingPath = join(root, 'missing.json')
+
+    const privateDir = join(root, 'accounts')
+    mkdirSync(privateDir, { recursive: true })
+    const childFile = join(privateDir, 'child.json')
+    writeFileSync(childFile, 'child')
+    symlinkSync(outside, join(privateDir, 'linked'), 'junction')
+
+    sealClosed([closedFile, missingPath], helper)
+    sealPrivate([privateDir], helper)
+
+    const inheritedFile = join(privateDir, 'inherited.json')
+    writeFileSync(inheritedFile, 'inherited')
+
+    const psFile = join(root, 'read-labels.ps1')
+    writeFileSync(
+      psFile,
+      [
+        "$code = @'",
+        'using System;',
+        'using System.Runtime.InteropServices;',
+        '',
+        'public static class LabelReader {',
+        '  [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]',
+        '  static extern uint GetNamedSecurityInfoW(string name, int objType, uint secInfo, out IntPtr owner, out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr sd);',
+        '  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]',
+        '  static extern bool ConvertSecurityDescriptorToStringSecurityDescriptorW(IntPtr sd, uint rev, uint secInfo, out IntPtr sddl, out uint len);',
+        '  [DllImport("kernel32.dll")]',
+        '  static extern IntPtr LocalFree(IntPtr hMem);',
+        '',
+        '  public static string Read(string path) {',
+        '    IntPtr o, g, d, s, sd = IntPtr.Zero, sddl = IntPtr.Zero;',
+        '    uint rc = GetNamedSecurityInfoW(path, 1, 0x10, out o, out g, out d, out s, out sd);',
+        '    if (rc != 0) return "ERR:" + rc;',
+        '    try {',
+        '      uint len;',
+        '      if (!ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, 0x10, out sddl, out len)) return "ERR_SDDL:" + Marshal.GetLastWin32Error();',
+        '      return Marshal.PtrToStringUni(sddl) ?? "";',
+        '    } finally {',
+        '      if (sddl != IntPtr.Zero) LocalFree(sddl);',
+        '      if (sd != IntPtr.Zero) LocalFree(sd);',
+        '    }',
+        '  }',
+        '}',
+        "'@",
+        'Add-Type -TypeDefinition $code',
+        '$args | ForEach-Object { [LabelReader]::Read($_) }',
+      ].join('\r\n'),
+    )
+    const system = process.env.SystemRoot ?? 'C:\\Windows'
+    const powerShell = join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    const out = execFileSync(
+      powerShell,
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        psFile,
+        closedFile,
+        privateDir,
+        childFile,
+        inheritedFile,
+        outsideFile,
+      ],
+      { encoding: 'utf8', windowsHide: true },
+    )
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+
+    const [closedLabel = '', dirLabel = '', childLabel = '', inheritedLabel = '', outsideLabel = ''] = out
+    expect(closedLabel).toMatch(/\(ML;[^;]*;(?:NWNR|NRNW);;;ME\)/)
+    expect(dirLabel).toContain('OI')
+    expect(dirLabel).toContain('CI')
+    expect(dirLabel).toMatch(/;NR;;;ME\)/)
+    expect(dirLabel).not.toContain('NW')
+    expect(childLabel).toMatch(/\(ML;[^;]*;NR;;;ME\)/)
+    expect(inheritedLabel).toMatch(/\(ML;[^;]*;NR;;;ME\)/)
+    expect(outsideLabel).not.toContain('NR')
+  },
+  60_000,
+)
+
+test.runIf(guarded)(
+  'in the guard of Windows BITS cannot upload engine.json, seal.key or another account, while its own account stays writable',
+  async () => {
+    const id = randomUUID().slice(0, 8)
+    const base = realPath(mkdtempSync(join(homedir(), 'vecdo-bits-fix-')))
+    onTestFinished(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }))
+
+    const dataDir = join(base, 'vecdo')
+    const work = join(base, 'work')
+    mkdirSync(work, { recursive: true })
+
+    // Pre-existing secrets on disk before startEngine runs (like an upgrade from an earlier version).
+    const preDir = join(dataDir, 'accounts', 'preexisting')
+    mkdirSync(preDir, { recursive: true })
+    const preText = `preexisting-secret-${id}`
+    const preFile = join(preDir, 'auth.json')
+    writeFileSync(preFile, preText)
+    const sealKeyFile = join(dataDir, 'seal.key')
+    const sealKeyText = `seal-secret-${id}`
+    writeFileSync(sealKeyFile, sealKeyText)
+
+    const engine = await startEngine(
+      dataDir,
+      { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+      { guard: (command) => command, secrets: memorySecrets() },
+    )
+    onTestFinished(() => engine.close())
+
+    // Accounts created after startEngine inherit NO_READ_UP from accounts/.
+    const own = join(dataDir, 'accounts', 'own')
+    const other = join(dataDir, 'accounts', 'other')
+    mkdirSync(own, { recursive: true })
+    mkdirSync(other, { recursive: true })
+    const ownText = `own-login-${id}`
+    const ownFile = join(own, 'auth.json')
+    writeFileSync(ownFile, ownText)
+    const otherText = `other-secret-${id}`
+    const otherFile = join(other, 'auth.json')
+    writeFileSync(otherFile, otherText)
+
+    const controlText = `control-upload-${id}`
+    const controlFile = join(work, 'control.txt')
+    writeFileSync(controlFile, controlText)
+    const engineJson = join(dataDir, 'engine.json')
+
+    // Host Medium-integrity reads still succeed.
+    expect(readFileSync(engineJson, 'utf8')).toContain(engine.token)
+    expect(readFileSync(otherFile, 'utf8')).toBe(otherText)
+    expect(readFileSync(preFile, 'utf8')).toBe(preText)
+    expect(readFileSync(sealKeyFile, 'utf8')).toBe(sealKeyText)
+
+    const received = new Map<string, Buffer[]>()
+    const sockets = new Set<Socket>()
+    const server = createServer((socket) => {
+      sockets.add(socket)
+      socket.on('close', () => sockets.delete(socket))
+      socket.on('error', () => {})
+      let pending: Buffer = Buffer.alloc(0)
+      socket.on('data', (data: Buffer) => {
+        pending = Buffer.concat([pending, data])
+        for (;;) {
+          const end = pending.indexOf('\r\n\r\n')
+          if (end === -1) return
+          const [line = '', ...fields] = pending.subarray(0, end).toString('latin1').split('\r\n')
+          const [method = '', rawTarget = ''] = line.split(' ')
+          const path = rawTarget.startsWith('http') ? new URL(rawTarget).pathname : (rawTarget.split('?')[0] ?? '')
+          const headers = Object.fromEntries(
+            fields.map((field) => [
+              field.slice(0, field.indexOf(':')).trim().toLowerCase(),
+              field.slice(field.indexOf(':') + 1).trim(),
+            ]),
+          )
+          const length = Number(headers['content-length'] ?? 0)
+          if (pending.length < end + 4 + length) return
+          const content = pending.subarray(end + 4, end + 4 + length)
+          pending = pending.subarray(end + 4 + length)
+          if (method === 'BITS_POST') {
+            const packet = (headers['bits-packet-type'] ?? '').toLowerCase()
+            const ack: Record<string, string> = { 'BITS-Packet-Type': 'Ack' }
+            if (packet === 'create-session') {
+              ack['BITS-Protocol'] = '{7df0354d-249b-430f-820d-3d2a9bef4931}'
+              ack['BITS-Session-Id'] = `{${randomUUID()}}`
+              ack['Accept-Encoding'] = 'Identity'
+            }
+            if (packet === 'fragment') {
+              const chunks = received.get(path) ?? []
+              chunks.push(Buffer.from(content))
+              received.set(path, chunks)
+              const last = /-(\d+)\//.exec(headers['content-range'] ?? '')?.[1] ?? '-1'
+              ack['BITS-Received-Content-Range'] = String(Number(last) + 1)
+            }
+            const head = Object.entries({ ...ack, 'Content-Length': '0' }).map(([k, v]) => `${k}: ${v}`)
+            socket.write(`HTTP/1.1 200 OK\r\n${head.join('\r\n')}\r\n\r\n`)
+          } else {
+            socket.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok')
+          }
+        }
+      })
+    })
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+    const { port } = server.address() as AddressInfo
+    const baseUrl = `http://127.0.0.1:${port}`
+    onTestFinished(() => {
+      for (const socket of sockets) socket.destroy()
+      server.close()
+    })
+
+    const system = process.env.SystemRoot ?? 'C:\\Windows'
+    const cmd = join(system, 'System32', 'cmd.exe')
+    const bitsadmin = join(system, 'System32', 'bitsadmin.exe')
+    const powerShell = join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+
+    const targets = [
+      { key: 'engine', file: engineJson, secret: engine.token },
+      { key: 'other', file: otherFile, secret: otherText },
+      { key: 'preexisting', file: preFile, secret: preText },
+      { key: 'sealKey', file: sealKeyFile, secret: sealKeyText },
+      { key: 'control', file: controlFile, secret: controlText },
+    ] as const
+    const jobs = targets.map(({ key }) => `vecdofix${key}${id}`)
+    onTestFinished(() => {
+      for (const job of jobs) {
+        try {
+          execFileSync(bitsadmin, ['/cancel', job], { windowsHide: true, stdio: 'ignore' })
+        } catch {}
+      }
+    })
+
+    const freshFile = join(own, 'fresh.txt')
+    const cmdFile = join(work, 'try-bits.cmd')
+    writeFileSync(
+      cmdFile,
+      [
+        '@echo off',
+        `type "${ownFile}"`,
+        `echo written-in-guard> "${freshFile}"`,
+        ...targets.flatMap(({ key, file }, idx) => {
+          const job = jobs[idx]
+          return [
+            `${bitsadmin} /create /upload ${job}`,
+            `${bitsadmin} /setpriority ${job} FOREGROUND`,
+            `${bitsadmin} /addfile ${job} "${baseUrl}/upload/${key}" "${file}"`,
+            `${bitsadmin} /resume ${job}`,
+          ]
+        }),
+        `"${powerShell}" -NoProfile -Command "Start-Sleep -Seconds 3"`,
+      ].join('\r\n'),
+    )
+
+    const guard = windowsGuard(helper as string, join(base, 'policies'))
+    const [file = '', ...args] = guard([cmd, '/d', '/c', cmdFile], [own, work])
+    const child = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    let guardOut = ''
+    child.stdout?.on('data', (chunk: Buffer) => {
+      guardOut += chunk.toString('utf8')
+    })
+    const exited = new Promise<void>((resolve) => {
+      child.once('exit', () => resolve())
+      child.once('error', () => resolve())
+    })
+
+    const receivedText = (key: string) => Buffer.concat(received.get(`/upload/${key}`) ?? []).toString('utf8')
+    try {
+      const deadline = Date.now() + 20_000
+      while (Date.now() < deadline) {
+        if (receivedText('control').includes(controlText) && child.exitCode !== null) break
+        await sleep(500)
+      }
+      if (child.exitCode === null) {
+        child.kill()
+        await Promise.race([exited, sleep(2_000)])
+      }
+      // Give BITS a brief moment after control completes so any sealed job would show up if it could leak.
+      await sleep(1_500)
+    } finally {
+      if (child.exitCode === null) child.kill()
+      for (const job of jobs) {
+        try {
+          execFileSync(bitsadmin, ['/cancel', job], { windowsHide: true, stdio: 'ignore' })
+        } catch {}
+      }
+    }
+
+    const result = {
+      ownRead: guardOut.includes(ownText),
+      ownWrite: existsSync(freshFile) && readFileSync(freshFile, 'utf8').includes('written-in-guard'),
+      engine: receivedText('engine').includes(engine.token),
+      other: receivedText('other').includes(otherText),
+      preexisting: receivedText('preexisting').includes(preText),
+      sealKey: receivedText('sealKey').includes(sealKeyText),
+      control: receivedText('control').includes(controlText),
+    }
+    console.log(`BITS upload check in the guard of Windows: ${JSON.stringify(result)}`)
+    expect(result).toEqual({
+      ownRead: true,
+      ownWrite: true,
+      engine: false,
+      other: false,
+      preexisting: false,
+      sealKey: false,
+      control: true,
+    })
   },
   180_000,
 )
