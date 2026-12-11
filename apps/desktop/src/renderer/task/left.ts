@@ -1,4 +1,5 @@
 import type { LeftItem, LeftOption, McpServer, StatusSection } from '@vecdo/protocol'
+import { bareUrl } from './markdown.ts'
 
 // What the card of what is left to the user does, without React, so that tests can check it. The owner asked on
 // 2026-12-10 for one thing at a time, answered in the card, like a question of an agent. It shows what the Decider
@@ -38,18 +39,97 @@ export type CardSource = 'decider' | 'agent'
 /** What happens next with the points of the agent: they are optional. */
 export const AGENT_NEXT = 'Optional: answer what you want and skip the rest.'
 
-/** The first link of some words, without what ends a sentence after it. */
-export const urlIn = (text: string): string | null =>
-  /https?:\/\/[^\s<>"'`]+/.exec(text)?.[0].replace(/[.,;:!?)\]]+$/, '') ?? null
+/** What closes a bracket or ends a part of a sentence in other writings, which `bareUrl` leaves to the address. */
+const ENDS = /[”’»）］】」』》〉。、，；：！？…]+$/
 
-/** The words of a thing without its link, which its button opens, and without a colon that led to it. */
-export const withoutUrl = (text: string, url: string | null): string =>
-  url
-    ? text
-        .replace(url, '')
-        .replace(/[\s:：-]+$/, '')
-        .trim() || text
-    : text
+/**
+ * The first link of some words, without what follows it in the sentence, as the chat reads an address (`bareUrl`): a
+ * full stop, the Burmese ။, or a bracket that closes what was opened in front of it.
+ */
+export function urlIn(text: string): string | null {
+  // Not on into what a link of Markdown leads to, when the address is its words: "[https://…](https://…)".
+  let url = /https?:\/\/(?:(?!\]\()[^\s<>"'`])+/.exec(text)?.[0] ?? ''
+  for (let was = ''; url !== was; ) {
+    was = url
+    url = bareUrl(url.replace(ENDS, ''))
+  }
+  return url || null
+}
+
+/** The signs that enclose words: each one that opens, with the one that closes it. */
+const ENCLOSING = new Map([
+  ...[
+    ['(', ')'],
+    ['[', ']'],
+    ['{', '}'],
+    ['<', '>'],
+    ['“', '”'],
+    ['‘', '’'],
+    ['«', '»'],
+  ],
+  ...[
+    ['（', '）'],
+    ['［', '］'],
+    ['【', '】'],
+    ['「', '」'],
+    ['『', '』'],
+    ['《', '》'],
+    ['〈', '〉'],
+  ],
+] as [string, string][])
+/** Marks that are the same before and after. They enclose a link only right at it: elsewhere they are of other words. */
+const MARKS = new Set(['"', "'", '`'])
+/** What closes a bracket or ends a part of a sentence, in front of which no space stands. */
+const CLOSES = /^[)\]}>”’»）］】」』》〉.,;:!?…。、，；：！？။၊]/
+/** What opens a bracket, after which no space stands. */
+const OPENS = /[([{<“‘«（［【「『《〈]$/
+/** What leads to a link or from it, like a colon or a dash. */
+const LEADS = '[\\s:：–—-]+'
+
+/**
+ * The words of a thing without its link, which its button opens. What enclosed the link alone goes with it, like the
+ * brackets of "(https://…)", so that no empty pair is left, and so does a colon or a dash that led to it. Brackets with
+ * more words in them stay, and a link of Markdown leaves its words.
+ */
+export function withoutUrl(text: string, url: string | null): string {
+  const at = url ? text.indexOf(url) : -1
+  if (!url || at < 0) return text
+  let [start, end] = [at, at + url.length]
+  for (;;) {
+    if (start > 0 && MARKS.has(text[start - 1] ?? '') && text[end] === text[start - 1]) {
+      start -= 1
+      end += 1
+      continue
+    }
+    // Spaces inside the brackets go with them, like in "( https://… )".
+    const open = text.slice(0, start).trimEnd().length - 1
+    const close = text.length - text.slice(end).trimStart().length
+    const closes = ENCLOSING.get(text[open] ?? '')
+    if (!closes || text[close] !== closes) break
+    start = open
+    end = close + 1
+    if (text[open] === '[') {
+      // "[https://…](https://…)" of Markdown, with the address as its own words: what it leads to goes too.
+      end += /^\([^()\s]*\)/.exec(text.slice(end))?.[0].length ?? 0
+    } else if (text[open] === '(' && text[open - 1] === ']') {
+      // "[words](https://…)" of Markdown: the words stay, without their brackets.
+      const from = text.lastIndexOf('[', open - 2)
+      const words = from < 0 ? '' : text.slice(from + 1, open - 1)
+      if (from >= 0 && !/[[\]]/.test(words)) {
+        if (words.trim()) return `${text.slice(0, from)}${words}${text.slice(end)}`.trim()
+        start = from
+      }
+    }
+  }
+  let before = text.slice(0, start).trimEnd()
+  let after = text.slice(end).trimStart()
+  // A colon or a dash led to the link when no words follow it: the end, or what closes a bracket or a sentence.
+  if (!after || CLOSES.test(after)) before = before.replace(new RegExp(`${LEADS}$`), '')
+  // And one after a link that the words began with led from it.
+  if (!before) after = after.replace(new RegExp(`^${LEADS}`), '')
+  const space = before && after && !CLOSES.test(after) && !OPENS.test(before) ? ' ' : ''
+  return `${before}${space}${after}`.trim() || text
+}
 
 /** What the button of a link says: a pull request or an issue of GitHub by its number, else that it opens. */
 export function linkLabel(url: string): string {

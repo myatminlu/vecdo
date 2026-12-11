@@ -291,6 +291,41 @@ test('of several answers in a turn, a main chat shows the last, never two run to
   ).toEqual([])
 })
 
+test('beside the pictures that a task showed, the list is a line of its own, which starts with its own event', () => {
+  const shot = (time: number, name: string) =>
+    at(time, {
+      type: 'file.shown',
+      file: { id: crypto.randomUUID(), name, mediaType: 'image/png', size: 70 },
+      title: null,
+    })
+  const events = [
+    started(1, 'Draw the checkout'),
+    shot(2, 'dark.png'),
+    shot(3, 'light.png'),
+    at(4, { type: 'text.delta', text: 'Two designs, in the pull request.' }),
+    at(5, { type: 'delivered', title: null, items: items.slice(1, 2) }),
+    at(6, { type: 'check.started', name: 'test', command: 'pnpm test' }),
+    at(7, { type: 'check.finished', name: 'test', ok: false, seconds: 1, output: 'x' }),
+    // More than a minute later: a new line of pictures.
+    shot(90_000, 'dark-fixed.png'),
+    at(90_001, { type: 'text.delta', text: 'Fixed the dark one.' }),
+    at(90_002, { type: 'delivered', title: null, items: items.slice(0, 2) }),
+  ]
+  const kinds = (lines: ReturnType<typeof familyLines>) =>
+    lines.map((line) => (line.kind === 'files' ? `files ${line.files.length}` : line.kind))
+  // The pictures where they were shown, as the owner chose for them, and the one list of the turn at its end.
+  const ended = familyLines(member, [...events, at(90_003, { type: 'turn.finished' })], new Map())
+  expect(kinds(ended)).toEqual(['files 2', 'files 1', 'said', 'delivered'])
+  // While the turn still runs: the list where it stands, by its time, also with a picture after it.
+  const running = familyLines(member, [...events, shot(200_000, 'light-fixed.png')], new Map())
+  expect(kinds(running)).toEqual(['files 2', 'files 1', 'files 1', 'delivered'])
+  expect(running.at(-1)).toMatchObject({ at: 90_002, handedOver: { items: items.slice(0, 2) } })
+  // The chat tells the lines of a task apart by the event that each starts with: no two lines start with the same.
+  for (const lines of [ended, running]) expect(new Set(lines.map((line) => line.seq)).size).toBe(lines.length)
+  // That of the list is the event of the list, so that it stays the same line when the turn ends.
+  expect(running.at(-1)?.seq).toBe(ended.at(-1)?.seq)
+})
+
 const read = async () => ({ mediaType: 'application/pdf', data: '' })
 
 test('the list has a row for each thing, with what opens it', () => {

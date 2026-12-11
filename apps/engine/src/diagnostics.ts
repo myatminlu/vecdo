@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { type Account, type Decision, FAMILY_NAMES, type Family, type Turn } from '@vecdo/protocol'
 import { codeOf } from './code.ts'
-import { windowsGuardState } from './guard.ts'
+import { gitProgram, windowsGuardState } from './guard.ts'
 import { isPlaceholder, looksLikeCode, unspacedAt, withoutSecrets } from './masking.ts'
 import type { Adapters } from './runner.ts'
 import type { Store } from './store.ts'
@@ -111,7 +111,10 @@ const run = promisify(execFile)
 /** The name of the user in git, which commits show, like in git log or git blame. */
 async function gitPeople(): Promise<string[]> {
   try {
-    const { stdout } = await run('git', ['config', '--global', 'user.name'], { timeout: GIT_MS, windowsHide: true })
+    const { stdout } = await run(gitProgram(), ['config', '--global', 'user.name'], {
+      timeout: GIT_MS,
+      windowsHide: true,
+    })
     return stdout.trim() ? [stdout.trim()] : []
   } catch {
     return [] // no git, or no name in it

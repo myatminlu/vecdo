@@ -72,6 +72,7 @@ import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
 import type { Locator } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated, useOnDisk, useWhereOf } from './places.tsx'
+import { ShownFiles } from './ShownFiles.tsx'
 import { fileOfStep, folderOfStep, type PlaceInTask, type TaskPlace } from './steps.ts'
 import {
   type Added,
@@ -1595,6 +1596,17 @@ function MemberLine({
               locator={locatorOf?.(line.workspaceId) ?? null}
               onArtifact={openPage}
             />
+          </div>
+        </div>
+      )
+    case 'files':
+      // What the task showed, like screenshots of designs, so that the user sees them here and decides.
+      return (
+        <div className={styles.memberLine}>
+          <TaskNumber member={line.member} tone="quiet" />
+          <div className={styles.memberBody}>
+            {who}
+            <ShownFiles files={line.files} read={read} locator={locatorOf?.(line.workspaceId) ?? null} />
           </div>
         </div>
       )

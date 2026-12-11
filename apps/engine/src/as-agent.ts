@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process'
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs'
+import { constants, lstatSync, readdirSync } from 'node:fs'
 import { chmod, copyFile, lstat, readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type Guard, NoGuard } from './guard.ts'
+import { readItself } from './own-files.ts'
 
 // The engine runs outside the data guard, as the user. So when an agent names a path and the engine reads or copies it
 // with its own rights, into a place that agents read, the agent gets what the guard keeps from it, like the key of the
@@ -364,24 +365,8 @@ function seenIn(written: string, count: number): Seen[] | null {
  * `links`, what a link leads to counts, like in a folder of the user's own, where files are often links.
  */
 export function readFileItself(file: string, { links = false, most = 1024 * 1024 } = {}): string | null {
-  let opened: number | null = null
-  try {
-    const before = links ? null : lstatSync(file, { bigint: true })
-    if (before && !before.isFile()) return null
-    // Without waiting for a pipe to be written to, and without following a link where the system can refuse that.
-    const flags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (links ? 0 : (constants.O_NOFOLLOW ?? 0))
-    opened = openSync(file, flags)
-    const now = fstatSync(opened, { bigint: true })
-    if (!now.isFile()) return null
-    // Windows cannot refuse to follow a link: what was opened has to be what was looked at before.
-    if (before && (now.ino !== before.ino || now.dev !== before.dev)) return null
-    const text = Buffer.allocUnsafe(Math.min(Number(now.size), most))
-    return text.subarray(0, readSync(opened, text, 0, text.length, 0)).toString('utf8')
-  } catch {
-    return null
-  } finally {
-    if (opened !== null) closeSync(opened)
-  }
+  // As the engine reads its own files: one way of opening a file itself, also for what lies in a folder of the user.
+  return readItself(file, { follow: links, limit: Number.MAX_SAFE_INTEGER, most })?.toString('utf8') ?? null
 }
 
 /**

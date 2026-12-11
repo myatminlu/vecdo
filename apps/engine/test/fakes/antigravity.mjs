@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { hubTools, skillsIn } from './agent-tools.mjs'
+import { callHub, hubTools, skillsIn } from './agent-tools.mjs'
 
 const args = process.argv.slice(2)
 const signedIn = process.env.FAKE_LOGIN !== 'signed out'
@@ -98,6 +98,12 @@ async function work(sessionId, request) {
   } else if (request.startsWith('write ')) {
     writeFileSync(join(process.cwd(), request.slice(6)), 'written\n')
     text('wrote')
+  } else if (request.startsWith('hubtool ')) {
+    // "hubtool <name> <arguments>": uses any tool of the hub, like ask_user, and says what it answered.
+    const [, name = '', json = '{}'] = /^hubtool (\S+)\s*(.*)$/s.exec(request) ?? []
+    const config = join(folder, 'config/mcp_config.json')
+    const hub = existsSync(config) ? JSON.parse(readFileSync(config, 'utf8')).mcpServers.vecdo : null
+    text(hub ? await callHub(hub.url, hub.headers, name, JSON.parse(json)) : 'no hub')
   } else if (request === 'hub') {
     const config = join(folder, 'config/mcp_config.json')
     const servers = existsSync(config) ? Object.entries(JSON.parse(readFileSync(config, 'utf8')).mcpServers) : []

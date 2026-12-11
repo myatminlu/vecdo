@@ -58,6 +58,7 @@ import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fol
 import { signInProblem } from './left.ts'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
+import { shownBefore } from './shown.ts'
 import type { TaskPlace } from './steps.ts'
 import { TasksTool } from './TasksTool.tsx'
 import styles from './TaskView.module.css'
@@ -416,6 +417,10 @@ export function TaskView({
     },
     [locator, task.workspace.id, memberVersions, memberLocators],
   )
+  // What the turn of the shown question showed before it asked, from the chat that asked it: this one or a task's.
+  const askedIn = decision ? (decision.chatId === chat.id ? events : (memberEvents.get(decision.chatId) ?? null)) : null
+  const showedBefore = useMemo(() => (decision && askedIn ? shownBefore(askedIn, decision) : []), [decision, askedIn])
+  const askedWhere = decision ? (askerOf(decision.id)?.task.workspace.id ?? task.workspace.id) : task.workspace.id
   const readArtifact = useCallback(
     (name: string) => client.request('artifact.read', { projectId: task.workspace.projectId, name }),
     [client, task.workspace.projectId],
@@ -726,6 +731,9 @@ export function TaskView({
                     onFold={fold}
                     // The Stop of the bar under the open card, which the folded line stands in for.
                     onStop={chat.lastTurn?.status === 'running' ? stop : null}
+                    shown={showedBefore}
+                    read={readAttachment}
+                    locator={locatorOf(askedWhere)}
                   />
                 )}
                 {task.workspace.archivedAt !== null ? (
