@@ -1,0 +1,180 @@
+/*
+ * What the agent handed over with an answer: a row for each file, address and page, with what opens it. As the last
+ * group of the card of a status, or a card of its own where an answer has no status.
+ */
+.group {
+  padding: 8px 14px 9px;
+}
+
+.card {
+  composes: group;
+  margin: 10px 0 2px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+/* The head, like the head of a kind of points: its icon in the middle of the first line of its title. */
+.head {
+  composes: uiStrong from "../type.module.css";
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 3px;
+}
+
+.headIcon {
+  flex: none;
+  align-self: flex-start;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 1lh;
+}
+
+.title {
+  composes: uiStrong main from "../type.module.css";
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.count {
+  composes: meta from "../type.module.css";
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-main) 12%, transparent);
+  color: var(--text-main);
+  font-weight: 500;
+  line-height: 17px;
+}
+
+/*
+ * The rows start where the points of a status start, under the title, and their fill under the pointer reaches the
+ * edge of the group. Named with the group, so that the lists of Markdown around a status do not change them.
+ */
+.group .rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 2px -6px 0 0;
+  padding: 0 0 0 18px;
+  list-style: none;
+}
+
+.row,
+.missing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0 8px;
+  min-width: 0;
+  border-radius: 9px;
+}
+
+/* The grey of the controls under the pointer, never Ember. */
+.row:hover {
+  background: color-mix(in srgb, var(--bg-control) 70%, transparent);
+}
+
+/* In a narrow chat Show in Finder goes under the words, so that a long name keeps its room. */
+.main,
+.still {
+  flex: 1 1 280px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px;
+  border: none;
+  border-radius: 9px;
+  background: none;
+  text-align: left;
+}
+
+.main {
+  cursor: pointer;
+}
+
+/* What a thing is: PDF, ♪, an icon, or its own picture. */
+.badge {
+  composes: tile soft from "../type.module.css";
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--bg-control);
+  overflow: hidden;
+}
+
+.thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.words {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* The name as large as the chat is read, whole, also when it is long. */
+.name {
+  composes: reading main from "../type.module.css";
+  font-size: var(--chat-size);
+  font-weight: 500;
+  line-height: var(--chat-line);
+  overflow-wrap: anywhere;
+}
+
+.facts {
+  composes: meta quiet from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.gone {
+  color: var(--status-waiting);
+}
+
+.missing .name {
+  color: var(--text-quiet);
+  font-weight: 400;
+}
+
+/* Open, and Show in Finder beside it: the look of the quiet buttons of the chat, like Reply. */
+.open,
+.reveal {
+  composes: meta main from "../type.module.css";
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 7px;
+  background: var(--bg-control);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.reveal {
+  margin: 6px 6px 6px 0;
+  cursor: pointer;
+}
+
+.main:hover .open,
+.reveal:hover {
+  border-color: var(--line-focus);
+}
+
+.main:focus-visible,
+.reveal:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}

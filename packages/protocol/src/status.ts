@@ -2,6 +2,12 @@
 // colour for each kind, as the owner chose on 2026-12-09 (option 1 of the artifact "status-checklist"). The agent sorts
 // each point itself, in the user's language, so nothing reads its words to guess which kind a point is.
 
+/**
+ * The part of the block in which the agent names what it hands over, like the files it made and the pull request: these
+ * are no points, see delivered.ts.
+ */
+export const DELIVER = 'deliver'
+
 /** The language of the fenced block that holds the status. */
 export const STATUS_FENCE = 'vecdo-status'
 
@@ -67,7 +73,8 @@ export function readStatus(json: string): StatusSection[] | null {
   }
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return null
   const all = data as Record<string, unknown>
-  if (!STATUS_KINDS.some((kind) => kind in all)) return null
+  // A block that only names what is handed over is a status too, with no points.
+  if (!STATUS_KINDS.some((kind) => kind in all) && !(DELIVER in all)) return null
   return STATUS_KINDS.flatMap((kind) => {
     const section = all[kind]
     // A list alone is fine too, with the title of the kind.

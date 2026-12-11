@@ -58,10 +58,16 @@ export const DecideMark = () => ICONS.decide
 export function StatusCard({
   status,
   onReply,
+  words = (point) => point,
+  children,
 }: {
   status: StatusSection[]
   /** Starts an answer to a point in the composer. */
   onReply?: (point: string) => void
+  /** Draws the words of a point, with what can be opened in them, like the address of a pull request. */
+  words?: (point: string) => React.ReactNode
+  /** The last group of the card, which has no points: what the agent handed over with the answer. */
+  children?: React.ReactNode
 }) {
   return (
     <section className={styles.card} aria-label="Where the task stands">
@@ -79,7 +85,7 @@ export function StatusCard({
               // biome-ignore lint/suspicious/noArrayIndexKey: the points of a status never move
               <li key={index} className={styles.item}>
                 <span className={styles.icon}>{ICONS[kind]}</span>
-                <span className={styles.text}>{item}</span>
+                <span className={styles.text}>{words(item)}</span>
                 {kind === 'decide' && onReply && (
                   <button type="button" className={styles.reply} data-copy="skip" onClick={() => onReply(item)}>
                     Reply
@@ -90,6 +96,7 @@ export function StatusCard({
           </ul>
         </div>
       ))}
+      {children && <div className={styles.after}>{children}</div>}
     </section>
   )
 }

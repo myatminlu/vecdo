@@ -82,6 +82,46 @@ const copy = (source, target, top) => {
 };
 try { copy(from, to, true) } catch (error) { ends(error) }`
 
+/**
+ * What Node runs in the guard to look at paths that an agent named, without a copy: whether each is a file or a folder
+ * that the guard lets agents read, how large a file is, and whether it has the bytes of a file that the chat keeps
+ * already. Its first argument is how large a file may be to be compared; then a path and the file to compare it with,
+ * or "-", for each. It opens a file once, without waiting for a pipe that was put in its place, and looks at what it
+ * opened; it reads no more of it than its size says, and only when the two are as large. A folder is opened too: that
+ * is where the guard refuses one. It writes what it saw as JSON, in the order of its arguments.
+ */
+const LOOK = `const fs = require('node:fs'); const [most, ...asked] = process.argv.slice(1);
+const read = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0);
+const real = (path) => { try { return fs.realpathSync(path) } catch { return path } };
+const part = Buffer.allocUnsafe(1 << 16), other = Buffer.allocUnsafe(1 << 16);
+const same = (file, size, like) => {
+  if (size > Number(most)) return false;
+  let kept;
+  try {
+    kept = fs.openSync(like, read); const it = fs.fstatSync(kept);
+    if (!it.isFile() || it.size !== size) return false;
+    for (let at = 0; at < size; ) {
+      const some = fs.readSync(file, part, 0, Math.min(part.length, size - at), at);
+      if (some === 0 || fs.readSync(kept, other, 0, some, at) !== some || part.compare(other, 0, some, 0, some) !== 0) return false;
+      at += some;
+    }
+    return fs.fstatSync(file).size === size;
+  } catch { return false } finally { if (kept !== undefined) fs.closeSync(kept) }
+};
+const look = (path, like) => {
+  let file;
+  try {
+    if (fs.statSync(path).isDirectory()) { fs.opendirSync(path).closeSync(); return { kind: 'folder', real: real(path) } }
+    file = fs.openSync(path, read); const it = fs.fstatSync(file);
+    if (!it.isFile()) return { kind: 'missing' };
+    return { kind: 'file', size: it.size, real: real(path), same: like !== '-' && same(file, it.size, like) };
+  } catch (error) {
+    return { kind: error.code === 'ENOENT' || error.code === 'ENOTDIR' ? 'missing' : error.code === 'EPERM' ? 'closed' : 'failed' };
+  } finally { if (file !== undefined) fs.closeSync(file) }
+};
+const seen = []; for (let at = 0; at < asked.length; at += 2) seen.push(look(asked[at], asked[at + 1]));
+process.stdout.write(JSON.stringify(seen))`
+
 /** How long a copy may take. */
 const COPY_MS = 60_000
 
@@ -216,6 +256,128 @@ async function openUp(path: string, left: { folders: number }): Promise<void> {
   if (!kind?.isDirectory() || left.folders-- <= 0) return
   await chmod(path, 0o700)
   for (const name of await readdir(path)) await openUp(join(path, name), left).catch(() => {})
+}
+
+/** What is at a path that an agent named, as the agent could see it itself. */
+export type Seen =
+  /**
+   * A file: how large it is, where it is once its links are followed, and whether it has the bytes of the file it was
+   * compared with.
+   */
+  | { kind: 'file'; size: number; real: string; same: boolean }
+  | { kind: 'folder'; real: string }
+  /** Nothing is there, or something that is no file and no folder, like a pipe. */
+  | { kind: 'missing' }
+  /** The guard keeps it from agents, like the key of the engine or the login of another account. */
+  | { kind: 'closed' }
+  /** It could not be looked at, like a file that the user cannot read either, or when the guard could not start. */
+  | { kind: 'failed' }
+
+/** A path to look at, and a file of the engine's own that it may have the bytes of. Both are whole paths. */
+export interface Asked {
+  path: string
+  like?: string | null
+}
+
+/**
+ * So many paths are looked at in one go, and so many letters of them and of the files that they are compared with: the
+ * command line of Windows holds 32 767 letters, with the script and the guard, and a path that an agent names may have
+ * 2 000.
+ */
+const LOOKED_AT_ONCE = 32
+const LOOKED_LETTERS = 16_000
+
+/**
+ * Looks at paths that an agent named without touching them in the engine: in the data guard, as the agent could see
+ * them itself, so that the engine does not even say whether something is there, how large it is or what it has in it,
+ * when it is closed to agents. Files larger than `most` bytes are not compared. All of them in one process, in which no
+ * pipe and no file without an end holds the engine up, and never longer than a copy may take.
+ *
+ * Only a computer without a guard looks without one, like it copies (see `copyAsAgent`), in a process of its own all
+ * the same. Whatever else goes wrong while the guard is made looks at nothing.
+ */
+export async function lookAsAgent(guard: Guard | null, asked: Asked[], most: number): Promise<Seen[]> {
+  const seen: Seen[] = []
+  for (const some of inGoes(asked)) seen.push(...(await lookedAt(guard, some, most)))
+  return seen
+}
+
+/** The paths in the goes in which they are looked at, in their order: each fits in one command line. */
+function inGoes(asked: Asked[]): Asked[][] {
+  const goes: Asked[][] = []
+  let letters = 0
+  for (const one of asked) {
+    const more = one.path.length + (one.like?.length ?? 0)
+    const go = goes.at(-1)
+    if (go && go.length < LOOKED_AT_ONCE && letters + more <= LOOKED_LETTERS) {
+      go.push(one)
+      letters += more
+    } else {
+      goes.push([one])
+      letters = more
+    }
+  }
+  return goes
+}
+
+async function lookedAt(guard: Guard | null, asked: Asked[], most: number): Promise<Seen[]> {
+  // Not even looked at: see `isElsewhere`.
+  const here = asked.filter(({ path }) => !isElsewhere(path))
+  if (here.length === 0) return asked.map(() => ({ kind: 'missing' }))
+  const pairs = here.flatMap(({ path, like }) => [path, like && !isElsewhere(like) ? like : '-'])
+  // After "--", so that no path is ever read as an option of Node.
+  const command = [process.execPath, '-e', LOOK, '--', String(most), ...pairs]
+  let guarded: string[] | null = null
+  try {
+    guarded = guard?.(command, []) ?? null
+  } catch (error) {
+    if (!(error instanceof NoGuard)) {
+      console.error(
+        'The data guard could not be made for a look at what an agent named, so nothing was looked at',
+        error,
+      )
+      return asked.map(() => ({ kind: 'failed' }))
+    }
+  }
+  const [program = '', ...args] = guarded ?? command
+  const found = await new Promise<Seen[] | null>((done) => {
+    execFile(program, args, { timeout: COPY_MS, windowsHide: true }, (error, stdout, stderr) => {
+      if (!error) return done(seenIn(stdout, here.length))
+      console.error(
+        'The look at what an agent named failed',
+        String(stderr).trim() || `(${error.code ?? error.signal ?? 'no word why'})`,
+      )
+      done(null)
+    })
+  })
+  let next = 0
+  return asked.map(({ path }): Seen => {
+    if (isElsewhere(path)) return { kind: 'missing' }
+    const one = found?.[next++] ?? { kind: 'failed' }
+    // Outside the guard nothing is closed to agents: what the system refuses there is a failure like any other.
+    return one.kind === 'closed' && !guarded ? { kind: 'failed' } : one
+  })
+}
+
+/** What the look wrote, `null` when it is not what a look writes. */
+function seenIn(written: string, count: number): Seen[] | null {
+  let all: unknown
+  try {
+    all = JSON.parse(written)
+  } catch {
+    return null
+  }
+  if (!Array.isArray(all) || all.length !== count) return null
+  const seen: Seen[] = []
+  for (const one of all as Record<string, unknown>[]) {
+    const { kind, size, real, same } = one ?? {}
+    if (kind === 'missing' || kind === 'closed' || kind === 'failed') seen.push({ kind })
+    else if (kind === 'folder' && typeof real === 'string') seen.push({ kind, real })
+    else if (kind === 'file' && typeof real === 'string' && typeof size === 'number' && size >= 0)
+      seen.push({ kind, size, real, same: same === true })
+    else return null
+  }
+  return seen
 }
 
 /**

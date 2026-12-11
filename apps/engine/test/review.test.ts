@@ -490,6 +490,34 @@ test('problems that a review of the fixes still finds are fixed once more, and t
   expect(reviewer.told[2]?.text).not.toContain('version 1')
 })
 
+test('the report after two fixes is the last answer of the turn: what it names is handed over with it', async () => {
+  const status = {
+    left: { title: 'Left', items: ['README.md says nothing about it'] },
+    deliver: ['code.txt', 'https://example.com/pull/7'],
+  }
+  const report = `Two problems are left to you.\n\n\`\`\`vecdo-status\n${JSON.stringify(status)}\n\`\`\``
+  const { events, say } = await fixingSetup({
+    first: CHANGES,
+    fixes: [{ say: CHANGES }, { say: CHANGES }],
+    left: { say: report },
+  })
+  await say('Write version 3 into code.txt')
+  // The answers before it named nothing. The report may only look, and Vecdo looks at what it names itself.
+  const handedOver = events.flatMap(({ event }) =>
+    event.type === 'delivered'
+      ? [
+          event.items.map((item) =>
+            item.kind === 'file' ? item.file.name : item.kind === 'link' ? item.url : item.kind,
+          ),
+        ]
+      : [],
+  )
+  expect(handedOver).toEqual([['code.txt', 'https://example.com/pull/7']])
+  const types = events.map(({ event }) => event.type)
+  expect(types.indexOf('delivered')).toBeGreaterThan(types.lastIndexOf('review.finished'))
+  expect(types.indexOf('delivered')).toBeLessThan(types.lastIndexOf('turn.finished'))
+})
+
 test('what is still there after two fixes is left to the user, in the report of the agent, which changes nothing more', async () => {
   const { client, events, say, worker, workspace } = await fixingSetup({
     first: CHANGES,
@@ -505,6 +533,8 @@ test('what is still there after two fixes is left to the user, in the report of 
   expect(last?.text).toContain('> - code.txt:1 is not version 3\n> - README.md says nothing about it')
   expect(last?.text).toContain('Do not change anything any more: they are left to the user now.')
   expect(last?.text).toContain('end with your status')
+  // What the turn handed over comes with this last answer by itself: the agent is not asked to name it again.
+  expect(last?.text).not.toMatch(/hands? over/)
   // It may not change files any more: the guard keeps the worktree closed. Like a reviewer, it has none of the task's
   // tools and servers, nothing that it runs is allowed by what the user allowed the task, and it has nobody to ask.
   expect(last).toMatchObject({ readOnly: true, writable: [], unguarded: false, hub: null, direct: [] })

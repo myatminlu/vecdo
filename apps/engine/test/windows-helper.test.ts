@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -274,6 +275,60 @@ test.runIf(guarded)(
     expect(readFileSync(shot.path, 'utf8')).toBe('the result')
     await expect(attachments.keepFile(join(work, 'gone.mp4'))).rejects.toThrow('No file')
     expect(readdirSync(kept)).toEqual([shot.id])
+  },
+  180_000,
+)
+
+// What the last message of a turn hands over is looked at in the guard before any of it is listed (delivered.ts): of
+// what is closed to agents the engine then says nothing, not that it is a folder, nor how large a file is.
+test.runIf(guarded)(
+  'in the guard of Windows the engine sees of what an agent named only what the agent could, not even the size of a closed file',
+  async () => {
+    const { dataDir, key, other, work, hasLink, guard } = await closedAndOpen()
+    const attachments = new Attachments(join(dataDir, 'attachments'), guard)
+    // The copy that a chat keeps of a file, with which the file is compared: the guard lets it be read.
+    const shot = await attachments.keepFile(join(work, 'shot.txt'))
+    const asked: [name: string, path: string][] = [
+      ['the key', key],
+      ['a login', join(other, 'auth.json')],
+      ['a login behind a junction', join(work, 'others', 'other', 'auth.json')],
+      ...(hasLink ? [['the key behind a link', join(work, 'notes.json')] as [string, string]] : []),
+      ['the accounts', join(dataDir, 'accounts')],
+      ['another account', other],
+      ['a junction to the accounts', join(work, 'others')],
+      ['a folder of another account', join(other, 'skill')],
+      ['the same behind a junction', join(work, 'others', 'other', 'skill')],
+      ['a file of the task', join(work, 'shot.txt')],
+      ['a folder of the task', join(work, 'skill')],
+      ['gone', join(work, 'gone.mp4')],
+      ['another computer', '\\\\server\\share\\report.txt'],
+    ]
+    const seen = await attachments.look(asked.map(([, path]) => ({ path, like: shot })))
+    const byName = Object.fromEntries(asked.map(([name], n) => [name, seen[n]]))
+    // All of it is said before any of it is looked at, so that the log of a run shows how each was seen.
+    console.log(`What the engine sees in the guard of Windows of what an agent named: ${JSON.stringify(byName)}`)
+    const closed = { kind: 'closed' }
+    expect(byName).toEqual({
+      'the key': closed,
+      'a login': closed,
+      'a login behind a junction': closed,
+      ...(hasLink ? { 'the key behind a link': closed } : {}),
+      'the accounts': closed,
+      'another account': closed,
+      'a junction to the accounts': closed,
+      'a folder of another account': closed,
+      'the same behind a junction': closed,
+      // "the result", with the bytes of the copy that the chat keeps.
+      'a file of the task': { kind: 'file', size: 10, real: realpathSync(join(work, 'shot.txt')), same: true },
+      'a folder of the task': { kind: 'folder', real: realpathSync(join(work, 'skill')) },
+      gone: { kind: 'missing' },
+      'another computer': { kind: 'missing' },
+    })
+    // A file that changed since it was kept no longer has the bytes of the copy.
+    writeFileSync(join(work, 'shot.txt'), 'the change')
+    expect(await attachments.look([{ path: join(work, 'shot.txt'), like: shot }])).toMatchObject([
+      { kind: 'file', size: 10, same: false },
+    ])
   },
   180_000,
 )

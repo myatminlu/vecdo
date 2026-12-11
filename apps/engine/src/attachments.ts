@@ -20,7 +20,7 @@ import {
   RequestError,
   type TextChip,
 } from '@vecdo/protocol'
-import { type Copied, copyAsAgent, readFileItself } from './as-agent.ts'
+import { type Copied, copyAsAgent, lookAsAgent, readFileItself, type Seen } from './as-agent.ts'
 import type { Guard } from './guard.ts'
 
 /** A file of a message as the engine keeps it: where an agent reads it. */
@@ -69,28 +69,45 @@ export class Attachments {
    * at most this many bytes, less than 50 MB for what a window reads many of at once, like the pictures of a question.
    */
   async keepFile(path: string, most: number = SHOWN_BYTES): Promise<Kept> {
+    const kept = await this.copyOf(path, most)
+    if (typeof kept !== 'string') return kept
+    throw new RequestError(kept === 'missing' ? 'not_found' : 'invalid', NOT_KEPT[kept](path, most))
+  }
+
+  /** The same, for who goes on without the file: how the copy ended when the file is not kept. */
+  async copyOf(path: string, most: number = SHOWN_BYTES): Promise<Kept | Exclude<Copied, 'copied'>> {
     const id = randomUUID()
     const name = safeName(basename(path))
     const mediaType = mediaTypeOf(name)
     const folder = join(this.#root, id)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const copy = join(folder, name)
+    let kept: Kept | Exclude<Copied, 'copied'> = 'failed'
     try {
       // In the same step as its folder, and only as a new file: while the file is copied, nothing can put a link in
       // its place, through which the engine would write into another file.
       writeFileSync(join(folder, TYPE_FILE), mediaType, { flag: 'wx', mode: 0o600 })
       const how = await copyAsAgent(this.#guard, 'file', path, copy, folder, { bytes: most })
-      if (how !== 'copied')
-        throw new RequestError(how === 'missing' ? 'not_found' : 'invalid', NOT_KEPT[how](path, most))
-      // What was copied counts, and only a file itself: the file of the agent may have become another one meanwhile.
-      const kept = lstatSync(copy, { throwIfNoEntry: false })
-      if (!kept?.isFile()) throw new RequestError('invalid', NOT_KEPT.failed(path, most))
-      if (kept.size > most) throw new RequestError('invalid', NOT_KEPT.large(path, most))
-      return { id, name, mediaType, size: kept.size, path: copy }
-    } catch (error) {
-      rmSync(folder, { recursive: true, force: true })
-      throw error
+      if (how !== 'copied') kept = how
+      else {
+        // What was copied counts, and only a file itself: the file of the agent may have become another one meanwhile.
+        const made = lstatSync(copy, { throwIfNoEntry: false })
+        if (made?.isFile()) kept = made.size > most ? 'large' : { id, name, mediaType, size: made.size, path: copy }
+      }
+    } finally {
+      if (typeof kept === 'string') rmSync(folder, { recursive: true, force: true })
     }
+    return kept
+  }
+
+  /**
+   * What is at whole paths that an agent named, seen as the agent could see it itself (see `lookAsAgent`): a file, with
+   * its size, or a folder, or nothing that agents may read. `like`: a kept file, to say whether the file still has its
+   * bytes, so that the same file is not kept twice when an agent shows it and hands it over at the end.
+   */
+  look(asked: { path: string; like?: Pick<Attachment, 'id' | 'name'> | null }[]): Promise<Seen[]> {
+    const paths = asked.map(({ path, like }) => ({ path, like: like ? this.pathOf(like) : null }))
+    return lookAsAgent(this.#guard, paths, SHOWN_BYTES)
   }
 
   /** Where a kept file is, for a message whose agent did not get it before. */
@@ -153,7 +170,7 @@ function bytesItself(path: string, most: number): Buffer | null {
 }
 
 /** At most this big is a file that an agent shows, like a short video of the app. */
-const SHOWN_BYTES = 50 * 1024 * 1024
+export const SHOWN_BYTES = 50 * 1024 * 1024
 
 /** Why a file is not kept, for the agent that named it. */
 const NOT_KEPT: Record<Exclude<Copied, 'copied'>, (path: string, most: number) => string> = {

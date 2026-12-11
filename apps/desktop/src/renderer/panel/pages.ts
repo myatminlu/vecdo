@@ -7,6 +7,11 @@ export interface PageTab {
   name: string
   title: string
   kind: ArtifactKind
+  /**
+   * The project whose page it is, when that is not the project of the task: a task of a main chat may be of another
+   * project, and has its own pages, also one of the same name.
+   */
+  projectId?: string
 }
 
 /**

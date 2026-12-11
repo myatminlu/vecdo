@@ -38,6 +38,7 @@ import {
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import { type Decisions, onlyLooking } from './decisions.ts'
+import { Delivery } from './delivered.ts'
 import type { Guard } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import {
@@ -233,6 +234,8 @@ export class Runner {
   readonly #hub: Hub
   readonly #guard: Guard
   readonly #attachments: Attachments
+  /** What agents hand over at the end of their answers. */
+  readonly #delivery: Delivery
   readonly #logDir: string
   readonly #dataDir: string
   readonly #silenceMs: number
@@ -281,6 +284,7 @@ export class Runner {
     this.#hub = parts.hub
     this.#guard = parts.guard
     this.#attachments = parts.attachments
+    this.#delivery = new Delivery(parts)
     this.#logDir = parts.logDir
     this.#dataDir = parts.dataDir
     this.#silenceMs = parts.silenceMs ?? SILENCE_MS
@@ -1821,6 +1825,8 @@ export class Runner {
     const monthLeft = (budget ?? 0) - spent
     const key = kind === 'key' ? { command: this.#secrets.command(id), left: Math.min(monthLeft, taskLeft) } : null
     const busy = new Set<string>()
+    /** How many events of the turn the answers before this one account for: each answer hands over its own. */
+    let handedUntil = this.#store.readTurn(turn.id).length
     const timer = setTimeout(() => {
       if (busy.size > 0) return void timer.refresh()
       hung = true
@@ -1875,6 +1881,9 @@ export class Runner {
         if (!['session.started', 'notice', 'cost', 'context.updated', 'message.read'].includes(event.type))
           worked = true
         this.#store.append(turn, event)
+        // An answer that ended while its jobs still run hands over now, not when they end, which may be hours later.
+        if (event.type === 'jobs' && event.waiting && event.jobs.length > 0)
+          handedUntil = await this.#delivery.note(turn, handedUntil)
         // Other tasks spend from the same budget, and this task only what the user has allowed.
         if (
           event.type === 'cost' &&
@@ -1890,6 +1899,8 @@ export class Runner {
     running.worker = null
     // The next run gets what this one did not take in.
     for (const message of running.messages) message.given &&= message.read
+    // What the answer hands over shows with it, before the checks and the review, which may take long.
+    if (end.type === 'turn.finished' && !running.stoppedBy) await this.#delivery.note(turn, handedUntil)
     if (end.type === 'turn.failed') end = this.#overBudget(id) ?? end
     // At the cap of the task the CLI stops itself, because it was its budget, or the engine has stopped it, and only
     // what Vecdo counts itself says so. A CLI also reports a rate limit or a billing error as a limit: that goes the way

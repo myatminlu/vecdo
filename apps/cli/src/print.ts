@@ -46,7 +46,7 @@ import {
 } from '@vecdo/protocol'
 import { readAnswer } from './answer.ts'
 import { Reading } from './reading.ts'
-import { STATUS_COLOURS, statusText, trueColour } from './status.ts'
+import { deliveredText, STATUS_COLOURS, statusText, trueColour } from './status.ts'
 import { taskName } from './tasks.ts'
 
 export const dim = (text: string) => styleText('dim', text)
@@ -609,6 +609,9 @@ export class Transcript {
       case 'notice':
         this.#line(forUser(event) ? forUserWords(event, warn) : dim(event.text))
         break
+      case 'delivered':
+        this.#line(`\n${deliveredText(event.title, event.items, bold, dim)}`)
+        break
       case 'jobs':
         if (event.waiting && event.jobs.length > 0) this.#line(dim(waitingFor(event.jobs)))
         break
@@ -670,7 +673,9 @@ export class Transcript {
       this.#write(text.slice(this.#printed, Math.max(this.#printed, found.start)))
       const colours = process.stdout.isTTY === true && !process.env.NO_COLOR
       const paint = (kind: StatusKind, words: string) => trueColour(STATUS_COLOURS[kind], words, colours)
-      this.#line(found.status ? statusText(found.status, paint) : text.slice(found.start, found.end).trimEnd())
+      // A status that only hands over has no points: its list comes by itself, and no empty line stands for it.
+      const rows = found.status ? statusText(found.status, paint) : text.slice(found.start, found.end).trimEnd()
+      if (rows) this.#line(rows)
       this.#printed = found.end
       this.#statusShown = true
     }

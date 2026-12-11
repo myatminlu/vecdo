@@ -10,12 +10,15 @@ import { Conversation } from '../src/renderer/task/Conversation.tsx'
 import { blocksOfElement, copiedOf, copiedOfBlocks, copySelection } from '../src/renderer/task/copying.ts'
 import cards from '../src/renderer/task/DecisionCard.module.css'
 import { DecisionCard } from '../src/renderer/task/DecisionCard.tsx'
+import delivered from '../src/renderer/task/Delivered.module.css'
+import { handedOverOf } from '../src/renderer/task/delivered.ts'
 import left from '../src/renderer/task/LeftCard.module.css'
 import type { CardLeft } from '../src/renderer/task/left.ts'
 import { keep } from '../src/renderer/task/left-answers.ts'
 import markdown from '../src/renderer/task/Markdown.module.css'
 import { Linked, Markdown } from '../src/renderer/task/Markdown.tsx'
 import shownFiles from '../src/renderer/task/ShownFiles.module.css'
+import statusCard from '../src/renderer/task/StatusCard.module.css'
 import type { Block } from '../src/renderer/task/transcript.ts'
 import { loadCss } from './css.ts'
 
@@ -28,6 +31,8 @@ beforeAll(() => {
   loadCss('task/Conversation.module.css', conversation as unknown as Record<string, string>)
   loadCss('task/DecisionCard.module.css', cards as unknown as Record<string, string>)
   loadCss('task/LeftCard.module.css', left as unknown as Record<string, string>)
+  loadCss('task/StatusCard.module.css', statusCard as unknown as Record<string, string>)
+  loadCss('task/Delivered.module.css', delivered as unknown as Record<string, string>)
   loadCss('task/ShownFiles.module.css', shownFiles as unknown as Record<string, string>)
 })
 
@@ -1137,5 +1142,144 @@ test('Copy at the end of a turn has what the user decides, also when the card un
   ).toBe(both)
   // Shown in the answer, like in older chats, it is copied once.
   expect(await copyOf([{ type: 'text', key: 'x1', text }, worked])).toBe(both)
+  vi.unstubAllGlobals()
+})
+
+// What an agent handed over with an answer, see `Delivered.tsx`: a copy gives each thing in a line with its whole path
+// or its address, like the terminal prints it, and not the short words of its row.
+
+const GUIDE = {
+  id: '6f1c2a5e-3b7d-4c8a-9e0f-1a2b3c4d5e6f',
+  name: 'guide.pdf',
+  mediaType: 'application/pdf',
+  size: 120_000,
+}
+const HANDED_OVER = handedOverOf('ဖိုင်နဲ့ link များ', [
+  { kind: 'file', file: GUIDE, from: '/work/shop/docs/guide.pdf', title: 'လမ်းညွှန်' },
+  { kind: 'folder', from: '/work/shop/docs/shots', title: null },
+  { kind: 'link', url: 'https://github.com/acme/shop/pull/31', title: 'Pull request #31' },
+  { kind: 'page', name: 'plan', title: 'The plan', artifactKind: 'html' },
+  { kind: 'missing', named: 'docs/gone.pdf', title: null },
+])
+const HANDED_LINES = [
+  '- လမ်းညွှန်: /work/shop/docs/guide.pdf',
+  '- /work/shop/docs/shots',
+  '- Pull request #31: https://github.com/acme/shop/pull/31',
+  '- The plan (a page, in the app)',
+  '- docs/gone.pdf (not found)',
+]
+/** As Markdown: a path as code and an address as a link, so that nothing in them is read as Markdown. */
+const HANDED_MARKDOWN = [
+  '- လမ်းညွှန်: `/work/shop/docs/guide.pdf`',
+  '- `/work/shop/docs/shots`',
+  '- Pull request #31: <https://github.com/acme/shop/pull/31>',
+  '- The plan (a page, in the app)',
+  '- docs/gone.pdf (not found)',
+]
+const GUIDE_STATUS = '```vecdo-status\n{"done":["The guide is written"]}\n```'
+
+test('what the agent handed over is copied with a line for each thing, with its whole path or its address', () => {
+  const chat = document.createElement('div')
+  chat.className = conversation.conversation as string
+  const answer = createElement(Markdown, { text: `It works now.\n\n${GUIDE_STATUS}`, handedOver: HANDED_OVER })
+  chat.innerHTML = `<div data-said="x">${renderToStaticMarkup(answer)}</div>`
+  document.body.append(chat)
+  // The whole answer, like Copy at the end of its turn: the list is the last group of its status.
+  const whole = copiedOfBlocks(blocksOfElement(chat.querySelector('[data-said]') as Element))
+  expect(whole.plain).toBe(
+    ['It works now.', 'Done', '- The guide is written', 'ဖိုင်နဲ့ link များ', HANDED_LINES.join('\n')].join('\n\n'),
+  )
+  expect(whole.html).toContain('<li>Pull request #31: https://github.com/acme/shop/pull/31</li>')
+  // Neither how many there are, nor a button, nor the short words of a row.
+  expect(whole.plain).not.toMatch(/Open|Show in|117 KB|github\.com\/acme\/shop\/pull\/31\n- github/)
+  // A drag that ends in the list has the rows that it reaches, each whole.
+  expect(copiedOf(selected(chat, 'The guide is', 'shots'))?.plain).toBe(
+    ['- The guide is written', 'ဖိုင်နဲ့ link များ', HANDED_LINES.slice(0, 2).join('\n')].join('\n\n'),
+  )
+  // Only the button of a row is nothing of what was handed over.
+  const open = [...chat.querySelectorAll('button span')].find((span) => span.textContent === 'Open') as Element
+  const button = document.createRange()
+  button.selectNodeContents(open)
+  expect(copiedOf(button)).toBeNull()
+})
+
+test('Copy at the end of a turn has what the answer handed over, in its status or in a card of its own, also with ⌥', async () => {
+  let written: Record<string, Blob> | null = null
+  let markdownWritten: string | null = null
+  vi.stubGlobal(
+    'ClipboardItem',
+    class {
+      constructor(data: Record<string, Blob>) {
+        written = data
+      }
+    },
+  )
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      write: async () => {},
+      writeText: async (text: string) => {
+        markdownWritten = text
+      },
+    },
+  })
+  const copyOf = async (blocks: Block[]) => {
+    written = null
+    markdownWritten = null
+    const { chat, done } = await chatDrawn(blocks)
+    const copy = [...chat.querySelectorAll('button')].find((button) => button.textContent === 'Copy') as HTMLElement
+    await act(async () => copy.click())
+    const plain = await (written as Record<string, Blob> | null)?.['text/plain']?.text()
+    await act(async () => {
+      copy.dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true }))
+    })
+    await done()
+    return { plain, markdown: markdownWritten }
+  }
+  const worked = { type: 'worked', key: 'w1', ms: 1000 } as const
+  const lines = HANDED_LINES.join('\n')
+  const points = HANDED_MARKDOWN.join('\n')
+  // In the card of its status, as its last group.
+  const inStatus = await copyOf([
+    { type: 'text', key: 'x1', text: `The guide is **ready**.\n\n${GUIDE_STATUS}`, handedOver: HANDED_OVER },
+    worked,
+  ])
+  expect(inStatus.plain).toBe(
+    ['The guide is ready.', 'Done', '- The guide is written', 'ဖိုင်နဲ့ link များ', lines].join('\n\n'),
+  )
+  expect(inStatus.markdown).toBe(
+    ['The guide is **ready**.', '**Done**\n- The guide is written', `**ဖိုင်နဲ့ link များ**\n${points}`].join('\n\n'),
+  )
+  // After an answer without a status it is a card of its own, and still what the agent said in that turn.
+  const own = await copyOf([
+    { type: 'text', key: 'x1', text: 'The guide is **ready**.' },
+    { type: 'delivered', key: 'd1', handedOver: HANDED_OVER },
+    worked,
+  ])
+  expect(own.plain).toBe(['The guide is ready.', 'ဖိုင်နဲ့ link များ', lines].join('\n\n'))
+  expect(own.markdown).toBe(['The guide is **ready**.', `**ဖိုင်နဲ့ link များ**\n${points}`].join('\n\n'))
+  // A turn that only handed something over, without a word, has that to copy.
+  const only = await copyOf([{ type: 'delivered', key: 'd1', handedOver: HANDED_OVER }, worked])
+  expect(only.plain).toBe(['ဖိုင်နဲ့ link များ', lines].join('\n\n'))
+  expect(only.markdown).toBe(`**ဖိုင်နဲ့ link များ**\n${points}`)
+  // What an agent wrote stays words: nothing in a title or a name is read as Markdown.
+  const odd = handedOverOf('*Files* [v2]', [
+    { kind: 'file', file: GUIDE, from: '/work/my_app/`out`/_draft_.pdf', title: 'The **final** one' },
+    { kind: 'missing', named: '[gone](x).pdf', title: null },
+    // Nor does a title become a heading, a point of its own, struck words or a sign of HTML.
+    { kind: 'link', url: 'https://example.com/a', title: '# Results of #31' },
+    { kind: 'link', url: 'https://example.com/b', title: '1. First ~~old~~ &lt;b&gt;' },
+    { kind: 'link', url: 'https://example.com/c', title: '- R&D, 1.5 times - faster' },
+  ])
+  expect((await copyOf([{ type: 'delivered', key: 'd2', handedOver: odd }, worked])).markdown).toBe(
+    [
+      '**\\*Files\\* \\[v2\\]**',
+      '- The \\*\\*final\\*\\* one: `` /work/my_app/`out`/_draft_.pdf ``',
+      '- \\[gone\\](x).pdf (not found)',
+      '- \\# Results of #31: <https://example.com/a>',
+      '- 1\\. First \\~\\~old\\~\\~ \\&lt;b\\&gt;: <https://example.com/b>',
+      '- \\- R\\&D, 1.5 times - faster: <https://example.com/c>',
+    ].join('\n'),
+  )
   vi.unstubAllGlobals()
 })
