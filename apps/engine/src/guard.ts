@@ -664,8 +664,9 @@ export function windowsGuard(helper: string, folder: string): Guard {
       // Only what lies in an open folder: the rest of every drive can only be read anyway.
       .filter((path) => open.some((parent) => isInside(parent, path)))
       // And the secrets of its own task, inside a folder that cannot be read, which MXC reads only: the more specific
-      // path wins.
-      .concat(readable.filter((path) => existsSync(path)).map(realPath))
+      // path wins. Only a folder that is there itself, where it should be: never what a link in its place leads to, like
+      // the secrets of another task.
+      .concat(readable.filter((path) => kindOf(path, false) === 'folder' && isWhereItShouldBe(path)).map(realPath))
     // The key of the engine and the folders of the accounts, of which the open folder of its own account wins, as the
     // more specific path does in MXC. A file that is not there yet is named in its folder that is. The folders of
     // `keepClosed` are among them (`keepPrivate`), so nothing is made in them either, also in an open folder.

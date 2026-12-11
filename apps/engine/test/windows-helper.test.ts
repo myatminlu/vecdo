@@ -153,9 +153,12 @@ test.runIf(guarded)(
     const log = join(dataDir, 'logs', `${randomUUID()}.jsonl`)
     writeFileSync(log, '{"name":"save_secret","input":{"value":"their password"}}')
     const guard = windowsGuard(helper as string, join(data, 'policies'))
-    const script = [
+    const start = [
       "const fs = require('node:fs')",
       "const tryTo = (what, act) => { try { act(); console.log(what + ' yes') } catch { console.log(what + ' no') } }",
+    ]
+    const script = [
+      ...start,
       `tryTo('own', () => fs.readFileSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}))`,
       `tryTo('change', () => fs.writeFileSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}, 'changed'))`,
       `tryTo('other', () => fs.readFileSync(${JSON.stringify(secrets.pathOf(theirs, 'test-admin'))}))`,
@@ -184,6 +187,18 @@ test.runIf(guarded)(
     expect(readFileSync(secrets.pathOf(mine, 'test-admin'), 'utf8')).toBe('own password')
     expect(readdirSync(secrets.folderOf(mine)).sort()).toEqual(['.secrets.json', 'test-admin'])
     expect(readdirSync(secrets.root).sort()).toEqual([mine, theirs].sort())
+    // A junction in the place of the folder of its own task, which only something outside the guard could put there,
+    // opens nothing: the guard never goes through it to the secrets of another task.
+    rmSync(secrets.folderOf(mine), { recursive: true })
+    symlinkSync(secrets.folderOf(theirs), secrets.folderOf(mine), 'junction')
+    const through = `tryTo('through', () => fs.readFileSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}))`
+    const [again = '', ...more] = guard(
+      [process.execPath, '-e', [...start, through].join('; ')],
+      [],
+      [],
+      [secrets.folderOf(mine)],
+    )
+    expect(execFileSync(again, more, { encoding: 'utf8', windowsHide: true }).trim()).toBe('through no')
   },
   120_000,
 )
