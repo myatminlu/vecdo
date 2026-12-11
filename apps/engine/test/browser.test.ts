@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { BrowserMessage } from '@vecdo/client'
 import type { BrowserCommand, BrowserReply, ChatEvent, Turn } from '@vecdo/protocol'
 import { PERMISSION } from '@vecdo/protocol'
@@ -8,6 +10,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { Browser, BrowserTools, commandOf, webAddress } from '../src/browser.ts'
 import type { Decisions } from '../src/decisions.ts'
 import { startEngine } from '../src/engine.ts'
+import { bringsBrowser } from '../src/mcp-servers.ts'
 import type { Store } from '../src/store.ts'
 import {
   addAccount,
@@ -52,14 +55,17 @@ async function setup({ host = true } = {}) {
   // The app: another client that hosts the pages and answers like the page of a shop on localhost would.
   const commands: BrowserMessage[] = []
   let answer: (command: BrowserCommand) => BrowserReply = shop
-  if (host) {
+  /** Opens the app, and gives what closes it again. */
+  const openApp = async () => {
     const app = await connect(engine)
     app.onBrowser((message) => {
       commands.push(message)
       void app.request('browser.result', { id: message.id, reply: answer(message.command) })
     })
     await app.request('browser.host', {})
+    return () => app.close()
   }
+  if (host) await openApp()
 
   const say = async (text: string, reply?: string) => {
     const from = events.length
@@ -82,7 +88,7 @@ async function setup({ host = true } = {}) {
   const answerWith = (next: (command: BrowserCommand) => BrowserReply) => {
     answer = next
   }
-  return { client, workspace, chat, events, commands, say, answerWith }
+  return { client, workspace, chat, events, commands, say, answerWith, openApp }
 }
 
 const tool = (name: string, args: object = {}) => `tool ${name} ${JSON.stringify(args)}`
@@ -153,8 +159,61 @@ test('what the browser could not do comes back to the agent, and without the app
 
   const alone = await setup({ host: false })
   expect(await alone.say(tool('browser_open', { url: 'http://localhost:3000' }))).toMatch(
-    /^Failed: The browser of Vecdo is in its desktop app, which is not open now\. Use the tools of chrome-devtools/,
+    /^Failed: The browser of Vecdo is in its desktop app, which is not open now\. Use a script of Playwright or Puppeteer instead, with --no-sandbox for Chrome, or the tools of chrome-devtools when you have them/,
   )
+})
+
+/** A server that is the program chrome-devtools-mcp by its name, with the tools of the notes: no Chrome starts. */
+function chromeDevtools(): string[] {
+  const program = join(temporaryFolder(), 'chrome-devtools-mcp.mjs')
+  writeFileSync(program, `await import(${JSON.stringify(pathToFileURL(NOTES_PROGRAM).href)})\n`)
+  return [process.execPath, program, 'stdio']
+}
+
+const NOTES_PROGRAM = fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url))
+
+test('agents get the tools of chrome-devtools only while the app of Vecdo is not open', async () => {
+  // As the owner decided on 2026-12-11 (4a): with the app open, the browser of the task is the browser for checks, and
+  // no agent asks to use new_page of chrome-devtools beside it.
+  const { client, say, openApp } = await setup({ host: false })
+  const added = await client.request('mcp.add', {
+    id: randomUUID(),
+    name: 'chrome-devtools',
+    command: chromeDevtools(),
+  })
+  expect(added).toMatchObject({ status: 'connected', ownBrowser: true })
+  await client.request('mcp.add', {
+    id: randomUUID(),
+    name: 'notes',
+    command: [process.execPath, NOTES_PROGRAM, 'stdio'],
+  })
+  expect((await client.request('mcp.list', {})).map(({ name, ownBrowser }) => [name, ownBrowser])).toEqual([
+    ['chrome-devtools', true],
+    ['notes', undefined],
+  ])
+  const offered = async () => (await say('tools')).split(' ').filter((name) => /__read_notes$/.test(name))
+
+  // Without the app, like with only the terminal: they are there, and ask like the tools of any server.
+  expect(await offered()).toEqual(['chrome-devtools__read_notes', 'notes__read_notes'])
+  expect(await say(tool('chrome-devtools__read_notes'), PERMISSION.once)).toBe('The launch colour is teal.')
+
+  // The app opens: they are no longer offered, and one that a CLI still has from before is refused without a question,
+  // with where to go instead. The tools of other servers stay.
+  const closeApp = await openApp()
+  expect(await offered()).toEqual(['notes__read_notes'])
+  expect(await say(tool('chrome-devtools__read_notes'))).toBe(
+    'Failed: The tools of chrome-devtools are not there while the app of Vecdo is open: then the browser of this task is the browser for checks, which the user sees in the panel. Nothing of this has run. Do it with the browser tools of vecdo, like browser_open, browser_look, browser_click and browser_screenshot. What they cannot do, like a performance trace or a Lighthouse audit, do with a command, like npx lighthouse with a headless Chrome, or say in your answer that it is left.',
+  )
+  expect(await client.request('decision.list', { status: 'waiting' })).toEqual([])
+  expect(await say(tool('notes__read_notes'), PERMISSION.once)).toBe('The launch colour is teal.')
+
+  // The app is quit: they are back, which is when the browser tools say to use them.
+  closeApp()
+  await vi.waitFor(async () => expect(await offered()).toEqual(['chrome-devtools__read_notes', 'notes__read_notes']), {
+    timeout: 20_000,
+    interval: 100,
+  })
+  expect(await say(tool('chrome-devtools__read_notes'), PERMISSION.once)).toBe('The launch colour is teal.')
 })
 
 test('the browser waits for the app, which fails what it had not answered when it goes', async () => {
@@ -213,4 +272,34 @@ test('the tools turn what agents write into commands, with whole addresses', () 
   expect(commandOf('browser_wait', { seconds: 99 })).toEqual({ action: 'wait', text: null, seconds: 30 })
   expect(commandOf('browser_history', { to: 'sideways' })).toMatch(/Invalid option/)
   expect(commandOf('browser_fly', {})).toBe('There is no tool browser_fly')
+})
+
+test('a server brings a browser of its own when its command is chrome-devtools-mcp, also inside the line of a shell', () => {
+  for (const command of [
+    ['npx', '-y', 'chrome-devtools-mcp@latest'],
+    ['npx', 'chrome-devtools-mcp', '--isolated'],
+    ['node', '/usr/local/lib/node_modules/chrome-devtools-mcp/build/src/index.js'],
+    ['C:\\Program Files\\nodejs\\chrome-devtools-mcp.cmd'],
+    // What a shell is given to run, as one word.
+    ['sh', '-c', 'npx -y chrome-devtools-mcp@latest'],
+    ['/bin/zsh', '-lc', 'exec npx -y "chrome-devtools-mcp@latest" --isolated'],
+    ['cmd', '/c', 'npx -y chrome-devtools-mcp@latest'],
+    ['sh', '-c', 'npx chrome-devtools-mcp; exit'],
+    ['bash', '-c', '(npx chrome-devtools-mcp)'],
+    ['C:\\Program Files\\PowerShell\\7\\pwsh.exe', '-Command', 'npx chrome-devtools-mcp|tee log'],
+  ]) {
+    expect(bringsBrowser(command), command.join(' ')).toBe(true)
+  }
+  for (const command of [
+    null,
+    [],
+    ['npx', '-y', '@modelcontextprotocol/server-filesystem'],
+    // A server of the user's own with a similar name, or one that only names it in a setting.
+    ['node', 'my-chrome-devtools-mcp-notes.mjs'],
+    ['npx', 'notes-mcp', '--like=chrome-devtools-mcp-style'],
+    // Named in a sentence that another program is given, which is no call of it.
+    ['npx', 'notes-mcp', '--about', 'not chrome-devtools-mcp at all'],
+  ]) {
+    expect(bringsBrowser(command), command?.join(' ')).toBe(false)
+  }
 })

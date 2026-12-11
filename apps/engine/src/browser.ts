@@ -14,8 +14,10 @@ export interface BrowserHost {
   browse(id: string, tab: string, command: BrowserCommand): void
 }
 
+// The tools of chrome-devtools come back when the app is closed (see `Hub`), but a CLI lists its tools when it starts on
+// a message: one that started while the app was open has them from its next message.
 const NO_APP =
-  'The browser of Vecdo is in its desktop app, which is not open now. Use the tools of chrome-devtools or a script of Playwright or Puppeteer instead, with --no-sandbox for Chrome, and show_file for the screenshots.'
+  'The browser of Vecdo is in its desktop app, which is not open now. Use a script of Playwright or Puppeteer instead, with --no-sandbox for Chrome, or the tools of chrome-devtools when you have them, and show_file for the screenshots.'
 
 interface Waiting {
   host: BrowserHost
@@ -31,6 +33,11 @@ export class Browser {
   /** The client that shows the pages from now on. */
   host(client: BrowserHost): void {
     this.#host = client
+  }
+
+  /** Whether a client shows the pages now: the app of Vecdo is open. */
+  get hosted(): boolean {
+    return this.#host !== null
   }
 
   /** A client that went away, like the app that was quit. What it still had to answer fails. */
@@ -281,6 +288,11 @@ export class BrowserTools {
 
   has(name: string): boolean {
     return TOOLS.some((tool) => tool.name === name)
+  }
+
+  /** Whether the app of Vecdo is open, which shows the browser of the tasks. */
+  get appOpen(): boolean {
+    return this.#browser.hosted
   }
 
   async call(caller: Caller, name: string, args: Record<string, unknown>): Promise<CallToolResult> {

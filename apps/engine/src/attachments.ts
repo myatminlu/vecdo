@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, extname, join } from 'node:path'
+import { basename, extname, join, parse } from 'node:path'
 import {
   ATTACHMENT_BYTES,
   type Attachment,
@@ -22,6 +22,7 @@ import {
 } from '@vecdo/protocol'
 import { type Copied, copyAsAgent, readFileItself } from './as-agent.ts'
 import type { Guard } from './guard.ts'
+import { concernsOf } from './policy.ts'
 
 /** A file of a message as the engine keeps it: where an agent reads it. */
 export type Kept = Attachment & { path: string }
@@ -65,10 +66,24 @@ export class Attachments {
    * Keeps a copy of a file that an agent shows the user, like a screenshot of the app it tested, so that the chat still
    * has it when the agent's file is gone. Agents read the kept files where they are, so the engine does not even look
    * at the file itself: it is looked at and copied in the data guard (see as-agent.ts), and what nothing in the guard
-   * may read, like the key of the engine or the login of another account, is not kept. `path` is a whole path. `most`:
-   * at most this many bytes, less than 50 MB for what a window reads many of at once, like the pictures of a question.
+   * may read, like the key of the engine or the login of another account, is not kept. Neither is a file with passwords,
+   * keys or tokens, like a key of ssh or the login of a CLI, which agents never read and Vecdo never stores: the kept
+   * files are open to every agent. `path` is a whole path. `most`: at most this many bytes, less than 50 MB for what a
+   * window reads many of at once, like the pictures of a question.
    */
   async keepFile(path: string, most: number = SHOWN_BYTES): Promise<Kept> {
+    const kept = await this.tryKeepFile(path, most)
+    if (typeof kept !== 'string') return kept
+    throw new RequestError(kept === 'missing' ? 'not_found' : 'invalid', notKept(kept, path, most))
+  }
+
+  /**
+   * Like `keepFile`, for a caller that goes another way when a file is not kept, like a command that then runs as the
+   * agent wrote it: it says why instead of failing.
+   */
+  async tryKeepFile(path: string, most: number = SHOWN_BYTES): Promise<Kept | NotKept> {
+    // By its path alone, before anything of it is looked at or copied.
+    if (holdsSecrets(path)) return 'secret'
     const id = randomUUID()
     const name = safeName(basename(path))
     const mediaType = mediaTypeOf(name)
@@ -80,13 +95,13 @@ export class Attachments {
       // its place, through which the engine would write into another file.
       writeFileSync(join(folder, TYPE_FILE), mediaType, { flag: 'wx', mode: 0o600 })
       const how = await copyAsAgent(this.#guard, 'file', path, copy, folder, { bytes: most })
-      if (how !== 'copied')
-        throw new RequestError(how === 'missing' ? 'not_found' : 'invalid', NOT_KEPT[how](path, most))
       // What was copied counts, and only a file itself: the file of the agent may have become another one meanwhile.
-      const kept = lstatSync(copy, { throwIfNoEntry: false })
-      if (!kept?.isFile()) throw new RequestError('invalid', NOT_KEPT.failed(path, most))
-      if (kept.size > most) throw new RequestError('invalid', NOT_KEPT.large(path, most))
-      return { id, name, mediaType, size: kept.size, path: copy }
+      const kept = how === 'copied' ? lstatSync(copy, { throwIfNoEntry: false }) : undefined
+      const why: NotKept | null =
+        how !== 'copied' ? how : !kept?.isFile() ? 'failed' : kept.size > most ? 'large' : null
+      if (why === null && kept) return { id, name, mediaType, size: kept.size, path: copy }
+      rmSync(folder, { recursive: true, force: true })
+      return why ?? 'failed'
     } catch (error) {
       rmSync(folder, { recursive: true, force: true })
       throw error
@@ -155,12 +170,38 @@ function bytesItself(path: string, most: number): Buffer | null {
 /** At most this big is a file that an agent shows, like a short video of the app. */
 const SHOWN_BYTES = 50 * 1024 * 1024
 
-/** Why a file is not kept, for the agent that named it. */
-const NOT_KEPT: Record<Exclude<Copied, 'copied'>, (path: string, most: number) => string> = {
+/** Why a file that an agent named is not kept. `secret`: it holds passwords, keys or tokens, see `holdsSecrets`. */
+export type NotKept = Exclude<Copied, 'copied'> | 'secret'
+
+/**
+ * Whether a file, by its whole path, holds passwords, keys or tokens, like `~/.ssh/id_ed25519` or the login of a CLI:
+ * what the user is asked about before an agent reads it with `cat`. Asked of the rules for the commands of agents
+ * (policy.ts), so that a file is never free to show that is asked to read. From the path alone: nothing is looked at.
+ * So it goes by the name, like the question about `cat` does: a link to a key under another name, or its name written
+ * with other capitals, is not found here, as it is not found there.
+ */
+export function holdsSecrets(path: string): boolean {
+  // The same file under the name that macOS also has for it, on the volume with the data.
+  const names = [path, path.replace(/^\/System\/Volumes\/Data(?=\/)/, '')]
+  // In single quotes of sh, in which only the quote itself has to be written another way. Asked as of the top folder,
+  // so that the rules look into no folder that an agent named.
+  return [...new Set(names)].some((name) =>
+    concernsOf(`cat -- '${name.replaceAll("'", "'\\''")}'`, parse(name).root || '/').some(
+      ({ category }) => category === 'secret',
+    ),
+  )
+}
+
+/** Why a file is not kept, in words for the agent that named it. `most`: how many bytes it could have at most. */
+export const notKept = (why: NotKept, path: string, most: number = SHOWN_BYTES) => NOT_KEPT[why](path, most)
+
+const NOT_KEPT: Record<NotKept, (path: string, most: number) => string> = {
   missing: (path) => `No file ${path}`,
   large: (path, most) => `${basename(path)} is larger than ${Math.round(most / 1024 / 1024)} MB`,
   closed: (path) =>
     `Vecdo does not show ${basename(path)}: agents may not read it, like the key of the engine or the login of another account`,
+  secret: (path) =>
+    `Vecdo does not show ${basename(path)}: it holds passwords, keys or logins, which agents never read and the chat never keeps`,
   failed: (path) => `${basename(path)} could not be copied for the chat`,
 }
 

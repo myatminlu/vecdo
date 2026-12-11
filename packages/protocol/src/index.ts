@@ -1961,6 +1961,12 @@ export const McpServer = z.object({
    * for the others, which the engine signs in to once for every login.
    */
   logins: z.array(McpLogin),
+  /**
+   * It brings a browser of its own, which is chrome-devtools-mcp with its Chrome. Agents get its tools only while no app
+   * of Vecdo is open, as the owner decided on 2026-12-11: while one is, the browser of the task is the browser for
+   * checks. Older engines do not say it.
+   */
+  ownBrowser: z.boolean().optional(),
   createdAt: z.int(),
 })
 export type McpServer = z.infer<typeof McpServer>

@@ -81,6 +81,7 @@ import {
   writtenMeanwhile,
 } from './instructions.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
+import type { OpenHere } from './open-here.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
 import type { Dialect } from './shell.ts'
@@ -241,6 +242,7 @@ export class Runner {
   readonly #checking = new Map<string, Promise<Account>>()
   readonly #titles: boolean
   #decider: Decider | null = null
+  #openHere: OpenHere | null = null
   /** What a turn goes on with by itself when it ends, see `goOnAfter`. */
   readonly #goOnAfter = new Map<string, string>()
   /** Agents that write the title of a chat now. */
@@ -334,6 +336,11 @@ export class Runner {
     const checked = await this.check(id)
     if (!checked.info?.signedIn) throw new RequestError('unauthorized', `${checked.label} is not signed in`)
     return this.#store.saveAccountInfo(id, checked.info, true)
+  }
+
+  /** What shows in Vecdo what a command of an agent would open in another app. */
+  useOpenHere(openHere: OpenHere): void {
+    this.#openHere = openHere
   }
 
   /** The Decider answers the end of a turn the way the user would, when the user has turned it on. */
@@ -441,8 +448,12 @@ export class Runner {
       signedIn: (server: string, signedIn: boolean) => this.#hub.heard(account.id, server, signedIn),
       log: (line: string) => void log.write(`${line}\n`),
       ask: (question: Question) => this.#decisions.ask(turn, question),
-      permit: (command: string, folder?: string, about?: string | null, shell?: Dialect) =>
-        this.#decisions.permit(turn, command, paths, folder, about, mode, shell),
+      permit: async (command: string, folder?: string, about?: string | null, shell?: Dialect): Promise<Permission> => {
+        // What the command would open in another app, Vecdo shows itself. Not for a run that only reports.
+        const instead = readOnly ? null : await this.#openHere?.instead(turn, command, cwd, folder, shell)
+        if (instead) return { allowed: false, message: instead.message }
+        return this.#decisions.permit(turn, command, paths, folder, about, mode, shell)
+      },
     }
     const running: Running = {
       ...{ run: null, worker: null, messages: [], stoppedBy: null },

@@ -19,10 +19,11 @@ import {
   onlyReports,
   SEARCH_HISTORY,
   SIGN_IN,
+  taskBrowserInstead,
 } from './instructions.ts'
 import { isInside, realOrNull } from './locate.ts'
 import { withoutSecrets } from './masking.ts'
-import { asks, isFigma, type McpServers, onlyReading, toolName } from './mcp-servers.ts'
+import { asks, type HubTool, isFigma, type McpServers, onlyReading, toolName } from './mcp-servers.ts'
 import { SKILL_BYTES, type SkillInstaller } from './skill-install.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
@@ -141,7 +142,7 @@ export class Hub {
   /** What adds skills, for `add_skill`. */
   #skills: SkillInstaller | null = null
   /** The names agents see, and what they stand for. */
-  #names = new Map<string, { server: string; id: string; trusted: boolean; url: string | null; tool: Tool }>()
+  #names = new Map<string, HubTool>()
   #namesOf = -1
   #http: HttpServer | undefined
   #url = ''
@@ -287,7 +288,7 @@ export class Hub {
 
   async #tools(): Promise<Tool[]> {
     this.#namesOf = this.#servers.version
-    const names = new Map<string, { server: string; id: string; trusted: boolean; url: string | null; tool: Tool }>()
+    const names = new Map<string, HubTool>()
     for (const found of await this.#servers.tools()) names.set(toolName(found.server, found.tool.name), found)
     this.#names = names
     const own = [
@@ -296,7 +297,18 @@ export class Hub {
       ...(this.#tasks?.tools ?? []),
       ...(this.#browser?.tools ?? []),
     ]
-    return [...own, ...[...names].map(([name, { tool }]) => ({ ...tool, name }))]
+    const offered = [...names].filter(([, found]) => !this.#besideTaskBrowser(found))
+    return [...own, ...offered.map(([name, { tool }]) => ({ ...tool, name }))]
+  }
+
+  /**
+   * Whether a tool belongs to a server with a browser of its own, like chrome-devtools, while the app of Vecdo is open.
+   * Then it is not offered, as the owner decided on 2026-12-11 (4a): the browser of the task is the browser for checks,
+   * which the user sees in the panel, and no agent asks to use another one beside it. It is back when the app is closed,
+   * which is when the browser tools tell agents to use it.
+   */
+  #besideTaskBrowser(found: HubTool): boolean {
+    return found.ownBrowser && this.#browser?.appOpen === true
   }
 
   async #call(caller: Caller | null, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
@@ -321,6 +333,8 @@ export class Hub {
     if (!this.#names.has(name) || this.#namesOf !== this.#servers.version) await this.#tools()
     const found = this.#names.get(name)
     if (!found) return failure(`There is no tool ${name}`)
+    // A CLI that listed the tools while the app was closed still has this one: it hears where to go instead.
+    if (this.#besideTaskBrowser(found)) return failure(taskBrowserInstead(found.server))
     // A tool that says it may change something is refused at once. One that says it only reads is still asked about
     // while its server is not trusted, since a server could say that of any tool.
     if (caller.onlyReads && !onlyReading(found.tool, found.url)) {

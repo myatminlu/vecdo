@@ -22,6 +22,7 @@ import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
 import { type Decisions, TurnEnded } from './decisions.ts'
 import { handedArtifacts, repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
+import type { OpenHere } from './open-here.ts'
 import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
@@ -368,6 +369,7 @@ export class TaskTools {
   /** Vecdo's own data, which never goes to the Trash. */
   readonly #dataDir: string
   readonly #trashCan: Trash
+  #openHere: OpenHere | null = null
 
   constructor(parts: {
     store: Store
@@ -387,6 +389,11 @@ export class TaskTools {
     this.#attachments = parts.attachments
     this.#dataDir = parts.dataDir
     this.#trashCan = parts.trash ?? hostTrash()
+  }
+
+  /** What shows in Vecdo what a command of an agent would open in another app. */
+  useOpenHere(openHere: OpenHere): void {
+    this.#openHere = openHere
   }
 
   has(name: string): boolean {
@@ -685,6 +692,13 @@ export class TaskTools {
     if (!why) throw new Refused('Say why it has to run outside the data guard.')
     const project = this.#store.getProject(caller.projectId)
     const workspaceId = this.#store.getChat(caller.turn.chatId).workspaceId
+    const { path } = this.#store.getWorkspace(workspaceId)
+    // What it would open in another app, Vecdo shows itself, like for a command in the guard: nothing is asked for it.
+    // Read in the language in which it would run here, see `runOutside`.
+    const shell = isWindows ? 'powershell' : 'sh'
+    const instead = await this.#openHere?.instead(caller.turn, command, path, path, shell)
+    if (instead?.shown) return instead.message
+    if (instead) throw new Refused(instead.message)
     const folders = this.#workspaces.folders(workspaceId).map(({ path }) => path)
     let given = ''
     if (project.access !== 'full') {
@@ -700,7 +714,6 @@ export class TaskTools {
       const permission = await this.#decisions.permit(caller.turn, command, folders, undefined, why)
       if (!permission.allowed) throw new Refused(permission.message)
     }
-    const { path } = this.#store.getWorkspace(workspaceId)
     // It ends with the turn, so that Stop also stops what runs outside the guard.
     const ended = () => this.#store.findTurn(caller.turn.id)?.status !== 'running'
     const { output, code, stopped } = await runOutside(command, path, ended)

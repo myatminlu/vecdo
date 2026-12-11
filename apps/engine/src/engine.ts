@@ -29,6 +29,7 @@ import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
+import { OpenHere } from './open-here.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
 import { systemProgram } from './platform.ts'
 import { type Adapters, Runner } from './runner.ts'
@@ -203,9 +204,10 @@ export async function startEngine(
     dataDir,
     ...options,
   })
-  hub.useTasks(
-    new TaskTools({ store, workspaces, runner, decisions, context, attachments, dataDir, trash: options.trash }),
-  )
+  const taskTools = new TaskTools({
+    ...{ store, workspaces, runner, decisions, context, attachments, dataDir, trash: options.trash },
+  })
+  hub.useTasks(taskTools)
   hub.useRunner(runner)
   hub.useSkills(installer)
   const github = new GitHub(options.githubCommand)
@@ -214,7 +216,12 @@ export async function startEngine(
     ...options.automations,
   })
   const browser = new Browser()
-  hub.useBrowser(new BrowserTools({ store, decisions, attachments, browser }))
+  const browserTools = new BrowserTools({ store, decisions, attachments, browser })
+  hub.useBrowser(browserTools)
+  // What a command of an agent would open in another app, like `open report.pdf`, is shown in Vecdo instead.
+  const openHere = new OpenHere({ store, attachments, browser: browserTools })
+  runner.useOpenHere(openHere)
+  taskTools.useOpenHere(openHere)
   runner.useDecider(decider)
   // What the Decider decided to merge, as the user allowed: the engine verifies everything itself first.
   decider.useMerging(

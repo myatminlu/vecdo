@@ -119,7 +119,7 @@ test('claude: an agent that checks a page while no app shows the browser hears w
   const one = await account('claude', 'one')
   const calls = JSON.stringify([['browser_open', { url: 'localhost:3000' }]])
   expect((await say(one, `hubtools ${calls}`)).text).toBe(
-    'browser_open: The browser of Vecdo is in its desktop app, which is not open now. Use the tools of chrome-devtools or a script of Playwright or Puppeteer instead, with --no-sandbox for Chrome, and show_file for the screenshots.',
+    'browser_open: The browser of Vecdo is in its desktop app, which is not open now. Use a script of Playwright or Puppeteer instead, with --no-sandbox for Chrome, or the tools of chrome-devtools when you have them, and show_file for the screenshots.',
   )
 })
 

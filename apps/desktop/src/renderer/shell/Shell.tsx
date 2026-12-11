@@ -26,6 +26,7 @@ import {
   escapeLeavesWhole,
   PANEL_START,
   type PanelState,
+  panelDotOf,
   shortcutTool,
   showTool,
   toggleTool,
@@ -50,7 +51,7 @@ import { ShortcutsPage } from '../settings/ShortcutsPage.tsx'
 import { SkillsPage } from '../settings/SkillsPage.tsx'
 import { StoragePage } from '../settings/StoragePage.tsx'
 import { UsagePage } from '../settings/UsagePage.tsx'
-import { EngineState, useEngineData } from '../state/engine-state.ts'
+import { EngineState, useBrowsed, useEngineData } from '../state/engine-state.ts'
 import { NewTab } from '../task/NewTab.tsx'
 import { TaskView } from '../task/TaskView.tsx'
 import { BranchMenu } from './BranchMenu.tsx'
@@ -208,6 +209,8 @@ export function Shell({ client }: { client: EngineClient }) {
     hasTasks: shownTask !== null && membersOf(shownTask, tasks, data.chats).length > 0,
   })
   useEffect(() => state.browsed.watch(watchedBrowser), [state, watchedBrowser])
+  /** An agent used the browser of the task on the screen while the user did not see it. */
+  const browsed = useBrowsed(state, shownTask ?? '')
   const task = route.kind === 'task' ? tasks.find(({ workspace }) => workspace.id === route.workspaceId) : undefined
   /** Only for a task on the screen with its panel open; an archived task has none. */
   const wholeNow = whole && panel.open && task !== undefined && task.workspace.archivedAt === null
@@ -370,7 +373,11 @@ export function Shell({ client }: { client: EngineClient }) {
           // An archived task has no folder to look into.
           panel:
             task.workspace.archivedAt === null
-              ? { open: panel.open, onToggle: () => setPanel({ ...panel, open: !panel.open }) }
+              ? {
+                  open: panel.open,
+                  onToggle: () => setPanel({ ...panel, open: !panel.open }),
+                  dot: panelDotOf(panel, browsed),
+                }
               : undefined,
         }
       : draft && project

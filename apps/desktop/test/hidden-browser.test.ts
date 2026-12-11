@@ -1,9 +1,19 @@
 import type { BrowserCommand } from '@vecdo/protocol'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
 import { Browsed } from '../src/renderer/panel/browsed.ts'
 import { NO_PAGES } from '../src/renderer/panel/pages.ts'
 import { browserOnClose, closePanelTabs, toolKey } from '../src/renderer/panel/tabs.ts'
-import { PANEL_START, shownToolOf, watchedBrowserOf, withBrowsed } from '../src/renderer/panel/tools.ts'
+import {
+  BROWSED,
+  PANEL_START,
+  panelDotOf,
+  shownToolOf,
+  watchedBrowserOf,
+  withBrowsed,
+} from '../src/renderer/panel/tools.ts'
+import { TitleBar } from '../src/renderer/shell/TitleBar.tsx'
 import { hiddenSize, pictureWithTries, UNSHOWN_SIZE, withinTime } from '../src/shared/browser.ts'
 
 // The browser of a task while the panel does not show it, as in the task of the owner on 2026-12-10: the agent opened the
@@ -176,6 +186,21 @@ test('the browser that the user looks at in the panel, whose agent leaves no dot
   expect(watchedBrowserOf('lead', tasksFirst, { ...plain, hasTasks: true })).toBeNull()
 })
 
+test('the panel button of the title bar has the dot of the browser only while the panel is closed', () => {
+  const closed = { ...PANEL_START, open: false }
+  // The owner's case on 2026-12-11 (5a): the panel is closed, so the dot of the tab Browser cannot be seen.
+  expect(panelDotOf(closed, true)).toBe(BROWSED)
+  // Open, the tab Browser has the dot itself, and the button does not say it twice.
+  expect(panelDotOf({ ...closed, open: true }, true)).toBeUndefined()
+  expect(panelDotOf(closed, false)).toBeUndefined()
+  expect(panelDotOf({ ...closed, open: true }, false)).toBeUndefined()
+  // Opening the panel shows what the user left, never the browser by itself: the dot is then on its tab.
+  const reopened = { ...closed, open: true }
+  expect(shownToolOf(reopened, false)).toBe(shownToolOf(closed, false))
+  expect(withBrowsed(reopened.tools, true)).toContain('browser')
+  expect(watchedBrowserOf('shop', reopened, { pageShown: false, hasTasks: false })).toBeNull()
+})
+
 test('closing tabs together takes the dot of the browser away, also when its page stays for the agent', () => {
   const browser = toolKey('browser')
   expect(browserOnClose([browser, toolKey('changes')], false)).toEqual({ page: true, dot: true })
@@ -202,4 +227,24 @@ test('closing the other tabs from the menu of a Browser tab that has only its do
     toolKey('browser'),
   )
   expect(left.panel).toEqual({ open: true, tools: ['browser'], shown: 'browser' })
+})
+
+test('the title bar draws the dot on its panel button, with its words for the tooltip and for screen readers', () => {
+  const bar = (dot?: string) =>
+    renderToStaticMarkup(
+      createElement(TitleBar, {
+        ...{ kind: 'task', projectIcon: 'S', project: 'Shop', title: 'Checkout', branch: 'shop/checkout' },
+        panel: { open: false, onToggle: () => {}, dot },
+      }),
+    )
+  const dotted = bar(BROWSED)
+  expect(dotted).toContain('title="Changes, files, terminal and browser. The agent used the browser"')
+  expect(dotted).toContain('aria-label="The agent used the browser"')
+  // Without something new, the button is as it was.
+  const plain = bar()
+  expect(plain).toContain('title="Changes, files, terminal and browser"')
+  expect(plain).not.toContain('The agent used the browser')
+  // What the shell gives it is what the panel says: only while the panel is closed.
+  expect(bar(panelDotOf({ ...PANEL_START, open: false }, true))).toBe(dotted)
+  expect(bar(panelDotOf({ ...PANEL_START, open: false }, false))).toBe(plain)
 })

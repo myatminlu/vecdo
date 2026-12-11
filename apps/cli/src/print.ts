@@ -188,7 +188,7 @@ export function describeServers(servers: McpServer[], accounts: Account[] = []):
       '  vecdo mcp add <name> --url <address> [--header "Name: value"]',
     ]
   }
-  return servers.flatMap(({ name, command, url, folders, status, error, tools, logins }) => {
+  return servers.flatMap(({ name, command, url, folders, status, error, tools, logins, ownBrowser }) => {
     const asking = tools.filter((tool) => tool.asks).length
     const askers = asking === tools.length && asking > 1 ? 'all' : `${asking}`
     const state =
@@ -204,7 +204,9 @@ export function describeServers(servers: McpServer[], accounts: Account[] = []):
       const account = accounts.find(({ id }) => id === accountId)
       return account ? [`  ${account.label} (${FAMILY_NAMES[account.family]})  ${SIGN_INS[state]}`] : []
     })
-    return [`${name}  ${state}`, `  ${short(command?.join(' ') ?? url ?? '', 100)}`, ...where, ...each]
+    // As the owner decided on 2026-12-11: with the app open, the browser of the task is the browser for checks.
+    const when = ownBrowser ? ['  agents get its tools only while the app of Vecdo is not open'] : []
+    return [`${name}  ${state}`, `  ${short(command?.join(' ') ?? url ?? '', 100)}`, ...where, ...when, ...each]
   })
 }
 
