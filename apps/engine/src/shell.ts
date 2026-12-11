@@ -225,8 +225,12 @@ function carried({ producer }: Call): Call {
   return { words: [], stdin: '', piped: true, ...(producer ? { producer } : {}) }
 }
 
-/** A word of sh that sets a variable for the call, like X=1 in X=1 make. */
-const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/
+/**
+ * A word of sh that sets a variable for the call, like X=1 in X=1 make, by its name and value: also X+=1 of bash and
+ * zsh, which adds to it, and a part of an array, like a[0]=1. The same for every reader of the words: else `runs` of the
+ * policy took X+=1 for the program, and the one after it counted for nothing.
+ */
+export const ASSIGNMENT = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=(.*)$/s
 
 /** Words of sh and zsh that only shape the line in front of the program of a call, like then in if …; then psql …; fi. */
 const RESERVED = new Set(['!', '{', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'coproc'])

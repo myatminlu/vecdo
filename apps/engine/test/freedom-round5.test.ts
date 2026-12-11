@@ -396,3 +396,19 @@ test('the follow-ups of the re-review of ead0d89: other homes, more wrappers, np
     expect(titles(command, task, 'full'), command).toEqual([])
   }
 })
+
+test('a variable set before a program, also X+=1 and a[0]=1, hides nothing of the program', () => {
+  const task = folderWith()
+  for (const command of [
+    'X+=1 git push --force origin main',
+    'a[0]=1 git push --force origin main',
+    'PATH+=:/opt/x git push --force origin main',
+    'export Y=1; X+=1 sudo git push --force origin main',
+  ]) {
+    expect(titles(command, task), command).toEqual([PUSH])
+    expect(forReadOnlyTurns(command, task), command).toBe(false)
+  }
+  expect(titles('FOO+=1 rm -rf ~/Documents', task, 'full')).toContain('Delete files?')
+  expect(titles("X+=1 psql -h db.example.com -c 'DROP TABLE users'", task)).toContain('Delete database data?')
+  expect(forReadOnlyTurns('X+=1 ssh prod uptime', task)).toBe(false)
+})

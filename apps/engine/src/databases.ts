@@ -6,7 +6,7 @@ import { listenersIn, probe } from './local-servers.ts'
 import { withoutSecrets } from './masking.ts'
 import { readItself } from './own-files.ts'
 import { isInside } from './platform.ts'
-import { type Call, programOf } from './shell.ts'
+import { ASSIGNMENT, type Call, programOf } from './shell.ts'
 
 // What looks at this computer, for the tests that replace it.
 export { listenersIn, probe }
@@ -897,7 +897,7 @@ export function withoutWrappers(words: readonly string[]): {
   let i = 0
   while (i < words.length) {
     const word = words[i] ?? ''
-    const assignment = /^(\w+)=(.*)$/s.exec(word)
+    const assignment = ASSIGNMENT.exec(word)
     if (assignment) {
       env[assignment[1] ?? ''] = assignment[2] ?? ''
       i++

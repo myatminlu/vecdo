@@ -25,7 +25,7 @@ import {
 import { readItself } from './own-files.ts'
 import { isInside as isWithin, realPath } from './platform.ts'
 import { holdsSecrets, secretWords } from './secret-paths.ts'
-import { type Call, callsIn, type Dialect, powerShellScript, programOf } from './shell.ts'
+import { ASSIGNMENT, type Call, callsIn, type Dialect, powerShellScript, programOf } from './shell.ts'
 import { clientEffect, clientEscapes } from './sql.ts'
 
 /** Why the user is asked before a command runs. */
@@ -700,7 +700,7 @@ function runs(words: readonly string[]): {
   let fetched = false
   for (;;) {
     const [first = '', second = ''] = rest
-    const assignment = /^(\w+)=(.*)$/s.exec(first)
+    const assignment = ASSIGNMENT.exec(first)
     if (SHELL_WORDS.has(first)) rest = rest.slice(1)
     else if (assignment) {
       env[assignment[1] ?? ''] = assignment[2] ?? ''
