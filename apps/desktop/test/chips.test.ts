@@ -138,7 +138,7 @@ test('a secret is a chip of its name: the agent reads where its file is, and the
   const text = textOf(['Use ', secret, ' for checkout'])
   expect(partsOf(text)).toEqual(['Use ', secret, ' for checkout'])
   const sent = outgoing(text)
-  const words = `the secret "stripe-test-key" (in ${secret.path}: read the file when you need it, and never write its value)`
+  const words = `the secret "stripe-test-key" (in ${secret.path}: use it only inside a command, straight from this file, and never print or write its value)`
   expect(sent.words).toBe(`Use ${words} for checkout`)
   expect(sent.chips).toEqual([{ at: 4, length: words.length, secret: 'stripe-test-key' }])
   expect(sent.files).toEqual([])
@@ -156,7 +156,7 @@ test('the chat makes the chip of a secret again from the words of its message, a
   const paths = [
     `/home/me/vecdo/secrets/${chatId}/stripe-test-key`,
     // A folder with a colon, brackets and the words of the end in its name, and one of Windows.
-    `/home/me/my: (in x: read the file when you need it, and never write its value)/secrets/${chatId}/stripe-test-key`,
+    `/home/me/my: (in x: use it only inside a command, straight from this file, and never print or write its value)/secrets/${chatId}/stripe-test-key`,
     `C:\\Users\\me\\vecdo\\secrets\\${chatId}\\stripe-test-key`,
   ]
   for (const path of paths) {
@@ -176,7 +176,10 @@ test('the chat makes the chip of a secret again from the words of its message, a
   }
   expect(pathOfSecret('', 'x')).toBeNull()
   expect(
-    pathOfSecret('the secret "x" (in : read the file when you need it, and never write its value)', 'x'),
+    pathOfSecret(
+      'the secret "x" (in : use it only inside a command, straight from this file, and never print or write its value)',
+      'x',
+    ),
   ).toBeNull()
   // Files and folders stay as their words say; a chip that does not fit the words changes nothing.
   expect(shownOf('Read report.pdf in /Users/me/shop', [{ at: 5, length: 10, attachment: 'f1' }])).toBe(

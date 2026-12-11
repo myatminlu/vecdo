@@ -162,18 +162,20 @@ export function nameOf(chip: Chip): string {
 
 /**
  * The words that an agent reads for a chip, in the place where it is: the whole path of a folder, the name of a file,
- * which comes with the message, and for a secret where its file is, never its value.
+ * which comes with the message, and for a secret where its file is, never its value. And how to use it: inside a
+ * command, so that the value stays out of the conversation that its CLI keeps, which a tool that reads the file would
+ * put there.
  */
 export const wordOf = (chip: Chip): string =>
   chip.k === 'file'
     ? chip.name
     : chip.k === 'folder'
       ? chip.path
-      : `the secret "${chip.name}" (in ${chip.path}: read the file when you need it, and never write its value)`
+      : `the secret "${chip.name}" (in ${chip.path}: use it only inside a command, straight from this file, and never print or write its value)`
 
 /** The words of `wordOf` for a secret, with its name and where its file is. */
 const SECRET_WORDS =
-  /^the secret "([a-z0-9-]{1,40})" \(in (.+): read the file when you need it, and never write its value\)$/s
+  /^the secret "([a-z0-9-]{1,40})" \(in (.+): use it only inside a command, straight from this file, and never print or write its value\)$/s
 
 /**
  * Where the file of a secret is, from the words that `wordOf` wrote for it in a message: the chat makes the chip again
