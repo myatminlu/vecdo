@@ -140,6 +140,50 @@ function aboveAutorun(home: string): string {
 }
 
 /**
+ * The same for the folders above the places that the guard keeps closed for the CLIs, up to the home folder, like
+ * ~/.codex of the settings of Codex and ~/.claude/projects of the memories of Claude Code (B2, the review of 2026-12-11).
+ * Outside the open folders none may be made, as a link to a folder of the agent either, or as a folder of the agent moved
+ * there with the settings already in it, and none moved away. In an open folder, like the folder of the first login of
+ * Claude Code in a turn of its own, the CLI makes some itself, like the folder of a new project, so there one may still
+ * be made, but never as a link. A folder with `*`, like that of each project above its memory, by its pattern.
+ */
+function aboveClosed(places: string[], open: string[], home: string): string {
+  const outside = new Set<string>()
+  const inside = new Set<string>()
+  const isOpen = (path: string) => {
+    const star = path.indexOf('*')
+    const fixed = star === -1 ? path : dirname(path.slice(0, star + 1))
+    return open.some((folder) => isInside(folder, fixed))
+  }
+  for (const place of places) {
+    for (let up = dirname(place); up !== home && up !== dirname(up); up = dirname(up)) {
+      const forms = [up, real(up)]
+      // And the folders above where the system finds it, like those of a folder of the user that is a link.
+      if (!up.includes('*'))
+        for (let found = dirname(real(up)); found !== dirname(found); found = dirname(found)) forms.push(found)
+      for (const form of forms) (isOpen(form) ? inside : outside).add(form)
+    }
+  }
+  const entries = (paths: string[]) =>
+    paths
+      .map((path) =>
+        path.includes('*')
+          ? `(regex ${JSON.stringify(`^${path.split('*').map(escaped).join('[^/]*')}$`)})`
+          : `(literal ${JSON.stringify(path)})`,
+      )
+      .join(' ')
+  const kept = [...inside].filter((path) => !path.includes('*'))
+  return [
+    ...(outside.size > 0 ? [`(deny file-write-unlink file-write-create ${entries([...outside])})`] : []),
+    ...(kept.length > 0 ? [`(deny file-write-unlink ${entries(kept)})`] : []),
+    // Only together: links elsewhere, like those of node_modules, are made all the time.
+    ...(inside.size > 0
+      ? [`(deny file-write-create (require-all (vnode-type SYMLINK) (require-any ${entries([...inside])})))`]
+      : []),
+  ].join('\n')
+}
+
+/**
  * The same outside the home folder: the jobs of cron and at, and the settings of Homebrew's programs, which are the
  * user's and so open to new files: the system settings and attributes of its git, with which the git of the engine and
  * of the user would run a filter of an agent (C6, the review of 2026-12-11), and those of its npm and shells.
@@ -198,6 +242,19 @@ const PRIVATE = new Set<string>()
 /** Keeps these folders from everything in the guard but the folders inside them that it may change, from now on. */
 export function keepPrivate(...folders: string[]): void {
   for (const folder of folders) PRIVATE.add(folder)
+}
+
+/**
+ * Places in which nothing in the guard may change or make anything, like the settings of the user's own CLIs, which
+ * would start programs or give instructions later, outside the guard, also when a turn of another account made them
+ * (H2, the review of 2026-12-11), and on macOS the folders above them too (`aboveClosed`). The engine names them when it
+ * starts (`keepClosed`).
+ */
+const CLOSED = new Set<string>()
+
+/** Keeps everything in the guard from changing or making these places, from now on. */
+export function keepClosed(...places: string[]): void {
+  for (const place of places) CLOSED.add(place)
 }
 
 /**
@@ -305,6 +362,7 @@ export const macGuard: Guard = (command, writable, more = []) => {
     ...SYSTEM_AUTORUN,
     ...opened.flatMap(worktreeFiles),
     ...gits.flatMap(settingsOf),
+    ...CLOSED,
     ...more,
   ]
   const profile = [
@@ -320,8 +378,9 @@ export const macGuard: Guard = (command, writable, more = []) => {
     pinned(open, gits),
     // Last, so that it wins in the open folders too.
     `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
-    // And the folders above those of the home folder, like ~/.config.
+    // And the folders above those of the home folder, like ~/.config, and above the closed places, like ~/.codex.
     aboveAutorun(home),
+    aboveClosed([...CLOSED, ...more], open, home),
     // The folders of the programs that the engine and the user run by their names.
     closedPrograms(),
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
@@ -630,6 +689,7 @@ export function windowsGuard(helper: string, folder: string): Guard {
       ...WINDOWS_AUTORUN.map((path) => join(home, path)),
       ...writable.flatMap(gitSettings),
       ...DATA,
+      ...CLOSED,
       ...more,
     ]
       .flatMap(expanded)

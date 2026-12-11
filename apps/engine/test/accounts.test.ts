@@ -131,6 +131,7 @@ test('the program the user chooses for an agent is the one that runs', async () 
     guard: (command) => command,
     historyDir: join(folder, 'history'),
     linkDir: join(folder, 'links'),
+    checkDir: join(folder, 'cli'),
   })
   const { client } = await setup({ claude })
   const settings = await client.request('settings.set', { cliPaths: { claude: program } })

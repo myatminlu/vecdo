@@ -213,6 +213,11 @@ export class CodexAdapter implements AgentAdapter {
     this.#chosen = path
   }
 
+  /** What would start programs later in the user's own Codex, in the folder of its first login (`CODEX_SETTINGS`). */
+  userSettings(): string[] {
+    return codexSettings({ home: null })
+  }
+
   moveSessions(from: Account, to: Account, sessionIds: string[]): void {
     for (const id of sessionIds) bringSession({ id, account: from }, to)
   }
@@ -834,15 +839,16 @@ function env(account: Account): Record<string, string | undefined> {
   return cleanEnv(account.home ? { CODEX_HOME: account.home } : {})
 }
 
-function codexHome(account: Account): string {
+function codexHome(account: Pick<Account, 'home'>): string {
   return account.home ?? join(homedir(), '.codex')
 }
 
 /**
  * What would make Codex start programs or follow instructions later, outside the guard: its settings with their
- * servers, hooks and rules, its instructions, memories, skills and plugins, the parts of its app that start programs,
- * and the program itself, which it installs in this folder. The first login of a computer shares the folder with the
- * user's own Codex. Codex itself writes none of it during a turn.
+ * servers, hooks and rules, the variables of its `.env`, which Codex sets for itself and for every program it starts,
+ * like `PATH` or `NODE_OPTIONS`, its instructions, memories, skills and plugins, the parts of its app that start
+ * programs, and the program itself, which it installs in this folder. The first login of a computer shares the folder
+ * with the user's own Codex. Codex itself writes none of it during a turn.
  */
 const CODEX_SETTINGS = [
   ...[
@@ -850,6 +856,7 @@ const CODEX_SETTINGS = [
     'managed_config.toml',
     'requirements.toml',
     'hooks.json',
+    '.env',
     'rules',
     'AGENTS.md',
     'AGENTS.override.md',
@@ -858,7 +865,7 @@ const CODEX_SETTINGS = [
   ...['browser', 'chrome-native-hosts*', 'app-server-daemon', 'code-review-plugin', 'vendor_imports'],
 ]
 
-const codexSettings = (account: Account) => CODEX_SETTINGS.map((name) => join(codexHome(account), name))
+const codexSettings = (account: Pick<Account, 'home'>) => CODEX_SETTINGS.map((name) => join(codexHome(account), name))
 
 /**
  * Codex keeps a conversation in one file below the folder of the account. When another account continues it, that
