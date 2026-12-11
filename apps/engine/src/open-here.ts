@@ -50,10 +50,20 @@ const isWeb = (text: string) => /^https?:\/\//i.test(text)
 function wordsOf() {
   const words: Word[] = []
   let word: Word | null = null
+  let web = false
   return {
     words,
-    get now(): string | null {
-      return word?.text ?? null
+    /** Whether a word has begun. */
+    get begun(): boolean {
+      return word !== null
+    },
+    /**
+     * Whether the word so far is an address of the web, in which `?` and `#` are letters. Found once for a word: looking
+     * at all of a long word again for each of its letters would hold the engine up.
+     */
+    get web(): boolean {
+      web ||= word !== null && isWeb(word.text)
+      return web
     },
     add(text: string, quoted = false) {
       word ??= { text: '', quoted: false }
@@ -63,6 +73,7 @@ function wordsOf() {
     end() {
       if (word) words.push(word)
       word = null
+      web = false
     },
   }
 }
@@ -82,8 +93,8 @@ function plainSh(text: string, home: string): Word[] | null {
       let end = i + 1
       for (; end < text.length && text[end] !== '"'; end++) {
         const within = text[end] as string
-        // What the shell fills in inside double quotes.
-        if (within === '$' || within === '`' || within === '!') return null
+        // What the shell fills in inside double quotes. A `!` is a letter there for a shell that runs a command.
+        if (within === '$' || within === '`') return null
         const next = text[end + 1]
         if (within !== '\\') inside += within
         else if (next === undefined || next === '\n') return null
@@ -98,12 +109,12 @@ function plainSh(text: string, home: string): Word[] | null {
       const next = text[++i]
       if (next === undefined || next === '\n') return null
       found.add(next, true)
-    } else if (c === '~' && found.now === null) {
+    } else if (c === '~' && !found.begun) {
       // The home of the user, only as `~` and `~/…`: another user's is not known here.
       const next = text[i + 1]
       if (next !== undefined && next !== '/' && next !== ' ' && next !== '\t') return null
       found.add(home)
-    } else if ((c === '?' || c === '#' || c === '!') && found.now !== null && isWeb(found.now)) found.add(c)
+    } else if ((c === '?' || c === '#' || c === '!') && found.web) found.add(c)
     else if (/[\s$`|&;<>(){}[\]*?!#]/.test(c)) return null
     else found.add(c)
   }
@@ -136,7 +147,7 @@ function plainPowerShell(text: string): Word[] | null {
       if (inside === null || /[$`]/.test(inside) || text[end + 1] === '"') return null
       found.add(inside, true)
       i = end
-    } else if ((c === '?' || c === '#') && found.now !== null && isWeb(found.now)) found.add(c)
+    } else if ((c === '?' || c === '#') && found.web) found.add(c)
     else if (/[\s$`|&;<>(){}[\]*?!#@,~]/.test(c)) return null
     else found.add(c)
   }
@@ -155,7 +166,7 @@ function plainCmd(text: string): Word[] | null {
       if (inside === null || /[%!]/.test(inside)) return null
       found.add(inside, true)
       i = end
-    } else if (/[,;=]/.test(c) && found.now !== null && isWeb(found.now)) found.add(c)
+    } else if (/[,;=]/.test(c) && found.web) found.add(c)
     else if (/[\s%^&|<>()!,;=]/.test(c)) return null
     else found.add(c)
   }
@@ -195,8 +206,12 @@ function openerOf(word: string, dialect: Dialect, platform: NodeJS.Platform): st
 const SHOWN =
   /\.(png|jpe?g|gif|webp|svg|mp4|m4v|mov|webm|mp3|m4a|wav|ogg|aac|flac|pdf|txt|md|markdown|csv|tsv|json|jsonl|xml|ya?ml|toml|ini|log|html?|css|sql|diff|patch)$/i
 
-/** A word that says by itself that Vecdo shows it: a page of the web, or a file by its ending, also as `file://`. */
-const looksShown = (text: string) => isWeb(text) || SHOWN.test(text)
+/**
+ * A word that says by itself that Vecdo shows it: a page of the web, or a file by its ending, also as `file://`, where
+ * what comes after `?` or `#` is no part of the file.
+ */
+const looksShown = (text: string) =>
+  isWeb(text) || SHOWN.test(/^file:/i.test(text) ? text.replace(/[?#].*$/s, '') : text)
 
 /**
  * What a call of an opener names, or `null` when it is none or runs as asked: it has an option, like `open -a Preview`,
@@ -269,22 +284,33 @@ export function openedBy(
 
 /** What keeps a command quiet at its end, in each language, and changes nothing of what it opens. */
 const QUIET: Record<Dialect, RegExp> = {
-  sh: /\s+(?:[12&]?>{1,2}\s*\/dev\/null|2>&1)$/,
-  powershell: /\s+(?:[1-6*]?>{1,2}\s*\$null|2>&1|\|\s*out-null)$/i,
-  cmd: /\s+(?:[12]?>{1,2}\s*nul|2>&1)$/i,
+  sh: /\s(?:[12&]?>{1,2} ?\/dev\/null|2>&1)$/,
+  powershell: /\s(?:[1-6*]?>{1,2} ?\$null|2>&1|\| ?out-null)$/i,
+  cmd: /\s(?:[12]?>{1,2} ?nul|2>&1)$/i,
 }
+
+/** The last `;` of a command, and the `&` of sh that lets it run beside the shell. */
+const LAST: Record<Dialect, RegExp | null> = { sh: /(?:;|(?<!&)&)$/, powershell: /;$/, cmd: null }
+
+/** As long as such an ending is at most, and as many of them as a command has at most. */
+const QUIET_LENGTH = 24
+const QUIET_TIMES = 6
 
 /**
  * A command without what only stands at its end and opens nothing else: `2>/dev/null`, a last `;`, and the `&` of sh
- * that lets it run beside the shell.
+ * that lets it run beside the shell. Only the last letters are looked at, a few times: such endings are short, and a
+ * long line, like one with thousands of blanks, must not hold the engine up.
  */
 function withoutQuiet(text: string, dialect: Dialect): string {
-  const end = dialect === 'sh' ? /\s*(?:;|(?<!&)&)$/ : dialect === 'powershell' ? /\s*;$/ : null
+  const last = LAST[dialect]
   let rest = text.trim()
-  for (let before = ''; before !== rest; ) {
-    before = rest
-    rest = rest.replace(QUIET[dialect], '').trimEnd()
-    if (end) rest = rest.replace(end, '').trimEnd()
+  for (let times = 0; times < QUIET_TIMES; times++) {
+    const from = Math.max(0, rest.length - QUIET_LENGTH)
+    const end = rest.slice(from)
+    let cut = end.replace(QUIET[dialect], '')
+    if (last) cut = cut.replace(last, '')
+    if (cut === end) break
+    rest = (rest.slice(0, from) + cut).trimEnd()
   }
   return rest
 }
@@ -316,6 +342,9 @@ export interface Instead {
   message: string
 }
 
+/** A command longer than this is not looked at: whatever it does, it is not one that only opens a file or a page. */
+const LONGEST = 16_000
+
 export class OpenHere {
   readonly #store: Store
   readonly #attachments: Attachments
@@ -340,16 +369,19 @@ export class OpenHere {
     folder?: string,
     shell: Dialect = 'sh',
   ): Promise<Instead | null> {
-    if (!this.#browser.appOpen) return null
+    // A command that opens something for the user is short. A very long one is not looked at here.
+    if (!this.#browser.appOpen || command.length > LONGEST) return null
     const written = withoutShell(command)
     const text = withoutWay(written, workspace)
     const opened = openedBy(text, dialectOf(command, shell))
     if (opened.how === 'usual') return null
     const { program } = opened
     if (opened.how === 'among') return { shown: false, message: openAlone(program) }
-    // Where a name without its folder is: where the CLI says that the command runs, and the folder of the task after a
-    // `cd` to it. A CLI that says nothing, like Claude Code, may have gone to another folder with an earlier command.
-    const at = text === written ? folder : workspace
+    // Where a name without its folder is: where the CLI says that the command runs, by a whole path, and the folder of
+    // the task after a `cd` to it. A CLI that says nothing, like Claude Code, may have gone to another folder with an
+    // earlier command.
+    const told = folder !== undefined && isAbsolute(folder) ? folder : undefined
+    const at = text === written ? told : workspace
     const targets = opened.named.map((named) => targetOf(named, at ?? workspace))
     // One that Vecdo does not show, like `open report.pdf mailto:…`: the whole command runs as written.
     if (targets.some((target) => target === null)) return null

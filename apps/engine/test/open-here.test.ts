@@ -107,6 +107,12 @@ async function setup({ app = true, guard = ((command: string[]) => command) as G
   return { client, data, accountId, project, workspace, events, commands, say, openApp, asWritten, shown, kept }
 }
 
+/**
+ * The command that opens a file by its whole path, in quotes. On Windows with the title that `start` takes its first
+ * word in quotes for, when it has a space.
+ */
+const opening = (path: string) => (OPEN === 'start' ? `start "" '${path}'` : `open '${path}'`)
+
 /** What the echo agent adds to say where its command runs, like the CLIs that do. */
 const inFolder = (folder: string) => ` — in: ${folder}`
 
@@ -368,9 +374,21 @@ test('a name without its folder is looked for where the command runs, and the ag
     'Vecdo found no file /work/shop/only-here.pdf, and open did not run. Vecdo shows what open names itself, in the chat, and looked for it in the folder of this task, /work/shop. When the file is in another folder, run the command again with the whole path of the file.',
   )
   expect(shown()).toHaveLength(3)
-  expect(await say(`run ${OPEN} '${join(web, 'only-here.pdf')}'`)).toBe(shownInstead(OPEN, ['only-here.pdf'], [], null))
-  expect(shown().at(-1)?.from).toBe(join(web, 'only-here.pdf'))
-  expect(kept()).toHaveLength(4)
+  expect(await say(`run ${opening(join(web, 'only-here.pdf'))}`)).toBe(shownInstead(OPEN, ['only-here.pdf'], [], null))
+  // What a CLI says of the folder counts only as a whole path: a folder like "web" would be looked for in the folder
+  // that the engine itself runs in.
+  for (const said of ['apps/web', '.']) {
+    expect(await say(`run ${OPEN} dist/report.pdf${inFolder(said)}`), said).toBe(
+      shownInstead(OPEN, ['report.pdf'], [], null, [whole]),
+    )
+    expect(shown().at(-1)?.from).toBe(whole)
+  }
+  expect(
+    shown()
+      .filter(({ file }) => file.name === 'only-here.pdf')
+      .map(({ from }) => from),
+  ).toEqual([join(web, 'only-here.pdf')])
+  expect(kept()).toHaveLength(6)
 })
 
 test('a file with passwords, keys or tokens is never kept for the chat, by show_file or by a command', async () => {
@@ -392,6 +410,11 @@ test('a file with passwords, keys or tokens is never kept for the chat, by show_
   expect(holdsSecrets(join(home, '.ssh', "it's a key"))).toBe(true)
   expect(holdsSecrets(join(home, '.ssh', 'id_ed25519.pub'))).toBe(false)
   expect(holdsSecrets(join(home, 'shop', 'auth.json'))).toBe(false)
+  // The other name that macOS has for the same file.
+  if (process.platform === 'darwin') expect(holdsSecrets(`/System/Volumes/Data${key}`)).toBe(true)
+  // A name that reads like a command asks nothing else, and looks into no folder.
+  expect(holdsSecrets(join(home, 'delete from users', 'sqlite3'))).toBe(false)
+  expect(holdsSecrets(join(home, '.ssh', '$(rm -rf x); `id` "key"\nid_rsa'))).toBe(true)
 
   // By the tool that shows a file: refused, with why. An agent reads the kept files without a question, so a key in
   // them would be free to read, which `cat` of the key itself is not.
@@ -403,7 +426,7 @@ test('a file with passwords, keys or tokens is never kept for the chat, by show_
   }
   // By a command that would open it in another app: Vecdo does not show it, and the command goes its usual way.
   for (const file of [login, hosts]) {
-    expect(await say(`run ${OPEN} '${file}'`)).toBe(asWritten(`${OPEN} '${file}'`))
+    expect(await say(`run ${opening(file)}`)).toBe(asWritten(opening(file)))
   }
   expect(shown()).toEqual([])
   expect(kept()).toEqual([])
@@ -424,15 +447,17 @@ test('a run of an automation that only reads and reports shows nothing by itself
   const { client, accountId, project, shown, kept, commands } = await setup()
   const report = join(project.path, 'report.pdf')
   writeFileSync(report, 'a report')
-  const command = `${OPEN} '${report}'`
+  const command = opening(report)
   const automation = await client.request('automation.save', {
     ...{ id: randomUUID(), projectId: project.id, name: 'Morning brief', mode: 'report' },
     ...{ schedule: { days: [1, 2, 3, 4, 5], times: ['09:00'] }, prompt: `run ${command}`, accountId, model: 'echo' },
   })
   const run = await client.request('automation.run', { id: automation.id, runId: randomUUID() })
-  await ended(await collect(client, run.chatId ?? ''))
+  const events = await collect(client, run.chatId ?? '')
+  await ended(events)
   const [chat] = await client.request('chat.list', { workspaceId: run.workspaceId ?? '' })
   expect(chat?.lastTurn?.result).toBe(`I would run it now: ${command}`)
+  expect(events.filter(isShown)).toEqual([])
   expect(shown()).toEqual([])
   expect(kept()).toEqual([])
   expect(commands).toEqual([])
@@ -513,6 +538,12 @@ test('the words of a command line that is one plain call, and nothing that a she
   expect(words('open http://localhost:3000/?item=1#top')).toEqual(['open', 'http://localhost:3000/?item=1#top'])
   expect(words('open ဖိုင်.pdf')).toEqual(['open', 'ဖိုင်.pdf'])
   expect(words('open http://localhost:3000/#!/home')).toEqual(['open', 'http://localhost:3000/#!/home'])
+  // In double quotes a `!` is a letter for a shell that runs a command.
+  expect(words('open "http://localhost:3000/#!/home" "Done!.pdf"')).toEqual([
+    'open',
+    'http://localhost:3000/#!/home',
+    'Done!.pdf',
+  ])
   // In double quotes a backslash stays, like in a path of Windows from Git Bash, but in front of what it takes away.
   expect(words('start "" "C:\\Users\\me\\My Report.pdf"')).toEqual(['start', '', 'C:\\Users\\me\\My Report.pdf'])
   expect(words('start "" "C:\\\\Users\\\\me\\\\a.pdf"')).toEqual(['start', '', 'C:\\Users\\me\\a.pdf'])
@@ -538,7 +569,6 @@ test('the words of a command line that is one plain call, and nothing that a she
     'open http://localhost:3000/?a=1&b=2',
     'open a\\',
     'open "a\\',
-    'open "a!.pdf"',
     'open a!.pdf',
   ]) {
     expect(words(filled), filled).toBeNull()
@@ -605,6 +635,19 @@ test('what a command would open in another app, on each system', () => {
   ]) {
     expect(mac(text), text).toEqual({ how: 'alone', program: 'open', named: ['report.pdf'] })
   }
+  // The address of a file is the file, without what comes after `?` or `#`.
+  for (const address of ['file:///work/shop/index.html?tab=2', 'file:///work/shop/index.html#top']) {
+    expect(mac(`open '${address}'`), address).toEqual({ how: 'alone', program: 'open', named: [address] })
+  }
+  // A very long line is read in the time that its length takes, also one with thousands of blanks or of `?`.
+  const started = Date.now()
+  for (const dialect of ['sh', 'powershell', 'cmd'] as const) {
+    const blanks = `echo a${' '.repeat(400_000)}b`
+    expect(openedBy(blanks, dialect, dialect === 'sh' ? 'darwin' : 'win32')).toEqual(usual)
+    expect(openedBy(`${blanks} 2>&1 ;`, dialect, dialect === 'sh' ? 'darwin' : 'win32')).toEqual(usual)
+  }
+  expect(mac(`open http://localhost:3000/${'?'.repeat(400_000)}`).how).toBe('alone')
+  expect(Date.now() - started).toBeLessThan(10_000)
   for (const text of [
     'open',
     // Only what the viewer of the chat shows itself: not what the system runs, unpacks or opens in an app of its own.
@@ -778,6 +821,10 @@ test('what a word of such a command names: a page, a file by its whole path, or 
   // The address of a file is its path, also with letters written as codes. Never a page.
   expect(targetOf(pathToFileURL(resolve('/tmp/My Report.pdf')).href, folder)).toEqual({
     file: resolve('/tmp/My Report.pdf'),
+    relative: false,
+  })
+  expect(targetOf(`${pathToFileURL(resolve('/tmp/index.html')).href}?tab=2#top`, folder)).toEqual({
+    file: resolve('/tmp/index.html'),
     relative: false,
   })
   for (const named of [

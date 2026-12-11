@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, extname, join } from 'node:path'
+import { basename, extname, join, parse } from 'node:path'
 import {
   ATTACHMENT_BYTES,
   type Attachment,
@@ -132,11 +132,19 @@ export type NotKept = Exclude<Copied, 'copied'> | 'secret'
  * Whether a file, by its whole path, holds passwords, keys or tokens, like `~/.ssh/id_ed25519` or the login of a CLI:
  * what the user is asked about before an agent reads it with `cat`. Asked of the rules for the commands of agents
  * (policy.ts), so that a file is never free to show that is asked to read. From the path alone: nothing is looked at.
+ * So it goes by the name, like the question about `cat` does: a link to a key under another name, or its name written
+ * with other capitals, is not found here, as it is not found there.
  */
 export function holdsSecrets(path: string): boolean {
-  // In single quotes of sh, in which only the quote itself has to be written another way.
-  const read = `cat -- '${path.replaceAll("'", "'\\''")}'`
-  return concernsOf(read, dirname(path)).some(({ category }) => category === 'secret')
+  // The same file under the name that macOS also has for it, on the volume with the data.
+  const names = [path, path.replace(/^\/System\/Volumes\/Data(?=\/)/, '')]
+  // In single quotes of sh, in which only the quote itself has to be written another way. Asked as of the top folder,
+  // so that the rules look into no folder that an agent named.
+  return [...new Set(names)].some((name) =>
+    concernsOf(`cat -- '${name.replaceAll("'", "'\\''")}'`, parse(name).root || '/').some(
+      ({ category }) => category === 'secret',
+    ),
+  )
 }
 
 /** Why a file is not kept, in words for the agent that named it. */

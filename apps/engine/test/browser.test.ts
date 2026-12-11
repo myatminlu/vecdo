@@ -284,6 +284,9 @@ test('a server brings a browser of its own when its command is chrome-devtools-m
     ['sh', '-c', 'npx -y chrome-devtools-mcp@latest'],
     ['/bin/zsh', '-lc', 'exec npx -y "chrome-devtools-mcp@latest" --isolated'],
     ['cmd', '/c', 'npx -y chrome-devtools-mcp@latest'],
+    ['sh', '-c', 'npx chrome-devtools-mcp; exit'],
+    ['bash', '-c', '(npx chrome-devtools-mcp)'],
+    ['C:\\Program Files\\PowerShell\\7\\pwsh.exe', '-Command', 'npx chrome-devtools-mcp|tee log'],
   ]) {
     expect(bringsBrowser(command), command.join(' ')).toBe(true)
   }
@@ -294,6 +297,8 @@ test('a server brings a browser of its own when its command is chrome-devtools-m
     // A server of the user's own with a similar name, or one that only names it in a setting.
     ['node', 'my-chrome-devtools-mcp-notes.mjs'],
     ['npx', 'notes-mcp', '--like=chrome-devtools-mcp-style'],
+    // Named in a sentence that another program is given, which is no call of it.
+    ['npx', 'notes-mcp', '--about', 'not chrome-devtools-mcp at all'],
   ]) {
     expect(bringsBrowser(command), command?.join(' ')).toBe(false)
   }

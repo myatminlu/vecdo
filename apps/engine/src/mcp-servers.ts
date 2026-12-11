@@ -1034,9 +1034,14 @@ const isChromeDevtools = (part: string) =>
  * open, the hub does not offer the tools of such a server, as the owner decided on 2026-12-11 (4a): the browser of the
  * task is the browser for checks then, which the user sees, and agents no longer ask to use another one beside it.
  */
-export const bringsBrowser = (command: readonly string[] | null) =>
-  // Also inside the line that a shell is given to run, like `sh -c "npx -y chrome-devtools-mcp@latest"`.
-  command?.some((part) => part.split(/[\s"']+/).some(isChromeDevtools)) ?? false
+export function bringsBrowser(command: readonly string[] | null): boolean {
+  if (!command) return false
+  if (command.some(isChromeDevtools)) return true
+  // Also in the line that a shell is given to run, like `sh -c "npx -y chrome-devtools-mcp@latest; exit"`: its words.
+  // Only of a shell: an argument of another program that names it in a sentence is no call of it.
+  const ofShell = command.some((part) => /(^|[/\\])(sh|bash|zsh|dash|fish|cmd|powershell|pwsh)(\.exe)?$/i.test(part))
+  return ofShell && command.some((part) => part.split(/[\s"'`;|&()<>]+/).some(isChromeDevtools))
+}
 
 /** chrome-devtools-mcp takes it as a flag for Chrome. */
 export function withoutBrowserSandbox(command: string[]): string[] {
