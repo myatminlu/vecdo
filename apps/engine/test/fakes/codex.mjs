@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, globSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { hubTools } from './agent-tools.mjs'
+import { callHub, hubTools } from './agent-tools.mjs'
 
 const home = process.env.CODEX_HOME
 const settings = process.argv.flatMap((arg, n, all) => (all[n - 1] === '-c' ? [arg] : []))
@@ -181,6 +181,16 @@ const methods = {
       } else if (request.startsWith('write ')) {
         writeFileSync(join(process.cwd(), request.slice(6)), 'written\n')
         answerWith('wrote')
+      } else if (request.startsWith('hubtool ')) {
+        // "hubtool <name> <arguments>": uses any tool of the hub, like ask_user, and says what it answered.
+        const [, name = '', json = '{}'] = /^hubtool (\S+)\s*(.*)$/s.exec(request) ?? []
+        const hub = settings.find((setting) => setting.startsWith('mcp_servers.vecdo='))
+        if (!hub) answerWith('no hub')
+        else {
+          const [, url] = /url="([^"]+)"/.exec(hub)
+          const [, variable] = /bearer_token_env_var="(\w+)"/.exec(hub)
+          callHub(url, { Authorization: `Bearer ${process.env[variable]}` }, name, JSON.parse(json)).then(answerWith)
+        }
       } else if (request === 'hub') {
         const hub = settings.find((setting) => setting.startsWith('mcp_servers.vecdo='))
         const off = settings.flatMap(

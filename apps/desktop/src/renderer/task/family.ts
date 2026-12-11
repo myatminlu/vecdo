@@ -1,5 +1,6 @@
 import type { ArtifactKind, ChatEvent } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
+import type { Shown } from './shown.ts'
 import type { Block } from './transcript.ts'
 
 // What the tasks of a main chat did, said and were asked, as lines of the main chat in the order they happened, so that
@@ -17,11 +18,19 @@ export type FamilyEvent =
   | { kind: 'answered'; question: string; answer: string }
   /** A page it showed, like a plan or a design. */
   | { kind: 'artifact'; name: string; artifact: string; artifactKind: ArtifactKind }
+  /**
+   * Pictures and files it showed one after the other in a turn, like screenshots of designs, as the owner chose on
+   * 2026-12-10, with its workspace, where their originals are.
+   */
+  | { kind: 'files'; files: Shown[]; workspaceId: string }
   /** A turn that did not end well. */
   | { kind: 'ended'; how: 'failed' | 'stopped'; text: string }
 
-/** A line of a task in its main chat: when, which task by its number and title, and what. */
-export type FamilyLine = { at: number; member: number; title: string } & FamilyEvent
+/**
+ * A line of a task in its main chat: when, which task by its number and title, and what. `seq`: the event of the task's
+ * chat that it starts with, which keeps the line the same while other tasks add theirs.
+ */
+export type FamilyLine = { at: number; seq: number; member: number; title: string } & FamilyEvent
 
 /**
  * The lines of one task from its events. Its first message is the job the main chat gave it, which the card of the split
@@ -32,60 +41,87 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
   const lines: FamilyLine[] = []
   const questions = new Map<string, string>()
   let started = 0
-  /** What the agent wrote since it last did something else: what it said at the end of a turn. */
+  /** What the agent wrote since it last did something else. */
   let words = ''
-  /** Whether what it writes next is a new answer, because Vecdo has checked or reviewed the one before. */
-  let anew = false
-  for (const { at, event } of events) {
+  /** The turn of the last line, when that line has files that the next file of the same turn joins. */
+  let filesOf: string | null = null
+  /** When the last of those files was shown. */
+  let filesAt = 0
+  /**
+   * The last answer of the turn: what the agent said before Vecdo checked or reviewed its work, or before the turn
+   * ended. A later answer of the same turn, like after a check that failed, takes its place.
+   */
+  let said = ''
+  /** An answer ends here: what follows is not part of it. */
+  const answered = () => {
+    if (words.trim()) said = words.trim()
+    words = ''
+  }
+  for (const { at, seq, event, turnId } of events) {
+    const before = lines.length
+    const here = { ...base, at, seq }
     switch (event.type) {
       case 'turn.started':
-        if (started++ > 0) lines.push({ ...base, at, kind: 'to', text: event.text })
+        if (started++ > 0) lines.push({ ...here, kind: 'to', text: event.text })
         words = ''
-        anew = false
+        said = ''
         break
       case 'message.added':
-        lines.push({ ...base, at, kind: 'to', text: event.text })
+        lines.push({ ...here, kind: 'to', text: event.text })
         break
       case 'text.delta':
-        if (anew) words = ''
-        anew = false
         words += event.text
         break
+      // The checks and the review of Vecdo come after an answer: until 2026-12-10 they wiped it, so that a task of a
+      // project with checks never showed in its main chat what it had said.
+      case 'check.started':
+      case 'review.started':
+        answered()
+        break
+      // What the agent wrote before it did something is no answer.
       case 'tool.started':
       case 'skill.used':
         words = ''
         break
-      // The checks and the review run after the answer: it stays what the agent said, unless it answers again.
-      case 'check.finished':
-      case 'review.finished':
-        anew = true
-        break
       case 'turn.finished':
-        if (words.trim()) lines.push({ ...base, at, kind: 'said', text: words.trim() })
-        words = ''
+        answered()
+        if (said) lines.push({ ...here, kind: 'said', text: said })
         break
       case 'turn.failed':
-        lines.push({ ...base, at, kind: 'ended', how: 'failed', text: event.message })
+        lines.push({ ...here, kind: 'ended', how: 'failed', text: event.message })
         break
       case 'turn.stopped':
-        lines.push({ ...base, at, kind: 'ended', how: 'stopped', text: '' })
+        lines.push({ ...here, kind: 'ended', how: 'stopped', text: '' })
         break
       case 'decision.asked': {
         questions.set(event.decisionId, event.title)
         const place = order.get(event.decisionId)
-        if (place !== undefined) lines.push({ ...base, at, kind: 'asked', question: event.title, order: place })
+        if (place !== undefined) lines.push({ ...here, kind: 'asked', question: event.title, order: place })
         break
       }
       case 'decision.answered':
         lines.push({
-          ...{ ...base, at, kind: 'answered' },
+          ...{ ...here, kind: 'answered' },
           ...{ question: questions.get(event.decisionId) ?? '', answer: event.answer },
         })
         break
       case 'artifact':
-        lines.push({ ...base, at, kind: 'artifact', name: event.name, artifact: event.title, artifactKind: event.kind })
+        lines.push({ ...here, kind: 'artifact', name: event.name, artifact: event.title, artifactKind: event.kind })
         break
+      case 'file.shown': {
+        const shown = { file: event.file, title: event.title, from: event.from ?? null }
+        const last = lines.at(-1)
+        // Shown together: in the same turn, each within a minute of the one before. A later one, like the screenshot
+        // after a fix, is a new line at the end, where the user sees it.
+        if (last?.kind === 'files' && filesOf === turnId && at - filesAt <= ONE_SPLIT_MS) last.files.push(shown)
+        else lines.push({ ...here, kind: 'files', files: [shown], workspaceId: member.task.workspace.id })
+        filesOf = turnId
+        filesAt = at
+        continue
+      }
     }
+    // Another line, or another turn, starts a new line of files.
+    if (lines.length > before || event.type === 'turn.started') filesOf = null
   }
   return lines
 }
@@ -123,7 +159,10 @@ export function withFamily(
       at: split.at,
       block: { type: 'split', key: `split:${n}`, members: split.members },
     })),
-    ...lines.map((line, n) => ({ at: line.at, block: { type: 'member', key: `member:${line.member}:${n}`, line } })),
+    ...lines.map((line) => ({
+      at: line.at,
+      block: { type: 'member', key: `member:${line.member}:${line.seq}`, line },
+    })),
   ]
     .map((each) => each as { at: number; block: Block })
     .toSorted((a, b) => a.at - b.at)

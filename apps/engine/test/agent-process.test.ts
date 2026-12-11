@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import type { Socket } from 'node:net'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { AgentProcess, START } from '../src/agent-process.ts'
@@ -57,6 +57,47 @@ test.skipIf(process.platform === 'win32')(
     await new Promise((resolve) => agent.on('exit', resolve))
     // Either it never got to start, or everything it started has ended with it.
     if (existsSync(join(folder, 'pids'))) await gone(await readPids(folder))
+  },
+  150_000,
+)
+
+// The watcher runs outside the guard: the cat and sleep of the system, never one that an agent made in a folder of PATH
+// that stays open in the guard, like a temporary one (the review of 2026-12-11). Kill and trap are of sh itself.
+test.skipIf(process.platform === 'win32')(
+  'the watcher of an agent runs no program by its name',
+  async () => {
+    const folder = temporaryFolder()
+    const planted = join(folder, 'bin')
+    mkdirSync(planted)
+    for (const name of ['cat', 'sleep', 'kill', 'trap']) {
+      writeFileSync(join(planted, name), `#!/bin/sh\necho ${name} >> "${join(folder, 'ran')}"\n`, { mode: 0o755 })
+    }
+    const agent = spawn('/bin/sh', ['-c', START, '/bin/sh', '-c', 'echo "$$" > pid'], {
+      cwd: folder,
+      detached: true,
+      env: { ...process.env, PATH: `${planted}${delimiter}${process.env.PATH ?? ''}` },
+      stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
+    })
+    const group = -(agent.pid ?? 0)
+    onTestFinished(() => {
+      try {
+        process.kill(group, 'SIGKILL')
+      } catch {} // it has ended, as it should
+    })
+    await new Promise((resolve) => agent.on('exit', resolve))
+    // The end of the engine closes: the watcher ends the group, politely first, then after a while for sure.
+    ;(agent.stdio[3] as Socket).destroy()
+    const ended = () => {
+      try {
+        process.kill(group, 0)
+        return false
+      } catch {
+        return true
+      }
+    }
+    await vi.waitFor(() => expect(ended()).toBe(true), { timeout: SLOW_MS })
+    expect(existsSync(join(folder, 'pid'))).toBe(true)
+    expect(existsSync(join(folder, 'ran'))).toBe(false)
   },
   150_000,
 )
