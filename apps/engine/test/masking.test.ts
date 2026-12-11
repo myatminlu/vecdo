@@ -226,6 +226,11 @@ test('a password under a name in small letters is hidden where a : or = follows 
     ['app-db_password = pa;ss99word', 'app-db_password = [hidden password]'],
     ['self._password = "Hunter2Hunter2"', 'self._password = [hidden password]'],
     ['_password: Hunter2Hunter2', '_password: [hidden password]'],
+    // As a flag with a space, and in a sentence: a word with a letter and a digit.
+    ['run it with --db_password Hunter2Hunter2 once', 'run it with --db_password [hidden password] once'],
+    ['the db_password is Hunter2Hunter2', 'the db_password is [hidden password]'],
+    ['db_password က Hunter2Hunter2ပါ', 'db_password က [hidden password]ပါ'],
+    ['staging ရဲ့ db_password ကို Xy12345z လို့ ပြောင်းထားတယ်', 'staging ရဲ့ db_password ကို [hidden password] လို့ ပြောင်းထားတယ်'],
     // A shorter name, which code has too: a text in quotes, or a word with a letter and a digit.
     ['{"smtp_pass":"Hunter2Hunter2","port":587}', '{"smtp_pass":[hidden password],"port":587}'],
     ['smtp_pass=Hunter2Hunter2', 'smtp_pass=[hidden password]'],
@@ -290,6 +295,17 @@ test('a password under a name in small letters is hidden where a : or = follows 
     '    proxy_password=self._socks_options["password"],',
     '    strip_user_password: bool = True,',
     'user_password: Optional[str] = None',
+    // The command of a shell, the tag of YAML before where the value is, and the word that begins a description.
+    'db_password=`pass show db`',
+    'mqtt_password: !secret mqtt_password',
+    ':param db_password: Password of the database',
+    // A flag and a sentence without a word that looks like a password.
+    'app --db_password secret',
+    'app --db_password --verbose',
+    'if new_password is None:',
+    'the new_password is too_short',
+    'the db_password is wrong',
+    'db_password ကို ပြောင်းပေးပါ',
     // The start of a value with a comma under a shorter name is left to the diagnostics, which take it whole.
     'smtp_pass=pa55,word99',
     // What stands on the next line is not its value: the map under a name of YAML, or the next setting after an empty one.

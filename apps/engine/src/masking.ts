@@ -90,8 +90,10 @@ const ELEMENT = /^[A-Za-z_$][\w.$]*(?:\[(?:"[^"\n]*"|'[^'\n]*'|:?[\w-]+)\])+$/
 /**
  * Whether what stands after a name in small letters is code that hands a password on, and not one: "self.key_password
  * = key_password", "key_password=key_password," among the arguments of a call, an element as in "new_password =
- * params[:password]", the None of "tls_password=None):", and the type of "user_password: bool = True". A text in quotes
- * is a value.
+ * params[:password]", the None of "tls_password=None):", the type of "user_password: bool = True", the command of a
+ * shell in backticks, and the tag of YAML before where the value is, as in "mqtt_password: !secret mqtt_password".
+ * Neither is the word that begins what a text says about it, ":param db_password: Password of the database". A text in
+ * quotes is a value.
  */
 function handsOn(value: string, after: string): boolean {
   if (/^["']/.test(value)) return false
@@ -100,8 +102,11 @@ function handsOn(value: string, after: string): boolean {
     PASSWORD_VARIABLE.test(bare) ||
     ELEMENT.test(bare) ||
     PLACEHOLDER.test(bare) ||
+    value.startsWith('`') ||
     /^[ \t]=/.test(after) ||
-    (/^[A-Za-z_$][\w.$]*\[$/.test(value) && /^["']/.test(after))
+    (/^[A-Za-z_$][\w.$]*\[$/.test(value) && /^["']/.test(after)) ||
+    (/^![A-Za-z][\w:-]*$/.test(value) && /^ [A-Za-z|>"']/.test(after)) ||
+    (/^(?:Password|Passphrase|Passcode)$/.test(value) && /^ [a-z]/.test(after))
   )
 }
 
@@ -278,6 +283,20 @@ const NAMED: Named[] = [
     kind: 'password',
     find: new RegExp(String.raw`(${SMALL_PASSWORD}["']?[ \t]*${SETS}[ \t]*)${VALUE}`, 'g'),
     named: true,
+    unless: handsOn,
+  },
+  // As a flag with a space before its value, --db_password Hunter2Hunter2, and in a sentence, "the db_password is
+  // Hunter2Hunter2" or "db_password က Hunter2Hunter2ပါ": there only a word with a letter and a digit, as "the
+  // new_password is too_short" is said of code.
+  {
+    kind: 'password',
+    find: new RegExp(String.raw`((?<![\w-])--${SMALL_PASSWORD}[ \t]+)${ARGUMENT}`, 'g'),
+    unless: handsOn,
+  },
+  {
+    kind: 'password',
+    find: new RegExp(String.raw`(${SMALL_PASSWORD}[ \t]*(?:\bis\b|\bwas\b|ကို|က)[ \t]*)${VALUE}`, 'gu'),
+    strict: true,
     unless: handsOn,
   },
   // A shorter name like smtp_pass or db_pwd is a word of code too, as in first_pass = result or old_pwd=/home/me: only
