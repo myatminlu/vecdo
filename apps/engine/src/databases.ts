@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, realpathSync } from 'node:fs'
 import { homedir, hostname, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { isEngineSocket } from './guard.ts'
 import { withoutSecrets } from './masking.ts'
-import { isInside } from './platform.ts'
+import { readItself } from './own-files.ts'
+import { isInside, program, systemProgram } from './platform.ts'
 import { type Call, programOf } from './shell.ts'
 
 /**
@@ -53,7 +54,11 @@ export const probe = {
     let found: string[] | null
     try {
       found = names(
-        execFileSync('lsof', args, { encoding: 'utf8', timeout: 4_000, stdio: ['ignore', 'pipe', 'ignore'] }),
+        execFileSync(systemProgram('lsof'), args, {
+          encoding: 'utf8',
+          timeout: 4_000,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }),
       )
     } catch (error) {
       const { status, stdout, code } = error as { status?: number | null; stdout?: string; code?: string }
@@ -74,7 +79,10 @@ export const probe = {
     try {
       // -G is the time to connect of the nc of macOS; that of Linux has -w.
       const wait = process.platform === 'darwin' ? '-G' : '-w'
-      execFileSync('nc', ['-z', wait, '1', '127.0.0.1', String(port)], { stdio: 'ignore', timeout: 3_000 })
+      execFileSync(systemProgram('nc'), ['-z', wait, '1', '127.0.0.1', String(port)], {
+        stdio: 'ignore',
+        timeout: 3_000,
+      })
       answers = true
     } catch (error) {
       // Without nc, like on Windows, nothing tells: it may answer, as the re-review of the freedom fixes asked.
@@ -99,7 +107,7 @@ const answered = new Map<number, { at: number; answers: boolean }>()
 /** The names of the programs that listen on a port, by netstat of macOS, which names those of every user. */
 function macListeners(port: number): string[] | null {
   try {
-    const out = execFileSync('netstat', ['-anv', '-p', 'tcp'], {
+    const out = execFileSync(systemProgram('netstat'), ['-anv', '-p', 'tcp'], {
       encoding: 'utf8',
       timeout: 4_000,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -113,20 +121,20 @@ function macListeners(port: number): string[] | null {
 /** The names of the programs that listen on a port, by netstat and tasklist of Windows. */
 function windowsListeners(port: number): string[] | null {
   try {
-    const run = (program: string, args: string[]) =>
-      execFileSync(program, args, {
+    const run = (name: string, args: string[]) =>
+      execFileSync(systemProgram(name), args, {
         encoding: 'utf8',
         timeout: 4_000,
         stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true,
       })
     const pids = listenersIn(
-      `${run('netstat', ['-ano', '-p', 'TCP'])}\n${run('netstat', ['-ano', '-p', 'TCPv6'])}`,
+      `${run('netstat.exe', ['-ano', '-p', 'TCP'])}\n${run('netstat.exe', ['-ano', '-p', 'TCPv6'])}`,
       port,
       'windows',
     )
     return [...new Set(pids)].map((pid) => {
-      const row = run('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH']).trim()
+      const row = run('tasklist.exe', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH']).trim()
       return (/^"([^"]+)"/.exec(row)?.[1] ?? pid).replace(/\.exe$/i, '')
     })
   } catch {
@@ -167,7 +175,11 @@ function dockerSays(args: string[]): string[] | null {
 
 function dockerRuns(args: string[]): string[] | null {
   try {
-    const out = execFileSync('docker', args, { encoding: 'utf8', timeout: 4_000, stdio: ['ignore', 'pipe', 'ignore'] })
+    const out = execFileSync(program('docker'), args, {
+      encoding: 'utf8',
+      timeout: 4_000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
     return out
       .split('\n')
       .map((line) => line.trim())
@@ -1245,7 +1257,7 @@ function addressWhere(address: string): Where {
 
 function currentContext(config: string): string | null {
   try {
-    const value = JSON.parse(readFileSync(join(config, 'config.json'), 'utf8'))?.currentContext
+    const value = JSON.parse(readSmall(join(config, 'config.json')) ?? '{}')?.currentContext
     return typeof value === 'string' ? value : null
   } catch {
     return null
@@ -1257,7 +1269,7 @@ function contextHost(name: string, config: string): string | null {
   const meta = join(config, 'contexts', 'meta')
   try {
     for (const folder of readdirSync(meta)) {
-      const found = JSON.parse(readFileSync(join(meta, folder, 'meta.json'), 'utf8'))
+      const found = JSON.parse(readSmall(join(meta, folder, 'meta.json')) ?? 'null')
       if (found?.Name === name) {
         const host = found?.Endpoints?.docker?.Host
         return typeof host === 'string' ? host : null
@@ -1276,7 +1288,7 @@ function podmanDefault(): Where {
     join(homedir(), '.local/share/containers/podman-connections.json'),
   ]) {
     try {
-      const json = JSON.parse(readFileSync(file, 'utf8'))
+      const json = JSON.parse(readSmall(file) ?? 'null')
       const connections = json?.Connection?.Connections ?? {}
       const name = json?.Connection?.Default
       const uri = name ? connections[name]?.URI : undefined
@@ -1672,10 +1684,11 @@ function fromFiles(name: string, files: string[]): string | undefined {
   return undefined
 }
 
+/** The text of a small file, up to 200 kB, read as `readItself` does. `null` when it is no such file. */
 export function readSmall(path: string): string | null {
   try {
-    const stat = statSync(path)
-    return stat.isFile() && stat.size < 200_000 ? readFileSync(path, 'utf8') : null
+    // Opened once, so that a pipe put in its place after a look never keeps the engine waiting.
+    return readItself(path, { limit: 200_000, follow: true })?.toString('utf8') ?? null
   } catch {
     return null
   }

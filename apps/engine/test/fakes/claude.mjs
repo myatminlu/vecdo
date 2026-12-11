@@ -426,6 +426,19 @@ for await (const line of createInterface({ input: process.stdin })) {
     )
     text(hub ? await callHub(hub.url, headers, 'show_file', { path, title }) : 'no hub')
     end('ok')
+  } else if (request.startsWith('hubtool ')) {
+    // "hubtool <name> <arguments>": uses any tool of the hub, like ask_user, and says what it answered.
+    const [, name = '', json = '{}'] = /^hubtool (\S+)\s*(.*)$/s.exec(request) ?? []
+    const config = JSON.parse(option('--mcp-config') ?? '{"mcpServers":{}}')
+    const hub = config.mcpServers.vecdo
+    const headers = Object.fromEntries(
+      Object.entries(hub?.headers ?? {}).map(([key, value]) => [
+        key,
+        value.replace(/\$\{(\w+)\}/g, (_, v) => process.env[v] ?? ''),
+      ]),
+    )
+    text(hub ? await callHub(hub.url, headers, name, JSON.parse(json)) : 'no hub')
+    end('ok')
   } else if (request.startsWith('hubtools ')) {
     // "hubtools [[name, arguments], …]": calls tools of the hub one after another, like an agent that checks its work in
     // the browser of the task, and says what each answered.

@@ -47,6 +47,16 @@ interface Options {
   minuteMs?: number
 }
 
+/**
+ * A turn that ended before its question could wait, like while `ask_user` copied the pictures of its options or
+ * `move_to_trash` measured what it would move: nothing is asked then, because nothing would ever drop the question.
+ */
+export class TurnEnded extends Error {
+  constructor() {
+    super('The turn has ended, so nothing was asked')
+  }
+}
+
 /** Questions of agents that wait for the user. */
 export class Decisions {
   readonly #store: Store
@@ -82,17 +92,17 @@ export class Decisions {
    * Waits until somebody answers. When the user wants it, a question that waits too long is answered with the option
    * the agent recommends, so that the work goes on.
    */
-  ask(turn: Turn, question: Question): Promise<string> {
+  ask(turn: Turn, question: Question, id: string = randomUUID()): Promise<string> {
     const options = question.options.map((option) =>
       RECOMMENDED.test(option.label) ? { ...option, recommended: true } : option,
     )
-    const id = randomUUID()
     const answered = this.#wait(turn, { category: 'question', ...question, options }, id)
+    const waiting = this.#waiting.get(id)
+    if (!waiting) return answered // the turn has ended: nothing waits, for the Decider or the time either
     this.#decider?.consider(turn, this.#store.getDecision(id))
     const recommended = options.filter((option) => option.recommended).map(({ label }) => label)
     const minutes = this.#store.getSettings().answerAfter
-    const waiting = this.#waiting.get(id)
-    if (minutes && waiting && recommended.length > 0 && (question.multiple || recommended.length === 1)) {
+    if (minutes && recommended.length > 0 && (question.multiple || recommended.length === 1)) {
       const answer = recommended.join(', ')
       waiting.timer = setTimeout(() => {
         try {
@@ -530,6 +540,10 @@ export class Decisions {
     decision: Pick<Decision, 'category'> & Question & Partial<Pick<Decision, 'about' | 'trash' | 'also'>>,
     id: string = randomUUID(),
   ): Promise<string> {
+    // Only the running turn can wait, as the store keeps it: what a turn waits for is dropped when it ends. A turn that
+    // ended while this question was made ready, which may take a while, asks nothing. Checked in the same tick as the
+    // question is stored, so that no end comes between.
+    if (this.#store.findTurn(turn.id)?.status !== 'running') return Promise.reject(new TurnEnded())
     return new Promise((resolve, reject) => {
       this.#waiting.set(id, { turnId: turn.id, resolve, reject })
       this.#store.addDecision(turn, { id, ...decision })

@@ -8,7 +8,7 @@ import { ClaudeAdapter } from '../src/adapters/claude.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import type { Secrets } from '../src/secrets.ts'
-import { addAccount, collect, connect, ended, newChat, temporaryFolder, textOf } from './helpers.ts'
+import { addAccount, collect, connect, ended, isEnd, newChat, temporaryFolder, textOf } from './helpers.ts'
 
 const GOOD = 'sk-ant-api03-good_1-2'
 
@@ -60,7 +60,8 @@ async function setup() {
       await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'any', text })
       await ended(events, ++turns)
       const all = events.slice(from)
-      return { events: all, text: textOf(all), end: all.at(-1)?.event, cost: costOf(all) }
+      // What ended the turn, which is not always its last event: after a limit, how long to wait is said later.
+      return { events: all, text: textOf(all), end: all.findLast(isEnd)?.event, cost: costOf(all) }
     }
     return { say }
   }

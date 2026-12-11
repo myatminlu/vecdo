@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
-import { basename } from 'node:path'
+import { basename, isAbsolute } from 'node:path'
 import { promisify } from 'node:util'
 import { type Params, RequestError } from '@vecdo/protocol'
 import { type IPty, spawn } from 'node-pty'
 import { cleanEnv } from './agent-process.ts'
-import { isWindows, powerShell } from './platform.ts'
+import { isWindows, powerShell, systemProgram } from './platform.ts'
 import type { Store } from './store.ts'
 
 /** What a terminal has shown lately, for a client that opens it again. Not stored. */
@@ -49,7 +49,8 @@ interface Terminal {
  */
 export function userShell(): string[] {
   if (isWindows) return [powerShell(), '-NoLogo']
-  const shell = process.env.SHELL || userInfo().shell || '/bin/sh'
+  // By its whole path, as a login sets it, never one found by its name on PATH.
+  const shell = [process.env.SHELL, userInfo().shell].find((path) => path && isAbsolute(path)) ?? '/bin/sh'
   return ['bash', 'zsh', 'fish', 'sh', 'ksh', 'dash', 'tcsh', 'csh'].includes(basename(shell)) ? [shell, '-l'] : [shell]
 }
 
@@ -224,7 +225,10 @@ export interface ProcessRow {
 async function processTable(): Promise<ProcessRow[]> {
   try {
     const fields = ['pid=', 'ppid=', 'pgid=', 'tpgid=', 'stat=', 'comm=']
-    const { stdout } = await execFileAsync('ps', ['-A', '-o', fields.join(',')], { timeout: 2_000, maxBuffer: 8 << 20 })
+    const { stdout } = await execFileAsync(systemProgram('ps'), ['-A', '-o', fields.join(',')], {
+      timeout: 2_000,
+      maxBuffer: 8 << 20,
+    })
     return stdout.split('\n').flatMap((line) => {
       const found = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line)
       if (!found) return []

@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/server'
 import {
   type Account,
+  ATTACHMENT_BYTES,
+  type Attachment,
   type Chat,
   Effort,
   FAMILY_NAMES,
@@ -18,7 +20,7 @@ import {
 import { isElsewhere } from './as-agent.ts'
 import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
-import type { Decisions } from './decisions.ts'
+import { type Decisions, TurnEnded } from './decisions.ts'
 import { handedArtifacts, repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
 import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
 import { conversation } from './reports.ts'
@@ -46,6 +48,8 @@ const MOST_AT_ONCE = 10
 const MOST_ARTIFACT = 2_000_000
 /** The most of an artifact that read_artifact gives at once. */
 const MOST_READ = 200_000
+/** The choices of one question of ask_user, like those of the question tools of the CLIs. */
+const MOST_CHOICES = 10
 /** How a tool takes the artifacts that another task should read. */
 const ARTIFACT_NAMES = {
   type: 'array',
@@ -156,6 +160,35 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
         title: words('What it shows, like "The new login page, after the fix"'),
       },
       required: ['path'],
+    },
+    annotations: READS,
+  },
+  {
+    name: 'ask_user',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: words('The question, like "Which form should take the payments?"'),
+        options: {
+          type: 'array',
+          minItems: 2,
+          maxItems: MOST_CHOICES,
+          description: 'The choices, with "(Recommended)" after the label of the one you recommend',
+          items: {
+            type: 'object',
+            properties: {
+              label: words('The choice in a few words, like "1 Sheet (Recommended)"'),
+              description: words('What it means, in a sentence, when the label does not say it'),
+              picture: words(
+                'A picture of it that you made, like a screenshot of the design, at most 10 MB: its whole path or its path in the folder of this task',
+              ),
+            },
+            required: ['label'],
+          },
+        },
+        multiple: { type: 'boolean', description: 'The user may pick more than one' },
+      },
+      required: ['question', 'options'],
     },
     annotations: READS,
   },
@@ -389,6 +422,8 @@ export class TaskTools {
         return this.#showArtifact(caller, text('title'), text('name'), args.html, args.markdown)
       case 'show_file':
         return this.#showFile(caller, text('path'), text('title'))
+      case 'ask_user':
+        return this.#askUser(caller, text('question'), args.options, args.multiple === true)
       case 'list_artifacts':
         return this.#listArtifacts(caller, text('project'))
       case 'read_artifact':
@@ -806,6 +841,80 @@ export class TaskTools {
     return `The user sees ${file.name} in the chat now.`
   }
 
+  /**
+   * A question with a picture on each choice that has one, as the owner chose on 2026-12-10, so that the user sees
+   * what they choose, also in the main chat of the task. The pictures are kept with the chat, like those of show_file.
+   * The user may also answer in their own words.
+   */
+  async #askUser(caller: Caller, question: string, given: unknown, multiple: boolean): Promise<string> {
+    if (!question) throw new Refused('Give the question.')
+    const listed = Array.isArray(given) ? given : []
+    const choices = listed.flatMap((option) => {
+      if (typeof option !== 'object' || option === null) return []
+      const { label, description, picture } = option as Record<string, unknown>
+      const name = typeof label === 'string' ? label.trim() : ''
+      if (!name) return []
+      return [
+        {
+          label: name.slice(0, 200),
+          description: typeof description === 'string' && description.trim() ? description.trim().slice(0, 500) : null,
+          picture: typeof picture === 'string' ? picture.trim() : '',
+        },
+      ]
+    })
+    if (choices.length < 2) throw new Refused('Give at least two options, each with a label.')
+    if (choices.length > MOST_CHOICES) throw new Refused(`At most ${MOST_CHOICES} options.`)
+    if (new Set(choices.map(({ label }) => label)).size !== choices.length) {
+      throw new Refused('Give each option a label of its own.')
+    }
+    const { path: folder } = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
+    // Copies that the chat keeps, made in the data guard like those of show_file, so that a picture that leads to what
+    // agents may not read is not kept. A file that is not there, too large, closed to agents, no picture or that could
+    // not be copied refuses the whole question, and the copies made before it go. At most 10 MB each, like a file of a
+    // message: a question card reads all of its pictures at once, and so much at once could cut the window off.
+    const kept: string[] = []
+    const options: { label: string; description: string | null; picture?: Attachment & { from: string } }[] = []
+    for (const { label, description, picture } of choices) {
+      if (!picture) {
+        options.push({ label, description })
+        continue
+      }
+      try {
+        const from = resolve(folder, picture)
+        const { path: copy, ...file } = await this.#attachments.keepFile(from, ATTACHMENT_BYTES)
+        kept.push(file.id)
+        // By what the copy is, not by its name.
+        if (!isShownPicture(copy, file.mediaType)) {
+          throw new Refused(
+            `${file.name} of "${label}" is no picture that Vecdo shows: PNG, JPEG, GIF, WebP or SVG. Show other files with show_file.`,
+          )
+        }
+        options.push({ label, description, picture: { ...file, from } })
+      } catch (error) {
+        this.#attachments.forget(kept)
+        throw error
+      }
+    }
+    const id = randomUUID()
+    let answer: string
+    try {
+      answer = await this.#decisions.ask(
+        caller.turn,
+        { title: question.slice(0, 500), detail: null, options, multiple },
+        id,
+      )
+    } catch (error) {
+      // The turn ended while the pictures were copied: nothing was asked, and no question keeps the copies.
+      if (error instanceof TurnEnded) this.#attachments.forget(kept)
+      throw error
+    }
+    // Who answered, so that the agent does not tell the user that they chose what Vecdo or the Decider chose.
+    const { byVecdo, byDecider } = this.#store.getDecision(id)
+    if (byVecdo) return `Nobody answered in time, so Vecdo went on with the option you recommended: ${answer}`
+    if (byDecider) return `The Decider answered for the user, who turned it on: ${answer}`
+    return `The user answered: ${answer}`
+  }
+
   /** The folder of a project or of a task on another branch, after the user has read what that does. */
   async #switchBranch(caller: Caller, branch: string, task: string, which: string): Promise<string> {
     if (!branch) throw new Refused('Say which branch.')
@@ -940,4 +1049,36 @@ function runOutside(
     child.on('exit', (code) => setTimeout(() => finish(code), 300))
     child.on('close', (code) => finish(code))
   })
+}
+
+/** The pictures that the app shows on a choice, by the media type of their name. */
+const SHOWN_PICTURES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml'])
+
+/**
+ * Whether a kept file is a picture that the app shows: by its name, and by its first bytes, which a name cannot fake,
+ * like a text file named shot.png. A picture of another of these kinds than its name says is still one.
+ */
+export function isShownPicture(path: string, mediaType: string): boolean {
+  if (!SHOWN_PICTURES.has(mediaType)) return false
+  const head = Buffer.alloc(256)
+  let length = 0
+  let fd: number | null = null
+  try {
+    // Only the copy itself, like readFileItself of as-agent.ts: never through a link, never waiting on a pipe.
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0))
+    if (!fstatSync(fd).isFile()) return false
+    length = readSync(fd, head, 0, head.length, 0)
+  } catch {
+    return false
+  } finally {
+    if (fd !== null) closeSync(fd)
+  }
+  const bytes = head.subarray(0, length)
+  const starts = (at: number, text: string) => bytes.subarray(at, at + text.length).toString('latin1') === text
+  const png = starts(0, '\x89PNG\r\n\x1a\n')
+  const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+  const gif = starts(0, 'GIF87a') || starts(0, 'GIF89a')
+  const webp = starts(0, 'RIFF') && starts(8, 'WEBP')
+  const svg = /^(\uFEFF)?\s*</.test(bytes.toString('utf8'))
+  return png || jpeg || gif || webp || (mediaType === 'image/svg+xml' && svg)
 }

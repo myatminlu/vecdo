@@ -7,13 +7,14 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const [folder = '', command = '', ...args] = process.argv.slice(2)
-appendFileSync(join(folder, 'calls.log'), `${[command, ...args].join(' ')}\n`)
 let kept = {}
 try {
   kept = JSON.parse(readFileSync(join(folder, 'github.json'), 'utf8'))
 } catch {
   // nothing set yet
 }
+// After its answers are read: a test that waits for this call may change them at once for the next one.
+appendFileSync(join(folder, 'calls.log'), `${[command, ...args].join(' ')}\n`)
 
 if (command === 'pr' && args[0] === 'view') {
   const [pull] = kept.pulls ?? []

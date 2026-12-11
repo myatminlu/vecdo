@@ -17,8 +17,9 @@ serveStdio(() => {
     tools: [...TOOLS, tool('update_issue', { readOnlyHint: false, destructiveHint: false })],
   }))
   server.setRequestHandler('tools/call', async ({ params }) => {
-    appendFileSync(`${file}.calls`, `${JSON.stringify({ tool: params.name, args: params.arguments ?? {} })}\n`)
     const answers = JSON.parse(readFileSync(file, 'utf8'))
+    // After the answers are read: a test that waits for this call may change them at once for the next one.
+    appendFileSync(`${file}.calls`, `${JSON.stringify({ tool: params.name, args: params.arguments ?? {} })}\n`)
     const answer = answers[params.name] ?? {}
     // Like Sentry: the answer as structured content and as JSON text. The others give the JSON text only.
     return params.name === 'search_issues'

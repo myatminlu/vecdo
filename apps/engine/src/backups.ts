@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { copyFile, mkdir } from 'node:fs/promises'
+import { existsSync, renameSync, rmSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { RequestError } from '@vecdo/protocol'
-import { UNGUARDED_GIT } from './guard.ts'
+import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
+import { copyOwn, readOwn, writeOwn } from './own-files.ts'
 
 const exec = promisify(execFile)
 
@@ -18,19 +19,36 @@ export const US = {
 }
 
 async function git(cwd: string, args: string[], env: Record<string, string> = {}): Promise<string> {
-  const { stdout } = await exec('git', [...UNGUARDED_GIT, '-C', cwd, ...args], { env: { ...process.env, ...env } })
+  const { stdout } = await exec(gitProgram(), [...unguardedGit(cwd), ...args], {
+    env: gitEnv({ ...process.env, ...env }),
+  })
   return stdout.trim()
 }
 
 /** Lists of a folder with many files are longer than the 1 MB that `git` takes. */
 const LISTS = 256 * 1024 * 1024
 
+/**
+ * `git add --all` of the engine, outside the guard, without the submodules of the index: git looks into each one that it
+ * adds, with the settings of the git folder that its `.git` file names, which an agent can make in its workspace, like
+ * a filter, whose program would run here (the review of 2026-12-11). No setting keeps `add` out of them, unlike the
+ * other commands (`UNGUARDED_GIT`). A submodule whose commit a task changed is added by the agent itself.
+ */
+export async function addAll(cwd: string, env: Record<string, string>): Promise<void> {
+  const submodules = (await gitWith(cwd, ['ls-files', '--stage', '-z'], '', env))
+    .split('\0')
+    .filter((entry) => entry.startsWith('160000 '))
+    .map((entry) => entry.slice(entry.indexOf('\t') + 1))
+  const paths = ['.', ...submodules.map((path) => `:(exclude,literal)${path}`)].map((path) => `${path}\0`).join('')
+  await gitWith(cwd, ['add', '--all', '--pathspec-from-file=-', '--pathspec-file-nul'], paths, env)
+}
+
 /** Git with `input` on its standard input and room for long lists, which it answers as it is. */
 function gitWith(cwd: string, args: string[], input: string, env: Record<string, string> = {}): Promise<string> {
   return new Promise((resolve, reject) => {
-    const command = [...UNGUARDED_GIT, '-C', cwd, ...args]
-    const options = { env: { ...process.env, ...env }, maxBuffer: LISTS }
-    const child = execFile('git', command, options, (error, stdout) => (error ? reject(error) : resolve(stdout)))
+    const command = [...unguardedGit(cwd), ...args]
+    const options = { env: gitEnv({ ...process.env, ...env }), maxBuffer: LISTS }
+    const child = execFile(gitProgram(), command, options, (error, stdout) => (error ? reject(error) : resolve(stdout)))
     // Git may end before it reads, like when it needs nothing: what it answers says how it went.
     child.stdin?.on('error', () => {})
     child.stdin?.end(input)
@@ -87,6 +105,12 @@ export async function currentTree(path: string, index: string, keep = false): Pr
   }
 }
 
+/**
+ * The biggest index of a worktree that is copied, a part at a time: one of a huge repository has some ten megabytes. A
+ * bigger one is made again by git from the files, rather than copied at every turn, like a sparse file of an agent.
+ */
+const INDEX_LIMIT = 256 * 1024 * 1024
+
 async function treeOf(path: string, index: string, keep: boolean): Promise<string> {
   const current = resolve(path, await git(path, ['rev-parse', '--git-path', 'index']))
   const tracked = keep ? await gitWith(path, ['ls-files', '--stage', '-z'], '') : ''
@@ -95,20 +119,22 @@ async function treeOf(path: string, index: string, keep: boolean): Promise<strin
     keep &&
     existsSync(index) &&
     existsSync(seed) &&
-    readFileSync(seed, 'utf8') === digest(tracked) &&
+    readOwn(seed) === digest(tracked) &&
     (await stillThere(path, index, tracked))
   if (!same) {
     rmSync(index, { force: true })
-    if (existsSync(current)) await copyFile(current, index) // only the changed files have to be read again
+    // Only the changed files have to be read again. Only from the file itself and as a new file, never through a link
+    // put in the place of either, and never waiting for a pipe: the agent may write the folder of its worktree.
+    copyOwn(current, index, { limit: INDEX_LIMIT })
   }
   const own = { ...US, GIT_INDEX_FILE: index }
   try {
-    await git(path, ['add', '--all'], own)
+    await addAll(path, own)
     if (keep) await leaveOutIgnored(path, index, tracked)
     const tree = await git(path, ['write-tree'], own)
     // Git builds the tree of a kept index from what it remembers of the last one, which may be cleaned up meanwhile.
     if (same) await gitWith(path, ['ls-tree', '-r', '-t', '--name-only', tree], '')
-    if (keep) writeFileSync(seed, digest(tracked))
+    if (keep) writeOwn(seed, digest(tracked))
     return tree
   } finally {
     if (!keep) rmSync(index, { force: true })
