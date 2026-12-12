@@ -39,7 +39,13 @@ interface Options {
   command?: string[]
   /** The folder of the user's own Antigravity, where its skills and servers are. `~/.gemini` by default. */
   home?: string
+  /** The system, for tests: the one this runs on by default. */
+  platform?: NodeJS.Platform
 }
+
+/** Why the login of Antigravity cannot work in the data guard on Windows (`loginClosedInGuard`). */
+export const WINDOWS_LOGIN_CLOSED =
+  'Antigravity keeps its login in the Credential Manager of Windows, which the data guard keeps closed, so it cannot work in the guard on Windows yet. Use it in a project with Full access, or use another account.'
 
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
@@ -86,6 +92,15 @@ export class AntigravityAdapter implements AgentAdapter {
 
   constructor(options: Options) {
     this.#options = options
+  }
+
+  /**
+   * On Windows Antigravity keeps its login in the Credential Manager, which the data guard keeps closed: a program in it
+   * sees the names there, but cannot read a secret (the probe of 2026-12-12). The Credential Manager also holds the
+   * user's other passwords, so it stays closed, and the login works only without the guard.
+   */
+  loginClosedInGuard(): string | null {
+    return (this.#options.platform ?? process.platform) === 'win32' ? WINDOWS_LOGIN_CLOSED : null
   }
 
   run(input: TurnInput): AgentRun {

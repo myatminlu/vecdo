@@ -15,7 +15,7 @@ import {
   type TurnEvent,
 } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { AntigravityAdapter, AntigravityParser } from '../src/adapters/antigravity.ts'
+import { AntigravityAdapter, AntigravityParser, WINDOWS_LOGIN_CLOSED } from '../src/adapters/antigravity.ts'
 import { ClaudeAdapter, claudeInfo, claudeParser, KEYCHAIN_CLOSED } from '../src/adapters/claude.ts'
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -44,7 +44,8 @@ const OWN_TOOLS = [
 ].join(' ')
 
 /** An engine with stand-ins for the CLIs, and a skill of the user. */
-async function setup() {
+/** `platform`: the system that the adapter of Antigravity believes it runs on, for what differs on Windows. */
+async function setup({ platform }: { platform?: NodeJS.Platform } = {}) {
   const folder = temporaryFolder()
   const guard = vi.fn((command: string[], _writable: string[], _closed?: string[]) => command)
   const userSkills = join(folder, 'skills')
@@ -70,6 +71,7 @@ async function setup() {
       antigravity: new AntigravityAdapter({
         ...{ guard, rootDir: join(folder, 'data/antigravity'), command: fake('antigravity') },
         home: join(folder, 'gemini'), // not the one of this computer
+        ...(platform ? { platform } : {}),
       }),
       echo: echoAdapter(),
     },
@@ -1102,6 +1104,25 @@ test('antigravity: the failures of the start', async () => {
   expect(events.at(-1)?.event).toMatchObject({ type: 'turn.failed', reason: 'auth' })
   expect((await client.request('account.check', { id: accountId })).info?.signedIn).toBe(false)
 })
+
+// On Windows Antigravity keeps its login in the Credential Manager, which the data guard keeps closed: renewing the
+// login outside and trying again never helps there, as the friend's three tries showed. Elsewhere it is renewed.
+test.each([
+  ['win32', { type: 'turn.failed', reason: 'auth', message: WINDOWS_LOGIN_CLOSED }],
+  ['darwin', { type: 'turn.failed', reason: 'auth', message: 'Authentication required' }],
+] as const)(
+  'antigravity on %s: a login that does not work in the guard ends the turn with why',
+  async (platform, end) => {
+    const { account, say } = await setup({ platform })
+    const id = await account('antigravity', 'one')
+    vi.stubEnv('FAKE_LOGIN', 'signed out')
+    onTestFinished(() => void vi.unstubAllEnvs())
+    const ran = await say(id, 'a')
+    expect(ran.end).toMatchObject(end)
+    // Never the notice that the login was renewed outside and the agent goes on.
+    expect(ran.events.filter(({ event }) => event.type === 'notice')).toEqual([])
+  },
+)
 
 test('antigravity: models and limits come from the CLI, and there is one login', async () => {
   const { client, account } = await setup()

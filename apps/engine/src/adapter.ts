@@ -189,6 +189,12 @@ export interface AgentAdapter {
   check(account: Account, keyCommand: string | null): Promise<AccountInfo>
   /** Runs the sign-in of the CLI, which opens the browser. Ends when the user is done. */
   login(account: Account): Promise<void>
+  /**
+   * Why a login of the CLI cannot work in the data guard of this computer at all, so that a turn in the guard that fails
+   * to sign in ends with why, instead of renewing the login outside and trying again, which never helps there. `null`
+   * or not there where it can.
+   */
+  loginClosedInGuard?(): string | null
 }
 
 /**
