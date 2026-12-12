@@ -147,6 +147,13 @@ export interface AgentAdapter {
    * them: the user's own CLI in a terminal reads them too (H2, the review of 2026-12-11).
    */
   userSettings?(): string[]
+  /**
+   * Folders of the CLI in Vecdo's data folder that nothing in the guard may read but the turns of the CLI that each one is
+   * for, which open their own folder in them, like the folders of Antigravity for each workspace: agy keeps its
+   * conversations there, and in the guard, which closes the keychain, also its login. The engine names them when it
+   * starts (`keepPrivate`).
+   */
+  privateFolders?(): string[]
   /** The chats the CLI keeps for a login, as far as it shows them. Only reads. */
   chats?(account: Account): Promise<CliChat[]>
   /** Gets a chat of the CLI ready to be continued by a turn in `cwd`. The chat itself stays where it is. */

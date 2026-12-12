@@ -1,6 +1,7 @@
+import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { EngineClient } from '@vecdo/client'
 import {
@@ -15,11 +16,13 @@ import {
   type TurnEvent,
 } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import type { TurnInput } from '../src/adapter.ts'
 import { AntigravityAdapter, AntigravityParser, WINDOWS_LOGIN_CLOSED } from '../src/adapters/antigravity.ts'
 import { ClaudeAdapter, claudeInfo, claudeParser, KEYCHAIN_CLOSED } from '../src/adapters/claude.ts'
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { macGuard } from '../src/guard.ts'
 import {
   addAccount,
   collect,
@@ -1310,4 +1313,82 @@ test.each(['claude', 'codex', 'antigravity'] as const)(
     await client.request('decision.answer', { id: asked.id, answer: '2 Page' })
     expect((await said).text).toBe('The user answered: 2 Page')
   },
+)
+
+// agy keeps its conversations in a folder of each workspace in Vecdo's data folder, and in the data guard, which keeps it
+// from the keychain, also its login (antigravity-oauth-token). Only the Antigravity of that workspace may read it.
+test.runIf(process.platform === 'darwin')(
+  "only Antigravity's turns in a workspace read its folder of agy, where agy may keep its login",
+  async () => {
+    const { folder, guard, client, account, say, workspace, project } = await setup()
+    const antigravity = await account('antigravity', 'one')
+    const claude = await account('claude', 'one')
+    const codex = await account('codex', 'one')
+    const rootDir = join(folder, 'data/antigravity')
+    const login = join(
+      rootDir,
+      workspace.path.replace(/[^a-zA-Z0-9]/g, '-'),
+      'antigravity-cli',
+      'antigravity-oauth-token',
+    )
+    // What each one opens in the guard, from the adapters themselves.
+    const opens = async (start: () => Promise<unknown>) => {
+      guard.mockClear()
+      await start()
+      return guard.mock.calls.map(([, writable]) => writable)
+    }
+    const [own = []] = await opens(() => say(antigravity, 'a'))
+    mkdirSync(dirname(login), { recursive: true })
+    writeFileSync(login, 'a stand-in of the login')
+    const reads = (writable: string[]) => {
+      const [program = '', ...args] = macGuard(['/bin/cat', login], writable)
+      return spawnSync(program, args, { encoding: 'utf8' })
+    }
+    expect(reads(own).stdout).toBe('a stand-in of the login')
+
+    // Another workspace: the turn of Antigravity there, and its reviewer.
+    const other = await newChat(client)
+    const events = await collect(client, other.chat.id)
+    const [elsewhere = [], reviewer = []] = await opens(async () => {
+      const turn = { id: randomUUID(), chatId: other.chat.id, accountId: antigravity, model: 'any' }
+      await client.request('turn.start', { ...turn, text: 'write new.ts' })
+      await ended(events, 1)
+    })
+    expect(reviewer).not.toContain(other.workspace.path) // it is the reviewer, which may only look
+    // The Decider, which runs like a reviewer in the workspace of the chat, with nothing more to write (decider.ts).
+    const decider: string[][] = []
+    const adapter = new AntigravityAdapter({
+      ...{ rootDir, command: fake('antigravity'), home: join(folder, 'gemini') },
+      guard: (command, writable) => {
+        decider.push(writable)
+        return command
+      },
+    })
+    const [one] = await client.request('account.list', {})
+    const input = {
+      ...{ account: one, model: 'any', effort: null, key: null, session: null, instructions: 'Decide.', text: 'a' },
+      ...{ attachments: [], withoutConversation: '', cwd: other.workspace.path, writable: [], readOnly: true },
+      ...{ unguarded: false, skills: { user: null, project: null, builtin: null, off: [] }, hub: null, direct: [] },
+      useTool: async () => ({ allowed: false, message: 'no' }),
+      ask: async () => '',
+      permit: async () => ({ allowed: false, message: 'no' }),
+      log: () => {},
+    } as unknown as TurnInput
+    for await (const _ of adapter.run(input).events);
+    // The agents of the other CLIs in the same workspace.
+    const others = [...(await opens(() => say(claude, 'a'))), ...(await opens(() => say(codex, 'a')))]
+    // A check of the project, with what runner.ts opens for it: the worktree and its git folder.
+    const check = [workspace.path, join(project.path, '.git')]
+    for (const writable of [elsewhere, reviewer, ...decider, ...others, check]) {
+      expect(writable.length).toBeGreaterThan(0)
+      const read = reads(writable)
+      expect(read.status, writable.join(' ')).not.toBe(0)
+      expect(read.stdout).not.toContain('stand-in')
+    }
+    // Each turn of Antigravity opens only the folder of its own workspace there.
+    for (const writable of [own, elsewhere, reviewer, ...decider]) {
+      expect(writable.filter((path) => path.startsWith(rootDir))).toHaveLength(1)
+    }
+  },
+  60_000,
 )
