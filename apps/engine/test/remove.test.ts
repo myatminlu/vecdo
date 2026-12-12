@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
@@ -12,12 +12,15 @@ import { addAccount, collect, connect, ended, temporaryFolder } from './helpers.
 // server that the user started in it: then nothing goes, the user hears which program holds it, and asking again once it
 // has ended removes all.
 
-/** A project of a folder without git, with Full access, and a task of it whose agent has finished a turn. */
-async function setup() {
+/**
+ * A project of a folder without git, with Full access, and a task of it whose agent has finished a turn. Its engine stops
+ * when the test ends, or before, by `stopped`.
+ */
+async function setup({ stopped = false } = {}) {
   const dataDir = join(temporaryFolder(), 'data')
   const echo = echoAdapter({ delayMs: 0 })
   const engine = await startEngine(dataDir, { echo, claude: echo, codex: echo, antigravity: echo })
-  onTestFinished(() => engine.close())
+  if (!stopped) onTestFinished(() => engine.close())
   const client = await connect(engine)
   await client.request('settings.set', { review: false })
   const accountId = await addAccount(client, 'echo')
@@ -32,7 +35,24 @@ async function setup() {
   await ended(events)
   writeFileSync(join(workspace.path, 'b.txt'), 'b\n')
   const history = join(dataDir, 'folders', `${project.id}.git`)
+  if (stopped) await engine.close()
   return { dataDir, client, folder, project, workspace, history }
+}
+
+/**
+ * A program of the user's own, like a server started in a terminal outside Vecdo, that works in `folder`. Windows holds
+ * the folder for it once it has started in it, which on a busy computer is a while after `spawn`: then its own code runs.
+ */
+async function workingIn(folder: string) {
+  const program = spawn(process.execPath, ['-e', "process.stdout.write('ready'); setInterval(() => {}, 1000)"], {
+    cwd: folder,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  })
+  onTestFinished(() => {
+    program.kill()
+  })
+  await once(program.stdout, 'data')
+  return program
 }
 
 test('a project of a folder without git goes with its tasks and the history Vecdo kept of the folder', async () => {
@@ -49,17 +69,7 @@ test.runIf(process.platform === 'win32')(
   'a program that works in the folder of a task keeps its project and the task as they are, and is named',
   async () => {
     const { client, folder, project, workspace, history } = await setup()
-    // A program of the user's own, like a server started in a terminal outside Vecdo, in the folder of the task.
-    const program = spawn(process.execPath, ['-e', "process.stdout.write('ready'); setInterval(() => {}, 1000)"], {
-      cwd: workspace.path,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    })
-    onTestFinished(() => {
-      program.kill()
-    })
-    // Windows holds the folder for a program once that has started in it, which on a busy computer is a while after
-    // `spawn`: then its own code runs.
-    await once(program.stdout, 'data')
+    const program = await workingIn(workspace.path)
 
     for (const [method, id] of [
       ['project.remove', project.id],
@@ -96,6 +106,54 @@ test.runIf(process.platform === 'win32')(
     expect(existsSync(workspace.path)).toBe(false)
     expect(existsSync(history)).toBe(false)
     expect(readdirSync(folder)).toEqual(['a.txt'])
+  },
+  60_000,
+)
+
+test.runIf(process.platform === 'win32')(
+  'a folder that a remove set aside comes back when the next cannot go, also while the engine removes what an earlier remove left',
+  async () => {
+    // The project of an engine that has stopped, and a folder that a remove of it set aside and could not remove, as a
+    // program still works in it.
+    const { dataDir, project, workspace, history } = await setup({ stopped: true })
+    const leftover = join(dataDir, 'folders', '.leaving-earlier')
+    mkdirSync(leftover)
+    const inLeftover = await workingIn(leftover)
+    // And one in Vecdo's history of the folder of the project, which goes after the folder of its task.
+    const inHistory = await workingIn(history)
+
+    // The engine starts again, and tries to remove the leftover while the program holds it.
+    const echo = echoAdapter({ delayMs: 0 })
+    const engine = await startEngine(dataDir, { echo, claude: echo, codex: echo, antigravity: echo })
+    onTestFinished(() => engine.close())
+    const client = await connect(engine)
+    const removing = client.request('project.remove', { id: project.id }).then(
+      () => null,
+      (error: Error & { code?: string }) => error,
+    )
+    // The folder of the task is set aside, and the remove waits for the history. Meanwhile the program in the leftover
+    // ends, which lets the engine remove it and go on to the other places of its own.
+    const tasks = dirname(workspace.path)
+    const aside = () => readdirSync(tasks).filter((name) => name.startsWith('.leaving-'))
+    await vi.waitFor(() => expect(aside()).toHaveLength(1), { timeout: 4_000, interval: 10 })
+    inLeftover.kill()
+    await vi.waitFor(() => expect(existsSync(leftover)).toBe(false), { timeout: 10_000 })
+
+    const failed = await removing
+    expect(failed?.code).toBe('busy')
+    expect(failed?.message).toContain('Nothing was removed.')
+    // And nothing was: the folder of the task is back, with its files.
+    expect(existsSync(join(workspace.path, 'b.txt')) && readFileSync(join(workspace.path, 'b.txt'), 'utf8')).toBe('b\n')
+    expect(aside()).toEqual([])
+    expect(await client.request('workspace.list', { projectId: project.id })).toEqual([
+      expect.objectContaining({ id: workspace.id }),
+    ])
+
+    inHistory.kill()
+    await once(inHistory, 'exit')
+    expect(await client.request('project.remove', { id: project.id })).toEqual({ kept: [] })
+    expect(existsSync(workspace.path)).toBe(false)
+    expect(existsSync(history)).toBe(false)
   },
   60_000,
 )
