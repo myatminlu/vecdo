@@ -1,6 +1,6 @@
-import { accessSync, constants, readlinkSync, realpathSync, symlinkSync } from 'node:fs'
+import { accessSync, constants, existsSync, readlinkSync, realpathSync, symlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, isAbsolute, join, resolve, sep } from 'node:path'
+import { delimiter, isAbsolute, join, resolve, sep, win32 } from 'node:path'
 import { type ChildProcess, spawn } from './processes.ts'
 import { isAppExecutionAlias, SHELL_OPTIONS } from './windows-helper.ts'
 
@@ -162,6 +162,40 @@ export function systemProgram(name: string): string {
       }
     }) ?? (places[0] as string)
   )
+}
+
+/**
+ * PSModulePath without the folders of modules that a PowerShell 7 puts first for itself, as it takes them out itself for
+ * a Windows PowerShell that it starts: its own modules, beside its pwsh.exe wherever it is installed, also from the
+ * Microsoft Store, which Windows PowerShell cannot load, and its folders for all users and for the user,
+ * `%ProgramFiles%\PowerShell\Modules` and `…\Documents\PowerShell\Modules`. A PowerShell 7 that Vecdo was started from,
+ * like a terminal of it, leaves them first, and a Windows PowerShell started with them has no Get-FileHash. The rest
+ * stays, in its order, like `…\Microsoft SQL Server\150\Tools\PowerShell\Modules`, and a PowerShell 7 puts its own first
+ * again when it starts. `undefined` when nothing is left. A folder on another computer is never looked at, so that one
+ * that does not answer cannot hold up the engine.
+ */
+export function withoutModulesOfPowerShell7(
+  value: string | undefined,
+  {
+    programFiles = process.env.ProgramFiles,
+    profile = process.env.USERPROFILE,
+    isItsHome = (folder: string) => existsSync(win32.join(folder, 'pwsh.exe')),
+  }: { programFiles?: string; profile?: string; isItsHome?: (folder: string) => boolean } = {},
+): string | undefined {
+  const trimmed = (path: string) =>
+    path
+      .trim()
+      .replace(/[\\/]+$/, '')
+      .toLowerCase()
+  const forAll = programFiles ? trimmed(win32.join(programFiles, 'PowerShell', 'Modules')) : null
+  const user = profile ? `${trimmed(profile)}\\` : null
+  const kept = (value ?? '').split(';').filter((entry) => {
+    const folder = trimmed(entry).replaceAll('/', '\\')
+    if (folder === forAll) return false
+    if (user && folder.startsWith(user) && folder.endsWith('\\powershell\\modules')) return false
+    return !(/^[a-z]:\\.*\\modules$/.test(folder) && isItsHome(win32.dirname(entry.trim().replace(/[\\/]+$/, ''))))
+  })
+  return kept.some((entry) => entry.trim()) ? kept.join(';') : undefined
 }
 
 /** Windows PowerShell, which every Windows has, by its whole path. */
