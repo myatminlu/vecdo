@@ -230,6 +230,7 @@ public static class VecdoDialogs {
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+  [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
   static string Read(IntPtr window, bool kind) {
     var text = new StringBuilder(4096);
     if (kind) GetClassName(window, text, text.Capacity); else GetWindowText(window, text, text.Capacity);
@@ -270,8 +271,18 @@ public static class VecdoDialogs {
     }, IntPtr.Zero);
     return found;
   }
-  // Answers a message box with OK, as a click on it does.
-  public static void Ok(long window) { SendMessage(new IntPtr(window), 0x0111, new IntPtr(1), IntPtr.Zero); }
+  // Answers a message box with its OK button, as a click on it does: with the button's own id and handle. A message box
+  // with only OK gives that button the id of Cancel, so that Esc closes it too, and takes no id of OK.
+  public static void Ok(long handle) {
+    var window = new IntPtr(handle);
+    var button = IntPtr.Zero;
+    EnumChildWindows(window, (child, more) => {
+      if (Read(child, true) == "Button" && (button == IntPtr.Zero || Read(child, false) == "OK")) button = child;
+      return true;
+    }, IntPtr.Zero);
+    if (button == IntPtr.Zero) throw new Exception("The message has no button");
+    SendMessage(window, 0x0111, new IntPtr(GetDlgCtrlID(button)), button);
+  }
   // The picture of a window, also when no screen shows it.
   public static void Picture(long handle, string file) {
     var window = new IntPtr(handle);
