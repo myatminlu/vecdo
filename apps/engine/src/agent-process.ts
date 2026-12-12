@@ -1,4 +1,3 @@
-import { type ChildProcessWithoutNullStreams, execFile, spawn } from 'node:child_process'
 import { accessSync, constants } from 'node:fs'
 import type { Socket } from 'node:net'
 import { homedir } from 'node:os'
@@ -6,6 +5,7 @@ import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
 import { cliFolders, isWindows, killTree, startsInHelper, systemProgram } from './platform.ts'
+import { type ChildProcessWithoutNullStreams, execFile, spawn } from './processes.ts'
 import { jobbed } from './windows-helper.ts'
 
 const KILL_AFTER_MS = 3_000

@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { basename, dirname, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -17,6 +16,7 @@ import {
 import type { CliChat } from './adapter.ts'
 import { gitEnv, gitProgram, UNGUARDED_GIT } from './guard.ts'
 import { realPath } from './platform.ts'
+import { execFile } from './processes.ts'
 import type { Adapters } from './runner.ts'
 import type { Store } from './store.ts'
 import type { Workspaces } from './workspaces.ts'

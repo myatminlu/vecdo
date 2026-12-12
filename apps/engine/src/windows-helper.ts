@@ -1,7 +1,7 @@
-import { execFileSync, type SpawnOptions } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { execFileSync, type SpawnOptions } from './processes.ts'
 
 // vecdo-windows.exe (apps/engine/native/windows) does on Windows what Node.js cannot do alone: it runs a program in a
 // job that ends all of it with the helper, keeps secrets in the Credential Manager, and keeps Windows awake.

@@ -1,4 +1,3 @@
-import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
@@ -40,6 +39,7 @@ import {
   writeOwn,
 } from './own-files.ts'
 import { realPath, sshCommand } from './platform.ts'
+import { execFile, spawn } from './processes.ts'
 import type { Store } from './store.ts'
 
 const exec = promisify(execFile)

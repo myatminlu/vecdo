@@ -1,8 +1,8 @@
-import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
+import { spawnSync } from '@vecdo/engine/processes'
 
 /** Opens the editor of the user, or takes the new text from a pipe. */
 export async function editText(before: string, name: string): Promise<string> {

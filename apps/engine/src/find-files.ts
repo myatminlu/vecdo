@@ -1,9 +1,9 @@
-import { execFile } from 'node:child_process'
 import { readdir } from 'node:fs/promises'
 import { posix } from 'node:path'
 import { promisify } from 'node:util'
 import type { FoundPath } from '@vecdo/protocol'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
+import { execFile } from './processes.ts'
 import type { Store } from './store.ts'
 import type { Workspaces } from './workspaces.ts'
 

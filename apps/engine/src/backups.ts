@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, renameSync, rmSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
@@ -7,6 +6,7 @@ import { promisify } from 'node:util'
 import { RequestError } from '@vecdo/protocol'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { copyOwn, readOwn, writeOwn } from './own-files.ts'
+import { execFile } from './processes.ts'
 
 const exec = promisify(execFile)
 
