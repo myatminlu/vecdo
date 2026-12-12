@@ -241,6 +241,11 @@ export class Runner {
   readonly #dataDir: string
   readonly #silenceMs: number
   readonly #running = new Map<string, Running>()
+  /**
+   * The logs of turns until they are written whole, by the id of the turn. A turn ends its log after its last event, and
+   * its last lines can still be on their way to the disk when the user sees that it failed.
+   */
+  readonly #writingLogs = new Map<string, Promise<void>>()
   /** Checks that run now, so that an account is asked only once at a time. */
   readonly #checking = new Map<string, Promise<Account>>()
   /** The sign-ins that run now, which end with the engine: none of them may keep waiting for the browser. */
@@ -444,6 +449,11 @@ export class Runner {
     if (by === 'user') this.#store.noteUse(account, params.model, params.effort ?? null)
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
+    // Also after an error, which closes it.
+    const written = new Promise<void>((resolve) => log.once('close', resolve)).then(() => {
+      this.#writingLogs.delete(turn.id)
+    })
+    this.#writingLogs.set(turn.id, written)
     const token = this.#hub.open(turn, run ? { id: run.id, onlyReads: readOnly } : null)
     // Full access, which the user gave the project: its agent works without the data guard, as in their own terminal.
     const unguarded = this.#store.getProject(task.projectId).access === 'full'
@@ -621,6 +631,18 @@ export class Runner {
       reason: 'other',
       message: `Vecdo could not finish this turn because of an error of its own${why}. What the agent did is kept; send a message to go on.`,
     })
+  }
+
+  /**
+   * Until the log of a turn that has ended is written whole, like for the diagnostics that the user saves right after it
+   * failed, and at most `ms`. Of a turn that still runs, what it has written so far is all there is.
+   */
+  async logWritten(turnId: string, ms = 5_000): Promise<void> {
+    const writing = this.#writingLogs.get(turnId)
+    if (!writing || this.#store.findTurn(turnId)?.status === 'running') return
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([writing, new Promise((resolve) => (timer = setTimeout(resolve, ms)))])
+    clearTimeout(timer)
   }
 
   async close(): Promise<void> {

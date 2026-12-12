@@ -422,7 +422,11 @@ export async function startEngine(
     finder: new FileFinder(store, workspaces),
     // Not before the engine is there, which a client cannot ask before it has started anyway.
     quit: () => (options.quit ? options.quit() : void engine?.close()),
-    diagnostics: (ask: DiagnosticsAsk) => collectDiagnostics({ store, adapters, dataDir, secrets: [token] }, ask),
+    diagnostics: (ask: DiagnosticsAsk) =>
+      collectDiagnostics(
+        { store, adapters, dataDir, secrets: [token], logWritten: (turnId) => runner.logWritten(turnId) },
+        ask,
+      ),
     diagnosticsTask: () => lastTaskOf(store),
   }
   const server = await startServer(parts, token)

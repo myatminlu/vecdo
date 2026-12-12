@@ -52,6 +52,8 @@ export interface DiagnosticsParts {
   dataDir: string
   /** Secrets that the text must not hold, like the token of the engine. */
   secrets: string[]
+  /** Until the log of a turn that has ended is on the disk whole (`Runner.logWritten`). */
+  logWritten?: (turnId: string) => Promise<void>
 }
 
 export interface DiagnosticsAsk {
@@ -70,13 +72,15 @@ export function lastTaskOf(store: Store): { turnId: string; title: string } | nu
 }
 
 export async function collectDiagnostics(
-  { store, adapters, dataDir, secrets }: DiagnosticsParts,
+  { store, adapters, dataDir, secrets, logWritten }: DiagnosticsParts,
   { client, turnId }: DiagnosticsAsk = {},
 ): Promise<{ name: string; text: string }> {
   const now = new Date()
   const accounts = store.listAccounts({ removed: true })
   const who: Who = { people: await gitPeople(), computer: hostname() }
   const turn = turnId === null ? null : turnId ? (store.findTurn(turnId) ?? null) : newestTurn(store)
+  // What the CLI said last, often why it failed, can still be on its way to the log.
+  if (turn) await logWritten?.(turn.id)
   // In what the agents and the CLIs said, also the names of the accounts, which are free text, and the answers of the
   // user to questions about a secret in every chat, which an agent may use again in a later task: also those of tasks
   // that were deleted since, as the notes of the project keep what was decided in them.
