@@ -2614,11 +2614,12 @@ export const methods = {
   /**
    * Installs a CLI, or git on Windows, which has none of its own, with the installer of its maker, as the owner chose on
    * 2026-12-10 for the first launch: the user clicked Install. Signing in stays in the CLI. `ok: false` with the end of
-   * what the installer printed when it did not work.
+   * what the installer printed when it did not work, and in `help` what the user can do then, like the maker's command
+   * to run in PowerShell themselves.
    */
   'agent.install': {
     params: z.object({ what: z.enum(['git', 'claude', 'codex', 'antigravity']) }),
-    result: z.object({ ok: z.boolean(), output: z.string() }),
+    result: z.object({ ok: z.boolean(), output: z.string(), help: z.string().optional() }),
   },
   /** Where git is. `null` when this computer has none, like a new Windows. */
   'git.find': { params: z.object({}), result: z.object({ path: z.string().nullable() }) },

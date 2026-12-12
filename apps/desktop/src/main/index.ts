@@ -96,6 +96,15 @@ const CAPTURE_FILE = process.env.VECDO_CAPTURE_FILE
 /** How long a capture may take in all. */
 const CAPTURE_LIMIT_MS = 60_000
 
+/**
+ * Whether this is Vecdo opened again on Windows while it runs: the one that runs brings its window to the front
+ * (`second-instance` below), and this one leaves at once, before any of the app is set up. With app.exit, which says
+ * nothing to the app: app.quit says before-quit, whose handler needs the app to be ready, and a tester got "A JavaScript
+ * error occurred in the main process" from it on 2026-12-12. A capture runs beside the app of the user.
+ */
+const SECOND = process.platform === 'win32' && !CAPTURE && !app.requestSingleInstanceLock()
+if (SECOND) app.exit(0)
+
 /** The engine, started first when needed. One of another version that runs turns is only restarted with `restart`. */
 async function engine(restart = false): Promise<{ url: string; token: string } | { otherVersion: number | null }> {
   try {
@@ -341,17 +350,18 @@ ipcMain.handle('vecdo:file', (_, type: unknown, data: unknown) => {
   }
   return keepPage(Buffer.from(data, 'base64'), type)
 })
-void app.whenReady().then(() =>
-  protocol.handle(PAGE_SCHEME, (request) => {
-    const kept = pages.get(new URL(request.url).pathname.slice(1))
-    if (kept === undefined) return new Response('This page is no longer here.', { status: 404 })
-    const headers =
-      kept.type === 'text/html'
-        ? { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': PAGE_POLICY }
-        : { 'content-type': kept.type }
-    return new Response(kept.body, { headers })
-  }),
-)
+if (!SECOND)
+  void app.whenReady().then(() =>
+    protocol.handle(PAGE_SCHEME, (request) => {
+      const kept = pages.get(new URL(request.url).pathname.slice(1))
+      if (kept === undefined) return new Response('This page is no longer here.', { status: 404 })
+      const headers =
+        kept.type === 'text/html'
+          ? { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': PAGE_POLICY }
+          : { 'content-type': kept.type }
+      return new Response(kept.body, { headers })
+    }),
+  )
 
 /** The names of the apps that open each kind of file, by the end of the name, each asked once. */
 const openers = new Map<string, Promise<string | null>>()
@@ -564,9 +574,8 @@ function devIcon(): void {
 
 // Windows names the app of a notification by this, which the Start menu entry of its installer carries too. Opening
 // Vecdo again there brings the window of the one that runs, as the Dock does on a Mac.
-if (process.platform === 'win32') {
+if (process.platform === 'win32' && !SECOND) {
   app.setAppUserModelId(process.env.VECDO_BUNDLE_ID || 'org.vecdo.desktop')
-  if (!CAPTURE && !app.requestSingleInstanceLock()) app.quit()
   app.on('second-instance', () => showWindow())
 }
 
@@ -582,18 +591,19 @@ function showWindow(): void {
   window.focus()
 }
 
-void app.whenReady().then(() => {
-  devIcon()
-  if (process.platform === 'win32') {
-    // No menu bar of Electron over the design: the window has all of it, and its keys work without one on Windows.
-    Menu.setApplicationMenu(null)
-    startTray(showWindow)
-  }
-  setUpBrowserSession(`${app.getName()}/${app.getVersion()}`)
-  createWindow()
-  // Not while a screen is captured, which ends at once.
-  if (!CAPTURE) startUpdates()
-})
+if (!SECOND)
+  void app.whenReady().then(() => {
+    devIcon()
+    if (process.platform === 'win32') {
+      // No menu bar of Electron over the design: the window has all of it, and its keys work without one on Windows.
+      Menu.setApplicationMenu(null)
+      startTray(showWindow)
+    }
+    setUpBrowserSession(`${app.getName()}/${app.getVersion()}`)
+    createWindow()
+    // Not while a screen is captured, which ends at once.
+    if (!CAPTURE) startUpdates()
+  })
 app.on('activate', () => {
   const [window] = BrowserWindow.getAllWindows()
   if (window) window.show()
