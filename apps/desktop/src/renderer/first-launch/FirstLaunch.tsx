@@ -39,8 +39,11 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
   const [projects, setProjects] = useState<ProjectChoice[] | null>(null)
   const [askBefore, setAskBefore] = useState<AskBefore>({ push: true, publish: true, branch: false })
   const [showAll, setShowAll] = useState(false)
-  /** The agent that signs in or is installed, "git", or "start". */
-  const [busy, setBusy] = useState<string | null>(null)
+  /**
+   * What signs in or is installed now, each by itself: agents, "git", or "start". Two installs run at once, like those of
+   * Claude Code and Codex, and each row shows its own.
+   */
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
   const [problem, setProblem] = useState<string | null>(null)
   /** Whether git is missing, which only happens on Windows, which has none of its own. */
   const [noGit, setNoGit] = useState(false)
@@ -60,16 +63,23 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
 
   const change = (changed: AgentChoice) =>
     setAgents((all) => all?.map((agent) => (agent.family === changed.family ? changed : agent)) ?? null)
+  const begin = (what: string) => setBusy((now) => new Set(now).add(what))
+  const end = (what: string) =>
+    setBusy((now) => {
+      const left = new Set(now)
+      left.delete(what)
+      return left
+    })
 
   const signInTo = async (agent: AgentChoice) => {
-    setBusy(agent.family)
+    begin(agent.family)
     setProblem(null)
     try {
       change(await signIn(client, agent))
     } catch (error) {
       setProblem(messageOf(error))
     } finally {
-      setBusy(null)
+      end(agent.family)
     }
   }
 
@@ -78,11 +88,14 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
    * again. Windows may ask for the password of an administrator for git.
    */
   const installIt = async (what: 'git' | 'claude' | 'codex' | 'antigravity') => {
-    setBusy(what)
+    begin(what)
     setProblem(null)
     try {
-      const { ok, output } = await client.request('agent.install', { what })
-      if (!ok) setProblem(`It did not install. ${output.split('\n').filter(Boolean).at(-1) ?? ''}`.trim())
+      const { ok, output, help } = await client.request('agent.install', { what })
+      // Its name, as two may install at once, the last line of its installer, and what the user can do then.
+      const name = what === 'git' ? 'Git for Windows' : AGENT_NAMES[what]
+      const last = output.split('\n').filter(Boolean).at(-1)
+      if (!ok) setProblem([`${name} did not install.`, last, help].filter(Boolean).join(' '))
       if (what === 'git') setNoGit((await client.request('git.find', {})).path === null)
       else {
         const found = agentChoices(await client.request('agent.list', {})).find(({ family }) => family === what)
@@ -91,7 +104,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
     } catch (error) {
       setProblem(messageOf(error))
     } finally {
-      setBusy(null)
+      end(what)
     }
   }
 
@@ -113,14 +126,14 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
 
   const start = async () => {
     if (!agents || !projects) return
-    setBusy('start')
+    begin('start')
     setProblem(null)
     try {
       await startUsing(client, { agents, projects, askBefore })
       onDone()
     } catch (error) {
       setProblem(messageOf(error))
-      setBusy(null)
+      end('start')
     }
   }
 
@@ -147,8 +160,12 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
                   <p className={styles.agentName}>Git for Windows</p>
                   <p className={styles.agentDetail}>Not installed</p>
                 </div>
-                <Button look="secondary" onClick={() => void installIt('git')} disabled={busy !== null}>
-                  {busy === 'git' ? 'Installing…' : 'Install'}
+                <Button
+                  look="secondary"
+                  onClick={() => void installIt('git')}
+                  disabled={busy.has('git') || busy.has('start')}
+                >
+                  {busy.has('git') ? 'Installing…' : 'Install'}
                 </Button>
               </div>
             </div>
@@ -164,7 +181,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
             key={agent.family}
             agent={agent}
             first={n === 0}
-            signingIn={busy === agent.family}
+            busy={busy.has(agent.family)}
             onChange={change}
             onSignIn={() => void signInTo(agent)}
             onInstall={installerOf(agent.family)}
@@ -250,7 +267,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
             Your old chats stay where they are. You can change the rest later in Settings.
           </p>
         )}
-        <Button onClick={() => void start()} disabled={!agents || !projects || busy !== null}>
+        <Button onClick={() => void start()} disabled={!agents || !projects || busy.size > 0}>
           Start using Vecdo
         </Button>
       </div>
@@ -273,14 +290,15 @@ function Heading({ title, detail, note }: { title: string; detail?: string; note
 function Agent({
   agent,
   first,
-  signingIn,
+  busy,
   onChange,
   onSignIn,
   onInstall,
 }: {
   agent: AgentChoice
   first: boolean
-  signingIn: boolean
+  /** Whether it signs in or is installed now. */
+  busy: boolean
   onChange: (agent: AgentChoice) => void
   onSignIn: () => void
   /** Installs it with the installer of its maker, on Windows; elsewhere its page says how. */
@@ -319,13 +337,13 @@ function Agent({
           </>
         )}
         {agent.state === 'sign-in' && (
-          <Button look="secondary" onClick={onSignIn} disabled={signingIn}>
-            {signingIn ? 'Signing in…' : 'Sign in'}
+          <Button look="secondary" onClick={onSignIn} disabled={busy}>
+            {busy ? 'Signing in…' : 'Sign in'}
           </Button>
         )}
         {agent.state === 'install' && onInstall && (
-          <Button look="secondary" onClick={onInstall} disabled={signingIn}>
-            {signingIn ? 'Installing…' : 'Install'}
+          <Button look="secondary" onClick={onInstall} disabled={busy}>
+            {busy ? 'Installing…' : 'Install'}
           </Button>
         )}
         {agent.state === 'install' && !onInstall && install && (

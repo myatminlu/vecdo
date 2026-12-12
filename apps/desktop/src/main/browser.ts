@@ -1,4 +1,5 @@
 import {
+  app,
   type BrowserWindow,
   type ContextMenuParams,
   clipboard,
@@ -115,15 +116,23 @@ export function pictureOf(
   return pictureWithTries(take, { tries: nudge ? 8 : 4, pause: 150, wait: 2_000, nudgeAfter: 3, nudge, until })
 }
 
-/** Forgets what the sites of the browser stored: cookies, sign-ins, caches. */
+/**
+ * Forgets what the sites of the browser stored: cookies, sign-ins, caches. Nothing before the app is ready, which has no
+ * storage of the browser to reach then: Electron throws for it.
+ */
 export async function clearBrowsingData(): Promise<void> {
+  if (!app.isReady()) return
   const storage = session.fromPartition(BROWSER_PARTITION)
   await Promise.all([storage.clearStorageData(), storage.clearCache(), storage.clearAuthCache()])
 }
 
-/** Writes the cookies to the disk, like before Vecdo quits, so that a sign-in of the last seconds is kept. */
-export function keepBrowsingData(): Promise<void> {
-  return session.fromPartition(BROWSER_PARTITION).cookies.flushStore()
+/**
+ * Writes the cookies to the disk, like before Vecdo quits, so that a sign-in of the last seconds is kept. Nothing before
+ * the app is ready, like when it quits that early: no page had cookies then, and Electron throws for the storage.
+ */
+export async function keepBrowsingData(): Promise<void> {
+  if (!app.isReady()) return
+  await session.fromPartition(BROWSER_PARTITION).cookies.flushStore()
 }
 
 /**

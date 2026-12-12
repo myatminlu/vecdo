@@ -98,16 +98,30 @@ const fake = await vi.hoisted(async () => {
   return { View }
 })
 
+/** Whether the app is ready, and what reached the storage of the browser: Electron throws for it before ready. */
+const electron = vi.hoisted(() => ({ ready: true, asked: 0, flushed: 0, cleared: 0 }))
 vi.mock('electron', () => ({
+  app: { isReady: () => electron.ready },
   WebContentsView: fake.View,
   clipboard: {},
   Menu: { buildFromTemplate: () => ({ popup() {} }) },
   nativeImage: { createEmpty: () => ({ isEmpty: () => true }) },
-  session: { fromPartition: () => ({}) },
+  session: {
+    fromPartition: () => {
+      electron.asked++
+      if (!electron.ready) throw new TypeError('Session can only be received when app is ready')
+      return {
+        cookies: { flushStore: async () => void electron.flushed++ },
+        clearStorageData: async () => void electron.cleared++,
+        clearCache: async () => {},
+        clearAuthCache: async () => {},
+      }
+    },
+  },
   shell: { openExternal() {} },
 }))
 
-const { Browsers } = await import('../src/main/browser.ts')
+const { Browsers, clearBrowsingData, keepBrowsingData } = await import('../src/main/browser.ts')
 
 const window = {
   contentView: { addChildView() {}, removeChildView() {} },
@@ -138,6 +152,21 @@ function pageOf(tab: string) {
       .map(({ method, params }) => (method === 'Emulation.clearDeviceMetricsOverride' ? 'own size' : params))
   return { view, contents: view.webContents, sizes }
 }
+
+test('before the app is ready the data of the browser is neither kept nor cleared, as when a second Vecdo quits at once', async () => {
+  electron.ready = false
+  try {
+    await expect(keepBrowsingData()).resolves.toBeUndefined()
+    await expect(clearBrowsingData()).resolves.toBeUndefined()
+    expect(electron.asked).toBe(0)
+  } finally {
+    electron.ready = true
+  }
+  // Once it is ready, both reach the storage.
+  await keepBrowsingData()
+  await clearBrowsingData()
+  expect(electron).toMatchObject({ asked: 2, flushed: 1, cleared: 1 })
+})
 
 test('a page of the user alone is never sized: no DevTools protocol for it', async () => {
   browsers.go('mine', 'http://localhost:3000/')

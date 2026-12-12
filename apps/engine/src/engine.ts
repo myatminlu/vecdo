@@ -26,6 +26,7 @@ import { type Awake, GoingOn, systemAwake } from './going-on.ts'
 import { findPrograms, type Guard, hostGuard, keepClosed, keepData, keepPrivate, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
+import { install } from './install.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
@@ -411,6 +412,7 @@ export async function startEngine(
       browser,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
+    install: (params: Params<'agent.install'>) => install(params, { adapters, dataDir }),
     service: options.service ?? noService,
     github,
     finder: new FileFinder(store, workspaces),

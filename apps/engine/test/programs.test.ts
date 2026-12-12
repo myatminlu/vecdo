@@ -75,7 +75,9 @@ const REVIEWED: Record<string, Record<string, string>> = {
     program: 'caffeinate by its whole path, systemd-inhibit or Windows PowerShell by systemProgram, or the helper',
   },
   'guard.ts': { helper: 'the helper of Windows by its whole path' },
-  'install.ts': { file: "winget by foundProgram('winget'), or an installer in PowerShell by powerShell()" },
+  'install.ts': {
+    file: "winget by foundProgram('winget'), or Windows PowerShell by windowsPowerShell() with the script of a maker as a file, or the line of a test",
+  },
   'launch.ts': { node: 'process.execPath, or the Node.js of a test' },
   'processes.ts': { program: 'what its caller gives, which this test looks at where that calls it' },
   'secrets.ts': { helper: 'the helper of Windows by its whole path' },
