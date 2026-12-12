@@ -1,10 +1,6 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-  # For a branch without a pull request, like work on Windows that needs its job: gh workflow run ci.yml --ref <branch>
   workflow_dispatch:
 
 permissions:
@@ -12,17 +8,8 @@ permissions:
 
 jobs:
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        # Intel, because GitHub often has no free Mac with an Apple chip. `pnpm check:all` covers those. Windows is not
-        # a required check of the ruleset, but it stays green like the others, because the Decider merges only when every
-        # check is: a test that cannot run there yet is marked with notOnWindowsYet (apps/engine/test/helpers.ts).
-        os: [macos-15-intel, ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    # Windows took 24 of the 25 minutes on main on 2026-12-11, and a slow Mac of GitHub as long: a check stops only when
-    # something hangs, not because a runner is slow that day.
-    timeout-minutes: 40
+    runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -31,11 +18,13 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The helper of the engine on Windows, which the tests there use. Built in its folder, whose .cargo/config.toml
-      # keeps the telemetry of MXC off.
-      - if: runner.os == 'Windows'
-        working-directory: apps/engine/native/windows
+      - working-directory: apps/engine/native/windows
+        run: cargo build --release --locked
+      # PROBE (never merged): diagnostics.test.ts and merging.test.ts five times, to count how often they fail.
+      - shell: bash
         run: |
-          cargo test --release --locked
-          cargo build --release --locked
-      - run: pnpm check
+          for i in 1 2 3 4 5; do
+            pnpm vitest run apps/engine/test/diagnostics.test.ts apps/engine/test/merging.test.ts > run-$i.txt 2>&1
+            echo "PROBE RUN $i exit $?"
+            sed -E 's/\x1b\[[0-9;]*m//g' run-$i.txt | grep -E "Tests  | FAIL |HookTimeout|AssertionError" | sed "s/^/PROBE RUN $i: /"
+          done
