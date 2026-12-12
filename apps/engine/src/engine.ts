@@ -30,7 +30,7 @@ import { install } from './install.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
-import { systemProgram } from './platform.ts'
+import { systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
 import { execFile } from './processes.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
@@ -144,6 +144,13 @@ export async function startEngine(
   keepUnreadable(...userSecrets)
   // The git that the engine runs itself, by its whole path, found before any agent runs.
   findPrograms()
+  // Every PowerShell that it starts, and the CLIs, checks and terminals that it starts, takes the modules of its own,
+  // also when a terminal of PowerShell 7 started Vecdo and left its modules first.
+  if (process.platform === 'win32') {
+    const modules = withoutModulesOfPowerShell7(process.env.PSModulePath)
+    if (modules === undefined) delete process.env.PSModulePath
+    else process.env.PSModulePath = modules
+  }
   const logDir = join(dataDir, 'logs')
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
   if (!makeOwnFolder(logDir, dataDir, { heal: true })) throw new Error(`${logDir} could not be made`)
