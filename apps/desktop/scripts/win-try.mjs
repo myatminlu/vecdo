@@ -114,6 +114,24 @@ const powershell = join(
   'v1.0',
   'powershell.exe',
 )
+/**
+ * The environment of a PowerShell 7, like this job's steps or a terminal of it, where PSModulePath has its own modules
+ * first: Windows PowerShell cannot load them, and the uninstaller must still end the engine. Set here, so that the test
+ * does not depend on the shell of the job.
+ */
+const fromPowerShell7 = {
+  ...process.env,
+  PSModulePath: [
+    join(process.env.ProgramFiles ?? 'C:\\Program Files', 'PowerShell', '7', 'Modules'),
+    process.env.PSModulePath,
+  ]
+    .filter(Boolean)
+    .join(';'),
+}
+/** That of this test's own Windows PowerShell, which takes its own modules without PSModulePath. */
+const forWindowsPowerShell = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => name.toLowerCase() !== 'psmodulepath'),
+)
 /** The processes of this computer, as Windows lists them. */
 const processes = () =>
   [].concat(
@@ -124,7 +142,7 @@ const processes = () =>
           ...['-NoProfile', '-NonInteractive', '-Command'],
           'Get-CimInstance Win32_Process | Select-Object ProcessId,Name,ExecutablePath | ConvertTo-Json -Compress',
         ],
-        { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+        { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: forWindowsPowerShell },
       ),
     ),
   )
@@ -171,7 +189,7 @@ const electronData = ['Vecdo', 'vecdo'].map((name) => join(process.env.APPDATA ?
 console.log(
   `Vecdo runs (process ${open.pid}) with its engine (process ${enginePid}); now it is uninstalled without questions`,
 )
-execFileSync(uninstallerOf(), ['/S'], { stdio: 'inherit' })
+execFileSync(uninstallerOf(), ['/S'], { stdio: 'inherit', env: fromPowerShell7 })
 await removed('The removal while Vecdo runs')
 for (const [what, pid] of [
   ['Vecdo', open.pid],
@@ -261,7 +279,7 @@ const dialogs = (...args) =>
   execFileSync(
     powershell,
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', dialogsScript, ...args],
-    { encoding: 'utf8' },
+    { encoding: 'utf8', env: forWindowsPowerShell },
   )
 /** Waits for a dialog of the uninstaller other than `answered`, and gives its handle and what it says. */
 async function dialog(what, answered = null) {
@@ -280,7 +298,7 @@ async function dialog(what, answered = null) {
   return found
 }
 // Where its data stays, which the message names: like the folder vecdo in the home folder, here VECDO_HOME.
-spawn(uninstallerOf(), [], { env: { ...process.env, VECDO_HOME: running }, stdio: 'ignore' }).unref()
+spawn(uninstallerOf(), [], { env: { ...fromPowerShell7, VECDO_HOME: running }, stdio: 'ignore' }).unref()
 const asked = await dialog('The question whether to uninstall Vecdo')
 if (!/uninstall/i.test(asked.text))
   throw new Error(`The first message was not the question: ${asked.title}: ${asked.text}`)

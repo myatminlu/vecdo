@@ -6,6 +6,21 @@
 ; the uninstaller of the old version with /S --updated. Its own check of `/S`, as the one-click uninstaller makes itself
 ; silent also when the user started it.
 
+; Before the installer or the uninstaller changes files, electron-builder ends all that runs from the folder of Vecdo,
+; the engine too, when Windows PowerShell can list processes; else it ends only Vecdo.exe by its name, and the engine
+; runs on and keeps its files. A PowerShell 7 that started it, like a terminal of it, leaves PSModulePath pointing at its
+; own modules, which Windows PowerShell cannot load: then it has no Get-ExecutionPolicy, and electron-builder takes it for
+; missing (the uninstall in windows-setup on 2026-12-12). So this is electron-builder's own check, after taking
+; PSModulePath out of the environment, so that each Windows PowerShell it starts takes its own modules.
+!macro customCheckAppRunning
+  System::Call 'kernel32::SetEnvironmentVariableW(w "PSModulePath", p 0)'
+  !insertmacro IS_POWERSHELL_AVAILABLE
+  !insertmacro _CHECK_APP_RUNNING
+!macroend
+; What electron-builder's check needs, which it includes only without customCheckAppRunning.
+!include "getProcessInfo.nsh"
+Var pid
+
 !macro customUnInstall
   Push $0
   Push $1
