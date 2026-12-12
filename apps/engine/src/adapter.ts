@@ -135,10 +135,12 @@ export interface AgentAdapter {
   /** Where the CLI is installed, and its version. `null` when it is not installed. */
   detect?(): Promise<{ path: string; version: string | null } | null>
   /**
-   * The command of its maker that installs the CLI on this computer, `null` where there is none that runs without the
-   * user, like on Linux, where each system installs in its own way.
+   * The address of its maker's script that installs the CLI on this computer, the one of `irm <address> | iex` on its
+   * page, which the engine gets itself and runs as a file (install.ts), and the maker's own servers, the only ones that
+   * the address may lead to. `null` where there is none that runs without the user, like on Linux, where each system
+   * installs in its own way.
    */
-  installer?(): string[] | null
+  installScript?(): { address: string; hosts: string[] } | null
   /** Uses this program as the CLI from now on. `null` looks for it again. */
   useCli?(path: string | null): void
   /**
