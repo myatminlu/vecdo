@@ -73,6 +73,8 @@ function setup({ cancel = true, loginTimeoutMs }: { cancel?: boolean; loginTimeo
       await fetch(back)
     },
   })
+  // And the folders of agy for each workspace, of which a turn opens only its own, as the engine does.
+  keepPrivate(...adapter.privateFolders())
   return { folder, guard, account, adapter, pages, opened }
 }
 
