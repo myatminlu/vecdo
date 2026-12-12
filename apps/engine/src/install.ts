@@ -1,9 +1,9 @@
-import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { type Params, RequestError, type Result } from '@vecdo/protocol'
 import { findPrograms } from './guard.ts'
 import { findOnPath, foundProgram, isWindows, killTree } from './platform.ts'
+import { spawn } from './processes.ts'
 import type { Adapters } from './runner.ts'
 
 // Installing what Vecdo needs, when the user clicks Install on the first launch, as the owner chose on 2026-12-10: the

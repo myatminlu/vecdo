@@ -1,9 +1,9 @@
-import { execFile } from 'node:child_process'
 import { constants, lstatSync, readdirSync } from 'node:fs'
 import { chmod, copyFile, lstat, readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type Guard, NoGuard } from './guard.ts'
 import { readItself } from './own-files.ts'
+import { execFile } from './processes.ts'
 
 // The engine runs outside the data guard, as the user. So when an agent names a path and the engine reads or copies it
 // with its own rights, into a place that agents read, the agent gets what the guard keeps from it, like the key of the

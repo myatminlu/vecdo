@@ -1,11 +1,11 @@
 // First: a build for the test of updates has a data folder of its own.
 import './test-home.ts'
-import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, normalize } from 'node:path'
 import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
+import { execFile, execFileSync } from '@vecdo/engine/processes'
 import { BrowserCommand } from '@vecdo/protocol'
 import {
   app,

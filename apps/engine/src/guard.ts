@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   type Dirent,
@@ -14,6 +13,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { readItself, wayIsClear } from './own-files.ts'
 import { cliFolders, isInside, realPath } from './platform.ts'
+import { execFile } from './processes.ts'
 import { sealClosed } from './windows-helper.ts'
 
 /**

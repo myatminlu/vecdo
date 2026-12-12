@@ -1,4 +1,3 @@
-import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
@@ -7,6 +6,7 @@ import { cleanEnv } from './agent-process.ts'
 import { type Guard, gitEnv, gitProgram, program, unguardedGit } from './guard.ts'
 import { readOwn } from './own-files.ts'
 import { inShell, isWindows, killTree } from './platform.ts'
+import { execFile, spawn } from './processes.ts'
 import { shellStart } from './windows-helper.ts'
 
 /** What a failed check printed last. Enough for the error, not the whole log. */

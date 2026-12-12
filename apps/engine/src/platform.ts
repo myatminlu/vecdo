@@ -1,7 +1,7 @@
-import { type ChildProcess, spawn } from 'node:child_process'
 import { accessSync, constants, readlinkSync, realpathSync, symlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, resolve, sep } from 'node:path'
+import { type ChildProcess, spawn } from './processes.ts'
 
 // What differs between the systems the engine runs on, in one place, so that the rest of the engine reads the same on
 // macOS, Linux and Windows.

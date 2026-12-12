@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { lstat, readdir, statfs } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
@@ -6,6 +5,7 @@ import { promisify } from 'node:util'
 import type { Chat, ProjectStorage, Storage, StorageClean, TaskStorage, Workspace } from '@vecdo/protocol'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { isWindows, systemProgram } from './platform.ts'
+import { execFile } from './processes.ts'
 import type { Store } from './store.ts'
 import { BUILT, type Workspaces } from './workspaces.ts'
 
