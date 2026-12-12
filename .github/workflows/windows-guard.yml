@@ -34,12 +34,25 @@ jobs:
       - working-directory: apps/engine/native/windows
         run: cargo build --release --locked
       # Only for this probe branch (windows-alias-probe.test.ts), never merged: PowerShell from the Microsoft Store, the
-      # friend's exact case, free from the msstore source of winget without an account. No other source.
+      # friend's exact case, free from the msstore source of winget without an account. No other source for PowerShell.
+      # This image has no winget, so winget itself comes first from Microsoft's own module Microsoft.WinGet.Client.
+      - name: winget, for the probe
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser | Out-Null
+          Install-Module Microsoft.WinGet.Client -Repository PSGallery -Force -Scope CurrentUser
+          Repair-WinGetPackageManager -Latest -Force -Verbose
+          Get-AppxPackage Microsoft.DesktopAppInstaller | Select-Object Name, Version, InstallLocation
+          Get-Command winget -ErrorAction SilentlyContinue | Select-Object Source
       - name: PowerShell from the Store, for the probe
         continue-on-error: true
         shell: powershell
         run: |
-          winget install --id 9MZ1SNWT0N5D --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
+          $winget = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'
+          & $winget --version
+          & $winget source list
+          & $winget install --id 9MZ1SNWT0N5D --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity
           Get-AppxPackage *PowerShell* | Select-Object Name, Version, InstallLocation
           Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WindowsApps" | Select-Object -ExpandProperty Name
       # Fails when this image has no guard, instead of skipping its test.
