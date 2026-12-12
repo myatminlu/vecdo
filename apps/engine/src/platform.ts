@@ -94,10 +94,11 @@ const found = new Map<(typeof PROGRAMS)[number], string | null>()
  */
 export function findPrograms(): void {
   process.env.PATH = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).join(delimiter)
-  // PowerShell runs the commands of agents through the helper (`jobbed`), so never its alias of the Microsoft Store:
-  // Windows PowerShell then (`powerShell`). winget runs only outside of it (install.ts), where its alias starts.
+  // One that the helper can start before an App Execution Alias of the Microsoft Store, which is taken only when there is
+  // nothing else, like winget, which runs only outside of it (install.ts). PowerShell never takes one (`powerShell`).
   for (const name of PROGRAMS) {
-    found.set(name, findOnPath(isWindows ? `${name}.exe` : name, name === 'pwsh' ? startsInHelper : undefined))
+    const file = isWindows ? `${name}.exe` : name
+    found.set(name, findOnPath(file, startsInHelper) ?? findOnPath(file))
   }
 }
 
@@ -167,7 +168,9 @@ export const windowsPowerShell = () => systemProgram(join('WindowsPowerShell', '
  * Windows otherwise, also when the newer one is only the App Execution Alias of the Microsoft Store.
  */
 export function powerShell(): string {
-  return foundProgram('pwsh') ?? windowsPowerShell()
+  // The commands of agents run in it through the helper (`jobbed`), which cannot start an alias.
+  const found = foundProgram('pwsh')
+  return found && startsInHelper(found) ? found : windowsPowerShell()
 }
 
 /**
