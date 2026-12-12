@@ -483,17 +483,20 @@ export async function startEngine(
         took.push(`${name}=${Date.now() - at}`)
       }
       if (importing) clearInterval(importing)
-      rmSync(file, { force: true })
-      const shells = terminals.closeAll()
-      automations.close()
+      let shells: Promise<unknown> = Promise.resolve()
+      await step('file', () => rmSync(file, { force: true }))
+      await step('terminals', () => {
+        shells = terminals.closeAll()
+      })
+      await step('automations', () => automations.close())
       await step('decider', () => decider.close())
       await step('runner', () => runner.close())
-      goingOn.close()
+      await step('goingOn', () => goingOn.close())
       await step('server', () => server.close())
       await step('mcp', () => mcp.close())
       await step('hub', () => hub.stop())
       await step('shells', () => shells)
-      store.close()
+      await step('store', () => store.close())
       if (Date.now() - began > 2000) console.log(`[close timing] ${Date.now() - began} ms: ${took.join(' ')}`)
     },
   }
