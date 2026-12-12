@@ -101,11 +101,18 @@ function whereOf(value: string, inContainer: boolean): Where {
  * Where the database is that the client at `index` of a call talks to: by its options and the variables in front of the
  * call, and by what runs it, like docker exec, which runs it in a container here, or ssh, which runs it elsewhere.
  */
-export function clientWhere(words: readonly string[], index: number, env: Record<string, string | undefined>): Where {
+export function clientWhere(
+  words: readonly string[],
+  index: number,
+  env: Record<string, string | undefined>,
+  /** It runs in a container already, like in sh -c of docker compose exec. */
+  inside = false,
+): Where {
   const before = words.slice(0, index).map(programOf)
   if (before.some((word) => OTHER_COMPUTERS.has(word))) return 'elsewhere'
   const engine = before.findIndex((word) => CONTAINER_ENGINES.has(word))
-  const inContainer = engine >= 0 && before.slice(engine + 1).some((word) => word === 'exec' || word === 'run')
+  const inContainer =
+    inside || (engine >= 0 && before.slice(engine + 1).some((word) => word === 'exec' || word === 'run'))
   if (inContainer) {
     // A container engine of another computer, like docker -H ssh://server or a context of it.
     const options = words.slice(engine + 1, index)
@@ -173,6 +180,8 @@ const LIVE = /^(prod|production|live|staging|stage)$/i
  * Where the database is of a tool that changes it by the settings of the project, like prisma, drizzle-kit, rails or
  * artisan: by an address in the command, by the environment it names, and else by the address in the files of the project
  * that it reads, like .env, schema.prisma or config/database.yml. `folder` is where it runs, `root` the folder of the task.
+ * `inContainer`: it runs in a container of this computer, like with docker compose run, where the short name of another
+ * container, like db, is here too.
  */
 export function toolWhere(
   tool: string,
@@ -180,6 +189,7 @@ export function toolWhere(
   env: Record<string, string | undefined>,
   folder: string,
   root: string,
+  inContainer = false,
 ): Where {
   for (const name of ['NODE_ENV', 'RAILS_ENV', 'RACK_ENV', 'APP_ENV', 'MIX_ENV']) {
     if (LIVE.test(env[name] ?? '')) return 'elsewhere'
@@ -187,7 +197,7 @@ export function toolWhere(
   const environment = optionOf(args, ['-e'], ['--env', '--environment'])
   if (environment && LIVE.test(environment)) return 'elsewhere'
   const address = optionOf(args, [], ['--url', '--db-url', '--database-url', '--from-url', '--to-url'])
-  if (address) return whereOf(address, false)
+  if (address) return whereOf(address, inContainer)
   // db push goes to the linked project unless --local, and db reset to the database here unless --linked.
   if (tool === 'supabase') {
     if (args[0] === 'db' && args[1] === 'push') return args.includes('--local') ? 'here' : 'elsewhere'
@@ -199,9 +209,9 @@ export function toolWhere(
   const names = [...files.names, ...ADDRESS_NAMES]
   for (const name of names) {
     const value = env[name] ?? dotEnv(name, folder, root) ?? process.env[name]
-    if (value !== undefined && value !== '') return whereOf(value, false)
+    if (value !== undefined && value !== '') return whereOf(value, inContainer)
   }
-  return files.host === undefined ? 'unknown' : whereOf(files.host, false)
+  return files.host === undefined ? 'unknown' : whereOf(files.host, inContainer)
 }
 
 /** The variables that usually hold the address or the host of the database of a project. */
