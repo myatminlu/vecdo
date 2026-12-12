@@ -36,7 +36,7 @@ jobs:
       # so a step gives only the result of its last line, and a failed test was green before the build.
       - if: runner.os == 'Windows'
         working-directory: apps/engine/native/windows
-        run: cargo test --release --locked
+        run: cargo test --release --locked -- --nocapture
       - if: runner.os == 'Windows'
         working-directory: apps/engine/native/windows
         run: cargo build --release --locked
