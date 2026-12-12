@@ -1,4 +1,4 @@
-import { execFileSync, execSync, spawn } from 'node:child_process'
+import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   existsSync,
@@ -17,15 +17,16 @@ import { basename, dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { findCli } from '../src/agent-process.ts'
 import { copyAsAgent } from '../src/as-agent.ts'
 import { Attachments } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
 import { windowsGuard, windowsHasGuard } from '../src/guard.ts'
-import { realPath } from '../src/platform.ts'
+import { findOnPath, findPrograms, powerShell, realPath, startsInHelper, windowsPowerShell } from '../src/platform.ts'
 import { testCredentials } from '../src/secrets.ts'
 import { SkillInstaller } from '../src/skill-install.ts'
 import type { Store } from '../src/store.ts'
-import { sealClosed, sealPrivate, windowsHelper } from '../src/windows-helper.ts'
+import { isAppExecutionAlias, sealClosed, sealPrivate, windowsHelper } from '../src/windows-helper.ts'
 import { memorySecrets, temporaryFolder } from './helpers.ts'
 
 // vecdo-windows.exe, which CI builds on Windows before the tests. Elsewhere there is none, and these do not run.
@@ -705,3 +706,75 @@ test.runIf(guarded)(
   },
   180_000,
 )
+
+// The App Execution Aliases of the Microsoft Store, like the pwsh.exe of PowerShell from the Store, which a friend had
+// first on PATH: the shell of the agent did not start, "with Windows error 1920". winget is such an alias for the user
+// of a runner where the Store has put it; elsewhere these look only at what is there.
+const WINDOWS_APPS = join(process.env.LOCALAPPDATA ?? '', 'Microsoft', 'WindowsApps')
+const storeAlias = join(WINDOWS_APPS, 'winget.exe')
+const hasAlias = helper !== null && existsSync(storeAlias)
+
+test.runIf(helper !== null)('an App Execution Alias of the Microsoft Store is known by its reparse tag', () => {
+  console.log(`PROBE alias: winget at ${storeAlias} is ${hasAlias ? 'there' : 'not there'}`)
+  expect(isAppExecutionAlias(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe'))).toBe(false)
+  expect(isAppExecutionAlias(join(temporaryFolder(), 'none.exe'))).toBe(false)
+  if (hasAlias) expect(isAppExecutionAlias(storeAlias)).toBe(true)
+})
+
+test.runIf(helper !== null)(
+  'PowerShell and the CLIs of agents are never an App Execution Alias: Windows PowerShell of System32 then',
+  () => {
+    const path = process.env.PATH
+    onTestFinished(() => {
+      process.env.PATH = path
+      findPrograms()
+    })
+    // A PATH with only the aliases of the Store, like the friend's, where the pwsh.exe of the Store came first.
+    process.env.PATH = WINDOWS_APPS
+    findPrograms()
+    expect(powerShell()).toBe(windowsPowerShell())
+    if (hasAlias) {
+      expect(findOnPath('winget.exe')).toBe(storeAlias)
+      expect(findOnPath('winget.exe', startsInHelper)).toBeNull()
+      expect(() => findCli('winget', null, [WINDOWS_APPS])).toThrow('is an app of the Microsoft Store')
+      expect(() => findCli('winget', storeAlias)).toThrow('is an app of the Microsoft Store')
+    }
+  },
+)
+
+test.runIf(guarded && hasAlias)(
+  'in the guard of Windows an App Execution Alias cannot start: Windows error 1920',
+  () => {
+    const guard = windowsGuard(helper as string, join(temporaryFolder(), 'policies'))
+    const [file = '', ...args] = guard([storeAlias, '--version'], [])
+    const inGuard = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 60_000 })
+    // And outside of it, in a job of the helper, as run_outside_guard runs PowerShell.
+    const inJob = spawnSync(helper as string, ['run', '--', storeAlias, '--version'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 60_000,
+    })
+    const said = (run: typeof inGuard) => `exit ${run.status}: ${`${run.stdout}${run.stderr}`.trim()}`
+    console.log(`PROBE alias in the guard: ${said(inGuard)}`)
+    console.log(`PROBE alias in a job of the helper: ${said(inJob)}`)
+    expect(inGuard.status).not.toBe(0)
+    expect(said(inGuard)).toContain('1920')
+  },
+)
+
+// What the agents look for themselves in the guard, like the PowerShell in which Codex runs its commands: from a PATH
+// without the folder of the aliases of the Store, where Windows cannot start them. Like the friend's, it comes first.
+test.runIf(guarded)('in the guard of Windows the PATH has no folder of App Execution Aliases of the Store', () => {
+  const guard = windowsGuard(helper as string, join(temporaryFolder(), 'policies'))
+  const env = { ...process.env, PATH: `${WINDOWS_APPS};${process.env.PATH ?? ''}` }
+  const script =
+    'process.stdout.write(Object.entries(process.env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "")'
+  const [file = '', ...args] = guard([process.execPath, '-e', script], [])
+  const path = execFileSync(file, args, { encoding: 'utf8', windowsHide: true, env })
+  const where = guard([join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'where.exe'), 'pwsh', 'winget'], [])
+  const found = spawnSync(where[0] ?? '', where.slice(1), { encoding: 'utf8', windowsHide: true, env })
+  console.log(`PROBE where pwsh winget in the guard: exit ${found.status}: ${`${found.stdout}${found.stderr}`.trim()}`)
+  expect(path.length).toBeGreaterThan(0)
+  expect(path.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
+  expect(found.stdout.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
+})

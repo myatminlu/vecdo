@@ -27,6 +27,7 @@
 //!     allows.
 
 mod guard;
+mod reparse;
 mod seal;
 
 use std::ffi::{OsStr, OsString};
@@ -77,7 +78,11 @@ fn main() {
         ["secret", "get", name] => secret_get(name),
         ["secret", "set", name] => secret_set(name),
         ["secret", "delete", name] => secret_delete(name),
-        _ => fail("Usage: vecdo-windows run -- <program> [<argument>...] | run --line <command line> | awake | seal closed|private <path>... | secret get|set|delete <name>"),
+        ["reparse-tag", ..] if arguments.len() > 1 => match reparse::print(&arguments[1..]) {
+            Ok(()) => exit(0),
+            Err(why) => fail(&why),
+        },
+        _ => fail("Usage: vecdo-windows run -- <program> [<argument>...] | run --line <command line> | awake | seal closed|private <path>... | secret get|set|delete <name> | reparse-tag <path>..."),
     }
 }
 

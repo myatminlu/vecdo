@@ -2,6 +2,7 @@ import { accessSync, constants, readlinkSync, realpathSync, symlinkSync } from '
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, resolve, sep } from 'node:path'
 import { type ChildProcess, spawn } from './processes.ts'
+import { isAppExecutionAlias, SHELL_OPTIONS } from './windows-helper.ts'
 
 // What differs between the systems the engine runs on, in one place, so that the rest of the engine reads the same on
 // macOS, Linux and Windows.
@@ -47,18 +48,27 @@ export function linkTargetOf(path: string): string {
   return isWindows ? target.replace(/^\\\\\?\\/, '').replace(/\\$/, '') : target
 }
 
-/** The whole path of a program in a folder of `PATH`, `null` when none has it. */
-export function findOnPath(name: string): string | null {
+/**
+ * The whole path of a program in a folder of `PATH`, `null` when none has it. `usable`: whether a program found can be
+ * taken, or else the next folder is looked at.
+ */
+export function findOnPath(name: string, usable: (file: string) => boolean = () => true): string | null {
   for (const folder of (process.env.PATH ?? '').split(delimiter)) {
     if (!folder) continue
     const file = join(folder, name)
     try {
       accessSync(file, constants.X_OK)
-      return file
+      if (usable(file)) return file
     } catch {}
   }
   return null
 }
+
+/**
+ * Whether a program can be started by the helper, in the data guard or in a job (`jobbed`): not an App Execution Alias
+ * of the Microsoft Store, like the pwsh.exe of PowerShell from the Store, which fails there with Windows error 1920.
+ */
+export const startsInHelper = (file: string): boolean => !isAppExecutionAlias(file)
 
 /**
  * The folders where the CLIs of the agents are looked for after PATH (`findCli`), because an app started from the Dock
@@ -84,7 +94,12 @@ const found = new Map<(typeof PROGRAMS)[number], string | null>()
  */
 export function findPrograms(): void {
   process.env.PATH = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).join(delimiter)
-  for (const name of PROGRAMS) found.set(name, findOnPath(isWindows ? `${name}.exe` : name))
+  // One that the helper can start before an App Execution Alias of the Microsoft Store, which is taken only when there is
+  // nothing else, like winget, which runs only outside of it (install.ts). PowerShell never takes one (`powerShell`).
+  for (const name of PROGRAMS) {
+    const file = isWindows ? `${name}.exe` : name
+    found.set(name, findOnPath(file, startsInHelper) ?? findOnPath(file))
+  }
 }
 
 /** The whole path of a program as `findPrograms` found it, `null` when it was not there then. */
@@ -150,10 +165,12 @@ export const windowsPowerShell = () => systemProgram(join('WindowsPowerShell', '
 
 /**
  * PowerShell of this Windows: the newer one when it was there when the engine started (`findPrograms`), the one of
- * Windows otherwise.
+ * Windows otherwise, also when the newer one is only the App Execution Alias of the Microsoft Store.
  */
 export function powerShell(): string {
-  return foundProgram('pwsh') ?? windowsPowerShell()
+  // The commands of agents run in it through the helper (`jobbed`), which cannot start an alias.
+  const found = foundProgram('pwsh')
+  return found && startsInHelper(found) ? found : windowsPowerShell()
 }
 
 /**
@@ -178,11 +195,7 @@ export function inShell(command: string): string[] {
   return isWindows ? [systemProgram('cmd.exe'), '/d', '/s', '/c', `"${command}"`] : ['/bin/sh', '-c', command]
 }
 
-/**
- * What a program started by `inShell` needs: `cmd.exe` reads its line as it is, so Node must not quote it again, and no
- * window of a console opens for it on Windows.
- */
-export const SHELL_OPTIONS = isWindows ? { windowsVerbatimArguments: true, windowsHide: true } : {}
+export { SHELL_OPTIONS }
 
 /**
  * Ends a process and everything it started. On macOS and Linux the process leads a group of its own, started with
