@@ -21,7 +21,7 @@ permissions:
 jobs:
   windows-guard:
     runs-on: windows-11-arm
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -33,7 +33,30 @@ jobs:
       # Rust is on this image. Built in its folder, whose .cargo/config.toml keeps the telemetry of MXC off.
       - working-directory: apps/engine/native/windows
         run: cargo build --release --locked
+      # Only for this probe branch (windows-alias-probe.test.ts), never merged: Windows Terminal, whose wt.exe is an App
+      # Execution Alias of the Store, as the friend's pwsh.exe was. With winget when it is there, else with the kit of its
+      # release on GitHub.
+      - name: Windows Terminal, for the probe
+        continue-on-error: true
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if (Get-Command winget -ErrorAction SilentlyContinue) {
+            winget install --id Microsoft.WindowsTerminal -e --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity
+          }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Microsoft\WindowsApps\wt.exe")) {
+            $release = Invoke-RestMethod -Uri https://api.github.com/repos/microsoft/terminal/releases/latest -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
+            $kit = $release.assets | Where-Object { $_.name -like '*PreinstallKit.zip' } | Select-Object -First 1
+            Invoke-WebRequest -Uri $kit.browser_download_url -OutFile "$env:RUNNER_TEMP\wt.zip"
+            Expand-Archive -Path "$env:RUNNER_TEMP\wt.zip" -DestinationPath "$env:RUNNER_TEMP\wt"
+            $deps = @(Get-ChildItem -Recurse "$env:RUNNER_TEMP\wt" -Filter '*arm64*.appx' | ForEach-Object FullName)
+            $bundle = Get-ChildItem -Recurse "$env:RUNNER_TEMP\wt" -Filter '*.msixbundle' | Select-Object -First 1
+            Add-AppxPackage -Path $bundle.FullName -DependencyPath $deps
+          }
+          Get-AppxPackage *WindowsTerminal* | Select-Object Name, Version
+          Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WindowsApps" | Select-Object -ExpandProperty Name
       # Fails when this image has no guard, instead of skipping its test.
-      - run: pnpm vitest run apps/engine/test/windows-helper.test.ts apps/engine/test/agent-process.test.ts
+      - run: pnpm vitest run apps/engine/test/windows-alias-probe.test.ts
         env:
           VECDO_EXPECT_GUARD: "1"
