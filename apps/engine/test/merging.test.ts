@@ -626,8 +626,12 @@ test('a pull request of someone else, a draft, from a fork, with conflicts or be
   }
 })
 
-test('without a pull request into the main branch it is as without the switch: the agent merges, and it asks', async () => {
-  for (const change of [{ pr: null }, { pr: { baseRefName: 'release/1.2' } }] as Partial<Plan>[]) {
+// One test for each, as a slow computer takes about half a minute for each.
+for (const [name, change] of [
+  ['without a pull request', { pr: null }],
+  ['with a pull request into another branch than main', { pr: { baseRefName: 'release/1.2' } }],
+] as [string, Partial<Plan>][]) {
+  test(`${name} it is as without the switch: the agent merges, and it asks`, async () => {
     const { say, thought, merges, changePlan, events, started } = await setup()
     changePlan(change)
     await say('Build the login API')
@@ -637,8 +641,8 @@ test('without a pull request into the main branch it is as without the switch: t
     expect(merges()).toEqual([])
     await vi.waitFor(() => expect(started()).toHaveLength(2))
     expect(started()[1]?.text).toContain('1. Merge PR #12 into main: yes.')
-  }
-})
+  })
+}
 
 test('what is not pushed or not committed goes to the agent first', async () => {
   const pushed = await setup()
