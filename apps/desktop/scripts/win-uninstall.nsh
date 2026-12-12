@@ -38,8 +38,15 @@ Var pid
     ${If} $2 == ""
       StrCpy $2 "$PROFILE\vecdo"
     ${EndIf}
-    ; Without /SD: the one-click uninstaller is silent by now, and a message box with /SD would not show.
-    ${If} ${FileExists} "$2\*.*"
+    ; Without /SD: the one-click uninstaller is silent by now, and a message box with /SD would not show. It says no more
+    ; than what happened: when something still uses the folder, like a terminal open in it, the folder stays, and it says so.
+    ${If} ${FileExists} "$INSTDIR\*.*"
+      ${If} ${FileExists} "$2\*.*"
+        MessageBox MB_OK|MB_ICONINFORMATION "Vecdo was uninstalled, but some of its files in $INSTDIR were still in use and stay there. Close what uses them, like a terminal open in that folder, then delete the folder yourself.$\r$\n$\r$\nYour project folders and your data in $2 were not touched."
+      ${Else}
+        MessageBox MB_OK|MB_ICONINFORMATION "Vecdo was uninstalled, but some of its files in $INSTDIR were still in use and stay there. Close what uses them, like a terminal open in that folder, then delete the folder yourself.$\r$\n$\r$\nYour project folders were not touched."
+      ${EndIf}
+    ${ElseIf} ${FileExists} "$2\*.*"
       MessageBox MB_OK|MB_ICONINFORMATION "Vecdo was uninstalled.$\r$\n$\r$\nYour project folders were not touched. Vecdo's own data, your tasks, chats and settings, stays in $2. Delete that folder yourself if you no longer want it."
     ${Else}
       MessageBox MB_OK|MB_ICONINFORMATION "Vecdo was uninstalled.$\r$\n$\r$\nYour project folders were not touched."

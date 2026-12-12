@@ -30,14 +30,16 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm win
       # Like a user gets it: installed without questions, its engine started as the app starts it, and removed again,
-      # also while it runs, and as the user removes it, with the message at the end.
+      # also while it runs, and as the user removes it, with the message at the end, also when its folder is in use.
       - run: node apps/desktop/scripts/win-try.mjs
-      # The picture of that message, which only an eye can check, also when a step before failed.
+      # The pictures of its messages at the end, which only an eye can check, also when a step before failed.
       - if: always()
         uses: actions/upload-artifact@v7
         with:
           name: uninstall-message
-          path: apps/desktop/dist/uninstall-message.png
+          path: |
+            apps/desktop/dist/uninstall-message.png
+            apps/desktop/dist/uninstall-held.png
           if-no-files-found: ignore
           retention-days: 14
       - uses: actions/upload-artifact@v7

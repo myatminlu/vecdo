@@ -314,6 +314,45 @@ if (existsSync(vecdo)) throw new Error('The message came before Vecdo was remove
 dialogs('ok', done.handle)
 await removed('The end of the uninstall that the user started')
 if (!existsSync(join(running, 'data.db'))) throw new Error(`The uninstall took the data of Vecdo in ${running}`)
+
+// When something that is not Vecdo still uses its folder, like a terminal open in it, the folder stays: the message at
+// the end says so, and not that all is gone. A program from elsewhere holds it here, by having it as its folder.
+execFileSync(join(dist, setup), ['/S'], { stdio: 'inherit' })
+await until('The installation once more', () => existsSync(vecdo))
+const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600_000)'], {
+  cwd: app,
+  stdio: 'ignore',
+  windowsHide: true,
+})
+try {
+  spawn(uninstallerOf(), [], { env: { ...fromPowerShell7, VECDO_HOME: running }, stdio: 'ignore' }).unref()
+  const question = await dialog('The question whether to uninstall Vecdo, with its folder in use')
+  dialogs('ok', question.handle)
+  const held = await dialog('The message that the folder of Vecdo stays', question.handle)
+  console.log(`With its folder in use it said (${held.title}): ${held.text}`)
+  dialogs('picture', held.handle, join(dist, 'uninstall-held.png'))
+  const said = held.text.toLowerCase()
+  for (const words of [
+    'Vecdo was uninstalled, but some of its files in',
+    app,
+    'were still in use and stay there.',
+    'Close what uses them, like a terminal open in that folder, then delete the folder yourself.',
+    `Your project folders and your data in ${running} were not touched.`,
+  ]) {
+    if (!said.includes(words.toLowerCase())) throw new Error(`The message does not say "${words}": ${held.text}`)
+  }
+  if (existsSync(vecdo)) throw new Error('The message with the folder in use came before Vecdo was removed')
+  if (!existsSync(app)) throw new Error('The message says the folder of Vecdo stays, but it is gone')
+  dialogs('ok', held.handle)
+  await until('The end of the uninstall with its folder in use', () => left().length === 0, 120_000)
+} finally {
+  holder.kill()
+}
+await until('The end of the program that held the folder', () => holder.exitCode !== null || holder.signalCode !== null)
+rmSync(app, { recursive: true, force: true, maxRetries: 5 })
+if (!existsSync(join(running, 'data.db'))) throw new Error(`The uninstall took the data of Vecdo in ${running}`)
 rmSync(dialogsScript, { force: true })
 for (const folder of [home, twice, running]) rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
-console.log('Vecdo was installed, its engine answered, and it was removed again, also as the user removes it')
+console.log(
+  'Vecdo was installed, its engine answered, and it was removed again, also as the user removes it, and with its folder in use',
+)
