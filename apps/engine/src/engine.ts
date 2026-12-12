@@ -471,18 +471,26 @@ export async function startEngine(
   engine = {
     ...info,
     async close() {
+      const began = Date.now()
+      const took: string[] = []
+      const step = async (name: string, work: () => unknown) => {
+        const at = Date.now()
+        await work()
+        took.push(`${name}=${Date.now() - at}`)
+      }
       if (importing) clearInterval(importing)
       rmSync(file, { force: true })
       const shells = terminals.closeAll()
       automations.close()
-      await decider.close()
-      await runner.close()
+      await step('decider', () => decider.close())
+      await step('runner', () => runner.close())
       goingOn.close()
-      await server.close()
-      await mcp.close()
-      await hub.stop()
-      await shells
+      await step('server', () => server.close())
+      await step('mcp', () => mcp.close())
+      await step('hub', () => hub.stop())
+      await step('shells', () => shells)
       store.close()
+      if (Date.now() - began > 2000) console.log(`[close timing] ${Date.now() - began} ms: ${took.join(' ')}`)
     },
   }
   return engine
