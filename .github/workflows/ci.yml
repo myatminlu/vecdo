@@ -34,4 +34,6 @@ jobs:
       # The helper of the engine on Windows, which the tests there use. Built in its folder, whose .cargo/config.toml
       # keeps the telemetry of MXC off.
       # PROBE (never merged): only the installers of the makers, as #223 runs them.
-      - run: pnpm vitest run apps/engine/test/windows-install-probe.test.ts apps/engine/test/install.test.ts
+      # One after the other: the probe watches every powershell.exe of the runner.
+      - run: pnpm vitest run apps/engine/test/install.test.ts
+      - run: pnpm vitest run apps/engine/test/windows-install-probe.test.ts
