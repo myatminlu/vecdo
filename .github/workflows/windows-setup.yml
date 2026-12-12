@@ -8,6 +8,7 @@ on:
     paths:
       - apps/desktop/scripts/win.mjs
       - apps/desktop/scripts/win-try.mjs
+      - apps/desktop/scripts/win-uninstall.nsh
       - docs/brand/app-icon/windows/**
       - .github/workflows/windows-setup.yml
   workflow_dispatch:
@@ -28,8 +29,17 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm win
-      # Like a user gets it: installed without questions, its engine started as the app starts it, and removed again.
+      # Like a user gets it: installed without questions, its engine started as the app starts it, and removed again,
+      # also while it runs, and as the user removes it, with the message at the end.
       - run: node apps/desktop/scripts/win-try.mjs
+      # The picture of that message, which only an eye can check, also when a step before failed.
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: uninstall-message
+          path: apps/desktop/dist/uninstall-message.png
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
           name: Vecdo-Setup-windows-x64

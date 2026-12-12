@@ -1,8 +1,10 @@
 // Tries the installer that `pnpm win` made, as a user would get it, on Windows like the job of CI: it installs Vecdo for
 // this user without questions, starts the engine with the Node.js and from the folder that the app uses, asks it
-// something, stops it, and removes Vecdo again. The engine works in a temporary folder, never in the data of the user.
+// something, stops it, and removes Vecdo again: without questions while Vecdo and its engine run, and as the user does,
+// with the message at the end, whose picture it keeps in dist. The engine works in a temporary folder, never in the data
+// of the user.
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -39,8 +41,8 @@ console.log(`Installed in ${app}`)
 const twice = mkdtempSync(join(tmpdir(), 'vecdo-twice-'))
 const vecdo = join(app, 'Vecdo.exe')
 /** Vecdo as the user starts it, with its data and its engine in a temporary folder, and what it printed. */
-const start = () => {
-  const started = spawn(vecdo, [], { env: { ...process.env, VECDO_HOME: twice }, stdio: ['ignore', 'pipe', 'pipe'] })
+const start = (home = twice) => {
+  const started = spawn(vecdo, [], { env: { ...process.env, VECDO_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] })
   started.said = ''
   const keep = (data) => {
     started.said += data
@@ -101,11 +103,199 @@ try {
 }
 await until('The end of the engine', () => child.exitCode !== null || child.signalCode !== null, 30_000)
 
-// Removed again, also without questions. The uninstaller goes on from a copy of itself, so its end says nothing.
-const uninstaller = readdirSync(app).find((name) => /^Uninstall .+\.exe$/.test(name))
-if (!uninstaller) throw new Error(`There is no uninstaller in ${app}`)
-execFileSync(join(app, uninstaller), ['/S'], { stdio: 'inherit' })
-await until('The removal', () => !existsSync(join(app, 'Vecdo.exe')))
-rmSync(home, { recursive: true, force: true, maxRetries: 5 })
-rmSync(twice, { recursive: true, force: true, maxRetries: 5 })
-console.log('Vecdo was installed, its engine answered, and it was removed again')
+// Removed again without questions while Vecdo and its engine run, as a script would, or the user while Vecdo is open:
+// the uninstaller ends both, and all that runs from its folder, so that no file stays in use, and it removes the whole
+// folder. It goes on from a copy of itself, so its own end says nothing: Vecdo is gone when that copy has ended, with no
+// question or message left open, and nothing of it runs. The data of Vecdo stays (deleteAppDataOnUninstall: false).
+const powershell = join(
+  process.env.SystemRoot ?? 'C:\\Windows',
+  'System32',
+  'WindowsPowerShell',
+  'v1.0',
+  'powershell.exe',
+)
+/** The processes of this computer, as Windows lists them. */
+const processes = () =>
+  [].concat(
+    JSON.parse(
+      execFileSync(
+        powershell,
+        [
+          ...['-NoProfile', '-NonInteractive', '-Command'],
+          'Get-CimInstance Win32_Process | Select-Object ProcessId,Name,ExecutablePath | ConvertTo-Json -Compress',
+        ],
+        { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+      ),
+    ),
+  )
+/** What runs from the folder of Vecdo, and the copies of its uninstaller in the temporary folder (Un_A.exe, Au_.exe). */
+const left = () => {
+  const all = processes()
+  const inApp = all.filter(({ ExecutablePath: path }) => path?.toLowerCase().startsWith(`${app.toLowerCase()}\\`))
+  const uninstalling = all.filter(({ Name: name }) => /^(Un_.|Au_)\.exe$/i.test(name ?? ''))
+  return [...inApp, ...uninstalling].map(
+    ({ ProcessId: pid, ExecutablePath: path, Name: name }) => `${pid} ${path ?? name}`,
+  )
+}
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+/** Waits until Vecdo is gone, and says what is left when it is not. */
+async function removed(what) {
+  try {
+    await until(what, () => !existsSync(app) && left().length === 0, 120_000)
+  } catch (error) {
+    const files = existsSync(app) ? readdirSync(app, { recursive: true }).slice(0, 20) : []
+    throw new Error(
+      `${error.message}. Still running: ${left().join('; ') || 'nothing'}. Files left: ${files.join(', ')}`,
+    )
+  }
+}
+const uninstallerOf = () => {
+  const name = readdirSync(app).find((file) => /^Uninstall .+\.exe$/.test(file))
+  if (!name) throw new Error(`There is no uninstaller in ${app}`)
+  return join(app, name)
+}
+const running = mkdtempSync(join(tmpdir(), 'vecdo-running-'))
+const open = start(running)
+await until('The start of Vecdo', () => existsSync(join(running, 'engine.json')) || open.exitCode !== null, 120_000)
+if (open.exitCode !== null) throw new Error(`Vecdo ended at once with ${open.exitCode}: ${open.said}`)
+const enginePid = JSON.parse(readFileSync(join(running, 'engine.json'), 'utf8')).pid
+/** The folders of Electron's own data of the app, which the uninstaller must leave as they are. */
+const electronData = ['Vecdo', 'vecdo'].map((name) => join(process.env.APPDATA ?? '', name)).filter(existsSync)
+console.log(
+  `Vecdo runs (process ${open.pid}) with its engine (process ${enginePid}); now it is uninstalled without questions`,
+)
+execFileSync(uninstallerOf(), ['/S'], { stdio: 'inherit' })
+await removed('The removal while Vecdo runs')
+for (const [what, pid] of [
+  ['Vecdo', open.pid],
+  ['Its engine', enginePid],
+]) {
+  if (alive(pid)) throw new Error(`${what} (process ${pid}) still runs after the uninstall`)
+}
+if (!existsSync(join(running, 'data.db'))) throw new Error(`The uninstall took the data of Vecdo in ${running}`)
+for (const folder of electronData) {
+  if (!existsSync(folder)) throw new Error(`The uninstall deleted ${folder}, the data of the app`)
+}
+console.log('The uninstaller ended Vecdo and its engine, removed its whole folder, and left its data')
+
+// As the user removes it, from Settings or the Start menu: it asks whether to uninstall Vecdo, and at the end says that
+// it is done, with where the data stays. Both messages are read and answered by their windows; the last one's picture is
+// dist/uninstall-message.png, as only an eye can tell how it looks.
+execFileSync(join(dist, setup), ['/S'], { stdio: 'inherit' })
+await until('The installation again', () => existsSync(vecdo))
+const dialogsScript = join(tmpdir(), `vecdo-dialogs-${process.pid}.ps1`)
+writeFileSync(
+  dialogsScript,
+  `param([string]$Action, [string]$Handle, [string]$File)
+$ErrorActionPreference = 'Stop'
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class VecdoDialogs {
+  public delegate bool EnumProc(IntPtr window, IntPtr data);
+  [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc each, IntPtr data);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumProc each, IntPtr data);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int most);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int most);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+  [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+  static string Read(IntPtr window, bool kind) {
+    var text = new StringBuilder(4096);
+    if (kind) GetClassName(window, text, text.Capacity); else GetWindowText(window, text, text.Capacity);
+    return text.ToString();
+  }
+  // The dialogs that show: the handle, the title and the texts in each.
+  public static List<string[]> Open() {
+    var found = new List<string[]>();
+    EnumWindows((window, data) => {
+      if (IsWindowVisible(window) && Read(window, true) == "#32770") {
+        var texts = new List<string> { window.ToInt64().ToString(), Read(window, false) };
+        EnumChildWindows(window, (child, more) => {
+          if (Read(child, true) == "Static" && Read(child, false).Length > 0) texts.Add(Read(child, false));
+          return true;
+        }, IntPtr.Zero);
+        found.Add(texts.ToArray());
+      }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+  // Answers a message box with OK, as a click on it does.
+  public static void Ok(long window) { SendMessage(new IntPtr(window), 0x0111, new IntPtr(1), IntPtr.Zero); }
+  // The picture of a window, also when no screen shows it.
+  public static void Picture(long handle, string file) {
+    var window = new IntPtr(handle);
+    Rect rect;
+    GetWindowRect(window, out rect);
+    using (var bitmap = new System.Drawing.Bitmap(rect.Right - rect.Left, rect.Bottom - rect.Top)) {
+      using (var graphics = System.Drawing.Graphics.FromImage(bitmap)) {
+        var dc = graphics.GetHdc();
+        PrintWindow(window, dc, 2);
+        graphics.ReleaseHdc(dc);
+      }
+      bitmap.Save(file, System.Drawing.Imaging.ImageFormat.Png);
+    }
+  }
+}
+'@
+switch ($Action) {
+  'list' { foreach ($dialog in [VecdoDialogs]::Open()) { ConvertTo-Json -Compress -InputObject @($dialog) } }
+  'ok' { [VecdoDialogs]::Ok([long]$Handle) }
+  'picture' { [VecdoDialogs]::Picture([long]$Handle, $File) }
+}
+`,
+)
+const dialogs = (...args) =>
+  execFileSync(
+    powershell,
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', dialogsScript, ...args],
+    { encoding: 'utf8' },
+  )
+/** Waits for a dialog of the uninstaller other than `answered`, and gives its handle and what it says. */
+async function dialog(what, answered = null) {
+  let found
+  await until(
+    what,
+    () => {
+      for (const line of dialogs('list').split(/\r?\n/).filter(Boolean)) {
+        const [handle, title, ...texts] = JSON.parse(line)
+        if (/Vecdo/.test(title) && handle !== answered) found = { handle, title, text: texts.join('\n') }
+      }
+      return found !== undefined
+    },
+    60_000,
+  )
+  return found
+}
+// Where its data stays, which the message names: like the folder vecdo in the home folder, here VECDO_HOME.
+spawn(uninstallerOf(), [], { env: { ...process.env, VECDO_HOME: running }, stdio: 'ignore' }).unref()
+const asked = await dialog('The question whether to uninstall Vecdo')
+if (!/uninstall/i.test(asked.text))
+  throw new Error(`The first message was not the question: ${asked.title}: ${asked.text}`)
+console.log(`It asked: ${asked.text}`)
+dialogs('ok', asked.handle)
+const done = await dialog('The message that Vecdo was uninstalled', asked.handle)
+console.log(`At the end it said (${done.title}): ${done.text}`)
+dialogs('picture', done.handle, join(dist, 'uninstall-message.png'))
+for (const words of ['Vecdo was uninstalled.', 'Your project folders were not touched.', running]) {
+  if (!done.text.includes(words)) throw new Error(`The message at the end does not say "${words}": ${done.text}`)
+}
+if (existsSync(vecdo)) throw new Error('The message came before Vecdo was removed')
+dialogs('ok', done.handle)
+await removed('The end of the uninstall that the user started')
+if (!existsSync(join(running, 'data.db'))) throw new Error(`The uninstall took the data of Vecdo in ${running}`)
+rmSync(dialogsScript, { force: true })
+for (const folder of [home, twice, running]) rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
+console.log('Vecdo was installed, its engine answered, and it was removed again, also as the user removes it')
