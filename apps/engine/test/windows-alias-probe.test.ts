@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import { findCli } from '../src/agent-process.ts'
@@ -27,8 +27,10 @@ const said = (result: ReturnType<typeof run>) =>
 test.runIf(guarded)(
   'PROBE 1920: the alias of Windows Terminal is known by its tag, cannot start in the guard, and leaves the PATH',
   () => {
-    console.log(`PROBE wt.exe alias at ${wt}: ${existsSync(wt) ? 'there' : 'not there'}`)
-    expect(existsSync(wt)).toBe(true)
+    // existsSync follows the alias, which Node cannot open, so it says false for one that is there; lstat does not.
+    const there = lstatSync(wt, { throwIfNoEntry: false }) !== undefined
+    console.log(`PROBE wt.exe alias at ${wt}: lstat ${there ? 'there' : 'not there'}, existsSync ${existsSync(wt)}`)
+    expect(there).toBe(true)
 
     const tag = run([helper as string, 'reparse-tag', wt])
     console.log(`PROBE reparse-tag of wt.exe: ${said(tag)}`)
