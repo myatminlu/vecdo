@@ -1,8 +1,10 @@
 //! Which programs hold a folder, so that the engine can name them when the folder cannot go: `holders <folder>`. Windows
 //! moves or removes no folder while a program works in it, its current folder is in it, or has one of its files open.
 //! One line of JSON for each such program: `{"pid":…,"name":"node.exe","path":"C:\\…\\node.exe"}`, `path` when Windows
-//! says it. Only reads: it ends nothing, and a program that it may not look into, like one of another user, it leaves
-//! out unless the Restart Manager of Windows names it for a file.
+//! says it. Only reads: it ends nothing. It reads where a program works from the memory of that program only for one of
+//! the same user in the same session, which is not protected nor one of the programs of Windows that keep its logins
+//! (`Me::checked`), as reading the memory of any program is what tools that steal passwords do, and virus scanners stop
+//! a program that does it. The others it names only when the Restart Manager of Windows names them for a file.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsString, c_void};
@@ -14,20 +16,28 @@ use std::ptr::{null, null_mut};
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation, ProcessWow64Information};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, FALSE, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+use windows_sys::Win32::Security::{GetLengthSid, GetTokenInformation, IsValidSid, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::RestartManager::{
     CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources, RmStartSession,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_VM_READ, QueryFullProcessImageNameW,
+    GetCurrentProcess, GetCurrentProcessId, GetProcessInformation, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_PROTECTION_LEVEL_INFORMATION, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    PROTECTION_LEVEL_NONE, ProcessProtectionLevelInfo, QueryFullProcessImageNameW,
 };
 
 /// At most this many files of the folder go to the Restart Manager, which looks at every one: a folder with
 /// node_modules has hundreds of thousands. The programs that work in the folder are found without it.
 const MOST_FILES: usize = 4000;
+
+/// The programs of Windows whose memory is never read, whoever runs them: those that keep the logins and the sessions,
+/// and the virus scanner of Windows. None of them works in a folder of a task.
+const NEVER_READ: [&str; 7] =
+    ["lsass.exe", "csrss.exe", "smss.exe", "wininit.exe", "winlogon.exe", "services.exe", "msmpeng.exe"];
 
 /// PROCESS_BASIC_INFORMATION, of which only the address of the PEB is read.
 #[repr(C)]
@@ -50,13 +60,15 @@ pub fn print(folder: &OsString) -> Result<(), String> {
     let folder = Path::new(folder);
     let inside = Inside::new(folder);
     let own = unsafe { GetCurrentProcessId() };
+    // Without knowing who it runs as, it reads the memory of no program.
+    let me = Me::now();
     let mut holders: BTreeMap<u32, Holder> = BTreeMap::new();
     for (pid, exe) in processes()? {
         if pid == own || pid == 0 || pid == 4 {
             continue;
         }
         let path = image_of(pid);
-        let works = current_folder_of(pid).is_some_and(|cwd| inside.has(&cwd));
+        let works = me.as_ref().and_then(|me| current_folder_of(me, pid)).is_some_and(|cwd| inside.has(&cwd));
         let runs = path.as_deref().is_some_and(|image| inside.has(Path::new(image)));
         if works || runs {
             holders.insert(pid, Holder { name: exe, path });
@@ -159,16 +171,99 @@ impl Drop for Opened {
 
 /// The whole path of the program of a process.
 fn image_of(pid: u32) -> Option<String> {
-    let process = Opened::new(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    image_path(&Opened::new(pid, PROCESS_QUERY_LIMITED_INFORMATION)?)
+}
+
+fn image_path(process: &Opened) -> Option<String> {
     let mut buffer = vec![0u16; 32768];
     let mut size = buffer.len() as u32;
     let done = unsafe { QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut size) };
     (done != FALSE).then(|| String::from_utf16_lossy(&buffer[..size as usize]))
 }
 
+/// Who the helper runs as: its session and its user.
+struct Me {
+    session: u32,
+    /// The SID of the user, as its bytes.
+    user: Vec<u8>,
+}
+
+impl Me {
+    fn now() -> Option<Self> {
+        let mut session = 0u32;
+        if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) } == FALSE {
+            return None;
+        }
+        // The handle of GetCurrentProcess stands for this process, and needs no closing.
+        Some(Self { session, user: user_of(unsafe { GetCurrentProcess() })? })
+    }
+
+    /// A process whose memory may be read: one of the same session and the same user, like the user's own terminal or
+    /// server, which is not protected nor one of NEVER_READ. All of it is found out with the least right to a process
+    /// that Windows has, as the Task Manager does. The process stays opened with it while its memory is read, so that
+    /// its id stays its own meanwhile, and no process of someone else can get it.
+    fn checked(&self, pid: u32) -> Option<Opened> {
+        if pid == 0 || pid == 4 {
+            return None;
+        }
+        let mut session = 0u32;
+        if unsafe { ProcessIdToSessionId(pid, &mut session) } == FALSE || session != self.session {
+            return None;
+        }
+        let process = Opened::new(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let path = image_path(&process)?;
+        let name = Path::new(&path).file_name()?.to_string_lossy().into_owned();
+        if NEVER_READ.iter().any(|never| name.eq_ignore_ascii_case(never)) || is_protected(&process) {
+            return None;
+        }
+        (user_of(process.0)? == self.user).then_some(process)
+    }
+}
+
+/// Whether Windows protects a process, like a virus scanner or a part of Windows itself. Also when it does not say.
+fn is_protected(process: &Opened) -> bool {
+    let mut level: PROCESS_PROTECTION_LEVEL_INFORMATION = unsafe { zeroed() };
+    let done = unsafe {
+        GetProcessInformation(
+            process.0,
+            ProcessProtectionLevelInfo,
+            &mut level as *mut PROCESS_PROTECTION_LEVEL_INFORMATION as *mut c_void,
+            size_of::<PROCESS_PROTECTION_LEVEL_INFORMATION>() as u32,
+        )
+    };
+    done == FALSE || level.ProtectionLevel != PROTECTION_LEVEL_NONE
+}
+
+/// The SID of the user that a process runs as, from its token, which only its owner and the administrators may open.
+fn user_of(process: HANDLE) -> Option<Vec<u8>> {
+    let mut token: HANDLE = null_mut();
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == FALSE {
+        return None;
+    }
+    let token = Opened(token);
+    let mut needed = 0u32;
+    unsafe { GetTokenInformation(token.0, TokenUser, null_mut(), 0, &mut needed) };
+    if needed == 0 {
+        return None;
+    }
+    // In u64s, for the alignment of TOKEN_USER and its pointer.
+    let mut buffer = vec![0u64; (needed as usize).div_ceil(size_of::<u64>())];
+    let size = (buffer.len() * size_of::<u64>()) as u32;
+    if unsafe { GetTokenInformation(token.0, TokenUser, buffer.as_mut_ptr() as *mut c_void, size, &mut needed) } == FALSE {
+        return None;
+    }
+    let sid = unsafe { (*(buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
+    if sid.is_null() || unsafe { IsValidSid(sid) } == FALSE {
+        return None;
+    }
+    let length = unsafe { GetLengthSid(sid) } as usize;
+    Some(unsafe { std::slice::from_raw_parts(sid as *const u8, length) }.to_vec())
+}
+
 /// The current folder of a process, from its process parameters, as Windows keeps them for it: of a 32-bit program those
-/// of its 32-bit half, which is where it changes folders.
-fn current_folder_of(pid: u32) -> Option<PathBuf> {
+/// of its 32-bit half, which is where it changes folders. Only of a process that `Me::checked` allows.
+fn current_folder_of(me: &Me, pid: u32) -> Option<PathBuf> {
+    let _checked = me.checked(pid)?;
     let process = Opened::new(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
     let mut peb32: usize = 0;
     let status = unsafe {
@@ -311,7 +406,8 @@ mod tests {
             .spawn()
             .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(500));
-        let cwd = current_folder_of(program.id());
+        let me = Me::now().expect("who the test runs as");
+        let cwd = current_folder_of(&me, program.id());
         // Compared while the folder is there, as Vecdo does.
         let inside = Inside::new(&folder);
         let elsewhere = Inside::new(&std::env::temp_dir().join("vecdo-holders-elsewhere"));
@@ -323,6 +419,54 @@ mod tests {
         let (held_here, held_elsewhere) = held.unwrap();
         assert!(held_here, "{} is not in {}", cwd.display(), folder.display());
         assert!(!held_elsewhere);
+    }
+
+    fn system_program(name: &str) -> PathBuf {
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        Path::new(&system).join("System32").join(name)
+    }
+
+    /// The session and the user of each process by its id, as tasklist tells them, which reads the memory of no process:
+    /// another way to know them than `Me::checked`.
+    fn listed() -> BTreeMap<u32, (u32, String)> {
+        let output = Command::new(system_program("tasklist.exe")).args(["/V", "/FO", "CSV", "/NH"]).output().unwrap();
+        // "Image Name","PID","Session Name","Session#","Mem Usage","Status","User Name","CPU Time","Window Title"
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| {
+                let fields: Vec<&str> = line.trim().trim_matches('"').split("\",\"").collect();
+                let pid = fields.get(1)?.parse().ok()?;
+                Some((pid, (fields.get(3)?.parse().ok()?, fields.get(6)?.to_lowercase())))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_programs_of_the_same_user_in_the_same_session_are_read() {
+        let me = Me::now().expect("who the test runs as");
+        let all = processes().unwrap();
+        let read: Vec<(u32, String)> = all.iter().filter(|(pid, _)| me.checked(*pid).is_some()).cloned().collect();
+        // The test itself is one that may be read.
+        assert!(read.iter().any(|(pid, _)| *pid == std::process::id()), "{read:?}");
+        // Those of Windows that keep its logins are always there, and never read.
+        for never in ["lsass.exe", "services.exe", "wininit.exe", "smss.exe", "csrss.exe"] {
+            assert!(all.iter().any(|(_, exe)| exe.eq_ignore_ascii_case(never)), "{never} is not there");
+        }
+        let never: Vec<_> =
+            read.iter().filter(|(_, exe)| NEVER_READ.iter().any(|name| exe.eq_ignore_ascii_case(name))).collect();
+        assert!(never.is_empty(), "{never:?}");
+        // Each one that is read runs in the session of the test and as its user, as tasklist says too.
+        let output = Command::new(system_program("whoami.exe")).output().unwrap();
+        let user = String::from_utf8_lossy(&output.stdout).trim().to_lowercase();
+        let listed = listed();
+        let others = listed.values().filter(|(session, them)| *session != me.session || *them != user).count();
+        println!("{} of {} processes are read; {others} of another user or session are there", read.len(), all.len());
+        for (pid, exe) in &read {
+            // One that ended meanwhile tasklist does not know.
+            let Some((session, them)) = listed.get(pid) else { continue };
+            assert_eq!(*session, me.session, "{exe} ({pid}) runs in another session");
+            assert_eq!(*them, user, "{exe} ({pid}) runs as another user");
+        }
     }
 
     #[test]
