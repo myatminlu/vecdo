@@ -1,7 +1,7 @@
-import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { promisify } from 'node:util'
 import { RequestError } from '@vecdo/protocol'
+import { execFile, spawn } from './processes.ts'
 import { windowsHelper } from './windows-helper.ts'
 
 const exec = promisify(execFile)

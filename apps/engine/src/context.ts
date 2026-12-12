@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -18,6 +17,7 @@ import { computerPlace, instructions, type Notes, type Rules } from './instructi
 import { withoutSecrets } from './masking.ts'
 import { makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import { linkFolder, linkTargetOf, samePath } from './platform.ts'
+import { execFile } from './processes.ts'
 import { addedIn, brief, conversation, decisionLog, progress, taskList } from './reports.ts'
 import type { Store } from './store.ts'
 

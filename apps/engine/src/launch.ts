@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process'
 import { mkdirSync, openSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -7,6 +6,7 @@ import { EngineClient } from '@vecdo/client'
 import { EngineInfo, RequestError } from '@vecdo/protocol'
 import { codeOf } from './code.ts'
 import { dataDir } from './data-dir.ts'
+import { spawn } from './processes.ts'
 
 // How the clients on this computer, the terminal command and the desktop app, find the engine or start it. Several
 // clients share one engine.

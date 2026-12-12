@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { arch, cpus, homedir, hostname, release, totalmem, userInfo, version } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +6,7 @@ import { type Account, type Decision, FAMILY_NAMES, type Family, type Turn } fro
 import { codeOf } from './code.ts'
 import { gitProgram, windowsGuardState } from './guard.ts'
 import { isPlaceholder, lineUpTo, looksLikeCode, unspacedAt, withoutSecrets } from './masking.ts'
+import { execFile } from './processes.ts'
 import type { Adapters } from './runner.ts'
 import type { Store } from './store.ts'
 import { windowsHelper } from './windows-helper.ts'
