@@ -2,12 +2,47 @@ import { execFileSync, type SpawnOptions } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { SHELL_OPTIONS } from './platform.ts'
 
 // vecdo-windows.exe (apps/engine/native/windows) does on Windows what Node.js cannot do alone: it runs a program in a
 // job that ends all of it with the helper, keeps secrets in the Credential Manager, and keeps Windows awake.
 
 const NAME = 'vecdo-windows.exe'
+
+/**
+ * What a program started by `inShell` of platform.ts needs: `cmd.exe` reads its line as it is, so Node must not quote it
+ * again, and no window of a console opens for it on Windows. Here, as platform.ts uses this module.
+ */
+export const SHELL_OPTIONS = process.platform === 'win32' ? { windowsVerbatimArguments: true, windowsHide: true } : {}
+
+/** IO_REPARSE_TAG_APPEXECLINK, the reparse tag of an App Execution Alias of the Microsoft Store. */
+const APPEXECLINK = 0x8000001b
+const aliases = new Map<string, boolean>()
+
+/**
+ * Whether a program is an App Execution Alias of the Microsoft Store, like pwsh.exe of PowerShell from the Store or
+ * winget.exe in %LOCALAPPDATA%\Microsoft\WindowsApps: by its reparse tag, which the helper reads without following
+ * it, not by its folder. Only CreateProcess of a normal process starts one; in the data guard it fails with Windows
+ * error 1920 (ERROR_CANT_ACCESS_FILE). Never off Windows and without the helper, as then nothing guards a program.
+ */
+export function isAppExecutionAlias(path: string, helper = windowsHelper()): boolean {
+  if (process.platform !== 'win32' || !helper) return false
+  let alias = aliases.get(path)
+  if (alias === undefined) {
+    try {
+      const tag = execFileSync(helper, ['reparse-tag', path], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 10_000,
+        windowsHide: true,
+      })
+      alias = Number.parseInt(tag.trim(), 16) === APPEXECLINK
+    } catch {
+      alias = false // like a program that is not there, which then fails as it always did
+    }
+    aliases.set(path, alias)
+  }
+  return alias
+}
 
 /**
  * Where the helper is: `VECDO_WINDOWS_HELPER`, next to the Node.js of the app, or built in this repository by cargo.
