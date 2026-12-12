@@ -1469,3 +1469,29 @@ test('a pair in JSON within JSON takes no time, however many fields follow its n
   // Nothing of it is a secret, so it stays.
   expect(hide(printed)).toBe(printed)
 })
+
+test('the diagnostics say which files of secrets of the CLIs the guard closes and what a CLI says of its login, never what is in them', async () => {
+  const folder = temporaryFolder()
+  const dataDir = join(folder, 'data')
+  const echo = echoAdapter()
+  const missing = join(homedir(), '.vecdo-test-not-there', 'plugin-secrets.json')
+  const there = join(folder, 'plugin-secrets.json')
+  writeFileSync(there, 'the-plugin-secret')
+  const antigravity: AgentAdapter = {
+    ...echo,
+    userSecrets: () => [missing, there],
+    diagnose: () => ['login file antigravity-oauth-token is there, 2 bytes'],
+  }
+  const adapters = { echo, claude: echo, codex: echo, antigravity }
+  const engine = await startEngine(dataDir, adapters, { secrets: memorySecrets(), guard: (command) => command })
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  await addAccount(client, 'antigravity')
+  const { text } = await client.request('diagnostics.collect', {})
+  // Paths in the home folder are shown from ~, also the temporary folder of Windows, which is in it.
+  const shown = (path: string) => (path.startsWith(homedir()) ? `~${path.slice(homedir().length)}` : path)
+  expect(text).toContain(`closed to every agent: ${shown(missing)}, not there`)
+  expect(text).toContain(`closed to every agent: ${shown(there)}, there`)
+  expect(text).toContain('== Logins\naccount 1: login file antigravity-oauth-token is there, 2 bytes')
+  expect(text).not.toContain('the-plugin-secret')
+})

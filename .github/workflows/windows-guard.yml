@@ -12,6 +12,10 @@ on:
       - apps/engine/src/attachments.ts
       - apps/engine/src/windows-helper.ts
       - apps/engine/test/windows-helper.test.ts
+      - apps/engine/src/adapters/antigravity.ts
+      - apps/engine/src/runner.ts
+      - apps/engine/src/engine.ts
+      - apps/engine/test/windows-antigravity.test.ts
       - .github/workflows/windows-guard.yml
   workflow_dispatch:
 
@@ -33,7 +37,12 @@ jobs:
       # Rust is on this image. Built in its folder, whose .cargo/config.toml keeps the telemetry of MXC off.
       - working-directory: apps/engine/native/windows
         run: cargo build --release --locked
+      # Antigravity's own agy, from Google's installer, for windows-antigravity.test.ts, which never signs in.
+      - shell: powershell
+        run: irm https://antigravity.google/cli/install.ps1 | iex
       # Fails when this image has no guard, instead of skipping its test.
-      - run: pnpm vitest run apps/engine/test/windows-helper.test.ts apps/engine/test/agent-process.test.ts
+      - run: >-
+          pnpm vitest run apps/engine/test/windows-helper.test.ts apps/engine/test/agent-process.test.ts
+          apps/engine/test/windows-antigravity.test.ts
         env:
           VECDO_EXPECT_GUARD: "1"

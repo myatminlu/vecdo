@@ -135,6 +135,9 @@ export async function startEngine(
   // Nor makes or changes what the user's own CLIs would run later, like their settings with hooks, in a turn of any
   // account (H2).
   keepClosed(...Object.values(adapters).flatMap((adapter) => adapter.userSettings?.() ?? []))
+  // Nor the secrets that a CLI keeps for the user in a file, like the plugin secrets of Antigravity on Windows.
+  const userSecrets = Object.values(adapters).flatMap((adapter) => adapter.userSecrets?.() ?? [])
+  keepUnreadable(...userSecrets)
   // The git that the engine runs itself, by its whole path, found before any agent runs.
   findPrograms()
   const logDir = join(dataDir, 'logs')
@@ -151,8 +154,34 @@ export async function startEngine(
     join(dataDir, 'guard'),
   ].filter((path) => existsSync(path))
   sealClosed(closedSecrets)
+  // Those of the user's CLIs too, which are not Vecdo's own: one that cannot be marked never keeps Vecdo from starting.
+  try {
+    sealClosed(userSecrets.filter((path) => existsSync(path)))
+  } catch (error) {
+    console.error('A file of secrets of a CLI could not be marked closed', error)
+  }
   sealPrivate([accountsDir])
   const store = new Store(join(dataDir, 'data.db'))
+  /**
+   * The folder of a login that Vecdo keeps for the CLI's one account (`ownLoginFolder`), like that of Antigravity on
+   * Windows, which the guard keeps from the agents of every other account: `null` where the CLI keeps it itself.
+   */
+  const ownFolderOf = (account: Pick<Account, 'id' | 'family'>): string | null => {
+    if (!adapters[account.family].ownLoginFolder) return null
+    const folder = join(accountsDir, account.id)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    sealPrivate([folder])
+    return folder
+  }
+  // Also for an account that was added before its CLI kept the login there, once: it signs in again there, and is not
+  // signed in until then, so that it never looks usable and fails only in a task.
+  for (const account of store.listAccounts()) {
+    if (account.kind !== 'login' || account.home || account.removedAt) continue
+    const folder = ownFolderOf(account)
+    if (!folder) continue
+    store.moveAccount(account.id, folder)
+    if (account.info) store.saveAccountInfo(account.id, { ...account.info, signedIn: false })
+  }
   // The programs the user has chosen for the agents, now and whenever they change.
   const useClis = ({ cliPaths }: Settings) => {
     for (const family of Family.options) adapters[family].useCli?.(cliPaths[family] ?? null)
@@ -284,7 +313,7 @@ export async function startEngine(
     }
     if (adapters[account.family].hasOneLogin) {
       const other = store.listAccounts().find((a) => a.family === account.family && a.id !== account.id)
-      if (!other) return store.addAccount({ ...account, home: null })
+      if (!other) return store.addAccount({ ...account, home: ownFolderOf(account) })
       const name = FAMILY_NAMES[account.family]
       throw new RequestError('invalid', `${name} has one login for this computer, and that is "${other.label}" already`)
     }

@@ -251,8 +251,8 @@ export class ClaudeAdapter implements AgentAdapter {
     return claudeInfo(answers.get('initialize'), answers.get('get_usage'), answers.get('get_settings'))
   }
 
-  async login(account: Account): Promise<void> {
-    await runLogin([...this.#command(), 'auth', 'login'], env(account))
+  async login(account: Account, signal?: AbortSignal): Promise<void> {
+    await runLogin([...this.#command(), 'auth', 'login'], env(account), signal)
   }
 
   /**

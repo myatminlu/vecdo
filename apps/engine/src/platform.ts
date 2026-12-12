@@ -102,6 +102,10 @@ export function findPrograms(): void {
   }
 }
 
+/** What `findPrograms` found for each program, for the diagnostics: its whole path, `null` when it was not there. */
+export const foundPrograms = (): [name: string, path: string | null][] =>
+  PROGRAMS.map((name) => [name, foundProgram(name)])
+
 /** The whole path of a program as `findPrograms` found it, `null` when it was not there then. */
 export function foundProgram(name: (typeof PROGRAMS)[number]): string | null {
   if (!found.has(name)) findPrograms()

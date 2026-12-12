@@ -154,8 +154,8 @@ export class CodexAdapter implements AgentAdapter {
     }
   }
 
-  async login(account: Account): Promise<void> {
-    await runLogin([...this.#cli(), 'login'], env(account))
+  async login(account: Account, signal?: AbortSignal): Promise<void> {
+    await runLogin([...this.#cli(), 'login'], env(account), signal)
   }
 
   /** The skills of the login. Those that Codex brings itself, in `.system`, every login has. */

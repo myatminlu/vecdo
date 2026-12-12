@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
 import { cliFolders, isWindows, killTree, startsInHelper, systemProgram } from './platform.ts'
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from './processes.ts'
-import { jobbed } from './windows-helper.ts'
+import { jobbed, noteStartFailure } from './windows-helper.ts'
 
 const KILL_AFTER_MS = 3_000
 const LOGIN_TIMEOUT_MS = 5 * 60_000
@@ -66,7 +66,10 @@ export class AgentProcess {
     this.lines = createInterface({ input: child.stdout })
     this.#closed = new Promise((resolve) => child.on('close', () => resolve()))
     child.on('error', (error) => (this.stderr = error.message))
-    child.stderr.on('data', (data) => (this.stderr = (this.stderr + data).slice(-STDERR_TAIL)))
+    child.stderr.on('data', (data) => {
+      this.stderr = (this.stderr + data).slice(-STDERR_TAIL)
+      noteStartFailure(String(data)) // for the diagnostics, when Windows did not start a program
+    })
     child.stdin.on('error', () => {}) // the CLI can end while we write to it, `lines` reports that
     if (child.pid === undefined) return
 

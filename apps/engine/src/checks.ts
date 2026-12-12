@@ -7,7 +7,7 @@ import { type Guard, gitEnv, gitProgram, program, unguardedGit } from './guard.t
 import { readOwn } from './own-files.ts'
 import { inShell, isWindows, killTree } from './platform.ts'
 import { execFile, spawn } from './processes.ts'
-import { shellStart } from './windows-helper.ts'
+import { noteStartFailure, shellStart } from './windows-helper.ts'
 
 /** What a failed check printed last. Enough for the error, not the whole log. */
 const OUTPUT_LENGTH = 6_000
@@ -156,7 +156,10 @@ export function runCheck(
     output = (output + data).slice(-OUTPUT_LENGTH)
   }
   child.stdout.on('data', keep)
-  child.stderr.on('data', keep)
+  child.stderr.on('data', (data: Buffer) => {
+    keep(data)
+    noteStartFailure(String(data)) // for the diagnostics, when Windows did not start a program
+  })
   // The whole group, so that nothing the check started keeps running.
   const kill = () => {
     for (const [signalName, after] of [
