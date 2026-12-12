@@ -1,6 +1,7 @@
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { EngineClient } from '@vecdo/client'
 import {
@@ -15,11 +16,13 @@ import {
   type TurnEvent,
 } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import type { TurnInput } from '../src/adapter.ts'
 import { AntigravityAdapter, AntigravityParser } from '../src/adapters/antigravity.ts'
 import { ClaudeAdapter, claudeInfo, claudeParser, KEYCHAIN_CLOSED } from '../src/adapters/claude.ts'
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { macGuard } from '../src/guard.ts'
 import {
   addAccount,
   collect,
@@ -1230,3 +1233,106 @@ test('numbers of a context window that are no numbers of tokens are left out', (
     { type: 'turn.finished' },
   ])
 })
+
+// agy keeps its conversations in a folder of each workspace in Vecdo's data folder, and in the data guard, which keeps it
+// from the keychain, also its login (antigravity-oauth-token). Only the Antigravity of that workspace may read it.
+test.runIf(process.platform === 'darwin')(
+  "only Antigravity's turns in a workspace read its folder of agy, where agy may keep its login",
+  async () => {
+    const { folder, guard, client, account, say, workspace, project } = await setup()
+    const antigravity = await account('antigravity', 'one')
+    const claude = await account('claude', 'one')
+    const codex = await account('codex', 'one')
+    const rootDir = join(folder, 'data/antigravity')
+    const login = join(
+      rootDir,
+      workspace.path.replace(/[^a-zA-Z0-9]/g, '-'),
+      'antigravity-cli',
+      'antigravity-oauth-token',
+    )
+    // What each CLI opened in the guard, from the adapters themselves.
+    const opened = (cli: string) =>
+      guard.mock.calls.filter(([command]) => command.some((arg) => arg.endsWith(`${cli}.mjs`))).map(([, w]) => w)
+    await say(antigravity, 'a')
+    const [own = []] = opened('antigravity')
+    mkdirSync(dirname(login), { recursive: true })
+    writeFileSync(login, 'a stand-in of the login')
+    guard.mockClear()
+
+    // At once, each in a chat of its own: Antigravity in another workspace, which has a reviewer there, and Claude and
+    // Codex in the same workspace.
+    const turn = async (chatId: string, accountId: string, text: string) => {
+      const events = await collect(client, chatId)
+      await client.request('turn.start', { id: randomUUID(), chatId, accountId, model: 'any', text })
+      await ended(events, 1, 120_000)
+    }
+    const chatIn = async (workspaceId: string) =>
+      (await client.request('chat.create', { id: randomUUID(), workspaceId, title: 'Test' })).id
+    const other = await newChat(client)
+    await Promise.all([
+      turn(other.chat.id, antigravity, 'write new.ts'),
+      turn(await chatIn(workspace.id), claude, 'a'),
+      turn(await chatIn(workspace.id), codex, 'a'),
+    ])
+    const elsewhere = opened('antigravity').filter((writable) => writable.includes(other.workspace.path))
+    const reviewer = opened('antigravity').filter((writable) => !writable.includes(other.workspace.path))
+    expect([elsewhere.length, reviewer.length]).toEqual([1, 1])
+    // The Decider, which runs like a reviewer in the workspace of the chat, with nothing more to write (decider.ts).
+    const decider: string[][] = []
+    const adapter = new AntigravityAdapter({
+      ...{ rootDir, command: fake('antigravity'), home: join(folder, 'gemini') },
+      guard: (command, writable) => {
+        decider.push(writable)
+        return command
+      },
+    })
+    const [one] = await client.request('account.list', {})
+    const input = {
+      ...{ account: one, model: 'any', effort: null, key: null, session: null, instructions: 'Decide.', text: 'a' },
+      ...{ attachments: [], withoutConversation: '', cwd: other.workspace.path, writable: [], readOnly: true },
+      ...{ unguarded: false, skills: { user: null, project: null, builtin: null, off: [] }, hub: null, direct: [] },
+      useTool: async () => ({ allowed: false, message: 'no' }),
+      ask: async () => '',
+      permit: async () => ({ allowed: false, message: 'no' }),
+      log: () => {},
+    } as unknown as TurnInput
+    for await (const _ of adapter.run(input).events);
+    // A check of the project, with what runner.ts opens for it: the worktree and its git folder.
+    const check = [workspace.path, join(project.path, '.git')]
+
+    // One guarded read for each different set of folders, all at once.
+    const others = [...elsewhere, ...reviewer, ...decider, ...opened('claude'), ...opened('codex'), check]
+    const sets = [own, ...others].filter((set, at, all) => all.findIndex((one) => one.join() === set.join()) === at)
+    const reads = await Promise.all(
+      sets.map(async (writable) => {
+        const [program = '', ...args] = macGuard(['/bin/cat', login], writable)
+        return { writable, ...(await ran(program, args)) }
+      }),
+    )
+    for (const { writable, status, stdout } of reads) {
+      const mine = writable === own
+      expect(status === 0, writable.join(' ')).toBe(mine)
+      expect(stdout.includes('stand-in'), writable.join(' ')).toBe(mine)
+    }
+    expect(reads.filter(({ writable }) => writable === own)).toHaveLength(1)
+    expect(new Set(others.map((set) => set.join()))).not.toContain(own.join())
+    // Each turn of Antigravity opens only the folder of its own workspace there.
+    for (const writable of [own, ...elsewhere, ...reviewer, ...decider]) {
+      expect(writable.filter((path) => path.startsWith(rootDir))).toHaveLength(1)
+    }
+  },
+  // Six roles with a turn each: the Intel runners of CI take seconds for one.
+  180_000,
+)
+
+/** How a program ended and what it wrote, without waiting for it in this thread. */
+function ran(program: string, args: string[]): Promise<{ status: number | null; stdout: string }> {
+  return new Promise((done) => {
+    const child = spawn(program, args, { stdio: ['ignore', 'pipe', 'ignore'] })
+    let stdout = ''
+    child.stdout.on('data', (data: Buffer) => {
+      stdout += data
+    })
+    child.on('close', (status) => done({ status, stdout }))
+  })
+}

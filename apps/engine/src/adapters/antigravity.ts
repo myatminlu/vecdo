@@ -171,6 +171,14 @@ export class AntigravityAdapter implements AgentAdapter {
     return ANTIGRAVITY_SETTINGS.map((name) => join(this.#home(), name))
   }
 
+  /**
+   * The folders of all workspaces (`rootDir`), with the conversations of agy and the login file that it writes there when
+   * the guard keeps it from the keychain: a turn opens only the folder of its own workspace.
+   */
+  privateFolders(): string[] {
+    return [this.#options.rootDir]
+  }
+
   /** The servers in the settings of the user's own Antigravity, which has one login for the whole computer. */
   async mcpServers(): Promise<CliServer[]> {
     const settings = readJson(join(this.#home(), 'config', 'mcp_config.json'))
