@@ -163,14 +163,14 @@ const alive = (pid) => {
     return false
   }
 }
-/** Waits until Vecdo is gone, and says what is left when it is not. */
-async function removed(what) {
+/** Waits until Vecdo is gone, and says what is left when it is not, with `explain` when it is given. */
+async function removed(what, explain = () => '') {
   try {
     await until(what, () => !existsSync(app) && left().length === 0, 120_000)
   } catch (error) {
     const files = existsSync(app) ? readdirSync(app, { recursive: true }).slice(0, 20) : []
     throw new Error(
-      `${error.message}. Still running: ${left().join('; ') || 'nothing'}. Files left: ${files.join(', ')}`,
+      `${error.message}. Still running: ${left().join('; ') || 'nothing'}. Files left: ${files.join(', ')}${explain()}`,
     )
   }
 }
@@ -229,6 +229,7 @@ public static class VecdoDialogs {
   [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
   static string Read(IntPtr window, bool kind) {
     var text = new StringBuilder(4096);
     if (kind) GetClassName(window, text, text.Capacity); else GetWindowText(window, text, text.Capacity);
@@ -245,6 +246,25 @@ public static class VecdoDialogs {
           return true;
         }, IntPtr.Zero);
         found.Add(texts.ToArray());
+      }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+  // Every window of a process, shown or not: its handle, kind, title, and the texts in it.
+  public static List<string> Of(uint process) {
+    var found = new List<string>();
+    EnumWindows((window, data) => {
+      uint owner;
+      GetWindowThreadProcessId(window, out owner);
+      if (owner == process) {
+        var texts = new List<string>();
+        EnumChildWindows(window, (child, more) => {
+          if (Read(child, false).Length > 0) texts.Add(Read(child, true) + ": " + Read(child, false));
+          return true;
+        }, IntPtr.Zero);
+        found.Add(window.ToInt64() + " " + Read(window, true) + " '" + Read(window, false) + "' " +
+          (IsWindowVisible(window) ? "shown" : "hidden") + (texts.Count > 0 ? " [" + string.Join(" | ", texts) + "]" : ""));
       }
       return true;
     }, IntPtr.Zero);
@@ -272,6 +292,7 @@ switch ($Action) {
   'list' { foreach ($dialog in [VecdoDialogs]::Open()) { ConvertTo-Json -Compress -InputObject @($dialog) } }
   'ok' { [VecdoDialogs]::Ok([long]$Handle) }
   'picture' { [VecdoDialogs]::Picture([long]$Handle, $File) }
+  'windows' { [VecdoDialogs]::Of([uint32]$Handle) }
 }
 `,
 )
@@ -281,6 +302,23 @@ const dialogs = (...args) =>
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', dialogsScript, ...args],
     { encoding: 'utf8', env: forWindowsPowerShell },
   )
+/** The windows of the copies of the uninstaller that still run, shown or not: what they wait for, when they do not end. */
+const uninstallersWindows = () =>
+  processes()
+    .filter(({ Name: name }) => /^(Un_.|Au_)\.exe$/i.test(name ?? ''))
+    .map(({ ProcessId: pid }) => {
+      const windows = dialogs('windows', String(pid)).trim().split(/\r?\n/).filter(Boolean)
+      return `. Windows of ${pid}: ${windows.join('; ') || 'none'}`
+    })
+    .join('')
+/** Waits until a dialog that was answered has gone. */
+async function closed(answered, what) {
+  try {
+    await until(what, () => !dialogs('list').includes(`"${answered.handle}"`), 30_000)
+  } catch (error) {
+    throw new Error(`${error.message}${uninstallersWindows()}`)
+  }
+}
 /** Waits for a dialog of the uninstaller other than `answered`, and gives its handle and what it says. */
 async function dialog(what, answered = null) {
   let found
@@ -312,7 +350,8 @@ for (const words of ['Vecdo was uninstalled.', 'Your project folders were not to
 }
 if (existsSync(vecdo)) throw new Error('The message came before Vecdo was removed')
 dialogs('ok', done.handle)
-await removed('The end of the uninstall that the user started')
+await closed(done, 'The message at the end closing after OK')
+await removed('The end of the uninstall that the user started', uninstallersWindows)
 if (!existsSync(join(running, 'data.db'))) throw new Error(`The uninstall took the data of Vecdo in ${running}`)
 
 // When something that is not Vecdo still uses its folder, like a terminal open in it, the folder stays: the message at
@@ -344,7 +383,12 @@ try {
   if (existsSync(vecdo)) throw new Error('The message with the folder in use came before Vecdo was removed')
   if (!existsSync(app)) throw new Error('The message says the folder of Vecdo stays, but it is gone')
   dialogs('ok', held.handle)
-  await until('The end of the uninstall with its folder in use', () => left().length === 0, 120_000)
+  await closed(held, 'The message with the folder in use closing after OK')
+  try {
+    await until('The end of the uninstall with its folder in use', () => left().length === 0, 120_000)
+  } catch (error) {
+    throw new Error(`${error.message}. Still running: ${left().join('; ')}${uninstallersWindows()}`)
+  }
 } finally {
   holder.kill()
 }
