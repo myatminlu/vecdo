@@ -20,6 +20,11 @@ windows-sys = { version = "0.101", features = [
   "Win32_System_Console",
   "Win32_Storage_FileSystem",
   "Win32_System_WindowsProgramming",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_RestartManager",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Wdk_System_Threading",
 ] }
 
 # Microsoft Execution Containers, the data guard on Windows 11 24H2 and later (guard.rs). Built without its telemetry:

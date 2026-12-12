@@ -382,14 +382,18 @@ export async function startEngine(
   const token = randomBytes(32).toString('base64url')
   const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
   const terminals = new Terminals(store, options.terminals)
-  // The shells of a task end before its folders go. A deleted task takes its notes and the files of its chats along.
-  workspaces.useLeaving(async (workspace, deleted) => {
-    await terminals.closeTask(workspace.id)
-    if (!deleted) return
-    attachments.forget(store.attachmentsOf(workspace.id))
-    context.forgetTask(workspace.id)
-    for (const turn of store.listTurns(workspace.id)) rmSync(join(logDir, `${turn.id}.jsonl`), { force: true })
-  })
+  // The shells of a task end before its folders go. A deleted task takes its notes and the files of its chats along,
+  // once its folders have gone.
+  workspaces.useLeaving(
+    (workspace) => terminals.closeTask(workspace.id),
+    (workspace) => {
+      attachments.forget(store.attachmentsOf(workspace.id))
+      context.forgetTask(workspace.id)
+      for (const turn of store.listTurns(workspace.id)) rmSync(join(logDir, `${turn.id}.jsonl`), { force: true })
+    },
+  )
+  // What a remove left when the engine stopped meanwhile, or a folder that could not go at once.
+  void workspaces.removeLeftovers()
   const storage = new StorageOfData(dataDir, store, workspaces, { unusedMs: options.unusedMs })
   let engine: Engine | null = null
   const parts = {
