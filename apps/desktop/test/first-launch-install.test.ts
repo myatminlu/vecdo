@@ -115,3 +115,39 @@ test('two installs run at once, each row shows its own, and one that ends leaves
     'Codex did not install. Checksum verification failed The antivirus of this computer may have stopped it. You can install Codex yourself: run  irm https://chatgpt.com/codex/install.ps1 | iex  in PowerShell.',
   )
 })
+
+test('what went wrong with a row stays under it while another row installs, until that row is started again', async () => {
+  const { client, end } = engine()
+  const { holder, button } = await firstLaunch(client)
+  /** What shows under the row of a CLI as what went wrong with it, `null` for nothing. */
+  const problemOf = (name: string) => {
+    const title = [...holder.querySelectorAll(`.${styles.agentName}`)].find((p) => p.textContent === name)
+    return title?.closest(`.${styles.agent}`)?.querySelector('[role="alert"]')?.textContent ?? null
+  }
+  const claude =
+    'Claude Code did not install. Blocked The antivirus of this computer may have stopped it. You can install Claude Code yourself: run  irm https://claude.ai/install.ps1 | iex  in PowerShell.'
+  const codex = 'Codex did not install. Checksum verification failed'
+
+  // A fails, like the tester's Claude Code that the antivirus stopped: its row says why, and how to install it yourself.
+  await button('Claude Code').click()
+  await end('claude', {
+    ok: false,
+    output: 'Downloading Claude Code\nBlocked',
+    help: 'The antivirus of this computer may have stopped it. You can install Claude Code yourself: run  irm https://claude.ai/install.ps1 | iex  in PowerShell.',
+  })
+  expect(problemOf('Claude Code')).toBe(claude)
+  expect(problemOf('Codex')).toBeNull()
+
+  // B is started: A's text stays, while B installs and when B fails too, each under its own row.
+  await button('Codex').click()
+  expect(problemOf('Claude Code')).toBe(claude)
+  expect(problemOf('Codex')).toBeNull()
+  await end('codex', { ok: false, output: 'Checksum verification failed' })
+  expect(problemOf('Claude Code')).toBe(claude)
+  expect(problemOf('Codex')).toBe(codex)
+
+  // A is started again: only its own text goes.
+  await button('Claude Code').click()
+  expect(problemOf('Claude Code')).toBeNull()
+  expect(problemOf('Codex')).toBe(codex)
+})
