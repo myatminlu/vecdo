@@ -293,7 +293,10 @@ export class Decider {
     this.#closed = true
     for (const job of this.#thinking.values()) job.run?.stop()
     for (const merge of this.#merges.values()) merge.stop.abort('Vecdo stopped before it merged.')
+    const at = Date.now()
+    const jobs = this.#jobs.size
     await Promise.allSettled([...this.#jobs])
+    if (Date.now() - at > 2000) console.log(`[close timing] decider: ${jobs} jobs in ${Date.now() - at} ms`)
   }
 
   /**

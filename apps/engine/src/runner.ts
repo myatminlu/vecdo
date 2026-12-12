@@ -649,12 +649,18 @@ export class Runner {
     this.#closing = true
     for (const signIn of this.#signingIn.keys()) signIn.abort()
     for (const title of this.#titling) title.run?.stop()
+    const at = Date.now()
+    const turns = this.#running.size
+    const sizes = `checking=${this.#checking.size} titling=${this.#titling.size} signingIn=${this.#signingIn.size}`
     await Promise.all([...this.#running.keys()].map((id) => this.stop(id, 'engine')))
+    const stopped = Date.now() - at
     await Promise.allSettled([
       ...this.#checking.values(),
       ...[...this.#titling].map(({ done }) => done),
       ...this.#signingIn.values(),
     ])
+    if (Date.now() - at > 2000)
+      console.log(`[close timing] runner: ${turns} turns stopped in ${stopped} ms, then ${sizes} in ${Date.now() - at - stopped} ms`)
   }
 
   /**
