@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Account, AgentEvent } from '@vecdo/protocol'
@@ -6,7 +6,7 @@ import { expect, onTestFinished, test } from 'vitest'
 import type { TurnInput } from '../src/adapter.ts'
 import { AntigravityAdapter, FILE_STORE, LOGIN_FILE } from '../src/adapters/antigravity.ts'
 import { keepPrivate, keepUnreadable, windowsGuard, windowsHasGuard } from '../src/guard.ts'
-import { windowsHelper } from '../src/windows-helper.ts'
+import { sealPrivate, windowsHelper } from '../src/windows-helper.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // Antigravity in the data guard of Windows, with the real agy that its installer put on this computer before the tests
@@ -40,12 +40,22 @@ const backOf = (page: string) => new URL(page).searchParams.get('redirect_uri') 
 function setup({ cancel = true, loginTimeoutMs }: { cancel?: boolean; loginTimeoutMs?: number } = {}) {
   const folder = temporaryFolder()
   const accounts = join(folder, 'accounts')
-  // As the engine does: the folders of all accounts are closed in the guard, but each one for its own agents.
+  // As the engine does: the folders of all accounts are closed in the guard, but each one for its own agents, and marked
+  // so that no service of Windows reads them for an agent either.
   keepPrivate(accounts)
-  const guard = windowsGuard(helper as string, join(folder, 'policies'))
+  mkdirSync(accounts)
+  sealPrivate([accounts])
+  // What the adapter opens for each command in the guard.
+  const opened: string[][] = []
+  const real = windowsGuard(helper as string, join(folder, 'policies'))
+  const guard = (command: string[], writable: string[], closed?: string[]) => {
+    opened.push(writable)
+    return real(command, writable, closed)
+  }
   const account = (id: string): Account => {
     const home = join(accounts, id)
     mkdirSync(home, { recursive: true })
+    sealPrivate([home])
     return { id, family: 'antigravity', label: id, home, kind: 'login' } as Account
   }
   const pages: string[] = []
@@ -63,8 +73,66 @@ function setup({ cancel = true, loginTimeoutMs }: { cancel?: boolean; loginTimeo
       await fetch(back)
     },
   })
-  return { folder, guard, account, adapter, pages }
+  return { folder, guard, account, adapter, pages, opened }
 }
+
+/** A command line of cmd in the guard, with what it may write. */
+function inGuard(guard: (command: string[], writable: string[]) => string[], line: string[], writable: string[]) {
+  const [file = '', ...args] = guard([cmd, '/d', '/c', ...line], writable)
+  return spawnSync(file, args, { encoding: 'utf8', windowsHide: true })
+}
+
+/** The integrity labels of files and folders, in the words of Windows (SDDL), like `S:(ML;;NR;;;ME)`. */
+function labelsOf(folder: string, ...paths: string[]): string[] {
+  const script = join(folder, 'read-labels.ps1')
+  writeFileSync(
+    script,
+    [
+      "$code = @'",
+      'using System;',
+      'using System.Runtime.InteropServices;',
+      'public static class LabelReader {',
+      '  [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]',
+      '  static extern uint GetNamedSecurityInfoW(string name, int objType, uint secInfo, out IntPtr owner, out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr sd);',
+      '  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]',
+      '  static extern bool ConvertSecurityDescriptorToStringSecurityDescriptorW(IntPtr sd, uint rev, uint secInfo, out IntPtr sddl, out uint len);',
+      '  [DllImport("kernel32.dll")]',
+      '  static extern IntPtr LocalFree(IntPtr hMem);',
+      '  public static string Read(string path) {',
+      '    IntPtr o, g, d, s, sd = IntPtr.Zero, sddl = IntPtr.Zero;',
+      '    uint rc = GetNamedSecurityInfoW(path, 1, 0x10, out o, out g, out d, out s, out sd);',
+      '    if (rc != 0) return "ERR:" + rc;',
+      '    try {',
+      '      uint len;',
+      '      if (!ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, 0x10, out sddl, out len)) return "ERR_SDDL:" + Marshal.GetLastWin32Error();',
+      '      return Marshal.PtrToStringUni(sddl) ?? "";',
+      '    } finally {',
+      '      if (sddl != IntPtr.Zero) LocalFree(sddl);',
+      '      if (sd != IntPtr.Zero) LocalFree(sd);',
+      '    }',
+      '  }',
+      '}',
+      "'@",
+      'Add-Type -TypeDefinition $code',
+      '$args | ForEach-Object { [LabelReader]::Read($_) }',
+    ].join('\r\n'),
+  )
+  const powerShell = join(
+    process.env.SystemRoot ?? 'C:\\Windows',
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe',
+  )
+  const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, ...paths]
+  return execFileSync(powerShell, args, { encoding: 'utf8', windowsHide: true })
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+}
+
+/** The label of `sealPrivate` on a file: Medium, and no reading up, so that no service reads it for an agent. */
+const SEALED = /\(ML;[^;]*;NR;;;ME\)/
 
 test.runIf(guarded && existsSync(agy))(
   "a turn in the guard reads agy's login file in the account folder, and never the Credential Manager",
@@ -121,8 +189,9 @@ test.runIf(guarded && existsSync(agy))(
       )
       return spawnSync(file, args, { encoding: 'utf8', windowsHide: true })
     }
-    expect(read([one.home as string]).stdout).toContain(STAND_IN)
-    const closed = read([other.home as string])
+    // A turn of the account opens only its app data folder, and reads the login there.
+    expect(read([join(one.home as string, 'agy')]).stdout).toContain(STAND_IN)
+    const closed = read([join(other.home as string, 'agy')])
     expect(closed.stdout).not.toContain(STAND_IN)
     expect(closed.status).not.toBe(0)
   },
@@ -187,3 +256,73 @@ test.runIf(guarded && existsSync(agy))("the secrets of agy's plugins are closed 
   expect(read.stdout).not.toContain(STAND_IN)
   expect(read.status).not.toBe(0)
 })
+
+test.runIf(guarded && existsSync(agy))(
+  'agy writes its login in the guard, the engine marks it, and the agents of another account never read it, also rewritten',
+  async () => {
+    const { folder, guard, account, adapter } = setup()
+    const one = account('one')
+    const other = account('other')
+    const appData = join(one.home as string, 'agy')
+    const file = join(appData, LOGIN_FILE)
+    mkdirSync(appData)
+    // As agy does in a turn, whose app data folder is all that it may write: it writes the file, then renews it by
+    // writing another one and moving it over the first.
+    const write = (path: string) => inGuard(guard, ['echo', STAND_IN, '>', path], [appData])
+    expect(write(file).status).toBe(0)
+    const written = labelsOf(folder, appData, file)
+    console.log(`The labels after a write in the guard: folder ${written[0]}, file ${written[1]}`)
+    const unreadable = () => {
+      const read = inGuard(guard, ['type', file], [join(other.home as string, 'agy')])
+      expect(read.stdout).not.toContain(STAND_IN)
+      expect(read.status).not.toBe(0)
+    }
+    unreadable()
+    // The check of the account, after which the adapter marks the login file again, as after a sign-in or a turn.
+    expect(await adapter.check(one)).toMatchObject({ signedIn: false })
+    expect(labelsOf(folder, file)[0]).toMatch(SEALED)
+
+    const renewed = join(appData, 'renewed.tmp')
+    expect(write(renewed).status).toBe(0)
+    expect(inGuard(guard, ['move', '/y', renewed, file], [appData]).status).toBe(0)
+    console.log(`The label after agy renewed it in the guard: ${labelsOf(folder, file)[0]}`)
+    unreadable()
+    expect(readFileSync(file, 'utf8')).toContain(STAND_IN)
+    expect(await adapter.check(one)).toMatchObject({ signedIn: false })
+    expect(labelsOf(folder, file)[0]).toMatch(SEALED)
+    unreadable()
+  },
+  180_000,
+)
+
+test.runIf(guarded && existsSync(agy))(
+  "a turn writes only agy's app data folder of its account, never the account folder that is agy's --gemini_dir",
+  async () => {
+    const { folder, guard, adapter, account, opened } = setup()
+    const one = account('one')
+    const appData = join(one.home as string, 'agy')
+    const workspace = join(folder, 'workspace')
+    mkdirSync(workspace)
+    const input = {
+      ...{ account: one, model: 'any', effort: null, key: null, instructions: 'Rules.', text: 'Hello' },
+      ...{ attachments: [], withoutConversation: '', cwd: workspace, writable: [], readOnly: false, unguarded: false },
+      ...{ skills: { user: null, project: null, builtin: null, off: [] }, hub: null, direct: [], session: null },
+      useTool: async () => ({ allowed: false, message: 'no' }),
+      ask: async () => '',
+      permit: async () => ({ allowed: false, message: 'no' }),
+      log: () => {},
+    } as unknown as TurnInput
+    for await (const _ of adapter.run(input).events);
+    const writable = opened.find((paths) => paths.includes(workspace))
+    expect(writable).toContain(appData)
+    expect(writable).not.toContain(one.home)
+    // With what the turn may write: the settings, hooks and servers of agy in its --gemini_dir stay the engine's.
+    const settings = join(one.home as string, 'settings.json')
+    const tried = inGuard(guard, ['echo', '{}', '>', settings], writable ?? [])
+    expect(tried.status).not.toBe(0)
+    expect(existsSync(settings)).toBe(false)
+    // And what is its own it writes.
+    expect(inGuard(guard, ['echo', 'x', '>', join(appData, 'note.txt')], writable ?? []).status).toBe(0)
+  },
+  180_000,
+)

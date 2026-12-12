@@ -1488,8 +1488,10 @@ test('the diagnostics say which files of secrets of the CLIs the guard closes an
   const client = await connect(engine)
   await addAccount(client, 'antigravity')
   const { text } = await client.request('diagnostics.collect', {})
-  expect(text).toContain('closed to every agent: ~/.vecdo-test-not-there/plugin-secrets.json, not there')
-  expect(text).toContain(`closed to every agent: ${there}, there`)
+  // Paths in the home folder are shown from ~, also the temporary folder of Windows, which is in it.
+  const shown = (path: string) => (path.startsWith(homedir()) ? `~${path.slice(homedir().length)}` : path)
+  expect(text).toContain(`closed to every agent: ${shown(missing)}, not there`)
+  expect(text).toContain(`closed to every agent: ${shown(there)}, there`)
   expect(text).toContain('== Logins\naccount 1: login file antigravity-oauth-token is there, 2 bytes')
   expect(text).not.toContain('the-plugin-secret')
 })

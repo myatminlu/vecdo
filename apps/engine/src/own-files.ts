@@ -124,7 +124,7 @@ function ownPath(file: string, root: string): string | null {
 const READ_LIMIT = 16 * 1024 * 1024
 
 /** What `readItself` takes: see there. */
-type ReadOptions = { limit?: number; flags?: number; follow?: boolean; most?: number }
+type ReadOptions = { limit?: number; flags?: number; follow?: boolean; most?: number; last?: number }
 
 /**
  * `file` opened for reading as `readItself` reads it, with its size when it was opened: `null` when it is no such file,
@@ -159,17 +159,18 @@ function openItself(
  * The bytes of `file`: only of a regular file itself, never of what a link in its place leads to, and without waiting
  * for a writer, as a pipe in its place would make it. `null` when it is no such file, or bigger than `limit`. `follow`:
  * also of the file that a link in its place leads to, like settings of the user that are kept elsewhere. `most`: only
- * that many bytes of it, however big it is.
+ * that many bytes of it, however big it is. `last`: only that many of its end, like of a log.
  */
 export function readItself(file: string, options: ReadOptions = {}): Buffer | null {
   const open = openItself(file, options)
   if (!open) return null
   try {
     // As much as it had when it was opened, also when something keeps writing to it.
-    const bytes = Buffer.alloc(Math.min(open.size, options.most ?? open.size))
+    const bytes = Buffer.alloc(Math.min(open.size, options.most ?? options.last ?? open.size))
+    const from = options.last === undefined ? 0 : open.size - bytes.length
     let at = 0
     while (at < bytes.length) {
-      const read = readSync(open.fd, bytes, at, bytes.length - at, null)
+      const read = readSync(open.fd, bytes, at, bytes.length - at, from + at)
       if (read === 0) break
       at += read
     }

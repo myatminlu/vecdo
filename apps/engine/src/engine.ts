@@ -173,11 +173,14 @@ export async function startEngine(
     sealPrivate([folder])
     return folder
   }
-  // Also for an account that was added before its CLI kept the login there, once: it signs in again there.
+  // Also for an account that was added before its CLI kept the login there, once: it signs in again there, and is not
+  // signed in until then, so that it never looks usable and fails only in a task.
   for (const account of store.listAccounts()) {
     if (account.kind !== 'login' || account.home || account.removedAt) continue
     const folder = ownFolderOf(account)
-    if (folder) store.moveAccount(account.id, folder)
+    if (!folder) continue
+    store.moveAccount(account.id, folder)
+    if (account.info) store.saveAccountInfo(account.id, { ...account.info, signedIn: false })
   }
   // The programs the user has chosen for the agents, now and whenever they change.
   const useClis = ({ cliPaths }: Settings) => {

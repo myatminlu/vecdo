@@ -48,7 +48,7 @@ if (args[0] === 'login') {
     }
     const code = url.searchParams.get('code')
     response.end(code ? 'Signed in' : 'Sign-in cancelled')
-    if (!code) fail('Error: login cancelled: access_denied')
+    if (!code) fail(process.env.FAKE_CANCEL_WORDS ?? 'Error: login cancelled: access_denied')
     mkdirSync(appData, { recursive: true })
     writeFileSync(tokenFile, JSON.stringify({ fake: true }))
     console.log('Signed in.')
@@ -61,8 +61,23 @@ if (args[0] === 'login') {
     console.error('W1211 12:00:00.000000 1 server.go:1] fetching https://daily-cloudcode-pa.googleapis.com/v1 failed')
     console.log('Opening your browser to sign in with Google...')
     console.log("If the browser doesn't open automatically, visit:\n")
-    console.log(`  ${page}?access_type=offline&redirect_uri=${redirect}&response_type=code&state=${state}\n`)
-    console.log('Waiting for sign-in to complete...')
+    const url = `${page}?access_type=offline&client_id=fake-client&redirect_uri=${redirect}&response_type=code&state=${state}`
+    const waiting = () => console.log('Waiting for sign-in to complete...')
+    if (process.env.FAKE_PAGES === 'split') {
+      // A line of its log in the middle of the line of the page, which comes in two pieces.
+      process.stdout.write(`  ${url.slice(0, 40)}`)
+      setTimeout(() => {
+        console.error('W1211 12:00:01.000000 1 server.go:2] still starting')
+        setTimeout(() => {
+          process.stdout.write(`${url.slice(40)}\n\n`)
+          waiting()
+        }, 50)
+      }, 50)
+      return
+    }
+    console.log(`  ${url}\n`)
+    if (process.env.FAKE_PAGES === 'two') console.log(`  ${url.replace('state=', 'state=other-')}\n`)
+    waiting()
   })
 } else if (args[0] === 'models') {
   if (!signedIn) fail('Error: Please sign in to view available models. Launch the CLI without arguments to sign in.')

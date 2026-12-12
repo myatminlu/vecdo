@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
@@ -23,12 +24,13 @@ import {
 import { cleanEnv, detectCli, findCli } from '../agent-process.ts'
 import { type Guard, NoGuard } from '../guard.ts'
 import { HUB_NAME } from '../hub.ts'
-import { makeOwnFolder, readItself, writeOwn } from '../own-files.ts'
+import { withoutSecrets } from '../masking.ts'
+import { isOwnFolder, makeOwnFolder, readItself, writeOwn } from '../own-files.ts'
 import { inPowerShell, isWindows, killTree } from '../platform.ts'
 import { execFile, spawn } from '../processes.ts'
 import { type Json, RpcError, RpcProcess } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
-import { jobbed, noteStartFailure } from '../windows-helper.ts'
+import { jobbed, noteStartFailure, sealPrivate } from '../windows-helper.ts'
 import { readJson, serversOf } from './servers.ts'
 import { skillOfFile, skillRoots } from './skill-use.ts'
 import { TextBlocks } from './text.ts'
@@ -72,6 +74,17 @@ const LOGIN_LOG =
 const STOP_GRACE_MS = 5_000
 /** How much of what `agy login` says is kept: its page and its last line. */
 const SAID_LENGTH = 64 * 1024
+/** How long Vecdo waits after agy's page for another one, which it would not open then. */
+const PAGE_SETTLE_MS = 500
+/** The paths of Google's page for a sign-in, as agy 1.5.29 gives it (`/o/oauth2/auth`), and its newer version. */
+const SIGN_IN_PATHS = ['/o/oauth2/auth', '/o/oauth2/v2/auth']
+/**
+ * The SHA-256 of the client of agy 1.5.29 in its page, never the client itself: the diagnostics say whether a later agy
+ * signs in as another one, which Vecdo still opens, as an update of agy may change it.
+ */
+const KNOWN_CLIENT = 'bf00c418024ba6bf606ccdc37120976e41bc429dd1d46ecf16a729aa532626ea'
+/** How much of the end of each of agy's logs the diagnostics look at. */
+const LOG_TAIL = 1024 * 1024
 const CHECK_TIMEOUT_MS = 20_000
 
 /**
@@ -152,6 +165,22 @@ export class AntigravityAdapter implements AgentAdapter {
   }
 
   /**
+   * agy writes its login file anew in the guard, when it signs in and when it renews the login, and a file made there may
+   * not get the label of the account folder, which keeps services like BITS from reading it for an agent (#214): so it is
+   * marked again after every agy of the account. Never in the way of what agy did.
+   */
+  #seal(account: Account): void {
+    const appData = this.#appData(account)
+    if (!appData) return
+    const file = join(appData, LOGIN_FILE)
+    try {
+      if (lstatSync(file, { throwIfNoEntry: false })?.isFile()) sealPrivate([file])
+    } catch (error) {
+      console.error("Antigravity's login file could not be marked closed", error)
+    }
+  }
+
+  /**
    * A turn that agy says is not signed in, where it keeps the login in the account's own folder: renewing it outside the
    * guard cannot help, as agy renews it there itself, so only a sign-in through Vecdo can.
    */
@@ -186,22 +215,35 @@ export class AntigravityAdapter implements AgentAdapter {
       const skills = folders.length > 0 ? { entries: folders.map((path) => ({ path })) } : null
       writeOrRemove(join(folder, 'config', 'mcp_config.json'), hub, root)
       writeOrRemove(join(folder, 'config', 'skills.json'), skills, root)
+      // The account's app data folder, where agy keeps and renews its login, made by the engine, never through a link.
+      if (appData && input.account.home && !makeOwnFolder(appData, input.account.home, { heal: true })) {
+        throw new Error(`${appData} could not be made`)
+      }
       // agy takes its app data folder only relative to --gemini-dir, which is the folder of the workspace.
       const command = [
         ...this.#cli(),
         ...['--settings', JSON.stringify(SETTINGS), ...appDataFlag(folder, appData)],
         ...['acp', '--gemini-dir', folder],
       ]
-      // The account's own folder too, where agy renews its login, also for a reviewer, like the folder of Codex.
-      const own = appData && input.account.home ? [input.account.home] : []
+      // Its app data folder too, where agy renews its login, also for a reviewer, like the folder of Codex. Only that: the
+      // account's folder above it is agy's --gemini_dir for the check and the sign-in, whose settings, hooks and servers
+      // nothing in a turn may make.
+      const own = appData ? [appData] : []
       const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, folder, ...own]
       server = connect(guardFor(this.#options.guard, input)(command, writable), input.cwd, fileStore(appData))
       return server
     }
+    const seal = () => this.#seal(input.account)
     return {
-      events: follow(start, input, conversations, (how) => {
-        cancel = how
-      }),
+      events: (async function* () {
+        try {
+          yield* follow(start, input, conversations, (how) => {
+            cancel = how
+          })
+        } finally {
+          seal()
+        }
+      })(),
       stop() {
         if (!cancel) server?.process.kill() // it has not heard the message yet
         cancel?.()
@@ -224,8 +266,10 @@ export class AntigravityAdapter implements AgentAdapter {
     }
     try {
       const [models, usage] = await Promise.all([ask('models'), ask('usage', '--json')])
+      this.#seal(account)
       return antigravityInfo(models, JSON.parse(usage))
     } catch (error) {
+      this.#seal(account)
       const said = String((error as { stderr?: string }).stderr || error)
       noteStartFailure(said)
       if (/sign in/i.test(said)) return { signedIn: false, email: null, plan: null, models: [], limits: [] }
@@ -327,20 +371,26 @@ export class AntigravityAdapter implements AgentAdapter {
     let opened: Promise<void> | null = null
     let refused: Error | null = null
     let ended: 'timeout' | 'stopped' | null = null
+    let client = ''
     const stop = (why: typeof ended) => {
       ended ??= why
       killTree(child)
       // For sure, where a polite end is not enough: on Windows the job of the helper ends all of it at once.
       setTimeout(() => killTree(child, 'SIGKILL'), STOP_GRACE_MS).unref()
     }
-    const hear = (chunk: Buffer) => {
-      said = (said + chunk.toString()).slice(-SAID_LENGTH)
-      noteStartFailure(chunk.toString())
+    // The pages that agy printed, each on a line of its own that has ended, never an address in a line of its log. Each
+    // of its outputs by itself, as a piece of one may come in the middle of a line of the other.
+    const pages = new Set<string>()
+    const lines = { stdout: '', stderr: '' }
+    let settling: NodeJS.Timeout | null = null
+    const choose = () => {
       if (opened || refused || ended) return
-      // The page that agy prints on a line of its own, never an address in a line of its log, and only once the line has
-      // ended, as the output comes in pieces.
-      const url = /^[ \t]*(https:\/\/\S+)[ \t]*\r?\n/m.exec(said)?.[1]
-      if (!url) return
+      const [url = '', ...more] = pages
+      if (more.length > 0) {
+        refused = new RequestError('invalid', 'Antigravity gave more than one sign-in page, so Vecdo opened none')
+        stop(null)
+        return
+      }
       if (!isGoogleSignIn(url)) {
         refused = new RequestError(
           'invalid',
@@ -349,6 +399,7 @@ export class AntigravityAdapter implements AgentAdapter {
         stop(null)
         return
       }
+      client = clientOf(url)
       shown(url)
       const open = this.#options.open
       opened = open
@@ -358,8 +409,22 @@ export class AntigravityAdapter implements AgentAdapter {
           })
         : Promise.resolve()
     }
-    child.stdout?.on('data', hear)
-    child.stderr?.on('data', hear)
+    const hear = (from: keyof typeof lines) => (chunk: Buffer) => {
+      const text = chunk.toString()
+      said = (said + text).slice(-SAID_LENGTH)
+      noteStartFailure(text)
+      if (opened || refused || ended) return
+      const complete = (lines[from] + text).split('\n')
+      lines[from] = (complete.pop() ?? '').slice(-SAID_LENGTH)
+      for (const line of complete) {
+        const page = /^\s*(https:\/\/\S+)\s*$/.exec(line)?.[1]
+        if (page) pages.add(page)
+      }
+      // Only after a moment, in which another page would come too.
+      if (pages.size > 0) settling ??= setTimeout(choose, PAGE_SETTLE_MS)
+    }
+    child.stdout?.on('data', hear('stdout'))
+    child.stderr?.on('data', hear('stderr'))
     const waits = this.#options.loginTimeoutMs ?? LOGIN_TIMEOUT_MS
     const timer = setTimeout(() => stop('timeout'), waits)
     const abort = () => stop('stopped')
@@ -369,11 +434,13 @@ export class AntigravityAdapter implements AgentAdapter {
       child.on('close', resolve)
     }).finally(() => {
       clearTimeout(timer)
+      if (settling) clearTimeout(settling)
       signal?.removeEventListener('abort', abort)
+      this.#seal(account)
     })
     await opened
-    // Without addresses, whose queries may hold what the sign-in sends, like its state.
-    const words = withoutAddresses(said).trim().split('\n').at(-1)?.trim() ?? ''
+    // Without addresses, whose queries may hold what the sign-in sends, like its state, and without secrets.
+    const words = withoutSecrets(withoutAddresses(said).trim().split('\n').at(-1)?.trim() ?? '')
     const failure: Error | null =
       refused ??
       (ended === 'timeout'
@@ -389,9 +456,10 @@ export class AntigravityAdapter implements AgentAdapter {
                 `The sign-in of Antigravity did not finish${words ? `: ${words}` : ''}. Try again, and finish it in the browser.`,
               )
             : null)
-    // What agy said, and why Vecdo ended it, when it did.
+    // What agy said, why Vecdo ended it, when it did, and whether its page was of the client that agy was.
     const agySaid = `agy ended with ${code}${words ? `: ${words}` : ''}`
-    this.#lastSignIn = (refused || ended) && failure ? `${failure.message} (${agySaid})` : agySaid
+    const known = client && `, its page of ${client === KNOWN_CLIENT ? 'the same' : 'another'} client as agy 1.5.29`
+    this.#lastSignIn = `${(refused || ended) && failure ? `${failure.message} (${agySaid})` : agySaid}${known}`
     if (failure) throw failure
   }
 
@@ -404,7 +472,8 @@ export class AntigravityAdapter implements AgentAdapter {
     if (!appData || !account.home) return [...this.#cli(), ...words]
     const command = [...this.#cli(), `--gemini_dir=${account.home}`, ...appDataFlag(account.home, appData), ...words]
     try {
-      return this.#options.guard(command, [account.home])
+      // Only its app data folder: the account's folder, its --gemini_dir, nothing in the guard writes, not even agy.
+      return this.#options.guard(command, [appData])
     } catch (error) {
       if (error instanceof NoGuard) return command
       throw error
@@ -431,7 +500,7 @@ export class AntigravityAdapter implements AgentAdapter {
       // Not as "token: …", which the diagnostics hide like a key.
       `login file ${LOGIN_FILE} is ${state}`,
       ...(this.#lastSignIn ? [`last sign-in through Vecdo: ${this.#lastSignIn}`] : []),
-      ...loginLog(appData).map((line) => `agy logged: ${withoutAddresses(line)}`),
+      ...loginLog(appData, account.home ?? appData).map((line) => `agy logged: ${withoutAddresses(line)}`),
     ]
   }
 
@@ -454,8 +523,9 @@ const fileStore = (appData: string | null): Record<string, string> => (appData ?
 
 /**
  * A page of Google's sign-in that comes back to agy on this computer, and nothing else: https on accounts.google.com
- * itself, with no user or port in its address, and one `redirect_uri`, which is http on localhost or 127.0.0.1 with a
- * port, again with no user in it. Anything else, like accounts.google.com.example.net or a user that looks like the
+ * itself, with no user or port in its address, on the path of its sign-in, for a code (`response_type=code`), and one
+ * `redirect_uri`, which is http on localhost or 127.0.0.1 with a port, again with no user in it. Its client is not
+ * pinned, as an update of agy may change it. Anything else, like accounts.google.com.example.net or a user that looks like the
  * host, Vecdo does not open.
  */
 export function isGoogleSignIn(url: string): boolean {
@@ -470,17 +540,27 @@ export function isGoogleSignIn(url: string): boolean {
     return false
   }
   const plain = (address: URL) => address.username === '' && address.password === ''
+  const codes = page.searchParams.getAll('response_type')
   return (
     page.protocol === 'https:' &&
     page.hostname === 'accounts.google.com' &&
     page.port === '' &&
     plain(page) &&
+    SIGN_IN_PATHS.includes(page.pathname) &&
+    codes.length === 1 &&
+    codes[0] === 'code' &&
     back.protocol === 'http:' &&
     (back.hostname === 'localhost' || back.hostname === '127.0.0.1') &&
     /^\d+$/.test(back.port) &&
     plain(back)
   )
 }
+
+/** The SHA-256 of the client of a page of Google's sign-in, to be compared with `KNOWN_CLIENT`, never shown itself. */
+const clientOf = (url: string): string =>
+  createHash('sha256')
+    .update(new URL(url).searchParams.get('client_id') ?? '')
+    .digest('hex')
 
 /** Like "10 minutes", at least one. */
 function minutes(ms: number): string {
@@ -502,9 +582,13 @@ function originOf(url: string): string {
 export const withoutAddresses = (text: string): string =>
   text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (url) => `${originOf(url)}/…`)
 
-/** The newest lines of agy's own logs in its app data folder about its login. */
-function loginLog(appData: string): string[] {
+/**
+ * The newest lines of agy's own logs in its app data folder about its login: only in a folder of its own below the
+ * account's folder, never through a link like a junction, and of each log only its end.
+ */
+function loginLog(appData: string, home: string): string[] {
   const logs = join(appData, 'log')
+  if (!isOwnFolder(logs, home)) return []
   let names: string[] = []
   try {
     names = readdirSync(logs).filter((name) => name.endsWith('.log'))
@@ -516,7 +600,7 @@ function loginLog(appData: string): string[] {
     .map((name) => join(logs, name))
   return newest
     .flatMap((file) =>
-      (readItself(file, { limit: 8 * 1024 * 1024 })?.toString('utf8') ?? '')
+      (readItself(file, { limit: Number.MAX_SAFE_INTEGER, last: LOG_TAIL })?.toString('utf8') ?? '')
         .split('\n')
         .filter((line) => LOGIN_LOG.test(line))
         .map((line) => line.trim()),
