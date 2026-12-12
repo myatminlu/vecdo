@@ -60,6 +60,31 @@ export function windowsHelper(): string | null {
   return places.find((place): place is string => !!place && existsSync(place)) ?? null
 }
 
+/** How many of the programs that Windows did not start the diagnostics keep, the newest. */
+const START_FAILURES_KEPT = 10
+const failedStarts: string[] = []
+
+/**
+ * Notes what a program that the engine started said, when it says that Windows did not start a program: the helper with
+ * "Could not start <command line>: Windows error N", of which only the program is kept, never its arguments, and a CLI
+ * with Windows error 1920, like the pwsh.exe of the Microsoft Store that the friend's Codex could not start in the guard,
+ * which no runner of GitHub showed (the probes of 2026-12-12). For the diagnostics (`startFailures`), only on Windows.
+ */
+export function noteStartFailure(said: string): void {
+  if (process.platform !== 'win32') return
+  for (const line of said.split(/\r?\n/)) {
+    const helper = /Could not start ("[^"]*"|\S+).*?: Windows error (\d+)/.exec(line)
+    const cli = helper ? null : /\b(os )?error 1920\b/i.test(line) ? line.trim().slice(0, 300) : null
+    const what = helper ? `${helper[1]?.replace(/^"|"$/g, '')}: Windows error ${helper[2]}` : cli
+    if (!what) continue
+    failedStarts.push(`${new Date().toISOString()} ${what}`)
+    failedStarts.splice(0, failedStarts.length - START_FAILURES_KEPT)
+  }
+}
+
+/** What `noteStartFailure` noted since the engine started, the newest last. */
+export const startFailures = (): string[] => [...failedStarts]
+
 /**
  * A program and its arguments in a job of the helper, which ends everything the program starts when the helper ends:
  * when it is stopped, and when the engine ends, because Node.js ends the processes it started.

@@ -135,6 +135,9 @@ export async function startEngine(
   // Nor makes or changes what the user's own CLIs would run later, like their settings with hooks, in a turn of any
   // account (H2).
   keepClosed(...Object.values(adapters).flatMap((adapter) => adapter.userSettings?.() ?? []))
+  // Nor the secrets that a CLI keeps for the user in a file, like the plugin secrets of Antigravity on Windows.
+  const userSecrets = Object.values(adapters).flatMap((adapter) => adapter.userSecrets?.() ?? [])
+  keepUnreadable(...userSecrets)
   // The git that the engine runs itself, by its whole path, found before any agent runs.
   findPrograms()
   const logDir = join(dataDir, 'logs')
@@ -151,14 +154,20 @@ export async function startEngine(
     join(dataDir, 'guard'),
   ].filter((path) => existsSync(path))
   sealClosed(closedSecrets)
+  // Those of the user's CLIs too, which are not Vecdo's own: one that cannot be marked never keeps Vecdo from starting.
+  try {
+    sealClosed(userSecrets.filter((path) => existsSync(path)))
+  } catch (error) {
+    console.error('A file of secrets of a CLI could not be marked closed', error)
+  }
   sealPrivate([accountsDir])
   const store = new Store(join(dataDir, 'data.db'))
   /**
-   * The folder of a login that Vecdo keeps for the CLI's one account (`ownFolder`), like that of Antigravity on Windows,
-   * which the guard keeps from the agents of every other account: `null` where the CLI keeps it itself.
+   * The folder of a login that Vecdo keeps for the CLI's one account (`ownLoginFolder`), like that of Antigravity on
+   * Windows, which the guard keeps from the agents of every other account: `null` where the CLI keeps it itself.
    */
   const ownFolderOf = (account: Pick<Account, 'id' | 'family'>): string | null => {
-    if (!adapters[account.family].ownFolder) return null
+    if (!adapters[account.family].ownLoginFolder) return null
     const folder = join(accountsDir, account.id)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     sealPrivate([folder])

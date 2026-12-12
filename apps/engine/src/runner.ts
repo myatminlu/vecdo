@@ -243,6 +243,8 @@ export class Runner {
   readonly #running = new Map<string, Running>()
   /** Checks that run now, so that an account is asked only once at a time. */
   readonly #checking = new Map<string, Promise<Account>>()
+  /** The sign-ins that run now, which end with the engine: none of them may keep waiting for the browser. */
+  readonly #signingIn = new Map<AbortController, Promise<unknown>>()
   readonly #titles: boolean
   #decider: Decider | null = null
   /** What a turn goes on with by itself when it ends, see `goOnAfter`. */
@@ -327,9 +329,17 @@ export class Runner {
     const account = this.#store.usableAccount(id)
     if (account.kind === 'key')
       throw new RequestError('invalid', `"${account.label}" uses an API key, it has no sign-in`)
+    if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
+    const stop = new AbortController()
+    const signingIn = this.#adapters[account.family].login(account, stop.signal)
+    this.#signingIn.set(
+      stop,
+      signingIn.catch(() => {}),
+    )
     try {
-      await this.#adapters[account.family].login(account)
+      await signingIn
     } finally {
+      this.#signingIn.delete(stop)
       if (account.home) sealPrivate([account.home])
     }
     const checked = await this.check(id)
@@ -615,9 +625,14 @@ export class Runner {
 
   async close(): Promise<void> {
     this.#closing = true
+    for (const signIn of this.#signingIn.keys()) signIn.abort()
     for (const title of this.#titling) title.run?.stop()
     await Promise.all([...this.#running.keys()].map((id) => this.stop(id, 'engine')))
-    await Promise.allSettled([...this.#checking.values(), ...[...this.#titling].map(({ done }) => done)])
+    await Promise.allSettled([
+      ...this.#checking.values(),
+      ...[...this.#titling].map(({ done }) => done),
+      ...this.#signingIn.values(),
+    ])
   }
 
   /**
@@ -1777,6 +1792,14 @@ export class Runner {
         input = this.#again(turn, input, worked, 'you did not react any more')
         continue
       }
+
+      // A CLI that keeps the login in the account's own folder, which its turns may write, like Antigravity on Windows:
+      // renewing it outside cannot help, so the turn ends at once with what the user does about it.
+      const signIn =
+        end.type === 'turn.failed' && end.reason === 'auth' && account.kind === 'login'
+          ? this.#adapters[account.family].notSignedInHere?.(account)
+          : null
+      if (signIn) return { type: 'turn.failed', reason: 'auth', message: signIn }
 
       // A CLI cannot save a renewed login in the data guard, which keeps the keychain closed. Asking the CLI about the
       // account outside of it renews the login, once per account and turn.

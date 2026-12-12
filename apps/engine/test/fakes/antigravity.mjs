@@ -195,7 +195,11 @@ async function acp() {
       return { sessionId }
     },
     'session/resume': ({ sessionId }) => {
+      if (!signedIn) throw { code: -32000, message: 'Authentication required' }
       if (!existsSync(file(sessionId))) throw { code: -32002, message: `Session not found: ${sessionId}` }
+      // One that it cannot read, like of another version.
+      if (readFileSync(file(sessionId), 'utf8') === 'broken')
+        throw { code: -32603, message: 'cannot load conversation' }
       return {}
     },
     'session/set_model': ({ modelId }) => {

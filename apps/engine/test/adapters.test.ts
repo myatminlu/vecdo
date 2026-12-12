@@ -1,10 +1,20 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { EngineClient } from '@vecdo/client'
 import {
   type Account,
+  type AgentEvent,
   type ChatEvent,
   type Decision,
   type Effort,
@@ -15,7 +25,16 @@ import {
   type TurnEvent,
 } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { AntigravityAdapter, AntigravityParser, FILE_STORE, LOGIN_FILE } from '../src/adapters/antigravity.ts'
+import { CONVERSATION_LOST, type TurnInput } from '../src/adapter.ts'
+import {
+  AntigravityAdapter,
+  AntigravityParser,
+  FILE_STORE,
+  isGoogleSignIn,
+  LOGIN_FILE,
+  PLUGIN_SECRETS,
+  withoutAddresses,
+} from '../src/adapters/antigravity.ts'
 import { ClaudeAdapter, claudeInfo, claudeParser, KEYCHAIN_CLOSED } from '../src/adapters/claude.ts'
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -46,9 +65,17 @@ const OWN_TOOLS = [
 /** An engine with stand-ins for the CLIs, and a skill of the user. */
 /**
  * `platform`: the system that the adapter of Antigravity believes it runs on, for what differs on Windows. `folder`: one
- * of an engine before, to start it again there.
+ * of an engine before, to start it again there, and `again` its chat with the number of its turns, to go on with it.
  */
-async function setup({ platform, folder = temporaryFolder() }: { platform?: NodeJS.Platform; folder?: string } = {}) {
+async function setup({
+  platform,
+  folder = temporaryFolder(),
+  again,
+}: {
+  platform?: NodeJS.Platform
+  folder?: string
+  again?: Awaited<ReturnType<typeof newChat>> & { turns: number }
+} = {}) {
   const guard = vi.fn((command: string[], _writable: string[], _closed?: string[]) => command)
   const userSkills = join(folder, 'skills')
   mkdirSync(join(userSkills, 'review'), { recursive: true })
@@ -66,6 +93,7 @@ async function setup({ platform, folder = temporaryFolder() }: { platform?: Node
     const page = new URL(url)
     const back = new URL(page.searchParams.get('redirect_uri') ?? '')
     back.searchParams.set('state', page.searchParams.get('state') ?? '')
+    if (process.env.FAKE_SIGN_IN === 'wait') return // the user has not come back yet
     if (process.env.FAKE_SIGN_IN === 'cancel') back.searchParams.set('error', 'access_denied')
     else back.searchParams.set('code', 'a-code')
     await fetch(back)
@@ -100,9 +128,10 @@ async function setup({ platform, folder = temporaryFolder() }: { platform?: Node
     mkdirSync(home)
     return addAccount(client, family, name, home)
   }
-  const { chat, workspace, project } = await newChat(client)
+  const { chat, workspace, project } = again ?? (await newChat(client))
   const events = await collect(client, chat.id)
-  let turns = 0
+  let turns = again?.turns ?? 0
+  if (again) await ended(events, turns) // what it had before
   const say = async (accountId: string, text: string) => {
     const from = events.length
     const id = randomUUID()
@@ -176,14 +205,27 @@ test.each(['claude', 'codex'] as const)('%s: a second account continues the conv
   expect((await say(one, 'c')).text).toBe('a|b|c')
 })
 
+// The strength of Vecdo, also on Windows, where Antigravity keeps its conversations in its account's own folder: the work
+// goes on with its context when the chat moves to another CLI, and each CLI goes on with its own conversation.
 test.each([
-  ['claude', 'codex'],
-  ['codex', 'claude'],
-  ['claude', 'antigravity'],
-  ['antigravity', 'codex'],
-] as const)('a chat moves from %s to %s and back', async (first, second) => {
-  const { account, workspace, say } = await setup()
+  ['claude', 'codex', 'darwin'],
+  ['codex', 'claude', 'darwin'],
+  ['claude', 'antigravity', 'darwin'],
+  ['antigravity', 'codex', 'darwin'],
+  ['codex', 'antigravity', 'darwin'],
+  ['codex', 'antigravity', 'win32'],
+  ['antigravity', 'codex', 'win32'],
+  ['claude', 'antigravity', 'win32'],
+] as const)('a chat moves from %s to %s and back, with Antigravity as on %s', async (first, second, platform) => {
+  const { client, account, workspace, say } = await setup({ platform })
   const [here, there] = [await account(first, 'one'), await account(second, 'one')]
+  // On Windows Antigravity signs in once in its own folder.
+  for (const [family, id] of [
+    [first, here],
+    [second, there],
+  ] as const) {
+    if (family === 'antigravity' && platform === 'win32') await client.request('account.login', { id })
+  }
   const notices = (events: ChatEvent[]) => events.filter(({ event }) => event.type === 'notice')
   await say(here, 'a')
   const moved = await say(there, 'b')
@@ -277,6 +319,41 @@ test.each([
     const { text, events } = await say(one, 'b')
     expect(text).toMatch(/^\(You do not have the earlier conversation .*brief\.md.*\|b$/s)
     expect(events.map((e) => e.event)).toContainEqual({ type: 'notice', text: expect.stringContaining('not found') })
+  },
+)
+
+// A conversation of Antigravity that it cannot go on with in the account's folder: from before it kept them there on
+// Windows, of an account that was removed since, or one that agy cannot load. The turn goes on with the notes.
+test.each(['the old place', 'another account', 'a broken one'] as const)(
+  'antigravity on Windows: a conversation from %s goes on as a new one with the notes, and the turn does not fail',
+  async (how) => {
+    const folder = temporaryFolder()
+    let engine = await setup({ platform: how === 'the old place' ? 'darwin' : 'win32', folder })
+    const signIn = (id: string) => engine.client.request('account.login', { id })
+    let id = await engine.account('antigravity', 'one')
+    if (how !== 'the old place') await signIn(id)
+    expect((await engine.say(id, 'a')).text).toBe('a')
+    if (how === 'the old place') {
+      await engine.close()
+      const { chat, workspace, project } = engine
+      engine = await setup({ platform: 'win32', folder, again: { chat, workspace, project, turns: 1 } })
+      await signIn(id)
+    } else if (how === 'another account') {
+      await engine.client.request('account.remove', { id })
+      id = await engine.account('antigravity', 'two')
+      await signIn(id)
+    } else {
+      const conversations = join(folder, 'data', 'accounts', id, 'agy', 'conversations')
+      for (const name of readdirSync(conversations)) writeFileSync(join(conversations, name), 'broken')
+    }
+    const { text, events, end } = await engine.say(id, 'b')
+    expect(end).toMatchObject({ type: 'turn.finished' })
+    expect(text).toMatch(/^\(You do not have the earlier conversation .*brief\.md.*\|b$/s)
+    expect(events.map((e) => e.event)).toContainEqual({ type: 'notice', text: CONVERSATION_LOST })
+    // From then on with its own conversation.
+    const again = await engine.say(id, 'c')
+    expect(again.text).toBe(`${text}|c`)
+    expect(again.events.filter(({ event }) => event.type === 'notice')).toEqual([])
   },
 )
 
@@ -1174,28 +1251,206 @@ test('antigravity on Windows: a sign-in that is cancelled, or a page that is not
   expect(opened).toHaveLength(1) // only the first page
 })
 
-test('antigravity elsewhere: the login of agy itself, and a turn that cannot sign in renews it once', async () => {
-  const { client, account, say, guard } = await setup({ platform: 'darwin' })
-  const id = await account('antigravity', 'one')
-  expect((await client.request('account.check', { id })).home).toBeNull()
-  vi.stubEnv('FAKE_LOGIN', 'signed out')
-  onTestFinished(() => void vi.unstubAllEnvs())
-  const ran = await say(id, 'a')
-  expect(ran.end).toMatchObject({ type: 'turn.failed', reason: 'auth', message: 'Authentication required' })
-  const command = guard.mock.calls.find(([command]) => command.includes('acp'))?.[0] ?? []
-  expect(command.some((part) => part.startsWith('--app_data_dir'))).toBe(false)
-  expect(await say(id, 'environment')).toMatchObject({ text: '' })
-})
+// macOS and Linux keep agy as it was: its own login in the keychain, no app data folder of Vecdo, no variable for the file.
+test.each(['darwin', 'linux'] as const)(
+  'antigravity on %s: agy as before, with its own login, and a turn that cannot sign in renews it once',
+  async (platform) => {
+    const { client, account, say, guard, folder, workspace } = await setup({ platform })
+    const id = await account('antigravity', 'one')
+    expect((await client.request('account.check', { id })).home).toBeNull()
+    guard.mockClear()
+    expect(await say(id, 'environment')).toMatchObject({ text: '' })
+    const own = join(folder, 'data/antigravity', workspace.path.replace(/[^a-zA-Z0-9]/g, '-'))
+    const command = guard.mock.calls.find(([command]) => command.includes('acp'))?.[0]
+    expect(command).toEqual([...fake('antigravity'), '--settings', expect.any(String), 'acp', '--gemini-dir', own])
+    vi.stubEnv('FAKE_LOGIN', 'signed out')
+    onTestFinished(() => void vi.unstubAllEnvs())
+    const ran = await say(id, 'a')
+    expect(ran.end).toMatchObject({ type: 'turn.failed', reason: 'auth', message: 'Authentication required' })
+  },
+)
 
-test('antigravity on Windows: an account added before gets its folder once, and signs in there', async () => {
+test('antigravity on Windows: an account added before gets its folder once, and its turns end at once until it signs in there', async () => {
   const folder = temporaryFolder()
   const before = await setup({ platform: 'darwin', folder })
   const id = await before.account('antigravity', 'one')
   await before.close()
-  const { client } = await setup({ platform: 'win32', folder })
+  const { client, say, guard } = await setup({ platform: 'win32', folder })
   const { home, info } = await client.request('account.check', { id })
   expect(home).toBe(join(folder, 'data', 'accounts', id))
   expect(info?.signedIn).toBe(false)
+  // Renewing the login outside the guard cannot help there: once, with what the user does about it.
+  guard.mockClear()
+  const ran = await say(id, 'a')
+  expect(ran.end).toMatchObject({
+    type: 'turn.failed',
+    reason: 'auth',
+    message: expect.stringMatching(/^Antigravity is not signed in for Vecdo\. Sign in under Settings › Accounts/),
+  })
+  expect(guard.mock.calls.filter(([command]) => command.includes('acp'))).toHaveLength(1)
+  expect(ran.events.filter(({ event }) => event.type === 'notice')).toEqual([])
+  expect((await client.request('account.check', { id })).info?.signedIn).toBe(false)
+  // Signed in there, it works.
+  expect((await client.request('account.login', { id })).info?.signedIn).toBe(true)
+  expect((await say(id, 'b')).end).toMatchObject({ type: 'turn.finished' })
+})
+
+test('antigravity on Windows: the sign-in ends with the engine, and nothing of it keeps listening', async () => {
+  const { client, account, opened, close } = await setup({ platform: 'win32' })
+  const id = await account('antigravity', 'one')
+  vi.stubEnv('FAKE_SIGN_IN', 'wait')
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const signingIn = client.request('account.login', { id }).catch((error: Error) => error)
+  await vi.waitFor(() => expect(opened).toHaveLength(1))
+  await close()
+  await signingIn
+  const back = new URL(opened[0] ?? '').searchParams.get('redirect_uri') ?? ''
+  await expect(fetch(back)).rejects.toThrow()
+})
+
+/** The adapter of Antigravity on Windows with the stand-in of agy, whose sign-in waits until a test comes back to it. */
+function signingIn({ loginTimeoutMs }: { loginTimeoutMs?: number } = {}) {
+  const folder = temporaryFolder()
+  const guard = vi.fn((command: string[], _writable: string[]) => command)
+  const pages: string[] = []
+  const adapter = new AntigravityAdapter({
+    ...{ guard, rootDir: join(folder, 'antigravity'), command: fake('antigravity'), platform: 'win32' },
+    open: async (url) => void pages.push(url),
+    ...(loginTimeoutMs ? { loginTimeoutMs } : {}),
+  })
+  const home = join(folder, 'accounts', 'a')
+  mkdirSync(home, { recursive: true })
+  const account = { id: 'a', family: 'antigravity', label: 'a', kind: 'login', home } as Account
+  /** From Google's page back to agy, as the browser does, with a code or with why not. */
+  const comeBack = (url: string, how: Record<string, string> = { code: 'a-code' }) => {
+    const page = new URL(url)
+    const back = new URL(page.searchParams.get('redirect_uri') ?? '')
+    back.searchParams.set('state', page.searchParams.get('state') ?? '')
+    for (const [name, value] of Object.entries(how)) back.searchParams.set(name, value)
+    return fetch(back)
+  }
+  return { adapter, guard, pages, account, home, comeBack }
+}
+
+test('antigravity on Windows: one sign-in at a time for the account, and another shows the same page again', async () => {
+  const { adapter, guard, pages, account, home, comeBack } = signingIn()
+  const first = adapter.login(account)
+  await vi.waitFor(() => expect(pages).toHaveLength(1))
+  const second = adapter.login(account)
+  expect(pages).toEqual([pages[0], pages[0]])
+  expect(guard.mock.calls.filter(([command]) => command.includes('login'))).toHaveLength(1)
+  await comeBack(pages[0] ?? '')
+  await Promise.all([first, second])
+  expect(existsSync(join(home, 'agy', LOGIN_FILE))).toBe(true)
+  // A new one after it has ended.
+  const third = adapter.login(account)
+  await vi.waitFor(() => expect(pages).toHaveLength(3))
+  expect(pages[2]).not.toBe(pages[0])
+  await comeBack(pages[2] ?? '')
+  await third
+})
+
+test('antigravity on Windows: a sign-in that Vecdo stops, or that waits too long, leaves nothing that listens', async () => {
+  const { adapter, pages, account, comeBack } = signingIn({ loginTimeoutMs: 1_500 })
+  const stop = new AbortController()
+  const stopped = adapter.login(account, stop.signal)
+  await vi.waitFor(() => expect(pages).toHaveLength(1))
+  stop.abort()
+  await expect(stopped).rejects.toThrow('The sign-in of Antigravity ended, as Vecdo stopped')
+  await expect(comeBack(pages[0] ?? '')).rejects.toThrow()
+  await expect(adapter.login(account, stop.signal)).rejects.toThrow() // and none starts after the stop
+
+  const waited = adapter.login(account)
+  await vi.waitFor(() => expect(pages).toHaveLength(2))
+  await expect(waited).rejects.toThrow(
+    'The sign-in of Antigravity waited 1 minute for the browser, so Vecdo ended it. Try again, and finish it in the browser.',
+  )
+  await expect(comeBack(pages[1] ?? '')).rejects.toThrow()
+  expect(adapter.diagnose(account).join('\n')).toContain(
+    'last sign-in through Vecdo: The sign-in of Antigravity waited',
+  )
+})
+
+// Like the folder of Codex (CODEX_HOME), also for a reviewer and the Decider, which only look: agy renews its login there.
+test('antigravity on Windows: a reviewer, which only looks, still opens its own account folder', async () => {
+  const { adapter, guard, account, home } = signingIn()
+  const workspace = join(home, '..', '..', 'workspace')
+  mkdirSync(workspace)
+  const input = {
+    ...{ account, model: 'any', effort: null, key: null, instructions: 'Rules.', text: 'Look' },
+    ...{ attachments: [], withoutConversation: '', cwd: workspace, writable: [], readOnly: true, unguarded: false },
+    ...{ skills: { user: null, project: null, builtin: null, off: [] }, hub: null, direct: [], session: null },
+    useTool: async () => ({ allowed: false, message: 'no' }),
+    ask: async () => '',
+    permit: async () => ({ allowed: false, message: 'no' }),
+    log: () => {},
+  } as unknown as TurnInput
+  const events: AgentEvent[] = []
+  for await (const event of adapter.run(input).events) events.push(event)
+  expect(events.at(-1)).toMatchObject({ type: 'turn.failed', reason: 'auth' }) // no login yet
+  const [, writable] = guard.mock.calls.find(([command]) => command.includes('acp')) ?? []
+  expect(writable).toContain(home)
+  expect(writable).not.toContain(workspace)
+})
+
+test('antigravity: Vecdo opens only a sign-in page of Google that comes back to agy on this computer', () => {
+  const page = (host: string, back = 'http://localhost:4321/auth/callback') =>
+    `https://${host}/o/oauth2/auth?client_id=c&redirect_uri=${encodeURIComponent(back)}&response_type=code&state=s`
+  expect(isGoogleSignIn(page('accounts.google.com'))).toBe(true)
+  expect(isGoogleSignIn(page('accounts.google.com', 'http://127.0.0.1:4321/auth/callback'))).toBe(true)
+  expect(isGoogleSignIn(page('ACCOUNTS.google.com:443'))).toBe(true) // the same address, as browsers read it
+  const refused = [
+    // Hosts that only look like it.
+    page('accounts.google.com.example.net'),
+    page('accounts-google.com'),
+    page('accounts.google.com.'),
+    page('аccounts.google.com'), // with a Cyrillic а
+    page('google.com'),
+    // A user in the address that looks like the host, or a host that comes after it.
+    page('accounts.google.com@example.net'),
+    page('example.net@accounts.google.com'),
+    page('me:secret@accounts.google.com'),
+    page('accounts.google.com:8443'),
+    `http://accounts.google.com/o/oauth2/auth?redirect_uri=${encodeURIComponent('http://localhost:4321/')}`,
+    // Back to somewhere else than agy on this computer.
+    page('accounts.google.com', 'https://localhost:4321/auth/callback'),
+    page('accounts.google.com', 'http://localhost.example.net:4321/auth/callback'),
+    page('accounts.google.com', 'http://localhost@example.net:4321/auth/callback'),
+    page('accounts.google.com', 'http://me@localhost:4321/auth/callback'),
+    page('accounts.google.com', 'http://localhost/auth/callback'),
+    page('accounts.google.com', 'http://[::1]:4321/auth/callback'),
+    page('accounts.google.com', 'https://antigravity.google/oauth-callback'),
+    `${page('accounts.google.com')}&redirect_uri=${encodeURIComponent('http://example.net:1/')}`,
+    'https://accounts.google.com/o/oauth2/auth?client_id=c',
+    'not an address',
+  ]
+  for (const url of refused) expect(isGoogleSignIn(url), url).toBe(false)
+  // What Vecdo keeps or shows of an address: never its query.
+  expect(
+    withoutAddresses(
+      'Open https://accounts.google.com/o/oauth2/auth?state=s&code=c and http://localhost:4321/x?code=c',
+    ),
+  ).toBe('Open https://accounts.google.com/… and http://localhost:4321/…')
+})
+
+test('antigravity on Windows: the secrets of its plugins are closed, and a turn that is not signed in says what to do', () => {
+  const folder = temporaryFolder()
+  vi.stubEnv('APPDATA', join(folder, 'Roaming'))
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const options = { guard: (command: string[]) => command, rootDir: join(folder, 'antigravity') }
+  const windows = new AntigravityAdapter({ ...options, platform: 'win32' })
+  const mac = new AntigravityAdapter({ ...options, platform: 'darwin' })
+  expect(windows.userSecrets()).toEqual([join(folder, 'Roaming', 'antigravity', PLUGIN_SECRETS)])
+  expect(mac.userSecrets()).toEqual([])
+  const home = join(folder, 'accounts', 'a')
+  const account = { id: 'a', family: 'antigravity', home } as Account
+  expect(windows.notSignedInHere(account)).toMatch(/^Antigravity is not signed in for Vecdo\./)
+  mkdirSync(join(home, 'agy'), { recursive: true })
+  writeFileSync(join(home, 'agy', LOGIN_FILE), '{}')
+  expect(windows.notSignedInHere(account)).toBe(
+    'The sign-in of Antigravity for Vecdo has ended. Sign in again under Settings › Accounts.',
+  )
+  expect(mac.notSignedInHere({ ...account, home: null })).toBeNull()
 })
 
 test('antigravity on Windows: the diagnostics say where the login is, never what it is', () => {
@@ -1208,7 +1463,7 @@ test('antigravity on Windows: the diagnostics say where the login is, never what
   const account = { id: 'a', family: 'antigravity', home } as Account
   expect(adapter.diagnose(account)).toEqual([
     `login: a file of agy in the account's own folder, with ${FILE_STORE}=1 and its app data folder ${join(home, 'agy')}`,
-    `login file ${LOGIN_FILE}: not there`,
+    `login file ${LOGIN_FILE} is not there`,
   ])
   mkdirSync(join(home, 'agy', 'log'), { recursive: true })
   writeFileSync(join(home, 'agy', LOGIN_FILE), 'the-secret-login')
@@ -1220,7 +1475,7 @@ test('antigravity on Windows: the diagnostics say where the login is, never what
   writeFileSync(join(folder, 'secret'), 'not logged in: the-other-secret')
   symlinkSync(join(folder, 'secret'), join(home, 'agy', 'log', 'cli-20261211_213011.log'))
   const said = adapter.diagnose(account)
-  expect(said[1]).toMatch(new RegExp(`^login file ${LOGIN_FILE}: there, 16 bytes, changed `))
+  expect(said[1]).toMatch(new RegExp(`^login file ${LOGIN_FILE} is there, 16 bytes, changed `))
   expect(said.slice(2)).toEqual([
     'agy logged: I1211 launcher.go:291] ACP app data directory: x',
     'agy logged: W1211 keyringAuth: failed to load stored token',

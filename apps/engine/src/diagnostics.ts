@@ -1,15 +1,16 @@
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { arch, cpus, homedir, hostname, release, totalmem, userInfo, version } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { promisify } from 'node:util'
 import { type Account, type Decision, FAMILY_NAMES, type Family, type Turn } from '@vecdo/protocol'
 import { codeOf } from './code.ts'
 import { gitProgram, windowsGuardState } from './guard.ts'
 import { isPlaceholder, lineUpTo, looksLikeCode, unspacedAt, withoutSecrets } from './masking.ts'
+import { foundPrograms, powerShell } from './platform.ts'
 import { execFile } from './processes.ts'
 import type { Adapters } from './runner.ts'
 import type { Store } from './store.ts'
-import { windowsHelper } from './windows-helper.ts'
+import { isAppExecutionAlias, startFailures, windowsHelper } from './windows-helper.ts'
 
 // What helps whoever helps the user to find out why something does not work, as one text the user saves and sends, like
 // a friend who tries Vecdo on Windows: the versions, the system, the data guard, the agents found, the accounts without
@@ -93,7 +94,8 @@ export async function collectDiagnostics(
       `${process.platform} ${release()} (${version()}), ${arch()}`,
       `${cpus().length} processors, ${Math.round(totalmem() / 2 ** 30)} GB of memory`,
     ]),
-    section('Data guard', await guardLines()),
+    section('Data guard', [...(await guardLines()), ...secretLines(adapters)]),
+    ...(process.platform === 'win32' ? [section('Programs', programLines(hide))] : []),
     section('Agents', await agentLines(adapters)),
     section('Accounts', accountLines(accounts)),
     section('Logins', loginLines(accounts, adapters, hide)),
@@ -146,6 +148,49 @@ async function guardLines(): Promise<string[]> {
     `vecdo-windows.exe: ${helper}`,
     ok ? 'Microsoft Execution Containers: yes, agents run in the guard' : 'Microsoft Execution Containers: no',
     ...(said ? [`it said: ${said}`] : []),
+  ]
+}
+
+/**
+ * The files of secrets that the user's CLIs keep outside the keychain, which the guard keeps from every agent: whether
+ * they are there, never what is in them.
+ */
+function secretLines(adapters: Adapters): string[] {
+  return Object.values(adapters)
+    .flatMap((adapter) => adapter.userSecrets?.() ?? [])
+    .map((path) => {
+      let there = false
+      try {
+        lstatSync(path)
+        there = true
+      } catch {}
+      return `closed to every agent: ${path}, ${there ? 'there' : 'not there'}`
+    })
+}
+
+/**
+ * On Windows, the programs that the engine found when it started (`findPrograms`), with those that are an App Execution
+ * Alias of the Microsoft Store, the PowerShell in which the commands of agents run, whether the folder of those aliases
+ * is on the PATH of the engine, and every program that Windows did not start since, with its error, like 1920 for the
+ * friend's pwsh.exe of the Store, which no runner of GitHub showed.
+ */
+function programLines(hide: Hide): string[] {
+  const aliases = join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'Microsoft', 'WindowsApps')
+  const onPath = (process.env.PATH ?? '')
+    .split(delimiter)
+    .some((folder) => folder.replace(/[\\/]+$/, '').toLowerCase() === aliases.toLowerCase())
+  const failures = startFailures()
+  return [
+    `${aliases} on the PATH of the engine: ${onPath ? 'yes' : 'no'}`,
+    ...foundPrograms().map(([name, path]) =>
+      path
+        ? `${name}: ${path}${isAppExecutionAlias(path) ? ', an App Execution Alias of the Microsoft Store' : ''}`
+        : `${name}: not found`,
+    ),
+    `PowerShell for the commands of agents: ${powerShell()}`,
+    ...(failures.length > 0
+      ? failures.map((failure) => `Windows did not start: ${cleanedLine(failure, hide)}`)
+      : ['Windows did not start: nothing since the engine started']),
   ]
 }
 

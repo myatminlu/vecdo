@@ -1,11 +1,11 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import type { Account, AgentEvent } from '@vecdo/protocol'
-import { expect, test } from 'vitest'
+import { expect, onTestFinished, test } from 'vitest'
 import type { TurnInput } from '../src/adapter.ts'
 import { AntigravityAdapter, FILE_STORE, LOGIN_FILE } from '../src/adapters/antigravity.ts'
-import { keepPrivate, windowsGuard, windowsHasGuard } from '../src/guard.ts'
+import { keepPrivate, keepUnreadable, windowsGuard, windowsHasGuard } from '../src/guard.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -33,7 +33,11 @@ function logged(appData: string): string {
     : ''
 }
 
-function setup() {
+/** The address on this computer on which agy waits for the browser to come back from Google's page. */
+const backOf = (page: string) => new URL(page).searchParams.get('redirect_uri') ?? ''
+
+/** `cancel`: whether the user comes back from Google's page without signing in, or never comes back. */
+function setup({ cancel = true, loginTimeoutMs }: { cancel?: boolean; loginTimeoutMs?: number } = {}) {
   const folder = temporaryFolder()
   const accounts = join(folder, 'accounts')
   // As the engine does: the folders of all accounts are closed in the guard, but each one for its own agents.
@@ -47,9 +51,11 @@ function setup() {
   const pages: string[] = []
   const adapter = new AntigravityAdapter({
     ...{ guard, rootDir: join(folder, 'antigravity'), command: [agy], platform: 'win32' },
+    ...(loginTimeoutMs ? { loginTimeoutMs } : {}),
     // Google's page, from which the user comes back to agy without signing in.
     open: async (url) => {
       pages.push(url)
+      if (!cancel) return
       const page = new URL(url)
       const back = new URL(page.searchParams.get('redirect_uri') ?? '')
       back.searchParams.set('state', page.searchParams.get('state') ?? '')
@@ -89,7 +95,7 @@ test.runIf(guarded && existsSync(agy))(
     expect(said).not.toContain('Failed to load stored token from keyring')
     // And the diagnostics say so too, without what is in the file.
     const diagnosed = adapter.diagnose(one).join('\n')
-    expect(diagnosed).toContain(`login file ${LOGIN_FILE}: there, ${STAND_IN.length} bytes`)
+    expect(diagnosed).toContain(`login file ${LOGIN_FILE} is there, ${STAND_IN.length} bytes`)
     expect(diagnosed).toContain('failed to unmarshal token')
     expect(diagnosed).not.toContain(STAND_IN)
 
@@ -136,6 +142,48 @@ test.runIf(guarded && existsSync(agy))(
     expect(existsSync(join(one.home as string, 'agy', LOGIN_FILE))).toBe(false)
     expect(logged(join(one.home as string, 'agy'))).not.toContain('Failed to load stored token from keyring')
     expect(adapter.diagnose(one).join('\n')).toContain('last sign-in through Vecdo: agy ended with 1')
+    // Nothing of it keeps listening.
+    await expect(fetch(backOf(pages[0] ?? ''))).rejects.toThrow()
   },
   180_000,
 )
+
+test.runIf(guarded && existsSync(agy))(
+  'a sign-in that Vecdo stops, or that waits too long, ends agy in the guard with all that listens',
+  async () => {
+    const { adapter, account, pages } = setup({ cancel: false, loginTimeoutMs: 20_000 })
+    const one = account('one')
+    const stop = new AbortController()
+    const stopped = adapter.login(one, stop.signal)
+    await expect.poll(() => pages.length, { timeout: 60_000 }).toBe(1)
+    // agy waits for the browser, until the engine ends.
+    expect((await fetch(backOf(pages[0] ?? ''))).status).toBe(400)
+    stop.abort()
+    await expect(stopped).rejects.toThrow('The sign-in of Antigravity ended, as Vecdo stopped')
+    await expect(fetch(backOf(pages[0] ?? ''))).rejects.toThrow()
+
+    await expect(adapter.login(one)).rejects.toThrow(/^The sign-in of Antigravity waited 1 minute for the browser/)
+    expect(pages).toHaveLength(2)
+    await expect(fetch(backOf(pages[1] ?? ''))).rejects.toThrow()
+    expect(existsSync(join(one.home as string, 'agy', LOGIN_FILE))).toBe(false)
+  },
+  180_000,
+)
+
+test.runIf(guarded && existsSync(agy))("the secrets of agy's plugins are closed to the agents of every account", () => {
+  const { guard, account, adapter } = setup()
+  const [secrets = ''] = adapter.userSecrets()
+  // As the engine does when it starts.
+  keepUnreadable(secrets)
+  if (!existsSync(secrets)) {
+    const made = !existsSync(dirname(secrets))
+    mkdirSync(dirname(secrets), { recursive: true })
+    writeFileSync(secrets, STAND_IN)
+    onTestFinished(() => rmSync(made ? dirname(secrets) : secrets, { recursive: true, force: true }))
+  }
+  const one = account('one')
+  const [file = '', ...args] = guard([cmd, '/d', '/c', 'type', secrets], [one.home as string])
+  const read = spawnSync(file, args, { encoding: 'utf8', windowsHide: true })
+  expect(read.stdout).not.toContain(STAND_IN)
+  expect(read.status).not.toBe(0)
+})
