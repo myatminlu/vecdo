@@ -213,6 +213,16 @@ function readableByPowerShell(script: Buffer): Buffer {
     : Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), script])
 }
 
+/**
+ * The environment of an installer: the engine's, without PSModulePath. A PowerShell 7 that Vecdo was started from, like
+ * the terminal of `vecdo`, leaves it pointing at its own modules first, which Windows PowerShell cannot load: then it has
+ * no Get-FileHash, with which Claude Code's installer checks what it downloaded, and fails (the probe of 2026-12-12 on
+ * windows-latest). Without it, Windows PowerShell takes its own modules.
+ */
+function installerEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== 'psmodulepath'))
+}
+
 /** Runs an installer, and says whether it worked, with the end of what it printed. */
 function run([file = '', ...args]: string[]): Promise<Result<'agent.install'>> {
   return new Promise((resolve) => {
@@ -221,7 +231,12 @@ function run([file = '', ...args]: string[]): Promise<Result<'agent.install'>> {
       output = (output + data).slice(-OUTPUT_LENGTH)
     }
     // In a group of its own, so that a stop ends what the installer started too.
-    const child = spawn(file, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: !isWindows, windowsHide: true })
+    const child = spawn(file, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: installerEnv(),
+      detached: !isWindows,
+      windowsHide: true,
+    })
     const timer = setTimeout(() => killTree(child), TIMEOUT_MS)
     child.stdout.on('data', keep)
     child.stderr.on('data', keep)
