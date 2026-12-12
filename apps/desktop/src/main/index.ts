@@ -29,6 +29,7 @@ import type { RestartWhen } from '../shared/updates.ts'
 import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
 import { canImport, importCookies, importedSites, importProfiles, importSites, removeImported } from './imports.ts'
+import { systemNoteId } from './note-ids.ts'
 import { setTrayWaiting, startTray, waitingDot } from './tray.ts'
 import {
   checkForUpdate,
@@ -478,12 +479,23 @@ nativeTheme.on('updated', () => {
 const notes = new Map<string, Notification>()
 
 ipcMain.on('vecdo:notify', (event, note: Note) => {
-  const window = BrowserWindow.fromWebContents(event.sender)
+  // A notification that cannot be shown is told in the log, and the app goes on: never a dialog of an error.
+  try {
+    notify(event.sender, note)
+  } catch (error) {
+    console.error(`The notification ${note?.id} could not be shown`, error)
+  }
+})
+
+/** Shows a notification for a window that is not in front, by the ids that this system takes (`systemNoteId`). */
+function notify(sender: Electron.WebContents, note: Note): void {
+  const window = BrowserWindow.fromWebContents(sender)
   // In front, the window shows it itself.
   if (!window || !Notification.isSupported() || (window.isVisible() && window.isFocused())) return
   notes.get(note.id)?.close()
+  const ids = { id: systemNoteId(note.id), groupId: systemNoteId(note.group) }
   const shown = new Notification({
-    ...{ id: note.id, title: note.title, body: note.body, silent: !note.sound, groupId: note.group },
+    ...{ ...ids, title: note.title, body: note.body, silent: !note.sound },
     actions: note.actions.map((text) => ({ type: 'button' as const, text })),
     hasReply: note.reply,
     replyPlaceholder: 'Your answer',
@@ -504,7 +516,7 @@ ipcMain.on('vecdo:notify', (event, note: Note) => {
   shown.on('close', () => notes.delete(note.id))
   notes.set(note.id, shown)
   shown.show()
-})
+}
 ipcMain.on('vecdo:unnotify', (_, id: string) => {
   notes.get(id)?.close()
   notes.delete(id)
