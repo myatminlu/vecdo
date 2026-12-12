@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import { findCli } from '../src/agent-process.ts'
@@ -29,7 +29,16 @@ test.runIf(guarded)(
   () => {
     // existsSync follows the alias, which Node cannot open, so it says false for one that is there; lstat does not.
     const there = lstatSync(wt, { throwIfNoEntry: false }) !== undefined
-    console.log(`PROBE wt.exe alias at ${wt}: lstat ${there ? 'there' : 'not there'}, existsSync ${existsSync(wt)}`)
+    let access = 'yes'
+    try {
+      accessSync(wt, constants.X_OK)
+    } catch (error) {
+      access = `no: ${(error as Error).message}`
+    }
+    // accessSync is what findOnPath uses: whether the engine itself ever saw the alias.
+    console.log(
+      `PROBE wt.exe alias at ${wt}: lstat ${there ? 'there' : 'not there'}, existsSync ${existsSync(wt)}, accessSync X_OK ${access}`,
+    )
     expect(there).toBe(true)
 
     const tag = run([helper as string, 'reparse-tag', wt])
@@ -42,8 +51,8 @@ test.runIf(guarded)(
     console.log(`PROBE wt.exe started in the guard: ${said(inGuard)}`)
     const inJob = run([helper as string, 'run', '--', wt, '--version'])
     console.log(`PROBE wt.exe started in a job of the helper, outside the guard: ${said(inJob)}`)
-    expect(inGuard.status).not.toBe(0)
-    expect(said(inGuard)).toContain('1920')
+    expect.soft(inGuard.status).not.toBe(0)
+    expect.soft(said(inGuard)).toContain('1920')
 
     // What an agent finds itself in the guard, with the folder of the aliases first on its PATH.
     const env = { ...process.env, PATH: `${apps};${process.env.PATH ?? ''}` }
@@ -51,13 +60,13 @@ test.runIf(guarded)(
       'process.stdout.write(Object.entries(process.env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "")'
     const path = run(guard([process.execPath, '-e', script], []), env)
     console.log(`PROBE PATH in the guard: ${said(path)}`)
-    expect(path.stdout.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
+    expect.soft(path.stdout.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
     const where = run(
       guard([join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'where.exe'), 'wt', 'pwsh'], []),
       env,
     )
     console.log(`PROBE where wt pwsh in the guard: ${said(where)}`)
-    expect(where.stdout.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
+    expect.soft(where.stdout.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
 
     // What the engine takes itself: never the alias, and Windows PowerShell when only aliases are on PATH.
     const saved = process.env.PATH
@@ -67,10 +76,13 @@ test.runIf(guarded)(
     })
     process.env.PATH = apps
     findPrograms()
-    expect(findOnPath('wt.exe')).toBe(wt)
-    expect(findOnPath('wt.exe', startsInHelper)).toBeNull()
-    expect(powerShell()).toBe(windowsPowerShell())
-    expect(() => findCli('wt', null, [apps])).toThrow('is an app of the Microsoft Store')
+    console.log(
+      `PROBE findOnPath wt.exe with only WindowsApps on PATH: ${findOnPath('wt.exe')}; without aliases: ${findOnPath('wt.exe', startsInHelper)}; powerShell: ${powerShell()}`,
+    )
+    expect.soft(findOnPath('wt.exe')).toBe(wt)
+    expect.soft(findOnPath('wt.exe', startsInHelper)).toBeNull()
+    expect.soft(powerShell()).toBe(windowsPowerShell())
+    expect.soft(() => findCli('wt', null, [apps])).toThrow('is an app of the Microsoft Store')
   },
   300_000,
 )
