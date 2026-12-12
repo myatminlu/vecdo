@@ -27,6 +27,14 @@ jobs:
       # PROBE (never merged): the whole suite under its own load, with the timings of slow closes of the engine.
       - shell: bash
         run: |
+          set +e +o pipefail
           pnpm vitest run > suite.txt 2>&1
           echo "PROBE exit $?"
-          sed -E 's/\x1b\[[0-9;]*m//g' suite.txt | grep -E "Tests  |Test Files| FAIL |HookTimeout|AssertionError|close timing|^stdout \| " | grep -B1 -E "Tests  |Test Files| FAIL |HookTimeout|AssertionError|close timing" | sed "s/^/PROBE: /"
+          sed -E 's/\x1b\[[0-9;]*m//g' suite.txt > clean.txt
+          grep -E "Tests  |Test Files| FAIL |HookTimeout|close timing|×" clean.txt | sed "s/^/PROBE: /"
+          exit 0
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: suite-${{ matrix.run }}
+          path: clean.txt
