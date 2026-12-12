@@ -153,6 +153,23 @@ export async function startEngine(
   sealClosed(closedSecrets)
   sealPrivate([accountsDir])
   const store = new Store(join(dataDir, 'data.db'))
+  /**
+   * The folder of a login that Vecdo keeps for the CLI's one account (`ownFolder`), like that of Antigravity on Windows,
+   * which the guard keeps from the agents of every other account: `null` where the CLI keeps it itself.
+   */
+  const ownFolderOf = (account: Pick<Account, 'id' | 'family'>): string | null => {
+    if (!adapters[account.family].ownFolder) return null
+    const folder = join(accountsDir, account.id)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    sealPrivate([folder])
+    return folder
+  }
+  // Also for an account that was added before its CLI kept the login there, once: it signs in again there.
+  for (const account of store.listAccounts()) {
+    if (account.kind !== 'login' || account.home || account.removedAt) continue
+    const folder = ownFolderOf(account)
+    if (folder) store.moveAccount(account.id, folder)
+  }
   // The programs the user has chosen for the agents, now and whenever they change.
   const useClis = ({ cliPaths }: Settings) => {
     for (const family of Family.options) adapters[family].useCli?.(cliPaths[family] ?? null)
@@ -284,7 +301,7 @@ export async function startEngine(
     }
     if (adapters[account.family].hasOneLogin) {
       const other = store.listAccounts().find((a) => a.family === account.family && a.id !== account.id)
-      if (!other) return store.addAccount({ ...account, home: null })
+      if (!other) return store.addAccount({ ...account, home: ownFolderOf(account) })
       const name = FAMILY_NAMES[account.family]
       throw new RequestError('invalid', `${name} has one login for this computer, and that is "${other.label}" already`)
     }

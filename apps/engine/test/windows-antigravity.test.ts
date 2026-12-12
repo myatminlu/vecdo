@@ -1,0 +1,141 @@
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Account, AgentEvent } from '@vecdo/protocol'
+import { expect, test } from 'vitest'
+import type { TurnInput } from '../src/adapter.ts'
+import { AntigravityAdapter, FILE_STORE, LOGIN_FILE } from '../src/adapters/antigravity.ts'
+import { keepPrivate, windowsGuard, windowsHasGuard } from '../src/guard.ts'
+import { windowsHelper } from '../src/windows-helper.ts'
+import { temporaryFolder } from './helpers.ts'
+
+// Antigravity in the data guard of Windows, with the real agy that its installer put on this computer before the tests
+// (windows-guard.yml), and never a login: an account folder with a stand-in for its login file that is no JSON, whose
+// error in agy's own log shows that agy read it there, and a sign-in that the user cancels, so nothing goes to Google.
+
+const helper = windowsHelper()
+const guarded = helper !== null && (await windowsHasGuard(helper))
+const agy = join(process.env.LOCALAPPDATA ?? '', 'agy', 'bin', 'agy.exe')
+const cmd = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe')
+const STAND_IN = 'not-json-but-a-stand-in-of-the-test'
+
+test.runIf(process.env.VECDO_EXPECT_GUARD === '1')('agy is installed for these tests', () => {
+  expect(existsSync(agy)).toBe(true)
+})
+
+/** What agy logged in its app data folder, from all its logs there. */
+function logged(appData: string): string {
+  const logs = join(appData, 'log')
+  return existsSync(logs)
+    ? readdirSync(logs)
+        .map((name) => readFileSync(join(logs, name), 'utf8'))
+        .join('\n')
+    : ''
+}
+
+function setup() {
+  const folder = temporaryFolder()
+  const accounts = join(folder, 'accounts')
+  // As the engine does: the folders of all accounts are closed in the guard, but each one for its own agents.
+  keepPrivate(accounts)
+  const guard = windowsGuard(helper as string, join(folder, 'policies'))
+  const account = (id: string): Account => {
+    const home = join(accounts, id)
+    mkdirSync(home, { recursive: true })
+    return { id, family: 'antigravity', label: id, home, kind: 'login' } as Account
+  }
+  const pages: string[] = []
+  const adapter = new AntigravityAdapter({
+    ...{ guard, rootDir: join(folder, 'antigravity'), command: [agy], platform: 'win32' },
+    // Google's page, from which the user comes back to agy without signing in.
+    open: async (url) => {
+      pages.push(url)
+      const page = new URL(url)
+      const back = new URL(page.searchParams.get('redirect_uri') ?? '')
+      back.searchParams.set('state', page.searchParams.get('state') ?? '')
+      back.searchParams.set('error', 'access_denied')
+      await fetch(back)
+    },
+  })
+  return { folder, guard, account, adapter, pages }
+}
+
+test.runIf(guarded && existsSync(agy))(
+  "a turn in the guard reads agy's login file in the account folder, and never the Credential Manager",
+  async () => {
+    const { folder, adapter, account } = setup()
+    const one = account('one')
+    const appData = join(one.home as string, 'agy')
+    mkdirSync(appData)
+    writeFileSync(join(appData, LOGIN_FILE), STAND_IN)
+    const workspace = join(folder, 'workspace')
+    mkdirSync(workspace)
+    const input = {
+      ...{ account: one, model: 'any', effort: null, key: null, instructions: 'Rules.', text: 'Hello' },
+      ...{ attachments: [], withoutConversation: '', cwd: workspace, writable: [], readOnly: false, unguarded: false },
+      ...{ skills: { user: null, project: null, builtin: null, off: [] }, hub: null, direct: [], session: null },
+      useTool: async () => ({ allowed: false, message: 'no' }),
+      ask: async () => '',
+      permit: async () => ({ allowed: false, message: 'no' }),
+      log: () => {},
+    } as unknown as TurnInput
+    const events: AgentEvent[] = []
+    for await (const event of adapter.run(input).events) events.push(event)
+    expect(events.at(-1)).toMatchObject({ type: 'turn.failed', reason: 'auth' })
+    // agy says itself where it took the login from: the file of the account, which is no login.
+    const said = logged(appData)
+    expect(said).toContain(`Using file-based token storage because ${FILE_STORE} is set`)
+    expect(said).toContain('failed to load stored token: failed to unmarshal token')
+    expect(said).not.toContain('Failed to load stored token from keyring')
+    // And the diagnostics say so too, without what is in the file.
+    const diagnosed = adapter.diagnose(one).join('\n')
+    expect(diagnosed).toContain(`login file ${LOGIN_FILE}: there, ${STAND_IN.length} bytes`)
+    expect(diagnosed).toContain('failed to unmarshal token')
+    expect(diagnosed).not.toContain(STAND_IN)
+
+    // The check of the account reads the same file, also in the guard.
+    expect(await adapter.check(one)).toMatchObject({ signedIn: false })
+    expect(logged(appData).match(/failed to unmarshal token/g)?.length).toBeGreaterThan(1)
+  },
+  180_000,
+)
+
+test.runIf(guarded && existsSync(agy))(
+  'the login file of an account is closed to the agents of every other account',
+  () => {
+    const { guard, account } = setup()
+    const one = account('one')
+    const other = account('other')
+    mkdirSync(join(one.home as string, 'agy'))
+    writeFileSync(join(one.home as string, 'agy', LOGIN_FILE), STAND_IN)
+    const read = (writable: string[]) => {
+      const [file = '', ...args] = guard(
+        [cmd, '/d', '/c', 'type', join(one.home as string, 'agy', LOGIN_FILE)],
+        writable,
+      )
+      return spawnSync(file, args, { encoding: 'utf8', windowsHide: true })
+    }
+    expect(read([one.home as string]).stdout).toContain(STAND_IN)
+    const closed = read([other.home as string])
+    expect(closed.stdout).not.toContain(STAND_IN)
+    expect(closed.status).not.toBe(0)
+  },
+  60_000,
+)
+
+test.runIf(guarded && existsSync(agy))(
+  "the sign-in runs agy login in the guard, opens only Google's page, and a cancelled one leaves no login",
+  async () => {
+    const { adapter, account, pages } = setup()
+    const one = account('one')
+    await expect(adapter.login(one)).rejects.toThrow(/^The sign-in of Antigravity did not finish/)
+    expect(pages).toHaveLength(1)
+    const page = new URL(pages[0] ?? '')
+    expect(page.hostname).toBe('accounts.google.com')
+    expect(new URL(page.searchParams.get('redirect_uri') ?? '').hostname).toBe('localhost')
+    expect(existsSync(join(one.home as string, 'agy', LOGIN_FILE))).toBe(false)
+    expect(logged(join(one.home as string, 'agy'))).not.toContain('Failed to load stored token from keyring')
+    expect(adapter.diagnose(one).join('\n')).toContain('last sign-in through Vecdo: agy ended with 1')
+  },
+  180_000,
+)

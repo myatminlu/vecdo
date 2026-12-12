@@ -184,17 +184,22 @@ export interface AgentAdapter {
   readonly keyPattern?: RegExp
   /** The CLI keeps one login for the whole computer, so there can only be one account. */
   readonly hasOneLogin?: boolean
+  /**
+   * The one login of the CLI is kept in a folder of Vecdo for its account (`home`), not where the CLI keeps it for the
+   * user, like that of Antigravity on Windows, whose keychain the data guard keeps closed. Its account gets that folder,
+   * also one that was added before.
+   */
+  readonly ownFolder?: boolean
   run(input: TurnInput): AgentRun
   /** Asks the CLI about the login. Must not use anything of the plan. */
   check(account: Account, keyCommand: string | null): Promise<AccountInfo>
   /** Runs the sign-in of the CLI, which opens the browser. Ends when the user is done. */
   login(account: Account): Promise<void>
   /**
-   * Why a login of the CLI cannot work in the data guard of this computer at all, so that a turn in the guard that fails
-   * to sign in ends with why, instead of renewing the login outside and trying again, which never helps there. `null`
-   * or not there where it can.
+   * For the diagnostics: where the CLI keeps the login of this account and whether it is there, never what it is, and
+   * what the CLI said about it. Lines that the diagnostics clean of secrets and names like every other.
    */
-  loginClosedInGuard?(): string | null
+  diagnose?(account: Account): string[]
 }
 
 /**

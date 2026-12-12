@@ -96,6 +96,7 @@ export async function collectDiagnostics(
     section('Data guard', await guardLines()),
     section('Agents', await agentLines(adapters)),
     section('Accounts', accountLines(accounts)),
+    section('Logins', loginLines(accounts, adapters, hide)),
     section('Projects', projectLines(store)),
     ...(turn
       ? taskSections(store, dataDir, turn, accounts, hide, new Set(ids))
@@ -181,6 +182,24 @@ function accountLines(accounts: Account[]): string[] {
       : 'not checked'
     return `account ${n + 1}, ${FAMILY_NAMES[account.family]}: ${login}, ${state}${account.removedAt ? ', removed' : ''}`
   })
+}
+
+/**
+ * Where the CLIs keep the logins of the accounts that are there, by their number in Accounts, as their adapters say:
+ * whether a login file is there, never what is in it, and what the CLI logged about it, cleaned like every log.
+ */
+function loginLines(accounts: Account[], adapters: Adapters, hide: Hide): string[] {
+  const lines = accounts.flatMap((account, n) => {
+    if (account.removedAt || account.kind !== 'login') return []
+    let said: string[] = []
+    try {
+      said = adapters[account.family].diagnose?.(account) ?? []
+    } catch (error) {
+      said = [`could not be looked at: ${(error as Error).message}`]
+    }
+    return said.map((line) => `account ${n + 1}: ${cleanedLine(line, hide)}`)
+  })
+  return lines.length > 0 ? lines : ['nothing to say']
 }
 
 function projectLines(store: Store): string[] {

@@ -1778,14 +1778,6 @@ export class Runner {
         continue
       }
 
-      // A login that cannot work in the data guard at all, like that of Antigravity on Windows: renewing it outside never
-      // helps, so the turn ends with why.
-      const guarded = !input.unguarded || input.readOnly
-      const closed = guarded ? this.#adapters[account.family].loginClosedInGuard?.() : null
-      if (end.type === 'turn.failed' && end.reason === 'auth' && account.kind === 'login' && closed) {
-        return { type: 'turn.failed', reason: 'auth', message: closed }
-      }
-
       // A CLI cannot save a renewed login in the data guard, which keeps the keychain closed. Asking the CLI about the
       // account outside of it renews the login, once per account and turn.
       if (end.type === 'turn.failed' && end.reason === 'auth' && account.kind === 'login' && !renewed.has(account.id)) {
