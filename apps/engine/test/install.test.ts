@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { findGit, type Installing, install } from '../src/install.ts'
 import type { Adapters } from '../src/runner.ts'
 import { temporaryFolder } from './helpers.ts'
@@ -236,6 +236,17 @@ test('a script with letters beyond ASCII gets the mark of UTF-8 that Windows Pow
   expect(ran[0]?.text).toBe(`﻿${code}`)
 })
 
+test('an installer runs without the PSModulePath of a PowerShell 7 that Vecdo was started from', async () => {
+  // Its modules first, as a terminal of PowerShell 7 leaves them: Windows PowerShell cannot load them.
+  vi.stubEnv('PSModulePath', 'C:\\Program Files\\PowerShell\\7\\Modules')
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const { options } = await installing({
+    [SCRIPTS.claude.address]: script("console.log('PSModulePath=' + (process.env.PSModulePath ?? 'none'))"),
+  })
+  expect(await install({ what: 'claude' }, options)).toEqual({ ok: true, output: 'PSModulePath=none' })
+  expect(process.env.PSModulePath).toBe('C:\\Program Files\\PowerShell\\7\\Modules')
+})
+
 test('where its maker has no installer that runs by itself, its own page says how', async () => {
   const { options } = await installing({})
   await expect(install({ what: 'antigravity' }, options)).rejects.toThrow(/cannot install antigravity/)
@@ -244,8 +255,21 @@ test('where its maker has no installer that runs by itself, its own page says ho
 test.runIf(process.platform === 'win32')(
   'on Windows the script runs as a file in Windows PowerShell, not as a command made of its text',
   async () => {
+    // Started from a terminal of PowerShell 7, whose modules Windows PowerShell cannot load, like the probe of 2026-12-12:
+    // Claude Code's installer checks what it downloaded with Get-FileHash.
+    const sevens = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'PowerShell', '7', 'Modules')
+    vi.stubEnv('PSModulePath', [sevens, process.env.PSModulePath].filter(Boolean).join(';'))
+    onTestFinished(() => void vi.unstubAllEnvs())
     const { options, scripts } = await installing({
-      [SCRIPTS.claude.address]: script('Write-Output ([Environment]::CommandLine)\nexit 0\n'),
+      // Stopping at the first error, as Claude Code's installer does: else a missing Get-FileHash still ends with 0.
+      [SCRIPTS.claude.address]: script(
+        [
+          "$ErrorActionPreference = 'Stop'",
+          'Get-FileHash -Algorithm SHA256 -Path $PSCommandPath | Out-Null',
+          'Write-Output ([Environment]::CommandLine)',
+          'exit 0',
+        ].join('\n'),
+      ),
       [SCRIPTS.codex.address]: script("Write-Error 'Checksum verification failed'\nexit 3\n"),
     })
     const { shell: _, ...windows } = options
