@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { mkdir, readdir } from 'node:fs/promises'
+import { existsSync, lstatSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -1205,16 +1205,28 @@ export class Workspaces {
 
   /**
    * Removes what an earlier remove could not, like when the engine stopped meanwhile: the folders set aside in Vecdo's
-   * own places. In the background, as nothing waits for them.
+   * own places. Which they are it finds at once, as the engine starts and before it takes any request, and it removes
+   * only those: a folder that a remove of this engine sets aside meanwhile may still have to come back, when another
+   * folder of the same task or project cannot move (`#setAside`). They go in the background, as nothing waits for them.
    */
   async removeLeftovers(): Promise<void> {
-    const places = [this.#folders, this.#backups.folder]
-    for (const name of await readdir(this.#root).catch(() => [])) places.push(join(this.#root, name))
-    for (const place of places) {
-      for (const name of await readdir(place).catch(() => [])) {
-        if (name.startsWith(LEAVING)) await removeAside([{ from: '', to: join(place, name) }])
+    const names = (folder: string): string[] => {
+      try {
+        return readdirSync(folder)
+      } catch {
+        return []
       }
     }
+    const places = [this.#folders, this.#backups.folder, ...names(this.#root).map((name) => join(this.#root, name))]
+    const leftovers = places.flatMap((place) =>
+      names(place)
+        .filter((name) => name.startsWith(LEAVING))
+        .map((name) => ({ from: '', to: join(place, name) })),
+    )
+    if (leftovers.length === 0) return
+    // Not while the engine starts.
+    await new Promise((resolve) => setImmediate(resolve))
+    await removeAside(leftovers)
   }
 
   #notBusy(workspace: Workspace): void {
