@@ -2,6 +2,7 @@ import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -712,7 +713,8 @@ test.runIf(guarded)(
 // of a runner where the Store has put it; elsewhere these look only at what is there.
 const WINDOWS_APPS = join(process.env.LOCALAPPDATA ?? '', 'Microsoft', 'WindowsApps')
 const storeAlias = join(WINDOWS_APPS, 'winget.exe')
-const hasAlias = helper !== null && existsSync(storeAlias)
+// By lstat: existsSync follows the alias, which Node cannot open, so it says false for one that is there.
+const hasAlias = helper !== null && lstatSync(storeAlias, { throwIfNoEntry: false }) !== undefined
 
 test.runIf(helper !== null)('an App Execution Alias of the Microsoft Store is known by its reparse tag', () => {
   console.log(`PROBE alias: winget at ${storeAlias} is ${hasAlias ? 'there' : 'not there'}`)
@@ -742,25 +744,22 @@ test.runIf(helper !== null)(
   },
 )
 
-test.runIf(guarded && hasAlias)(
-  'in the guard of Windows an App Execution Alias cannot start: Windows error 1920',
-  () => {
-    const guard = windowsGuard(helper as string, join(temporaryFolder(), 'policies'))
-    const [file = '', ...args] = guard([storeAlias, '--version'], [])
-    const inGuard = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 60_000 })
-    // And outside of it, in a job of the helper, as run_outside_guard runs PowerShell.
-    const inJob = spawnSync(helper as string, ['run', '--', storeAlias, '--version'], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 60_000,
-    })
-    const said = (run: typeof inGuard) => `exit ${run.status}: ${`${run.stdout}${run.stderr}`.trim()}`
-    console.log(`PROBE alias in the guard: ${said(inGuard)}`)
-    console.log(`PROBE alias in a job of the helper: ${said(inJob)}`)
-    expect(inGuard.status).not.toBe(0)
-    expect(said(inGuard)).toContain('1920')
-  },
-)
+test.runIf(guarded && hasAlias)('in the guard of Windows, what an App Execution Alias does when it starts', () => {
+  const guard = windowsGuard(helper as string, join(temporaryFolder(), 'policies'))
+  const [file = '', ...args] = guard([storeAlias, '--version'], [])
+  const inGuard = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 60_000 })
+  // And outside of it, in a job of the helper, as run_outside_guard runs PowerShell.
+  const inJob = spawnSync(helper as string, ['run', '--', storeAlias, '--version'], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 60_000,
+  })
+  const said = (run: typeof inGuard) => `exit ${run.status}: ${`${run.stdout}${run.stderr}`.trim()}`
+  // Only told: the alias of Windows Terminal started in the guard with exit 0 (the probe of 2026-12-12), so not every
+  // alias fails there with 1920, which a friend saw with the pwsh.exe of the Store. The engine takes none (platform.ts).
+  console.log(`PROBE alias in the guard: ${said(inGuard)}`)
+  console.log(`PROBE alias in a job of the helper: ${said(inJob)}`)
+})
 
 // What the agents look for themselves in the guard, like the PowerShell in which Codex runs its commands: from a PATH
 // without the folder of the aliases of the Store, where Windows cannot start them. Like the friend's, it comes first.
