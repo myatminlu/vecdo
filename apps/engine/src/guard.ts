@@ -731,8 +731,10 @@ function expanded(path: string): string[] {
       continue
     }
     const pattern = new RegExp(`^${name.split('*').map(literally).join('.*')}$`)
+    // Only in folders: a * also names the files beside them, like the .git file of a worktree for the temporary files
+    // of pnpm in `*/_tmp_*`, which are no folder to look into.
     found = found.flatMap((parent) =>
-      (existsSync(parent) ? readdirSync(parent) : [])
+      (isFolder(parent) ? readdirSync(parent) : [])
         .filter((entry) => pattern.test(entry))
         .map((entry) => join(parent, entry)),
     )
@@ -741,6 +743,14 @@ function expanded(path: string): string[] {
 }
 
 const literally = (part: string) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+function isFolder(path: string): boolean {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
 
 /** Whether this Windows has the guard, which vecdo-windows.exe tries with a program in a container. */
 export async function windowsHasGuard(helper: string): Promise<boolean> {
