@@ -57,6 +57,8 @@ if (args[0] === 'login') {
   server.listen(0, '127.0.0.1', () => {
     const redirect = encodeURIComponent(`http://localhost:${server.address().port}/auth/callback`)
     const page = process.env.FAKE_LOGIN_PAGE ?? 'https://accounts.google.com/o/oauth2/auth'
+    // A line of its log that names an address, which is not the page.
+    console.error('W1211 12:00:00.000000 1 server.go:1] fetching https://daily-cloudcode-pa.googleapis.com/v1 failed')
     console.log('Opening your browser to sign in with Google...')
     console.log("If the browser doesn't open automatically, visit:\n")
     console.log(`  ${page}?access_type=offline&redirect_uri=${redirect}&response_type=code&state=${state}\n`)

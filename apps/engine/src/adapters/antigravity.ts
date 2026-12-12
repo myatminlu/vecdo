@@ -273,7 +273,9 @@ export class AntigravityAdapter implements AgentAdapter {
     const hear = (chunk: Buffer) => {
       said += chunk.toString()
       if (opened || refused) return
-      const url = /https:\/\/\S+/.exec(said)?.[0]
+      // The page that agy prints on a line of its own, never an address in a line of its log, and only once the line has
+      // ended, as the output comes in pieces.
+      const url = /^[ \t]*(https:\/\/\S+)[ \t]*\r?\n/m.exec(said)?.[1]
       if (!url) return
       if (!isGoogleSignIn(url)) {
         refused = new RequestError(
