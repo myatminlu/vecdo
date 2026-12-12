@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'vitest'
@@ -32,8 +32,51 @@ const facts = (text: string) =>
     .slice(0, 12)
     .join('\n    ')
 
+/** The files in a folder, by their path below it and size. */
+function names(folder: string, depth = 3): string[] {
+  let entries: Dirent[] = []
+  try {
+    entries = readdirSync(folder, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  return entries.flatMap((entry) =>
+    entry.isDirectory() && depth > 0
+      ? names(join(folder, entry.name), depth - 1).map((name) => `${entry.name}\\${name}`)
+      : [entry.name],
+  )
+}
+
+/** The lines of the logs of agy in a folder that say something about its login, never more than that. */
+function logFacts(folder: string): string {
+  const files: string[] = []
+  const walk = (path: string, depth: number) => {
+    let entries: Dirent[] = []
+    try {
+      entries = readdirSync(path, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const child = join(path, entry.name)
+      if (entry.isDirectory() && depth > 0) walk(child, depth - 1)
+      else if (/\.log$|log/i.test(entry.name) && !entry.isDirectory()) files.push(child)
+    }
+  }
+  walk(folder, 5)
+  return files
+    .flatMap((file) =>
+      readFileSync(file, 'utf8')
+        .split('\n')
+        .filter((line) => /token|keyring|storage|credential|signed|sign in|auth|app ?data/i.test(line))
+        .slice(0, 25)
+        .map((line) => `${file.slice(folder.length)}: ${line.trim().slice(0, 300)}`),
+    )
+    .join('\n    ')
+}
+
 test.runIf(guarded)(
-  'PROBE 5: the login file of acp, models and usage with a relative --app_data_dir',
+  'PROBE 6: the login file of acp, models and usage with a relative --app_data_dir',
   async () => {
     if (!existsSync(agy)) {
       const install = run(
@@ -41,7 +84,7 @@ test.runIf(guarded)(
         {},
         600_000,
       )
-      console.log(`PROBE 5 install: exit ${install.status}`)
+      console.log(`PROBE 6 install: exit ${install.status}`)
     }
     const folder = temporaryFolder()
     const guard = windowsGuard(helper as string, join(folder, 'policies'))
@@ -56,24 +99,31 @@ test.runIf(guarded)(
     writeFileSync(join(account, 'agy', 'antigravity-oauth-token'), DUMMY)
     writeFileSync(join(plain, 'antigravity-cli', 'antigravity-oauth-token'), DUMMY)
 
-    const cases: { name: string; gemini: string; flags: string[] }[] = [
-      { name: 'default place under --gemini-dir (plain\\antigravity-cli)', gemini: plain, flags: [] },
-      { name: 'inside, --app_data_dir=..\\..\\agy', gemini: inside, flags: ['--app_data_dir=..\\..\\agy'] },
-      { name: 'inside, --app_data_dir=../../agy', gemini: inside, flags: ['--app_data_dir=../../agy'] },
+    const cases: { name: string; gemini: string; flags: string[]; dummy: string }[] = [
+      { name: 'plain, no dummy', gemini: join(folder, 'none'), flags: [], dummy: '' },
+      { name: 'plain, dummy not JSON', gemini: plain, flags: [], dummy: DUMMY },
+      { name: 'plain, dummy {}', gemini: join(folder, 'empty'), flags: [], dummy: '{}' },
       {
-        name: 'beside, --app_data_dir=..\\..\\accounts\\A\\agy',
+        name: 'beside, --app_data_dir=..\\..\\accounts\\A\\agy, dummy not JSON',
         gemini: beside,
         flags: ['--app_data_dir=..\\..\\accounts\\A\\agy'],
+        dummy: DUMMY,
       },
     ]
+    for (const { gemini, flags, dummy } of cases) {
+      if (flags.length > 0 || !dummy) continue
+      mkdirSync(join(gemini, 'antigravity-cli'), { recursive: true })
+      writeFileSync(join(gemini, 'antigravity-cli', 'antigravity-oauth-token'), dummy)
+    }
+    mkdirSync(join(folder, 'none'), { recursive: true })
     for (const { name, gemini, flags } of cases) {
-      for (const force of [false, true]) {
+      for (const force of [true]) {
         const env = force ? { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' } : {}
         const label = `${name}${force ? ', forced file store' : ''}`
         for (const words of [['login', '--status'], ['models'], ['usage', '--json']]) {
           const said = run(guard([agy, ...flags, `--gemini_dir=${gemini}`, ...words], [folder]), env)
           console.log(
-            `PROBE 5 ${label}, ${words.join(' ')}: exit ${said.status}\n    ${facts(`${said.stdout}${said.stderr}`)}`,
+            `PROBE 6 ${label}, ${words.join(' ')}: exit ${said.status}\n    ${facts(`${said.stdout}${said.stderr}`)}`,
           )
         }
         const [file = '', ...args] = guard([agy, ...flags, 'acp', '--gemini-dir', gemini], [folder])
@@ -96,9 +146,12 @@ test.runIf(guarded)(
         send(2, 'session/new', { cwd: folder, mcpServers: [] })
         await sleep(8_000)
         const answer = out.split('\n').find((line) => line.includes('"id":2')) ?? 'no answer to session/new'
-        console.log(`PROBE 5 ${label}, acp session/new: ${answer.slice(0, 400)}\n    ${facts(out)}`)
+        console.log(`PROBE 6 ${label}, acp session/new: ${answer.slice(0, 400)}\n    ${facts(out)}`)
         acp.kill()
         await sleep(1_000)
+        const data = flags.length > 0 ? join(account, 'agy') : join(gemini, 'antigravity-cli')
+        console.log(`PROBE 6 ${label}, files of its app data: ${names(data).join(' | ') || 'none'}`)
+        console.log(`PROBE 6 ${label}, what its logs say about the login:\n    ${logFacts(data) || 'no such lines'}`)
       }
     }
   },
