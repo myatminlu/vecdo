@@ -15,6 +15,7 @@ import {
   writeSync,
 } from 'node:fs'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { Worker } from 'node:worker_threads'
 
 // The engine runs outside the data guard, as the user. Where something in the guard can write or make new files, a link
 // in the place of a file or of a folder would lead the engine to read or write any file of the computer, also one that
@@ -340,12 +341,13 @@ export function copyOwn(
  * it while it removes, as the rm of fs/promises would, which goes by the paths (the review of 2026-12-11: 20,000 files,
  * 3,000 races). A file can be held for a moment, like on Windows by the watch of a folder that is closing or by a virus
  * scanner, and a process that outlived its turn can still make one in it meanwhile, so it tries again for about five
- * seconds, waiting without stopping the engine.
+ * seconds, waiting without stopping the engine. The rmSync runs in a thread of its own, so that the engine goes on
+ * meanwhile, also while a task with a hundred thousand files of node_modules goes.
  */
 export async function removeTree(folder: string): Promise<void> {
   for (let tries = 1; ; tries++) {
     try {
-      rmSync(folder, { recursive: true, force: true })
+      await removeInThread(folder)
       return
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code ?? ''
@@ -353,4 +355,27 @@ export async function removeTree(folder: string): Promise<void> {
       await new Promise((resolve) => setTimeout(resolve, 100 * tries))
     }
   }
+}
+
+/** The rmSync of `removeTree`, in a worker thread, with the code of its error when it fails. */
+const REMOVE_IN_THREAD = `
+const { rmSync } = require('node:fs')
+const { parentPort, workerData } = require('node:worker_threads')
+try {
+  rmSync(workerData, { recursive: true, force: true })
+  parentPort.postMessage(null)
+} catch (error) {
+  parentPort.postMessage({ message: error.message, code: error.code })
+}`
+
+function removeInThread(folder: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(REMOVE_IN_THREAD, { eval: true, workerData: folder })
+    worker.once('message', (failed: { message: string; code?: string } | null) =>
+      failed ? reject(Object.assign(new Error(failed.message), { code: failed.code })) : resolve(),
+    )
+    worker.once('error', reject)
+    // Only when it ended without saying how, like when it ran out of memory.
+    worker.once('exit', (code) => reject(new Error(`Removing ${folder} ended with ${code}`)))
+  })
 }
