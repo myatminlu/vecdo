@@ -34,6 +34,56 @@ for (const path of [node, join(resources, 'node', 'bin', 'vecdo-windows.exe'), j
 }
 console.log(`Installed in ${app}`)
 
+// Opened twice, as a tester did on 2026-12-12: the second Vecdo leaves at once with 0, without "A JavaScript error
+// occurred in the main process", which waits for a click and so keeps it running, and the first one runs on.
+const twice = mkdtempSync(join(tmpdir(), 'vecdo-twice-'))
+const vecdo = join(app, 'Vecdo.exe')
+/** Vecdo as the user starts it, with its data and its engine in a temporary folder, and what it printed. */
+const start = () => {
+  const started = spawn(vecdo, [], { env: { ...process.env, VECDO_HOME: twice }, stdio: ['ignore', 'pipe', 'pipe'] })
+  started.said = ''
+  const keep = (data) => {
+    started.said += data
+  }
+  started.stdout.on('data', keep)
+  started.stderr.on('data', keep)
+  return started
+}
+/** Ends a process and all that it started, which an engine of Vecdo started on its own is not. */
+const stop = (pid) => {
+  try {
+    execFileSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' })
+  } catch {
+    // It had ended already.
+  }
+}
+const first = start()
+try {
+  // Running once it has started its engine, as the window asks it to on its first screen.
+  await until('The start of Vecdo', () => existsSync(join(twice, 'engine.json')) || first.exitCode !== null, 120_000)
+  if (first.exitCode !== null) throw new Error(`Vecdo ended at once with ${first.exitCode}: ${first.said}`)
+  const second = start()
+  try {
+    await until('The end of the second Vecdo', () => second.exitCode !== null, 30_000)
+  } catch (error) {
+    throw new Error(`${error.message}: it still runs, like with a dialog of an error. It printed: ${second.said}`)
+  } finally {
+    stop(second.pid)
+  }
+  if (second.exitCode !== 0) throw new Error(`The second Vecdo ended with ${second.exitCode}: ${second.said}`)
+  if (/JavaScript error|Uncaught|TypeError/.test(second.said))
+    throw new Error(`The second Vecdo printed an error: ${second.said}`)
+  await new Promise((resolve) => setTimeout(resolve, 3_000))
+  if (first.exitCode !== null) throw new Error(`The first Vecdo ended with the second: ${first.exitCode} ${first.said}`)
+  console.log('Vecdo opened a second time left at once with 0, and the first one ran on')
+} finally {
+  stop(first.pid)
+  // Its engine, which it started apart from itself.
+  const info = join(twice, 'engine.json')
+  if (existsSync(info)) stop(JSON.parse(readFileSync(info, 'utf8')).pid)
+}
+await until('The end of Vecdo', () => first.exitCode !== null || first.signalCode !== null, 30_000)
+
 // The engine as the app starts it (src/main/index.ts and @vecdo/engine/launch), and an answer of it.
 const engine = join(resources, 'app', 'apps', 'desktop', 'node_modules', '@vecdo', 'engine')
 const main = join(engine, JSON.parse(readFileSync(join(engine, 'package.json'), 'utf8')).exports['./main'])
@@ -57,4 +107,5 @@ if (!uninstaller) throw new Error(`There is no uninstaller in ${app}`)
 execFileSync(join(app, uninstaller), ['/S'], { stdio: 'inherit' })
 await until('The removal', () => !existsSync(join(app, 'Vecdo.exe')))
 rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+rmSync(twice, { recursive: true, force: true, maxRetries: 5 })
 console.log('Vecdo was installed, its engine answered, and it was removed again')
