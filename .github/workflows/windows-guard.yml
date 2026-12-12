@@ -40,8 +40,9 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser | Out-Null
-          Install-Module Microsoft.WinGet.Client -Repository PSGallery -Force -Scope CurrentUser
+          $ErrorActionPreference = 'Continue'
+          Install-PSResource -Name Microsoft.WinGet.Client -Repository PSGallery -TrustRepository -Scope CurrentUser
+          Import-Module Microsoft.WinGet.Client
           Repair-WinGetPackageManager -Latest -Force -Verbose
           Get-AppxPackage Microsoft.DesktopAppInstaller | Select-Object Name, Version, InstallLocation
           Get-Command winget -ErrorAction SilentlyContinue | Select-Object Source
