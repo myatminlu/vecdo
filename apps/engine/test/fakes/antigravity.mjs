@@ -47,12 +47,17 @@ if (args[0] === 'login') {
       return
     }
     const code = url.searchParams.get('code')
-    response.end(code ? 'Signed in' : 'Sign-in cancelled')
-    if (!code) fail(process.env.FAKE_CANCEL_WORDS ?? 'Error: login cancelled: access_denied')
-    mkdirSync(appData, { recursive: true })
-    writeFileSync(tokenFile, JSON.stringify({ fake: true }))
-    console.log('Signed in.')
-    process.exit(0)
+    if (code) {
+      mkdirSync(appData, { recursive: true })
+      writeFileSync(tokenFile, JSON.stringify({ fake: true }))
+    }
+    // It ends once the browser has its answer: ended before, on Windows the browser gets a reset connection.
+    response.setHeader('Connection', 'close')
+    response.end(code ? 'Signed in' : 'Sign-in cancelled', () => {
+      if (!code) fail(process.env.FAKE_CANCEL_WORDS ?? 'Error: login cancelled: access_denied')
+      console.log('Signed in.')
+      process.exit(0)
+    })
   })
   server.listen(0, '127.0.0.1', () => {
     const redirect = encodeURIComponent(`http://localhost:${server.address().port}/auth/callback`)
