@@ -18,7 +18,7 @@ jobs:
         # Intel, because GitHub often has no free Mac with an Apple chip. `pnpm check:all` covers those. Windows is not
         # a required check of the ruleset, but it stays green like the others, because the Decider merges only when every
         # check is: a test that cannot run there yet is marked with notOnWindowsYet (apps/engine/test/helpers.ts).
-        os: [macos-15-intel, ubuntu-latest, windows-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     # Windows took 24 of the 25 minutes on main on 2026-12-11, and a slow Mac of GitHub as long: a check stops only when
     # something hangs, not because a runner is slow that day.
@@ -33,9 +33,5 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # The helper of the engine on Windows, which the tests there use. Built in its folder, whose .cargo/config.toml
       # keeps the telemetry of MXC off.
-      - if: runner.os == 'Windows'
-        working-directory: apps/engine/native/windows
-        run: |
-          cargo test --release --locked
-          cargo build --release --locked
-      - run: pnpm check
+      # PROBE (never merged): only the installers of the makers, as #223 runs them.
+      - run: pnpm vitest run apps/engine/test/windows-install-probe.test.ts
