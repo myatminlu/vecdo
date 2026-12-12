@@ -128,6 +128,9 @@ export async function startEngine(
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`, join(dataDir, 'seal.key'))
   keepPrivate(join(dataDir, 'accounts'), join(dataDir, 'private'), join(dataDir, 'turn-keys'))
+  // Nor the folders of the CLIs there that are only for their own turns, like those of Antigravity for each workspace,
+  // with the login that agy writes in one when the guard closes the keychain.
+  keepPrivate(...Object.values(adapters).flatMap((adapter) => adapter.privateFolders?.() ?? []))
   // Nothing in the guard writes in the data folder but its own folders there, nor moves it (guard.ts).
   keepData(dataDir)
   // Nor makes or changes what the user's own CLIs would run later, like their settings with hooks, in a turn of any
