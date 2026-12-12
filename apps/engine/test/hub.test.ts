@@ -588,6 +588,33 @@ test('with the Figma app on this computer, its own server is suggested, which th
   expect(await client.request('mcp.found', {})).toEqual([])
 })
 
+test('a server that lets only clients of the users themselves sign in gets only the scopes Vecdo asks for, kept in the keychain', async () => {
+  const secrets = memorySecrets()
+  const first = await setup({ secrets })
+  const notes = await startNotes({ client: 'own-client.apps.example', secret: 'own-secret' })
+  const client = { id: 'own-client.apps.example', secret: 'own-secret', scopes: ['notes.read'] }
+  const added = await first.client.request('mcp.add', { id: randomUUID(), name: 'gmail', url: notes.url, client })
+  expect(added.status).toBe('login')
+  // The client and its secret are in the keychain, not in the database.
+  expect([...secrets.kept.values()].some((value) => value.includes('own-secret'))).toBe(true)
+  const signedIn = await first.client.request('mcp.login', { id: added.id })
+  expect(signedIn).toMatchObject({ status: 'connected', error: null })
+  // Only the scope that reads, although the server lists one that changes notes too, and no registration.
+  expect(notes.stats).toMatchObject({ registrations: 0, logins: 1 })
+  expect(notes.stats.scopes.every((scope) => scope === 'notes.read')).toBe(true)
+  expect(notes.stats.secrets.every((secret) => secret === 'own-secret')).toBe(true)
+  await first.engine.close()
+
+  // After a restart, on another port, it renews its sign-in with the same client and scope, without the browser.
+  const second = await setup({ secrets, folder: first.folder })
+  await vi.waitFor(async () => expect((await second.client.request('mcp.list', {}))[0]?.status).toBe('connected'), {
+    timeout: 20_000,
+    interval: 50,
+  })
+  expect(second.openBrowser).not.toHaveBeenCalled()
+  expect(notes.stats.scopes.every((scope) => scope === 'notes.read')).toBe(true)
+})
+
 test('a server with a sign-in: once in the browser, then for every agent and after a restart', async () => {
   const folder = temporaryFolder()
   const secrets = memorySecrets()

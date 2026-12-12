@@ -4,6 +4,7 @@ import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import {
+  auth as authorize,
   type CallToolResult,
   Client,
   type OAuthClientMetadata,
@@ -239,7 +240,7 @@ export class McpServers {
     return this.#describe(server)
   }
 
-  async #add({ id, name, command, url, headers = {}, env = {} }: Params<'mcp.add'>): Promise<StoredMcpServer> {
+  async #add({ id, name, command, url, headers = {}, env = {}, client }: Params<'mcp.add'>): Promise<StoredMcpServer> {
     const all = this.#options.store.listMcpServers()
     const known = all.find((server) => server.id === id)
     if (known) return known
@@ -250,6 +251,19 @@ export class McpServers {
       await this.#options.secrets.saveText(secretOf(id, 'headers'), JSON.stringify(headers))
     if (Object.keys(program).length > 0)
       await this.#options.secrets.saveText(secretOf(id, 'env'), JSON.stringify(program))
+    // The client of the user's own project, for a server that lets no app register: it signs in only with it.
+    if (client && url) {
+      const own: Saved = {
+        client: {
+          client_id: client.id,
+          ...(client.secret ? { client_secret: client.secret } : {}),
+          token_endpoint_auth_method: client.secret ? 'client_secret_post' : 'none',
+        },
+        own: true,
+        scopes: client.scopes,
+      }
+      await this.#options.secrets.saveText(secretOf(id, 'login'), JSON.stringify(own))
+    }
     const server = this.#options.store.addMcpServer({
       id,
       name,
@@ -409,6 +423,9 @@ export class McpServers {
     await this.#disconnect(server.id)
     const state = randomBytes(16).toString('base64url')
     const auth = new Login(server, this.#options, state)
+    // With a client of the user's own, Vecdo asks for its scopes itself: the SDK would ask for every scope the server
+    // lists, also those that change something.
+    const scope = await auth.ownScope()
     const transport = new StreamableHTTPClientTransport(new URL(server.url), {
       authProvider: auth,
       requestInit: { headers: await this.#headers(server) },
@@ -420,9 +437,16 @@ export class McpServers {
     })
     code.catch(() => {}) // looked at below, or not needed because no sign-in was necessary
     try {
-      const client = new Client({ name: 'Vecdo', version: '0.0.0' })
-      await client.connect(transport)
-      await client.close() // signed in already
+      if (scope !== null) {
+        const serverUrl = new URL(server.url)
+        if ((await authorize(auth, { serverUrl, scope })) === 'REDIRECT') {
+          await authorize(auth, { serverUrl, scope, authorizationCode: await code })
+        }
+      } else {
+        const client = new Client({ name: 'Vecdo', version: '0.0.0' })
+        await client.connect(transport)
+        await client.close() // signed in already
+      }
     } catch (error) {
       // A server may let only the apps on its own list register for a sign-in.
       if (refusedApp(error))
@@ -826,8 +850,16 @@ export class McpServers {
       })
       return transport
     }
+    const login = new Login(server, this.#options, null)
+    // A client of the user's own renews its sign-in with its own scopes first, before the SDK would ask for all.
+    const scope = await login.ownScope()
+    if (scope !== null) {
+      await authorize(login, { serverUrl: new URL(server.url ?? ''), scope }).catch((error: unknown) => {
+        if (!(error instanceof LoginNeeded)) throw error
+      })
+    }
     return new StreamableHTTPClientTransport(new URL(server.url ?? ''), {
-      authProvider: new Login(server, this.#options, null),
+      authProvider: login,
       requestInit: { headers: await this.#headers(server) },
     })
   }
@@ -884,6 +916,18 @@ const refusedApp = (error: unknown) =>
 
 class LoginNeeded extends Error {}
 
+/**
+ * What the keychain keeps of the sign-in of a server: its client, its tokens and the address the sign-in came back to.
+ * `own`: the client of the user's own project, with the scopes it asks for.
+ */
+interface Saved {
+  client?: StoredOAuthClientInformation
+  tokens?: StoredOAuthTokens
+  redirectUrl?: string
+  own?: true
+  scopes?: string[]
+}
+
 /** What a server needs for OAuth, kept in the keychain. Without `state` it never opens the browser. */
 class Login implements OAuthClientProvider {
   readonly #server: StoredMcpServer
@@ -918,9 +962,16 @@ class Login implements OAuthClientProvider {
 
   async clientInformation(): Promise<StoredOAuthClientInformation | undefined> {
     const saved = await this.#saved()
-    // The engine listens on another port after a restart. A sign-in then needs a registration for the new address.
-    if (this.#state && saved.redirectUrl !== this.redirectUrl) return undefined
+    // The engine listens on another port after a restart. A sign-in then needs a registration for the new address, but
+    // a client of the user's own is the same for every address on this computer.
+    if (this.#state && saved.redirectUrl !== this.redirectUrl && !saved.own) return undefined
     return saved.client
+  }
+
+  /** The scopes of a client of the user's own, `null` for a client that Vecdo registered. */
+  async ownScope(): Promise<string | null> {
+    const saved = await this.#saved()
+    return saved.own && saved.scopes ? saved.scopes.join(' ') : null
   }
 
   async saveClientInformation(client: StoredOAuthClientInformation): Promise<void> {
@@ -957,7 +1008,7 @@ class Login implements OAuthClientProvider {
     return this.#discovery
   }
 
-  async #saved(): Promise<{ client?: StoredOAuthClientInformation; tokens?: StoredOAuthTokens; redirectUrl?: string }> {
+  async #saved(): Promise<Saved> {
     const text = await this.#options.secrets.readText(secretOf(this.#server.id, 'login'))
     return text ? JSON.parse(text) : {}
   }

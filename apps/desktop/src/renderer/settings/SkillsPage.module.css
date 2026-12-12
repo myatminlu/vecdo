@@ -315,3 +315,17 @@
 .hidden {
   display: none;
 }
+
+/* The steps of making an OAuth client of the user's own, for Gmail or Google Calendar. */
+.steps {
+  composes: meta soft from "../type.module.css";
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+}
+
+.steps code {
+  font-family: var(--font-code);
+}

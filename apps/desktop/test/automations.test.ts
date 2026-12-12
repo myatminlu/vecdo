@@ -150,11 +150,8 @@ describe('recipes and This computer', () => {
     expect(hasConnection('Gmail', [{ name: 'google-gmail' }])).toBe(true)
     expect(hasConnection('Linear', [{ name: 'google-gmail' }])).toBe(false)
     // Each one that starts when something happens waits for the watchers, and each has a prompt.
-    // Those of Gmail and Calendar come with the sign-in of Google.
-    expect(RECIPES.filter((recipe) => !canUse(recipe)).map(({ name }) => name)).toEqual([
-      'Bug report by email',
-      'Before each meeting',
-    ])
+    // Every recipe can be used: those of Gmail and Calendar with a client of the user's own.
+    expect(RECIPES.filter((recipe) => !canUse(recipe)).map(({ name }) => name)).toEqual([])
     for (const recipe of RECIPES) expect(recipe.prompt.length).toBeGreaterThan(20)
   })
 
