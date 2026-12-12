@@ -761,3 +761,20 @@ test.runIf(guarded && hasAlias)(
     expect(said(inGuard)).toContain('1920')
   },
 )
+
+// What the agents look for themselves in the guard, like the PowerShell in which Codex runs its commands: from a PATH
+// without the folder of the aliases of the Store, where Windows cannot start them. Like the friend's, it comes first.
+test.runIf(guarded)('in the guard of Windows the PATH has no folder of App Execution Aliases of the Store', () => {
+  const guard = windowsGuard(helper as string, join(temporaryFolder(), 'policies'))
+  const env = { ...process.env, PATH: `${WINDOWS_APPS};${process.env.PATH ?? ''}` }
+  const script =
+    'process.stdout.write(Object.entries(process.env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "")'
+  const [file = '', ...args] = guard([process.execPath, '-e', script], [])
+  const path = execFileSync(file, args, { encoding: 'utf8', windowsHide: true, env })
+  const where = guard([join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'where.exe'), 'pwsh', 'winget'], [])
+  const found = spawnSync(where[0] ?? '', where.slice(1), { encoding: 'utf8', windowsHide: true, env })
+  console.log(`PROBE where pwsh winget in the guard: exit ${found.status}: ${`${found.stdout}${found.stderr}`.trim()}`)
+  expect(path.length).toBeGreaterThan(0)
+  expect(path.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
+  expect(found.stdout.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
+})
