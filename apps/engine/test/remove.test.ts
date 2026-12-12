@@ -50,14 +50,16 @@ test.runIf(process.platform === 'win32')(
   async () => {
     const { client, folder, project, workspace, history } = await setup()
     // A program of the user's own, like a server started in a terminal outside Vecdo, in the folder of the task.
-    const program = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    const program = spawn(process.execPath, ['-e', "process.stdout.write('ready'); setInterval(() => {}, 1000)"], {
       cwd: workspace.path,
-      stdio: 'ignore',
+      stdio: ['ignore', 'pipe', 'ignore'],
     })
     onTestFinished(() => {
       program.kill()
     })
-    await once(program, 'spawn')
+    // Windows holds the folder for a program once that has started in it, which on a busy computer is a while after
+    // `spawn`: then its own code runs.
+    await once(program.stdout, 'data')
 
     for (const [method, id] of [
       ['project.remove', project.id],
