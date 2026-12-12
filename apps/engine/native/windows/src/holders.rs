@@ -97,8 +97,24 @@ impl Inside {
     }
 }
 
+/// The path in one form to compare: its whole long form, in lower case. A path that is not there any more, like the
+/// current folder of a program that was removed, takes the long form of the nearest folder above it that is: Windows
+/// often names the temp folder with short names, like `C:\Users\RUNNER~1`.
 fn comparable(path: &Path) -> String {
-    let whole = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut below = Vec::new();
+    let mut there = path;
+    let whole = loop {
+        if let Ok(whole) = std::fs::canonicalize(there) {
+            break below.iter().rev().fold(whole, |whole, name| whole.join(name));
+        }
+        match (there.parent(), there.file_name()) {
+            (Some(parent), Some(name)) => {
+                below.push(name.to_owned());
+                there = parent;
+            }
+            _ => break path.to_path_buf(),
+        }
+    };
     let text = whole.to_string_lossy();
     let text = text.strip_prefix(r"\\?\UNC\").map(|rest| format!(r"\\{rest}")).unwrap_or_else(|| {
         text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
@@ -296,14 +312,31 @@ mod tests {
             .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(500));
         let cwd = current_folder_of(program.id());
+        // Compared while the folder is there, as Vecdo does.
         let inside = Inside::new(&folder);
         let elsewhere = Inside::new(&std::env::temp_dir().join("vecdo-holders-elsewhere"));
+        let held = cwd.as_ref().map(|cwd| (inside.has(cwd), elsewhere.has(cwd)));
         let _ = program.kill();
         let _ = program.wait();
         let _ = std::fs::remove_dir_all(&folder);
         let cwd = cwd.expect("the current folder of the program");
-        assert!(inside.has(&cwd), "{} is not in {}", cwd.display(), folder.display());
-        assert!(!elsewhere.has(&cwd));
+        let (held_here, held_elsewhere) = held.unwrap();
+        assert!(held_here, "{} is not in {}", cwd.display(), folder.display());
+        assert!(!held_elsewhere);
+    }
+
+    #[test]
+    fn a_path_that_is_gone_is_compared_by_the_folder_above_it_that_is_there() {
+        // The temp folder as Windows names it, often with short names, and a folder in it that is not there.
+        let folder = std::env::temp_dir().join(format!("vecdo-holders-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let inside = Inside::new(&folder);
+        let gone = folder.join("gone").join("deeper");
+        let held = inside.has(&gone);
+        let next_to_it = inside.has(&std::env::temp_dir().join(format!("vecdo-holders-gone-{}-2", std::process::id())));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(held, "{} is not in {}", gone.display(), folder.display());
+        assert!(!next_to_it);
     }
 
     #[test]
