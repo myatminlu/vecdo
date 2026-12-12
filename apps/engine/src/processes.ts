@@ -1,4 +1,9 @@
-import * as child from 'node:child_process'
+import {
+  execFile as nodeExecFile,
+  execFileSync as nodeExecFileSync,
+  spawn as nodeSpawn,
+  spawnSync as nodeSpawnSync,
+} from 'node:child_process'
 import { promisify } from 'node:util'
 
 // The one way in which the engine, the app and `vecdo` start programs, so that none is forgotten: every program starts
@@ -8,7 +13,7 @@ import { promisify } from 'node:util'
 // `windowsHide`, which it leaves off. Elsewhere it changes nothing. Apart from that these are the functions of
 // node:child_process, called as they are: test/processes.test.ts keeps every other file from importing that module.
 
-export type {
+import type {
   ChildProcess,
   ChildProcessWithoutNullStreams,
   ExecFileOptions,
@@ -16,7 +21,7 @@ export type {
   SpawnSyncReturns,
 } from 'node:child_process'
 
-type Started = (...parts: unknown[]) => unknown
+export type { ChildProcess, ChildProcessWithoutNullStreams, ExecFileOptions, SpawnOptions, SpawnSyncReturns }
 
 /** Whether a part of a call is its options, and not its arguments, its callback or a value left out. */
 const isOptions = (part: unknown): part is Record<string, unknown> =>
@@ -41,16 +46,20 @@ export function hidden(parts: readonly unknown[], withArguments = true): unknown
   return [...parts.slice(0, at), { windowsHide: true }, ...parts.slice(at)]
 }
 
-const calling =
-  (start: Started) =>
-  (program: string, ...parts: unknown[]) =>
-    start(program, ...hidden(parts))
+// Each calls the function of Node with the parts of its call, as a typed tuple of none, which TypeScript takes for every
+// form of the call: the types of the exports are those of Node.
+const promised = promisify(nodeExecFile)
 
-export const spawn = calling(child.spawn as Started) as typeof child.spawn
-export const spawnSync = calling(child.spawnSync as Started) as typeof child.spawnSync
-export const execFileSync = calling(child.execFileSync as Started) as typeof child.execFileSync
+export const spawn = ((program: string, ...parts: unknown[]) =>
+  nodeSpawn(program, ...(hidden(parts) as []))) as typeof nodeSpawn
+export const spawnSync = ((program: string, ...parts: unknown[]) =>
+  nodeSpawnSync(program, ...(hidden(parts) as []))) as typeof nodeSpawnSync
+export const execFileSync = ((program: string, ...parts: unknown[]) =>
+  nodeExecFileSync(program, ...(hidden(parts) as []))) as typeof nodeExecFileSync
 
 /** With its form for promisify, which gives `{ stdout, stderr }`, also without a window. */
-export const execFile = Object.defineProperty(calling(child.execFile as Started), promisify.custom, {
-  value: calling(promisify(child.execFile) as Started),
-}) as unknown as typeof child.execFile
+export const execFile = Object.defineProperty(
+  (program: string, ...parts: unknown[]) => nodeExecFile(program, ...(hidden(parts) as [])),
+  promisify.custom,
+  { value: (program: string, ...parts: unknown[]) => promised(program, ...(hidden(parts) as [])) },
+) as unknown as typeof nodeExecFile
