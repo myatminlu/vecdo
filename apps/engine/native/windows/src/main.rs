@@ -20,6 +20,10 @@
 //!     Sets Windows Mandatory Integrity Labels (`Medium` + `NO_READ_UP`, with `NO_WRITE_UP` for `closed`) on the
 //!     engine's secret files and folders so Low-integrity containers and services like BITS cannot read them.
 //!
+//! `vecdo-windows holders <folder>`
+//!     The programs that hold a folder, which Windows then neither moves nor removes: one line of JSON for each
+//!     (holders.rs). The engine names them when a task or a project cannot go.
+//!
 //! `vecdo-windows secret get <name>`, `secret set <name>`, `secret delete <name>`
 //!     A secret of the user in the Credential Manager of Windows, as "Vecdo/<name>", or with the prefix that
 //!     `VECDO_SECRETS` names. `set` reads it from stdin, so that no other program sees it in the arguments, and `get`
@@ -27,6 +31,7 @@
 //!     allows.
 
 mod guard;
+mod holders;
 mod reparse;
 mod seal;
 
@@ -78,11 +83,15 @@ fn main() {
         ["secret", "get", name] => secret_get(name),
         ["secret", "set", name] => secret_set(name),
         ["secret", "delete", name] => secret_delete(name),
+        ["holders", _] => match holders::print(&arguments[1]) {
+            Ok(()) => exit(0),
+            Err(why) => fail(&why),
+        },
         ["reparse-tag", ..] if arguments.len() > 1 => match reparse::print(&arguments[1..]) {
             Ok(()) => exit(0),
             Err(why) => fail(&why),
         },
-        _ => fail("Usage: vecdo-windows run -- <program> [<argument>...] | run --line <command line> | awake | seal closed|private <path>... | secret get|set|delete <name> | reparse-tag <path>..."),
+        _ => fail("Usage: vecdo-windows run -- <program> [<argument>...] | run --line <command line> | awake | seal closed|private <path>... | secret get|set|delete <name> | holders <folder> | reparse-tag <path>..."),
     }
 }
 

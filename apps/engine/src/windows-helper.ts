@@ -1,10 +1,14 @@
 import { existsSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { execFileSync, type SpawnOptions } from './processes.ts'
+import { promisify } from 'node:util'
+import { execFile, execFileSync, type SpawnOptions } from './processes.ts'
+
+const exec = promisify(execFile)
 
 // vecdo-windows.exe (apps/engine/native/windows) does on Windows what Node.js cannot do alone: it runs a program in a
-// job that ends all of it with the helper, keeps secrets in the Credential Manager, and keeps Windows awake.
+// job that ends all of it with the helper, keeps secrets in the Credential Manager, keeps Windows awake, and names the
+// programs that hold a folder.
 
 const NAME = 'vecdo-windows.exe'
 
@@ -58,6 +62,37 @@ export function windowsHelper(): string | null {
     join(built, 'debug', NAME),
   ]
   return places.find((place): place is string => !!place && existsSync(place)) ?? null
+}
+
+/** A program that holds a folder, which Windows then neither moves nor removes. */
+export interface Holder {
+  pid: number
+  /** The file name of its program, like node.exe. */
+  name: string
+  /** The whole path of its program, when Windows says it. */
+  path: string | null
+}
+
+/**
+ * The programs that hold a folder on Windows, by the helper (`holders`): those that work in it, whose program is in it,
+ * or that have a file of it open. The helper only reads; it ends nothing. Empty off Windows, without the helper, and
+ * when it cannot tell within ten seconds.
+ */
+export async function holdersOf(folder: string, helper = windowsHelper()): Promise<Holder[]> {
+  if (process.platform !== 'win32' || !helper) return []
+  try {
+    const { stdout } = await exec(helper, ['holders', folder], {
+      encoding: 'utf8',
+      timeout: 10_000,
+      windowsHide: true,
+    })
+    return stdout
+      .split(/\r?\n/)
+      .filter((line) => line.trim())
+      .map((line) => JSON.parse(line) as Holder)
+  } catch {
+    return []
+  }
 }
 
 /** How many of the programs that Windows did not start the diagnostics keep, the newest. */

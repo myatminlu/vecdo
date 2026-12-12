@@ -289,9 +289,14 @@ export class Backups {
     for (const ref of refs.split('\n').filter(Boolean)) await git(backup, ['update-ref', '-d', ref])
   }
 
-  /** Forgets all that was kept of a project that Vecdo forgets. */
-  drop(backup: string): void {
-    rmSync(join(this.#root, `${backup}.git`), { recursive: true, force: true })
+  /** Where all that was kept of a project is, which goes as a whole when Vecdo forgets the project. */
+  folderOf(backup: string): string {
+    return join(this.#root, `${backup}.git`)
+  }
+
+  /** The folder of all backups. */
+  get folder(): string {
+    return this.#root
   }
 
   /** The index of `currentTree` for a folder of a task, which stays for a copy of a folder without git. */

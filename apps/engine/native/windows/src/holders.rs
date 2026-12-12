@@ -1,0 +1,348 @@
+//! Which programs hold a folder, so that the engine can name them when the folder cannot go: `holders <folder>`. Windows
+//! moves or removes no folder while a program works in it, its current folder is in it, or has one of its files open.
+//! One line of JSON for each such program: `{"pid":…,"name":"node.exe","path":"C:\\…\\node.exe"}`, `path` when Windows
+//! says it. Only reads: it ends nothing, and a program that it may not look into, like one of another user, it leaves
+//! out unless the Restart Manager of Windows names it for a file.
+
+use std::collections::BTreeMap;
+use std::ffi::{OsString, c_void};
+use std::mem::{size_of, zeroed};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+
+use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation, ProcessWow64Information};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, FALSE, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::RestartManager::{
+    CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources, RmStartSession,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_VM_READ, QueryFullProcessImageNameW,
+};
+
+/// At most this many files of the folder go to the Restart Manager, which looks at every one: a folder with
+/// node_modules has hundreds of thousands. The programs that work in the folder are found without it.
+const MOST_FILES: usize = 4000;
+
+/// PROCESS_BASIC_INFORMATION, of which only the address of the PEB is read.
+#[repr(C)]
+struct BasicInformation {
+    exit_status: i32,
+    peb: usize,
+    affinity_mask: usize,
+    base_priority: i32,
+    unique_process_id: usize,
+    inherited_from: usize,
+}
+
+struct Holder {
+    name: String,
+    path: Option<String>,
+}
+
+/// Prints the programs that hold `folder`, one line each.
+pub fn print(folder: &OsString) -> Result<(), String> {
+    let folder = Path::new(folder);
+    let inside = Inside::new(folder);
+    let own = unsafe { GetCurrentProcessId() };
+    let mut holders: BTreeMap<u32, Holder> = BTreeMap::new();
+    for (pid, exe) in processes()? {
+        if pid == own || pid == 0 || pid == 4 {
+            continue;
+        }
+        let path = image_of(pid);
+        let works = current_folder_of(pid).is_some_and(|cwd| inside.has(&cwd));
+        let runs = path.as_deref().is_some_and(|image| inside.has(Path::new(image)));
+        if works || runs {
+            holders.insert(pid, Holder { name: exe, path });
+        }
+    }
+    for pid in with_open_files(folder) {
+        if pid != own && !holders.contains_key(&pid) {
+            let path = image_of(pid);
+            let name = path
+                .as_deref()
+                .and_then(|image| Path::new(image).file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            holders.insert(pid, Holder { name, path });
+        }
+    }
+    for (pid, holder) in holders {
+        let line = serde_json::json!({ "pid": pid, "name": holder.name, "path": holder.path });
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// Whether a path is the folder or in it, the way Windows compares names: without regard to case, and with the long
+/// names of both, as a program may have been started in C:\Users\RUNNER~1.
+struct Inside {
+    folder: String,
+}
+
+impl Inside {
+    fn new(folder: &Path) -> Self {
+        Self { folder: comparable(folder) }
+    }
+
+    fn has(&self, path: &Path) -> bool {
+        let path = comparable(path);
+        path == self.folder || path.starts_with(&format!("{}\\", self.folder))
+    }
+}
+
+fn comparable(path: &Path) -> String {
+    let whole = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = whole.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\UNC\").map(|rest| format!(r"\\{rest}")).unwrap_or_else(|| {
+        text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+    });
+    text.trim_end_matches('\\').to_lowercase()
+}
+
+/// The processes of this computer: their ids and the names of their programs.
+fn processes() -> Result<Vec<(u32, String)>, String> {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(format!("Could not list the processes: {}", std::io::Error::last_os_error()));
+    }
+    let mut all = Vec::new();
+    let mut entry: PROCESSENTRY32W = unsafe { zeroed() };
+    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) };
+    while more != FALSE {
+        let length = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+        all.push((entry.th32ProcessID, String::from_utf16_lossy(&entry.szExeFile[..length])));
+        more = unsafe { Process32NextW(snapshot, &mut entry) };
+    }
+    unsafe { CloseHandle(snapshot) };
+    Ok(all)
+}
+
+/// A process opened for `access`, closed when dropped.
+struct Opened(HANDLE);
+
+impl Opened {
+    fn new(pid: u32, access: u32) -> Option<Self> {
+        let handle = unsafe { OpenProcess(access, FALSE, pid) };
+        (!handle.is_null()).then_some(Self(handle))
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// The whole path of the program of a process.
+fn image_of(pid: u32) -> Option<String> {
+    let process = Opened::new(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let mut buffer = vec![0u16; 32768];
+    let mut size = buffer.len() as u32;
+    let done = unsafe { QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut size) };
+    (done != FALSE).then(|| String::from_utf16_lossy(&buffer[..size as usize]))
+}
+
+/// The current folder of a process, from its process parameters, as Windows keeps them for it: of a 32-bit program those
+/// of its 32-bit half, which is where it changes folders.
+fn current_folder_of(pid: u32) -> Option<PathBuf> {
+    let process = Opened::new(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
+    let mut peb32: usize = 0;
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.0,
+            ProcessWow64Information,
+            &mut peb32 as *mut usize as *mut c_void,
+            size_of::<usize>() as u32,
+            null_mut(),
+        )
+    };
+    if status >= 0 && peb32 != 0 {
+        // PEB32.ProcessParameters at 0x10; RTL_USER_PROCESS_PARAMETERS32.CurrentDirectory.DosPath at 0x24: a length in
+        // bytes, and the address of the letters at 0x28.
+        let parameters = read::<u32>(&process, peb32 + 0x10)? as usize;
+        let length = read::<u16>(&process, parameters + 0x24)? as usize;
+        let letters = read::<u32>(&process, parameters + 0x28)? as usize;
+        return read_path(&process, letters, length);
+    }
+    let mut basic: BasicInformation = unsafe { zeroed() };
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.0,
+            ProcessBasicInformation,
+            &mut basic as *mut BasicInformation as *mut c_void,
+            size_of::<BasicInformation>() as u32,
+            null_mut(),
+        )
+    };
+    if status < 0 || basic.peb == 0 {
+        return None;
+    }
+    // PEB.ProcessParameters at 0x20; RTL_USER_PROCESS_PARAMETERS.CurrentDirectory.DosPath at 0x38: a length in bytes,
+    // and the address of the letters at 0x40.
+    let parameters = read::<u64>(&process, basic.peb + 0x20)? as usize;
+    let length = read::<u16>(&process, parameters + 0x38)? as usize;
+    let letters = read::<u64>(&process, parameters + 0x40)? as usize;
+    read_path(&process, letters, length)
+}
+
+fn read<T: Copy>(process: &Opened, address: usize) -> Option<T> {
+    let mut value: T = unsafe { zeroed() };
+    let mut done = 0usize;
+    let ok = unsafe {
+        ReadProcessMemory(
+            process.0,
+            address as *const c_void,
+            &mut value as *mut T as *mut c_void,
+            size_of::<T>(),
+            &mut done,
+        )
+    };
+    (ok != FALSE && done == size_of::<T>()).then_some(value)
+}
+
+fn read_path(process: &Opened, address: usize, bytes: usize) -> Option<PathBuf> {
+    if address == 0 || bytes == 0 || bytes > 65534 {
+        return None;
+    }
+    let mut letters = vec![0u16; bytes / 2];
+    let mut done = 0usize;
+    let ok = unsafe {
+        ReadProcessMemory(process.0, address as *const c_void, letters.as_mut_ptr() as *mut c_void, bytes, &mut done)
+    };
+    (ok != FALSE && done == bytes).then(|| PathBuf::from(OsString::from_wide(&letters)))
+}
+
+/// The processes that have a file of the folder open, as the Restart Manager finds them, for at most MOST_FILES files.
+fn with_open_files(folder: &Path) -> Vec<u32> {
+    let mut files = Vec::new();
+    collect_files(folder, &mut files);
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let names: Vec<Vec<u16>> =
+        files.iter().map(|file| file.as_os_str().encode_wide().chain(std::iter::once(0)).collect()).collect();
+    let pointers: Vec<*const u16> = names.iter().map(|name| name.as_ptr()).collect();
+    let mut session = 0u32;
+    let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+    if unsafe { RmStartSession(&mut session, 0, key.as_mut_ptr()) } != 0 {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let registered =
+        unsafe { RmRegisterResources(session, pointers.len() as u32, pointers.as_ptr(), 0, null(), 0, null()) };
+    if registered == 0 {
+        let mut needed = 0u32;
+        let mut count = 0u32;
+        let mut reasons = 0u32;
+        let mut result = unsafe { RmGetList(session, &mut needed, &mut count, null_mut(), &mut reasons) };
+        if result == ERROR_MORE_DATA {
+            let mut infos: Vec<RM_PROCESS_INFO> = (0..needed).map(|_| unsafe { zeroed() }).collect();
+            count = needed;
+            result = unsafe { RmGetList(session, &mut needed, &mut count, infos.as_mut_ptr(), &mut reasons) };
+            if result == 0 {
+                found.extend(infos.iter().take(count as usize).map(|info| info.Process.dwProcessId));
+            }
+        }
+    }
+    unsafe { RmEndSession(session) };
+    found
+}
+
+/// The files in a folder and its folders, without following links, until there are MOST_FILES.
+fn collect_files(folder: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        if files.len() >= MOST_FILES {
+            return;
+        }
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            collect_files(&entry.path(), files);
+        } else if kind.is_file() {
+            files.push(entry.path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    /// Starts ping of `system_folder` (System32, or SysWOW64 for the 32-bit one) in a folder in the temp folder, and
+    /// asserts that the folder holds it, and that another does not.
+    fn works_in(system_folder: &str) {
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        let ping = Path::new(&system).join(system_folder).join("PING.EXE");
+        if !ping.exists() {
+            return; // a Windows without 32-bit programs
+        }
+        let folder = std::env::temp_dir().join(format!("vecdo-holders-{system_folder}-{}", std::process::id()));
+        let inner = folder.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let mut program = Command::new(&ping)
+            .args(["-n", "30", "127.0.0.1"])
+            .current_dir(&inner)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let cwd = current_folder_of(program.id());
+        let inside = Inside::new(&folder);
+        let elsewhere = Inside::new(&std::env::temp_dir().join("vecdo-holders-elsewhere"));
+        let _ = program.kill();
+        let _ = program.wait();
+        let _ = std::fs::remove_dir_all(&folder);
+        let cwd = cwd.expect("the current folder of the program");
+        assert!(inside.has(&cwd), "{} is not in {}", cwd.display(), folder.display());
+        assert!(!elsewhere.has(&cwd));
+    }
+
+    #[test]
+    fn a_program_that_works_in_a_folder_holds_it_and_one_elsewhere_does_not() {
+        works_in("System32");
+    }
+
+    #[test]
+    fn a_32_bit_program_that_works_in_a_folder_holds_it_too() {
+        works_in("SysWOW64");
+    }
+
+    #[test]
+    fn a_name_that_only_begins_like_the_folder_is_not_in_it() {
+        let inside = Inside { folder: r"c:\data\workspaces\shop\copy".into() };
+        assert!(inside.has(Path::new(r"C:\Data\Workspaces\Shop\Copy\src")));
+        assert!(inside.has(Path::new(r"c:\data\workspaces\shop\copy\")));
+        assert!(!inside.has(Path::new(r"c:\data\workspaces\shop\copy-2")));
+    }
+
+    #[test]
+    fn a_program_that_keeps_a_file_of_the_folder_open_holds_it() {
+        let folder = std::env::temp_dir().join(format!("vecdo-holders-open-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        let cmd = Path::new(&system).join("System32").join("cmd.exe");
+        // cmd.exe keeps held.txt open while ping writes into it, and works in the folder of the test, not in this one.
+        let mut program = Command::new(&cmd)
+            .args(["/d", "/c", "ping -n 30 127.0.0.1 > held.txt"])
+            .current_dir(&folder)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        let found = with_open_files(&folder);
+        let _ = Command::new(Path::new(&system).join("System32").join("taskkill.exe"))
+            .args(["/PID", &program.id().to_string(), "/T", "/F"])
+            .output();
+        let _ = program.wait();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(found.contains(&program.id()), "{found:?}");
+    }
+}

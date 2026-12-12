@@ -1,9 +1,9 @@
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { addAccount, collect, connect, ended, temporaryFolder } from './helpers.ts'
@@ -32,7 +32,7 @@ async function setup() {
   await ended(events)
   writeFileSync(join(workspace.path, 'b.txt'), 'b\n')
   const history = join(dataDir, 'folders', `${project.id}.git`)
-  return { client, folder, project, workspace, history }
+  return { dataDir, client, folder, project, workspace, history }
 }
 
 test('a project of a folder without git goes with its tasks and the history Vecdo kept of the folder', async () => {
@@ -62,6 +62,7 @@ test.runIf(process.platform === 'win32')(
     for (const [method, id] of [
       ['project.remove', project.id],
       ['workspace.delete', workspace.id],
+      ['workspace.archive', workspace.id],
     ] as const) {
       const failed = await client.request(method, { id }).then(
         () => null,
@@ -70,13 +71,14 @@ test.runIf(process.platform === 'win32')(
       expect.soft(failed?.code, method).toBe('busy')
       expect.soft(failed?.message, method).toMatch(/node\.exe/i)
       expect.soft(failed?.message, method).toContain(String(program.pid))
+      expect.soft(failed?.message, method).toContain(workspace.path)
       // Nothing went, of what Vecdo knows nor of the files.
       expect
         .soft(await client.request('project.list', {}), method)
         .toEqual([expect.objectContaining({ id: project.id })])
       expect
         .soft(await client.request('workspace.list', { projectId: project.id }), method)
-        .toEqual([expect.objectContaining({ id: workspace.id })])
+        .toEqual([expect.objectContaining({ id: workspace.id, archivedAt: null })])
       expect
         .soft(existsSync(join(workspace.path, 'b.txt')) && readFileSync(join(workspace.path, 'b.txt'), 'utf8'), method)
         .toBe('b\n')
@@ -95,3 +97,51 @@ test.runIf(process.platform === 'win32')(
   },
   60_000,
 )
+
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'when one folder of a project cannot go, those that went already come back, and git still knows them',
+  async () => {
+    const { dataDir, client, project, workspace, history } = await setup()
+    // Vecdo's history of the folder cannot move, as its folder may not be written: the folder of the task moved first.
+    const folders = join(dataDir, 'folders')
+    chmodSync(folders, 0o555)
+    onTestFinished(() => chmodSync(folders, 0o755))
+    await expect(client.request('project.remove', { id: project.id })).rejects.toMatchObject({
+      code: 'busy',
+      message: expect.stringMatching(
+        new RegExp(
+          `cannot be removed now: .*Vecdo's history of its folder, .*${project.id}\\.git.*Nothing was removed\\.$`,
+        ),
+      ),
+    })
+    expect(await client.request('workspace.list', { projectId: project.id })).toEqual([
+      expect.objectContaining({ id: workspace.id }),
+    ])
+    expect(readFileSync(join(workspace.path, 'b.txt'), 'utf8')).toBe('b\n')
+    const status = execFileSync('git', ['-C', workspace.path, 'status', '--porcelain'], { encoding: 'utf8' })
+    expect(status).toContain('b.txt')
+    expect(readdirSync(join(workspace.path, '..')).filter((name) => name.startsWith('.leaving-'))).toEqual([])
+
+    chmodSync(folders, 0o755)
+    expect(await client.request('project.remove', { id: project.id })).toEqual({ kept: [] })
+    expect(existsSync(workspace.path)).toBe(false)
+    expect(existsSync(history)).toBe(false)
+  },
+)
+
+test('what a remove left behind goes when the engine starts, and nothing else', async () => {
+  const dataDir = join(temporaryFolder(), 'data')
+  const leftovers = ['folders/.leaving-1', 'backups/.leaving-2', 'workspaces/shop/.leaving-3'].map((path) =>
+    join(dataDir, path),
+  )
+  const task = join(dataDir, 'workspaces', 'shop', 'login')
+  for (const folder of [...leftovers, task]) {
+    mkdirSync(join(folder, 'inner'), { recursive: true })
+    writeFileSync(join(folder, 'inner', 'file.txt'), 'left\n')
+  }
+  const echo = echoAdapter({ delayMs: 0 })
+  const engine = await startEngine(dataDir, { echo, claude: echo, codex: echo, antigravity: echo })
+  onTestFinished(() => engine.close())
+  await vi.waitFor(() => expect(leftovers.filter((leftover) => existsSync(leftover))).toEqual([]), { timeout: 10_000 })
+  expect(readFileSync(join(task, 'inner', 'file.txt'), 'utf8')).toBe('left\n')
+})
