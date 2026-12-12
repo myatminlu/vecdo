@@ -44,7 +44,7 @@ import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
 import { copyOwn, makeOwnFolder } from '../own-files.ts'
-import { inPowerShell, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
+import { linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
@@ -382,9 +382,13 @@ export class ClaudeAdapter implements AgentAdapter {
     return [{ folder: join(home, 'skills'), from: 'Claude Code' }, ...plugins]
   }
 
-  /** Anthropic's own installer, which puts claude.exe in ~\\.local\\bin and keeps it up to date, on Windows. Elsewhere its page says how. */
-  installer() {
-    return process.platform === 'win32' ? inPowerShell('irm https://claude.ai/install.ps1 | iex') : null
+  /**
+   * Anthropic's own installer, which puts claude.exe in ~\\.local\\bin and keeps it up to date, on Windows. Elsewhere its
+   * page says how. Its address leads to downloads.claude.ai.
+   */
+  installScript() {
+    if (process.platform !== 'win32') return null
+    return { address: 'https://claude.ai/install.ps1', hosts: ['claude.ai', 'downloads.claude.ai'] }
   }
 
   detect() {
