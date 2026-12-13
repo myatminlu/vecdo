@@ -1877,7 +1877,8 @@ function renamesPrograms(line: string, homeSet: boolean): boolean {
 /** Whether a line, or one that is judged with it, may change what the name of a program runs. */
 function renamesIn(lines: readonly string[]): boolean {
   const homeSet = judging?.home ?? lines.some((line) => touches('HOME', line))
-  return lines.some((line) => renamesPrograms(line, homeSet))
+  // Or names one in a way that Vecdo cannot read, like export "${p}TH=…" or functions[pyenv]=… (R6-2).
+  return lines.some((line) => renamesPrograms(line, homeSet) || buildsNames(line))
 }
 
 /** Whether the line of a call, or one that is judged with it, may change what the name of a program runs. */
@@ -1997,6 +1998,11 @@ function exists(path: string): boolean {
 function printsSetup(text: string, line: string): boolean {
   // Not after the line, or one judged with it, changed what the name of the tool runs, like PATH=./bin:$PATH before it.
   if (renamesIn([line, ...(judging?.lines ?? [])])) return false
+  return printedSetup(text, line)
+}
+
+/** Whether $(…) of eval is what a tool prints to set up a shell, by its words only, see `printsSetup`. */
+function printedSetup(text: string, line: string): boolean {
   const printed =
     text === '$()'
       ? [...line.matchAll(/\beval\s+\$\(([^()]*)\)/g)].map((match) => match[1]?.trim() ?? '')
@@ -2154,11 +2160,14 @@ function writtenText(path: string): { text: string | null; built: boolean } | un
   return { text, built }
 }
 
-/** Programs that read the files that they name, or change nothing of their text, like chmod +x x.sh before ./x.sh. */
+/**
+ * Programs that read the files that they name, or change nothing of their text, like chmod +x x.sh before ./x.sh. Not
+ * tree, less and more, which write a file of -o, as the re-review of ad28958 found (R6-4).
+ */
 const KEEPS_FILES = new Set(
-  `cat less more head tail wc grep egrep fgrep rg ag ls stat file test [ [[ chmod chown chgrp xattr shellcheck bat diff
+  `cat head tail wc grep egrep fgrep rg ag ls stat file test [ [[ chmod chown chgrp xattr shellcheck bat diff
   cmp md5 md5sum shasum sha1sum sha256sum sha512sum cksum echo printf realpath readlink basename dirname which type
-  command hexdump od strings touch tree du nl cd pushd popd mkdir source . findstr attrib icacls get-content gc
+  command hexdump od strings touch du nl cd pushd popd mkdir source . findstr attrib icacls get-content gc
   test-path get-item get-childitem gci dir select-string set-location sl write-output write-host unblock-file`.split(
     /\s+/,
   ),
@@ -2187,6 +2196,49 @@ function changesFiles(program: string, args: string[]): boolean {
   return /^(unzip|unar|unrar|gunzip|bunzip2|unxz|unzstd|uncompress|cpio|patch|expand-archive|degit|tiged)$/.test(
     program,
   )
+}
+
+/**
+ * The long options of GNU tar and bsdtar that unpack only where tar unpacks, with whether they take a value: the others
+ * may write anywhere or run a program, like --absolute-names, --insecure, --transform, --to-command, --index-file or
+ * --checkpoint-action, which `TAR_ANYWHERE` names so that a shortened name of one of them is never taken for another.
+ */
+const TAR_KEEPS =
+  `extract get list diff compare gzip gunzip ungzip bzip2 xz lzip lzma lzop zstd lrzip lz4 grzip compress
+  uncompress auto-compress no-auto-compress keep-old-files keep-newer-files skip-old-files overwrite overwrite-dir
+  no-overwrite-dir unlink-first recursive-unlink verbose totals preserve-permissions same-permissions
+  no-same-permissions same-owner no-same-owner numeric-owner preserve-order same-order touch xattrs no-xattrs acls
+  no-acls selinux no-selinux fast-read ignore-zeros delay-directory-restore no-delay-directory-restore wildcards
+  no-wildcards anchored no-anchored ignore-case no-ignore-case wildcards-match-slash no-wildcards-match-slash
+  recursion no-recursion null no-null one-file-system restrict force-local utc full-time interactive
+  confirmation verify check-links no-check-device ignore-failed-read read-full-records sparse show-omitted-dirs
+  chroot no-mac-metadata mac-metadata no-fflags fflags no-safe-writes safe-writes exclude-vcs exclude-caches
+  exclude-backups checkpoint occurrence`.split(/\s+/)
+// Their value is the next word, unless it comes after =; --checkpoint and --occurrence take one only after =.
+const TAR_VALUED = `file strip-components exclude exclude-from include warning format blocking-factor record-size newer
+  after-date newer-mtime mode owner group mtime sparse-version quoting-style exclude-tag exclude-tag-under
+  exclude-tag-all starting-file tape-length label`.split(/\s+/)
+const TAR_ANYWHERE = `absolute-names absolute-paths insecure transform xform to-command use-compress-program rmt-command
+  rsh-command info-script new-volume-script files-from checkpoint-action index-file volno-file keep-directory-symlink
+  backup suffix dereference hard-dereference options read-from include-from`.split(/\s+/)
+
+/**
+ * What a long option of tar is, by its whole name, or by its start where that is the start of one name only:
+ * `keeps` and `valued` change nothing of where it unpacks, `folder` is -C, `prints` -O, and `anywhere` all else.
+ */
+function tarOption(name: string): 'keeps' | 'valued' | 'folder' | 'prints' | 'anywhere' {
+  const kinds: [string, 'keeps' | 'valued' | 'folder' | 'prints' | 'anywhere'][] = [
+    ...TAR_KEEPS.map((known) => [known, 'keeps'] as [string, 'keeps']),
+    ...TAR_VALUED.map((known) => [known, 'valued'] as [string, 'valued']),
+    ['directory', 'folder'],
+    ['cd', 'folder'],
+    ['to-stdout', 'prints'],
+    ...TAR_ANYWHERE.map((known) => [known, 'anywhere'] as [string, 'anywhere']),
+  ]
+  const exact = kinds.find(([known]) => known === name)
+  if (exact) return exact[1]
+  const started = kinds.filter(([known]) => known.startsWith(name))
+  return name.length > 1 && started.length === 1 ? (started[0]?.[1] ?? 'anywhere') : 'anywhere'
 }
 
 /**
@@ -2221,8 +2273,9 @@ function unpacksInto(program: string, args: string[], at: Place): string | null 
         for (let at = 0; at < letters.length; at++) {
           const letter = letters[at] ?? ''
           // Whole names, which may be anywhere, renamed names of bsdtar, a list of names, which may hold -C lines of its
-          // own, and only to its output.
-          if ('PsT'.includes(letter)) return null
+          // own, a program to unpack with or to run between volumes, and only to its output.
+          // -I and -F run a program, and -P, -s and -T are as above.
+          if ('PsTIF'.includes(letter)) return null
           if (letter === 'O') return ''
           if (!VALUED.includes(letter)) continue
           const joined = old ? '' : letters.slice(at + 1)
@@ -2233,15 +2286,22 @@ function unpacksInto(program: string, args: string[], at: Place): string | null 
         n = next - 1
         continue
       }
-      // Long options, also shortened as far as they stay one, like --dir out.
+      // Long options by their whole name, or shortened as far as they stay one of all that GNU tar and bsdtar know, like
+      // --dir out. Only those known to write where they unpack, as the re-review of ad28958 found --insecure of bsdtar
+      // free (R6-3): any other may write anywhere, like --absolute-paths, or run a program, like --checkpoint-action.
       const [option = '', joined] = arg.split(/=(.*)/s, 2)
-      const long = (name: string) => option.length > 4 && `--${name}`.startsWith(option)
-      const anywhere =
-        `absolute-names transform xform to-command use-compress-program rmt-command rsh-command info-script
-        new-volume-script files-from`.split(/\s+/)
-      if (anywhere.some(long)) return null
-      if (long('to-stdout')) return ''
-      if ((long('directory') || option === '--cd') && !oneFolder(joined ?? args[++n])) return null
+      if (!option.startsWith('--') || option === '--') continue
+      const kind = tarOption(option.slice(2))
+      if (kind === 'prints') return ''
+      if (kind === 'folder') {
+        if (!oneFolder(joined ?? args[++n])) return null
+        continue
+      }
+      if (kind === 'valued') {
+        if (joined === undefined) n++
+        continue
+      }
+      if (kind !== 'keeps') return null
     }
     return into === undefined ? here : into
   }
@@ -2284,6 +2344,15 @@ function unpacksInto(program: string, args: string[], at: Place): string | null 
     return positional.length > 1 ? folder(positional[1]) : here
   }
   return undefined
+}
+
+/** Whether something at a path is a link, also one that leads nowhere. */
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink()
+  } catch {
+    return false
+  }
 }
 
 /** The place of a path on the disk, through the links of the folders above it that are there already. */
@@ -2724,6 +2793,263 @@ const BUILDS =
 const DOWNLOADS =
   /^(curl|wget|http|https|xh|aria2c|fetch|scp|sftp|rsync|rclone|aws|gsutil|gcloud|az|invoke-webrequest|iwr|invoke-restmethod|irm|start-bitstransfer|certutil|bitsadmin|gh)$/
 
+/** Variables whose value no line sets for Vecdo to read, like $RANDOM, $OLDPWD or $REPLY. */
+const UNKNOWN_VARIABLES =
+  /^(OLDPWD|RANDOM|SRANDOM|LINENO|SECONDS|BASHPID|EPOCHSECONDS|EPOCHREALTIME|REPLY|BASH_REMATCH|MATCH|MBEGIN|MEND|PIPESTATUS|DIRSTACK|PPID)$/
+
+/**
+ * The values that a variable of sh may have in a word of a call, as the re-review of ad28958 asked (R6-4): those that
+ * the line gives it, like n of n=c, and before them that of the environment of the engine, which no turn sets. `null`
+ * when Vecdo cannot tell, like after read n or for n in …, where a line judged with it touches it, or in a line that
+ * builds names (`buildsNames`).
+ */
+function valuesFor(name: string, at: Place): string[] | null {
+  const line = at.line ?? ''
+  const lines = [line, ...(judging?.lines ?? [])]
+  if (!/^[A-Za-z_]\w*$/.test(name) || UNKNOWN_VARIABLES.test(name) || lines.some(buildsNames)) return null
+  if (name === 'HOME') return setsHome(at) ? null : [homedir()]
+  if (name === 'PWD') return at.unsure || touches('PWD', line) ? null : [at.folder]
+  if (setsOtherwise(name, line) || lines.some((other) => other !== line && touches(name, other))) return null
+  const values = valuesOf(name, line)
+  if (values.some((value) => /[$`]/.test(value))) return null
+  return [...new Set([...values, process.env[name] ?? ''])]
+}
+
+/** A part of a word that Vecdo cannot read, in `templatesOf`. */
+const ANY = '\u0001'
+
+/** The index after the ) or ` that closes what starts at `start` of a word, like $( … ) or ` … `, or its end. */
+function closingOf(word: string, start: number): number {
+  if (word[start] === '`') {
+    const end = word.indexOf('`', start + 1)
+    return end < 0 ? word.length : end + 1
+  }
+  const open = word[start + 1] === '{' ? '{' : '('
+  const close = open === '{' ? '}' : ')'
+  let depth = 0
+  for (let n = start + 1; n < word.length; n++) {
+    if (word[n] === open) depth++
+    else if (word[n] === close && --depth === 0) return n + 1
+  }
+  return word.length
+}
+
+/**
+ * The words that a word may become when the line runs, with ANY for what Vecdo cannot read, like $(…), `…`, ${X%…},
+ * $1 or a variable without values that it knows, and its globs and braces as they are: at most 16, else every variable
+ * after that is ANY. PowerShell and cmd: their variables are ANY.
+ */
+function templatesOf(word: string, at: Place): string[] {
+  let results = ['']
+  const add = (options: readonly string[]) => {
+    const next = results.flatMap((start) => options.map((option) => start + option))
+    results = next.length > 16 ? results.map((start) => start + ANY) : next
+  }
+  if (at.dialect !== 'sh') {
+    return [word.replace(/\$\([^)]*\)|\$\{[^}]*\}|\$(env:)?\w+|%[^%\s]+%|![^!\s]+!/gi, ANY)]
+  }
+  for (let n = 0; n < word.length; ) {
+    const rest = word.slice(n)
+    if (/^(\$\(|`|[<>]\()/.test(rest)) {
+      add([ANY])
+      n = closingOf(word, n)
+      continue
+    }
+    if (rest.startsWith('${')) {
+      const end = closingOf(word, n)
+      const inner = word.slice(n + 2, end - 1)
+      const plain = /^([A-Za-z_]\w*)$/.exec(inner)?.[1]
+      const fallback = /^([A-Za-z_]\w*)(:?)([-+])(.*)$/s.exec(inner)
+      if (plain) add(valuesFor(plain, at) ?? [ANY])
+      else if (fallback && !/[$`]/.test(fallback[4] ?? '')) {
+        const [, name = '', colon, sign, other = ''] = fallback
+        const values = valuesFor(name, at)
+        if (!values) add([ANY])
+        else if (sign === '-') add(values.flatMap((value) => (value !== '' ? [value] : colon ? [other] : [other, ''])))
+        else add(values.flatMap((value) => (value !== '' ? [other] : colon ? [''] : ['', other])))
+      } else add([ANY])
+      n = end
+      continue
+    }
+    const name = /^\$([A-Za-z_]\w*)/.exec(rest)?.[1]
+    if (name) {
+      add(valuesFor(name, at) ?? [ANY])
+      n += name.length + 1
+      continue
+    }
+    if (/^\$[0-9@*#?$!_-]/.test(rest)) {
+      add([ANY])
+      n += 2
+      continue
+    }
+    add([word[n] ?? ''])
+    n++
+  }
+  return results
+}
+
+/** Where a word first has a glob, a brace or something that Vecdo cannot read, after `templatesOf`: -1 for none. */
+function firstSpecial(text: string): number {
+  for (let n = 0; n < text.length; n++) if ([ANY, '*', '?', '[', '{'].includes(text[n] ?? '')) return n
+  return -1
+}
+
+/** The index after the } that closes the { at `start`, or -1 when none does. */
+function braceEnd(text: string, start: number): number {
+  let depth = 0
+  for (let n = start; n < text.length; n++) {
+    if (text[n] === '{') depth++
+    else if (text[n] === '}' && --depth === 0) return n + 1
+  }
+  return -1
+}
+
+/** The separators of folders in paths of this system, for a class of a regular expression. */
+const SEPARATORS = sep === '\\' ? '\\\\/' : '/'
+
+/** A part of a word after `templatesOf` as a regular expression: its globs and braces as sh expands them. */
+function globSource(text: string): string {
+  let source = ''
+  for (let n = 0; n < text.length; n++) {
+    const char = text[n] ?? ''
+    if (char === ANY) source += '.*'
+    else if (char === '*') {
+      if (text[n + 1] === '*') n++
+      source += text[n] === '*' && text[n - 1] === '*' ? '.*' : `[^${SEPARATORS}]*`
+    } else if (char === '?') source += `[^${SEPARATORS}]`
+    else if (char === '[') {
+      const end = text.indexOf(']', n + 2)
+      if (end < 0) source += '\\['
+      else {
+        const inside = text
+          .slice(n + 1, end)
+          .replace(/^[!^]/, '^')
+          .replace(/[\\\]]/g, '\\$&')
+        source += `[${inside}]`
+        n = end
+      }
+    } else if (char === '{') {
+      const end = braceEnd(text, n)
+      if (end < 0) {
+        source += '\\{'
+        continue
+      }
+      const inside = text.slice(n + 1, end - 1)
+      const parts: string[] = []
+      let depth = 0
+      let from = 0
+      for (let at = 0; at < inside.length; at++) {
+        if (inside[at] === '{') depth++
+        else if (inside[at] === '}') depth--
+        else if (inside[at] === ',' && depth === 0) {
+          parts.push(inside.slice(from, at))
+          from = at + 1
+        }
+      }
+      parts.push(inside.slice(from))
+      if (parts.length > 1) source += `(?:${parts.map(globSource).join('|')})`
+      else if (inside.includes('..')) source += '.*'
+      else source += `\\{${globSource(inside)}\\}`
+      n = end - 1
+    } else if (char === '/' || (char === '\\' && sep === '\\')) source += `[${SEPARATORS}]`
+    else source += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  }
+  return source
+}
+
+/**
+ * Whether a word of a call may name a path when the line runs, also where Vecdo cannot read all of it, as the
+ * re-review of ad28958 asked (R6-4): by a glob, like *.sh or c.s?, by the values of its variables, like "$n.sh" after
+ * n=c, or by text that Vecdo cannot read, like "$(printf c).sh" or "$f" after read f, which may be anything. Names
+ * count without capitals where the system does not tell them apart. `holds`: also as a folder that holds it, like the
+ * target of cp.
+ */
+function mayName(word: string, path: string, at: Place, holds = false): boolean {
+  const flags = process.platform === 'darwin' || process.platform === 'win32' ? 'i' : ''
+  const same = (place: string) =>
+    flags ? place.normalize('NFC').toLowerCase() === path.normalize('NFC').toLowerCase() : place === path
+  for (const template of templatesOf(word, at)) {
+    const first = firstSpecial(template)
+    if (first < 0) {
+      if (at.unsure && !isAbsolute(template) && !template.startsWith('~')) return true
+      const place = placeOf(template, at)
+      if (same(place) || (holds && (path.startsWith(`${place}${sep}`) || isInside(path, place)))) return true
+      continue
+    }
+    let source: string
+    if (first === 0 && template[0] === ANY) source = globSource(template)
+    else {
+      const literal = template.slice(0, first)
+      const cut = Math.max(
+        literal.lastIndexOf('/'),
+        sep === '\\' || at.dialect !== 'sh' ? literal.lastIndexOf('\\') : -1,
+      )
+      if (at.unsure && !isAbsolute(literal) && !literal.startsWith('~')) return true
+      const base = cut >= 0 ? placeOf(literal.slice(0, cut + 1), at) : at.folder
+      const start = base.endsWith(sep) ? base : `${base}${sep}`
+      source = `${start.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${globSource(template.slice(cut + 1))}`
+    }
+    try {
+      if (new RegExp(`^${source}${holds ? `(?:[${SEPARATORS}]|$)` : '$'}`, flags).test(path)) return true
+    } catch {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Whether a line names variables, functions, aliases or commands in a way that Vecdo cannot read, as the re-review of
+ * ad28958 found (R6-2): a name built from other text, like export "${x}_DIR=…", printf -v "$n" or declare "$x=…"; a
+ * nameref; eval of anything but what a tool prints to set up a shell; or the tables of zsh, like functions[pyenv]=…,
+ * aliases[…]=… or commands[…]=…, hash name=path, enable -f and zmodload, which add commands. Then no variable of the
+ * line has a value that Vecdo knows, and no file that sets up a shell nor what a tool prints is trusted.
+ */
+function buildsNames(line: string): boolean {
+  const known = buildsNamesCache.get(line)
+  if (known !== undefined) return known
+  let calls: Call[]
+  try {
+    calls = callsIn(line, 'sh')
+  } catch {
+    calls = []
+  }
+  const literal = /^[A-Za-z_]\w*(\[[^\]$`]*\])?\+?$/
+  const builds =
+    /(?:^|[\s;&|({])(functions|aliases|galiases|saliases|commands|builtins|nameddirs|userdirs|parameters)\[[^\]]*\]\+?=/.test(
+      line,
+    ) ||
+    calls.some(({ words }) => {
+      const [first = '', ...args] = words
+      const program = programOf(first)
+      if (program === 'eval') return !args.every((arg) => /^\$\(.*\)$/s.test(arg) && printedSetup(arg, line))
+      if (program === 'enable') return args.some((arg) => /^-\w*f/.test(arg))
+      if (program === 'zmodload') return true
+      if (program === 'hash') return args.some((arg) => arg.includes('='))
+      if (program === 'alias')
+        return args.some((arg) => arg.includes('=') && !literalAlias.test(arg.split('=')[0] ?? ''))
+      if (/^(export|declare|typeset|local|readonly|integer|float|unset)$/.test(program)) {
+        if (args.some((arg) => /^[-+]\w*n/.test(arg))) return true // a nameref
+        return args.some((arg) => !/^[-+]/.test(arg) && !literal.test(arg.split('=')[0] ?? ''))
+      }
+      if (program === 'read' || program === 'getopts' || program === 'mapfile' || program === 'readarray') {
+        return args.some((arg) => /[$`]/.test(arg))
+      }
+      if (program === 'printf' || program === 'print') {
+        const option = args.findIndex((arg) => /^-\w*v$/.test(arg))
+        return option >= 0 && !literal.test(args[option + 1] ?? '')
+      }
+      if (program === 'let') return args.some((arg) => /[$`]/.test(arg))
+      return false
+    })
+  buildsNamesCache.set(line, builds)
+  if (buildsNamesCache.size > 500) buildsNamesCache.clear()
+  return builds
+}
+const buildsNamesCache = new Map<string, boolean>()
+/** The name of an alias that Vecdo reads, like ll of alias ll='ls -la'. */
+const literalAlias = /^[\w.:@%+-]+$/
+
 /**
  * What a call writes to a file: its text when its words say it all, `null` when Vecdo cannot tell, and `undefined`
  * when it does not write it. `append`: it adds to its end, like >>. `built`: a program that builds others writes it.
@@ -2736,15 +3062,26 @@ function writeOf(
   // Its own words, without the files of < and >, which come last.
   const own = files > 0 ? call.words.slice(0, -files) : call.words
   const name = basename(path).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const named = new RegExp(`(^|[\\\\/\\s'"=:,(@])${name}($|[^\\w.-])`)
+  // Without capitals where the system does not tell them apart, like C.SH for c.sh on a Mac.
+  const flags = process.platform === 'darwin' || process.platform === 'win32' ? 'i' : ''
+  const named = new RegExp(`(^|[\\\\/\\s'"=:,(@])${name}($|[^\\w.-])`, flags)
   // Also ~- of sh, the folder before the last cd, and ~+ where Vecdo does not know the folder.
   const unknown = at.dialect === 'cmd' ? /[%!]/ : /[$`]|^~[+-](?=\/|$)/
+  // A word that may be other text when the line runs, see `mayName`.
+  const special = at.dialect === 'sh' ? /[$`*?[{]/ : /[$`%!*?]/
   for (const output of call.outputs ?? []) {
-    if (placeOf(output, at) === path)
+    const place = placeOf(output, at)
+    // Also through a link that is there, like out.txt made a link to the script by a turn before.
+    if (place === path || (!unknown.test(output) && realOf(place) === realOf(path)))
       return { text: literalOf({ ...call, words: own }, at.dialect), append: call.appends?.includes(output) === true }
     // A place that Vecdo cannot tell, which names the file, like "$PWD/x.sh", "${D:-.}/x.sh" or "$(echo x.sh)", or $()
     // whose text is in the line: what is there after it is not known.
     if (unknown.test(output) && (named.test(output) || (output.includes('$()') && named.test(at.line ?? ''))))
+      return { text: null, append: false }
+    // Nor one whose name Vecdo cannot read, like "$n.sh", "$(printf c).sh" or c.s?, as the re-review of ad28958 found
+    // (R6-4), nor one of the same name in another folder, which a link on the way may lead to the script.
+    const last = output.split(/[\\/]/).at(-1) ?? ''
+    if ((special.test(output) && mayName(output, path, at)) || (!special.test(last) && named.test(`/${last}`)))
       return { text: null, append: false }
   }
   const ran = runs(own)
@@ -2781,13 +3118,24 @@ function writeOf(
     const joined = args.find((arg) => /^--(target-directory|output-dir)=/.test(arg))
     const positional = args.filter((arg) => !/^-/.test(arg) && !(at.dialect !== 'sh' && /^\/[a-z?]/i.test(arg)))
     const target = option >= 0 ? args[option + 1] : joined ? joined.slice(joined.indexOf('=') + 1) : positional.at(-1)
-    if (target !== undefined && !/[$`%]/.test(target)) {
-      const place = placeOf(target, at)
-      if (place === path || path.startsWith(`${place}${sep}`)) return { text: null, append: false }
+    // Also one whose name Vecdo cannot read, like "$d" after read d, or a link there to the folder of the script.
+    if (target !== undefined && mayName(target, path, at, true)) return { text: null, append: false }
+    if (target !== undefined && !unknown.test(target)) {
+      const place = realOf(placeOf(target, at))
+      if (place === realOf(path) || realOf(path).startsWith(`${place}${sep}`)) return { text: null, append: false }
     }
   }
   // A program that may write a file that it names, like python -c "open('x.sh', 'w')…", curl -o x.sh or go build -o.
   if (KEEPS_FILES.has(program)) return undefined
+  // One that gets its names from its input, through xargs, or that find runs with them, like xargs sed -i or
+  // find … -exec sed -i {} +, or parallel: they may be the script, as the re-review of ad28958 found (R6-4).
+  if (own.slice(0, own.length - args.length - 1).some((word) => programOf(word) === 'xargs'))
+    return { text: null, append: false }
+  if (program === 'parallel') return { text: null, append: false }
+  if (program === 'find') {
+    const runs = args.flatMap((arg, index) => (/^-(exec|execdir|ok|okdir)$/.test(arg) ? [args[index + 1] ?? ''] : []))
+    if (runs.some((ran) => !KEEPS_FILES.has(nameOfProgram(ran, at.dialect)))) return { text: null, append: false }
+  }
   // Not the script that it runs, by its own name or as the file of a shell, like ./x.sh or bash x.sh, nor a shell that
   // only reads it, like bash -n x.sh: what a script writes is in its own lines, which count too, as the re-review of
   // 65dbce5 asked (R5-3).
@@ -2801,7 +3149,17 @@ function writeOf(
       skipped.add(first + 1 + args.indexOf(takes.file))
   }
   const words = own.filter((_, index) => !skipped.has(index))
-  if (![...words, call.stdin].some((text) => named.test(text))) return undefined
+  // By a name that Vecdo cannot read, like *.sh of sed -i, "$f" after read f or --out="$n.sh", as the re-review of
+  // ad28958 found (R6-4), or by a link to it that is there already.
+  const parts = (word: string) => (/^-[^=]*=/.test(word) ? [word, word.slice(word.indexOf('=') + 1)] : [word])
+  const maybe = words.some((word) =>
+    parts(word).some((part) => {
+      if (special.test(part)) return mayName(part, path, at)
+      if (part.startsWith('-') || part === '' || part.includes('\n')) return false
+      return isLink(placeOf(part, at)) && realOf(placeOf(part, at)) === realOf(path)
+    }),
+  )
+  if (!maybe && ![...words, call.stdin].some((text) => named.test(text))) return undefined
   const built =
     BUILDS.test(program) && !DOWNLOADS.test(program) && own.some((word) => /^(-o|--output|--outfile|-out)/.test(word))
   return { text: null, append: false, built }
