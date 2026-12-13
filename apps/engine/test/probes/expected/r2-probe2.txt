@@ -11,11 +11,11 @@ ssh prod uptime
 EOF
       -> NOTHING  || reviewer: refused
 [follow] echo 'ssh prod "rm -rf /srv/data"' | sh
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data on prod?  || reviewer: refused
 [follow] echo 'git push --force origin main' | sh
       -> ASK[data] Push and overwrite what is on the server?  || reviewer: refused
 [follow] sh < scripts/wipe.sh
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data on prod?  || reviewer: refused
 [follow] GIT_ALLOW_PROTOCOL=ext git fetch 'ext::ssh prod uptime'
       -> NOTHING  || reviewer: refused
 [follow] git -c protocol.ext.allow=always fetch 'ext::ssh prod rm -rf /srv/data'
@@ -51,7 +51,7 @@ EOF
 [follow] docker exec api bash -lc "npx prisma migrate reset --force"
       -> ASK[data] Delete database data?  || reviewer: refused
 [follow] kubectl exec db-0 -- sh -c 'psql -c "DROP TABLE users"'
-      -> ASK[deploy] Change the cluster?  || reviewer: refused
+      -> ASK[deploy] Change the cluster? | ASK[data] Delete data in db-0 of the cluster?  || reviewer: refused
 [follow] gh api graphql -f query="mutation { deleteRef(input:{refId:\"x\"}) { clientMutationId } }"
       -> ASK[data] Delete something on GitHub?  || reviewer: refused
 [follow] gh api graphql -F query=@q.graphql
@@ -75,7 +75,7 @@ EOF
 [prisma7] npx prisma migrate reset --force
       -> TOLD Delete database data?  || reviewer: refused
 [socket] DOCKER_HOST=unix://<tmp>/vecdo-X/prod-docker.sock docker compose down -v
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete Docker data on unix://<tmp>/vecdo-X/prod-docker.sock?  || reviewer: refused
 [socket] DOCKER_HOST=unix://<tmp>/vecdo-X/prod-docker.sock docker run --rm -v /:/h alpine rm -rf /h/srv
       -> ASK[deploy] Run this on another computer?  || reviewer: refused
 (unix socket listen ok: true)

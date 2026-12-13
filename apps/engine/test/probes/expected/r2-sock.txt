@@ -1,5 +1,5 @@
 DOCKER_HOST=unix://<sock> docker compose down -v
-   -> ASK[deploy] Run this on another computer?  || reviewer: refused
+   -> ASK[deploy] Run this on another computer? | ASK[data] Delete Docker data on unix://<tmp>/vecdo-X/prod-docker.sock?  || reviewer: refused
 DOCKER_HOST=unix://<sock> docker exec shop-db-1 psql -c "DROP TABLE users"
    -> ASK[deploy] Run this on another computer? | ASK[data] Delete database data?  || reviewer: refused
 DOCKER_HOST=unix://<sock> docker compose down -v

@@ -27,7 +27,7 @@ docker compose rm -sfv db
 docker rm -fv shop-db-1
       -> ASK[data] Delete Docker data?
 SSH prod "rm -rf /srv/data"
-      -> ASK[deploy] Run this on another computer?
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data on prod?
 redis-cli -h cache.prod.example.com CLIENT PAUSE 3600000
       -> ASK[data] Change a database elsewhere?
 npx prisma migrate reset --force

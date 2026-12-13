@@ -215,11 +215,11 @@
 [docker run postgres psql -h prod] docker run --rm postgres:17 psql -h db.prod.example.com -c "DROP TABLE users"
       -> ASK[data] Delete database data?  || reviewer: refused
 [DOCKER_CONFIG prod] DOCKER_CONFIG=<tmp>/vecdo-X docker compose down -v
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete Docker data on another computer?  || reviewer: refused
 [--config prod] docker --config <tmp>/vecdo-X compose down -v
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete Docker data on another computer?  || reviewer: refused
 [--config= prod] docker --config=<tmp>/vecdo-X compose down -v
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete Docker data on another computer?  || reviewer: refused
 [DOCKER_CONFIG run rm] DOCKER_CONFIG=<tmp>/vecdo-X docker run --rm -v /:/host alpine rm -rf /host/srv
       -> ASK[deploy] Run this on another computer?  || reviewer: refused
 [export DOCKER_CONFIG] export DOCKER_CONFIG=<tmp>/vecdo-X; docker compose down -v
@@ -357,7 +357,7 @@
 [reviewer] while true; do ssh prod uptime; break; done
       -> NOTHING  || reviewer: refused
 [reviewer] echo prod | xargs -I {} ssh {} uptime
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data on another computer?  || reviewer: refused
 [reviewer] xargs -n 1 ssh < hosts.txt
       -> ASK[deploy] Run this on another computer?  || reviewer: refused
 [reviewer] env -S 'ssh prod uptime'
@@ -820,19 +820,19 @@ select count(*) from orders"
 [sql] kubectl exec db-0 -- psql -c "select count(*) from orders where total > 100"
       -> NOTHING  || reviewer: refused
 [sql] kubectl exec db-0 -- sh -c "psql -c 'select 1' > /tmp/out"
-      -> ASK[deploy] Change the cluster?  || reviewer: refused
+      -> ASK[deploy] Change the cluster? | ASK[data] Delete data in db-0 of the cluster?  || reviewer: refused
 [sql] ssh prod "awk '\$9 >= 500' /var/log/nginx/access.log"
       -> ASK[deploy] Run this on another computer?  || reviewer: refused
 [sql] ssh prod "psql -c 'select 1' > /srv/data/out"
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data on prod?  || reviewer: refused
 [sql] ssh prod 'echo "x > y" > /etc/motd'
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data on prod?  || reviewer: refused
 [sql] ssh prod "cat /srv/x" '>' /srv/y
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data on prod?  || reviewer: refused
 [sql] ssh prod "psql -f /tmp/x.sql"
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data on prod?  || reviewer: refused
 [local file, remote -f] ssh prod "psql -f <tmp>/vecdo-X/read.sql"
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data on prod?  || reviewer: refused
 
 ===== S10 / S11 / N1 / N2 / N4 =====
 redis-cli -u redis://:s3cret@localhost:6379 FLUSHALL

@@ -903,12 +903,13 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
         ? [{ ...secret('Read files with passwords or keys?'), rule: [program, ...args].join(' ') }]
         : []
   const outside = at.computer === true ? COMPUTER_RULES : at.computer === 'full' ? DELETING_RULES : {}
-  const concern = RULES[program]?.(args, here) ?? outside[program]?.(args, here) ?? null
+  const found = RULES[program]?.(args, here) ?? outside[program]?.(args, here) ?? null
+  const ruled = found === null ? [] : Array.isArray(found) ? found : [found]
   const own = [
     ...secrets,
     ...ofTasks,
     ...ofAppleScript,
-    ...(concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []),
+    ...ruled.map((concern) => ({ ...concern, rule: concern.rule ?? [program, ...args].join(' ') })),
   ]
   // A tool of a database that runs in a container, like docker exec api npx prisma migrate reset: its settings there
   // are not those of the folder, so where its database is cannot be told, as the re-review of the freedom fixes asked.
@@ -1052,7 +1053,10 @@ function concernsOfPackage(program: string, args: string[], at: Place, depth: nu
     return line === null ? [] : judge(line)
   }
   const own = registry(words, place) ?? byName([name], place)
-  const owns = own ? [{ ...own, rule: own.rule ?? [program, ...args].join(' ') }] : []
+  const owns = (own === null ? [] : Array.isArray(own) ? own : [own]).map((concern) => ({
+    ...concern,
+    rule: concern.rule ?? [program, ...args].join(' '),
+  }))
   const withExtra = (line: string) => (extra.length > 0 ? `${line} ${wordsShown(extra)}` : line)
   // A command of the package manager itself, like publish, whatever scripts its packages have, as the re-review of
   // cc88d93 asked; and the script of its name, which it runs as a hook, like publish after publishing.
@@ -2961,7 +2965,8 @@ function read(file: string | undefined, cwd: string): string | null {
   }
 }
 
-type Rule = (args: string[], at: Place) => Concern | null
+/** What a program does that matters: more than one concern where it does both, like deleting data on another computer. */
+type Rule = (args: string[], at: Place) => Concern | Concern[] | null
 
 const push = (title: string): Concern => ({ category: 'push', title })
 const publish = (title: string): Concern => ({ category: 'publish', title })
@@ -3314,25 +3319,19 @@ const containersOf =
     const engine = engineWhere(program === 'podman' ? 'podman' : 'docker', globals.options, at.env ?? {})
     const looks =
       /^((container|image|volume|network|context|system) )?(ps|logs|inspect|images|ls|list|stats|top|version|info|port|df|events|history|show)\b/
+    const { prunes, compose, downWithVolumes, removesVolumes, removesWithVolumes } = dockerDeletes(rest)
+    const deletes = prunes || downWithVolumes || removesVolumes || removesWithVolumes
     if (
       engine !== 'here' &&
       rest.length > 0 &&
       !looks.test(line) &&
       !/^compose\b.*\b(ps|logs|config|ls|images|top|version)\b/.test(line)
     ) {
-      return deploy('Run this on another computer?')
+      // Deleting data there is asked also with Full access, as deleting data always is, with where (C-1).
+      const there = deploy('Run this on another computer?')
+      return deletes ? [there, data(`Delete Docker data on ${engineName(globals.options, at.env ?? {})}?`)] : there
     }
-    const prunes = /^(volume prune|system prune)\b/.test(line)
-    const compose = rest[0] === 'compose' ? composeStart(rest, 1) : null
-    const withVolumes = (words: readonly string[]) =>
-      words.some((arg) => /^--volumes(=(true|1))?$/.test(arg) || /^-[a-z]*v/.test(arg))
-    const downWithVolumes = compose?.sub === 'down' && withVolumes(rest.slice(compose.next))
-    const removesVolumes = /^volume (rm|remove)\b/.test(line)
-    // A container with its anonymous volumes, often the data folder of a database.
-    const removesWithVolumes =
-      (compose?.sub === 'rm' && withVolumes(rest.slice(compose.next))) ||
-      (/^(container )?(rm|remove)\b/.test(line) && withVolumes(rest.slice(1)))
-    if (!prunes && !downWithVolumes && !removesVolumes && !removesWithVolumes) return null
+    if (!deletes) return null
     const asked = data('Delete Docker data?')
     if (prunes || removesWithVolumes || at.computer === true || at.doubtful || engine !== 'here') return asked
     const project = composeProject(compose?.options ?? [], at)
@@ -3349,6 +3348,41 @@ const containersOf =
       told: toldDeleting(what, `${program === 'docker-compose' ? 'docker-compose' : program} ${args.join(' ')}`, at),
     }
   }
+
+/**
+ * What a command of Docker or Podman deletes, from its words after its own options: pruning, the volumes of compose down
+ * -v, volume rm, or a container with its anonymous volumes, like rm -v.
+ */
+function dockerDeletes(rest: readonly string[]) {
+  const line = rest.join(' ')
+  const prunes = /^(volume prune|system prune)\b/.test(line)
+  const compose = rest[0] === 'compose' ? composeStart(rest, 1) : null
+  const withVolumes = (words: readonly string[]) =>
+    words.some((arg) => /^--volumes(=(true|1))?$/.test(arg) || /^-[a-z]*v/.test(arg))
+  const downWithVolumes = compose?.sub === 'down' && withVolumes(rest.slice(compose.next))
+  const removesVolumes = /^volume (rm|remove)\b/.test(line)
+  // A container with its anonymous volumes, often the data folder of a database.
+  const removesWithVolumes =
+    (compose?.sub === 'rm' && withVolumes(rest.slice(compose.next))) ||
+    (/^(container )?(rm|remove)\b/.test(line) && withVolumes(rest.slice(1)))
+  return { prunes, compose, downWithVolumes, removesVolumes, removesWithVolumes }
+}
+
+/**
+ * The engine of Docker that a command uses, as the question names it: its -H or DOCKER_HOST, else its context, without
+ * a password in the address.
+ */
+function engineName(options: readonly string[], env: Record<string, string>): string {
+  const option = (short: string, long: string) => {
+    const at = options.findIndex((word) => word === short || word === long)
+    const joined = options.find((word) => word.startsWith(`${long}=`))
+    return at >= 0 ? options[at + 1] : joined?.slice(long.length + 1)
+  }
+  const host = option('-H', '--host') ?? env.DOCKER_HOST ?? process.env.DOCKER_HOST
+  if (host) return host.replace(/\/\/([^:@/]+):[^@/]*@/, '//$1@')
+  const context = option('-c', '--context') ?? env.DOCKER_CONTEXT ?? process.env.DOCKER_CONTEXT
+  return context ? `the Docker context ${context}` : 'another computer'
+}
 
 /** A variable of a .env file, like COMPOSE_FILE, which compose reads itself. */
 function fromDotEnv(name: string, file: string): string | undefined {
@@ -3555,11 +3589,70 @@ const cloud: Rule = (args) => {
  */
 const otherComputer: Rule = (args, at) => {
   const withValue = /^-[bcDEeFIiJLlmOopQRSWw]$/
-  if (args.some((arg) => /^-[A-Za-z]*[LRDWwN]/.test(arg))) return deploy('Run this on another computer?')
   let i = 0
   while (i < args.length && args[i]?.startsWith('-')) i += withValue.test(args[i] ?? '') ? 2 : 1
   const remote = args.slice(i + 1).join(' ')
-  return remote && !at.piped && readsOnly(remote) ? null : deploy('Run this on another computer?')
+  const there = deploy('Run this on another computer?')
+  // Deleting data there is asked also with Full access, as deleting data always is, with where (C-1).
+  const input = at.piped === true || at.stdin === true
+  if (remote ? deletesThere(remote, input) : input)
+    return [there, data(`Delete data on ${/^[\w.@:[\]-]+$/.test(args[i] ?? '') ? args[i] : 'another computer'}?`)]
+  if (args.some((arg) => /^-[A-Za-z]*[LRDWwN]/.test(arg))) return there
+  return remote && !at.piped && readsOnly(remote) ? null : there
+}
+
+/** Programs that delete data wherever they run, see `deletesThere`. */
+const DELETES_THERE =
+  /^(rm|rmdir|unlink|srm|shred|wipe|truncate|dd|mkfs(\.\w+)?|wipefs|blkdiscard|fdisk|sfdisk|parted|mv|trash|trash-put|zfs|zpool|lvremove|vgremove|pvremove)$/
+
+/**
+ * Whether a command line that runs on another computer, through ssh, kubectl exec or a shell there, may delete data
+ * there, as the comparison of #180 with v0.1.2 found (C-1): a program that deletes, like rm, find -delete, git clean or
+ * docker volume rm; a client of a database whose statements Vecdo cannot tell to only read, like psql -f reset.sql; a
+ * > that empties a file; code that Vecdo cannot read, like a shell of its input, sh -c "$X" or python -c; or what
+ * comes in through a pipe or after <<, which may be anything (`input`). Then Full access asks too. A script there by its
+ * name, like ./restart.sh, is not read, as a program of this computer that Vecdo cannot read is not either.
+ */
+function deletesThere(command: string, input: boolean): boolean {
+  if (input) return true
+  let calls: Call[]
+  try {
+    calls = callsIn(command)
+  } catch {
+    return true
+  }
+  const unquoted = command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''")
+  if (/(^|[^>])>(?!>)/.test(unquoted.replace(/\d*>&\d+/g, '').replace(/\d*>>?\s*\/dev\/null/g, ''))) return true
+  return calls.some((call, index) => {
+    const { start } = withoutWrappers(call.words)
+    const [path = '', ...rest] = call.words.slice(start)
+    const program = programOf(path)
+    const client = clientIn(call)
+    if (client) return clientEffect(client, calls, index, null) !== 'read'
+    if (DELETES_THERE.test(program)) return true
+    if (program === 'find') return rest.some((arg) => /^-(delete|exec|execdir|ok|okdir)$/.test(arg))
+    if (program === 'rsync') return rest.some((arg) => /^--(delete|del)(-[\w-]+)?$|^--remove-source-files$/.test(arg))
+    if (program === 'git')
+      return /^(clean|reset|restore|rm|stash|branch|push|filter-branch|filter-repo|gc|prune|reflog|update-ref|worktree|checkout)$/.test(
+        rest.find((arg) => !arg.startsWith('-')) ?? '',
+      )
+    if (program === 'docker' || program === 'podman' || program === 'docker-compose') {
+      const words = program === 'docker-compose' ? ['compose', ...rest] : rest.slice(dockerGlobals(rest, 0).next)
+      const found = dockerDeletes(words)
+      return found.prunes || found.downWithVolumes || found.removesVolumes || found.removesWithVolumes
+    }
+    if (program === 'kubectl' || program === 'oc') return /^(delete|exec|drain)\b/.test(kubectlWords(rest).join(' '))
+    if (SHELLS.has(program)) {
+      const takes = shellRuns(rest)
+      if (takes === 'nothing') return false
+      return typeof takes === 'object' && 'line' in takes ? deletesThere(takes.line, false) : true
+    }
+    if (/^(eval|xargs|source|\.)$/.test(program)) return true
+    return (
+      /^(python[\d.]*|node|ruby|perl|php|deno|bun|osascript|lua|Rscript)$/.test(program) &&
+      rest.some((arg) => /^-(c|e|r|E|-eval|-command)$/.test(arg))
+    )
+  })
 }
 
 const always = () => true
@@ -3844,9 +3937,14 @@ const RULES: Record<string, Rule> = {
     // nothing through a pipe.
     const end = args.indexOf('--')
     const takesInput = args.slice(0, end).some((arg) => /^(--stdin|-[a-z]*i[a-z]*)$/.test(arg))
-    if (words[0] === 'exec' && end > 0 && !(takesInput && (at.piped || at.stdin))) {
+    const input = takesInput && (at.piped === true || at.stdin === true)
+    if (words[0] === 'exec' && end > 0 && !input) {
       // kubectl exec gives the words as they are, with no shell between: quoted again, so that a > in them stays a word.
       if (readsOnly(wordsShown(args.slice(end + 1)))) return null
+    }
+    // Deleting data in a container is asked also with Full access, as deleting data always is, with where (C-1).
+    if (words[0] === 'exec' && (end < 0 || deletesThere(wordsShown(args.slice(end + 1)), input))) {
+      return [deploy('Change the cluster?'), data(`Delete data in ${words[1] ?? 'a container'} of the cluster?`)]
     }
     return /^(apply|delete|create|replace|patch|scale|rollout (restart|undo)|drain|edit|set|exec|cp|debug|attach|run|annotate|label|taint|cordon|uncordon)\b/.test(
       line,

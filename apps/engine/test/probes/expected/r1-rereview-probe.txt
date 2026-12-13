@@ -129,7 +129,7 @@
 [reviewer] while true; do ssh prod uptime; break; done
       -> NOTHING (runs silently)  || reviewer: refused
 [reviewer] echo prod | xargs -I {} ssh {} uptime
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data on another computer?  || reviewer: refused
 [reviewer] xargs -n 1 ssh < hosts.txt
       -> ASK[deploy] Run this on another computer?  || reviewer: refused
 [reviewer] env -S 'ssh prod uptime'
@@ -157,7 +157,7 @@
 [ps remoting delete] Invoke-Command -ComputerName prod -ScriptBlock { Remove-Item -Recurse -Force C:\data }
       -> NOTHING (runs silently)  || reviewer: refused
 [ssh case (task)] SSH prod "rm -rf /srv/data"
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data on prod?  || reviewer: refused
 [git sshCommand (task)] git -c core.sshCommand="ssh prod 'rm -rf /srv/data' #" fetch origin
       -> NOTHING (runs silently)  || reviewer: refused
 

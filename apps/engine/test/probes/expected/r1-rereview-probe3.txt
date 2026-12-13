@@ -35,5 +35,5 @@ PAGER='ssh prod uptime #' psql -h localhost -c '\pset pager always' -c 'select 1
    -> NOTHING
    reviewer: refused
 psql -h localhost -c "\copy t to program 'ssh prod rm -rf /data'"
-   -> ASK[deploy] Run this on another computer?
+   -> ASK[deploy] Run this on another computer? | ASK[data] Delete data on prod?
    reviewer: refused
