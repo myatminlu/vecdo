@@ -12,7 +12,7 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { readItself, wayIsClear } from './own-files.ts'
-import { cliFolders, isInside, realPath, systemProgram } from './platform.ts'
+import { cliFolders, gitProgram, isInside, realPath, systemProgram } from './platform.ts'
 import { execFile, execFileSync } from './processes.ts'
 import { sealClosed } from './windows-helper.ts'
 
@@ -354,6 +354,9 @@ const SECRET_READ_PATTERNS = [
   '^Library/Application Support/Firefox/Profiles/[^/]+/(logins\\.json|key4\\.db|cookies\\.sqlite)(-wal|-shm)?$',
 ]
 
+/** The ssh-add of the system, on Windows the one of its OpenSSH, which talks to the ssh-agent of Windows. */
+const SSH_ADD = process.platform === 'win32' ? 'OpenSSH/ssh-add.exe' : 'ssh-add'
+
 /**
  * The public halves of the keys that ssh-agent holds, like "ssh-ed25519 AAAA…", asked again after a minute. Replaceable
  * in tests.
@@ -362,7 +365,7 @@ export const sshAgent = {
   keys(): string[] {
     try {
       // By its whole path, never one that an agent put first on PATH (platform.ts).
-      const listed = execFileSync(systemProgram('ssh-add'), ['-L'], {
+      const listed = execFileSync(systemProgram(SSH_ADD), ['-L'], {
         encoding: 'utf8',
         timeout: 3_000,
         stdio: ['ignore', 'pipe', 'ignore'],
@@ -496,7 +499,8 @@ export const windowsSsh = {
     const named = (command: string | undefined) => /system32[\\/]openssh[\\/]ssh(\.exe)?/i.test(command ?? '')
     if (named(process.env.GIT_SSH_COMMAND) || named(process.env.GIT_SSH)) return true
     try {
-      const setting = execFileSync('git', ['config', '--global', 'core.sshCommand'], {
+      // By its whole path, never one that an agent put first on PATH (platform.ts).
+      const setting = execFileSync(gitProgram(), ['config', '--global', 'core.sshCommand'], {
         encoding: 'utf8',
         timeout: 3_000,
         stdio: ['ignore', 'pipe', 'ignore'],
@@ -527,7 +531,7 @@ function windowsKeysInAgent(home: string): string[] {
 export function windowsSshAgentInGuard(guard: Guard): Promise<boolean> {
   return new Promise((resolve) => {
     try {
-      const [file = '', ...args] = guard(['ssh-add', '-l'], [])
+      const [file = '', ...args] = guard([systemProgram(SSH_ADD), '-l'], [])
       // 0: it holds keys; 1: none; 2: it cannot be reached.
       execFile(file, args, { timeout: 30_000, windowsHide: true }, (error) => {
         windowsSsh.agentInGuard = error === null
