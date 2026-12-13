@@ -74,12 +74,12 @@ test('L-1: a line that nests too deep to read is asked with the line as it is, n
   expect(text).not.toContain('could not check')
 })
 
-test('R5-2: a script written through $PWD, ${PWD}, $(pwd), `pwd` or ~+ is the script of the folder of the call', () => {
+test('R5-2: a script written through $PWD, $(pwd), `pwd` or ~+ is the script of the folder of the call', () => {
   const task = folderWith({ 'c.sh': 'echo hi\n' })
   const push = "echo 'git push --force origin main'"
   for (const place of [
     '"$PWD/c.sh"',
-    '"${PWD}/c.sh"',
+    `"\${PWD}/c.sh"`,
     '"$(pwd)/c.sh"',
     '"$(pwd -P)/c.sh"',
     '"`pwd`/c.sh"',
