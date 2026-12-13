@@ -3339,6 +3339,56 @@ function realOf(path: string): string {
 /** Programs that make links, which could lead what another program writes into another folder. */
 const LINKS = /^(ln|link|mklink|new-item|ni|symlink)$/
 
+/** The links below a folder lately, with the places that they lead to; `null` when it holds more than Vecdo reads. */
+const linksKept: { context: object | null; links: Map<string, { link: string; led: string }[] | null> } = {
+  context: null,
+  links: new Map(),
+}
+
+/**
+ * Whether a link below a folder leads to a path, or to a folder that holds it, so that what is written into the folder
+ * may land there, as the re-review of ad28958 found (S6-1). Also when the folder holds more than Vecdo reads.
+ */
+function linksTo(folder: string, path: string): boolean {
+  if (linksKept.context !== judging || judging === null) {
+    linksKept.context = judging
+    linksKept.links.clear()
+  }
+  let links = linksKept.links.get(folder)
+  if (links === undefined) {
+    const found: { link: string; led: string }[] = []
+    let budget = 5_000
+    const walk = (at: string, level: number): boolean => {
+      let entries: Dirent[]
+      try {
+        entries = readdirSync(at, { withFileTypes: true })
+      } catch {
+        return true
+      }
+      budget -= entries.length
+      if (budget < 0 || level > 24) return false
+      for (const entry of entries) {
+        const place = join(at, entry.name)
+        if (entry.isSymbolicLink()) {
+          try {
+            found.push({ link: resolve(dirname(place), readlinkSync(place)), led: realOf(place) })
+          } catch {
+            return false
+          }
+        } else if (entry.isDirectory() && !walk(place, level + 1)) return false
+      }
+      return true
+    }
+    links = walk(folder, 1) ? found : null
+    linksKept.links.set(folder, links)
+  }
+  if (links === null) return true
+  const real = realOf(path)
+  return links.some(({ link, led }) =>
+    [link, led].some((place) => place === path || place === real || isInside(path, place) || isInside(real, place)),
+  )
+}
+
 /**
  * Whether another call of the line, or of the lines that it runs, changes files in a way that Vecdo does not read, like
  * cp, curl -o, ln, tar x or git clone: it could put a link where an archive tool writes, or another .git where git looks.
@@ -3356,12 +3406,16 @@ function othersChangeFiles(call: Call, forGit: boolean): boolean {
       const { command } = gitIn(ran.args, at)
       return !(forGit && READ_BY_GIT_KEEPS.has(command)) && !gitOnlyLooks(ran.args, at)
     }
+    // Also a program of a language, or one that runs what a file of the project says, like python3 -c "os.symlink(…)",
+    // node -e or make, whose own files Vecdo does not read, as the re-review of ad28958 found (S6-1).
     return (
       changesFiles(program, ran.args) ||
       unpacksInto(program, ran.args, at) !== undefined ||
       COPIES.has(program) ||
       DOWNLOADS.test(program) ||
-      LINKS.test(program)
+      LINKS.test(program) ||
+      INTERPRETERS.test(program) ||
+      RUNS_FILE.has(program)
     )
   })
 }
@@ -4079,8 +4133,10 @@ function writeOf(
   if (into !== undefined) {
     // An archive tool writes only into the folder that it unpacks into, when nothing else in the line changes files in a
     // way that Vecdo does not read, like a link from there to another folder, as the re-review of 65dbce5 asked (R5-3).
+    // Nor through a link that is in that folder already, like fixtures/s -> ../scripts that a turn made before, which
+    // GNU tar and Info-ZIP may follow, as the re-review of ad28958 found (S6-1).
     const known = into !== null && !othersChangeFiles(call, false)
-    return known && !isInside(path, into) && !isInside(realOf(path), realOf(into))
+    return known && !isInside(path, into) && !isInside(realOf(path), realOf(into)) && !linksTo(into, path)
       ? undefined
       : { text: null, append: false }
   }

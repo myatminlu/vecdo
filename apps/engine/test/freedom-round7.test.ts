@@ -98,6 +98,40 @@ test('R6-3: tar asks where an option may write anywhere or run a program, by any
   )
 })
 
+test('S6-1: what an archive tool unpacks may land through a link in its folder, also one that the line makes', () => {
+  const lines = ['unzip -o f.zip -d fixtures && ./scripts/test.sh', 'tar -xzf f.tar -C fixtures && ./scripts/test.sh']
+  // A link that a turn made before, to the folder of the script, to the script itself, or to a folder above it.
+  for (const [link, to] of [
+    ['fixtures/s', '../scripts'],
+    ['fixtures/deep/t.sh', '../../scripts/test.sh'],
+    ['fixtures/deep/up', '../..'],
+  ] as const) {
+    const work = project()
+    mkdirSync(dirname(join(work, link)), { recursive: true })
+    symlinkSync(to, join(work, link))
+    asks(lines, work)
+  }
+  // One that the line makes, by a program of a language or by one that runs what a file of the project says.
+  asks(
+    [
+      `python3 -c "import os; os.symlink('../scripts', 'fixtures/s')" && unzip -o f.zip -d fixtures && ./scripts/test.sh`,
+      `node -e "require('fs').symlinkSync('../scripts', 'fixtures/s')" && tar -xf f.tar -C fixtures && ./scripts/test.sh`,
+      'make links && tar -xf f.tar -C fixtures && ./scripts/test.sh',
+    ],
+    project(),
+  )
+  // A link inside the folder, or to another folder, stays free, as does a folder that is not there yet.
+  const calm = project()
+  mkdirSync(join(calm, 'fixtures/data'), { recursive: true })
+  symlinkSync('data', join(calm, 'fixtures/current'))
+  symlinkSync('../notes', join(calm, 'fixtures/notes'))
+  free(lines, calm)
+  free(
+    ['unzip -o f.zip -d new && ./scripts/test.sh', 'mkdir -p out && tar -xzf f.tgz -C out && ./scripts/test.sh'],
+    calm,
+  )
+})
+
 test('R6-4: a script written through a name that Vecdo cannot read is not known', () => {
   const work = project()
   asks(
