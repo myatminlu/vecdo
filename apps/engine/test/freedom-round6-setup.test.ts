@@ -14,13 +14,20 @@ vi.mock('node:os', async (original) => {
   return { ...os, homedir, default: { ...os, homedir } }
 })
 
-import { concernsOf, forReadOnlyTurns, type Outside, setupFiles, sinceChat } from '../src/policy.ts'
+import { concernsOf, forReadOnlyTurns, type Outside, SETUP_VARIABLES, setupFiles, sinceChat } from '../src/policy.ts'
 import { temporaryFolder } from './helpers.ts'
 
 const homes = join(dirname(fileURLToPath(import.meta.url)), '../node_modules/.probe-homes')
 mkdirSync(homes, { recursive: true })
 const own = realpathSync(mkdtempSync(join(homes, 'round6-')))
 afterAll(() => rmSync(own, { recursive: true, force: true }))
+// The places of the tools as the engine knows them by itself, not those of the computer that runs the tests, like the
+// $NVM_DIR that the runners of GitHub set to their own nvm.
+const variables = Object.fromEntries(SETUP_VARIABLES.map((name) => [name, process.env[name]]))
+for (const name of SETUP_VARIABLES) delete process.env[name]
+afterAll(() => {
+  for (const [name, value] of Object.entries(variables)) if (value !== undefined) process.env[name] = value
+})
 fake.home = join(own, 'me')
 const PUSH_AND_PUBLISH = 'git push --force origin main\nnpm publish\n'
 const files: Record<string, string> = {
@@ -71,7 +78,9 @@ test('R5-1: the files of the computer that nothing changed stay free, for tasks 
   for (const command of [
     'source ~/.zshrc',
     '. $HOME/.zshrc',
-    `. ${join(fake.home, '.zshrc')}`,
+    // Not on Windows, where the shell takes the \ of the whole path as escapes, so that the line names another file,
+    // which is read.
+    ...(process.platform === 'win32' ? [] : [`. ${join(fake.home, '.zshrc')}`]),
     // Linked by a dotfile manager, before the start.
     'source ~/.bashrc && npm test',
     '. "$(brew --prefix nvm)/nvm.sh" && nvm use',
