@@ -2584,10 +2584,7 @@ function gitKeeps(call: Call, args: string[], at: Place, path: string): boolean 
   // Where there is no repository, git stops with an error and changes nothing.
   if (outsideRepositories(at.folder)) return true
   const script = scriptInRepository(at.folder, path)
-  if (!script) return false
-  const key = `${script.top}\n${script.path}\n${JSON.stringify(sources)}`
-  if (!context.git.has(key)) context.git.set(key, sameInSources(script, sources))
-  return context.git.get(key) === true
+  return script !== null && sameInSources(script, sources)
 }
 
 /** Whether no folder from `folder` up has a .git, which git would take as its repository. */
@@ -2638,14 +2635,17 @@ function sameName(name: string, file: string): boolean {
   return name.normalize('NFC').toLowerCase() === file.normalize('NFC').toLowerCase()
 }
 
-/** Asks git, when the line still has time and has not asked it too often. */
-function askGit<T>(ask: (wait: number) => T | undefined): T | undefined {
+/** Asks git, once for each question of a line, when the line still has time and has not asked it too often. */
+function askGit<T>(key: string, ask: (wait: number) => T | undefined): T | undefined {
   const context = judging
   if (!context) return undefined
+  if (context.git.has(key)) return context.git.get(key) as T | undefined
   const wait = context.deadline - Date.now() - 250
   if (wait < 100 || context.gitRuns >= 12) return undefined
   context.gitRuns++
-  return ask(wait)
+  const answer = ask(wait)
+  context.git.set(key, answer)
+  return answer
 }
 
 /** Whether the script is the same on the disk, in HEAD, in the index and in each source, or missing there. */
@@ -2662,9 +2662,8 @@ function sameInSources(script: ScriptInGit, sources: GitSource[]): boolean {
     else if ('branch' in source) {
       named.push({ name: `refs/heads/${source.branch}`, must: false, dwim: source.dwim ? source.branch : '' })
     } else {
-      const commit = askGit((wait) =>
-        gitObjects.commitOf(top, 'special' in source ? source.special : source.stash, wait),
-      )
+      const name = 'special' in source ? source.special : source.stash
+      const commit = askGit(`commit\n${top}\n${name}`, (wait) => gitObjects.commitOf(top, name, wait))
       if (commit === undefined) return false
       if (commit === null) {
         // No stash: git stash pop brings nothing back, or what the line put there before.
@@ -2680,7 +2679,7 @@ function sameInSources(script: ScriptInGit, sources: GitSource[]): boolean {
     `${name}:${folder}`,
     ...(dwim ? [`${dwim}^{commit}`, `${dwim}:${folder}`] : []),
   ])
-  const found = askGit((wait) => gitObjects.read(top, names, wait))
+  const found = askGit(`read\n${top}\n${names.join('\n')}`, (wait) => gitObjects.read(top, names, wait))
   if (!found) return false
   const like = found.find((object) => object?.type === 'commit')?.oid
   if (!like) return false
@@ -2708,7 +2707,7 @@ function sameInSources(script: ScriptInGit, sources: GitSource[]): boolean {
       if (!/^100(644|755)$/.test(entry.mode) || entry.oid !== disk) return false
     }
   }
-  const staged = askGit((wait) => gitObjects.staged(top, path, anyCase, wait))
+  const staged = askGit(`staged\n${top}\n${path}`, (wait) => gitObjects.staged(top, path, anyCase, wait))
   if (!staged) return false
   return staged.every((entry) => entry.stage === '0' && /^100(644|755)$/.test(entry.mode) && entry.oid === disk)
 }
