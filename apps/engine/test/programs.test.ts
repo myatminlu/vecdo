@@ -74,7 +74,10 @@ const REVIEWED: Record<string, Record<string, string>> = {
   'going-on.ts': {
     program: 'caffeinate by its whole path, systemd-inhibit or Windows PowerShell by systemProgram, or the helper',
   },
-  'guard.ts': { helper: 'the helper of Windows by its whole path' },
+  'guard.ts': {
+    helper: 'the helper of Windows by its whole path',
+    file: 'what the guard of Windows starts: its helper by its whole path, with ssh-add of systemProgram in it',
+  },
   'install.ts': {
     file: "winget by foundProgram('winget'), or Windows PowerShell by windowsPowerShell() with the script of a maker as a file, or the line of a test",
   },
