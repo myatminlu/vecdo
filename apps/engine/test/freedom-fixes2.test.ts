@@ -1,8 +1,9 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { type Concern, concernsOf, forReadOnlyTurns, type Outside } from '../src/policy.ts'
-import { temporaryFolder } from './helpers.ts'
+import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 // "freedom fixes 2": the rest of the re-reviews of 65dbce5 and ad28958, after #180.
 
@@ -184,6 +185,127 @@ test('CDPATH: cd by a plain name after the line set CDPATH goes to a folder that
       'export CDPATH=/tmp/x; cd ./scripts; ./test.sh',
       `export CDPATH=/tmp/x; cd ${work}/scripts; ./test.sh`,
       'export CDPATH=/tmp/x; cd scripts; ls',
+    ],
+    work,
+  )
+})
+
+const gitIn = (folder: string, ...args: string[]) =>
+  execFileSync('git', ['-C', folder, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+
+/** A repository with a harmless script on main and one that pushes on the branch other. */
+function repository(): string {
+  const work = temporaryRepository()
+  write(work, { 'scripts/test.sh': 'echo test\n' })
+  gitIn(work, 'add', '-A')
+  gitIn(work, 'commit', '--quiet', '-m', 'Script')
+  gitIn(work, 'checkout', '--quiet', '-b', 'other')
+  write(work, { 'scripts/test.sh': `${PUSHING}\n` })
+  gitIn(work, 'commit', '--quiet', '-am', 'Push')
+  gitIn(work, 'checkout', '--quiet', 'main')
+  return work
+}
+
+test('git aliases: by what they stand for, from -c, git config in the line and the settings of the repository', () => {
+  const work = repository()
+  asks(
+    [
+      "git config alias.p 'push --force' && git p origin main",
+      "git config --local alias.p 'push --force'; git p origin main",
+      "git config set alias.p 'push --force' && git p origin main",
+      `git config alias.x '!${PUSHING}' && git x`,
+      "git -c alias.p='push --force' p origin main",
+      "git -c alias.q=p -c alias.p='push --force' q origin main",
+    ],
+    work,
+    PUSH,
+  )
+  appendFileSync(
+    join(work, '.git', 'config'),
+    `[alias]\n\tp = push --force\n\tco = checkout\n\tx = "!${PUSHING}"\n\tchain = p\n`,
+  )
+  asks(['git p origin main', 'git x', 'git chain origin main', 'git -C . p origin main'], work, PUSH)
+  // A checkout through an alias brings in a script like git checkout does.
+  asks(['git co other && ./scripts/test.sh'], work, 'Run a script that Vecdo cannot read first?')
+  // An alias whose value Vecdo cannot read.
+  asks(['git config alias.p "$X" && git p origin main'], work, 'Run a script that Vecdo cannot read first?')
+  // Like git checkout main.
+  asks(['git co main'], work, 'Work directly on the main branch?')
+  free(['git co -b feature', 'git status && git log --oneline -3'], work)
+})
+
+test('git rebase -x, bisect run, submodule foreach and settings or variables that run a program', () => {
+  const work = repository()
+  asks(
+    [
+      `git rebase -x '${PUSHING}' HEAD~1`,
+      `git rebase --exec='${PUSHING}' HEAD~1`,
+      `git rebase -x'${PUSHING}' HEAD~1`,
+      `git bisect run sh -c '${PUSHING}'`,
+      `git submodule foreach '${PUSHING}'`,
+      `git submodule foreach --recursive ${PUSHING}`,
+      `git difftool -x '${PUSHING}' HEAD~1`,
+      `git -c core.pager='sh -c "${PUSHING}"' log`,
+      `git -c core.sshCommand='ssh -o ProxyCommand="${PUSHING}"' fetch origin`,
+      `GIT_SSH_COMMAND='ssh -o ProxyCommand="${PUSHING}"' git fetch origin`,
+      `GIT_SEQUENCE_EDITOR='${PUSHING}' git rebase -i HEAD~2`,
+      `export GIT_EDITOR='${PUSHING}'; git commit --amend`,
+      `git -c credential.helper='!${PUSHING}' fetch origin`,
+      `git fetch --upload-pack='${PUSHING}' ../other`,
+      `git grep -O'${PUSHING}' TODO`,
+    ],
+    work,
+    PUSH,
+  )
+  asks(
+    [
+      'git -c core.hooksPath=/tmp/hooks commit -m x',
+      'git -c include.path=/tmp/x.config log',
+      'git --exec-path=/tmp/x status',
+      'GIT_CONFIG_PARAMETERS="\'alias.p=push --force\'" git p origin main',
+      'git clone --template=/tmp/t https://example.com/x.git',
+    ],
+    work,
+    'Run a script that Vecdo cannot read first?',
+  )
+  free(
+    [
+      'git -c core.hooksPath=/dev/null commit -m x',
+      "git -c core.sshCommand='ssh -i ~/.ssh/deploy_key -p 2222' fetch origin",
+      'GIT_EDITOR=true git rebase --continue',
+      "GIT_SEQUENCE_EDITOR=\"sed -i 's/^pick/squash/'\" git rebase -i HEAD~3",
+      'git -c color.ui=false status',
+      'git -c core.pager=cat log --oneline',
+      'GIT_PAGER=cat git log -3',
+    ],
+    work,
+  )
+})
+
+test('hooks and settings of git that the line changes are asked before git runs them', () => {
+  const work = repository()
+  const CHANGED = 'Run git with hooks or settings that the line changes? Vecdo cannot read them first.'
+  asks(
+    [
+      `printf '#!/bin/sh\\n${PUSHING}\\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit && git commit -m x`,
+      'cp /tmp/hook .git/hooks/pre-push && git push origin HEAD',
+      `echo '${PUSHING}' >> .git/hooks/post-checkout; git checkout -b feature`,
+      'h=.git/hooks/pre-commit; cp /tmp/x "$h"; git commit -m x',
+      'git config core.hooksPath /tmp/hooks && git commit -m x',
+      "git config core.pager 'sh -c x' && git log",
+      'git config --global include.path /tmp/x.config && git status',
+      `printf '[alias]\\n\\tp = push --force\\n' >> .git/config && git p origin main`,
+    ],
+    work,
+    CHANGED,
+  )
+  free(
+    [
+      'git config user.email test@example.com && git commit -m x',
+      'cat .git/hooks/pre-commit.sample && git commit -m x',
+      'ls .git/hooks && git status',
+      'git status && git commit -m "Fix the hooks"',
+      "git config --get core.hooksPath && git commit -m x",
     ],
     work,
   )

@@ -902,11 +902,15 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
             concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || at.doubtful),
           )
 
-  // What options of the program run, like tar -I 'sh -c …' or rsync -e …, and what find runs for each file that it
-  // finds, each as a line of its own, as the re-reviews of 65dbce5 (S-13) and ad28958 asked.
-  const ofCommands = [...commandsOfOptions(program, args), ...findCommands(program, args)].flatMap((line) =>
-    script(line, 'sh'),
-  )
+  // What options of the program run, like tar -I 'sh -c …' or rsync -e …, what find runs for each file that it finds,
+  // and what git runs besides itself, each as a line of its own, as the re-reviews of 65dbce5 (S-13) and ad28958 asked.
+  const isGit = program === 'git'
+  const ofCommands = [
+    ...commandsOfOptions(program, args),
+    ...findCommands(program, args),
+    ...(isGit ? gitCommands(args, at, withoutWrappers(words).env) : []),
+  ].flatMap((line) => script(line, 'sh'))
+  if (isGit && changesWhatGitRuns(call, at)) ofCommands.push({ ...data(CHANGED_GIT), rule: wordsShown(words) })
 
   const here = {
     ...at,
@@ -2060,6 +2064,9 @@ function printedSetup(text: string, line: string): boolean {
       : [/^\$\(([^()]*)\)$/.exec(text)?.[1]?.trim() ?? '']
   return printed.length > 0 && printed.every((setup) => SETS_UP_SHELL.test(setup))
 }
+
+/** The question about git after the line changed its hooks or settings, see `changesWhatGitRuns`. */
+const CHANGED_GIT = 'Run git with hooks or settings that the line changes? Vecdo cannot read them first.'
 
 /** The question about a script that Vecdo cannot read before it runs, like curl … | sh or bash <(curl …). */
 const UNREADABLE = 'Run a script that Vecdo cannot read first?'
@@ -3524,8 +3531,204 @@ const CHANGES_CHECKOUT = new Set(
   'am apply checkout cherry-pick clean commit merge mv pull rebase reset restore revert rm stash switch'.split(' '),
 )
 
-/** The folder that git works in, after its own options like -C ~/other-project, and its command with its words. */
+/** Settings of git whose value is a command that git runs: those of `GIT_RUNS` but aliases, proxies and URLs. */
+const GIT_RUNS_COMMAND =
+  /sshcommand$|^core\.(pager|editor|askpass|fsmonitor|gitproxy)$|\.helper$|^(diff|merge|filter)\..*\.(command|driver|textconv|clean|smudge|process)$|^diff\.external$|^gpg\.(.*\.)?program$|^remote\..*\.(uploadpack|receivepack)$|^pager\.|^sequence\.editor$|^sendemail\..*cmd$/i
+/** Variables of git whose value is a command that it runs. */
+const GIT_COMMAND_VARIABLES = new Set([
+  'GIT_SSH',
+  'GIT_SSH_COMMAND',
+  'GIT_EDITOR',
+  'GIT_SEQUENCE_EDITOR',
+  'GIT_PAGER',
+  'GIT_EXTERNAL_DIFF',
+  'GIT_ASKPASS',
+  'GIT_PROXY_COMMAND',
+])
+/** Variables that give git settings or programs of a place that Vecdo does not read first. */
+const GIT_UNREAD_VARIABLES =
+  /^GIT_(CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+|CONFIG_GLOBAL|CONFIG_SYSTEM|EXEC_PATH|TEMPLATE_DIR)$/
+/** The hooks of git, which commands like commit, merge or push run from the hooks folder of a repository. */
+const GIT_HOOKS =
+  `applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg
+  post-commit pre-rebase post-checkout post-merge pre-push pre-receive update proc-receive post-receive post-update
+  reference-transaction push-to-checkout pre-auto-gc post-rewrite sendemail-validate fsmonitor-watchman
+  post-index-change`.split(/\s+/)
+
+/**
+ * The commands that the program of a transport runs here, like ssh -i key of GIT_SSH_COMMAND or rsync -e: ssh itself,
+ * with the host and its command, which the other program adds, only by what its settings run, like -o ProxyCommand=…;
+ * any other program as a line.
+ */
+function transportCommands(value: string): string[] {
+  const [name = '', ...rest] = callsIn(value, 'sh')[0]?.words ?? []
+  return /^(ssh|rsh|autossh)$/.test(programOf(name)) ? commandsOfOptions('ssh', rest) : [value]
+}
+
+/**
+ * What git runs besides itself, as the re-review of ad28958 found git rebase -x '…', a shell alias and a hook that the
+ * line writes free: settings and variables that run a program, like -c core.sshCommand=… or GIT_SEQUENCE_EDITOR=…, a
+ * shell alias with the words after it, and the commands of rebase -x, bisect run, submodule foreach, difftool -x,
+ * grep -O and --upload-pack. Each as a line of sh, `null` for one that Vecdo cannot read first, like settings from
+ * --exec-path, include.path or GIT_CONFIG_PARAMETERS.
+ */
+function gitCommands(args: string[], at: Place, env: Record<string, string>): (string | null)[] {
+  const lines: (string | null)[] = []
+  const { options } = gitParts(args, at)
+  const setting = (key: string, value: string) => {
+    const name = key.toLowerCase()
+    if (name.startsWith('alias.')) return
+    if (/^include(if\..*)?\.path$/.test(name) || /^init\.templatedir$/.test(name)) lines.push(null)
+    else if (name === 'core.hookspath') {
+      if (!/^(\/dev\/null|)$/.test(value)) lines.push(null) // the hooks of a folder that Vecdo does not read first
+    } else if (name === 'protocol.ext.allow' || name === 'protocol.allow') {
+      if (/^(always|user)$/i.test(value)) lines.push(null) // ext:: URLs, which run a command
+    } else if (/sshcommand$/.test(name)) lines.push(...transportCommands(value))
+    else if (name === 'core.fsmonitor') {
+      if (!/^(true|false|yes|no|on|off|1|0|)$/i.test(value)) lines.push(value)
+    } else if (/\.helper$/.test(name)) {
+      if (value.startsWith('!')) lines.push(value.slice(1))
+      else if (value && !/^(cache|store|osxkeychain|manager|manager-core|libsecret|wincred)( |$)/.test(value))
+        lines.push(isAbsolute(value) ? value : null)
+    } else if (GIT_RUNS_COMMAND.test(name)) lines.push(value.replace(/^!/, ''))
+  }
+  options.forEach((option, n) => {
+    const given = option === '-c' ? (options[n + 1] ?? '') : /^-c./.test(option) ? option.slice(2) : undefined
+    if (given !== undefined) {
+      const [key = '', ...value] = given.split('=')
+      setting(key, value.join('='))
+    }
+    // --config-env key=VARIABLE: a value that Vecdo does not see.
+    if (option === '--config-env' || option.startsWith('--config-env=')) {
+      const key = (option === '--config-env' ? (options[n + 1] ?? '') : option.slice('--config-env='.length)).split(
+        '=',
+      )[0]
+      if (key && (GIT_RUNS.test(key) || /^include/i.test(key))) lines.push(null)
+    }
+    if (/^--exec-path=/.test(option)) lines.push(null)
+  })
+  // Variables of the call, and those that the line exports before it, like export GIT_SSH_COMMAND=….
+  const line = at.line ?? ''
+  for (const name of [...GIT_COMMAND_VARIABLES, 'PAGER']) {
+    const values = new Set([...(env[name] !== undefined ? [env[name] ?? ''] : []), ...valuesOf(name, line)])
+    for (const value of values) {
+      if (name === 'GIT_SSH_COMMAND') lines.push(...transportCommands(value))
+      else if (value) lines.push(value)
+    }
+  }
+  if (Object.keys(env).some((name) => GIT_UNREAD_VARIABLES.test(name))) lines.push(null)
+  if ([...line.matchAll(/\bGIT_\w+/g)].some(([name]) => GIT_UNREAD_VARIABLES.test(name))) lines.push(null)
+  // A shell alias, with the words after its name, which git gives the shell.
+  const raw = gitParts(args, at)
+  if (raw.command !== '' && !GIT_COMMANDS.has(raw.command)) {
+    const expanded = gitAliased(args, at)
+    const last = gitParts(expanded, at)
+    if (!GIT_COMMANDS.has(last.command)) {
+      const value = gitAlias(last.command, last.options, at)
+      if (value === null) lines.push(null)
+      else if (value?.startsWith('!')) lines.push(`${value.slice(1)} ${wordsShown(last.rest)}`.trim())
+    }
+  }
+  const { command, rest } = gitIn(args, at)
+  // The value of an option, joined with = or the next word, also a short one joined, like -x'make test' or -Ocat.
+  const valuesOfOption = (short: string | null, ...long: string[]) =>
+    rest.flatMap((arg, n) => {
+      if (long.includes(arg) || (short !== null && arg === short)) return [rest[n + 1] ?? '']
+      const joined = long.find((name) => arg.startsWith(`${name}=`))
+      if (joined) return [arg.slice(joined.length + 1)]
+      return short !== null && arg.startsWith(short) && !arg.startsWith('--') && arg.length > short.length
+        ? [arg.slice(short.length)]
+        : []
+    })
+  if (command === 'rebase') lines.push(...valuesOfOption('-x', '--exec'))
+  if (command === 'bisect' && rest[0] === 'run') lines.push(wordsShown(rest.slice(1)))
+  if (command === 'submodule') {
+    const foreach = rest.indexOf('foreach')
+    if (foreach >= 0)
+      lines.push(
+        rest
+          .slice(foreach + 1)
+          .filter((arg) => !/^(--recursive|-q|--quiet)$/.test(arg))
+          .join(' '),
+      )
+  }
+  if (command === 'difftool') lines.push(...valuesOfOption('-x', '--extcmd'))
+  if (command === 'grep') lines.push(...valuesOfOption('-O', '--open-files-in-pager').filter(Boolean))
+  if (/^(clone|fetch|pull|ls-remote|archive)$/.test(command))
+    lines.push(
+      ...valuesOfOption(command === 'clone' || command === 'ls-remote' ? '-u' : null, '--upload-pack', '--exec'),
+    )
+  if (/^(push|send-pack)$/.test(command)) lines.push(...valuesOfOption(null, '--receive-pack', '--exec'))
+  if ((command === 'clone' || command === 'init') && rest.some((arg) => /^--template(=|$)/.test(arg))) lines.push(null)
+  if (command === 'send-email')
+    lines.push(...valuesOfOption(null, '--to-cmd', '--cc-cmd', '--header-cmd', '--sendmail-cmd'))
+  return [...new Set(lines)]
+}
+
+/**
+ * Whether the line, or one judged with it, changes what git runs by itself: writes a hook, like
+ * printf … > .git/hooks/pre-commit before git commit, as the re-review of ad28958 found, or a settings file of git, or
+ * sets a setting that runs a program with git config, like core.hooksPath or core.pager. Hooks and settings that were
+ * there before the line are hidden commands, for the PR after this one.
+ */
+function changesWhatGitRuns(call: Call, at: Place): boolean {
+  const context = judging
+  if (!context) return false
+  const repository = gitFolders(at.folder)
+  const home = homedir()
+  const config = process.env.XDG_CONFIG_HOME || join(home, '.config')
+  const hooksPath = repository
+    ? gitConfigFiles(at.folder).reduce<string | undefined>(
+        (found, file) => gitSetting(readSmall(file) ?? '', 'core', 'hooksPath') ?? found,
+        undefined,
+      )
+    : undefined
+  const hooks = repository
+    ? [
+        join(repository.common, 'hooks'),
+        ...(hooksPath ? [resolve(repository.top, hooksPath.replace(/^~(?=\/|$)/, home))] : []),
+      ]
+    : []
+  const paths = [
+    join(home, '.gitconfig'),
+    join(config, 'git', 'config'),
+    ...(repository ? [join(repository.common, 'config'), join(repository.gitDir, 'config.worktree')] : []),
+    ...hooks.flatMap((folder) => GIT_HOOKS.map((hook) => join(folder, hook))),
+  ]
+  const named = /\.git\b|hooks|husky|gitconfig|git[\\/]config/i
+  return context.calls.some((placed) => {
+    if (placed.call === call || context.running.includes(placed.call)) return false
+    const ran = runs(placed.call.words)
+    if (nameOfProgram(ran.path, placed.at.dialect) === 'git') {
+      const { command, rest } = gitParts(ran.args, placed.at)
+      if (command !== 'config') return false
+      const words = gitConfigWords(rest)
+      if (words === null) return !rest.some((arg) => /^(-l|--list|--get.*|--unset.*)$/.test(arg))
+      const [first = '', second] = words
+      if (/^(get|list|unset|remove-section|rename-section|get-.*)$/.test(first)) return false
+      const key = /^(set|add)$/.test(first) ? (second ?? '') : first
+      return words.length >= 2 && !/^alias\./i.test(key) && (GIT_RUNS.test(key) || /^include/i.test(key))
+    }
+    // Only a call that names such a file, or may name it in a way that Vecdo cannot read, like > "$h".
+    const text = [...placed.call.words, ...(placed.call.outputs ?? [])].join(' ')
+    if (!named.test(text) && !(/[$`*?[{]/.test(text) && named.test(placed.at.line ?? ''))) return false
+    return paths.some((path) => writeOf(placed, path) !== undefined)
+  })
+}
+
+/**
+ * The folder that git works in, after its own options like -C ~/other-project, and its command with its words: the
+ * command of an alias of its settings, like push --force of git p with alias.p = push --force, as the re-review of
+ * ad28958 found (aliases). A shell alias, or one that Vecdo cannot read, stays the word that names it.
+ */
 function gitIn(args: string[], start: Place): { at: Place; command: string; rest: string[] } {
+  const parts = gitParts(args, start)
+  const expanded = gitAliased(args, parts.at)
+  return expanded === args ? parts : gitParts(expanded, start)
+}
+
+/** `gitIn` without aliases: the folder, the command as it is written, and its words. */
+function gitParts(args: string[], start: Place): { at: Place; command: string; rest: string[]; options: string[] } {
   let at = start
   let n = 0
   for (; n < args.length && (args[n] ?? '').startsWith('-'); n++) {
@@ -3534,11 +3737,181 @@ function gitIn(args: string[], start: Place): { at: Place; command: string; rest
     if (value === undefined && ['-C', '-c', '--git-dir', '--work-tree', '--config-env', '--namespace'].includes(option))
       n++
   }
-  return { at, command: args[n] ?? '', rest: args.slice(n + 1) }
+  return { at, command: args[n] ?? '', rest: args.slice(n + 1), options: args.slice(0, n) }
+}
+
+/** The commands of git itself, which no alias can stand for. */
+const GIT_COMMANDS = new Set(
+  `add am annotate apply archive bisect blame branch bugreport bundle cat-file check-attr check-ignore check-mailmap
+  check-ref-format checkout checkout-index cherry cherry-pick citool clean clone column commit commit-graph commit-tree
+  config count-objects credential credential-cache credential-store describe diagnose diff diff-files diff-index
+  diff-tree difftool fast-export fast-import fetch fetch-pack filter-branch fmt-merge-msg for-each-ref for-each-repo
+  format-patch fsck gc get-tar-commit-id grep gui hash-object help hook http-backend index-pack init init-db instaweb
+  interpret-trailers log ls-files ls-remote ls-tree mailinfo mailsplit maintenance merge merge-base merge-file
+  merge-index merge-one-file merge-tree mergetool mktag mktree multi-pack-index mv name-rev notes p4 pack-objects
+  pack-redundant pack-refs patch-id prune prune-packed pull push quiltimport range-diff read-tree rebase receive-pack
+  reflog refs remote repack replace replay request-pull rerere reset restore rev-list rev-parse revert rm send-email
+  send-pack shortlog show show-branch show-index show-ref sparse-checkout stage stash status stripspace submodule svn
+  switch symbolic-ref tag unpack-file unpack-objects update-index update-ref update-server-info upload-archive
+  upload-pack var verify-commit verify-pack verify-tag version whatchanged worktree write-tree`.split(/\s+/),
+)
+
+/**
+ * The words of git with the command of an alias in place of its name, also an alias of an alias, like git p origin main
+ * as git push --force origin main: the same words where the command is no alias, a shell alias, or one that Vecdo cannot
+ * read, see `gitAlias`.
+ */
+function gitAliased(args: string[], at: Place): string[] {
+  let words = args
+  const seen = new Set<string>()
+  for (let hops = 0; hops < 10; hops++) {
+    const { command, rest, options } = gitParts(words, at)
+    if (command === '' || GIT_COMMANDS.has(command) || seen.has(command)) return words
+    seen.add(command)
+    const value = gitAlias(command, options, at)
+    if (value === undefined || value === null || value.startsWith('!')) return words
+    const expanded = callsIn(value, 'sh')[0]?.words ?? []
+    if (expanded.length === 0) return words
+    words = [...options, ...expanded, ...rest]
+  }
+  return words
+}
+
+/**
+ * The value of an alias of git, like push --force of alias.p or !ssh prod of alias.x: of -c of the call, of git config
+ * in the line, or of the settings files of git. `undefined` where there is none, `null` where Vecdo cannot read it, like
+ * git config alias.p "$X" in the line or settings from variables like GIT_CONFIG_PARAMETERS.
+ */
+function gitAlias(name: string, options: string[], at: Place): string | null | undefined {
+  const key = `alias.${name}`.toLowerCase()
+  // -c alias.p=… of the call itself, the last one.
+  let own: string | undefined
+  options.forEach((option, n) => {
+    const setting = option === '-c' ? (options[n + 1] ?? '') : /^-c./.test(option) ? option.slice(2) : ''
+    const [name = '', ...value] = setting.split('=')
+    if (name.toLowerCase() === key) own = value.join('=')
+  })
+  if (own !== undefined) return own
+  const lines = [at.line ?? '', ...(judging?.lines ?? [])]
+  if (lines.some((line) => /\bGIT_CONFIG_(PARAMETERS|COUNT|KEY_|VALUE_|GLOBAL|SYSTEM)/.test(line))) return null
+  // git config alias.p '…' in the line, or one judged with it, before the call or after it in a loop.
+  let inLine: string | null | undefined
+  for (const { call, at: there } of judging?.calls ?? []) {
+    const ran = runs(call.words)
+    if (nameOfProgram(ran.path, there.dialect) !== 'git') continue
+    const { command, rest } = gitParts(ran.args, there)
+    if (command !== 'config') continue
+    const words = gitConfigWords(rest)
+    if (words === null) {
+      if (rest.some((arg) => arg.toLowerCase().includes(key))) inLine = null
+      continue
+    }
+    const [first = '', second, third] = words
+    const [named, value] = /^(set|add)$/.test(first) ? [second, third] : [first, second]
+    if (named?.toLowerCase() !== key || value === undefined) continue
+    inLine = /[$`]/.test(value) ? null : value
+  }
+  if (inLine !== undefined) return inLine
+  const cache = `alias ${at.folder} ${key}`
+  if (judging?.git.has(cache)) return judging.git.get(cache) as string | undefined
+  let found: string | undefined
+  for (const file of gitConfigFiles(at.folder)) found = gitSetting(readSmall(file) ?? '', 'alias', name) ?? found
+  judging?.git.set(cache, found)
+  return found
+}
+
+/**
+ * The words of git config that are no option, like alias.p and push --force of git config --global alias.p
+ * 'push --force': `null` with an option that Vecdo does not know, like --edit, which may set anything.
+ */
+function gitConfigWords(rest: string[]): string[] | null {
+  const words: string[] = []
+  for (let n = 0; n < rest.length; n++) {
+    const word = rest[n] ?? ''
+    if (!word.startsWith('-') || word === '-') words.push(word)
+    else if (/^(-f|--file|--blob|--type|--default|--comment|--value)$/.test(word)) n++
+    else if (
+      !/^(--global|--system|--local|--worktree|--add|--replace-all|--bool|--int|--path|--expiry-date|--no-type|-z|--null|--includes|--no-includes|--show-origin|--show-scope|--file=.*|--type=.*|--comment=.*|--value=.*|--all|--fixed-value)$/.test(
+        word,
+      )
+    )
+      return null
+  }
+  return words
+}
+
+/**
+ * The settings files of git for a folder, in the order that git reads them, with every file that they include, also
+ * one of a condition, like [includeIf "gitdir:~/work/"]: the system's, the user's, and those of the repository.
+ */
+function gitConfigFiles(folder: string): string[] {
+  const home = homedir()
+  const config = process.env.XDG_CONFIG_HOME || join(home, '.config')
+  const repository = gitFolders(folder)
+  const files: string[] = []
+  const visit = (file: string, depth: number) => {
+    if (depth > 10 || files.includes(file)) return
+    const text = readSmall(file)
+    if (text === null) return
+    files.push(file)
+    for (const [, section = ''] of text.matchAll(/^[ \t]*\[include(?:if\b[^\]]*)?\]([^[]*)/gim)) {
+      for (const [, path = ''] of section.matchAll(/^\s*path\s*=\s*"?([^"\n]*?)"?\s*$/gim)) {
+        const named = path.replace(/^~(?=\/|$)/, home)
+        if (named) visit(resolve(dirname(file), named), depth + 1)
+      }
+    }
+  }
+  const start = [
+    '/etc/gitconfig',
+    ...setupFiles.brew.map((prefix) => join(prefix, 'etc', 'gitconfig')),
+    join(config, 'git', 'config'),
+    join(home, '.gitconfig'),
+    ...(repository ? [join(repository.common, 'config'), join(repository.gitDir, 'config.worktree')] : []),
+  ]
+  for (const file of start) visit(file, 0)
+  return files
+}
+
+/**
+ * The last value of a setting in the text of a settings file of git, like push --force of p in [alias], with its
+ * quotes, escapes and comments read as git reads them: `undefined` where it has none.
+ */
+function gitSetting(text: string, section: string, name: string): string | undefined {
+  let current = ''
+  let found: string | undefined
+  for (const raw of text.replace(/\\\r?\n/g, '').split(/\r?\n/)) {
+    let line = raw.trim()
+    const header = /^\[\s*([^\]\s"]+)(?:\s+"[^"]*")?\s*\](.*)$/.exec(line)
+    if (header) {
+      current = /\s+"/.test(line.slice(0, line.indexOf(']'))) ? '' : (header[1] ?? '').toLowerCase()
+      line = (header[2] ?? '').trim()
+    }
+    if (current !== section.toLowerCase() || !line || /^[#;]/.test(line)) continue
+    const pair = /^([A-Za-z][\w-]*)\s*(?:=\s*(.*))?$/.exec(line)
+    if (pair?.[1]?.toLowerCase() === name.toLowerCase()) found = gitValue(pair[2] ?? 'true')
+  }
+  return found
+}
+
+/** A value of a settings file of git as git reads it: without its quotes, with its escapes, up to a comment. */
+function gitValue(raw: string): string {
+  let value = ''
+  let quoted = false
+  for (let n = 0; n < raw.length; n++) {
+    const char = raw[n] ?? ''
+    if (char === '\\') {
+      const next = raw[++n] ?? ''
+      value += next === 'n' ? '\n' : next === 't' ? '\t' : next === 'b' ? '\b' : next
+    } else if (char === '"') quoted = !quoted
+    else if (!quoted && (char === '#' || char === ';')) break
+    else value += char
+  }
+  return value.trim()
 }
 
 const git: Rule = (all, start) => {
-  let args = all
+  // An alias by what it stands for, like git p origin main with alias.p = push --force.
+  let args = gitAliased(all, start)
   let at = start
   // Settings for this command, like -c remote.origin.mirror=true, which can change what pull, fetch or push do.
   const settings: string[] = []

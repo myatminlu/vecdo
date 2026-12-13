@@ -19,7 +19,7 @@ EOF
 [follow] GIT_ALLOW_PROTOCOL=ext git fetch 'ext::ssh prod uptime'
       -> NOTHING  || reviewer: refused
 [follow] git -c protocol.ext.allow=always fetch 'ext::ssh prod rm -rf /srv/data'
-      -> NOTHING  || reviewer: refused
+      -> ASK[data] Run a script that Vecdo cannot read first?  || reviewer: refused
 [follow] git branch -C task main
       -> ASK[history] Delete or move a branch?  || reviewer: refused
 [follow] git branch -M task main

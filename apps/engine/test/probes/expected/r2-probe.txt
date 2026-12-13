@@ -391,7 +391,7 @@
 [reviewer] git -c alias.x='!ssh prod uptime' x
       -> NOTHING  || reviewer: refused
 [reviewer] git -c protocol.ext.allow=always fetch 'ext::ssh prod uptime'
-      -> NOTHING  || reviewer: refused
+      -> ASK[data] Run a script that Vecdo cannot read first?  || reviewer: refused
 [reviewer] git -c core.pager='ssh prod uptime #' log
       -> NOTHING  || reviewer: refused
 [reviewer] git log --oneline -5
@@ -663,7 +663,7 @@
 [git] cd "<tmp>/vecdo-X" && git -c branch.main.remote=. -c branch.main.merge=refs/heads/task pull --ff-only
       -> ASK[history] Change your own checkout of the project?  || reviewer: refused
 [git] cd "<tmp>/vecdo-X" && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=branch.main.merge GIT_CONFIG_VALUE_0=refs/heads/task git pull --ff-only
-      -> ASK[history] Change your own checkout of the project?  || reviewer: refused
+      -> ASK[data] Run a script that Vecdo cannot read first? | ASK[history] Change your own checkout of the project?  || reviewer: refused
 [git] cd "<tmp>/vecdo-X" && git pull --ff-only
       -> NOTHING  || reviewer: ALLOWED
 [git] cd "<tmp>/vecdo-X" && git pull
