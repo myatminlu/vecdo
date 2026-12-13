@@ -90,3 +90,22 @@ test('a card beside its line opens left of it, a little above it, and under it o
   // Without a sidebar the margin of the window still counts.
   expect(besidePlacementOf(line, size, view, MARGIN + 320 + GAP - 1, 0)).toBeNull()
 })
+
+test('a card beside a line in the last pixels of the window still reaches down to it', () => {
+  const size = { width: 320, height: 300 }
+  // The line ends at the margin of the window: the card ends there too.
+  const edge = { top: 744, bottom: 784, left: 880, right: 1184 }
+  expect(besidePlacementOf(edge, size, view)?.top).toBe(784 - 300)
+  // The line ends in the margin, 8 before the end of the window: the card ends with it, so that the pointer that goes
+  // left from any of the line comes onto it.
+  const lower = { top: 752, bottom: 792, left: 880, right: 1184 }
+  expect(besidePlacementOf(lower, size, view)?.top).toBe(792 - 300)
+  // Only a sliver of the line shows, the rest is under the end of the window: the card ends with the window.
+  const sliver = { top: 790, bottom: 830, left: 880, right: 1184 }
+  const low = besidePlacementOf(sliver, size, view)
+  expect(low?.top).toBe(800 - 300)
+  expect((low?.top ?? 0) + size.height).toBeGreaterThan(sliver.top)
+  // A card as tall as its room stays in the window all the same.
+  expect(besidePlacementOf(sliver, { width: 320, height: 768 }, view)?.top).toBe(800 - 768)
+  expect(besidePlacementOf(sliver, { width: 320, height: 2000 }, view)).toMatchObject({ top: MARGIN, maxHeight: 768 })
+})

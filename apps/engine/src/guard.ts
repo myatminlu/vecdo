@@ -1,4 +1,3 @@
-import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   type Dirent,
@@ -14,6 +13,8 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { readItself, wayIsClear } from './own-files.ts'
 import { cliFolders, isInside, realPath, systemProgram } from './platform.ts'
+import { execFile, execFileSync } from './processes.ts'
+import { sealClosed } from './windows-helper.ts'
 
 /**
  * Wraps a command so that it cannot destroy files outside the `writable` folders, nor change or make anything in the
@@ -144,6 +145,50 @@ function aboveAutorun(home: string): string {
 }
 
 /**
+ * The same for the folders above the places that the guard keeps closed for the CLIs, up to the home folder, like
+ * ~/.codex of the settings of Codex and ~/.claude/projects of the memories of Claude Code (B2, the review of 2026-12-11).
+ * Outside the open folders none may be made, as a link to a folder of the agent either, or as a folder of the agent moved
+ * there with the settings already in it, and none moved away. In an open folder, like the folder of the first login of
+ * Claude Code in a turn of its own, the CLI makes some itself, like the folder of a new project, so there one may still
+ * be made, but never as a link. A folder with `*`, like that of each project above its memory, by its pattern.
+ */
+function aboveClosed(places: string[], open: string[], home: string): string {
+  const outside = new Set<string>()
+  const inside = new Set<string>()
+  const isOpen = (path: string) => {
+    const star = path.indexOf('*')
+    const fixed = star === -1 ? path : dirname(path.slice(0, star + 1))
+    return open.some((folder) => isInside(folder, fixed))
+  }
+  for (const place of places) {
+    for (let up = dirname(place); up !== home && up !== dirname(up); up = dirname(up)) {
+      const forms = [up, real(up)]
+      // And the folders above where the system finds it, like those of a folder of the user that is a link.
+      if (!up.includes('*'))
+        for (let found = dirname(real(up)); found !== dirname(found); found = dirname(found)) forms.push(found)
+      for (const form of forms) (isOpen(form) ? inside : outside).add(form)
+    }
+  }
+  const entries = (paths: string[]) =>
+    paths
+      .map((path) =>
+        path.includes('*')
+          ? `(regex ${JSON.stringify(`^${path.split('*').map(escaped).join('[^/]*')}$`)})`
+          : `(literal ${JSON.stringify(path)})`,
+      )
+      .join(' ')
+  const kept = [...inside].filter((path) => !path.includes('*'))
+  return [
+    ...(outside.size > 0 ? [`(deny file-write-unlink file-write-create ${entries([...outside])})`] : []),
+    ...(kept.length > 0 ? [`(deny file-write-unlink ${entries(kept)})`] : []),
+    // Only together: links elsewhere, like those of node_modules, are made all the time.
+    ...(inside.size > 0
+      ? [`(deny file-write-create (require-all (vnode-type SYMLINK) (require-any ${entries([...inside])})))`]
+      : []),
+  ].join('\n')
+}
+
+/**
  * The same outside the home folder: the jobs of cron and at, and the settings of Homebrew's programs, which are the
  * user's and so open to new files: the system settings and attributes of its git, with which the git of the engine and
  * of the user would run a filter of an agent (C6, the review of 2026-12-11), and those of its npm and shells.
@@ -243,6 +288,19 @@ function otherLogins(own: string[]): string[] {
 function closedLogins(own: string[]): string {
   const paths = [...new Set(otherLogins(own).flatMap((path) => [path, real(path)]))]
   return paths.length === 0 ? '' : `(deny file-read-data ${paths.map(filter).join(' ')})`
+}
+
+/**
+ * Places in which nothing in the guard may change or make anything, like the settings of the user's own CLIs, which
+ * would start programs or give instructions later, outside the guard, also when a turn of another account made them
+ * (H2, the review of 2026-12-11), and on macOS the folders above them too (`aboveClosed`). The engine names them when it
+ * starts (`keepClosed`).
+ */
+const CLOSED = new Set<string>()
+
+/** Keeps everything in the guard from changing or making these places, from now on. */
+export function keepClosed(...places: string[]): void {
+  for (const place of places) CLOSED.add(place)
 }
 
 /**
@@ -469,6 +527,7 @@ export const macGuard: Guard = (command, writable, more = [], logins = []) => {
     ...SYSTEM_AUTORUN,
     ...opened.flatMap(worktreeFiles),
     ...gits.flatMap(settingsOf),
+    ...CLOSED,
     ...more,
   ]
   const profile = [
@@ -484,8 +543,9 @@ export const macGuard: Guard = (command, writable, more = [], logins = []) => {
     pinned(open, gits),
     // Last, so that it wins in the open folders too.
     `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
-    // And the folders above those of the home folder, like ~/.config.
+    // And the folders above those of the home folder, like ~/.config, and above the closed places, like ~/.codex.
     aboveAutorun(home),
+    aboveClosed([...CLOSED, ...more], open, home),
     // The folders of the programs that the engine and the user run by their names.
     closedPrograms(),
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
@@ -784,6 +844,7 @@ const WINDOWS_CACHES = [
  * macOS, new files cannot be made anywhere else. The policy goes to the helper in a file of `folder`, which it removes.
  */
 export function windowsGuard(helper: string, folder: string): Guard {
+  let sealed = false
   return (command, writable, more = [], logins = []) => {
     const home = homedir()
     // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
@@ -798,6 +859,7 @@ export function windowsGuard(helper: string, folder: string): Guard {
       ...WINDOWS_AUTORUN.map((path) => join(home, path)),
       ...writable.flatMap(gitSettings),
       ...DATA,
+      ...CLOSED,
       ...more,
     ]
       .flatMap(expanded)
@@ -807,10 +869,21 @@ export function windowsGuard(helper: string, folder: string): Guard {
     // The key of the engine, the folders of the accounts, of which the open folder of its own account wins, as the more
     // specific path does in MXC, and the default logins of the CLIs but the agent's own, as the files that are there of
     // a path with *. A file that is not there yet is named in its folder that is.
+    const realEntry = (path: string) => {
+      try {
+        return realPath(path)
+      } catch {
+        return join(realPath(dirname(path)), basename(path))
+      }
+    }
     const unreadable = [...UNREADABLE, ...PRIVATE, ...otherLogins(logins).flatMap(expanded)]
       .filter((path) => existsSync(dirname(path)))
-      .map((path) => (existsSync(path) ? realPath(path) : join(realPath(dirname(path)), basename(path))))
+      .map((path) => (existsSync(path) ? realEntry(path) : join(realPath(dirname(path)), basename(path))))
     mkdirSync(folder, { recursive: true, mode: 0o700 })
+    if (!sealed) {
+      sealClosed([folder], helper)
+      sealed = true
+    }
     const file = join(folder, `${randomUUID()}.json`)
     writeFileSync(file, JSON.stringify({ writable: open, closed, unreadable }), { mode: 0o600 })
     return [helper, 'run', '--guard', file, '--', ...command]
@@ -827,8 +900,10 @@ function expanded(path: string): string[] {
       continue
     }
     const pattern = new RegExp(`^${name.split('*').map(literally).join('.*')}$`)
+    // Only in folders: a * also names the files beside them, like the .git file of a worktree for the temporary files
+    // of pnpm in `*/_tmp_*`, which are no folder to look into.
     found = found.flatMap((parent) =>
-      (existsSync(parent) ? readdirSync(parent) : [])
+      (isFolder(parent) ? readdirSync(parent) : [])
         .filter((entry) => pattern.test(entry))
         .map((entry) => join(parent, entry)),
     )
@@ -837,6 +912,14 @@ function expanded(path: string): string[] {
 }
 
 const literally = (part: string) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+function isFolder(path: string): boolean {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
 
 /** Whether this Windows has the guard, which vecdo-windows.exe tries with a program in a container. */
 export async function windowsHasGuard(helper: string): Promise<boolean> {

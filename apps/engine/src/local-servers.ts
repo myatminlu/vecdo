@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process'
 import { program, systemProgram } from './platform.ts'
+import { execFileSync } from './processes.ts'
 
 // What Vecdo looks at on this computer to tell whether a database is here: the programs that listen on a port or a
 // socket, whether a port answers, and the containers of the local Docker. The only programs that the judging of

@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { basename, isAbsolute } from 'node:path'
@@ -7,6 +6,7 @@ import { type Params, RequestError } from '@vecdo/protocol'
 import { type IPty, spawn } from 'node-pty'
 import { cleanEnv } from './agent-process.ts'
 import { isWindows, powerShell, systemProgram } from './platform.ts'
+import { execFile } from './processes.ts'
 import type { Store } from './store.ts'
 
 /** What a terminal has shown lately, for a client that opens it again. Not stored. */

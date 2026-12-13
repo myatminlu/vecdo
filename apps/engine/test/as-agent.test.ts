@@ -6,15 +6,25 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs'
+import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
-import { copyAsAgent, copyFolder, isElsewhere, notPlainFolder, readFileItself, removeItself } from '../src/as-agent.ts'
+import {
+  copyAsAgent,
+  copyFolder,
+  isElsewhere,
+  lookAsAgent,
+  notPlainFolder,
+  readFileItself,
+  removeItself,
+} from '../src/as-agent.ts'
 import { type Guard, hostGuard, keepPrivate, keepUnreadable, macGuard, NoGuard } from '../src/guard.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -167,11 +177,85 @@ test('a copy is only ever a new file or a new folder: what is already in its pla
   expect(await copyAsAgent(same, 'folder', join(work, 'skill'), join(into, 'skill'), into)).toBe('failed')
   expect(readdirSync(elsewhere)).toEqual([])
   // A file that the user cannot read either is no secret of Vecdo: it fails like anything else. Not for root, who can.
+  // Windows cannot tell the two apart, see the next test.
   if (process.platform !== 'win32' && process.getuid?.() !== 0) {
     chmodSync(join(work, 'report.txt'), 0o000)
     expect(await copyAsAgent(same, 'file', join(work, 'report.txt'), join(into, 'unread.txt'), into)).toBe('failed')
   }
 })
+
+// Windows has one error for every refusal. So a file that its own rights keep from the user ends in the guard like one
+// that the guard keeps from agents: refused either way, with the words "agents may not read it", which are true of it.
+test.runIf(process.platform === 'win32')(
+  'on Windows a file that its rights keep from the user is refused like one that the guard keeps closed',
+  async () => {
+    const { work, into } = places()
+    const same: Guard = (command) => command
+    const report = join(work, 'report.txt')
+    const user = userInfo().username
+    for (const file of [report, join(work, 'skill', 'SKILL.md')]) {
+      execFileSync('icacls', [file, '/deny', `${user}:(R)`])
+      // So that the folder of the test can be looked through and removed again.
+      onTestFinished(() => void execFileSync('icacls', [file, '/remove:d', user]))
+    }
+    const told = () => {
+      try {
+        return readFileSync(report, 'utf8')
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code
+      }
+    }
+    const ends = {
+      'what Node is told': told(),
+      file: await copyAsAgent(same, 'file', report, join(into, 'unread.txt'), into),
+      folder: await copyAsAgent(same, 'folder', join(work, 'skill'), join(into, 'skill'), into),
+      // Without a guard nothing is closed to agents, so there it is a failure like any other.
+      'a file without a guard': await copyAsAgent(null, 'file', report, join(into, 'unguarded.txt'), into),
+      'a folder without a guard': await copyAsAgent(null, 'folder', join(work, 'skill'), join(into, 'unguarded'), into),
+    }
+    // In the log before it is checked, so that one run shows all that Windows says.
+    console.log(`A file that its rights keep from the user, on Windows: ${JSON.stringify(ends)}`)
+    expect(ends).toEqual({
+      'what Node is told': 'EPERM',
+      file: 'closed',
+      folder: 'closed',
+      'a file without a guard': 'failed',
+      'a folder without a guard': 'failed',
+    })
+    for (const name of ['unread.txt', 'unguarded.txt']) expect(existsSync(join(into, name)), name).toBe(false)
+  },
+)
+
+// The same for a look at what an agent named (delivered.ts): in the guard what its rights keep from the user is closed,
+// and without a guard it is a failure like any other.
+test.runIf(process.platform === 'win32')(
+  'on Windows a look at a file or a folder that its rights keep from the user says closed in the guard, as a copy does',
+  async () => {
+    const { work } = places()
+    const same: Guard = (command) => command
+    const user = userInfo().username
+    // A file that may not be read, and a folder that may not be listed.
+    const denied = [
+      [join(work, 'report.txt'), '(R)'],
+      [join(work, 'skill'), '(RD)'],
+    ] as const
+    for (const [path, right] of denied) execFileSync('icacls', [path, '/deny', `${user}:${right}`])
+    let ends: Record<string, string[]> = {}
+    try {
+      const asked = denied.map(([path]) => ({ path }))
+      ends = {
+        'in the guard': (await lookAsAgent(same, asked, 1024)).map(({ kind }) => kind),
+        'without a guard': (await lookAsAgent(null, asked, 1024)).map(({ kind }) => kind),
+      }
+    } finally {
+      // So that the folder of the test can be looked through and removed again.
+      for (const [path] of denied) execFileSync('icacls', [path, '/remove:d', user])
+    }
+    // In the log before it is checked, so that one run shows all that Windows says.
+    console.log(`A look at what its rights keep from the user, on Windows: ${JSON.stringify(ends)}`)
+    expect(ends).toEqual({ 'in the guard': ['closed', 'closed'], 'without a guard': ['failed', 'failed'] })
+  },
+)
 
 onMac('a folder of submodules that cannot be read does not keep the guard from being made, and stays closed', () => {
   const { work } = places()
@@ -388,6 +472,130 @@ test.runIf(process.platform === 'win32')(
     expect(existsSync(join(into, 'copy-of-a-junction'))).toBe(false)
   },
 )
+
+onMac(
+  'what an agent named is looked at in the data guard: nothing of what is closed to agents is said, not even its size',
+  async () => {
+    const { data, work, into, key } = places()
+    keepUnreadable(key)
+    keepPrivate(join(data, 'accounts'))
+    writeFileSync(join(into, 'report.txt'), 'made by the agent')
+    writeFileSync(join(into, 'key.json'), '{"token":"of the engine"}')
+    mkdirSync(join(work, 'shots'))
+    symlinkSync(key, join(work, 'notes.json'))
+    symlinkSync(join(work, 'report.txt'), join(work, 'link.txt'))
+    // A large file of another account, with nothing in it.
+    writeFileSync(join(data, 'accounts', 'history.sqlite'), '')
+    truncateSync(join(data, 'accounts', 'history.sqlite'), 60 * 1024 * 1024)
+    const look = (path: string, like?: string) => lookAsAgent(macGuard, [{ path, like }], 1024).then(([seen]) => seen)
+    const report = realpathSync(join(work, 'report.txt'))
+    // A file with its size, and whether it has the bytes of a file that the engine kept.
+    expect(await look(join(work, 'report.txt'))).toEqual({ kind: 'file', size: 17, real: report, same: false })
+    expect(await look(join(work, 'report.txt'), join(into, 'report.txt'))).toMatchObject({ kind: 'file', same: true })
+    // By a link, it is the file that the link leads to.
+    expect(await look(join(work, 'link.txt'), join(into, 'report.txt'))).toMatchObject({ real: report, same: true })
+    writeFileSync(join(work, 'report.txt'), 'made by the agent, and changed')
+    expect(await look(join(work, 'report.txt'), join(into, 'report.txt'))).toMatchObject({ size: 30, same: false })
+    // As large, with other bytes.
+    writeFileSync(join(work, 'report.txt'), 'made by an agent!')
+    expect(await look(join(work, 'report.txt'), join(into, 'report.txt'))).toMatchObject({ size: 17, same: false })
+    expect(await look(join(work, 'shots'))).toEqual({ kind: 'folder', real: realpathSync(join(work, 'shots')) })
+    expect(await look(join(work, 'gone.txt'))).toEqual({ kind: 'missing' })
+    // The key, also behind a link, the folder of the accounts and a large file in it: closed, and nothing more is said.
+    // The same bytes as the key say nothing either: it is not read.
+    for (const closed of [
+      key,
+      join(work, 'notes.json'),
+      join(data, 'accounts'),
+      join(data, 'accounts', 'history.sqlite'),
+    ])
+      expect(await look(closed, join(into, 'key.json')), closed).toEqual({ kind: 'closed' })
+    // Many in one go, in their order, and a path of another computer is not even looked at.
+    expect(
+      (
+        await lookAsAgent(
+          macGuard,
+          [
+            { path: key },
+            { path: '//server/share/a' },
+            { path: join(work, 'shots') },
+            { path: join(work, 'gone.txt') },
+          ],
+          1024,
+        )
+      ).map(({ kind }) => kind),
+    ).toEqual(['closed', 'missing', 'folder', 'missing'])
+    // A guard that fails for another reason looks at nothing.
+    const broken: Guard = () => {
+      throw new Error('ENOTDIR')
+    }
+    expect(await lookAsAgent(broken, [{ path: join(work, 'report.txt') }], 1024)).toEqual([{ kind: 'failed' }])
+  },
+)
+
+notOnWindows(
+  'a look never waits for a pipe that was put in the place of a file, and reads no more than it may, with a guard or without',
+  async () => {
+    const { work, into } = places()
+    writeFileSync(join(into, 'kept.txt'), 'made')
+    execFileSync('mkfifo', [join(work, 'pipe.txt')])
+    // A file without an end, like one that a job of the agent still writes: larger than what is compared.
+    writeFileSync(join(work, 'huge.bin'), '')
+    truncateSync(join(work, 'huge.bin'), 3 * 1024 * 1024 * 1024)
+    writeFileSync(join(into, 'huge.bin'), '')
+    truncateSync(join(into, 'huge.bin'), 3 * 1024 * 1024 * 1024)
+    const guards: (Guard | null)[] = process.platform === 'darwin' ? [null, macGuard] : [null]
+    for (const guard of guards) {
+      const started = Date.now()
+      const seen = await lookAsAgent(
+        guard,
+        [
+          { path: join(work, 'pipe.txt'), like: join(into, 'kept.txt') },
+          { path: join(into, 'kept.txt'), like: join(work, 'pipe.txt') },
+          { path: join(work, 'huge.bin'), like: join(into, 'huge.bin') },
+        ],
+        1024 * 1024,
+      )
+      // The pipe is no file, a file is not like a pipe, and what is larger than a chat keeps is not read at all.
+      expect(seen).toMatchObject([
+        { kind: 'missing' },
+        { kind: 'file', size: 4, same: false },
+        { kind: 'file', size: 3 * 1024 * 1024 * 1024, same: false },
+      ])
+      expect(Date.now() - started).toBeLessThan(20_000)
+    }
+    // Without a guard nothing is closed to agents: the engine looks itself, in a process of its own.
+    expect(await lookAsAgent(null, [{ path: join(into, 'kept.txt'), like: join(into, 'kept.txt') }], 1024)).toEqual([
+      { kind: 'file', size: 4, real: realpathSync(join(into, 'kept.txt')), same: true },
+    ])
+  },
+)
+
+test('paths as long as an agent may name them are looked at in goes that fit a command line of Windows, in their order', async () => {
+  const { work, into } = places()
+  writeFileSync(join(into, 'report.txt'), 'made by the agent')
+  // Nearly as long as a path may be on macOS, each compared with a file that is as far away.
+  const deep = (root: string, name: string) => join(root, ...Array(150).fill('deep'), name)
+  const asked = Array.from({ length: 40 }, (_, n) =>
+    n % 13 === 0
+      ? { path: join(work, 'report.txt'), like: join(into, 'report.txt') }
+      : { path: deep(work, `${n}.txt`), like: deep(into, `${n}.txt`) },
+  )
+  // A guard that lets everything through, and notes what it is asked to run.
+  const goes: string[][] = []
+  const guard: Guard = (command) => {
+    goes.push(command)
+    return command
+  }
+  const seen = await lookAsAgent(guard, asked, 1024)
+  expect(seen.map(({ kind }) => kind)).toEqual(asked.map((_, n) => (n % 13 === 0 ? 'file' : 'missing')))
+  expect(seen.filter(({ kind }) => kind === 'file')).toMatchObject(Array(4).fill({ size: 17, same: true }))
+  // All of them at once would not fit in the 32 767 letters of a command line of Windows, where the whole look would
+  // fail then. Each go fits, with room for what the guard puts in front.
+  expect(asked.reduce((all, { path, like }) => all + path.length + like.length, 0)).toBeGreaterThan(32_767)
+  expect(goes.length).toBeGreaterThan(1)
+  for (const command of goes) expect(command.join(' ').length).toBeLessThan(24_000)
+})
 
 test('a path of another computer is not even looked at', async () => {
   for (const path of ['\\\\server\\share\\report.txt', '//server/share/report.txt', '  \\\\?\\UNC\\server\\x'])

@@ -1,5 +1,6 @@
 import type { ArtifactKind, ChatEvent } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
+import { type HandedOver, handedOverOf } from './delivered.ts'
 import type { Shown } from './shown.ts'
 import type { Block } from './transcript.ts'
 
@@ -16,13 +17,19 @@ export type FamilyEvent =
   | { kind: 'asked'; question: string; order: number }
   /** A question that was answered, here or in the task. */
   | { kind: 'answered'; question: string; answer: string }
-  /** A page it showed, like a plan or a design. */
-  | { kind: 'artifact'; name: string; artifact: string; artifactKind: ArtifactKind }
+  /** A page it showed, like a plan or a design, with the project of its task, whose page it is. */
+  | { kind: 'artifact'; name: string; artifact: string; artifactKind: ArtifactKind; projectId: string }
   /**
    * Pictures and files it showed one after the other in a turn, like screenshots of designs, as the owner chose on
    * 2026-12-10, with its workspace, where their originals are.
    */
   | { kind: 'files'; files: Shown[]; workspaceId: string }
+  /**
+   * What a turn handed over, like the files it made and its pull request, as the owner chose on 2026-12-10, with its
+   * workspace, where the originals of the files are, and its project, whose pages it shows: when the turn ends, however
+   * it ends, and before that as soon as an answer of it handed over, like one whose jobs still run.
+   */
+  | { kind: 'delivered'; handedOver: HandedOver; workspaceId: string; projectId: string }
   /** A turn that did not end well. */
   | { kind: 'ended'; how: 'failed' | 'stopped'; text: string }
 
@@ -38,6 +45,7 @@ export type FamilyLine = { at: number; seq: number; member: number; title: strin
  */
 export function familyLines(member: Member, events: ChatEvent[], order: ReadonlyMap<string, number>): FamilyLine[] {
   const base = { member: member.number, title: member.task.chat.title }
+  const { id: workspaceId, projectId } = member.task.workspace
   const lines: FamilyLine[] = []
   const questions = new Map<string, string>()
   let started = 0
@@ -52,6 +60,20 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
    * ended. A later answer of the same turn, like after a check that failed, takes its place.
    */
   let said = ''
+  /**
+   * What the turn handed over, with when and the event that said so: its last list, which has what its answers before
+   * handed over too. A main chat has one line for it, at the end of the turn, or where it stands while the turn still
+   * runs.
+   */
+  let handedOver: { list: HandedOver; at: number; seq: number } | null = null
+  /** The line of what the turn handed over, once. It starts with the event of the list, which no other line does. */
+  const handOver = (at: number) => {
+    if (handedOver) {
+      const { list, seq } = handedOver
+      lines.push({ ...base, at, seq, kind: 'delivered', handedOver: list, workspaceId, projectId })
+    }
+    handedOver = null
+  }
   /** An answer ends here: what follows is not part of it. */
   const answered = () => {
     if (words.trim()) said = words.trim()
@@ -65,12 +87,18 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
         if (started++ > 0) lines.push({ ...here, kind: 'to', text: event.text })
         words = ''
         said = ''
+        handedOver = null
         break
       case 'message.added':
         lines.push({ ...here, kind: 'to', text: event.text })
         break
       case 'text.delta':
         words += event.text
+        break
+      // What the agent hands over comes with an answer.
+      case 'delivered':
+        answered()
+        handedOver = { list: handedOverOf(event.title, event.items), at, seq }
         break
       // The checks and the review of Vecdo come after an answer: until 2026-12-10 they wiped it, so that a task of a
       // project with checks never showed in its main chat what it had said.
@@ -86,11 +114,15 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
       case 'turn.finished':
         answered()
         if (said) lines.push({ ...here, kind: 'said', text: said })
+        handOver(at)
         break
+      // What an answer handed over before the turn ended badly is still handed over, like in the chat of the task.
       case 'turn.failed':
+        handOver(at)
         lines.push({ ...here, kind: 'ended', how: 'failed', text: event.message })
         break
       case 'turn.stopped':
+        handOver(at)
         lines.push({ ...here, kind: 'ended', how: 'stopped', text: '' })
         break
       case 'decision.asked': {
@@ -106,7 +138,10 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
         })
         break
       case 'artifact':
-        lines.push({ ...here, kind: 'artifact', name: event.name, artifact: event.title, artifactKind: event.kind })
+        lines.push({
+          ...{ ...here, kind: 'artifact', name: event.name, artifact: event.title },
+          ...{ artifactKind: event.kind, projectId },
+        })
         break
       case 'file.shown': {
         const shown = { file: event.file, title: event.title, from: event.from ?? null }
@@ -114,7 +149,7 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
         // Shown together: in the same turn, each within a minute of the one before. A later one, like the screenshot
         // after a fix, is a new line at the end, where the user sees it.
         if (last?.kind === 'files' && filesOf === turnId && at - filesAt <= ONE_SPLIT_MS) last.files.push(shown)
-        else lines.push({ ...here, kind: 'files', files: [shown], workspaceId: member.task.workspace.id })
+        else lines.push({ ...here, kind: 'files', files: [shown], workspaceId })
         filesOf = turnId
         filesAt = at
         continue
@@ -123,6 +158,9 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
     // Another line, or another turn, starts a new line of files.
     if (lines.length > before || event.type === 'turn.started') filesOf = null
   }
+  // A turn that still runs, like one that waits for its jobs, which may take hours: what it handed over so far.
+  const running: { at: number } | null = handedOver
+  if (running) handOver(running.at)
   return lines
 }
 
@@ -185,6 +223,8 @@ export interface Plan {
   kind: ArtifactKind
   /** The task that showed it last, `null` for the main chat. */
   member: number | null
+  /** The project of that task, whose page it is. Not said for a page of the main chat itself. */
+  projectId?: string
   /** How many times it was shown: the same name again replaces it. */
   version: number
   at: number
@@ -201,7 +241,12 @@ export function plansOf(own: Block[], ownEvents: ChatEvent[], lines: FamilyLine[
     ),
     ...lines.flatMap((line) =>
       line.kind === 'artifact'
-        ? [{ name: line.name, title: line.artifact, kind: line.artifactKind, member: line.member, at: line.at }]
+        ? [
+            {
+              ...{ name: line.name, title: line.artifact, kind: line.artifactKind, member: line.member, at: line.at },
+              projectId: line.projectId,
+            },
+          ]
         : [],
     ),
   ].toSorted((a, b) => a.at - b.at)

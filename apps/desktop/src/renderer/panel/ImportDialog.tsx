@@ -4,6 +4,7 @@ import type { ImportedSite, ImportProfile, ImportResult, ImportSite } from '../.
 import dialog from '../accounts/AddAccount.module.css'
 import { bridge } from '../engine.ts'
 import { Button, CheckBox } from '../parts/parts.tsx'
+import { thisComputer } from '../where.ts'
 import styles from './ImportDialog.module.css'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -124,7 +125,11 @@ export function ImportDialog({ onDone, onClose }: { onDone: () => void; onClose:
     }
     if (profiles === null) return <p className={styles.text}>Looking for your browsers…</p>
     if (profiles.length === 0) {
-      return <p className={styles.text}>No profile of Chrome, Brave, Edge, Arc, Vivaldi or Chromium is on this Mac.</p>
+      return (
+        <p className={styles.text}>
+          No profile of Chrome, Brave, Edge, Arc, Vivaldi or Chromium is on {thisComputer()}.
+        </p>
+      )
     }
     return (
       <>

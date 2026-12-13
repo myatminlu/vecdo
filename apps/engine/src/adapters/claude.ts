@@ -13,7 +13,7 @@ import {
   rmSync,
   statSync,
 } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
@@ -44,7 +44,7 @@ import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
 import { copyOwn, makeOwnFolder } from '../own-files.ts'
-import { inPowerShell, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
+import { linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { secretInToolInput } from '../secret-paths.ts'
 import { withoutWay } from '../shell.ts'
@@ -70,6 +70,13 @@ interface Options {
   historyDir: string
   /** Where the folders are made that show the skills to Claude. */
   linkDir: string
+  /**
+   * An empty folder of the engine, in its data folder, where Claude Code starts for the check of a login and of the
+   * sign-ins of servers, outside the guard. Claude Code runs the hooks and helpers of the settings of the project of the
+   * folder it starts in, also in one it never trusted: in a folder that agents may write, like the temporary one, an
+   * agent could put settings there that the next check runs as the user (H1, the review of 2026-12-11).
+   */
+  checkDir: string
   /** The CLI to start. Found automatically when empty. */
   command?: string[]
 }
@@ -237,9 +244,9 @@ export class ClaudeAdapter implements AgentAdapter {
       '-p',
       ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
-      ...['--settings', JSON.stringify({ ...SAFE, ...keySetting(keyCommand) })],
+      ...['--settings', JSON.stringify({ ...SAFE, ...CHECKING, ...keySetting(keyCommand) })],
     ]
-    const process = new AgentProcess(command, { cwd: tmpdir(), env: env(account) })
+    const process = new AgentProcess(command, { cwd: this.#checkFolder(), env: env(account) })
     const timer = setTimeout(() => process.kill(), CHECK_TIMEOUT_MS)
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
     const answers = new Map<string, any>()
@@ -258,8 +265,8 @@ export class ClaudeAdapter implements AgentAdapter {
     return claudeInfo(answers.get('initialize'), answers.get('get_usage'), answers.get('get_settings'))
   }
 
-  async login(account: Account): Promise<void> {
-    await runLogin([...this.#command(), 'auth', 'login'], env(account))
+  async login(account: Account, signal?: AbortSignal): Promise<void> {
+    await runLogin([...this.#command(), 'auth', 'login'], env(account), signal)
   }
 
   /**
@@ -354,9 +361,24 @@ export class ClaudeAdapter implements AgentAdapter {
       '-p',
       ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
-      ...['--settings', JSON.stringify(SAFE), '--mcp-config', JSON.stringify(config)],
+      ...['--settings', JSON.stringify({ ...SAFE, ...CHECKING }), '--mcp-config', JSON.stringify(config)],
     ]
-    return new AgentProcess(command, { cwd: tmpdir(), env: env(account) })
+    return new AgentProcess(command, { cwd: this.#checkFolder(), env: env(account) })
+  }
+
+  /**
+   * The folder where Claude Code starts outside the guard (`checkDir`), as the engine made it, never through a link, and
+   * without settings of a project in it, whose helpers, like apiKeyHelper, Claude Code would run there. Neither the engine
+   * nor anything in the guard puts any there (`keepData`).
+   */
+  #checkFolder(): string {
+    const folder = this.#options.checkDir
+    if (!makeOwnFolder(folder, dirname(folder), { heal: true })) throw new Error(`${folder} could not be made`)
+    const settings = join(folder, '.claude')
+    if (lstatSync(settings, { throwIfNoEntry: false })) {
+      throw new Error(`${settings} is there, but Vecdo never puts settings there. Remove it, then check again.`)
+    }
+    return folder
   }
 
   /** The skills of the login, and those of the plugins the user has turned on, each in the version that is installed. */
@@ -374,9 +396,13 @@ export class ClaudeAdapter implements AgentAdapter {
     return [{ folder: join(home, 'skills'), from: 'Claude Code' }, ...plugins]
   }
 
-  /** Anthropic's own installer, which puts claude.exe in ~\\.local\\bin and keeps it up to date, on Windows. Elsewhere its page says how. */
-  installer() {
-    return process.platform === 'win32' ? inPowerShell('irm https://claude.ai/install.ps1 | iex') : null
+  /**
+   * Anthropic's own installer, which puts claude.exe in ~\\.local\\bin and keeps it up to date, on Windows. Elsewhere its
+   * page says how. Its address leads to downloads.claude.ai.
+   */
+  installScript() {
+    if (process.platform !== 'win32') return null
+    return { address: 'https://claude.ai/install.ps1', hosts: ['claude.ai', 'downloads.claude.ai'] }
   }
 
   detect() {
@@ -385,6 +411,11 @@ export class ClaudeAdapter implements AgentAdapter {
 
   useCli(path: string | null): void {
     this.#chosen = path
+  }
+
+  /** What would start programs later in the user's own Claude Code, in the folder of its first login (`CLAUDE_SETTINGS`). */
+  userSettings(): string[] {
+    return claudeSettings({ home: null })
   }
 
   /** The conversations in the folder of the login. Each is a file of its own, below a name made from its folder. */
@@ -505,6 +536,14 @@ const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
 const SAFE = { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } }
 
 /**
+ * A check runs no hooks and no status line of other settings. That is all this does: their helpers, like apiKeyHelper or
+ * awsAuthRefresh, would still run. Settings of agents stay out of a check through its folder (`checkDir`), the only one
+ * from which it takes the settings of a project, in the data folder of the engine, where nothing in the guard may write
+ * (`keepData`), and which the engine refuses with settings in it (the review of 2026-12-11).
+ */
+const CHECKING = { disableAllHooks: true }
+
+/**
  * Commits and pull requests are the user's, under their own git name: without the trailer and the line of Claude Code.
  * `includeCoAuthoredBy` for versions before `attribution`.
  */
@@ -587,6 +626,8 @@ export class Inbox {
 
   /** Asks the running CLI something. Fails with its own words when it refuses, ends, or does not answer in time. */
   request(process: AgentProcess, request: Json): Promise<Json> {
+    // A CLI that has ended answers nothing, like after the user skipped a sign-in: no waiting for its answer.
+    if (this.#gone !== null) return Promise.reject(new Error(this.#gone))
     const id = randomUUID()
     return new Promise((resolve, reject) => {
       this.#asked.set(id, (answer) => ('error' in answer ? reject(new Error(answer.error)) : resolve(answer.response)))
@@ -612,8 +653,12 @@ export class Inbox {
     return true
   }
 
-  /** The CLI has ended: what it was asked gets no answer any more. */
+  /** Why the CLI ended, once it has. */
+  #gone: string | null = null
+
+  /** The CLI has ended: what it was asked, and what it is asked after this, gets no answer any more. */
   ended(why: string): void {
+    this.#gone = why
     for (const [id, resolve] of this.#asked) {
       this.#asked.delete(id)
       resolve({ error: why })
@@ -1204,7 +1249,7 @@ function describeTool(name: string, input: Record<string, unknown>, cwd: string)
   return { kind, title: String(input.pattern ?? input.url ?? input.query ?? input.skill ?? name) }
 }
 
-function claudeHome(account: Account): string {
+function claudeHome(account: Pick<Account, 'home'>): string {
   return account.home ?? join(homedir(), '.claude')
 }
 
@@ -1221,6 +1266,9 @@ function defaultLogins(): string[] {
     join(home, '.claude', 'backups'),
   ]
 }
+
+/** Where Claude Code starts for checks (`checkDir`): in the data folder of the engine, where nothing in the guard writes. */
+export const claudeCheckDir = (dataDir: string) => join(dataDir, 'cli')
 
 /** The folder without links, or as it is when it is not there. */
 function realFolder(folder: string): string {
@@ -1253,17 +1301,22 @@ function pluginServers(home: string): CliServer[] {
 /**
  * What would make Claude Code start programs or follow instructions later, outside the guard: its settings with their
  * hooks and servers, its memory, agents, commands, skills and plugins, the memories of projects, the parts that start
- * on their own, and the program when it is installed there. The first login of a computer shares its folder with the
- * user's own Claude Code. Claude itself writes none of it during a turn.
+ * on their own, and the program when it is installed there. Its global config with the servers of the user, also the
+ * older .config.json, which Claude Code takes instead of .claude.json when it is there (B1, the review of 2026-12-11).
+ * The scripts that Claude Code runs before or in place of commands of Bash, as it says itself: the snapshots of the shell,
+ * the variables of a session and rm-guard, and the lock files of the editors, whose servers it connects to (S1). Without
+ * them Bash still works in a turn, only without the aliases of the user's shell. The first login of a computer shares
+ * its folder with the user's own Claude Code. Claude itself writes nothing else of it during a turn.
  */
 const CLAUDE_SETTINGS = [
   ...['settings.json', 'settings.local.json', 'CLAUDE.md', 'agents', 'commands', 'skills', 'plugins', 'hooks'],
   ...['rules', 'output-styles', 'workflows', 'routines', 'scheduled_tasks.json', 'launch.json', 'loop.md', 'jobs'],
   ...['daemon', 'daemon.json', 'bridge-spawn', 'seed-admin', 'remote', 'ssh', 'chrome', 'dev-mods', 'cowork_plugins'],
-  ...['local', 'policy-limits.json*', 'projects/*/memory', '.claude.json'],
+  ...['local', 'policy-limits.json*', 'projects/*/memory', '.claude.json', '.config.json'],
+  ...['shell-snapshots', 'session-env', 'rm-guard', 'ide'],
 ]
 
-function claudeSettings(account: Account): string[] {
+function claudeSettings(account: Pick<Account, 'home'>): string[] {
   const home = claudeHome(account)
   // Beside the folder, for the first login: its servers and the trusted folders of the user's projects.
   return [

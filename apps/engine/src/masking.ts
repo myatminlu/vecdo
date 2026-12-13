@@ -61,10 +61,54 @@ const PASSWORD_NAME = '(?:PASSWORD|PASSWD|PASSPHRASE|_PWD|_PASS)'
  * Not what only starts with it and says something about passwords, like PASSWORD_HASH_ROUNDS.
  */
 const ENV_PASSWORD = `(?:(?:[A-Z][A-Z0-9_]{0,60})?${PASSWORD_NAME}|[A-Z][A-Z0-9_]{0,60}${PASSWORD_NAME}[A-Z0-9_]{1,40})`
-/** What its line starts with: also export, the ENV of a Dockerfile or the "- " of a list of Compose. */
-const ENV_START = String.raw`[ \t]{0,40}(?:export[ \t]{1,8}|ENV[ \t]{1,8}|-[ \t]{1,8})?`
+/** What its line starts with: also export, the set of cmd.exe, the ENV of a Dockerfile or the "- " of a list of Compose. */
+const ENV_START = String.raw`[ \t]{0,40}(?:(?:export|set|SET|ENV)[ \t]{1,8}|-[ \t]{1,8})?`
+/**
+ * Such a name up to its value: with =, or the ": " of a map. With spaces around the = as in an INI file, "DB_PASSWORD =
+ * pa,ss", only a name that ends like a password: MAX_PASSWORD_AGE_DAYS = 365 is a constant of code.
+ */
+const ENV_NAMED = String.raw`(?:${ENV_PASSWORD}(?:=|:[ \t]{1,8})|(?:[A-Z][A-Z0-9_]{0,60})?${PASSWORD_NAME}(?:[ \t]{1,4}=[ \t]{0,4}|=[ \t]{1,4}))`
 /** What is set instead of a password. */
 const NOT_SET = '(?:true|false|yes|no|on|off|null|none)'
+/**
+ * The name of a password in small letters, with a _ before its last word: db_password, mysql_root_password or the
+ * _password of an object. It starts where a word starts, so that a long word is looked at once. Not password_hash, which
+ * says something about passwords.
+ */
+const SMALL_PASSWORD = String.raw`(?<![A-Za-z0-9_])(?:_{1,2}|_{0,2}[a-z][a-z0-9_]{0,60}?_)(?:password|passwd|passphrase|passcode)\b`
+/** What stands before it in its line: the object or the section of "config.db_password=…" or "app-db_password=…". */
+const SMALL_OWNER = String.raw`(?:[A-Za-z_][\w.-]{0,60}[.-])?`
+/** A : or = that says a value follows, also := and =>. Not the == of a comparison, nor the :: of a path of code. */
+const SETS = '(?::=|=>|:(?!:)|=(?!=))'
+
+/** The name of a password itself, like password, key_password or self.db_pass: what code hands on, not what it is. */
+const PASSWORD_VARIABLE =
+  /^(?:[A-Za-z_$][\w$]*\.)*(?:[a-z_][a-z0-9_]*_)?(?:password|passwd|passphrase|passcode|pass|pwd)$/
+/** An element of a map or a list, like params[:password] or settings.DATABASES["default"]["PASSWORD"]. */
+const ELEMENT = /^[A-Za-z_$][\w.$]*(?:\[(?:"[^"\n]*"|'[^'\n]*'|:?[\w-]+)\])+$/
+
+/**
+ * Whether what stands after a name in small letters is code that hands a password on, and not one: "self.key_password
+ * = key_password", "key_password=key_password," among the arguments of a call, an element as in "new_password =
+ * params[:password]", the None of "tls_password=None):", the type of "user_password: bool = True", the command of a
+ * shell in backticks, and the tag of YAML before where the value is, as in "mqtt_password: !secret mqtt_password".
+ * Neither is the word that begins what a text says about it, ":param db_password: Password of the database". A text in
+ * quotes is a value.
+ */
+function handsOn(value: string, after: string): boolean {
+  if (/^["']/.test(value)) return false
+  const bare = value.replace(/[),;:]+$/, '')
+  return (
+    PASSWORD_VARIABLE.test(bare) ||
+    ELEMENT.test(bare) ||
+    PLACEHOLDER.test(bare) ||
+    value.startsWith('`') ||
+    /^[ \t]=/.test(after) ||
+    (/^[A-Za-z_$][\w.$]*\[$/.test(value) && /^["']/.test(after)) ||
+    (/^![A-Za-z][\w:-]*$/.test(value) && /^ [A-Za-z|>"']/.test(after)) ||
+    (/^(?:Password|Passphrase|Passcode)$/.test(value) && /^ [a-z]/.test(after))
+  )
+}
 
 interface Named {
   kind: SecretKind
@@ -78,6 +122,8 @@ interface Named {
   strict?: boolean
   /** Decides by itself whether the value is secret, where the place alone does not say it. */
   check?: (value: string, before: string) => boolean
+  /** Never a secret where this says so, whatever the rest says. `after`: the two letters that follow the value. */
+  unless?: (value: string, after: string) => boolean
 }
 
 /** Hidden after what names them. Never a value that only stands for one, like ${TOKEN} or <your password>. */
@@ -188,11 +234,12 @@ const NAMED: Named[] = [
     named: true,
   },
   // A password of an .env file up to a space, also with a comma or a semicolon in it: DB_PASSWORD=pa,ss;word. Also
-  // after export, the ENV of a Dockerfile or the "- " of a list of Compose, and as "DB_PASSWORD: pa,ss" of its map.
+  // after export, the set of cmd.exe, the ENV of a Dockerfile or the "- " of a list of Compose, as "DB_PASSWORD: pa,ss"
+  // of its map, and as "DB_PASSWORD = pa,ss" of an INI file.
   {
     kind: 'password',
     find: new RegExp(
-      String.raw`(^${ENV_START}${ENV_PASSWORD}(?:=|:[ \t]{1,8}))(?!${NOT_SET}(?:\s|$))("[^"\n]{1,1024}"|'[^'\n]{1,1024}'|\S{3,1024})`,
+      String.raw`(^${ENV_START}${ENV_NAMED})(?!${NOT_SET}(?:\s|$))("[^"\n]{1,1024}"|'[^'\n]{1,1024}'|\S{3,1024})`,
       'gm',
     ),
     always: true,
@@ -201,7 +248,7 @@ const NAMED: Named[] = [
   {
     kind: 'password',
     find: new RegExp(
-      String.raw`((?<=\\[nrt])${ENV_START}${ENV_PASSWORD}(?:=|:[ \t]{1,8}))(?!${NOT_SET}(?:[\s"'\\]|$))((?:[^\s"'\\]|\\(?![nrt"'])){3,1024})`,
+      String.raw`((?<=\\[nrt])${ENV_START}${ENV_NAMED})(?!${NOT_SET}(?:[\s"'\\]|$))((?:[^\s"'\\]|\\(?![nrt"'])){3,1024})`,
       'g',
     ),
     always: true,
@@ -211,6 +258,61 @@ const NAMED: Named[] = [
     kind: 'password',
     find: new RegExp(String.raw`(["']${ENV_PASSWORD}=)(?!${NOT_SET}["'\\])([^"'\n\\]{3,1024})(?=["'\\])`, 'g'),
     always: true,
+  },
+  // A password under a name in small letters, like db_password=pa,ss;word in a file of settings: at the start of a
+  // line up to a space too, since a name with = sets all of it, also after its object or section, as the diagnostics
+  // take "config.db_password=pa,ss" whole. What code assigns stays, like db_password = config.db.password, and a word
+  // that only stands for a value, also before the ; or , that ends a line of code. After the names in capitals above,
+  // which take theirs whatever it is.
+  {
+    kind: 'password',
+    find: new RegExp(
+      String.raw`(^${ENV_START}${SMALL_OWNER}${SMALL_PASSWORD}(?:[ \t]{0,4}=(?![=>~])[ \t]{0,4}|:[ \t]{1,8}))("[^"\n]{1,1024}"|'[^'\n]{1,1024}'|\S{4,1024})`,
+      'gm',
+    ),
+    check: (value, before) => {
+      const bare = bareOf(value.replace(/[,;]+$/, ''))
+      return bare.length >= 4 && !PLACEHOLDER.test(bare) && !looksLikeCode(bare, before)
+    },
+    unless: handsOn,
+  },
+  // And anywhere, where a : or = says that its value follows: "db_password": "…" of JSON, 'db_password' => '…' of PHP,
+  // db_password="…" in a call. Like the name password itself, but never without that sign: reset_password(user) is code.
+  // Its value stands on its line: under "db_password:" of YAML comes a map, like the file of a secret of Compose.
+  {
+    kind: 'password',
+    find: new RegExp(String.raw`(${SMALL_PASSWORD}["']?[ \t]*${SETS}[ \t]*)${VALUE}`, 'g'),
+    named: true,
+    unless: handsOn,
+  },
+  // As a flag with a space before its value, --db_password Hunter2Hunter2, and in a sentence, "the db_password is
+  // Hunter2Hunter2" or "db_password က Hunter2Hunter2ပါ": there only a word with a letter and a digit, as "the
+  // new_password is too_short" is said of code.
+  {
+    kind: 'password',
+    find: new RegExp(String.raw`((?<![\w-])--${SMALL_PASSWORD}[ \t]+)${ARGUMENT}`, 'g'),
+    unless: handsOn,
+  },
+  {
+    kind: 'password',
+    find: new RegExp(String.raw`(${SMALL_PASSWORD}[ \t]*(?:\bis\b|\bwas\b|ကို|က)[ \t]*)${VALUE}`, 'gu'),
+    strict: true,
+    unless: handsOn,
+  },
+  // A shorter name like smtp_pass or db_pwd is a word of code too, as in first_pass = result or old_pwd=/home/me: only
+  // a text in quotes, or a word with a letter and a digit and no sign of code. Not the start of a value with a comma,
+  // which the diagnostics take whole, nor of one that goes on: what follows is looked at after the value was found, so
+  // that a value is read once also where it is not hidden.
+  {
+    kind: 'password',
+    find: new RegExp(
+      String.raw`((?<![A-Za-z0-9_])[a-z][a-z0-9_]{0,60}?_(?:pass|pwd)\b["']?[ \t]*${SETS}[ \t]*)(?![/~.]|[A-Za-z]:[\\/])${VALUE}`,
+      'g',
+    ),
+    check: (value, before) =>
+      !looksLikeCode(value, before) &&
+      (/^["']/.test(value) ? bareOf(value).length >= 4 : looksSecret(value, true) && !/[()[\]{}<>]/.test(value)),
+    unless: (value, after) => (!/^["']/.test(value) && /^(?:[^\s"',;\\]|[,;]\S)/.test(after)) || handsOn(value, after),
   },
   // Like OPENAI_API_KEY=… or DB_PASSWORD: … in a pasted .env file. Not MAX_TOKENS=4096.
   {
@@ -254,14 +356,40 @@ const NOT_A_VALUE =
 const PROPERTY = /^[A-Za-z_$][A-Za-z_$]*(?:\.[A-Za-z_$][A-Za-z_$]*)+$/
 /** What stands before a value that is assigned: "name = ". Not ":=", "==" or "=>". */
 const ASSIGNS = /(?:^|[^:=!<>])=\s*$/
+/**
+ * Where what is assigned is a value and no code, though it has dots: after the key of a properties file, which has dots
+ * itself, starts its line and has nothing around its =, like "spring.datasource.password=correct.horse.battery", also
+ * after the number of its line, as a file tool or grep -n shows it. Not after "this.token=" or "self.token=".
+ */
+const PROPERTIES_KEY =
+  /^[ \t]{0,40}(?:\d{1,7}(?:[→:\t]|\\t)[ \t]{0,40})?(?!(?:this|self)\.)[A-Za-z_][\w-]{0,60}(?:\.[\w-]{1,60}){1,12}=$/
+/** And after a name of two words, which no code has, like "client secret = correct.horse.battery". */
+const NAME_OF_WORDS = /^[A-Za-z]{2,20} [A-Za-z]{2,20}\b/
 
 /**
  * Whether the value after `before` is code instead of a secret, like ConvertTo-SecureString, process.env.TOKEN, or the
- * property of "token = response.data.token".
+ * property of "token = response.data.token". `line`: its line up to the value, when more of it is known than `before`.
  */
-export function looksLikeCode(value: string, before: string): boolean {
+export function looksLikeCode(value: string, before: string, line = before): boolean {
   const bare = bareOf(value)
-  return NOT_A_VALUE.test(bare) || (!/^["']/.test(value) && ASSIGNS.test(before) && PROPERTY.test(bare))
+  if (NOT_A_VALUE.test(bare)) return true
+  if (/^["']/.test(value) || !ASSIGNS.test(before) || !PROPERTY.test(bare)) return false
+  return !PROPERTIES_KEY.test(line) && !NAME_OF_WORDS.test(before)
+}
+
+/** How far back the start of a line is looked for. */
+const LINE = 200
+
+/**
+ * The line of a text up to `at`, also the line of a text in JSON after its \n. Of a longer line only its end, after a
+ * sign that says so, as no line starts there.
+ */
+export function lineUpTo(text: string, at: number): string {
+  const from = Math.max(0, at - LINE)
+  const lead = text.slice(from, at)
+  const written = lead.lastIndexOf('\\n')
+  const start = Math.max(lead.lastIndexOf('\n') + 1, lead.lastIndexOf('\r') + 1, written < 0 ? 0 : written + 2)
+  return start > 0 ? lead.slice(start) : from > 0 ? `…${lead}` : lead
 }
 
 /**
@@ -271,8 +399,11 @@ export function looksLikeCode(value: string, before: string): boolean {
 const UNSPACED =
   /[\p{Script=Myanmar}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u
 
-/** What ends what is said about a word in Burmese: ပါ, လို့, and the marks ။ and ၊, with nothing of ASCII after it. */
-const ENDS_SAYING = /^(?:ပါ|လို့|။|၊)\P{ASCII}*$/u
+/**
+ * What ends what is said about a word in Burmese: ပါ, လို့, and the marks ။ and ၊, with nothing of ASCII after it. The
+ * same in Thai, ครับ, ค่ะ and คะ, and in Japanese, です.
+ */
+const ENDS_SAYING = /^(?:ပါ|လို့|။|၊|ครับ|ค่ะ|คะ|です)\P{ASCII}*$/u
 
 /** Where in a value such a script begins, like at the ပ of "hunter-two!ပါ", or -1. */
 export const unspacedAt = (value: string) => value.search(UNSPACED)
@@ -357,12 +488,13 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
     })
   }
   hidden = withoutKeyTails(hidden, () => kinds.add('key'))
-  for (const { kind, find, always = false, named = false, strict = false, check } of NAMED) {
+  for (const { kind, find, always = false, named = false, strict = false, check, unless } of NAMED) {
     hidden = hidden.replace(find, (match, before: string, value: string, at: number, all: string) => {
       // Not the word "password" of a secret hidden before, nor that secret again.
       if (all.startsWith(`${HIDDEN} `, at - HIDDEN.length - 1) || value.startsWith(HIDDEN)) return match
       const bare = bareOf(value)
       if (PLACEHOLDER.test(bare)) return match
+      if (unless?.(value, all.slice(at + match.length, at + match.length + 2))) return match
       // In a sentence, a value without quotes ends where a script without spaces begins: the ပါ of "password က
       // hunter-two!ပါ" is the next word, which stays. Not after a : or =, where all of it is the value.
       const inSentence = !check && !always && !(named && /[:=]\s*$/.test(before)) && !/^["']/.test(value)
@@ -372,10 +504,11 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
       // sunshineပါ" or qwert of "password ကို qwertလို့ ပြောင်းထားတယ်". Not a word that goes on, like the reset of
       // "password က resetလုပ်ဖို့ လိုတယ်".
       const ended = word !== '' && !strict && ENDS_SAYING.test(value.slice(end)) && bareOf(word).length >= 4
+      const line = `${lineUpTo(all, at)}${before}`
       if (
         word &&
         !PLACEHOLDER.test(bareOf(word)) &&
-        !looksLikeCode(word, before) &&
+        !looksLikeCode(word, before, line) &&
         (ended || looksSecret(word, strict))
       ) {
         kinds.add(kind)
@@ -384,7 +517,7 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
       const secret = check
         ? check(value, before)
         : always ||
-          (!looksLikeCode(value, before) &&
+          (!looksLikeCode(value, before, line) &&
             ((named && /[:=]\s*$/.test(before) && bare.length >= 4) || looksSecret(value, strict)))
       if (!secret) return match
       kinds.add(kind)

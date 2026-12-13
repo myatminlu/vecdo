@@ -835,12 +835,12 @@ export class Store {
   }
 
   /**
-   * The ids of the files of a task's chats: those of messages, those that agents showed, and the pictures of the choices
-   * of their questions.
+   * The ids of the files of a task's chats: those of messages, those that agents showed or handed over, and the pictures
+   * of the choices of their questions.
    */
   attachmentsOf(workspaceId: string): string[] {
     const ofTask = this.#db.select({ id: chats.id }).from(chats).where(eq(chats.workspaceId, workspaceId))
-    const kinds = sql`json_extract(${events.event}, '$.type') in ('turn.started', 'message.added', 'file.shown')`
+    const kinds = sql`json_extract(${events.event}, '$.type') in ('turn.started', 'message.added', 'file.shown', 'delivered')`
     const rows = this.#db
       .select({ event: events.event })
       .from(events)
@@ -849,9 +849,11 @@ export class Store {
     const files = rows.flatMap(({ event }) =>
       event.type === 'file.shown'
         ? [event.file.id]
-        : event.type === 'turn.started' || event.type === 'message.added'
-          ? (event.attachments ?? []).map(({ id }) => id)
-          : [],
+        : event.type === 'delivered'
+          ? event.items.flatMap((item) => (item.kind === 'file' ? [item.file.id] : []))
+          : event.type === 'turn.started' || event.type === 'message.added'
+            ? (event.attachments ?? []).map(({ id }) => id)
+            : [],
     )
     const asked = this.#db
       .select({ options: decisions.options })
@@ -860,6 +862,31 @@ export class Store {
       .all()
     const pictures = asked.flatMap(({ options }) => options.flatMap(({ picture }) => (picture ? [picture.id] : [])))
     return [...files, ...pictures]
+  }
+
+  /**
+   * The files that agents showed or handed over in a chat, which it keeps, each with the whole path of its original, in
+   * the order they came: so that a file that has not changed since is not kept again.
+   */
+  keptOf(chatId: string): { file: Attachment; from: string }[] {
+    const kinds = sql`json_extract(${events.event}, '$.type') in ('file.shown', 'delivered')`
+    const rows = this.#db
+      .select({ event: events.event })
+      .from(events)
+      .where(and(eq(events.chatId, chatId), kinds))
+      .orderBy(asc(events.seq))
+      .all()
+    return rows.flatMap(({ event }) =>
+      event.type === 'file.shown'
+        ? event.from
+          ? [{ file: event.file, from: event.from }]
+          : []
+        : event.type === 'delivered'
+          ? event.items.flatMap((item) =>
+              item.kind === 'file' && item.from ? [{ file: item.file, from: item.from }] : [],
+            )
+          : [],
+    )
   }
 
   /** The whole paths of the folders that the user shared with the messages of a task's chats. */
@@ -1932,8 +1959,11 @@ function windowOf(tx: Pick<ReturnType<typeof drizzle>, 'select'>, model: string)
 /** Steps after which the agent answers anew: what it did, and what Vecdo checked and reviewed after its answer. */
 const ANSWERS_ANEW = new Set<TurnEvent['type']>(['tool.started', 'skill.used', 'check.finished', 'review.finished'])
 
-/** The last answer of the agent in a turn, like the report after a review of its fixes, without the answers before. */
-function lastWords(events: TurnEvent[]): string | null {
+/**
+ * The last answer of the agent in a turn, like the report after a review of its fixes, without the answers before.
+ * `null` when it said nothing.
+ */
+export function lastWords(events: TurnEvent[]): string | null {
   const words: string[] = []
   for (const event of events.toReversed()) {
     if (event.type === 'text.delta') words.push(event.text)

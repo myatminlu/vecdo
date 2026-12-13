@@ -13,7 +13,8 @@
   padding: 8px 14px 9px;
 }
 
-.section + .section {
+.section + .section,
+.section + .after {
   border-top: 1px solid var(--line-soft);
 }
 

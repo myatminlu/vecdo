@@ -47,9 +47,12 @@ test.runIf(process.platform === 'win32')('on Windows a program of the system is 
   expect(existsSync(systemProgram(join('WindowsPowerShell', 'v1.0', 'powershell.exe')))).toBe(true)
 })
 
-/** The functions of Node and node-pty that start a program. `exec` and `execSync` of Node run a line in a shell. */
+/**
+ * The functions of Node and node-pty that start a program, also as processes.ts gives them on, through which the engine
+ * starts every program (test/processes.test.ts). `exec` and `execSync` of Node run a line in a shell.
+ */
 const STARTERS = new Set(['execFile', 'execFileSync', 'spawn', 'spawnSync', 'fork', 'exec', 'execSync'])
-const MODULES = ['node:child_process', 'child_process', 'node-pty']
+const MODULES = ['node:child_process', 'child_process', 'node-pty', './processes.ts', '../processes.ts']
 
 /** How the first argument of a start may name its program, besides a whole path. */
 const ALLOWED = [/^systemProgram\(.+\)$/, /^program\('(git|gh|docker)'\)$/, /^gitProgram\(\)$/, /^process\.execPath$/]
@@ -72,12 +75,16 @@ const REVIEWED: Record<string, Record<string, string>> = {
     program: 'caffeinate by its whole path, systemd-inhibit or Windows PowerShell by systemProgram, or the helper',
   },
   'guard.ts': { helper: 'the helper of Windows by its whole path' },
-  'install.ts': { file: "winget by foundProgram('winget'), or an installer in PowerShell by powerShell()" },
+  'install.ts': {
+    file: "winget by foundProgram('winget'), or Windows PowerShell by windowsPowerShell() with the script of a maker as a file, or the line of a test",
+  },
   'launch.ts': { node: 'process.execPath, or the Node.js of a test' },
+  'processes.ts': { program: 'what its caller gives, which this test looks at where that calls it' },
   'secrets.ts': { helper: 'the helper of Windows by its whole path' },
   'task-tools.ts': { shell: 'the shell of inShell or PowerShell of inPowerShell, maybe in a job of the helper' },
   'terminals.ts': { file: 'the shell of the user by its whole path (userShell)' },
   'watchers.ts': { cli: "gh by program('gh'), or the fake of a test" },
+  'windows-helper.ts': { helper: 'the helper of Windows by its whole path' },
 }
 
 /**

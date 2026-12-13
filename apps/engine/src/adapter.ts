@@ -147,12 +147,27 @@ export interface AgentAdapter {
   /** Where the CLI is installed, and its version. `null` when it is not installed. */
   detect?(): Promise<{ path: string; version: string | null } | null>
   /**
-   * The command of its maker that installs the CLI on this computer, `null` where there is none that runs without the
-   * user, like on Linux, where each system installs in its own way.
+   * The address of its maker's script that installs the CLI on this computer, the one of `irm <address> | iex` on its
+   * page, which the engine gets itself and runs as a file (install.ts), and the maker's own servers, the only ones that
+   * the address may lead to. `null` where there is none that runs without the user, like on Linux, where each system
+   * installs in its own way.
    */
-  installer?(): string[] | null
+  installScript?(): { address: string; hosts: string[] } | null
   /** Uses this program as the CLI from now on. `null` looks for it again. */
   useCli?(path: string | null): void
+  /**
+   * What in the CLI's own folder of the user, that of its first login, would start programs or give it instructions later,
+   * outside the guard, like its settings with their hooks and servers. Nothing in a turn of any account may make or change
+   * them: the user's own CLI in a terminal reads them too (H2, the review of 2026-12-11).
+   */
+  userSettings?(): string[]
+  /**
+   * Folders of the CLI in Vecdo's data folder that nothing in the guard may read but the turns of the CLI that each one is
+   * for, which open their own folder in them, like the folders of Antigravity for each workspace: agy keeps its
+   * conversations there, and in the guard, which closes the keychain, also its login. The engine names them when it
+   * starts (`keepPrivate`).
+   */
+  privateFolders?(): string[]
   /** The chats the CLI keeps for a login, as far as it shows them. Only reads. */
   chats?(account: Account): Promise<CliChat[]>
   /** Gets a chat of the CLI ready to be continued by a turn in `cwd`. The chat itself stays where it is. */
@@ -190,11 +205,36 @@ export interface AgentAdapter {
   readonly keyPattern?: RegExp
   /** The CLI keeps one login for the whole computer, so there can only be one account. */
   readonly hasOneLogin?: boolean
+  /**
+   * The one login of the CLI is kept in a folder of Vecdo for its account (`home`), not where the CLI keeps it for the
+   * user, like that of Antigravity on Windows, whose keychain the data guard keeps closed. Its account gets that folder,
+   * also one that was added before. Only the adapter knows on which systems: the engine makes the folder.
+   */
+  readonly ownLoginFolder?: boolean
+  /**
+   * Files where the CLI keeps secrets of the user outside the keychain, like the plugin secrets of Antigravity on Windows,
+   * which no agent of any account may read: the guard keeps them unreadable, also when they come later.
+   */
+  userSecrets?(): string[]
   run(input: TurnInput): AgentRun
   /** Asks the CLI about the login. Must not use anything of the plan. */
   check(account: Account, keyCommand: string | null): Promise<AccountInfo>
-  /** Runs the sign-in of the CLI, which opens the browser. Ends when the user is done. */
-  login(account: Account): Promise<void>
+  /**
+   * Runs the sign-in of the CLI, which opens the browser. Ends when the user is done, or when `signal` stops it, like
+   * when the engine ends: then nothing of it may keep running.
+   */
+  login(account: Account, signal?: AbortSignal): Promise<void>
+  /**
+   * Why a turn of this account that the CLI says is not signed in ends at once, where renewing the login outside the
+   * guard cannot help, because the CLI keeps it in the account's own folder, which its turns may write: what the user
+   * does about it. `null` where renewing it can help.
+   */
+  notSignedInHere?(account: Account): string | null
+  /**
+   * For the diagnostics: where the CLI keeps the login of this account and whether it is there, never what it is, and
+   * what the CLI said about it. Lines that the diagnostics clean of secrets and names like every other.
+   */
+  diagnose?(account: Account): string[]
 }
 
 /**

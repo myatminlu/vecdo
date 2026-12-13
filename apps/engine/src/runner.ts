@@ -38,6 +38,7 @@ import {
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import { type Decisions, onlyLooking } from './decisions.ts'
+import { Delivery } from './delivered.ts'
 import type { Guard } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import {
@@ -86,6 +87,7 @@ import { sharedFolder } from './shared-folders.ts'
 import { type Dialect, withoutShell } from './shell.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
+import { sealPrivate } from './windows-helper.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
 
 export type Adapters = Record<Family, AgentAdapter>
@@ -233,12 +235,21 @@ export class Runner {
   readonly #hub: Hub
   readonly #guard: Guard
   readonly #attachments: Attachments
+  /** What agents hand over at the end of their answers. */
+  readonly #delivery: Delivery
   readonly #logDir: string
   readonly #dataDir: string
   readonly #silenceMs: number
   readonly #running = new Map<string, Running>()
+  /**
+   * The logs of turns until they are written whole, by the id of the turn. A turn ends its log after its last event, and
+   * its last lines can still be on their way to the disk when the user sees that it failed.
+   */
+  readonly #writingLogs = new Map<string, Promise<void>>()
   /** Checks that run now, so that an account is asked only once at a time. */
   readonly #checking = new Map<string, Promise<Account>>()
+  /** The sign-ins that run now, which end with the engine: none of them may keep waiting for the browser. */
+  readonly #signingIn = new Map<AbortController, Promise<unknown>>()
   readonly #titles: boolean
   #decider: Decider | null = null
   /** What a turn goes on with by itself when it ends, see `goOnAfter`. */
@@ -281,6 +292,7 @@ export class Runner {
     this.#hub = parts.hub
     this.#guard = parts.guard
     this.#attachments = parts.attachments
+    this.#delivery = new Delivery(parts)
     this.#logDir = parts.logDir
     this.#dataDir = parts.dataDir
     this.#silenceMs = parts.silenceMs ?? SILENCE_MS
@@ -322,7 +334,19 @@ export class Runner {
     const account = this.#store.usableAccount(id)
     if (account.kind === 'key')
       throw new RequestError('invalid', `"${account.label}" uses an API key, it has no sign-in`)
-    await this.#adapters[account.family].login(account)
+    if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
+    const stop = new AbortController()
+    const signingIn = this.#adapters[account.family].login(account, stop.signal)
+    this.#signingIn.set(
+      stop,
+      signingIn.catch(() => {}),
+    )
+    try {
+      await signingIn
+    } finally {
+      this.#signingIn.delete(stop)
+      if (account.home) sealPrivate([account.home])
+    }
     const checked = await this.check(id)
     if (!checked.info?.signedIn) throw new RequestError('unauthorized', `${account.label} is still not signed in`)
     // Signed in through Vecdo on purpose: this is who the account is now.
@@ -425,6 +449,11 @@ export class Runner {
     if (by === 'user') this.#store.noteUse(account, params.model, params.effort ?? null)
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
+    // Also after an error, which closes it.
+    const written = new Promise<void>((resolve) => log.once('close', resolve)).then(() => {
+      this.#writingLogs.delete(turn.id)
+    })
+    this.#writingLogs.set(turn.id, written)
     const token = this.#hub.open(turn, run ? { id: run.id, onlyReads: readOnly } : null)
     // Full access, which the user gave the project: its agent works without the data guard, as in their own terminal.
     const unguarded = this.#store.getProject(task.projectId).access === 'full'
@@ -604,11 +633,28 @@ export class Runner {
     })
   }
 
+  /**
+   * Until the log of a turn that has ended is written whole, like for the diagnostics that the user saves right after it
+   * failed, and at most `ms`. Of a turn that still runs, what it has written so far is all there is.
+   */
+  async logWritten(turnId: string, ms = 5_000): Promise<void> {
+    const writing = this.#writingLogs.get(turnId)
+    if (!writing || this.#store.findTurn(turnId)?.status === 'running') return
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([writing, new Promise((resolve) => (timer = setTimeout(resolve, ms)))])
+    clearTimeout(timer)
+  }
+
   async close(): Promise<void> {
     this.#closing = true
+    for (const signIn of this.#signingIn.keys()) signIn.abort()
     for (const title of this.#titling) title.run?.stop()
     await Promise.all([...this.#running.keys()].map((id) => this.stop(id, 'engine')))
-    await Promise.allSettled([...this.#checking.values(), ...[...this.#titling].map(({ done }) => done)])
+    await Promise.allSettled([
+      ...this.#checking.values(),
+      ...[...this.#titling].map(({ done }) => done),
+      ...this.#signingIn.values(),
+    ])
   }
 
   /**
@@ -1769,6 +1815,14 @@ export class Runner {
         continue
       }
 
+      // A CLI that keeps the login in the account's own folder, which its turns may write, like Antigravity on Windows:
+      // renewing it outside cannot help, so the turn ends at once with what the user does about it.
+      const signIn =
+        end.type === 'turn.failed' && end.reason === 'auth' && account.kind === 'login'
+          ? this.#adapters[account.family].notSignedInHere?.(account)
+          : null
+      if (signIn) return { type: 'turn.failed', reason: 'auth', message: signIn }
+
       // A CLI cannot save a renewed login in the data guard, which keeps the keychain closed. Asking the CLI about the
       // account outside of it renews the login, once per account and turn.
       if (end.type === 'turn.failed' && end.reason === 'auth' && account.kind === 'login' && !renewed.has(account.id)) {
@@ -1821,6 +1875,8 @@ export class Runner {
     const monthLeft = (budget ?? 0) - spent
     const key = kind === 'key' ? { command: this.#secrets.command(id), left: Math.min(monthLeft, taskLeft) } : null
     const busy = new Set<string>()
+    /** How many events of the turn the answers before this one account for: each answer hands over its own. */
+    let handedUntil = this.#store.readTurn(turn.id).length
     const timer = setTimeout(() => {
       if (busy.size > 0) return void timer.refresh()
       hung = true
@@ -1885,6 +1941,9 @@ export class Runner {
           worked = true
         this.#store.append(turn, event)
         if (event.type === 'tool.finished') told.finished(event.id, event.ok)
+        // An answer that ended while its jobs still run hands over now, not when they end, which may be hours later.
+        if (event.type === 'jobs' && event.waiting && event.jobs.length > 0)
+          handedUntil = await this.#delivery.note(turn, handedUntil)
         // Other tasks spend from the same budget, and this task only what the user has allowed.
         if (
           event.type === 'cost' &&
@@ -1902,6 +1961,8 @@ export class Runner {
     running.worker = null
     // The next run gets what this one did not take in.
     for (const message of running.messages) message.given &&= message.read
+    // What the answer hands over shows with it, before the checks and the review, which may take long.
+    if (end.type === 'turn.finished' && !running.stoppedBy) await this.#delivery.note(turn, handedUntil)
     if (end.type === 'turn.failed') end = this.#overBudget(id) ?? end
     // At the cap of the task the CLI stops itself, because it was its budget, or the engine has stopped it, and only
     // what Vecdo counts itself says so. A CLI also reports a rate limit or a billing error as a limit: that goes the way

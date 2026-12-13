@@ -32,10 +32,12 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # The helper of the engine on Windows, which the tests there use. Built in its folder, whose .cargo/config.toml
-      # keeps the telemetry of MXC off.
+      # keeps the telemetry of MXC off. Its tests in a step of their own: PowerShell goes on after a program that fails,
+      # so a step gives only the result of its last line, and a failed test was green before the build.
       - if: runner.os == 'Windows'
         working-directory: apps/engine/native/windows
-        run: |
-          cargo test --release --locked
-          cargo build --release --locked
+        run: cargo test --release --locked
+      - if: runner.os == 'Windows'
+        working-directory: apps/engine/native/windows
+        run: cargo build --release --locked
       - run: pnpm check

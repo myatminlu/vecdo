@@ -297,6 +297,8 @@ try {
       shortcutName: appName,
       // The data of Vecdo stays in ~\vecdo when it is uninstalled.
       deleteAppDataOnUninstall: false,
+      // At the end of an uninstall that the user started, a message that it is done and where the data stays.
+      include: join(desktop, 'scripts', 'win-uninstall.nsh'),
     },
     // So that latest.yml and the blockmap are written, which electron-updater reads in the release.
     publish: { provider: 'github', owner: 'myatminlu', repo: 'vecdo' },

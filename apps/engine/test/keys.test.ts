@@ -30,6 +30,7 @@ async function setup() {
     guard,
     historyDir: join(dataDir, 'history'),
     linkDir: join(dataDir, 'links'),
+    checkDir: join(dataDir, 'cli'),
     command,
   })
   const echo = echoAdapter({ delayMs: 0 })

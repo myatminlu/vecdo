@@ -91,6 +91,22 @@
   min-height: 0;
 }
 
+/* A row with what went wrong with it below, like an install that the antivirus stopped. */
+.withProblem {
+  height: auto;
+}
+
+.withProblem .agentContent {
+  flex: none;
+  height: 50px;
+}
+
+.rowProblem {
+  composes: meta main from "../type.module.css";
+  padding: 0 12px 12px 16px;
+  overflow-wrap: anywhere;
+}
+
 .agentText {
   flex: 1;
   display: flex;

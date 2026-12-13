@@ -1,6 +1,6 @@
 import { findStatus, type StatusSection } from '@vecdo/protocol'
 import { type Chip, CLIP_TYPE, chipOf, clipOf, type Part, plainOf } from '../composer/chips.ts'
-import { decodedUrl } from './markdown.ts'
+import { decodedUrl, readableUrl } from './markdown.ts'
 
 // What a copy from the chat puts on the clipboard, as the owner asked on 2026-12-10: words that are ready to paste into
 // any app, like Messenger, Notes, Mail or Sheets. Points of a list start with "- ", numbered ones keep their numbers,
@@ -671,25 +671,9 @@ function linkText(href: string, text: string): string {
     decodedUrl(value)
       .replace(/^(?:https?:\/\/|mailto:)/i, '')
       .replace(/\/$/, '')
-  if (!text) return readable(href)
+  if (!text) return readableUrl(href)
   if (bare(text) === bare(href)) return text
-  return `${text} (${readable(href)})`
-}
-
-/**
- * An address with its letters, like Burmese, instead of the %-codes of UTF-8 that Markdown puts in for them. Other
- * %-codes, like `%20` or `%2F`, mean something in an address and stay, and so do letters that do not show or that turn
- * the words around, like U+202E, which could make `fdp.exe` look like `exe.pdf`.
- */
-function readable(href: string): string {
-  return href.replace(/(?:%[89a-f][0-9a-f])+/gi, (codes) => {
-    try {
-      const letters = decodeURIComponent(codes)
-      return /[\p{C}\p{Z}]/u.test(letters) ? codes : letters
-    } catch {
-      return codes
-    }
-  })
+  return `${text} (${readableUrl(href)})`
 }
 
 /** The words of inline parts as lines, each a list of parts, where chips stay chips for Vecdo's own composers. */
