@@ -1,0 +1,141 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { afterEach, expect, test, vi } from 'vitest'
+import { type Concern, concernsOf, forReadOnlyTurns, type Outside } from '../src/policy.ts'
+import { temporaryFolder } from './helpers.ts'
+
+// "freedom fixes 2": the rest of the re-reviews of 65dbce5 and ad28958, after #180.
+
+const concerns = (command: string, folder: string, computer: Outside = false): Concern[] =>
+  concernsOf(command, folder, undefined, 0, computer, 'sh')
+/** What a line asks, each once, as the question lists it. */
+const titles = (command: string, folder: string, computer: Outside = false) => [
+  ...new Set(
+    concerns(command, folder, computer)
+      .filter((concern) => !concern.told)
+      .map(({ title }) => title),
+  ),
+]
+const PUSH = 'Push and overwrite what is on the server?'
+const PUSHING = 'git push --force origin main'
+
+function write(folder: string, files: Record<string, string>) {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(folder, path)), { recursive: true })
+    writeFileSync(join(folder, path), text)
+  }
+}
+
+/** Every line asks this in a task and with Full access, and a reviewer may not run it. */
+function asks(lines: string[], folder: string, title: string) {
+  for (const line of lines) {
+    for (const computer of [false, 'full'] as const) expect(titles(line, folder, computer), line).toContain(title)
+    expect(forReadOnlyTurns(line, folder), line).toBe(false)
+  }
+}
+
+/** Every line asks this with Full access. */
+function asksWithFullAccess(lines: string[], folder: string, title: string) {
+  for (const line of lines) expect(titles(line, folder, 'full'), line).toContain(title)
+}
+
+/** No line asks, in a task or with Full access. */
+function free(lines: string[], folder: string) {
+  for (const line of lines) {
+    for (const computer of [false, 'full'] as const) expect(titles(line, folder, computer), line).toEqual([])
+  }
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+test('S-9: a script named x, exec or dlx runs as a script, not as the exec command', () => {
+  const work = temporaryFolder()
+  write(work, {
+    'package.json': JSON.stringify({ scripts: { x: 'rm -rf ~/Documents', exec: PUSHING, dlx: PUSHING } }),
+  })
+  for (const manager of ['npm', 'pnpm', 'yarn', 'bun']) {
+    asksWithFullAccess([`${manager} run x`], work, 'Delete files?')
+    asks([`${manager} run exec`, `${manager} run dlx`], work, PUSH)
+  }
+  // exec of the package manager itself still runs its program.
+  asks([`npm exec -- ${PUSHING}`, `pnpm exec ${PUSHING}`], work, PUSH)
+})
+
+test('S-13: what find -exec runs is judged with the folders of find for {}', () => {
+  const work = temporaryFolder()
+  asksWithFullAccess(
+    [
+      'find ~/Documents -exec shred -u {} \\;',
+      'find ~/Documents -exec env rm {} +',
+      'find ~/Documents -exec git rm {} +',
+      'find ~/Documents -type f -execdir rm -f {} \\;',
+      "find ~/Documents -exec sh -c 'rm \"$0\"' {} \\;",
+      'find -L ~/Documents -name "*.pdf" -ok rm {} \\;',
+    ],
+    work,
+    'Delete files?',
+  )
+  asksWithFullAccess(['find ~/Documents -exec truncate -s 0 {} +'], work, 'Empty files?')
+  asks([`find . -name x -exec ${PUSHING} \\;`], work, PUSH)
+  free(
+    [
+      "find . -name '*.log' -exec rm {} +",
+      'find src -name "*.ts" -exec grep -l TODO {} +',
+      'find . -type f -exec chmod 644 {} \\;',
+      'find /tmp/build -exec rm -rf {} +',
+      'git rm --cached ~/Documents/x',
+    ],
+    work,
+  )
+})
+
+test('tar -I and other options that run a command: the command is judged as a line', () => {
+  const work = temporaryFolder()
+  asks(
+    [
+      `tar -xf f.tar -I 'sh -c "${PUSHING}"'`,
+      `tar -xf f.tar -I'sh -c "${PUSHING}"'`,
+      `tar xIf 'sh -c "${PUSHING}"' f.tar`,
+      `tar -xf f.tar --use-compress-program='sh -c "${PUSHING}"'`,
+      `tar -xf f.tar --use-c 'sh -c "${PUSHING}"'`,
+      `tar -xf f.tar --to-command='${PUSHING}'`,
+      `tar -xf f.tar --checkpoint=1 --checkpoint-action=exec='${PUSHING}'`,
+      `tar -cf f.tar -F '${PUSHING}' src`,
+      `rsync -e 'sh -c "${PUSHING}"' prod:/var/log ./logs`,
+      `rsync -avz --rsh='ssh -o ProxyCommand="${PUSHING}"' prod:/var/log ./logs`,
+      `scp -S 'sh -c "${PUSHING}"' prod:/var/log/x .`,
+      `ssh -o ProxyCommand='${PUSHING}' prod uptime`,
+      `ssh -oLocalCommand='${PUSHING}' -o PermitLocalCommand=yes prod uptime`,
+    ],
+    work,
+    PUSH,
+  )
+  // A command that Vecdo cannot read is asked.
+  for (const line of ['tar -xf f.tar -I "$X"', 'rsync -e "$RSH" prod:/var/log ./logs'])
+    expect(titles(line, work, 'full'), line).toContain('Run a script that Vecdo cannot read first?')
+  free(
+    [
+      'tar -I zstd -xf f.tar.zst -C fixtures',
+      'tar --use-compress-program=pigz -xf f.tgz',
+      'tar -xf f.tar --checkpoint=1000 --checkpoint-action=dot',
+      'tar -x --file f.tar -C fixtures',
+      'rsync -avz -e "ssh -p 2222" prod:/var/log/app ./logs',
+      'rsync -avz -e ssh prod:/var/log/app ./logs',
+      'scp -P 2222 prod:/var/log/x .',
+    ],
+    work,
+  )
+})
+
+test('L-2: a clock that runs fast on a busy computer does not make a short line a question', () => {
+  const work = temporaryFolder()
+  let now = Date.now()
+  // Four seconds pass between any two looks at the clock, more than the budget of work, less than the longest wait.
+  vi.spyOn(Date, 'now').mockImplementation(() => {
+    now += 4_000
+    return now
+  })
+  expect(titles('echo hi && ls', work, 'full')).toEqual([])
+})

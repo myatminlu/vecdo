@@ -412,15 +412,29 @@ export function concernsOf(
   }
 }
 
-/** The longest line that Vecdo reads, and how long it reads one, before it asks instead. */
+/**
+ * The longest line that Vecdo reads, and how long it reads one, before it asks instead: `BUDGET_MS` of the work of the
+ * engine's own thread, which a busy computer does not stretch, as the re-review of 65dbce5 found of the clock (L-2), and
+ * at most `WAIT_MS` of the clock, also waiting for git.
+ */
 const MAX_LINE = 64 * 1024
 const BUDGET_MS = 3000
+const WAIT_MS = 10_000
 const TOO_LONG = 'Run this? It is longer than Vecdo reads first.'
 const NOT_READ = 'Run this? Vecdo could not read it first.'
 
-/** Stops reading a line that takes longer than `BUDGET_MS`, which is then asked. */
+/** How long the engine's own thread has worked, in ms; of the process where Node has no time of a thread. */
+function worked(): number {
+  const { user, system } = typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage() : process.cpuUsage()
+  return (user + system) / 1000
+}
+
+/** Stops reading a line that takes longer than `BUDGET_MS` of work or `WAIT_MS` of the clock, which is then asked. */
 function inTime(): void {
-  if (judging !== null && Date.now() > judging.deadline) throw new Error('The line took too long to read.')
+  if (judging === null) return
+  const { started } = judging
+  if (worked() - started.work > BUDGET_MS || Date.now() - started.clock > WAIT_MS)
+    throw new Error('The line took too long to read.')
 }
 
 function lineConcerns(
@@ -484,7 +498,8 @@ function placedIn(calls: Call[], start: Place): Placed[] {
 let judging: {
   calls: Placed[]
   running: Call[]
-  deadline: number
+  /** When reading the line began, in the work of the thread and on the clock, see `inTime`. */
+  started: { work: number; clock: number }
   /** The lines of the calls, each once. */
   lines: Set<string>
   /** One of them sets HOME, see `setsHome`. */
@@ -503,7 +518,7 @@ function withCalls<T>(placed: Placed[], judge: (each: <U>(call: Call, run: () =>
   const context = judging ?? {
     calls: [],
     running: [],
-    deadline: Date.now() + BUDGET_MS,
+    started: { work: worked(), clock: Date.now() },
     lines: new Set<string>(),
     home: false,
     git: new Map<string, unknown>(),
@@ -875,6 +890,12 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
             concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || at.doubtful),
           )
 
+  // What options of the program run, like tar -I 'sh -c …' or rsync -e …, and what find runs for each file that it
+  // finds, each as a line of its own, as the re-reviews of 65dbce5 (S-13) and ad28958 asked.
+  const ofCommands = [...commandsOfOptions(program, args), ...findCommands(program, args)].flatMap((line) =>
+    script(line, 'sh'),
+  )
+
   const here = {
     ...at,
     env: withoutWrappers(words).env,
@@ -909,6 +930,10 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
     ...secrets,
     ...ofTasks,
     ...ofAppleScript,
+    // A file with secrets that the program names itself is asked once, like find ~/.ssh -exec cat {} +.
+    ...ofCommands.filter(
+      (concern) => !secrets.some((own) => own.category === concern.category && own.title === concern.title),
+    ),
     ...ruled.map((concern) => ({ ...concern, rule: concern.rule ?? [program, ...args].join(' ') })),
   ]
   // A tool of a database that runs in a container, like docker exec api npx prisma migrate reset: its settings there
@@ -1047,8 +1072,9 @@ function concernsOfPackage(program: string, args: string[], at: Place, depth: nu
   const { place, words, name, script, extra, ran } = packageRun(program, args, at)
   const judge = (line: string) =>
     concernsOf(line, place.workspace, place.folder, depth + 1, place.computer, 'sh', place.doubtful === true)
-  // exec, x and dlx run a program, like pnpm exec prisma migrate reset --force or npx -c '…'.
-  if (EXEC_COMMANDS.has(name)) {
+  // exec, x and dlx run a program, like pnpm exec prisma migrate reset --force or npx -c '…'; after run, a script of
+  // that name, as the re-review of 65dbce5 found npm run x free with rm -rf ~/Documents in it (S-9).
+  if (!ran && EXEC_COMMANDS.has(name)) {
     const line = execLine(extra)
     return line === null ? [] : judge(line)
   }
@@ -1085,7 +1111,7 @@ function packageReaches(program: string, args: string[], cwd: string, depth: num
   const { place, script, name, extra, ran } = packageRun(program, args, at)
   const inner = (line: string | null) =>
     line !== null && line !== '' && reachesOtherComputers(line, place.folder, depth + 1)
-  if (EXEC_COMMANDS.has(name)) return inner(execLine(extra))
+  if (!ran && EXEC_COMMANDS.has(name)) return inner(execLine(extra))
   if (script) return inner(extra.length > 0 ? `${script} ${wordsShown(extra)}` : script)
   return program !== 'npm' && !ran && name !== '' && !PACKAGE_COMMANDS.has(name) && inner(wordsShown([name, ...extra]))
 }
@@ -2227,6 +2253,11 @@ const TAR_ANYWHERE = `absolute-names absolute-paths insecure transform xform to-
  * `keeps` and `valued` change nothing of where it unpacks, `folder` is -C, `prints` -O, and `anywhere` all else.
  */
 function tarOption(name: string): 'keeps' | 'valued' | 'folder' | 'prints' | 'anywhere' {
+  return tarLong(name).kind
+}
+
+/** A long option of tar by its whole name, see `tarOption`: '' for a name that is none, or more than one. */
+function tarLong(name: string): { kind: 'keeps' | 'valued' | 'folder' | 'prints' | 'anywhere'; whole: string } {
   const kinds: [string, 'keeps' | 'valued' | 'folder' | 'prints' | 'anywhere'][] = [
     ...TAR_KEEPS.map((known) => [known, 'keeps'] as [string, 'keeps']),
     ...TAR_VALUED.map((known) => [known, 'valued'] as [string, 'valued']),
@@ -2236,9 +2267,93 @@ function tarOption(name: string): 'keeps' | 'valued' | 'folder' | 'prints' | 'an
     ...TAR_ANYWHERE.map((known) => [known, 'anywhere'] as [string, 'anywhere']),
   ]
   const exact = kinds.find(([known]) => known === name)
-  if (exact) return exact[1]
+  if (exact) return { kind: exact[1], whole: exact[0] }
   const started = kinds.filter(([known]) => known.startsWith(name))
-  return name.length > 1 && started.length === 1 ? (started[0]?.[1] ?? 'anywhere') : 'anywhere'
+  const [only] = started
+  return name.length > 1 && started.length === 1 && only
+    ? { kind: only[1], whole: only[0] }
+    : { kind: 'anywhere', whole: '' }
+}
+
+/** The long options of tar whose value is a command that tar runs, like --to-command or --use-compress-program. */
+const TAR_RUNS = new Set(
+  'use-compress-program to-command info-script new-volume-script rsh-command rmt-command checkpoint-action'.split(' '),
+)
+
+/**
+ * The commands that options of a program run, like tar -I 'sh -c …' or --checkpoint-action=exec=…, rsync -e …,
+ * scp -S … or ssh -o ProxyCommand=…, as the re-review of ad28958 found tar -I free: each a line of sh of its own, `null`
+ * for one that Vecdo cannot read, like a value of a variable.
+ */
+function commandsOfOptions(program: string, args: string[]): string[] {
+  const commands: string[] = []
+  if (program === 'tar' || program === 'bsdtar') {
+    for (let n = 0; n < args.length; n++) {
+      const arg = args[n] ?? ''
+      const old = n === 0 && /^[a-zA-Z]+$/.test(arg)
+      if (old || /^-[a-zA-Z]/.test(arg)) {
+        // Letters with a value, which then is the rest of the word or the next one, like -I zstd or -Izstd; in the first
+        // word without -, like xIf, from the words after it in turn.
+        const letters = old ? arg : arg.slice(1)
+        let next = n + 1
+        for (let at = 0; at < letters.length; at++) {
+          const letter = letters[at] ?? ''
+          if (!'bCfFgHIKLNTVX'.includes(letter)) continue
+          const joined = old ? '' : letters.slice(at + 1)
+          const value = joined || args[next++]
+          if ('IF'.includes(letter)) commands.push(value ?? '')
+          if (!old) break
+        }
+        n = next - 1
+        continue
+      }
+      const [option = '', joined] = arg.split(/=(.*)/s, 2)
+      if (!option.startsWith('--') || option === '--') continue
+      const { kind, whole } = tarLong(option.slice(2))
+      if (!TAR_RUNS.has(whole)) {
+        // The value of one that takes it, like --file x.tar, is no option.
+        if ((kind === 'valued' || kind === 'folder') && joined === undefined) n++
+        continue
+      }
+      const value = joined ?? args[++n] ?? ''
+      // Only exec= of the actions of a checkpoint runs a command; the others print or wait.
+      if (whole === 'checkpoint-action') {
+        if (/^exec=/.test(value)) commands.push(value.slice('exec='.length))
+      } else commands.push(value)
+    }
+    return commands
+  }
+  const valueAt = (n: number, short: string) => {
+    const arg = args[n] ?? ''
+    return arg.length > short.length && !arg.startsWith('--') ? arg.slice(short.length) : (args[n + 1] ?? '')
+  }
+  // The program that copies through, like rsync -e 'ssh -p 2222': ssh itself, with the host and its command, which rsync
+  // adds, only by what its settings run; any other, like -e 'sh -c …', as a line.
+  const through = (value: string) => {
+    const [name = '', ...rest] = callsIn(value, 'sh')[0]?.words ?? []
+    if (/^(ssh|rsh|autossh)$/.test(programOf(name))) commands.push(...commandsOfOptions('ssh', rest))
+    else commands.push(value)
+  }
+  if (program === 'rsync') {
+    args.forEach((arg, n) => {
+      if (/^--rsh=/.test(arg)) through(arg.slice('--rsh='.length))
+      else if (arg === '--rsh' || /^-e/.test(arg)) through(valueAt(n, '-e'))
+    })
+  }
+  if (program === 'scp' || program === 'sftp') {
+    args.forEach((arg, n) => {
+      if (/^-S/.test(arg)) through(valueAt(n, '-S'))
+    })
+  }
+  if (program === 'ssh' || program === 'scp' || program === 'sftp') {
+    // Settings that run a command here, like -o ProxyCommand=…, -oLocalCommand=… or -o 'KnownHostsCommand …'.
+    args.forEach((arg, n) => {
+      const setting = /^-o./.test(arg) ? arg.slice(2) : arg === '-o' ? (args[n + 1] ?? '') : ''
+      const match = /^\s*(ProxyCommand|LocalCommand|KnownHostsCommand)\s*[=\s]\s*(.*)$/is.exec(setting)
+      if (match) commands.push(match[2] ?? '')
+    })
+  }
+  return commands
 }
 
 /**
@@ -2713,7 +2828,9 @@ function askGit<T>(key: string, ask: (wait: number) => T | undefined): T | undef
   const context = judging
   if (!context) return undefined
   if (context.git.has(key)) return context.git.get(key) as T | undefined
-  const wait = context.deadline - Date.now() - 250
+  // git works outside the engine, so only the clock counts for it, and only what is left of the budget of work.
+  const left = Math.min(context.started.clock + WAIT_MS - Date.now(), context.started.work + BUDGET_MS - worked())
+  const wait = left - 250
   if (wait < 100 || context.gitRuns >= 12) return undefined
   context.gitRuns++
   const answer = ask(wait)
@@ -4410,6 +4527,11 @@ const DELETING_RULES: Record<string, Rule> = {
   unlink: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
   srm: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
   shred: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
+  // Empties a file, like truncate -s 0 ~/Documents/x, without the size or the file of -s and -r.
+  truncate: (args, at) =>
+    deletesOutside(operands(args.filter((_arg, n) => !/^(-s|-r|--size|--reference)$/.test(args[n - 1] ?? ''))), at)
+      ? data('Empty files?')
+      : null,
   trash: (args, at) => (deletesOutside(operands(args), at) ? data('Move to the Trash?') : null),
   // PowerShell and cmd of Windows, whose program names come here in small letters.
   'remove-item': (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
@@ -4444,6 +4566,8 @@ const DELETING_RULES: Record<string, Rule> = {
       const forced = rest.some((arg) => /^-[a-zA-Z]*f/.test(arg) || arg === '--force')
       return forced && !has('-n', '--dry-run') && deletesOutside(['.'], at) ? data('Delete files?') : null
     }
+    // git rm deletes the files of the work tree too, unless --cached.
+    if (command === 'rm' && !has('--cached')) return deletesOutside(operands(rest), at) ? data('Delete files?') : null
     const discards =
       (command === 'reset' && has('--hard', '--merge')) ||
       (command === 'checkout' && has('--', '.', '-f', '--force')) ||
@@ -4451,14 +4575,28 @@ const DELETING_RULES: Record<string, Rule> = {
       (command === 'switch' && has('-f', '--force', '--discard-changes'))
     return discards && deletesOutside(['.'], at) ? data('Discard changes in a checkout outside the task?') : null
   },
-  find: (args, at) => {
-    const deletes = args.some(
-      (arg, n) =>
-        arg === '-delete' ||
-        (/^-(exec|execdir|ok|okdir)$/.test(arg) && /^(rm|rmdir|unlink|trash)$/.test(basename(args[n + 1] ?? ''))),
-    )
-    return deletes && deletesOutside(findRoots(args), at) ? data('Delete files?') : null
-  },
+  // What -exec runs is judged as a command of its own, see `findCommands`.
+  find: (args, at) => (args.includes('-delete') && deletesOutside(findRoots(args), at) ? data('Delete files?') : null),
+}
+
+/**
+ * What find runs for each file that it finds, after -exec, -execdir, -ok or -okdir up to ; or +, with the folders that
+ * it looks in for {}, like shred -u ~/Documents of find ~/Documents -exec shred -u {} \;, as the re-review of 65dbce5
+ * found only rm, rmdir, unlink and trash judged there (S-13).
+ */
+function findCommands(program: string, args: readonly string[]): string[] {
+  if (program !== 'find') return []
+  const roots = findRoots(args)
+  const commands: string[] = []
+  for (let n = 0; n < args.length; n++) {
+    if (!/^-(exec|execdir|ok|okdir)$/.test(args[n] ?? '')) continue
+    const end = args.findIndex((arg, at) => at > n && (arg === ';' || arg === '+'))
+    const words = args.slice(n + 1, end < 0 ? undefined : end)
+    const named = words.flatMap((word) => (word === '{}' ? roots : [word.replaceAll('{}', roots[0] ?? '.')]))
+    if (named.length > 0) commands.push(wordsShown(named))
+    n = end < 0 ? args.length : end
+  }
+  return commands
 }
 
 /**
