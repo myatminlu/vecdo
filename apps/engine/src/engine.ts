@@ -23,7 +23,16 @@ import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnosti
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { findPrograms, type Guard, hostGuard, keepClosed, keepData, keepPrivate, keepUnreadable } from './guard.ts'
+import {
+  findPrograms,
+  type Guard,
+  hostGuard,
+  keepClosed,
+  keepData,
+  keepLogins,
+  keepPrivate,
+  keepUnreadable,
+} from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { install } from './install.ts'
@@ -130,10 +139,14 @@ export async function startEngine(
   // that a process that a guard of this Vecdo started, and that still runs after an update made them, cannot read them.
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`, join(dataDir, 'seal.key'))
+  // Nor Vecdo's own database, with the chats and decisions of every project.
+  keepUnreadable(...['data.db', 'data.db-wal', 'data.db-shm'].map((name) => join(dataDir, name)))
   keepPrivate(join(dataDir, 'accounts'), join(dataDir, 'private'), join(dataDir, 'turn-keys'))
   // Nor the folders of the CLIs there that are only for their own turns, like those of Antigravity for each workspace,
   // with the login that agy writes in one when the guard closes the keychain.
   keepPrivate(...Object.values(adapters).flatMap((adapter) => adapter.privateFolders?.() ?? []))
+  // Nor the default logins of the CLIs outside the data, like ~/.codex/auth.json: only the agents of that login.
+  keepLogins(...Object.values(adapters).flatMap((adapter) => adapter.loginFiles?.() ?? []))
   // Nothing in the guard writes in the data folder but its own folders there, nor moves it (guard.ts).
   keepData(dataDir)
   // Nor makes or changes what the user's own CLIs would run later, like their settings with hooks, in a turn of any

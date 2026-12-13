@@ -1,0 +1,8 @@
+codex, no single quote inside: title = psql -h localhost -c "DROP TABLE x"
+codex, no single quote inside (approval before start): said = ["NOTICE"]
+codex, both quotes inside: title = psql -h localhost -c "DELETE FROM sessions WHERE user_id = 'u1'"
+codex, both quotes inside (approval before start): said = ["NOTICE"]
+antigravity, title is the command: said = ["NOTICE"]
+antigravity, title says what it does: said = ["NOTICE"]
+antigravity, title is the command: text = it ran | notices = ["Deletes data of a database on this computer, without asking: sqlite3 /"]
+antigravity, title says what it does: text = it ran | notices = ["Deletes data of a database on this computer, without asking: sqlite3 /"]

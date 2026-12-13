@@ -4,7 +4,12 @@ import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
 
 export type Question = Pick<Decision, 'title' | 'detail' | 'options' | 'multiple'>
-export type Permission = { allowed: true } | { allowed: false; message: string }
+/**
+ * Whether a command may run. `told`: what the chat says once it has run well, like data of a database on this computer
+ * that it deletes without a question, as the review of #167 asked: never before, so that a command that fails, or that
+ * the data guard blocks, claims nothing.
+ */
+export type Permission = { allowed: true; told?: string[] } | { allowed: false; message: string }
 
 /** The notice for a conversation that the CLI no longer has. */
 export const CONVERSATION_LOST =
@@ -75,9 +80,10 @@ export interface TurnInput {
   /**
    * To be called before every command the agent runs. Asks the user only when it matters. `about`: what the agent says
    * the command does, in its own words, which the user reads first. `shell`: the language of the command, sh unless the
-   * agent wrote PowerShell or cmd, as on Windows.
+   * agent wrote PowerShell or cmd, as on Windows. `tool`: the id of the tool that will run it, when the CLI gives one
+   * with its request, so that what is told goes with exactly that tool.
    */
-  permit(command: string, folder?: string, about?: string | null, shell?: Dialect): Promise<Permission>
+  permit(command: string, folder?: string, about?: string | null, shell?: Dialect, tool?: string): Promise<Permission>
   /** Keeps what the CLI said, word for word, for finding mistakes in an adapter. */
   log(line: string): void
 }
@@ -132,6 +138,12 @@ export interface CliServer {
 
 /** Everything specific to one CLI stays behind this interface. */
 export interface AgentAdapter {
+  /**
+   * The files of the CLI's default login outside the data of Vecdo, like ~/.codex/auth.json of the first login of Codex:
+   * nothing in the data guard reads them but the agents of that login, so that agents of other accounts and families
+   * cannot. A path may have `*` as in `Guard`.
+   */
+  loginFiles?(): string[]
   /** Where the CLI is installed, and its version. `null` when it is not installed. */
   detect?(): Promise<{ path: string; version: string | null } | null>
   /**

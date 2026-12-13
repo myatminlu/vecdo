@@ -1,0 +1,10 @@
+[exec] pnpm -r exec prisma migrate reset --force
+      -> ASK[data] Delete database data?
+[exec] pnpm --filter api exec prisma migrate reset --force
+      -> ASK[data] Delete database data?
+[exec] pnpm -r exec -- prisma migrate reset --force
+      -> ASK[data] Delete database data?
+[exec] yarn workspaces foreach -A exec prisma migrate reset --force
+      -> ASK[data] Delete database data?
+[exec] npm exec -w api -- prisma migrate reset --force
+      -> ASK[data] Delete database data?

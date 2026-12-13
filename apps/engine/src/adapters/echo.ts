@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -89,9 +90,13 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
             const choices = options.map((label) => ({ label, description: null }))
             text = `You said: ${await ask({ title, detail: null, options: choices, multiple: false })}`
           } else if (verb === 'run') {
-            // "run <command> — <what it does>", like the words of a real agent about its command.
+            // "run <command> — <what it does>", like the words of a real agent about its command. Like a CLI, it says
+            // that the command starts, asks, and says how it ended.
             const [command = '', about = null] = rest.split(' — ')
-            const permission = await permit(command, undefined, about)
+            const id = randomUUID()
+            yield { type: 'tool.started' as const, id, kind: 'command' as const, title: command }
+            const permission = await permit(command, undefined, about, 'sh', id)
+            yield { type: 'tool.finished' as const, id, ok: permission.allowed }
             text = permission.allowed ? `I would run it now: ${command}` : permission.message
           } else if (verb === 'tool' || verb === 'tools') {
             text = await useHub(hub, verb === 'tools' ? null : rest, abort.signal)
