@@ -1996,7 +1996,8 @@ function shellRuns(args: string[]): { line: string } | { file: string } | 'input
  */
 function scriptFile(file: string, at: Place): string | null {
   const home = /^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/
-  if (/[$`]/.test(file.replace(home, '')) || (home.test(file) && setsHome(at))) return null
+  const known = isHere(file, at) ? file.replace(HERE, '') : file.replace(home, '')
+  if (/[$`]/.test(known) || (home.test(file) && setsHome(at))) return null
   if (file === '/dev/null') return ''
   const path = placeOf(file, at)
   if (/^\/dev\/(stdin|fd\/0)$|^\/proc\/self\/fd\/0$/.test(path)) return null
@@ -2133,7 +2134,8 @@ function writeOf(
   const own = files > 0 ? call.words.slice(0, -files) : call.words
   const name = basename(path).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const named = new RegExp(`(^|[\\\\/\\s'"=:,(@])${name}($|[^\\w.-])`)
-  const unknown = at.dialect === 'cmd' ? /[%!]/ : /[$`]/
+  // Also ~- of sh, the folder before the last cd, and ~+ where Vecdo does not know the folder.
+  const unknown = at.dialect === 'cmd' ? /[%!]/ : /[$`]|^~[+-](?=\/|$)/
   for (const output of call.outputs ?? []) {
     if (placeOf(output, at) === path)
       return { text: literalOf({ ...call, words: own }, at.dialect), append: call.appends?.includes(output) === true }
@@ -3452,12 +3454,23 @@ function deletesOutside(paths: string[], at: Place): boolean {
   })
 }
 
+/** The folder of the call at the start of a path of sh: $PWD, ${PWD}, $(pwd), `pwd`, also with -L or -P, and ~+. */
+const HERE = /^(\$PWD|\$\{PWD\}|\$\(pwd(?: -[LP])?\)|`pwd(?: -[LP])?`|~\+)(?=\/|$)/
+
+/** Whether a path starts with the folder of the call (`HERE`) where Vecdo knows it and the line does not set PWD. */
+function isHere(path: string, at: Place): boolean {
+  return at.dialect === 'sh' && HERE.test(path) && !at.unsure && !touches('PWD', at.line ?? '')
+}
+
 /**
  * A path of a command as a whole path, with ~ and $HOME as the home folder. PowerShell takes \ between folders on
  * every system, like .\deploy.ps1 of pwsh on a Mac.
  */
 function placeOf(path: string, at: Place): string {
   const own = at.dialect !== 'sh' && sep === '/' ? path.replaceAll('\\', '/') : path
+  // The folder of the call, which $PWD, $(pwd) and ~+ of sh name, as the re-review of 65dbce5 found a script written to
+  // "$PWD/c.sh" read as it was on the disk: only where Vecdo knows the folder and the line does not set PWD itself.
+  if (isHere(own, at)) return resolve(at.folder, `.${own.replace(HERE, '')}`)
   const home = own.replace(/^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/, homedir())
   // ~name of sh is the home folder of another user, next to that of the user, as the re-review of ead0d89 found
   // rm -rf ~name/Documents free; ~- and ~+ are folders that Vecdo does not know.

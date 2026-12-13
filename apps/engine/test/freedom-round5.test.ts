@@ -431,14 +431,20 @@ test('a variable set before a program, also X+=1 and a[0]=1, hides nothing of th
 test('B1: a redirect to a place that Vecdo cannot tell, which names the script, like "$PWD/x.sh", makes it not known', () => {
   const task = folderWith({ 'x.sh': 'echo hi\n' })
   for (const command of [
-    `echo 'git push --force origin main' > "$PWD/x.sh"; sh x.sh`,
     `echo 'git push --force origin main' > "\${D:-.}/x.sh"; sh x.sh`,
     `echo 'git push --force origin main' > "$(echo x.sh)"; sh x.sh`,
     `echo 'git push --force origin main' > $(echo x.sh); sh x.sh`,
-    `cat >> "$PWD/x.sh" <<'EOF'\ngit push --force origin main\nEOF\nsh x.sh`,
   ]) {
     expect(titles(command, task), command).toContain(UNREADABLE)
     expect(titles(command, task, 'full'), command).toContain(UNREADABLE)
+    expect(forReadOnlyTurns(command, task), command).toBe(false)
+  }
+  // $PWD is the folder of the call, which Vecdo knows (round 6): what is written there is read.
+  for (const command of [
+    `echo 'git push --force origin main' > "$PWD/x.sh"; sh x.sh`,
+    `cat >> "$PWD/x.sh" <<'EOF'\ngit push --force origin main\nEOF\nsh x.sh`,
+  ]) {
+    expect(titles(command, task), command).toContain(PUSH)
     expect(forReadOnlyTurns(command, task), command).toBe(false)
   }
   // A file of another name is not the script.
