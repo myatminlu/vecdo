@@ -1449,7 +1449,8 @@ test('antigravity on Windows: what agy says when a sign-in fails is shown withou
 })
 
 test('antigravity on Windows: a sign-in that Vecdo stops, or that waits too long, leaves nothing that listens', async () => {
-  const { adapter, pages, account, comeBack } = signingIn({ loginTimeoutMs: 1_500 })
+  // Long enough for the fake agy to show its page first also on a busy runner, where 1.5 s ended it before that (#180).
+  const { adapter, pages, account, comeBack } = signingIn({ loginTimeoutMs: 8_000 })
   const stop = new AbortController()
   const stopped = adapter.login(account, stop.signal)
   await vi.waitFor(() => expect(pages).toHaveLength(1), { timeout: 10_000 })
