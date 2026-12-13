@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync
 import { userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterAll, afterEach, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, test as anyTest, expect, vi } from 'vitest'
 
 // R6-1, R6-2, S6-2 and S6-3 of the re-review of ad28958: a file that sets up a shell, like ~/.zshrc, counts without
 // reading it only with what it runs in its turn, and a name that the line builds keeps it from counting. The home folder
@@ -34,6 +34,10 @@ afterAll(() => {
 afterEach(() => {
   setupFiles.changedByTurn = () => false
 })
+
+// Windows reads every file that sets up a shell, as a program may set the time of a file there (`setupFiles.byTime`
+// is off): what such a file runs in its turn counts only on macOS and Linux.
+const test = anyTest.skipIf(process.platform === 'win32')
 
 const PUSHING = 'git push --force origin main'
 const PUSH = 'Push and overwrite what is on the server?'
@@ -318,4 +322,14 @@ test('R6-2: a name that the line builds keeps a file that sets up a shell from c
     `HOME=${other} source ~/.zshrc`,
   ])
   free(['. "$NVM_DIR/nvm.sh" && nvm use 20', 'eval "$(pyenv init -)"', 'source ~/.zshrc'])
+})
+
+test('S3: a glob of many stars in a file that sets up a shell is matched in time', () => {
+  const name = `${'x'.repeat(40)}.zsh`
+  home({ ...USUAL, '.zshrc': `source ~/.zsh/${'*x'.repeat(24)}z\nsource ~/.zsh/*.zsh\n`, [`.zsh/${name}`]: '' })
+  const started = performance.now()
+  free(['source ~/.zshrc'])
+  expect(performance.now() - started).toBeLessThan(2_000)
+  plant(`.zsh/${name}`)
+  asks(['source ~/.zshrc'], PUSH)
 })

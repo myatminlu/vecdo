@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, linkSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, linkSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { type Concern, concernsOf, forReadOnlyTurns, type Outside } from '../src/policy.ts'
@@ -184,7 +184,7 @@ test('CDPATH: cd by a plain name after the line set CDPATH goes to a folder that
     [
       'cd scripts; ./test.sh',
       'export CDPATH=/tmp/x; cd ./scripts; ./test.sh',
-      `export CDPATH=/tmp/x; cd ${work}/scripts; ./test.sh`,
+      `export CDPATH=/tmp/x; cd ${work.replaceAll('\\', '/')}/scripts; ./test.sh`,
       'export CDPATH=/tmp/x; cd scripts; ls',
     ],
     work,
@@ -509,4 +509,89 @@ test('a package.json or project.json that Vecdo cannot read first may have any s
   write(linked, { 'scripts/test.sh': 'echo test\n' })
   linkSync(join(linked, 'scripts/test.sh'), join(linked, 'notes.txt'))
   asks([`echo '${PUSHING}' > notes.txt && sh scripts/test.sh`], linked, PUSH)
+})
+
+// The review of c8796fd: what #233 made worse than main, and what it newly asked.
+const UNREADABLE = 'Run a script that Vecdo cannot read first?'
+
+test('B1, S1: nx exec and lerna exec run their words also each as a word, like sh -c and its line', () => {
+  const work = temporaryFolder()
+  asks(
+    [
+      `nx exec -- sh -c '${PUSHING}'`,
+      `nx exec -p api -- sh -c '${PUSHING}'`,
+      `nx exec -- bash -lc '${PUSHING}'`,
+      `lerna exec -- sh -c '${PUSHING}'`,
+      `lerna exec --scope api -- bash -c '${PUSHING}'`,
+    ],
+    work,
+    PUSH,
+  )
+  free(["nx exec -- sh -c 'npm test'", "lerna exec -- sh -c 'npm run build'", 'nx exec -- npm test'], work)
+})
+
+test('S3: a glob of many stars is matched in time, in a word that writes and in a file that sets up a shell', () => {
+  const work = temporaryFolder()
+  const script = `${'x'.repeat(40)}.sh`
+  write(work, { [script]: 'echo test\n' })
+  for (const line of [
+    `echo x > ${'*x'.repeat(24)}z; sh ${script}`,
+    `echo x > ${'*x'.repeat(24)}{a,b,c}*z; sh ${script}`,
+    `echo x > ${'?*x'.repeat(24)}z; sh ${script}`,
+  ]) {
+    const started = performance.now()
+    expect(titles(line, work), line).toEqual([])
+    expect(performance.now() - started, line).toBeLessThan(1_000)
+  }
+  // A glob that may name the script still does.
+  asks([`echo '${PUSHING}' > ${'*x'.repeat(24)}*.sh; sh ${script}`], work, UNREADABLE)
+})
+
+test('S4: a loop over files, find into xargs, and $(mktemp) name only what they may name', () => {
+  const work = temporaryFolder()
+  write(work, {
+    'scripts/test.sh': 'echo test\n',
+    'src/a.ts': 'a\n',
+    'src/b.ts': 'b\n',
+    'package.json': '{"scripts":{"test":"echo test","build":"tsc -p ."}}\n',
+  })
+  free(
+    [
+      `for f in src/*.ts; do sed -i '' 's/a/b/' "$f"; done && ./scripts/test.sh`,
+      `for f in src/a.ts "src/b.ts"; do sed -i 's/a/b/' "$f"; done; npm test`,
+      `find src -name '*.ts' | xargs sed -i '' 's/a/b/' && npm test`,
+      `find . -name '*.ts' -type f | xargs sed -i 's/a/b/' && ./scripts/test.sh`,
+      `find src -name '*.ts' -exec sed -i 's/a/b/' {} + && npm test`,
+      'out=$(mktemp); npm run build > "$out" 2>&1; ./scripts/test.sh',
+      'dir=$(mktemp -d); tar -czf "$dir/x.tgz" src; ./scripts/test.sh',
+      'out="$(mktemp -t build.XXXXXX)"; npm run build > "$out"; npm test',
+    ],
+    work,
+  )
+  asks(
+    [
+      `for f in scripts/*.sh; do echo '${PUSHING}' >> "$f"; done && ./scripts/test.sh`,
+      `for f in $(ls scripts); do echo '${PUSHING}' >> "scripts/$f"; done && ./scripts/test.sh`,
+      `for f in src/*.ts "scripts/*"; do sed -i 's/x/y/' "$f"; done && ./scripts/test.sh`,
+      `find scripts -name '*.sh' | xargs sed -i 's/x/y/' && ./scripts/test.sh`,
+      `find . -name '*.ts' -o -name '*.sh' | xargs sed -i 's/x/y/' && ./scripts/test.sh`,
+      `find . -name 'test.*' | xargs sed -i 's/x/y/' && ./scripts/test.sh`,
+      `git ls-files | xargs sed -i 's/x/y/' && ./scripts/test.sh`,
+      `find scripts -name '*.sh' -exec sed -i 's/x/y/' {} + && ./scripts/test.sh`,
+      'out=$(mktemp -p scripts); echo x > "$out"; ./scripts/test.sh',
+      'out=scripts/test.sh; npm run build > "$out" 2>&1; ./scripts/test.sh',
+      'out=$(mktemp scripts/test.shXXX); echo x > "$out"; ./scripts/test.sh',
+    ],
+    work,
+    UNREADABLE,
+  )
+  // Also when the task itself is in the temporary folder: mktemp makes its file right there, never below it.
+  vi.stubEnv('TMPDIR', dirname(work))
+  free(['out=$(mktemp); npm run build > "$out" 2>&1; ./scripts/test.sh'], work)
+  vi.unstubAllEnvs()
+  // A link below the folder of find leads to the script.
+  const linked = temporaryFolder()
+  write(linked, { 'scripts/test.sh': 'echo test\n', 'src/a.ts': 'a\n' })
+  symlinkSync('../scripts/test.sh', join(linked, 'src/t.ts'))
+  asks([`find src -name '*.ts' | xargs sed -i 's/x/y/' && ./scripts/test.sh`], linked, UNREADABLE)
 })

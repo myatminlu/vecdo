@@ -502,9 +502,10 @@ function placedIn(calls: Call[], start: Place): Placed[] {
     // cd without a folder goes home, as the re-review of the freedom fixes found.
     if (CHANGES_FOLDER.has(at.dialect === 'sh' ? program : program.toLowerCase())) {
       // A name without / . or .. first goes to a folder of CDPATH where it has one, as the re-review of ad28958 found
-      // export CDPATH=/tmp/x; cd scripts; ./test.sh run /tmp/x/scripts/test.sh: a folder that Vecdo cannot tell.
-      const searched =
-        at.dialect === 'sh' && target !== undefined && !/^([/~]|\.\.?(\/|$))/.test(target) && hasCdPath(at)
+      // export CDPATH=/tmp/x; cd scripts; ./test.sh run /tmp/x/scripts/test.sh: a folder that Vecdo cannot tell. Not a
+      // whole path with a drive on Windows, like C:/work of Git Bash, which is not searched either.
+      const whole = /^([/~]|\.\.?(\/|$))/.test(target ?? '') || (sep === '\\' && /^[A-Za-z]:[\\/]/.test(target ?? ''))
+      const searched = at.dialect === 'sh' && target !== undefined && !whole && hasCdPath(at)
       at = searched ? { ...at, unsure: true } : inFolder(at, target ?? '~')
     }
     return placed
@@ -922,11 +923,18 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
     tasks === null
       ? []
       : tasks.exec !== undefined
-        ? execFolders(at.folder, tasks.filters).flatMap(({ folder, doubt }) =>
-            (tasks.exec ?? []).flatMap((line) =>
-              concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || at.doubtful),
-            ),
-          )
+        ? execFolders(at.folder, tasks.filters).flatMap(({ folder, doubt }) => {
+            // Each concern once, which more than one way to read the words may find.
+            const seen = new Set<string>()
+            return (tasks.exec ?? [])
+              .flatMap((line) =>
+                concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || at.doubtful),
+              )
+              .filter((concern) => {
+                const key = `${concern.category}\0${concern.title}\0${concern.told ?? ''}`
+                return !seen.has(key) && seen.add(key) !== undefined
+              })
+          })
         : tasksIn(at.folder, tasks.names, tasks.filters).flatMap(({ folder, line, doubt }) =>
             line === null
               ? [{ ...data(UNREADABLE), rule: wordsShown(words) }]
@@ -1594,6 +1602,16 @@ function execFolders(folder: string, filters: string[]): { folder: string; doubt
   return found.length > 0 ? found : [{ folder, doubt: true }]
 }
 
+/** Whether a word is the same word however sh reads it, in quotes or not, like prisma or --scope=api. */
+function plainWord(word: string): boolean {
+  return /^[\w@%+=:,./-]+$/.test(word)
+}
+
+/** A word as sh reads it back as that one word, like 'it'\''s'. */
+function quoted(word: string): string {
+  return `'${word.replaceAll("'", "'\\''")}'`
+}
+
 /** The scripts and the packages that turbo, nx or lerna run, like turbo run db:reset --filter=api. `null` for others. */
 function tasksOf(program: string, args: string[]): { names: string[]; filters: string[]; exec?: string[] } | null {
   if (!['turbo', 'nx', 'lerna'].includes(program)) return null
@@ -1615,16 +1633,31 @@ function tasksOf(program: string, args: string[]): { names: string[]; filters: s
     // lerna exec -- 'prisma migrate reset --force' free (S-12): one word may hold a whole line.
     const after = args.slice(args.indexOf('exec') + 1)
     const dashes = after.indexOf('--')
+    // And as words, each a word of its own, as the review of c8796fd found lerna exec -- sh -c '…' free that way (S1).
     const ways = dashes >= 0 ? [after.slice(dashes + 1)] : programStarts(after, LERNA_VALUED, LERNA_SWITCHES)
-    const lines = ways.flatMap((words) => (words.length > 0 ? [words.join(' ')] : []))
+    const lines = ways.flatMap((words) =>
+      words.length === 0
+        ? []
+        : words.every(plainWord)
+          ? [words.join(' ')]
+          : [words.join(' '), words.map(quoted).join(' ')],
+    )
     return lines.length === 0 ? null : { names: [], filters: values('--scope'), exec: lines }
   }
   if (program === 'nx' && plain[0] === 'exec') {
-    // nx exec runs a command in each project like lerna exec, in a shell too (S-12).
+    // nx exec runs a command in each project like lerna exec, in a shell too (S-12): each word in double quotes, as
+    // "sh" "-c" "…", where $ and ` still count, as the review of c8796fd found nx exec -- sh -c '…' free when its words
+    // were joined (B1). And joined, like older versions.
     const after = args.slice(args.indexOf('exec') + 1)
     const dashes = after.indexOf('--')
     const ways = dashes >= 0 ? [after.slice(dashes + 1)] : programStarts(after, NX_EXEC_VALUED, new Set())
-    const lines = ways.flatMap((words) => (words.length > 0 ? [words.join(' ')] : []))
+    const lines = ways.flatMap((words) =>
+      words.length === 0
+        ? []
+        : words.every(plainWord)
+          ? [words.join(' ')]
+          : [words.map((word) => `"${word}"`).join(' '), words.join(' ')],
+    )
     return lines.length === 0 ? null : { names: [], filters: values('-p', '--projects'), exec: lines }
   }
   if (program === 'lerna') return args.includes('run') ? { names: plain, filters: values('--scope') } : null
@@ -2526,29 +2559,21 @@ function setupMatches(name: string): string[] | null {
   if (special < 0) return [name]
   const folder = name.slice(0, name.lastIndexOf('/', special)) || '/'
   if (folder === '/' || isInside(homedir(), folder) || folder.split('/').length < 3) return null
-  const source = name
+  // By the globs of sh, in time linear in the name, not by a regular expression, which *x*x*x… stalls (S3).
+  const parts = name
     .slice(folder.length)
     .split(/([*?\uE000\uE001]|\[[^\]/]*\])/)
     .map((part) =>
       part === TOLD_NOT.any
-        ? '.*'
+        ? { glob: ANY }
         : part === TOLD_NOT.part || part === '*'
-          ? '[^/]*'
-          : part === '?'
-            ? '[^/]'
-            : /^\[[^\]]+\]$/.test(part)
-              ? part
-              : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+          ? { glob: '*' }
+          : part === '?' || /^\[[^\]]+\]$/.test(part)
+            ? { glob: part }
+            : { literal: part },
     )
-    .join('')
-  let pattern: RegExp
-  try {
-    pattern = new RegExp(`^${source}$`)
-  } catch {
-    return null
-  }
   const found = toolFiles(folder, name.includes(TOLD_NOT.any) ? 6 : name.slice(folder.length).split('/').length - 1)
-  return found === null ? null : found.files.filter((file) => pattern.test(file.slice(folder.length)))
+  return found === null ? null : found.files.filter((file) => globMatches(parts, file.slice(folder.length), false))
 }
 
 /**
@@ -3826,9 +3851,9 @@ const UNKNOWN_VARIABLES =
 
 /**
  * The values that a variable of sh may have in a word of a call, as the re-review of ad28958 asked (R6-4): those that
- * the line gives it, like n of n=c, and before them that of the environment of the engine, which no turn sets. `null`
- * when Vecdo cannot tell, like after read n or for n in …, where a line judged with it touches it, or in a line that
- * builds names (`buildsNames`).
+ * the line, and the lines judged with it, give it, like n of n=c or the words of for n in …, and that of the environment
+ * of the engine, which no turn sets. `null` when Vecdo cannot tell, like after read n, or in a line that builds names
+ * (`buildsNames`).
  */
 function valuesFor(name: string, at: Place): string[] | null {
   const line = at.line ?? ''
@@ -3836,10 +3861,72 @@ function valuesFor(name: string, at: Place): string[] | null {
   if (!/^[A-Za-z_]\w*$/.test(name) || UNKNOWN_VARIABLES.test(name) || lines.some(buildsNames)) return null
   if (name === 'HOME') return setsHome(at) ? null : [homedir()]
   if (name === 'PWD') return at.unsure || touches('PWD', line) ? null : [at.folder]
-  if (setsOtherwise(name, line) || lines.some((other) => other !== line && touches(name, other))) return null
-  const values = valuesOf(name, line)
+  // A loop over words, like for f in src/*.ts, gives the variable each of them, globs and all, as the review of
+  // c8796fd found sed -i "$f" in such a loop asked of every script (S4).
+  const loops = lines.map((each) => forLists(name, each))
+  if (loops.some((each) => each === null)) return null
+  // Of the lines judged with it too, like out=… before npm run build > "$out", whose > goes to the calls of the script,
+  // as the review of c8796fd found: each sets it only so, or Vecdo cannot tell it.
+  if (lines.some((each) => setsOtherwise(name, each.replace(forLoopsOf(name), ' ')))) return null
+  const values = [
+    ...lines.flatMap((each) => valuesOf(name, each)).flatMap((value) => madeTemporary(value) ?? [value]),
+    ...loops.flatMap((each) => each ?? []),
+  ]
   if (values.some((value) => /[$`]/.test(value))) return null
   return [...new Set([...values, process.env[name] ?? ''])]
+}
+
+/**
+ * The places that $(mktemp) may print, a new file or folder in a temporary folder, with * for its new name, as the
+ * review of c8796fd found out=$(mktemp); … > "$out" asked of every script (S4): in $TMPDIR or /tmp, in the folder of -p
+ * or --tmpdir, or in that of a whole template. `undefined` for any other value, and for one that Vecdo cannot place.
+ */
+function madeTemporary(value: string): string[] | undefined {
+  const call = /^\$\(\s*mktemp((?:\s+[^\s$`;|&()<>'"\\]+)*)\s*\)$/.exec(value.trim())
+  if (!call) return undefined
+  const words = (call[1] ?? '').trim().split(/\s+/).filter(Boolean)
+  let folder: string | undefined
+  let template: string | undefined
+  let inTemporary = false
+  for (let n = 0; n < words.length; n++) {
+    const word = words[n] ?? ''
+    if (word === '-p') folder = words[++n]
+    else if (word.startsWith('--tmpdir=')) folder = word.slice('--tmpdir='.length)
+    else if (word === '-t' || word === '--tmpdir') inTemporary = true
+    else if (/^-[dqu]+$|^--(directory|quiet|dry-run|suffix=.*)$/.test(word)) continue
+    else if (word.startsWith('-') || template !== undefined) return undefined
+    else template = word
+  }
+  // Right in that folder, never below it, where a task may be.
+  const name = `${template === undefined ? 'tmp.' : basename(template).replace(/X+$/, '')}*`
+  if (folder !== undefined) return isAbsolute(folder) ? [join(folder, name)] : undefined
+  if (template?.includes('/')) return isAbsolute(template) ? [join(dirname(template), name)] : undefined
+  if (template !== undefined && !inTemporary) return undefined
+  return [...new Set([process.env.TMPDIR ?? '/tmp', '/tmp'])].map((place) => join(place, name))
+}
+
+/**
+ * The headers of loops over words of a variable, like for f in a b; do: without parts that may take the same letters,
+ * which would make a long line slow.
+ */
+function forLoopsOf(name: string): RegExp {
+  return new RegExp(`(?:^|[\\s;&|(])for[ \\t]+${name}[ \\t]+in(?=[ \\t])([^;\\n]*)[;\\n][ \\t\\n]*do(?=[\\s;]|$)`, 'g')
+}
+
+/**
+ * The words of the loops of a line over a variable, like src/*.ts of for f in src/*.ts; do, with their globs; `null`
+ * when one of them is a word that Vecdo cannot read so, like "*.ts" in quotes or $(ls).
+ */
+function forLists(name: string, line: string): string[] | null {
+  const words: string[] = []
+  for (const [, list = ''] of line.matchAll(forLoopsOf(name))) {
+    for (const [word = ''] of list.matchAll(/(?:'[^']*'|"[^"]*"|[^\s'"])+/g)) {
+      const quoted = [...word.matchAll(/'([^']*)'|"([^"]*)"/g)].map(([, one, other]) => one ?? other ?? '')
+      if (/[$`\\]/.test(word) || quoted.some((part) => /[*?[{]/.test(part))) return null
+      words.push(word.replace(/'([^']*)'|"([^"]*)"/g, '$1$2'))
+    }
+  }
+  return words
 }
 
 /** A part of a word that Vecdo cannot read, in `templatesOf`. */
@@ -3931,34 +4018,68 @@ function braceEnd(text: string, start: number): number {
   return -1
 }
 
-/** The separators of folders in paths of this system, for a class of a regular expression. */
-const SEPARATORS = sep === '\\' ? '\\\\/' : '/'
+/** A step of `globMatches`: a letter that a test takes, a fork to several steps, a jump, or the end. */
+type GlobStep =
+  | { kind: 'letter'; test: (letter: string) => boolean }
+  | { kind: 'fork'; to: number[] }
+  | { kind: 'jump'; to: number }
+  | { kind: 'end' }
 
-/** A part of a word after `templatesOf` as a regular expression: its globs and braces as sh expands them. */
-function globSource(text: string): string {
-  let source = ''
+/** Whether a letter separates folders in paths of this system. */
+function isSeparator(letter: string | undefined): boolean {
+  return letter === '/' || (sep === '\\' && letter === '\\')
+}
+
+/** Steps that take any number of letters that `test` takes, like * of sh. */
+function globLoop(steps: GlobStep[], test: (letter: string) => boolean): void {
+  const at = steps.length
+  steps.push({ kind: 'fork', to: [at + 1, at + 3] }, { kind: 'letter', test }, { kind: 'jump', to: at })
+}
+
+/** The test of a class of sh, like [a-z] or [!.], by the text between its brackets. */
+function globClass(inside: string): (letter: string) => boolean {
+  const not = /^[!^]/.test(inside)
+  const body = not ? inside.slice(1) : inside
+  const ranges: [string, string][] = []
+  for (let n = 0; n < body.length; n++) {
+    const from = body[n] ?? ''
+    if (body[n + 1] === '-' && n + 2 < body.length) {
+      ranges.push([from, body[n + 2] ?? ''])
+      n += 2
+    } else ranges.push([from, from])
+  }
+  return (letter) => ranges.some(([from, to]) => letter >= from && letter <= to) !== not
+}
+
+/**
+ * The steps of a part of a word after `templatesOf`: its globs and braces as sh expands them, and `ANY` for text that
+ * Vecdo cannot read, which may be anything.
+ */
+function globSteps(text: string, steps: GlobStep[], fold: boolean): void {
+  const letter = (char: string) => {
+    const own = fold ? char.toLowerCase() : char
+    steps.push({ kind: 'letter', test: (other) => other === own })
+  }
   for (let n = 0; n < text.length; n++) {
     const char = text[n] ?? ''
-    if (char === ANY) source += '.*'
+    if (char === ANY) globLoop(steps, () => true)
     else if (char === '*') {
-      if (text[n + 1] === '*') n++
-      source += text[n] === '*' && text[n - 1] === '*' ? '.*' : `[^${SEPARATORS}]*`
-    } else if (char === '?') source += `[^${SEPARATORS}]`
+      const deep = text[n + 1] === '*'
+      while (text[n + 1] === '*') n++
+      globLoop(steps, deep ? () => true : (other) => !isSeparator(other))
+    } else if (char === '?') steps.push({ kind: 'letter', test: (other) => !isSeparator(other) })
     else if (char === '[') {
       const end = text.indexOf(']', n + 2)
-      if (end < 0) source += '\\['
+      if (end < 0) letter('[')
       else {
-        const inside = text
-          .slice(n + 1, end)
-          .replace(/^[!^]/, '^')
-          .replace(/[\\\]]/g, '\\$&')
-        source += `[${inside}]`
+        const inside = text.slice(n + 1, end)
+        steps.push({ kind: 'letter', test: globClass(fold ? inside.toLowerCase() : inside) })
         n = end
       }
     } else if (char === '{') {
       const end = braceEnd(text, n)
       if (end < 0) {
-        source += '\\{'
+        letter('{')
         continue
       }
       const inside = text.slice(n + 1, end - 1)
@@ -3974,14 +4095,80 @@ function globSource(text: string): string {
         }
       }
       parts.push(inside.slice(from))
-      if (parts.length > 1) source += `(?:${parts.map(globSource).join('|')})`
-      else if (inside.includes('..')) source += '.*'
-      else source += `\\{${globSource(inside)}\\}`
+      if (parts.length > 1) {
+        const fork: { kind: 'fork'; to: number[] } = { kind: 'fork', to: [] }
+        steps.push(fork)
+        const jumps: { kind: 'jump'; to: number }[] = []
+        for (const part of parts) {
+          fork.to.push(steps.length)
+          globSteps(part, steps, fold)
+          const jump = { kind: 'jump' as const, to: -1 }
+          steps.push(jump)
+          jumps.push(jump)
+        }
+        for (const jump of jumps) jump.to = steps.length
+      } else if (inside.includes('..')) globLoop(steps, () => true)
+      else {
+        letter('{')
+        globSteps(inside, steps, fold)
+        letter('}')
+      }
       n = end - 1
-    } else if (char === '/' || (char === '\\' && sep === '\\')) source += `[${SEPARATORS}]`
-    else source += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    } else if (isSeparator(char)) steps.push({ kind: 'letter', test: isSeparator })
+    else letter(char)
   }
-  return source
+}
+
+/**
+ * Whether a path is what a glob may name: text that is what it says (`literal`), then the globs of sh, without
+ * capitals where `fold` holds, and with `holds` also a folder that holds the path. In time linear in the path and the
+ * glob, as the review of c8796fd found a regular expression of *x*x*x… stall the engine for minutes (S3).
+ */
+function globMatches(
+  parts: readonly ({ literal: string } | { glob: string })[],
+  path: string,
+  fold: boolean,
+  holds = false,
+): boolean {
+  const steps: GlobStep[] = []
+  for (const part of parts) {
+    if ('glob' in part) globSteps(part.glob, steps, fold)
+    else {
+      for (const char of fold ? part.literal.normalize('NFC').toLowerCase() : part.literal)
+        steps.push({ kind: 'letter', test: (other) => other === char })
+    }
+  }
+  steps.push({ kind: 'end' })
+  const closure = (from: Iterable<number>) => {
+    const found = new Set<number>()
+    const todo = [...from]
+    while (todo.length > 0) {
+      const at = todo.pop() ?? 0
+      if (found.has(at)) continue
+      found.add(at)
+      const step = steps[at]
+      if (step?.kind === 'fork') todo.push(...step.to)
+      else if (step?.kind === 'jump') todo.push(step.to)
+    }
+    return found
+  }
+  const text = [...(fold ? path.normalize('NFC').toLowerCase() : path)]
+  let current = closure([0])
+  for (let at = 0; at <= text.length; at++) {
+    for (const index of current) {
+      if (steps[index]?.kind === 'end' && (at === text.length || (holds && isSeparator(text[at])))) return true
+    }
+    if (at === text.length) return false
+    const letter = text[at] ?? ''
+    const next: number[] = []
+    for (const index of current) {
+      const step = steps[index]
+      if (step?.kind === 'letter' && step.test(letter)) next.push(index + 1)
+    }
+    if (next.length === 0) return false
+    current = closure(next)
+  }
+  return false
 }
 
 /**
@@ -4003,8 +4190,8 @@ function mayName(word: string, path: string, at: Place, holds = false): boolean 
       if (same(place) || (holds && (path.startsWith(`${place}${sep}`) || isInside(path, place)))) return true
       continue
     }
-    let source: string
-    if (first === 0 && template[0] === ANY) source = globSource(template)
+    let parts: ({ literal: string } | { glob: string })[]
+    if (first === 0 && template[0] === ANY) parts = [{ glob: template }]
     else {
       const literal = template.slice(0, first)
       const cut = Math.max(
@@ -4013,14 +4200,9 @@ function mayName(word: string, path: string, at: Place, holds = false): boolean 
       )
       if (at.unsure && !isAbsolute(literal) && !literal.startsWith('~')) return true
       const base = cut >= 0 ? placeOf(literal.slice(0, cut + 1), at) : at.folder
-      const start = base.endsWith(sep) ? base : `${base}${sep}`
-      source = `${start.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${globSource(template.slice(cut + 1))}`
+      parts = [{ literal: base.endsWith(sep) ? base : `${base}${sep}` }, { glob: template.slice(cut + 1) }]
     }
-    try {
-      if (new RegExp(`^${source}${holds ? `(?:[${SEPARATORS}]|$)` : '$'}`, flags).test(path)) return true
-    } catch {
-      return true
-    }
+    if (globMatches(parts, path, flags !== '', holds)) return true
   }
   return false
 }
@@ -4173,12 +4355,22 @@ function writeOf(
   if (program === 'eval' && printsSetup(args.join(' ').trim(), at.line ?? '')) return undefined
   // One that gets its names from its input, through xargs, or that find runs with them, like xargs sed -i or
   // find … -exec sed -i {} +, or parallel: they may be the script, as the re-review of ad28958 found (R6-4).
-  if (own.slice(0, own.length - args.length - 1).some((word) => programOf(word) === 'xargs'))
-    return { text: null, append: false }
+  // Not when the names come from find, through a pipe or its own -exec, whose folders and names cannot be the file, as
+  // the review of c8796fd found find src -name '*.ts' | xargs sed -i asked of package.json (S4).
+  const before = own.slice(0, own.length - args.length - 1)
+  if (before.some((word) => programOf(word) === 'xargs')) {
+    const producer = call.piped === true ? call.producer : undefined
+    const fromFind =
+      producer !== undefined &&
+      nameOfProgram(producer.words[0] ?? '', at.dialect) === 'find' &&
+      !before.some((word) => /^(-a|--arg-file)/.test(word))
+    if (!fromFind || findMayName(producer.words.slice(1), path, at)) return { text: null, append: false }
+  }
   if (program === 'parallel') return { text: null, append: false }
   if (program === 'find') {
     const runs = args.flatMap((arg, index) => (/^-(exec|execdir|ok|okdir)$/.test(arg) ? [args[index + 1] ?? ''] : []))
-    if (runs.some((ran) => !KEEPS_FILES.has(nameOfProgram(ran, at.dialect)))) return { text: null, append: false }
+    if (runs.some((ran) => !KEEPS_FILES.has(nameOfProgram(ran, at.dialect))) && findMayName(args, path, at))
+      return { text: null, append: false }
   }
   // Not the script that it runs, by its own name or as the file of a shell, like ./x.sh or bash x.sh, nor a shell that
   // only reads it, like bash -n x.sh: what a script writes is in its own lines, which count too, as the re-review of
@@ -6007,6 +6199,29 @@ function findCommands(program: string, args: readonly string[]): string[] {
     n = end < 0 ? args.length : end
   }
   return commands
+}
+
+/**
+ * Whether find may name a path, as it gives it to xargs or to its own -exec: one below the folders that it looks in,
+ * or one that a link there leads to, that passes its -name and -iname. Any where Vecdo cannot read its folders, or
+ * its tests are more than -name, -iname and those that name no file, joined by and.
+ */
+function findMayName(args: readonly string[], path: string, at: Place): boolean {
+  const roots = findRoots(args)
+  if (roots.some((root) => /[$`*?[{]/.test(root) || (at.unsure && !isAbsolute(root) && !root.startsWith('~'))))
+    return true
+  const places = roots.map((root) => placeOf(root, at))
+  if (places.some((place) => linksTo(place, path))) return true
+  const real = realOf(path)
+  if (!places.some((place) => isInside(path, place) || isInside(real, realOf(place)))) return false
+  if (args.some((arg) => /^(-o|-or|!|-not|,|\(|\)|-regex|-iregex|-path|-ipath|-wholename|-iwholename)$/.test(arg)))
+    return true
+  const fold = process.platform === 'darwin' || process.platform === 'win32'
+  return args.every((arg, index) => {
+    if (arg !== '-name' && arg !== '-iname') return true
+    const pattern = args[index + 1] ?? ''
+    return /[$`]/.test(pattern) || globMatches([{ glob: pattern }], basename(path), fold || arg === '-iname')
+  })
 }
 
 /**
