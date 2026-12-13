@@ -13,13 +13,20 @@ vi.mock('node:os', async (original) => {
   return { ...os, homedir, default: { ...os, homedir } }
 })
 
-import { concernsOf, forReadOnlyTurns, type Outside, setupFiles } from '../src/policy.ts'
+import { concernsOf, forReadOnlyTurns, type Outside, SETUP_VARIABLES, setupFiles } from '../src/policy.ts'
 import { temporaryFolder } from './helpers.ts'
 
 const homes = join(dirname(fileURLToPath(import.meta.url)), '../node_modules/.probe-homes')
 mkdirSync(homes, { recursive: true })
 const own = realpathSync(mkdtempSync(join(homes, 'setup-')))
 afterAll(() => rmSync(own, { recursive: true, force: true }))
+// The places of the tools as the engine knows them by itself, not those of the computer that runs the tests, like the
+// $NVM_DIR that the runners of GitHub set to their own nvm.
+const variables = Object.fromEntries(SETUP_VARIABLES.map((name) => [name, process.env[name]]))
+for (const name of SETUP_VARIABLES) delete process.env[name]
+afterAll(() => {
+  for (const [name, value] of Object.entries(variables)) if (value !== undefined) process.env[name] = value
+})
 fake.home = join(own, 'me')
 const files: Record<string, string> = {
   '.zshrc':

@@ -1725,7 +1725,7 @@ const SETUP_FILES = [
 ]
 
 /** The variables of the places of `SETUP_FILES`: one that the line sets counts by its value, see `setsUpShell`. */
-const SETUP_VARIABLES = ['NVM_DIR', 'CARGO_HOME', 'SDKMAN_DIR', 'ASDF_DIR', 'CONDA_PREFIX', 'ZSH', 'VIRTUAL_ENV']
+export const SETUP_VARIABLES = ['NVM_DIR', 'CARGO_HOME', 'SDKMAN_DIR', 'ASDF_DIR', 'CONDA_PREFIX', 'ZSH', 'VIRTUAL_ENV']
 
 /** Their places when neither the line nor the engine sets them, as the tools make them; the others have none. */
 const SETUP_DEFAULTS: Record<string, string> = {

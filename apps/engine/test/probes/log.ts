@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { format } from 'node:util'
 import { afterAll, expect, test } from 'vitest'
 import { probe } from '../../src/databases.ts'
-import { setupFiles } from '../../src/policy.ts'
+import { SETUP_VARIABLES, setupFiles } from '../../src/policy.ts'
 
 /** The folder of the repository, which some lines name. */
 const repository = join(dirname(fileURLToPath(import.meta.url)), '../../../..')
@@ -29,9 +29,16 @@ export function probeHome(prefix = 'probe-home'): string {
 // A home folder of its own for each probe, empty, so that the files of the computer that runs it change nothing. Set
 // when the probe imports this file, before any of its own code.
 const home = probeHome()
-const before = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, PATH: process.env.PATH }
+// Nor do the places of the tools that set up a shell, like $NVM_DIR, which the runners of GitHub set to their own nvm.
+const before: Record<string, string | undefined> = {
+  HOME: process.env.HOME,
+  USERPROFILE: process.env.USERPROFILE,
+  PATH: process.env.PATH,
+  ...Object.fromEntries(SETUP_VARIABLES.map((name) => [name, process.env[name]])),
+}
 process.env.HOME = home
 process.env.USERPROFILE = home
+for (const name of SETUP_VARIABLES) delete process.env[name]
 
 // What Vecdo would look at on the computer that runs the probe, like its Docker, the ports that listen or whether
 // sqlite3 is there, is the same everywhere, so that a probe says the same on a Mac, on Linux and in CI. The probes that
