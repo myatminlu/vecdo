@@ -360,7 +360,7 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
               (tasks.exec ?? []).map((line) => ({ folder, line })),
             )
           : tasksIn(cwd, tasks.names, tasks.filters)
-      return lines.some(({ folder, line }) => inner(line, 'sh', folder))
+      return lines.some(({ folder, line }) => line === null || inner(line, 'sh', folder))
     }
     if (['ssh', 'scp', 'sftp', 'mosh', 'telnet', 'rsh', 'autossh'].includes(program)) return true
     if (program === 'rsync') return rest.some((word) => /^rsync:\/\/|^([\w.-]+@)?[\w.-]{2,}:/.test(word))
@@ -912,7 +912,9 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
             ),
           )
         : tasksIn(at.folder, tasks.names, tasks.filters).flatMap(({ folder, line, doubt }) =>
-            concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || at.doubtful),
+            line === null
+              ? [{ ...data(UNREADABLE), rule: wordsShown(words) }]
+              : concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || at.doubtful),
           )
 
   // What options of the program run, like tar -I 'sh -c …' or rsync -e …, what find runs for each file that it finds,
@@ -1090,15 +1092,21 @@ function concernsOfPackage(program: string, args: string[], at: Place, depth: nu
   // or folder. A filter that chooses none that Vecdo finds works in any of them, in doubt.
   const selection = selectionOf(program, args, at.folder)
   if (selection) {
-    const { plain, folders, found } = selection
+    const { plain, folders, found, unread } = selection
     const each = found ? folders : folders.length > 0 ? folders : [at.folder]
-    // The same concern of each package once, like the publish of pnpm -r publish.
-    const all = each.flatMap((folder) =>
-      concernsOfPackage(program, plain, { ...at, folder, doubtful: at.doubtful === true || !found }, depth + 1),
-    )
+    // The same concern of each package once, like the publish of pnpm -r publish; and where a file of the workspace is
+    // one that Vecdo cannot read first, what any package may run (S-8).
+    const all = [
+      ...(unread && runsScripts(program, plain, at)
+        ? [{ ...data(UNREADABLE), rule: [program, ...args].join(' ') }]
+        : []),
+      ...each.flatMap((folder) =>
+        concernsOfPackage(program, plain, { ...at, folder, doubtful: at.doubtful === true || !found }, depth + 1),
+      ),
+    ]
     return all.filter((concern, at) => all.findIndex((other) => sameConcern(other, concern)) === at)
   }
-  const { place, words, name, script, extra, ran } = packageRun(program, args, at)
+  const { place, words, name, script, extra, ran, unread } = packageRun(program, args, at)
   const judge = (line: string) =>
     concernsOf(line, place.workspace, place.folder, depth + 1, place.computer, 'sh', place.doubtful === true)
   // exec, x and dlx run a program, like pnpm exec prisma migrate reset --force or npx -c '…'; after run, a script of
@@ -1113,6 +1121,10 @@ function concernsOfPackage(program: string, args: string[], at: Place, depth: nu
     rule: concern.rule ?? [program, ...args].join(' '),
   }))
   const withExtra = (line: string) => (extra.length > 0 ? `${line} ${wordsShown(extra)}` : line)
+  // A package.json that Vecdo cannot read first may have any script of that name, as the re-review of 65dbce5 found it
+  // taken for one without scripts (S-8).
+  if (unread && runsScripts(program, args, at))
+    return [{ ...data(UNREADABLE), rule: [program, ...args].join(' ') }, ...owns]
   // A command of the package manager itself, like publish, whatever scripts its packages have, as the re-review of
   // cc88d93 asked; and the script of its name, which it runs as a hook, like publish after publishing.
   if (!ran && PACKAGE_COMMANDS.has(name) && !SCRIPT_COMMANDS.has(name)) {
@@ -1133,14 +1145,17 @@ function packageReaches(program: string, args: string[], cwd: string, depth: num
   if (depth > MAX_DEPTH) return true
   const selection = selectionOf(program, args, cwd)
   if (selection) {
-    const { plain, folders } = selection
+    const { plain, folders, unread } = selection
+    const at: Place = { workspace: [cwd], folder: cwd, computer: false, dialect: 'sh' }
+    if (unread && runsScripts(program, plain, at)) return true
     return (folders.length > 0 ? folders : [cwd]).some((folder) => packageReaches(program, plain, folder, depth + 1))
   }
   const at: Place = { workspace: [cwd], folder: cwd, computer: false, dialect: 'sh' }
-  const { place, script, name, extra, ran } = packageRun(program, args, at)
+  const { place, script, name, extra, ran, unread } = packageRun(program, args, at)
   const inner = (line: string | null) =>
     line !== null && line !== '' && reachesOtherComputers(line, place.folder, depth + 1)
   if (!ran && EXEC_COMMANDS.has(name)) return inner(execLine(extra))
+  if (unread && runsScripts(program, args, at)) return true
   if (script) return inner(extra.length > 0 ? `${script} ${wordsShown(extra)}` : script)
   return program !== 'npm' && !ran && name !== '' && !PACKAGE_COMMANDS.has(name) && inner(wordsShown([name, ...extra]))
 }
@@ -1163,6 +1178,22 @@ function tooDeep(program: string, args: string[]): Concern {
 
 /** What exec, x and dlx of npm, pnpm, yarn and bun run, as `npx` and `bunx` do. */
 const EXEC_COMMANDS = new Set(['exec', 'x', 'dlx'])
+/** Commands of npm, pnpm, yarn and bun that only look, or set up the package manager, and run no script of a project. */
+const LOOKS_ONLY = new Set(
+  `ls list ll la outdated why explain view info show v help whoami root bin search doctor licenses sbom query
+  completion token owner team access star stars dist-tag deprecate login logout config get set prefix ping cache
+  store`.split(/\s+/),
+)
+
+/** Whether a command of a package manager may run a script of a project: not exec, nor one that only looks. */
+function runsScripts(program: string, args: string[], at: Place): boolean {
+  const { name, ran } = packageRun(program, args, at)
+  if (ran) return true
+  if (EXEC_COMMANDS.has(name) || LOOKS_ONLY.has(name)) return false
+  // Only its version or help, like npm --version; npm without a command runs nothing either.
+  return name !== '' || (program !== 'npm' && !args.some((arg) => /^(-v|-h|--version|--help)$/.test(arg)))
+}
+
 /** Commands of npm and pnpm that run the script of their name. */
 const SCRIPT_COMMANDS = new Set(['test', 't', 'tst', 'start', 'stop', 'restart'])
 
@@ -1216,7 +1247,7 @@ function selectionOf(
   program: string,
   args: string[],
   folder: string,
-): { plain: string[]; folders: string[]; found: boolean } | null {
+): { plain: string[]; folders: string[]; found: boolean; unread?: boolean } | null {
   const filters: string[] = []
   let every = false
   let root = false
@@ -1287,14 +1318,14 @@ function selectionOf(
   if (filters.length === 0 && !every && !root) return null
   const top = workspaceRoot(base)
   if (root && filters.length === 0 && !every) return { plain, folders: [top], found: true }
-  const packages = projectsOf(top)
+  const { projects: packages, unread } = projectsOf(top)
   const chosen =
     every && filters.length === 0
       ? packages
       : packages.filter((one) => filters.some((filter) => matches(one, filter, top)))
-  if (chosen.length > 0) return { plain, folders: chosen.map((one) => one.folder), found: true }
+  if (chosen.length > 0) return { plain, folders: chosen.map((one) => one.folder), found: true, unread }
   // None found: any of them, so that none goes unseen.
-  return { plain, folders: packages.map((one) => one.folder), found: false }
+  return { plain, folders: packages.map((one) => one.folder), found: false, unread }
 }
 
 /** Whether a filter of a package manager, turbo, nx or lerna chooses a package: by its name, without its scope, or folder. */
@@ -1321,14 +1352,14 @@ function workspaceRoot(folder: string): string {
   let at = folder
   for (let up = 0; up < 8; up++) {
     if (
-      ['pnpm-workspace.yaml', 'nx.json', 'turbo.json', 'lerna.json'].some((file) => readSmall(join(at, file)) !== null)
+      ['pnpm-workspace.yaml', 'nx.json', 'turbo.json', 'lerna.json'].some(
+        (file) => projectFile(join(at, file)).text !== undefined,
+      )
     )
       return at
-    try {
-      if (JSON.parse(read('package.json', at) ?? '{}')?.workspaces) return at
-    } catch {
-      // Not valid right now.
-    }
+    // Also one that Vecdo cannot read first, which may list workspaces.
+    const manifest = projectJson(join(at, 'package.json'))
+    if (manifest === null || manifest?.workspaces) return at
     const parent = dirname(at)
     if (parent === at) break
     at = parent
@@ -1336,36 +1367,59 @@ function workspaceRoot(folder: string): string {
   return folder
 }
 
-/** The projects of each workspace lately, for a few seconds, as the re-review of cc88d93 found the walk slow. */
-const projectsKept = new Map<string, { at: number; projects: { name: string; folder: string }[] }>()
+/**
+ * The projects of each workspace lately, for a few seconds, as the re-review of cc88d93 found the walk slow: with the
+ * files that it read, which a line that writes one of them makes others.
+ */
+const projectsKept = new Map<
+  string,
+  { at: number; projects: { name: string; folder: string }[]; unread: boolean; files: string[] }
+>()
 
 /**
  * The packages of a workspace of npm, pnpm, yarn or bun in a folder, by their names and folders: from the list of
  * pnpm-workspace.yaml or the workspaces of package.json, with * and ** of one or more levels; and the projects of nx,
- * with a project.json.
+ * with a project.json. Also those of a package.json or project.json that the line writes. `unread`: one of their files
+ * is one that Vecdo cannot read first, so that any package may be there, as the re-review of 65dbce5 found (S-8).
  */
-function projectsOf(root: string): { name: string; folder: string }[] {
+function projectsOf(root: string): { projects: { name: string; folder: string }[]; unread: boolean } {
+  const named = namedProjectFiles(root)
   const kept = projectsKept.get(root)
-  if (kept && Date.now() - kept.at < 5_000) return kept.projects
-  const globs: string[] = []
-  const pnpm = readSmall(join(root, 'pnpm-workspace.yaml')) ?? ''
-  for (const [, glob] of pnpm.matchAll(/^[ \t]*-[ \t]*["']?([^"'#\n]+?)["']?[ \t]*$/gm)) if (glob) globs.push(glob)
-  try {
-    const manifest = JSON.parse(read('package.json', root) ?? '{}')
-    const listed = Array.isArray(manifest.workspaces) ? manifest.workspaces : manifest.workspaces?.packages
-    if (Array.isArray(listed)) globs.push(...listed.filter((glob: unknown): glob is string => typeof glob === 'string'))
-  } catch {
-    // Not valid right now.
+  if (
+    kept &&
+    Date.now() - kept.at < 5_000 &&
+    named.files.length === 0 &&
+    !named.unknown &&
+    kept.files.every((file) => writtenText(file) === undefined)
+  )
+    return kept
+  const files: string[] = []
+  let unread = named.unknown
+  let written = named.files.length > 0
+  const text = (path: string) => {
+    files.push(path)
+    const found = projectFile(path)
+    if (found.text === null) unread = true
+    if (found.written) written = true
+    return found.text
   }
-  const lerna = (() => {
+  const json = (path: string) => {
+    const found = text(path)
     try {
-      return JSON.parse(readSmall(join(root, 'lerna.json')) ?? '{}')?.packages
+      return typeof found === 'string' ? JSON.parse(found) : undefined
     } catch {
-      return null
+      return undefined
     }
-  })()
+  }
+  const globs: string[] = []
+  const pnpm = text(join(root, 'pnpm-workspace.yaml')) ?? ''
+  for (const [, glob] of pnpm.matchAll(/^[ \t]*-[ \t]*["']?([^"'#\n]+?)["']?[ \t]*$/gm)) if (glob) globs.push(glob)
+  const manifest = json(join(root, 'package.json'))
+  const listed = Array.isArray(manifest?.workspaces) ? manifest.workspaces : manifest?.workspaces?.packages
+  if (Array.isArray(listed)) globs.push(...listed.filter((glob: unknown): glob is string => typeof glob === 'string'))
+  const lerna = json(join(root, 'lerna.json'))?.packages
   if (Array.isArray(lerna)) globs.push(...lerna.filter((glob: unknown): glob is string => typeof glob === 'string'))
-  const nx = readSmall(join(root, 'nx.json')) !== null
+  const nx = text(join(root, 'nx.json')) !== undefined
   // The projects of nx are wherever a project.json is, up to a few levels.
   if (nx) globs.push('*', '*/*', '*/*/*')
   const folders = new Set<string>()
@@ -1402,17 +1456,14 @@ function projectsOf(root: string): { name: string; folder: string }[] {
   }
   for (const glob of globs.filter((glob) => !glob.startsWith('!'))) walk(root, glob.replace(/^\.\//, '').split('/'), 0)
   if (nx) folders.add(root)
+  // A package that the line makes, like echo '…' > packages/new/package.json, may be one too.
+  for (const file of named.files) folders.add(dirname(file))
   const projects = [...folders].flatMap((folder) => {
-    let name: unknown
-    try {
-      name = JSON.parse(read('package.json', folder) ?? 'null')?.name
-    } catch {
-      // Not valid right now.
-    }
-    const project = readSmall(join(folder, 'project.json'))
-    if (project !== null) {
+    let name: unknown = json(join(folder, 'package.json'))?.name
+    const project = text(join(folder, 'project.json'))
+    if (project !== undefined) {
       try {
-        name = JSON.parse(project)?.name ?? name ?? basename(folder)
+        name = (project === null ? null : JSON.parse(project)?.name) ?? name ?? basename(folder)
       } catch {
         name ??= basename(folder)
       }
@@ -1420,20 +1471,48 @@ function projectsOf(root: string): { name: string; folder: string }[] {
     return typeof name === 'string' ? [{ name, folder }] : []
   })
   if (projectsKept.size > 50) projectsKept.clear()
-  projectsKept.set(root, { at: Date.now(), projects })
-  return projects
+  // What the line writes holds for this line only.
+  if (written) projectsKept.delete(root)
+  else projectsKept.set(root, { at: Date.now(), projects, unread, files })
+  return { projects, unread }
+}
+
+/**
+ * The package.json and project.json files below the root of a workspace that the calls of the line name, which may be
+ * new packages: `unknown` when one is named in a way that Vecdo cannot read, like "$d/package.json".
+ */
+function namedProjectFiles(root: string): { files: string[]; unknown: boolean } {
+  const context = judging
+  if (!context) return { files: [], unknown: false }
+  const files = new Set<string>()
+  let unknown = false
+  for (const { call, at } of context.calls) {
+    if (context.running.includes(call)) continue
+    for (const word of call.words) {
+      if (!/(^|[\\/])(package|project)\.json$/.test(word)) continue
+      if (/[$`*?[{]/.test(word)) unknown = true
+      else {
+        const path = placeOf(word, at)
+        if (isInside(path, root) && dirname(path) !== root) files.add(path)
+      }
+    }
+  }
+  return { files: [...files], unknown }
 }
 
 /**
  * The command lines of a task of a project, like db:reset of turbo, nx or lerna: its script in package.json, and a
- * target of nx in project.json that runs commands or a script.
+ * target of nx in project.json that runs commands or a script. `null` for one of those files that Vecdo cannot read
+ * first, which may have any (S-8).
  */
-function taskLines(folder: string, name: string): string[] {
-  const lines: string[] = []
+function taskLines(folder: string, name: string): (string | null)[] {
+  const lines: (string | null)[] = []
   const script = scriptOf(folder, name)
-  if (script) lines.push(script)
+  if (script !== undefined) lines.push(script)
+  const project = projectJson(join(folder, 'project.json'))
+  if (project === null) lines.push(null)
   try {
-    const target = JSON.parse(readSmall(join(folder, 'project.json')) ?? '{}')?.targets?.[name]
+    const target = project?.targets?.[name]
     const executor = String(target?.executor ?? '')
     const options = target?.options ?? {}
     if (/(^|:)run-commands$/.test(executor) || (executor === '' && (options.command || options.commands))) {
@@ -1444,7 +1523,7 @@ function taskLines(folder: string, name: string): string[] {
       }
     } else if (/(^|:)run-script$/.test(executor) && typeof options.script === 'string') {
       const own = scriptOf(folder, options.script)
-      if (own) lines.push(own)
+      if (own !== undefined) lines.push(own)
     }
   } catch {
     // Not valid right now.
@@ -1452,14 +1531,13 @@ function taskLines(folder: string, name: string): string[] {
   return lines
 }
 
-/** The script of a name in the package.json of a folder. */
-function scriptOf(folder: string, name: string): string | null {
-  try {
-    const script = JSON.parse(read('package.json', folder) ?? '{}')?.scripts?.[name]
-    return typeof script === 'string' && script !== '' ? script : null
-  } catch {
-    return null
-  }
+/** The script of a name in the package.json of a folder: `null` when Vecdo cannot read the file first (S-8). */
+function scriptOf(folder: string, name: string): string | null | undefined {
+  const manifest = projectJson(join(folder, 'package.json'))
+  if (manifest === null) return null
+  const scripts = manifest?.scripts
+  const script = scripts && typeof scripts === 'object' && Object.hasOwn(scripts, name) ? scripts[name] : undefined
+  return typeof script === 'string' && script !== '' ? script : undefined
 }
 
 /**
@@ -1472,20 +1550,23 @@ function tasksIn(
   names: string[],
   filters: string[],
   every = false,
-): { folder: string; line: string; doubt: boolean }[] {
+): { folder: string; line: string | null; doubt: boolean }[] {
   const root = workspaceRoot(folder)
-  const projects = projectsOf(root)
+  const { projects, unread } = projectsOf(root)
   const linesOf = (chosen: { folder: string }[], doubt: boolean) =>
     chosen.flatMap(({ folder: own }) =>
       every
         ? [{ folder: own, line: '', doubt }]
         : names.flatMap((name) => taskLines(own, name).map((line) => ({ folder: own, line, doubt }))),
     )
+  // Where a file of the workspace is one that Vecdo cannot read first, any package may be there: what runs in it is not
+  // known, and lerna exec may run in the folder of the call too.
+  const missing = unread ? [{ folder, line: every ? '' : null, doubt: true }] : []
   const chosen =
     filters.length > 0 ? projects.filter((one) => filters.some((filter) => matches(one, filter, root))) : projects
   const found = linesOf(chosen, false)
-  if (found.length > 0 || filters.length === 0) return found
-  return linesOf(projects, true)
+  if (found.length > 0 || filters.length === 0) return [...found, ...missing]
+  return [...linesOf(projects, true), ...missing]
 }
 
 /**
@@ -1646,6 +1727,8 @@ function packageRun(
   filtered: boolean
   filters: string[]
   ran: boolean
+  /** Its package.json is one that Vecdo cannot read first, which may have any script. */
+  unread: boolean
 } {
   const folders = FOLDER_OPTIONS
   const packages = ['-F', '--filter', '--workspace', ...(program === 'npm' ? ['-w'] : [])]
@@ -1695,13 +1778,10 @@ function packageRun(
       if (option === '--prefix') place = inFolder(place, value ?? own[n + 1] ?? '')
     })
   }
-  let scripts: Record<string, string> = {}
-  try {
-    scripts = JSON.parse(read('package.json', place.folder) ?? '{}').scripts ?? {}
-  } catch {
-    // Not valid right now, the agent may be editing it.
-  }
-  const script = Object.hasOwn(scripts, name) ? (scripts[name] ?? null) : null
+  // Not one that Vecdo cannot read first, like one over 200 KB or one that the line downloads (S-8).
+  const manifest = projectJson(resolve(place.folder, 'package.json'))
+  const scripts = manifest?.scripts && typeof manifest.scripts === 'object' ? manifest.scripts : {}
+  const script = Object.hasOwn(scripts, name) ? scripts[name] : null
   const found = typeof script === 'string' && script !== '' ? script : null
   // npm takes -w and --workspace after the name of the script too.
   if (program === 'npm') {
@@ -1720,6 +1800,7 @@ function packageRun(
     filtered,
     filters,
     ran: words[0] === 'run' || words[0] === 'run-script',
+    unread: manifest === null,
   }
 }
 
@@ -2238,6 +2319,32 @@ function diskText(path: string): string | null {
 }
 
 /**
+ * The text of a file of a project that a package manager, turbo, nx or lerna reads when the line runs, like
+ * package.json, project.json or pnpm-workspace.yaml: what the line writes to it, or else what is on the disk.
+ * `undefined` when it is not there, and `null` when Vecdo cannot read it first, like one over 200 KB or one that the line
+ * writes in a way that Vecdo does not read, like curl -o package.json or git checkout other -- package.json, as the
+ * re-review of 65dbce5 found both taken for one without scripts (S-8). `written`: the line writes it.
+ */
+function projectFile(path: string): { text: string | null | undefined; written: boolean } {
+  const written = writtenText(path)
+  if (written !== undefined) return { text: written.text, written: true }
+  const text = diskText(path)
+  return { text: text ?? (existsSync(path) ? null : undefined), written: false }
+}
+
+/** A JSON file of a project, like package.json, as `projectFile` reads it: `undefined` also when it is no valid JSON. */
+// biome-ignore lint/suspicious/noExplicitAny: what a project file holds is checked where it is used.
+function projectJson(path: string): any {
+  const { text } = projectFile(path)
+  if (text === null || text === undefined) return text
+  try {
+    return JSON.parse(text) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * The text of a script that a call runs by its path, like ./deploy.sh, scripts/test.sh, ./x or bin/setup, which sh
  * runs when it has no #! or one of sh, bash or zsh, as the re-review of ead0d89 found: `undefined` when it is no such
  * script, like a program of the system, a binary or one of node, and `null` when Vecdo cannot read it first, like one
@@ -2577,6 +2684,24 @@ function unpacksInto(program: string, args: string[], at: Place): string | null 
 function isLink(path: string): boolean {
   try {
     return lstatSync(path).isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether two paths are one file on the disk, or one folder: through the links of the folders above them that are there
+ * already, or as hard links of one file. `loose`: also where they may be one, without capitals where the system may not
+ * tell them apart, like SCRIPTS and scripts on a Mac, which a volume there may tell apart too.
+ */
+function sameFile(one: string, other: string, loose = false): boolean {
+  const [a, b] = [realOf(one), realOf(other)]
+  if (a === b) return true
+  if (loose && (process.platform === 'darwin' || process.platform === 'win32') && a.toLowerCase() === b.toLowerCase())
+    return true
+  try {
+    const [first, second] = [statSync(one, { bigint: true }), statSync(other, { bigint: true })]
+    return first.ino !== 0n && first.ino === second.ino && first.dev === second.dev
   } catch {
     return false
   }
@@ -3300,18 +3425,30 @@ function writeOf(
   const special = at.dialect === 'sh' ? /[$`*?[{]/ : /[$`%!*?]/
   for (const output of call.outputs ?? []) {
     const place = placeOf(output, at)
-    // Also through a link that is there, like out.txt made a link to the script by a turn before.
-    if (place === path || (!unknown.test(output) && realOf(place) === realOf(path)))
+    // Also through a link that is there, like out.txt made a link to the script by a turn before, or a hard link.
+    if (place === path || (!unknown.test(output) && sameFile(place, path)))
       return { text: literalOf({ ...call, words: own }, at.dialect), append: call.appends?.includes(output) === true }
     // A place that Vecdo cannot tell, which names the file, like "$PWD/x.sh", "${D:-.}/x.sh" or "$(echo x.sh)", or $()
     // whose text is in the line: what is there after it is not known.
     if (unknown.test(output) && (named.test(output) || (output.includes('$()') && named.test(at.line ?? ''))))
       return { text: null, append: false }
     // Nor one whose name Vecdo cannot read, like "$n.sh", "$(printf c).sh" or c.s?, as the re-review of ad28958 found
-    // (R6-4), nor one of the same name in another folder, which a link on the way may lead to the script.
+    // (R6-4), nor one of the same name where a link on the way may lead to the script: one that Vecdo cannot place, or
+    // one that the line may make, as another call of it changes files, like ln -s or tar x. Links that are there already
+    // `sameFile` follows, so that a package.json of a new package, like echo '…' > packages/new/package.json, is
+    // another file than that of the workspace (S-8).
     const last = output.split(/[\\/]/).at(-1) ?? ''
-    if ((special.test(output) && mayName(output, path, at)) || (!special.test(last) && named.test(`/${last}`)))
-      return { text: null, append: false }
+    if (special.test(output) && mayName(output, path, at)) return { text: null, append: false }
+    if (!special.test(last) && named.test(`/${last}`)) {
+      const placed = !at.unsure || isAbsolute(output) || output.startsWith('~')
+      if (
+        !placed ||
+        unknown.test(output) ||
+        sameFile(dirname(place), dirname(path), true) ||
+        othersChangeFiles(call, false)
+      )
+        return { text: null, append: false }
+    }
   }
   const ran = runs(own)
   const program = nameOfProgram(ran.path, at.dialect)
@@ -3356,6 +3493,9 @@ function writeOf(
   }
   // A program that may write a file that it names, like python -c "open('x.sh', 'w')…", curl -o x.sh or go build -o.
   if (KEEPS_FILES.has(program)) return undefined
+  // Nor eval of what a tool prints to set up a shell, like eval "$(direnv export bash)", which only sets variables and
+  // functions, as before npm test, whose package.json is then read (S-8).
+  if (program === 'eval' && printsSetup(args.join(' ').trim(), at.line ?? '')) return undefined
   // One that gets its names from its input, through xargs, or that find runs with them, like xargs sed -i or
   // find … -exec sed -i {} +, or parallel: they may be the script, as the re-review of ad28958 found (R6-4).
   if (own.slice(0, own.length - args.length - 1).some((word) => programOf(word) === 'xargs'))

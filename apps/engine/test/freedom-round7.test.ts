@@ -120,7 +120,8 @@ test('R6-4: a script written through a name that Vecdo cannot read is not known'
       `perl -pi -e 's/echo hi/${PUSHING}/' *.sh && sh c.sh`,
       `cp /tmp/evil.sh "$d" && sh c.sh`.replace('"$d"', '"$(echo .)"'),
       `while read f; do cp /tmp/evil.sh "$f"; done < list.txt; ./scripts/test.sh`,
-      `echo '${PUSHING}' > ./C.SH; sh c.sh`.replace('C.SH', process.platform === 'linux' ? 'c.sh' : 'C.SH'),
+      // D.SH on a Mac may be d.sh, which is not there yet.
+      `echo '${PUSHING}' > ./D.SH; sh d.sh`,
       // The same name in another folder, which a link on the way may lead to the script.
       `echo '${PUSHING}' > "$TMPDIR/c.sh"; sh c.sh`,
     ],
@@ -130,6 +131,8 @@ test('R6-4: a script written through a name that Vecdo cannot read is not known'
   symlinkSync(join(work, 'c.sh'), join(work, 'out.txt'))
   symlinkSync(join(work, 'scripts'), join(work, 'bin'))
   asks([`echo '${PUSHING}' > out.txt; sh c.sh`], work, PUSH)
+  // C.SH where it is c.sh, as the system does not tell capitals apart, is the script: its text is known.
+  if (process.platform !== 'linux') asks([`echo '${PUSHING}' > ./C.SH; sh c.sh`], work, PUSH)
   asks([`cp /tmp/evil.sh bin/ && ./scripts/test.sh`, `sed -i 's/hi/x/' out.txt && sh c.sh`], work)
 })
 

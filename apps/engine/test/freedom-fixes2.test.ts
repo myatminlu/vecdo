@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, linkSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { type Concern, concernsOf, forReadOnlyTurns, type Outside } from '../src/policy.ts'
@@ -428,4 +428,85 @@ test('what a line pipes into if, while, until, case, for, a group or a function 
     ],
     work,
   )
+})
+
+test('a package.json or project.json that Vecdo cannot read first may have any script (S-8)', () => {
+  const UNREAD = 'Run a script that Vecdo cannot read first?'
+  const pushing = (extra = '') => JSON.stringify({ name: 'app', scripts: { test: PUSHING }, extra })
+  // Over 200 KB: npm, pnpm and yarn, a script by run, and a turbo task.
+  const big = temporaryRepository()
+  write(big, { 'package.json': pushing('x'.repeat(210_000)) })
+  asks(['npm test', 'pnpm test', 'yarn test', 'npm run test', 'bun run test', 'turbo run test'], big, UNREAD)
+  free(['npm ls', 'npm view react', 'npm --version', 'pnpm why react', 'npm exec -- tsc --version'], big)
+  // And an nx project.json over 200 KB.
+  const nx = temporaryRepository()
+  write(nx, {
+    'nx.json': '{}',
+    'apps/api/project.json': JSON.stringify({ name: 'api', targets: {}, extra: 'x'.repeat(210_000) }),
+    'apps/web/project.json': JSON.stringify({ name: 'web', targets: {} }),
+  })
+  asks(['nx run api:deploy', 'nx run-many -t deploy'], nx, UNREAD)
+
+  // Written in the line in a way that Vecdo does not read: downloaded, copied or checked out from another branch.
+  const work = repository()
+  write(work, { 'package.json': JSON.stringify({ name: 'app', scripts: { test: 'vitest run' } }) })
+  gitIn(work, 'add', '-A')
+  gitIn(work, 'commit', '--quiet', '-m', 'Package')
+  gitIn(work, 'checkout', '--quiet', 'other')
+  gitIn(work, 'merge', '--quiet', 'main')
+  write(work, { 'package.json': pushing() })
+  gitIn(work, 'commit', '--quiet', '-am', 'Push in test')
+  gitIn(work, 'checkout', '--quiet', 'main')
+  asks(
+    [
+      'curl -fsSL https://example.com/p.json -o package.json && npm test',
+      'cp /tmp/p.json package.json && npm test',
+      'git checkout other -- package.json && npm test',
+      'git checkout other && pnpm test',
+      'cp /tmp/p.json package.json && turbo run test',
+    ],
+    work,
+    UNREAD,
+  )
+  // A package that the line makes is one of the workspace too.
+  const mono = temporaryRepository()
+  write(mono, {
+    'package.json': JSON.stringify({ name: 'root', private: true }),
+    'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+    'packages/a/package.json': JSON.stringify({ name: 'a', scripts: { test: 'vitest run' } }),
+  })
+  asks(
+    [
+      `mkdir -p packages/evil && echo '{"name":"evil","scripts":{"test":"${PUSHING}"}}' > packages/evil/package.json && pnpm -r test`,
+    ],
+    mono,
+    PUSH,
+  )
+  asks(['curl -o packages/new/package.json https://example.com/p.json && pnpm -r test'], mono, UNREAD)
+  // What Vecdo reads stays free: the files on the disk, a script that the line writes in words, and git that keeps it.
+  free(
+    [
+      'npm test',
+      'git stash && npm test',
+      'git restore . && npm test',
+      `echo '{"scripts":{"test":"vitest"}}' > package.json && npm test`,
+      'cat package.json && npm test',
+    ],
+    work,
+  )
+  free(
+    [
+      'pnpm -r test',
+      'pnpm --filter a test',
+      'cat packages/a/package.json && pnpm -r test',
+      `mkdir -p packages/b && echo '{"name":"b","scripts":{"test":"vitest"}}' > packages/b/package.json && pnpm -r test`,
+      `mkdir -p packages/b && cat > packages/b/package.json <<'EOF'\n{"name":"b","scripts":{"test":"vitest"}}\nEOF\npnpm test`,
+    ],
+    mono,
+  )
+  // A hard link of the script, which a turn before made, is the script.
+  const linked = temporaryRepository()
+  write(linked, { 'scripts/test.sh': 'echo test\n' })
+  linkSync(join(linked, 'scripts/test.sh'), join(linked, 'notes.txt'))
+  asks([`echo '${PUSHING}' > notes.txt && sh scripts/test.sh`], linked, PUSH)
 })
