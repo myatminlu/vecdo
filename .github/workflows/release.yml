@@ -1,7 +1,10 @@
 name: Release
 
 # Makes a release of Vecdo for Macs with Apple silicon and Intel: signed with the Developer ID of Vecdo, notarized by
-# Apple, with the files that Vecdo updates itself from (apps/desktop/scripts/update-files.mjs).
+# Apple, with the files that Vecdo updates itself from (apps/desktop/scripts/update-files.mjs). And for Windows, of the
+# same version and commit: the installer Vecdo-Setup-<version>.exe, made and tried like the one of windows-setup.yml, with
+# latest.yml and the blockmap that electron-updater reads. It is not signed, as the owner decided on 2026-12-10: no
+# certificate and nothing that costs money, so Windows shows "Windows protected your PC" when it is opened the first time.
 #
 # Only the owner starts it, by hand and from main, after a pull request has raised the version in package.json. It waits
 # for their approval twice: before it may use the certificate and the key of Apple (the environment "release"), and
@@ -114,8 +117,46 @@ jobs:
           security default-keychain -d user -s login.keychain-db || true
           security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
 
-  publish:
+  # Vecdo for Windows into the draft that `build` made: the same steps as windows-setup.yml, which makes the kit to try,
+  # from the same commit. It uses no secret, so no environment: it starts when `build` has made the draft, which the owner
+  # approved. Run again on its own, it replaces its files in the draft.
+  windows:
     needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write # the draft release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm win
+      # Like a user gets it: installed without questions, its engine started as the app starts it, and removed again.
+      - run: node apps/desktop/scripts/win-try.mjs
+      # The names, the version and the digest in latest.yml, and the sha512 of the installer in the log, which the check of
+      # the release compares with what GitHub gives.
+      - name: The files of the release for Windows
+        id: files
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: node apps/desktop/scripts/win-release-files.mjs "$env:VERSION" --output
+      - name: Into the draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          FILES: ${{ steps.files.outputs.files }}
+        run: gh release upload "v$VERSION" --repo "$GITHUB_REPOSITORY" --clobber $FILES
+
+  publish:
+    needs: [build, windows]
     runs-on: ubuntu-latest
     environment: publish
     timeout-minutes: 10
