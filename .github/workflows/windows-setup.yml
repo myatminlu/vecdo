@@ -3,6 +3,7 @@ name: Windows setup
 # Vecdo-Setup.exe, unsigned, to try Vecdo on Windows before its first release. Not a release: it is kept for 14 days as an
 # artifact of the run. Only for pull requests that change how it is made, and by hand for any branch
 # (gh workflow run windows-setup.yml --ref <branch>), so that it never holds up other pull requests or shows on main.
+# With `-f update=true` it also tests an update from start to end (win-update-test.mjs), only by hand.
 on:
   pull_request:
     paths:
@@ -12,6 +13,11 @@ on:
       - docs/brand/app-icon/windows/**
       - .github/workflows/windows-setup.yml
   workflow_dispatch:
+    inputs:
+      update:
+        description: Also test an update from 0.1.0 to 0.1.1 from start to end, from a server of the runner
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -49,4 +55,44 @@ jobs:
             apps/desktop/dist/Vecdo-Setup-*.exe
             apps/desktop/dist/latest.yml
             apps/desktop/dist/*.blockmap
+          retention-days: 14
+
+  # Vecdo 0.1.0, installed, updates itself to 0.1.1 like from a release, without GitHub: both are built with
+  # VECDO_UPDATE_URL, a setting only for this test, which a release refuses (src/shared/app-update.ts).
+  update:
+    if: ${{ inputs.update }}
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Vecdo 0.1.1, the release on the server of the test
+        env:
+          VECDO_VERSION: 0.1.1
+          VECDO_UPDATE_URL: http://127.0.0.1:45873/
+        run: pnpm win
+      - name: The files of the release of 0.1.1
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          mv apps/desktop/dist/Vecdo-Setup-0.1.1.exe apps/desktop/dist/Vecdo-Setup-0.1.1.exe.blockmap \
+            apps/desktop/dist/latest.yml "$RUNNER_TEMP/release/"
+      - name: Vecdo 0.1.0, which the test installs
+        env:
+          VECDO_VERSION: 0.1.0
+          VECDO_UPDATE_URL: http://127.0.0.1:45873/
+        run: pnpm win
+      - run: node apps/desktop/scripts/win-update-test.mjs apps/desktop/dist "$env:RUNNER_TEMP\release"
+      # What the window showed when the test failed.
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: update-test
+          path: apps/desktop/dist/update-test.png
+          if-no-files-found: ignore
           retention-days: 14

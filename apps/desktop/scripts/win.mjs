@@ -31,6 +31,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { packager } from '@electron/packager'
+import { appUpdateYml } from '../src/shared/app-update.ts'
 
 const desktop = join(dirname(fileURLToPath(import.meta.url)), '..')
 const root = join(desktop, '../..')
@@ -80,6 +81,11 @@ const wanted = readFileSync(join(root, '.node-version'), 'utf8').trim()
 if (process.versions.node.split('.')[0] !== wanted.split('.')[0]) {
   throw new Error(`Build with Node.js ${wanted}, the version the app runs its engine with, not ${process.version}`)
 }
+/**
+ * Where electron-updater of the app looks for new versions: the releases of Vecdo on GitHub. VECDO_UPDATE_URL is a
+ * setting ONLY for the test of updates (win-update-test.mjs), never for a release, which appUpdateYml refuses there.
+ */
+const updateYml = appUpdateYml(process.env)
 
 /**
  * Puts the Node.js of nodejs.org of this version for `arch` in nodeHome\node: bin\node.exe, where the app looks for it
@@ -245,14 +251,10 @@ try {
     join(stage, 'package.json'),
     `${JSON.stringify({ name: 'vecdo', productName: appName, version, private: true, main: 'apps/desktop/out/main/index.js' }, null, 2)}\n`,
   )
-  // The icon of the notification area (main/tray.ts), and where electron-updater looks for new versions: the releases of
-  // Vecdo on GitHub, which it reads without a token.
+  // The icon of the notification area (main/tray.ts), and where electron-updater looks for new versions (updateYml).
   mkdirSync(resources, { recursive: true })
   copyFileSync(join(root, 'docs/brand/app-icon/macos/vecdo-icon-1024.png'), join(resources, 'icon.png'))
-  writeFileSync(
-    join(resources, 'app-update.yml'),
-    'provider: github\nowner: myatminlu\nrepo: vecdo\nupdaterCacheDirName: vecdo-updater\n',
-  )
+  writeFileSync(join(resources, 'app-update.yml'), updateYml)
 
   // Electron as the app has it, like scripts/dmg.mjs.
   const electron = JSON.parse(readFileSync(createRequire(import.meta.url).resolve('electron/package.json'), 'utf8'))
