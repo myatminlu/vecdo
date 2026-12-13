@@ -205,6 +205,10 @@ const RUNS_PROGRAM =
 
 /** Whether git runs an alias of its settings that is a shell command, like alias.x = !ssh prod. */
 function shellAlias(folder: string, name: string): boolean {
+  return once(`shell alias ${name}`, folder, () => shellAliasIn(folder, name))
+}
+
+function shellAliasIn(folder: string, name: string): boolean {
   const configs = [
     gitFolders(folder)?.common && join(gitFolders(folder)?.common ?? '', 'config'),
     join(homedir(), '.gitconfig'),
@@ -528,7 +532,31 @@ let judging: {
   /** What git said about the repositories of the line, see `gitKeeps`, and how often it ran. */
   git: Map<string, unknown>
   gitRuns: number
+  /** What does not change while the line is judged, found once, see `once`. */
+  memo: Map<string, Map<string, unknown>>
+  /** The calls that may change what git runs, see `changesWhatGitRuns`: of the first `seen` calls. */
+  gitWriters: { seen: number; found: { placed: Placed; always: boolean }[] }
 } | null = null
+
+/**
+ * What does not change while one line is judged, found once for it: what the disk says, like the place of a path
+ * through the links on its way or the text of a file, and what Vecdo reads of a line, like the values of a variable.
+ * Found again for each write and each run, a long line of many of them took seconds and then was asked, as the re-check
+ * of 8f5084e found. Outside a judgement it is found each time. `kind` tells what is found, `key` of what.
+ */
+function once<T>(kind: string, key: string, find: () => T): T {
+  const memo = judging?.memo
+  if (!memo) return find()
+  let kept = memo.get(kind)
+  if (!kept) {
+    kept = new Map()
+    memo.set(kind, kept)
+  }
+  if (kept.has(key)) return kept.get(key) as T
+  const found = find()
+  kept.set(key, found)
+  return found
+}
 
 /**
  * Judges the calls of a line knowing all of them, for what they write: every call counts, also one after the script
@@ -544,6 +572,8 @@ function withCalls<T>(placed: Placed[], judge: (each: <U>(call: Call, run: () =>
     home: false,
     git: new Map<string, unknown>(),
     gitRuns: 0,
+    memo: new Map<string, Map<string, unknown>>(),
+    gitWriters: { seen: 0, found: [] },
   }
   judging = context
   context.calls.push(...placed)
@@ -2184,8 +2214,10 @@ function assignmentsOf(name: string): RegExp {
 }
 
 /** The values that a line gives a variable, like NVM_DIR="$HOME/.nvm" or export ZSH=…, in their order. */
-function valuesOf(name: string, line: string): string[] {
-  return [...line.matchAll(assignmentsOf(name))].map((match) => match[2] ?? match[3] ?? match[4] ?? '')
+function valuesOf(name: string, line: string): readonly string[] {
+  return once(`assigned ${name}`, line, () =>
+    [...line.matchAll(assignmentsOf(name))].map((match) => match[2] ?? match[3] ?? match[4] ?? ''),
+  )
 }
 
 /** Whether a line sets a variable otherwise than `valuesOf` reads, like X+=…, read X or for X in …, see `touches`. */
@@ -2774,12 +2806,14 @@ const MAKES_ENVIRONMENT =
 
 /** Whether something is at a path, also a link that leads nowhere. */
 function exists(path: string): boolean {
-  try {
-    lstatSync(path)
-    return true
-  } catch {
-    return false
-  }
+  return once('exists', path, () => {
+    try {
+      lstatSync(path)
+      return true
+    } catch {
+      return false
+    }
+  })
 }
 
 /**
@@ -2823,9 +2857,11 @@ function unknownScript(text: string, dialect: Dialect, file: boolean): boolean {
 /** Whether one of the lines defines a function of this name, like f() { …; } or function f { …; }. */
 function definesFunction(name: string, lines: readonly string[]): boolean {
   if (!/^[\w.:-]+$/.test(name)) return false
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const defined = new RegExp(`(?:^|[\\s;&|({])(?:function\\s+${escaped}(?![\\w.:-])|${escaped}\\s*\\(\\s*\\))`)
-  return lines.some((line) => defined.test(line))
+  const defined = once('function', name, () => {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return new RegExp(`(?:^|[\\s;&|({])(?:function\\s+${escaped}(?![\\w.:-])|${escaped}\\s*\\(\\s*\\))`)
+  })
+  return lines.some((line) => once(`defines ${name}`, line, () => defined.test(line)))
 }
 
 /** Programs whose command, like push of git push or rm of aws s3 rm, decides what is asked. */
@@ -2952,12 +2988,14 @@ function scriptText(path: string): string | null {
 
 /** The text of a file on the disk: `null` when it is not there, or not one that Vecdo reads, like a folder or 200 KB. */
 function diskText(path: string): string | null {
-  try {
-    // Opened once, so that a pipe put in its place after a look never keeps the engine waiting.
-    return readItself(path, { limit: 200_000, follow: true })?.toString('utf8') ?? null
-  } catch {
-    return null
-  }
+  return once('text', path, () => {
+    try {
+      // Opened once, so that a pipe put in its place after a look never keeps the engine waiting.
+      return readItself(path, { limit: 200_000, follow: true })?.toString('utf8') ?? null
+    } catch {
+      return null
+    }
+  })
 }
 
 /**
@@ -3326,11 +3364,13 @@ function unpacksInto(program: string, args: string[], at: Place): string | null 
 
 /** Whether something at a path is a link, also one that leads nowhere. */
 function isLink(path: string): boolean {
-  try {
-    return lstatSync(path).isSymbolicLink()
-  } catch {
-    return false
-  }
+  return once('link', path, () => {
+    try {
+      return lstatSync(path).isSymbolicLink()
+    } catch {
+      return false
+    }
+  })
 }
 
 /**
@@ -3343,28 +3383,38 @@ function sameFile(one: string, other: string, loose = false): boolean {
   if (a === b) return true
   if (loose && (process.platform === 'darwin' || process.platform === 'win32') && a.toLowerCase() === b.toLowerCase())
     return true
-  try {
-    const [first, second] = [statSync(one, { bigint: true }), statSync(other, { bigint: true })]
-    return first.ino !== 0n && first.ino === second.ino && first.dev === second.dev
-  } catch {
-    return false
-  }
+  const first = fileId(one)
+  return first !== null && first === fileId(other)
+}
+
+/** The device and the number of the file at a path, which hard links of one file share; `null` where Vecdo cannot tell. */
+function fileId(path: string): string | null {
+  return once('id', path, () => {
+    try {
+      const { dev, ino } = statSync(path, { bigint: true })
+      return ino === 0n ? null : `${dev}:${ino}`
+    } catch {
+      return null
+    }
+  })
 }
 
 /** The place of a path on the disk, through the links of the folders above it that are there already. */
 function realOf(path: string): string {
-  let place = path
-  const rest: string[] = []
-  for (;;) {
-    try {
-      return join(realPath(place), ...rest)
-    } catch {
-      const up = dirname(place)
-      if (up === place) return path
-      rest.unshift(basename(place))
-      place = up
+  return once('real', path, () => {
+    let place = path
+    const rest: string[] = []
+    for (;;) {
+      try {
+        return join(realPath(place), ...rest)
+      } catch {
+        const up = dirname(place)
+        if (up === place) return path
+        rest.unshift(basename(place))
+        place = up
+      }
     }
-  }
+  })
 }
 
 /** Programs that make links, which could lead what another program writes into another folder. */
@@ -3855,25 +3905,29 @@ const UNKNOWN_VARIABLES =
  * of the engine, which no turn sets. `null` when Vecdo cannot tell, like after read n, or in a line that builds names
  * (`buildsNames`).
  */
-function valuesFor(name: string, at: Place): string[] | null {
+function valuesFor(name: string, at: Place): readonly string[] | null {
   const line = at.line ?? ''
   const lines = [line, ...(judging?.lines ?? [])]
-  if (!/^[A-Za-z_]\w*$/.test(name) || UNKNOWN_VARIABLES.test(name) || lines.some(buildsNames)) return null
+  if (!/^[A-Za-z_]\w*$/.test(name) || UNKNOWN_VARIABLES.test(name)) return null
+  // Found once for the lines judged so far, which only grow, as each call of a long line asks again.
+  if (once(`builds ${lines.length}`, line, () => lines.some(buildsNames))) return null
   if (name === 'HOME') return setsHome(at) ? null : [homedir()]
   if (name === 'PWD') return at.unsure || touches('PWD', line) ? null : [at.folder]
-  // A loop over words, like for f in src/*.ts, gives the variable each of them, globs and all, as the review of
-  // c8796fd found sed -i "$f" in such a loop asked of every script (S4).
-  const loops = lines.map((each) => forLists(name, each))
-  if (loops.some((each) => each === null)) return null
-  // Of the lines judged with it too, like out=… before npm run build > "$out", whose > goes to the calls of the script,
-  // as the review of c8796fd found: each sets it only so, or Vecdo cannot tell it.
-  if (lines.some((each) => setsOtherwise(name, each.replace(forLoopsOf(name), ' ')))) return null
-  const values = [
-    ...lines.flatMap((each) => valuesOf(name, each)).flatMap((value) => madeTemporary(value) ?? [value]),
-    ...loops.flatMap((each) => each ?? []),
-  ]
-  if (values.some((value) => /[$`]/.test(value))) return null
-  return [...new Set([...values, process.env[name] ?? ''])]
+  return once(`values ${name} ${lines.length}`, line, () => {
+    // A loop over words, like for f in src/*.ts, gives the variable each of them, globs and all, as the review of
+    // c8796fd found sed -i "$f" in such a loop asked of every script (S4).
+    const loops = lines.map((each) => forLists(name, each))
+    if (loops.some((each) => each === null)) return null
+    // Of the lines judged with it too, like out=… before npm run build > "$out", whose > goes to the calls of the
+    // script, as the review of c8796fd found: each sets it only so, or Vecdo cannot tell it.
+    if (lines.some((each) => setsOtherwise(name, each.replace(forLoopsOf(name), ' ')))) return null
+    const values = [
+      ...lines.flatMap((each) => valuesOf(name, each)).flatMap((value) => madeTemporary(value) ?? [value]),
+      ...loops.flatMap((each) => each ?? []),
+    ]
+    if (values.some((value) => /[$`]/.test(value))) return null
+    return [...new Set([...values, process.env[name] ?? ''])]
+  })
 }
 
 /**
@@ -3931,6 +3985,11 @@ function forLists(name: string, line: string): string[] | null {
 
 /** A part of a word that Vecdo cannot read, in `templatesOf`. */
 const ANY = '\u0001'
+/**
+ * How many words a word may become that Vecdo looks at, like "$f" in a loop over the files that a line names, whose
+ * 16 made a loop over 16 files asked of every script, as the re-check of 8f5084e found, though b7426ee1 ran it free.
+ */
+const MAX_TEMPLATES = 1024
 
 /** The index after the ) or ` that closes what starts at `start` of a word, like $( … ) or ` … `, or its end. */
 function closingOf(word: string, start: number): number {
@@ -3950,14 +4009,16 @@ function closingOf(word: string, start: number): number {
 
 /**
  * The words that a word may become when the line runs, with ANY for what Vecdo cannot read, like $(…), `…`, ${X%…},
- * $1 or a variable without values that it knows, and its globs and braces as they are: at most 16, else every variable
- * after that is ANY. PowerShell and cmd: their variables are ANY.
+ * $1 or a variable without values that it knows, and its globs and braces as they are: at most `MAX_TEMPLATES`, else
+ * every variable after that is ANY. PowerShell and cmd: their variables are ANY.
  */
 function templatesOf(word: string, at: Place): string[] {
   let results = ['']
   const add = (options: readonly string[]) => {
-    const next = results.flatMap((start) => options.map((option) => start + option))
-    results = next.length > 16 ? results.map((start) => start + ANY) : next
+    results =
+      results.length * options.length > MAX_TEMPLATES
+        ? results.map((start) => start + ANY)
+        : results.flatMap((start) => options.map((option) => start + option))
   }
   if (at.dialect !== 'sh') {
     return [word.replace(/\$\([^)]*\)|\$\{[^}]*\}|\$(env:)?\w+|%[^%\s]+%|![^!\s]+!/gi, ANY)]
@@ -4179,6 +4240,13 @@ function globMatches(
  * target of cp.
  */
 function mayName(word: string, path: string, at: Place, holds = false): boolean {
+  // Once for each place and the lines judged so far, as each run of a long line asks it of every write before it.
+  const lines = 1 + (judging?.lines.size ?? 0)
+  const where = `${lines} ${holds} ${at.dialect} ${at.unsure === true} ${at.folder}\0${word}\0${path}`
+  return once(`may name ${where}`, at.line ?? '', () => namesMaybe(word, path, at, holds))
+}
+
+function namesMaybe(word: string, path: string, at: Place, holds: boolean): boolean {
   const flags = process.platform === 'darwin' || process.platform === 'win32' ? 'i' : ''
   const same = (place: string) =>
     flags ? place.normalize('NFC').toLowerCase() === path.normalize('NFC').toLowerCase() : place === path
@@ -4267,13 +4335,13 @@ function writeOf(
   { call, at }: Placed,
   path: string,
 ): { text: string | null; append: boolean; built?: boolean } | undefined {
-  const files = (call.inputs?.length ?? 0) + (call.outputs?.length ?? 0)
-  // Its own words, without the files of < and >, which come last.
-  const own = files > 0 ? call.words.slice(0, -files) : call.words
-  const name = basename(path).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  // Without capitals where the system does not tell them apart, like C.SH for c.sh on a Mac.
-  const flags = process.platform === 'darwin' || process.platform === 'win32' ? 'i' : ''
-  const named = new RegExp(`(^|[\\\\/\\s'"=:,(@])${name}($|[^\\w.-])`, flags)
+  const { own, ran } = ownWords(call)
+  const named = once('named', path, () => {
+    const name = basename(path).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    // Without capitals where the system does not tell them apart, like C.SH for c.sh on a Mac.
+    const flags = process.platform === 'darwin' || process.platform === 'win32' ? 'i' : ''
+    return new RegExp(`(^|[\\\\/\\s'"=:,(@])${name}($|[^\\w.-])`, flags)
+  })
   // Also ~- of sh, the folder before the last cd, and ~+ where Vecdo does not know the folder.
   const unknown = at.dialect === 'cmd' ? /[%!]/ : /[$`]|^~[+-](?=\/|$)/
   // A word that may be other text when the line runs, see `mayName`.
@@ -4305,7 +4373,6 @@ function writeOf(
         return { text: null, append: false }
     }
   }
-  const ran = runs(own)
   const program = nameOfProgram(ran.path, at.dialect)
   const { args } = ran
   const names = (word: string) => placeOf(word, at) === path
@@ -4400,6 +4467,22 @@ function writeOf(
     BUILDS.test(program) && !DOWNLOADS.test(program) && own.some((word) => /^(-o|--output|--outfile|-out)/.test(word))
   return { text: null, append: false, built }
 }
+
+/**
+ * The own words of a call, without the files of < and >, which come last, and what they run: once for each call, as
+ * each run of a long line asks `writeOf` of every call before it.
+ */
+function ownWords(call: Call): { own: string[]; ran: ReturnType<typeof runs> } {
+  let found = ownWordsOf.get(call)
+  if (!found) {
+    const files = (call.inputs?.length ?? 0) + (call.outputs?.length ?? 0)
+    const own = files > 0 ? call.words.slice(0, -files) : call.words
+    found = { own, ran: runs(own) }
+    ownWordsOf.set(call, found)
+  }
+  return found
+}
+const ownWordsOf = new WeakMap<Call, { own: string[]; ran: ReturnType<typeof runs> }>()
 
 /**
  * The text that a call gets as its input, which a shell, PowerShell, cmd or osascript runs: a heredoc or herestring,
@@ -4602,11 +4685,13 @@ function isOfUser({ workspace, folder }: Place): boolean {
 }
 
 function real(path: string): string {
-  try {
-    return realPath(path)
-  } catch {
-    return path
-  }
+  return once('real path', path, () => {
+    try {
+      return realPath(path)
+    } catch {
+      return path
+    }
+  })
 }
 
 const CHANGES_CHECKOUT = new Set(
@@ -4699,7 +4784,12 @@ function gitCommands(args: string[], at: Place, env: Record<string, string>): (s
     }
   }
   if (Object.keys(env).some((name) => GIT_UNREAD_VARIABLES.test(name))) lines.push(null)
-  if ([...line.matchAll(/\bGIT_\w+/g)].some(([name]) => GIT_UNREAD_VARIABLES.test(name))) lines.push(null)
+  if (
+    once('git variables', line, () =>
+      [...line.matchAll(/\bGIT_\w+/g)].some(([name]) => GIT_UNREAD_VARIABLES.test(name)),
+    )
+  )
+    lines.push(null)
   // A shell alias, with the words after its name, which git gives the shell.
   const raw = gitParts(args, at)
   if (raw.command !== '' && !GIT_COMMANDS.has(raw.command)) {
@@ -4756,6 +4846,17 @@ function gitCommands(args: string[], at: Place, env: Record<string, string>): (s
 function changesWhatGitRuns(call: Call, at: Place): boolean {
   const context = judging
   if (!context) return false
+  // The calls that may change it, found once for each call of the line, as each git of a long line asked of all of
+  // them, which took seconds for a line of many git status, as the re-check of 8f5084e found.
+  const writers = context.gitWriters
+  for (; writers.seen < context.calls.length; writers.seen++) {
+    const placed = context.calls[writers.seen]
+    const always = placed && mayChangeWhatGitRuns(placed)
+    if (placed && always !== false) writers.found.push({ placed, always: always === true })
+  }
+  const others = writers.found.filter(({ placed }) => placed.call !== call && !context.running.includes(placed.call))
+  if (others.some(({ always }) => always)) return true
+  if (others.length === 0) return false
   const repository = gitFolders(at.folder)
   const home = homedir()
   const config = process.env.XDG_CONFIG_HOME || join(home, '.config')
@@ -4777,25 +4878,31 @@ function changesWhatGitRuns(call: Call, at: Place): boolean {
     ...(repository ? [join(repository.common, 'config'), join(repository.gitDir, 'config.worktree')] : []),
     ...hooks.flatMap((folder) => GIT_HOOKS.map((hook) => join(folder, hook))),
   ]
+  return others.some(({ placed }) => paths.some((path) => writeOf(placed, path) !== undefined))
+}
+
+/**
+ * Whether a call may change what git runs, by itself and whatever else the line does: `true` for git config of a
+ * setting that runs a program, `false` for a call that cannot, and `undefined` for one that names a settings file or a
+ * hook of git, or may name one in a way that Vecdo cannot read, like > "$h", whose writes tell.
+ */
+function mayChangeWhatGitRuns({ call, at }: Placed): boolean | undefined {
+  const ran = runs(call.words)
+  if (nameOfProgram(ran.path, at.dialect) === 'git') {
+    const { command, rest } = gitParts(ran.args, at)
+    if (command !== 'config') return false
+    const words = gitConfigWords(rest)
+    if (words === null) return !rest.some((arg) => /^(-l|--list|--get.*|--unset.*)$/.test(arg))
+    const [first = '', second] = words
+    if (/^(get|list|unset|remove-section|rename-section|get-.*)$/.test(first)) return false
+    const key = /^(set|add)$/.test(first) ? (second ?? '') : first
+    return words.length >= 2 && !/^alias\./i.test(key) && (GIT_RUNS.test(key) || /^include/i.test(key))
+  }
   const named = /\.git\b|hooks|husky|gitconfig|git[\\/]config/i
-  return context.calls.some((placed) => {
-    if (placed.call === call || context.running.includes(placed.call)) return false
-    const ran = runs(placed.call.words)
-    if (nameOfProgram(ran.path, placed.at.dialect) === 'git') {
-      const { command, rest } = gitParts(ran.args, placed.at)
-      if (command !== 'config') return false
-      const words = gitConfigWords(rest)
-      if (words === null) return !rest.some((arg) => /^(-l|--list|--get.*|--unset.*)$/.test(arg))
-      const [first = '', second] = words
-      if (/^(get|list|unset|remove-section|rename-section|get-.*)$/.test(first)) return false
-      const key = /^(set|add)$/.test(first) ? (second ?? '') : first
-      return words.length >= 2 && !/^alias\./i.test(key) && (GIT_RUNS.test(key) || /^include/i.test(key))
-    }
-    // Only a call that names such a file, or may name it in a way that Vecdo cannot read, like > "$h".
-    const text = [...placed.call.words, ...(placed.call.outputs ?? [])].join(' ')
-    if (!named.test(text) && !(/[$`*?[{]/.test(text) && named.test(placed.at.line ?? ''))) return false
-    return paths.some((path) => writeOf(placed, path) !== undefined)
-  })
+  const text = [...call.words, ...(call.outputs ?? [])].join(' ')
+  const line = at.line ?? ''
+  if (named.test(text) || (/[$`*?[{]/.test(text) && once('names git', line, () => named.test(line)))) return undefined
+  return false
 }
 
 /**
