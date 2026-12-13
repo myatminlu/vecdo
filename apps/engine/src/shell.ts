@@ -314,11 +314,22 @@ export function dialectOf(command: string, fallback: Dialect = 'sh'): Dialect {
   return unwrapped(command)?.dialect ?? fallback
 }
 
-/** The command inside `/bin/zsh -lc "…"`, `powershell.exe -NoProfile -Command "…"` or `cmd.exe /d /s /c "…"`. */
+/**
+ * The command inside `/bin/zsh -lc "…"`, `powershell.exe -NoProfile -Command "…"` or `cmd.exe /d /s /c "…"`. A line
+ * that Vecdo cannot read, like one that nests too deep (`UnreadableLine`), is the command as it is, which the policy
+ * then asks about, as the re-review of 65dbce5 found it refused without a question.
+ */
 function unwrapped(command: string): { inner: string; dialect: Dialect } | null {
   // A shell named with a path of Windows, like "C:\Program Files\PowerShell\7\pwsh.exe", is read without escapes.
   const first = /^\s*("[^"]*"|\S+)/.exec(command)?.[0] ?? ''
-  const [call, ...others] = callsIn(command, first.includes('\\') ? 'powershell' : 'sh')
+  let calls: Call[]
+  try {
+    calls = callsIn(command, first.includes('\\') ? 'powershell' : 'sh')
+  } catch (error) {
+    if (error instanceof UnreadableLine) return null
+    throw error
+  }
+  const [call, ...others] = calls
   if (!call || others.length > 0) return null
   const [shell = '', ...args] = call.words
   const name = programOf(shell)

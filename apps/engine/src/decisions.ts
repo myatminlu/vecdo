@@ -201,7 +201,7 @@ export class Decisions {
     }
     // A refusal holds up the whole line, also the harmless parts that the agent still needs.
     const others =
-      callsIn(detail, dialectOf(command, shell)).length > 1
+      partsOf(detail, dialectOf(command, shell)) > 1
         ? ' Nothing of this command has run. Run its other parts without it.'
         : ''
     const asked = distinct([first, ...rest].map(({ category, title, rule = detail }) => ({ category, title, rule })))
@@ -616,4 +616,16 @@ export function aboutOf(words: string | null | undefined): string | null {
   const line = words?.replace(/\s+/g, ' ').trim()
   if (!line) return null
   return line.length > 300 ? `${line.slice(0, 299).trimEnd()}…` : line
+}
+
+/**
+ * How many commands a line has. More than one when Vecdo cannot read it, like a line that nests too deep, as the
+ * re-review of 65dbce5 found the question about it lost: this only words the question.
+ */
+function partsOf(line: string, dialect: Dialect): number {
+  try {
+    return callsIn(line, dialect).length
+  } catch {
+    return 2
+  }
 }
