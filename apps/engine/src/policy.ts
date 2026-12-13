@@ -1933,6 +1933,12 @@ export const setupFiles = {
 const TURN_AFTER_MS = 10 * 60_000
 
 /**
+ * How long before the start of a turn the time of a file it changed may be: the system stamps files by a clock that
+ * may be a tick behind that of the engine, like the coarse clock of Linux, or cut to the second, like HFS+.
+ */
+const TURN_BEFORE_MS = 2_000
+
+/**
  * `setupFiles.changedByTurn` from the times of the turns, from their start until a while after they end, or until now
  * while one runs: read again every few seconds, as turns start and end.
  */
@@ -1943,7 +1949,7 @@ export function byTurns(times: () => { start: number; end: number | null }[]): (
       const spans: [number, number][] = []
       const sorted = times()
         .map(({ start, end }): [number, number] => [
-          start,
+          start - TURN_BEFORE_MS,
           end === null ? Number.POSITIVE_INFINITY : end + TURN_AFTER_MS,
         ])
         .sort((one, other) => one[0] - other[0])
