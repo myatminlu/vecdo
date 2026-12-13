@@ -2216,8 +2216,9 @@ function unpacksInto(program: string, args: string[], at: Place): string | null 
         let next = n + 1
         for (let at = 0; at < letters.length; at++) {
           const letter = letters[at] ?? ''
-          // Whole names, which may be anywhere, renamed names of bsdtar, and only to its output.
-          if ('Ps'.includes(letter)) return null
+          // Whole names, which may be anywhere, renamed names of bsdtar, a list of names, which may hold -C lines of its
+          // own, and only to its output.
+          if ('PsT'.includes(letter)) return null
           if (letter === 'O') return ''
           if (!VALUED.includes(letter)) continue
           const joined = old ? '' : letters.slice(at + 1)
@@ -2233,7 +2234,7 @@ function unpacksInto(program: string, args: string[], at: Place): string | null 
       const long = (name: string) => option.length > 4 && `--${name}`.startsWith(option)
       const anywhere =
         `absolute-names transform xform to-command use-compress-program rmt-command rsh-command info-script
-        new-volume-script`.split(/\s+/)
+        new-volume-script files-from`.split(/\s+/)
       if (anywhere.some(long)) return null
       if (long('to-stdout')) return ''
       if ((long('directory') || option === '--cd') && !oneFolder(joined ?? args[++n])) return null

@@ -223,6 +223,8 @@ test('R5-3: an archive tool asks when it may write the script, or where Vecdo ca
     'tar -xPzf fixtures.tgz -C fixtures && ./scripts/test.sh',
     'tar -xzf fixtures.tgz -C fixtures --transform s/x/y/ && ./scripts/test.sh',
     'tar -xzf fixtures.tgz -C fixtures -C .. && ./scripts/test.sh',
+    'tar -xzf fixtures.tgz -C fixtures -T list.txt && ./scripts/test.sh',
+    'tar -xzf fixtures.tgz -C fixtures --files-from=list.txt && ./scripts/test.sh',
     '7z x fixtures.7z && ./scripts/test.sh',
     '7z x fixtures.7z -ofixtures -spf && ./scripts/test.sh',
     // Something else that changes files in the line, which could put a link where it writes.
