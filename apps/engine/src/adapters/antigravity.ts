@@ -143,6 +143,19 @@ export class AntigravityAdapter implements AgentAdapter {
     this.#options = options
   }
 
+  /**
+   * The token of the one login of Antigravity in the folder of the user's own Antigravity, and those of the Gemini CLI
+   * next to it, which every agent of Antigravity may use.
+   */
+  loginFiles(): string[] {
+    const home = this.#home()
+    return [
+      join(home, 'antigravity-cli', 'antigravity-oauth-token'),
+      join(home, 'oauth_creds.json'),
+      join(home, 'mcp-oauth-tokens.json'),
+    ]
+  }
+
   /** Its one account has a folder of its own on Windows, for the login file that agy keeps there. */
   get ownLoginFolder(): boolean {
     return (this.#options.platform ?? process.platform) === 'win32'
@@ -230,7 +243,14 @@ export class AntigravityAdapter implements AgentAdapter {
       // nothing in a turn may make.
       const own = appData ? [appData] : []
       const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, folder, ...own]
-      server = connect(guardFor(this.#options.guard, input)(command, writable), input.cwd, fileStore(appData))
+      // The one login of Antigravity for the whole computer, which every agent of it may read, where agy keeps no login of
+      // the account's own (on Windows): there the login of the user's own agy is no login of the agent.
+      const logins = appData ? [] : this.loginFiles()
+      server = connect(
+        guardFor(this.#options.guard, input)(command, writable, [], logins),
+        input.cwd,
+        fileStore(appData),
+      )
       return server
     }
     const seal = () => this.#seal(input.account)
@@ -741,7 +761,7 @@ function failureOf(error: unknown): 'auth' | 'model_unavailable' | 'other' | nul
 /** Antigravity wants to use a tool or ask the user something. */
 async function answerRequest({ method, params }: Json, { ask, permit }: TurnInput, refusals: string[]): Promise<Json> {
   if (method === 'session/request_permission') {
-    const { kind, title, args } = params.toolCall
+    const { kind, title, args, toolCallId } = params.toolCall
     const choose = (wanted: string) => {
       const option = params.options.find((o: Json) => o.kind === wanted) ?? params.options[0]
       return { outcome: { outcome: 'selected', optionId: option.optionId } }
@@ -751,7 +771,14 @@ async function answerRequest({ method, params }: Json, { ask, permit }: TurnInpu
     const command = args?.CommandLine ?? title ?? ''
     const about = typeof title === 'string' && title.trim() && title.trim() !== command.trim() ? title : null
     // Antigravity runs its commands in PowerShell on Windows.
-    const permission = await permit(command, args?.Cwd, about, process.platform === 'win32' ? 'powershell' : 'sh')
+    const shell = process.platform === 'win32' ? 'powershell' : 'sh'
+    const permission = await permit(
+      command,
+      args?.Cwd,
+      about,
+      shell,
+      typeof toolCallId === 'string' ? toolCallId : undefined,
+    )
     if (permission.allowed) return choose('allow_once')
     refusals.push(permission.message)
     return choose('reject_once')
