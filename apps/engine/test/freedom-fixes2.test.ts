@@ -357,3 +357,37 @@ test('C-1, the rest: docker exec and run on another engine, and a script there b
   ])
     expect(titles(line, work, 'full'), line).toEqual([])
 })
+
+test('S-10: a program or its command named by a variable counts by the value that the line gives it, or is asked', () => {
+  const work = temporaryFolder()
+  write(work, {
+    'scripts/clean.sh': 'CMD=rm\n$CMD -rf ~/Documents\n',
+    'scripts/build.sh': '$CC -o app main.c\n"$PYTHON" -m pytest\n',
+  })
+  asks(['X=push; git $X --force origin main', 'V=push && git "$V" --force origin main'], work, PUSH)
+  asks(["sh -c 'X=push; git $X --force origin main'"], work, PUSH)
+  asksWithFullAccess(["X='rm -rf'; $X ~/Documents", 'sh scripts/clean.sh'], work, 'Delete files?')
+  expect(titles('P=publish; npm $P', work)).toContain('Publish a package?')
+  asks(
+    [
+      'git "$(echo push)" --force origin main',
+      'git $X --force origin main',
+      '$X -rf ~/Documents',
+      '"$(which git)" push --force origin main',
+      "sh -c 'git $X --force origin main'",
+    ],
+    work,
+    'Run a script that Vecdo cannot read first?',
+  )
+  free(
+    [
+      'X=status; git $X',
+      'git commit -m "$MSG"',
+      'git -C "$DIR" status',
+      '"$HOME/.local/bin/tool" --version',
+      'sh scripts/build.sh',
+      'echo "$X"',
+    ],
+    work,
+  )
+})

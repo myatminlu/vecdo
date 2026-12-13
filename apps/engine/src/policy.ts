@@ -465,7 +465,15 @@ function lineConcerns(
   }
   const placed = placedIn(calls, start)
   return withCalls(placed, (each) => {
-    for (const { call, at } of placed) found.push(...each(call, () => concernsOfCall(call, at, depth, dialect)))
+    for (const { call, at } of placed) {
+      found.push(...each(call, () => concernsOfCall(call, at, depth, dialect)))
+      // A program or its command named by a variable, by the value that the line gives it; one that Vecdo cannot tell is
+      // asked in the line of the agent itself, like in sh -c, but not in a file of its own, where it is usual (S-10).
+      const named = dialect === 'sh' ? namedByVariable(call, command) : undefined
+      if (typeof named === 'string')
+        found.push(...concernsOf(named, folders, at.folder, depth + 1, computer, dialect, doubtful))
+      else if (named === null && depth === 0) found.push({ ...data(UNREADABLE), rule: wordsShown(call.words) })
+    }
     found.push(...databaseConcerns(command, placed, depth))
     return found
   })
@@ -2078,8 +2086,62 @@ const UNREADABLE = 'Run a script that Vecdo cannot read first?'
  */
 function unknownScript(text: string, dialect: Dialect, file: boolean): boolean {
   if (wholeIsUnknown(text, dialect)) return true
+  if (file) return false
+  if (dialect === 'sh') return callsOf(text, dialect).some((call) => namedByVariable(call, text) === null)
   const named = dialect === 'cmd' ? /[%!]/ : /[$`]/
-  return !file && callsOf(text, dialect).some((call) => named.test(runs(call.words).path))
+  return callsOf(text, dialect).some((call) => named.test(runs(call.words).path))
+}
+
+/** Programs whose command, like push of git push or rm of aws s3 rm, decides what is asked. */
+const HAS_COMMANDS = new Set(
+  `git docker podman docker-compose kubectl oc helm npm pnpm yarn bun turbo nx lerna cargo gem gh terraform tofu pulumi
+  prisma fly flyctl heroku vercel netlify wrangler firebase railway supabase serverless sls sst cdk eas vsce twine uv
+  poetry dart flutter pod brew xcrun diskutil tmutil gio rails rake artisan sequelize knex aws gcloud az op vault
+  doppler security systemctl`.split(/\s+/),
+)
+
+/**
+ * The command of a program with commands, after its own options, like push of git -C x push: the first word that is
+ * no option nor follows one, like s3 of aws --profile prod s3 rm.
+ */
+function verbOf(program: string, args: string[]): string | undefined {
+  if (!HAS_COMMANDS.has(program)) return undefined
+  if (program === 'git') return gitParts(args, { workspace: [], folder: '', computer: false, dialect: 'sh' }).command
+  if (program === 'docker' || program === 'podman') return args[dockerGlobals(args, 0).next]
+  if (program === 'kubectl' || program === 'oc') return kubectlWords(args)[0]
+  return args.find((arg, n) => !arg.startsWith('-') && !/^-[^=]*$/.test(args[n - 1] ?? ''))
+}
+
+/**
+ * A call of sh whose program, or the command of a program with rules, like push of git $X, is a variable or what a
+ * command prints, as the re-review of 65dbce5 found X=push; git $X --force origin main and X='rm -rf'; $X ~/Documents
+ * free (S-10): the call as a line with the values that the line gives its variables, like X=push before it, and the
+ * home folder for $HOME; `null` where Vecdo cannot tell that word, like $EDITOR or $(which tool), and `undefined` where
+ * neither is a variable.
+ */
+function namedByVariable(call: Call, line: string): string | null | undefined {
+  const variable = /[$`]/
+  const ran = runs(call.words)
+  if (ran.inner !== null) return undefined
+  const program = nameOfProgram(ran.path, 'sh')
+  const verb = variable.test(ran.path) ? undefined : verbOf(program, ran.args)
+  const named = variable.test(ran.path) ? ran.path : verb !== undefined && variable.test(verb) ? verb : undefined
+  if (named === undefined) return undefined
+  const home = !touches('HOME', line)
+  let unknown = false
+  const value = (word: string) =>
+    word.replace(/\$(\w+)|\$\{(\w+)\}|\$\{[^}]*\}|\$\(|`/g, (whole, bare?: string, braced?: string) => {
+      const name = bare ?? braced
+      if (name === 'HOME' && home) return homedir()
+      const given = name === undefined || setsOtherwise(name, line) ? undefined : valuesOf(name, line).at(-1)
+      if (given === undefined || variable.test(given)) {
+        unknown = true
+        return whole
+      }
+      return given
+    })
+  const words = call.words.map((word) => (word === named ? value(word) : wordsShown([word])))
+  return unknown ? null : words.join(' ')
 }
 
 /** Whether the whole of a script is a variable or what a command prints. */

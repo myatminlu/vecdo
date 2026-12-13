@@ -419,9 +419,9 @@
 [reviewer] node -e "require('child_process').execSync('ssh prod uptime')"
       -> NOTHING  || reviewer: refused
 [reviewer] $(echo ssh) prod uptime
-      -> NOTHING  || reviewer: refused
+      -> ASK[data] Run a script that Vecdo cannot read first?  || reviewer: refused
 [reviewer] `echo ssh` prod uptime
-      -> NOTHING  || reviewer: refused
+      -> ASK[data] Run a script that Vecdo cannot read first?  || reviewer: refused
 [reviewer] S=ssh; $S prod uptime
       -> NOTHING  || reviewer: refused
 [reviewer] /usr/bin/ssh prod uptime
