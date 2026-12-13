@@ -596,7 +596,10 @@ test('S4: a loop over files, find into xargs, and $(mktemp) name only what they 
   asks([`find src -name '*.ts' | xargs sed -i 's/x/y/' && ./scripts/test.sh`], linked, UNREADABLE)
 })
 
-/** The work of this thread for reading a line, in ms: the least of three, after one that warms up. */
+/**
+ * The work of this thread for reading a line once, in ms: after a reading that warms up, the least of three, each of as
+ * many readings as take 50 ms, for clocks that count in steps of 16 ms, like that of Windows.
+ */
 function workOf(read: () => unknown): number {
   const worked = () => {
     const { user, system } =
@@ -607,8 +610,12 @@ function workOf(read: () => unknown): number {
   let least = Number.POSITIVE_INFINITY
   for (let n = 0; n < 3; n++) {
     const start = worked()
-    read()
-    least = Math.min(least, worked() - start)
+    let count = 0
+    do {
+      read()
+      count++
+    } while (worked() - start < 50)
+    least = Math.min(least, (worked() - start) / count)
   }
   return least
 }
@@ -645,17 +652,24 @@ test('a long line of many writes and runs is read in time, as on b7426ee1, and n
   ]
   free([steps, ...long], work)
   for (const line of [steps, ...long]) expect(forReadOnlyTurns(line, work), line.slice(0, 40)).toBe(true)
-  // Far above what they take here, 10 to 80 ms, and far below what 8f5084e and 6e5d0c0 took: 170 ms and 1.6 s to 3 s.
-  expect(workOf(() => concerns(steps, work))).toBeLessThan(100)
-  expect(workOf(() => forReadOnlyTurns(steps, work))).toBeLessThan(200)
-  for (const line of long) {
+  // Counted in the work of a short line of a script and a build, so that a slower computer, like the Intel Mac of CI that
+  // took 112 ms for what takes 10 ms here, counts the same: the short line asks the disk as often for its work as the
+  // long ones, so a slow disk, like that of Windows, slows it as much. Far above what they take here, 45 and up to 340
+  // short lines, and far below what 8f5084e and 6e5d0c0 took: 1,000 and 1,100 to 18,700.
+  const unit = workOf(() => concerns('./scripts/test.sh >> log.txt 2>&1 && npm run build > out.txt 2>&1', work))
+  const steady = (line: string) => {
     const task = workOf(() => concerns(line, work))
-    expect(task, line.slice(0, 40)).toBeLessThan(600)
     // A reviewer reads the line twice, for its concerns and for other computers.
-    expect(
-      workOf(() => forReadOnlyTurns(line, work)),
-      line.slice(0, 40),
-    ).toBeLessThan(2.5 * task + 50)
+    const reviewer = workOf(() => forReadOnlyTurns(line, work))
+    return { task: task / unit, reviewer: reviewer / unit }
+  }
+  const short = steady(steps)
+  expect(short.task).toBeLessThan(300)
+  expect(short.reviewer).toBeLessThan(2.5 * short.task + 20)
+  for (const line of long) {
+    const { task, reviewer } = steady(line)
+    expect(task, line.slice(0, 40)).toBeLessThan(2000)
+    expect(reviewer, line.slice(0, 40)).toBeLessThan(2.5 * task + 20)
   }
   // A loop over many files, like 200, names only them: 16 made it unknown.
   const files = Array.from({ length: 200 }, (_, n) => `src/f${n}.ts`).join(' ')

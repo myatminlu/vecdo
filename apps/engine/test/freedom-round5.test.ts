@@ -272,14 +272,19 @@ test('B5: lerna exec runs the command after --, and its options with a value are
 
 test('B6: a line too long, too deep or too slow to read is asked at once, and the engine does not wait on it', () => {
   const task = folderWith()
-  // The time that the engine works on a line, which a computer busy with other work does not stretch, as the wall clock
-  // does: at a load of 48, the 7,680 paths of rm below took 9 s by the clock, while the whole test alone takes under 1 s.
+  // The time that the engine's own thread works on a line, as it counts it, which a computer busy with other work does not
+  // stretch, as the wall clock does: at a load of 48, the 7,680 paths of rm below took 9 s by the clock, while the whole
+  // test alone takes under 1 s.
+  const worked = () => {
+    const { user, system } =
+      typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage() : process.cpuUsage()
+    return (user + system) / 1000
+  }
   const timed = (command: string, computer: Outside = false) => {
-    const start = process.cpuUsage()
+    const start = worked()
     const found = titles(command, task, computer)
     const looked = forReadOnlyTurns(command, task)
-    const { user, system } = process.cpuUsage(start)
-    return { found, looked, ms: (user + system) / 1000 }
+    return { found, looked, ms: worked() - start }
   }
   // Longer than Vecdo reads: asked, without reading it.
   const long = timed(`echo ${'a'.repeat(1024 * 1024)}`)
@@ -292,8 +297,9 @@ test('B6: a line too long, too deep or too slow to read is asked at once, and th
   expect(deep.found).toEqual(['Run this? Vecdo could not read it first.'])
   expect(deep.looked).toBe(false)
   expect(deep.ms).toBeLessThan(4000)
-  // What took up to a minute in the re-review takes a moment now, just under the length that Vecdo reads; the limit
-  // leaves room for a computer that runs every test at once.
+  // What took up to a minute in the re-review takes a moment now, just under the length that Vecdo reads. The limit leaves
+  // room for a slow disk: the 130,000 looks at the disk for the 7,680 paths of rm, by a task and a reviewer, take 0.5 s
+  // on a Mac and 8 s on the Windows of CI, the same looks as on b7426ee1.
   const near = 60 * 1024
   const cases = [
     `mysql -e "${"# '\n".repeat(near / 4)}SELECT 1"`,
@@ -303,7 +309,7 @@ test('B6: a line too long, too deep or too slow to read is asked at once, and th
   ]
   for (const command of cases) {
     const result = timed(command, 'full')
-    expect(result.ms, command.slice(0, 40)).toBeLessThan(8000)
+    expect(result.ms, command.slice(0, 40)).toBeLessThan(12_000)
   }
   // An ordinary long line is still read, like a commit with a long message.
   expect(titles(`git commit -m "${'word '.repeat(10_000)}"`, task)).toEqual([])
