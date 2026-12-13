@@ -10,6 +10,12 @@
   min-height: 0;
   overflow: hidden;
   border-left: 1px solid var(--line-soft);
+  background: var(--bg-panel);
+}
+
+/* Over the whole window it has nothing beside it. */
+.panel[data-whole] {
+  border-left-color: transparent;
 }
 
 /* Review / View tab for each open tool and page, and Panel / Add tab at the end: 46 high like those of the chat. */
@@ -23,13 +29,28 @@
   border-bottom: 1px solid var(--line-soft);
 }
 
+/*
+ * The tabs side by side. They keep their names and scroll sideways when they do not fit, like those of the chat, as the
+ * owner chose on 2026-12-10, fading at an end where more are hidden.
+ */
 .strip {
+  composes: scrollFadeSideways from "../fade.module.css";
+  --fade-size: 28px;
+  position: relative;
   flex: 1;
+  align-self: stretch;
   display: flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.strip::-webkit-scrollbar {
+  display: none;
 }
 
 /* Panel / Add tab: the plus that opens New tab. */
@@ -47,6 +68,48 @@
 
 .addTab:hover {
   background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+/* The list of all tabs is open, from its button. */
+.on,
+.on:hover {
+  background: var(--bg-control);
+}
+
+/* Back to the chat, while the panel lies over the whole window: says what it does, and its key. */
+.back {
+  composes: ui soft from "../type.module.css";
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  margin-left: 4px;
+  padding: 0 5px 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.back:hover {
+  background: var(--bg-control);
+}
+
+.back:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+.key {
+  composes: meta soft from "../type.module.css";
+  display: grid;
+  place-items: center;
+  min-width: 26px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--bg-control);
 }
 
 .addTab:focus-visible {

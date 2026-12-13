@@ -39,8 +39,17 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
   const [projects, setProjects] = useState<ProjectChoice[] | null>(null)
   const [askBefore, setAskBefore] = useState<AskBefore>({ push: true, publish: true, branch: false })
   const [showAll, setShowAll] = useState(false)
-  /** The agent that signs in or is installed, "git", or "start". */
-  const [busy, setBusy] = useState<string | null>(null)
+  /**
+   * What signs in or is installed now, each by itself: agents, "git", or "start". Two installs run at once, like those of
+   * Claude Code and Codex, and each row shows its own.
+   */
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
+  /**
+   * What went wrong with a row, shown under it until that row is started again: like the install of Claude Code that the
+   * antivirus stopped, with how to install it yourself, which stays while Codex installs.
+   */
+  const [failed, setFailed] = useState<ReadonlyMap<string, string>>(new Map())
+  /** What went wrong with the rest, like with the start, under the list. */
   const [problem, setProblem] = useState<string | null>(null)
   /** Whether git is missing, which only happens on Windows, which has none of its own. */
   const [noGit, setNoGit] = useState(false)
@@ -60,16 +69,30 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
 
   const change = (changed: AgentChoice) =>
     setAgents((all) => all?.map((agent) => (agent.family === changed.family ? changed : agent)) ?? null)
+  const failedAt = (what: string, text: string | null) =>
+    setFailed((now) => {
+      const next = new Map(now)
+      if (text) next.set(what, text)
+      else next.delete(what)
+      return next
+    })
+  const begin = (what: string) => setBusy((now) => new Set(now).add(what))
+  const end = (what: string) =>
+    setBusy((now) => {
+      const left = new Set(now)
+      left.delete(what)
+      return left
+    })
 
   const signInTo = async (agent: AgentChoice) => {
-    setBusy(agent.family)
-    setProblem(null)
+    begin(agent.family)
+    failedAt(agent.family, null)
     try {
       change(await signIn(client, agent))
     } catch (error) {
-      setProblem(messageOf(error))
+      failedAt(agent.family, messageOf(error))
     } finally {
-      setBusy(null)
+      end(agent.family)
     }
   }
 
@@ -78,20 +101,23 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
    * again. Windows may ask for the password of an administrator for git.
    */
   const installIt = async (what: 'git' | 'claude' | 'codex' | 'antigravity') => {
-    setBusy(what)
-    setProblem(null)
+    begin(what)
+    failedAt(what, null)
     try {
-      const { ok, output } = await client.request('agent.install', { what })
-      if (!ok) setProblem(`It did not install. ${output.split('\n').filter(Boolean).at(-1) ?? ''}`.trim())
+      const { ok, output, help } = await client.request('agent.install', { what })
+      // Its name, the last line of its installer, and what the user can do then.
+      const name = what === 'git' ? 'Git for Windows' : AGENT_NAMES[what]
+      const last = output.split('\n').filter(Boolean).at(-1)
+      if (!ok) failedAt(what, [`${name} did not install.`, last, help].filter(Boolean).join(' '))
       if (what === 'git') setNoGit((await client.request('git.find', {})).path === null)
       else {
         const found = agentChoices(await client.request('agent.list', {})).find(({ family }) => family === what)
         if (found) change(found)
       }
     } catch (error) {
-      setProblem(messageOf(error))
+      failedAt(what, messageOf(error))
     } finally {
-      setBusy(null)
+      end(what)
     }
   }
 
@@ -113,14 +139,14 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
 
   const start = async () => {
     if (!agents || !projects) return
-    setBusy('start')
+    begin('start')
     setProblem(null)
     try {
       await startUsing(client, { agents, projects, askBefore })
       onDone()
     } catch (error) {
       setProblem(messageOf(error))
-      setBusy(null)
+      end('start')
     }
   }
 
@@ -141,16 +167,21 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
         <>
           <Heading title="Git" note="Needed for the branches of tasks" />
           <div className={styles.list}>
-            <div className={styles.agent}>
+            <div className={rowClass(failed.has('git'))}>
               <div className={styles.agentContent}>
                 <div className={styles.agentText}>
                   <p className={styles.agentName}>Git for Windows</p>
                   <p className={styles.agentDetail}>Not installed</p>
                 </div>
-                <Button look="secondary" onClick={() => void installIt('git')} disabled={busy !== null}>
-                  {busy === 'git' ? 'Installing…' : 'Install'}
+                <Button
+                  look="secondary"
+                  onClick={() => void installIt('git')}
+                  disabled={busy.has('git') || busy.has('start')}
+                >
+                  {busy.has('git') ? 'Installing…' : 'Install'}
                 </Button>
               </div>
+              <RowProblem text={failed.get('git')} />
             </div>
           </div>
         </>
@@ -164,7 +195,8 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
             key={agent.family}
             agent={agent}
             first={n === 0}
-            signingIn={busy === agent.family}
+            busy={busy.has(agent.family)}
+            problem={failed.get(agent.family)}
             onChange={change}
             onSignIn={() => void signInTo(agent)}
             onInstall={installerOf(agent.family)}
@@ -250,7 +282,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
             Your old chats stay where they are. You can change the rest later in Settings.
           </p>
         )}
-        <Button onClick={() => void start()} disabled={!agents || !projects || busy !== null}>
+        <Button onClick={() => void start()} disabled={!agents || !projects || busy.size > 0}>
           Start using Vecdo
         </Button>
       </div>
@@ -270,17 +302,34 @@ function Heading({ title, detail, note }: { title: string; detail?: string; note
   )
 }
 
+/** A row of the list, taller when what went wrong with it shows under it. */
+const rowClass = (problem: boolean) => (problem ? `${styles.agent} ${styles.withProblem}` : styles.agent)
+
+/** What went wrong with a row, under it, where it can be selected and copied, like the command to install it yourself. */
+function RowProblem({ text }: { text: string | undefined }) {
+  if (!text) return null
+  return (
+    <p className={styles.rowProblem} role="alert">
+      {text}
+    </p>
+  )
+}
+
 function Agent({
   agent,
   first,
-  signingIn,
+  busy,
+  problem,
   onChange,
   onSignIn,
   onInstall,
 }: {
   agent: AgentChoice
   first: boolean
-  signingIn: boolean
+  /** Whether it signs in or is installed now. */
+  busy: boolean
+  /** What went wrong when it was last installed or signed in. */
+  problem: string | undefined
   onChange: (agent: AgentChoice) => void
   onSignIn: () => void
   /** Installs it with the installer of its maker, on Windows; elsewhere its page says how. */
@@ -289,7 +338,7 @@ function Agent({
   const name = AGENT_NAMES[agent.family]
   const install = INSTALL_PAGES[agent.family]
   return (
-    <div className={styles.agent}>
+    <div className={rowClass(problem !== undefined)}>
       {!first && <div className={styles.line} />}
       <div className={styles.agentContent}>
         <CheckBox
@@ -319,13 +368,13 @@ function Agent({
           </>
         )}
         {agent.state === 'sign-in' && (
-          <Button look="secondary" onClick={onSignIn} disabled={signingIn}>
-            {signingIn ? 'Signing in…' : 'Sign in'}
+          <Button look="secondary" onClick={onSignIn} disabled={busy}>
+            {busy ? 'Signing in…' : 'Sign in'}
           </Button>
         )}
         {agent.state === 'install' && onInstall && (
-          <Button look="secondary" onClick={onInstall} disabled={signingIn}>
-            {signingIn ? 'Installing…' : 'Install'}
+          <Button look="secondary" onClick={onInstall} disabled={busy}>
+            {busy ? 'Installing…' : 'Install'}
           </Button>
         )}
         {agent.state === 'install' && !onInstall && install && (
@@ -334,6 +383,7 @@ function Agent({
           </Button>
         )}
       </div>
+      <RowProblem text={problem} />
     </div>
   )
 }

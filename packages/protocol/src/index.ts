@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { MOST_DELIVERED } from './delivered.ts'
+import { LeftOption, LeftToYou } from './left.ts'
 import { TIME_OF_DAY } from './schedule.ts'
 
 export const APP = { name: 'Vecdo', id: 'vecdo' } as const
@@ -151,13 +153,25 @@ export const AgentEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text.delta'), text: z.string() }),
   z.object({ type: z.literal('tool.started'), id: z.string(), kind: ToolKind, title: z.string() }),
   z.object({ type: z.literal('tool.finished'), id: z.string(), ok: z.boolean() }),
+  // The agent uses one of its skills, by its name, like "code-review": with Claude Code's own tool for skills, or by
+  // reading the SKILL.md of a skill it was given. The chat shows it on a line of its own. It ends with `tool.finished`
+  // of the same `id`, which says whether it worked.
+  z.object({ type: z.literal('skill.used'), id: z.string(), name: z.string() }),
   // What an API key was charged since the last event of this kind, in US dollars. The CLI estimates it.
   z.object({ type: z.literal('cost'), usd: z.number().positive() }),
   // What the CLI used since the last event of this kind: its tokens, and what that would cost at API prices as the CLI
   // estimates it, `null` when it does not say. Kept for the usage, never shown in the chat.
   z.object({ type: z.literal('usage'), tokens: Tokens, usd: z.number().min(0).nullable() }),
-  // Something the user should know, while the work goes on.
-  z.object({ type: z.literal('notice'), text: z.string() }),
+  // Something the user should know, while the work goes on. What only they can decide or do is shown open, in the
+  // colour of what waits for them: `left`, what the Decider leaves to them, with everything they need to decide, or
+  // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words.
+  z.object({
+    type: z.literal('notice'),
+    text: z.string(),
+    // A `left` or `needsYou` that a client cannot read leaves the notice as words, which it always is too.
+    left: LeftToYou.optional().catch(undefined),
+    needsYou: z.literal(true).optional().catch(undefined),
+  }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),
   // How full the context window of the model is now. `windowTokens` is `null` when the CLI does not say its size.
@@ -235,6 +249,44 @@ export const DeciderMerge = z.object({
 })
 export type DeciderMerge = z.infer<typeof DeciderMerge>
 
+/**
+ * One thing that an agent handed over at the end of an answer, as the engine found it on this computer: nothing of it
+ * is taken from the words of the agent alone.
+ */
+export const Delivered = z.discriminatedUnion('kind', [
+  // A file, kept with the files of the chat like one that the agent showed, which clients read with attachment.read.
+  // `from`: the whole path of the agent's file, the original, which `workspace.locate` finds for Show in Finder; `null`
+  // for one that the engine made itself, like a picture of the browser.
+  z.object({
+    kind: z.literal('file'),
+    file: Attachment,
+    from: z.string().nullable(),
+    title: z.string().nullable(),
+  }),
+  // A file that is larger than a chat keeps: it only shows in Finder.
+  z.object({
+    kind: z.literal('large'),
+    name: z.string(),
+    size: z.int().min(0),
+    from: z.string(),
+    title: z.string().nullable(),
+  }),
+  z.object({ kind: z.literal('folder'), from: z.string(), title: z.string().nullable() }),
+  // An address of the web, like the pull request of the task.
+  z.object({ kind: z.literal('link'), url: z.string(), title: z.string().nullable() }),
+  // A page that an agent showed, an artifact of the project.
+  z.object({ kind: z.literal('page'), name: ArtifactName, title: z.string(), artifactKind: ArtifactKind }),
+  // What the agent named and the engine did not find, as the agent wrote it, so that the user sees that it is not there.
+  // `closed`: it is there, but agents may not read it, like a key of Vecdo, so nothing of it is handed over.
+  z.object({
+    kind: z.literal('missing'),
+    named: z.string(),
+    title: z.string().nullable(),
+    closed: z.boolean().optional(),
+  }),
+])
+export type Delivered = z.infer<typeof Delivered>
+
 /** Agent events plus the ones only the engine writes. */
 export const TurnEvent = z.discriminatedUnion('type', [
   ...AgentEvent.options,
@@ -281,6 +333,15 @@ export const TurnEvent = z.discriminatedUnion('type', [
     title: z.string().nullable(),
     from: z.string().optional(),
   }),
+  // What the agent hands over at the end of an answer, as the owner asked on 2026-12-10: the files it made for the user,
+  // the addresses they will open and the pages it showed, so that they are in one place of the last message. The agent
+  // names them in its status (see delivered.ts) and the engine looks at each; when it named nothing that is there, they
+  // are what the turn showed. `title`: of the agent, in the user's language, `null` when Vecdo listed them itself.
+  z.object({
+    type: z.literal('delivered'),
+    title: z.string().nullable(),
+    items: z.array(Delivered).min(1).max(MOST_DELIVERED),
+  }),
   // "engine" means the engine was shut down or crashed while the turn was running.
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
   // The first account reached its limit, the second one goes on with the same turn.
@@ -293,12 +354,35 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('decision.asked'), decisionId: Id, title: z.string() }),
   z.object({ type: z.literal('decision.answered'), decisionId: Id, answer: z.string() }),
   // An agent in a clean session reviews what the turn has changed.
-  z.object({ type: z.literal('review.started'), accountId: Id, model: z.string() }),
+  z.object({
+    type: z.literal('review.started'),
+    accountId: Id,
+    model: z.string(),
+    /**
+     * A review of only what the agent changed for the problems that the review before found: whether they are fixed,
+     * and whether the fix brought a new one. Older engines do not say it.
+     */
+    fixes: z.boolean().optional(),
+    /**
+     * A review of all that a pull request brings into the main branch, before the engine merges it for the Decider, and
+     * not one of the turn's own: what became of the problems of the turn does not change with it. Older engines do not
+     * say it.
+     */
+    merge: z.boolean().optional(),
+  }),
   z.object({
     type: z.literal('review.finished'),
     ok: z.boolean(),
     /** The problems it found, one per line. */
     findings: z.string(),
+    /** It ends a review of a pull request before a merge, see `review.started`. */
+    merge: z.boolean().optional(),
+    /**
+     * Of a review of the fixes: problems that the review before found and that neither the agent nor this review was
+     * shown, because there were too many of them to pass on. Nobody has looked at them again, so they are left to the
+     * user, whatever this review found.
+     */
+    unseen: z.string().optional(),
   }),
   // A merge that the Decider decided, as the engine verifies and does it: the whole of it again each time it changes,
   // so that a client shows the newest of a run as one card, and a terminal adds a line.
@@ -358,6 +442,12 @@ export const DecisionOption = z.object({
   description: z.string().nullable(),
   /** What the agent recommends, or what the engine suggests, like "Always" after the user has allowed it a few times. */
   recommended: z.boolean().optional(),
+  /**
+   * A picture of this choice, like a screenshot of a design, which the agent gave with ask_user of the hub. It is kept
+   * with the files of the chat, which clients read with attachment.read. `from`: the whole path of the agent's file,
+   * the original, which `workspace.locate` finds for Show in Finder.
+   */
+  picture: Attachment.extend({ from: z.string().optional() }).optional(),
 })
 export type DecisionOption = z.infer<typeof DecisionOption>
 
@@ -944,6 +1034,10 @@ export const DeciderItem = z.object({
   /** What the user answered to it, and whether that is the same. `null` when they did not answer it. */
   user: z.string().nullable(),
   agreed: z.boolean().nullable(),
+  /** The choices the user has, with what each means. Older engines do not say them. */
+  options: z.array(LeftOption).optional(),
+  /** The point of the agent's status that it is, which Reply answers. Older engines do not say it. */
+  point: z.string().nullable().optional(),
 })
 export type DeciderItem = z.infer<typeof DeciderItem>
 
@@ -1228,8 +1322,18 @@ export const BranchSyncResult = BranchList.extend({
 })
 export type BranchSyncResult = z.infer<typeof BranchSyncResult>
 
-/** How far the main branch has gone on without a folder of a task: commits of it that the task does not have yet. */
-export const Behind = z.object({ branch: z.string(), commits: z.int().nonnegative() })
+/**
+ * How far the main branch has gone on without a folder of a task: commits of it that the task does not have yet. `titles`:
+ * what came to main meanwhile, the newest first and at most 10, one for each commit along main, a merge of a pull request
+ * by the title of the pull request, or by its branch where its message has none; `more` of them are not listed. A merge
+ * of what the task has already, like its own pull request, is in neither. Both are missing from engines of before.
+ */
+export const Behind = z.object({
+  branch: z.string(),
+  commits: z.int().nonnegative(),
+  titles: z.array(z.string()).optional(),
+  more: z.int().nonnegative().optional(),
+})
 export type Behind = z.infer<typeof Behind>
 
 /**
@@ -2093,14 +2197,18 @@ export const methods = {
    * has no such signal: there ending a process from outside gives it no time to stop its agents.
    */
   'engine.quit': { params: z.object({}), result: z.object({}) },
+  /** The task that the diagnostics would hold, the newest of all chats, which the user sees before saving them. */
+  'diagnostics.task': { params: z.object({}), result: z.object({ turnId: Id, title: z.string() }).nullable() },
   /**
    * One text that helps whoever helps the user find out why something does not work: the versions of Vecdo and the
-   * system, the data guard, the agents found, the accounts without their names, and the last task with the ends of the
-   * logs. No keys, logins, names of accounts or other chats; the home folder is ~. `client` is the app that asks, like
-   * "Vecdo 0.2.0, Electron 45.6.1". `name` is the name for its file.
+   * system, the data guard, the agents found, the accounts without their names, and a task with the ends of its logs,
+   * every text in them hidden of its secrets and cut short. No keys, passwords, logins, email addresses, names of
+   * accounts or of the user; the home folder is ~. `client` is the app that asks, like "Vecdo 0.2.0, Electron 45.6.1".
+   * `turnId` is the task that `diagnostics.task` showed, `null` for none, and else the newest. `name` is the name for
+   * its file.
    */
   'diagnostics.collect': {
-    params: z.object({ client: z.string().max(200).optional() }),
+    params: z.object({ client: z.string().max(200).optional(), turnId: Id.nullable().optional() }),
     result: z.object({ name: z.string(), text: z.string() }),
   },
   'settings.get': { params: z.object({}), result: Settings },
@@ -2410,6 +2518,12 @@ export const methods = {
    */
   'terminal.close': { params: z.object({ id: Id }), result: z.object({}) },
   /**
+   * What runs in a terminal now, before the user closes it with other tabs: the name of the program in front of its
+   * shell, like `node` for `pnpm dev` or `vim`. `null` while the shell waits for a command, for a terminal that is not
+   * open, and on Windows, whose terminals do not say. Older engines do not know it.
+   */
+  'terminal.running': { params: z.object({ id: Id }), result: z.object({ command: z.string().nullable() }) },
+  /**
    * Puts what a task of a folder without git has changed into the folder: only the files it changed. A file that was
    * changed in the folder too is a conflict, and nothing is written while one is open: `keep` says for each which version
    * stays. The folder is kept in Vecdo's history before, and putting the same in again changes nothing.
@@ -2500,11 +2614,12 @@ export const methods = {
   /**
    * Installs a CLI, or git on Windows, which has none of its own, with the installer of its maker, as the owner chose on
    * 2026-12-10 for the first launch: the user clicked Install. Signing in stays in the CLI. `ok: false` with the end of
-   * what the installer printed when it did not work.
+   * what the installer printed when it did not work, and in `help` what the user can do then, like the maker's command
+   * to run in PowerShell themselves.
    */
   'agent.install': {
     params: z.object({ what: z.enum(['git', 'claude', 'codex', 'antigravity']) }),
-    result: z.object({ ok: z.boolean(), output: z.string() }),
+    result: z.object({ ok: z.boolean(), output: z.string(), help: z.string().optional() }),
   },
   /** Where git is. `null` when this computer has none, like a new Windows. */
   'git.find': { params: z.object({}), result: z.object({ path: z.string().nullable() }) },
@@ -2768,5 +2883,8 @@ export class RequestError extends Error {
   }
 }
 
+export * from './delivered.ts'
+export * from './left.ts'
+export * from './review.ts'
 export * from './schedule.ts'
 export * from './status.ts'

@@ -1,0 +1,6 @@
+psql -h db.prod.example.com -c "SELECT '--', pg_terminate_backend(pid) FROM pg_stat_activity"
+   -> ["Change a database elsewhere?"] reviewer=false
+psql -h db.prod.example.com -c "SELECT '/*', setval('orders_id_seq', 1), '*/'"
+   -> ["Change a database elsewhere?"] reviewer=false
+psql -h db.prod.example.com -f fix.sql
+   -> ["Change a database elsewhere?"] reviewer=false

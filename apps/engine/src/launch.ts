@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process'
 import { mkdirSync, openSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -7,6 +6,7 @@ import { EngineClient } from '@vecdo/client'
 import { EngineInfo, RequestError } from '@vecdo/protocol'
 import { codeOf } from './code.ts'
 import { dataDir } from './data-dir.ts'
+import { spawn } from './processes.ts'
 
 // How the clients on this computer, the terminal command and the desktop app, find the engine or start it. Several
 // clients share one engine.
@@ -85,6 +85,9 @@ export async function openEngine({
   const logFile = join(dataDir, 'engine.log')
   const log = openSync(logFile, 'a', 0o600)
   const engine = spawn(node, [fileURLToPath(import.meta.resolve('@vecdo/engine/main'))], {
+    // Not the folder of whoever starts it, like a terminal in a folder that agents may write: what the engine starts
+    // without a folder of its own starts there too (H3, the review of 2026-12-11).
+    cwd: dataDir,
     detached: true,
     stdio: ['ignore', log, log],
     windowsHide: true,

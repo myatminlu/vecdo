@@ -1,0 +1,5 @@
+rm -rf ~/Documents -> []  computer -> ["Delete files?"]  full -> ["Delete files?"]
+rm -rf ~/x -> []  computer -> ["Delete files?"]  full -> ["Delete files?"]
+rm -rf /tmp/x -> []  computer -> []  full -> []
+rm -rf ../other-project -> []  computer -> ["Delete files?"]  full -> ["Delete files?"]
+rm ~/.zshrc -> []  computer -> ["Delete files?"]  full -> ["Delete files?"]

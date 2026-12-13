@@ -161,11 +161,12 @@ async function authenticate(name) {
 }
 
 const asked = new Map()
-const askUs = (tool_name, input) =>
+const askUs = (tool_name, input, tool_use_id) =>
   new Promise((resolve) => {
     const request_id = `r${asked.size}`
     asked.set(request_id, resolve)
-    say({ type: 'control_request', request_id, request: { subtype: 'can_use_tool', tool_name, input } })
+    const request = { subtype: 'can_use_tool', tool_name, input, ...(tool_use_id ? { tool_use_id } : {}) }
+    say({ type: 'control_request', request_id, request })
   })
 
 /** Every step is one answer of the model, and all but the last one use a tool. */
@@ -296,7 +297,21 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (request.startsWith('run ')) {
     // "run <command> — <what it does>", like the description that Claude Code gives its commands.
     const [command, description] = request.slice(4).split(' — ')
-    askUs('Bash', { command, ...(description ? { description } : {}) }).then(({ behavior, message: reason }) => {
+    // Like the real one: the tool use first, then the question with its id, then its result.
+    const id = `run-${asked.size}`
+    const input = { command, ...(description ? { description } : {}) }
+    say({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'tool_use', id, name: 'Bash', input }] },
+    })
+    askUs('Bash', input, id).then(({ behavior, message: reason }) => {
+      const is_error = behavior !== 'allow'
+      say({
+        type: 'user',
+        parent_tool_use_id: null,
+        message: { content: [{ type: 'tool_result', tool_use_id: id, is_error }] },
+      })
       text(behavior === 'allow' ? 'it ran' : reason)
       end('ok')
     })
@@ -370,10 +385,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     writeFileSync(join(process.cwd(), request.slice(6)), 'written\n')
     text('wrote')
     end('ok')
-  } else if (request.startsWith('uses ')) {
+  } else if (request.startsWith('uses ') || existsSync(join(home, 'uses.json'))) {
     // "uses <file>": uses the tools that the file lists as JSON, like [{"name": "Read", "input": {"file_path": "a.ts"}}],
-    // one after the other, and then says what the file's "said" is.
-    const { tools, said = 'done' } = JSON.parse(readFileSync(request.slice(5), 'utf8'))
+    // one after the other, and then says what the file's "said" is. With uses.json in the folder of the login, any
+    // message does that, so that pictures of the app show words of a person.
+    const file = request.startsWith('uses ') ? request.slice(5) : join(home, 'uses.json')
+    const { tools, said = 'done' } = JSON.parse(readFileSync(file, 'utf8'))
     tools.forEach(({ name, input, failed = false }, n) => {
       const id = `use-${n}`
       say({
@@ -408,6 +425,36 @@ for await (const line of createInterface({ input: process.stdin })) {
       ]),
     )
     text(hub ? await callHub(hub.url, headers, 'show_file', { path, title }) : 'no hub')
+    end('ok')
+  } else if (request.startsWith('hubtool ')) {
+    // "hubtool <name> <arguments>": uses any tool of the hub, like ask_user, and says what it answered.
+    const [, name = '', json = '{}'] = /^hubtool (\S+)\s*(.*)$/s.exec(request) ?? []
+    const config = JSON.parse(option('--mcp-config') ?? '{"mcpServers":{}}')
+    const hub = config.mcpServers.vecdo
+    const headers = Object.fromEntries(
+      Object.entries(hub?.headers ?? {}).map(([key, value]) => [
+        key,
+        value.replace(/\$\{(\w+)\}/g, (_, v) => process.env[v] ?? ''),
+      ]),
+    )
+    text(hub ? await callHub(hub.url, headers, name, JSON.parse(json)) : 'no hub')
+    end('ok')
+  } else if (request.startsWith('hubtools ')) {
+    // "hubtools [[name, arguments], …]": calls tools of the hub one after another, like an agent that checks its work in
+    // the browser of the task, and says what each answered.
+    const calls = JSON.parse(request.slice(9))
+    const config = JSON.parse(option('--mcp-config') ?? '{"mcpServers":{}}')
+    const hub = config.mcpServers.vecdo
+    const headers = Object.fromEntries(
+      Object.entries(hub?.headers ?? {}).map(([key, value]) => [
+        key,
+        value.replace(/\$\{(\w+)\}/g, (_, v) => process.env[v] ?? ''),
+      ]),
+    )
+    const said = []
+    for (const [name, input] of calls)
+      said.push(`${name}: ${hub ? await callHub(hub.url, headers, name, input) : 'no hub'}`)
+    text(said.join('\n\n'))
     end('ok')
   } else if (request.startsWith('show ')) {
     // "show <file>": shows the HTML page in the file with show_artifact of the hub, like an agent that draws a screen.

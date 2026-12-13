@@ -1,7 +1,25 @@
 import { type CSSProperties, type RefObject, useLayoutEffect, useState } from 'react'
-import { type Placement, placementOf, sidePlacementOf } from './placing.ts'
+import { flushSync } from 'react-dom'
+import { besidePlacementOf, type Placement, placementOf, sidePlacementOf } from './placing.ts'
 
 export { GAP, MARGIN, MENU_INSET } from './placing.ts'
+
+/**
+ * What a popup beside its anchor has to do with: `clear`, which it stays left of with all of it, like the panel the
+ * anchor is in, and `within`, which it never leaves on the left, like the part of the window beside the sidebar.
+ */
+export interface Beside {
+  clear: Element
+  within?: Element | null
+}
+
+const isSamePlace = (one: Placement, other: Placement) =>
+  one.above === other.above &&
+  one.beside === other.beside &&
+  one.top === other.top &&
+  one.bottom === other.bottom &&
+  one.left === other.left &&
+  one.maxHeight === other.maxHeight
 
 /**
  * Places a menu beside another by `sidePlacementOf`, measured once when it opens, so that a search in it keeps its place.
@@ -31,33 +49,74 @@ export function useSidePlacement(
  * Places a popup next to its button by `placementOf`, again when the window changes and when `content` changes, like
  * when its rows have come. Until it is placed it is there but not seen, so that a search field in it gets the keys at
  * once: a field that is not visible cannot have the focus. `data-popup` makes it appear like every other popup.
+ * `beside`: left of its anchor while it has room there, by `besidePlacementOf`, for a card that must not cover what is
+ * under its line; or left of what it gives for the anchor, see `Beside`. Those are measured again when their size, or
+ * the size of what `clear` is in, changes without the window, like a panel that gets wider when a page opens in it, on
+ * every step of its way, or when the sidebar opens.
  */
 export function usePlacement(
   anchor: RefObject<HTMLElement | null>,
   popup: RefObject<HTMLElement | null>,
-  { align = 'left', content = '' }: { align?: 'left' | 'right'; content?: string | number } = {},
-): { style: CSSProperties; 'data-popup'?: 'above' | 'below' } {
+  {
+    align = 'left',
+    content = '',
+    beside = false,
+  }: {
+    align?: 'left' | 'right'
+    content?: string | number
+    beside?: boolean | ((anchor: HTMLElement) => Beside | null)
+  } = {},
+): { style: CSSProperties; 'data-popup'?: 'above' | 'below' | 'left' } {
   const [place, setPlace] = useState<Placement | null>(null)
   // biome-ignore lint/correctness/useExhaustiveDependencies: new content is measured again
   useLayoutEffect(() => {
     const measure = () => {
-      const button = anchor.current?.getBoundingClientRect()
+      const opener = anchor.current
       const box = popup.current
-      if (!button || !box) return
+      if (!opener || !box) return
+      const button = opener.getBoundingClientRect()
       // Its whole height, without the room it had before.
       const before = box.style.maxHeight
       box.style.maxHeight = 'none'
       const size = { width: box.offsetWidth, height: box.offsetHeight }
       box.style.maxHeight = before
-      setPlace(placementOf(button, size, { width: window.innerWidth, height: window.innerHeight }, align))
+      const view = { width: window.innerWidth, height: window.innerHeight }
+      const around = typeof beside === 'function' ? beside(opener) : null
+      const left =
+        beside &&
+        besidePlacementOf(
+          button,
+          size,
+          view,
+          (around?.clear ?? opener).getBoundingClientRect().left,
+          around?.within?.getBoundingClientRect().left,
+        )
+      const next = left || placementOf(button, size, view, align)
+      setPlace((now) => (now && isSamePlace(now, next) ? now : next))
     }
     measure()
     window.addEventListener('resize', measure)
-    return () => window.removeEventListener('resize', measure)
-  }, [anchor, popup, align, content])
+    const around = anchor.current && typeof beside === 'function' ? beside(anchor.current) : null
+    // In the frame that brings the new size, before it is drawn: a popup that follows a frame later lies over the panel
+    // on its way, by as much as the panel went in that frame.
+    const follow = () => flushSync(measure)
+    const sizes = around && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(follow) : null
+    if (around && sizes) {
+      // Also what `clear` is in, up to `within`: a panel in a slide has its new width at once, and only then glides to
+      // its new place while the slide around it grows, so its own size says nothing about where it is on the way.
+      const last = around.within ?? document.body
+      for (let part: Element | null = around.clear; part && part !== last; part = part.parentElement)
+        sizes.observe(part)
+      if (around.within) sizes.observe(around.within)
+    }
+    return () => {
+      window.removeEventListener('resize', measure)
+      sizes?.disconnect()
+    }
+  }, [anchor, popup, align, content, beside])
   if (!place) return { style: { opacity: 0, pointerEvents: 'none' } }
   return {
     style: { top: place.top, bottom: place.bottom, left: place.left, maxHeight: place.maxHeight },
-    'data-popup': place.above ? 'above' : 'below',
+    'data-popup': place.beside ? 'left' : place.above ? 'above' : 'below',
   }
 }

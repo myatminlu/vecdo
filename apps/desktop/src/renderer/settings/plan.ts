@@ -75,7 +75,12 @@ export function secondLine(account: Account): string {
     const api = `${FAMILY_NAMES[account.family]} API`
     return account.keyHint ? `${api}, ends in ${account.keyHint}` : api
   }
-  return account.info?.email ?? (account.info?.signedIn === false ? 'Sign in again to use it' : '')
+  if (account.info?.email) return account.info.email
+  if (account.info?.signedIn !== false) return ''
+  // Antigravity has a folder of its own only on Windows, where Vecdo keeps a sign-in of its own, apart from the user's agy.
+  return account.family === 'antigravity' && account.home
+    ? 'Sign in once in Vecdo, which keeps its own Antigravity sign-in here'
+    : 'Sign in again to use it'
 }
 
 /** The titles of the tasks an account works on now, like "Upgrade Next.js and Coupon codes at checkout". */
@@ -369,4 +374,17 @@ export function skillFits(skill: Skill, words: string): boolean {
   const wanted = words.trim().toLowerCase()
   if (!wanted) return true
   return [skill.name, skill.description, skillSource(skill) ?? ''].some((text) => text.toLowerCase().includes(wanted))
+}
+
+/**
+ * A skill of the list by its name, like one that an agent used, also a skill of a plugin like "figma:figma-use" by the
+ * name after the plugin. `null` when the list does not have it.
+ */
+export function findSkill(skills: { skill: Skill }[], name: string): Skill | null {
+  const own = name.includes(':') ? name.slice(name.lastIndexOf(':') + 1) : name
+  return (
+    skills.find(({ skill }) => skill.name === name)?.skill ??
+    skills.find(({ skill }) => skill.name === own)?.skill ??
+    null
+  )
 }

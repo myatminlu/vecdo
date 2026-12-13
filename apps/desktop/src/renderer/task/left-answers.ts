@@ -1,0 +1,79 @@
+import { useSyncExternalStore } from 'react'
+import type { Answers } from './left.ts'
+
+// The answers given in a card of what is left to the user, kept on this computer like a draft, until they go to the
+// agent in one message, and after that for the card to show them.
+
+export interface Kept {
+  answers: Answers
+  /** The id of the message that takes them to the agent: the same when it is sent again, so it goes once. */
+  message: string | null
+  /** The words that `message` was made for: other words get another id. */
+  words?: string | null
+  /** The message has gone. */
+  sent: boolean
+  /** Sending it failed, as the app heard: it goes again only with a click, never by itself. */
+  failed?: boolean
+  /** What the user started to write for each thing, by its place, kept like a draft. */
+  drafts?: string[]
+  at: number
+}
+
+const KEY = 'vecdo.left-answers'
+/** The newest cards whose answers are kept. */
+const MOST = 200
+const listeners = new Set<() => void>()
+let kept: Record<string, Kept> = read()
+
+function read(): Record<string, Kept> {
+  try {
+    const data: unknown = JSON.parse(localStorage.getItem(KEY) ?? '{}')
+    return typeof data === 'object' && data !== null && !Array.isArray(data) ? (data as Record<string, Kept>) : {}
+  } catch {
+    return {}
+  }
+}
+
+/** Keeps a change of the answers of a card, and tells the cards. */
+export function keep(id: string, change: Partial<Omit<Kept, 'at'>>): void {
+  const before = kept[id] ?? { answers: [], message: null, sent: false, at: 0 }
+  const all = { ...kept, [id]: { ...before, ...change, at: Date.now() } }
+  kept = Object.fromEntries(
+    Object.entries(all)
+      .sort(([, a], [, b]) => b.at - a.at)
+      .slice(0, MOST),
+  )
+  try {
+    localStorage.setItem(KEY, JSON.stringify(kept))
+  } catch {
+    // Without room, they are kept while the app runs.
+  }
+  for (const listener of listeners) listener()
+}
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+/** What a card keeps, `null` before its first answer; drawn again when it changes. */
+export const useKept = (id: string): Kept | null => useSyncExternalStore(subscribe, () => kept[id] ?? null)
+
+/** What a card keeps now, also before it is drawn again, like for two clicks in the same moment. */
+export const keptOf = (id: string): Kept | null => kept[id] ?? null
+
+/** The cards whose answers are on their way now: one message at a time for each. */
+const sending = new Set<string>()
+
+/** Whether a card may send its answers now, which it then does until `sent` says it is done. */
+export function startSending(id: string): boolean {
+  if (sending.has(id)) return false
+  sending.add(id)
+  return true
+}
+
+export function sent(id: string): void {
+  sending.delete(id)
+}

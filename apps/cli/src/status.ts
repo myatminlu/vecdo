@@ -1,4 +1,4 @@
-import type { StatusKind, StatusSection } from '@vecdo/protocol'
+import { DELIVER_TITLE, type Delivered, deliveredLine, type StatusKind, type StatusSection } from '@vecdo/protocol'
 
 /** One mark each, so that a kind is told without its colour too, like on a terminal without colours. */
 export const STATUS_MARKS: Record<StatusKind, string> = {
@@ -22,17 +22,45 @@ export const STATUS_COLOURS: Record<StatusKind, string> = {
 
 /**
  * Where the task stands, as lines for the terminal: each kind with its mark and title in its colour, and its points
- * under it with the mark.
+ * under it with the mark. A point the user decides shows its options under it, the recommended one marked, and the
+ * server it asks to sign in to.
  */
 export function statusText(status: StatusSection[], paint: (kind: StatusKind, text: string) => string): string {
   return status
-    .map(({ kind, title, items }) =>
+    .map(({ kind, title, items, points }) =>
       [
         paint(kind, `${STATUS_MARKS[kind]} ${title}`),
-        ...items.map((item) => `  ${paint(kind, STATUS_MARKS[kind])} ${item}`),
+        ...items.flatMap((item, n) => {
+          const point = points?.[n]
+          const options = (point?.options ?? []).map((option) =>
+            option === point?.recommended ? `${option} (recommended)` : option,
+          )
+          return [
+            `  ${paint(kind, STATUS_MARKS[kind])} ${item}`,
+            ...(options.length > 0 ? [`    ${options.join(' · ')}`] : []),
+            ...(point?.signIn ? [`    Sign in to ${point.signIn}: vecdo mcp login ${point.signIn}`] : []),
+          ]
+        }),
       ].join('\n'),
     )
     .join('\n\n')
+}
+
+/** The mark of what an agent handed over, in front of its title and of each thing. */
+export const DELIVERED_MARK = '↧'
+
+/**
+ * What the agent handed over with an answer, as lines for the terminal: each thing with what it is, and its whole path
+ * or its address, which most terminals open with a click. `strong` paints the title, `quiet` what is not there.
+ */
+export function deliveredText(
+  title: string | null,
+  items: readonly Delivered[],
+  strong: (text: string) => string = (text) => text,
+  quiet: (text: string) => string = (text) => text,
+): string {
+  const rows = items.map((item) => `  ${DELIVERED_MARK} ${deliveredLine(item, quiet)}`)
+  return [strong(`${DELIVERED_MARK} ${title ?? DELIVER_TITLE}`), ...rows].join('\n')
 }
 
 /** A colour of the screen, when the terminal shows colours. */

@@ -18,6 +18,7 @@ import {
   detailsOf,
   directStatus,
   effortLabel,
+  findSkill,
   foundDetail,
   hasSignIn,
   headerOf,
@@ -92,6 +93,12 @@ test('an account says if it is connected, and its email or the end of its key', 
   expect(secondLine(account({}))).toBe('work@example.com')
   expect(secondLine(account({ kind: 'key', keyHint: '7Qx2' }))).toBe('Claude API, ends in 7Qx2')
   expect(secondLine(account({ kind: 'key' }))).toBe('Claude API')
+  const signedOut = { ...INFO, signedIn: false, email: null }
+  expect(secondLine(account({ info: signedOut }))).toBe('Sign in again to use it')
+  // Antigravity with a folder of its own, as on Windows: a sign-in of Vecdo's own, apart from the user's agy.
+  const antigravity = { family: 'antigravity', home: 'C:\\Users\\me\\vecdo\\accounts\\a', info: signedOut } as const
+  expect(secondLine(account(antigravity))).toBe('Sign in once in Vecdo, which keeps its own Antigravity sign-in here')
+  expect(secondLine(account({ ...antigravity, home: null }))).toBe('Sign in again to use it')
 })
 
 test('the details of an account: how it signs in, its folder, its models and its tasks', () => {
@@ -296,4 +303,12 @@ test('a skill says where it came from, in its group, and the search finds it by 
   expect(skillFits(fromGitHub, 'SDK')).toBe(true)
   expect(skillFits(fromGitHub, 'figma')).toBe(false)
   expect(skillFits(fromGitHub, '  ')).toBe(true)
+})
+
+test('a skill that an agent used is found in the list by its name, also one of a plugin by its name after the plugin', () => {
+  const skill = (name: string, path: string): Skill => ({ name, description: `About ${name}`, scope: 'user', path })
+  const list = [{ skill: skill('code-review', '/s/code-review') }, { skill: skill('figma-use', '/p/figma-use') }]
+  expect(findSkill(list, 'code-review')?.path).toBe('/s/code-review')
+  expect(findSkill(list, 'figma:figma-use')?.path).toBe('/p/figma-use')
+  expect(findSkill(list, 'nowhere')).toBeNull()
 })

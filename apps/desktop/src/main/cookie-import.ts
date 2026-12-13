@@ -1,9 +1,9 @@
-import { execFile } from 'node:child_process'
 import { createDecipheriv, createHash, pbkdf2Sync } from 'node:crypto'
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { execFile } from '@vecdo/engine/processes'
 import { type ImportProfile, type ImportSite, kindOf, orderSites, siteOf } from '../shared/cookies.ts'
 
 // The cookies of the user's own Chromium browsers on a Mac, read from a copy of their database and opened with the key

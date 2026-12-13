@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { basename, dirname, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -15,8 +14,9 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import type { CliChat } from './adapter.ts'
-import { UNGUARDED_GIT } from './guard.ts'
+import { gitEnv, gitProgram, UNGUARDED_GIT } from './guard.ts'
 import { realPath } from './platform.ts'
+import { execFile } from './processes.ts'
 import type { Adapters } from './runner.ts'
 import type { Store } from './store.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -197,7 +197,9 @@ async function repositoryOf(folder: string): Promise<{ root: string; top: string
   while (!existsSync(place) && dirname(place) !== place) place = dirname(place)
   try {
     const args = ['-C', place, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']
-    const [top = '', common = ''] = (await exec('git', [...UNGUARDED_GIT, ...args])).stdout.trim().split('\n')
+    const [top = '', common = ''] = (await exec(gitProgram(), [...UNGUARDED_GIT, ...args], { env: gitEnv() })).stdout
+      .trim()
+      .split('\n')
     // A worktree belongs to the repository whose commits it uses.
     const root = basename(common) === '.git' ? dirname(common) : top
     return { root: real(root), top: real(top) }

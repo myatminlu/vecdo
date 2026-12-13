@@ -10,7 +10,8 @@
     "build": "electron-vite build",
     "win": "electron-vite build && node scripts/win.mjs",
     "dmg": "electron-vite build && node scripts/dmg.mjs",
-    "update-files": "node scripts/update-files.mjs"
+    "update-files": "node scripts/update-files.mjs",
+    "browser-test": "node scripts/electron.mjs && electron scripts/browser-test.mjs"
   },
   "dependencies": {
     "@fontsource/geist-mono": "5.3.0",

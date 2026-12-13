@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import {
   type DeciderAgent,
@@ -11,6 +11,9 @@ import {
   type DeciderTrace,
   type Decision,
   type Family,
+  findStatus,
+  type LeftToYou,
+  leftText,
   loginsByLeft,
   newTaskModel,
   percentLeft,
@@ -59,6 +62,7 @@ import {
 } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Merged, Merging } from './merging.ts'
+import { readItself } from './own-files.ts'
 import { addedIn } from './reports.ts'
 import type { Store } from './store.ts'
 
@@ -124,14 +128,22 @@ export class Decider {
   #closed = false
   /** The day it last told the user about its limit, once a day is enough. */
   #toldLimit = ''
+  readonly #pictureAt: ((picture: { id: string; name: string }) => string) | null
 
-  /** `style`: how the user wants to be talked to, which its words follow, like in Burmese. */
+  /**
+   * `style`: how the user wants to be talked to, which its words follow, like in Burmese. `pictureAt`: where the kept
+   * copy of a picture of a choice is, which the Decider looks at.
+   */
   constructor(
     store: Store,
     adapters: Record<Family, AgentAdapter>,
-    { style = () => '' }: { style?: () => string } = {},
+    {
+      style = () => '',
+      pictureAt = null,
+    }: { style?: () => string; pictureAt?: ((picture: { id: string; name: string }) => string) | null } = {},
   ) {
     this.#store = store
+    this.#pictureAt = pictureAt
     this.#runAgent = (input, job) =>
       run(adapters[input.account.family], input, job, (used) =>
         store.recordUsage({
@@ -226,12 +238,12 @@ export class Decider {
       const turns = this.#turnsOf(ended.chatId)
       const streak = turns.length - 1 - turns.findLastIndex((turn) => !turn.byDecider)
       if (streak >= GOING_ON) {
-        this.#tell(ended.id, deciderWaits(streak))
+        this.#tell(ended.id, deciderWaits(streak), true)
         return
       }
       const before = turns.at(-2)
       if (ended.byDecider && before?.result === ended.result) {
-        this.#tell(ended.id, DECIDER_SAME_AGAIN)
+        this.#tell(ended.id, DECIDER_SAME_AGAIN, true)
         return
       }
     }
@@ -374,12 +386,18 @@ export class Decider {
   }
 
   /** The input of a run in a clean session that may only look. */
-  #input(turn: Turn, by: DeciderAgent, instructions: string, text: string): TurnInput {
-    const { workspaceId } = this.#store.getChat(turn.chatId)
+  #input(
+    turn: Turn,
+    by: DeciderAgent,
+    instructions: string,
+    text: string,
+    attachments: TurnInput['attachments'] = [],
+  ): TurnInput {
+    const { workspaceId, createdAt } = this.#store.getChat(turn.chatId)
     const cwd = this.#store.getWorkspace(workspaceId).path
     return {
       ...{ account: this.#store.getAccount(by.accountId), model: by.model, effort: null, key: null, session: null },
-      ...{ instructions, withoutConversation: '', attachments: [], text },
+      ...{ instructions, withoutConversation: '', attachments, text },
       ...{
         cwd,
         writable: [],
@@ -391,7 +409,7 @@ export class Decider {
       direct: [],
       useTool: async () => ({ allowed: false, message: 'The Decider may only look.' }),
       ask: async () => 'Do not ask. Decide yourself and say in your answer what you assumed.',
-      permit: onlyLooking(cwd, 'The Decider may only look.'),
+      permit: onlyLooking(cwd, 'The Decider may only look.', createdAt),
       log: () => {},
     }
   }
@@ -413,6 +431,7 @@ export class Decider {
   ): Promise<void> {
     const { depth, sure } = this.#store.getSettings().decider
     const before = withoutSecrets(workSoFar(this.#store.readTurn(turn.id)))
+    const pictureAt = this.#pictureAt
     const text = deciderRequest(
       decision,
       decision.multiple,
@@ -421,8 +440,17 @@ export class Decider {
       this.#lessons(turn.chatId),
       this.#style(),
       this.#mayMerge(),
+      pictureAt ?? undefined,
     )
-    const input = this.#input(turn, by, DECIDER_INSTRUCTIONS, text)
+    // The pictures of the choices, as the user sees them, so that the model sees them too.
+    const pictures = pictureAt
+      ? decision.options.flatMap(({ picture }) =>
+          picture
+            ? [{ name: picture.name, mediaType: picture.mediaType, size: picture.size, path: pictureAt(picture) }]
+            : [],
+        )
+      : []
+    const input = this.#input(turn, by, DECIDER_INSTRUCTIONS, text, pictures)
     const words = await this.#runAgent(input, job)
     const read = words === null ? null : readDecider(words)
     let now = this.#store.getDecision(decision.id)
@@ -495,19 +523,23 @@ export class Decider {
             : answer
       this.#answer(decision.id, said)
     } else if (mode === 'on') {
-      this.#tell(turn.id, deciderAdvises(answer, read.reason, left ?? ''))
+      const named = { text: answer, options: optionsIn(answer, decision) ?? [] }
+      this.#tellLeft(turn.id, deciderAdvises(decision, named, read.reason, read.confidence, left ?? ''))
     }
     // While it learns, the user answers first, so that its answer does not sway theirs.
   }
 
   async #thinkNext(id: string, mode: DeciderMode, ended: Turn, job: Thinking, by: DeciderAgent): Promise<void> {
     const { depth, sure } = this.#store.getSettings().decider
+    // What the agent left to the user in its status, which the Decider names, so that the user can reply to it there.
+    const points = findStatus(ended.result ?? '')?.status?.find(({ kind }) => kind === 'decide')?.items ?? []
     const text = deciderNextRequest(
       this.#asked(ended),
       withoutSecrets(ended.result ?? ''),
       this.#lessons(ended.chatId),
       this.#style(),
       this.#mayMerge(),
+      points.map(withoutSecrets),
     )
     const input = this.#input(ended, by, DECIDER_NEXT_INSTRUCTIONS, text)
     const words = await this.#runAgent(input, job)
@@ -521,11 +553,12 @@ export class Decider {
       this.#store.changeDeciderRun(id, { status: 'skipped', leftToUser: 'The agent asked nothing.', items: [] })
       return
     }
-    let items: DeciderItem[] = read.map(({ merges: _merges, ...item }) => {
+    let items: DeciderItem[] = read.map(({ merges: _merges, point, ...item }) => {
       const topic = DeciderTopic.safeParse(item.topic).data ?? 'other'
       const evidence = item.evidence.map(({ claim, source }) => ({ claim, source, checked: found(input.cwd, source) }))
       const left = mode === 'on' ? this.#leftToUser(topic, item.confidence, evidence, sure, item.leave) : null
-      return { ...item, topic, evidence, leftToUser: left, user: null, agreed: null }
+      const named = point === null ? null : (points[point - 1] ?? null)
+      return { ...item, topic, evidence, leftToUser: left, user: null, agreed: null, point: named }
     })
     // What it would do itself and is big is questioned first, all together. Thinking deeply, all of it.
     let council: DeciderCouncil | null = null
@@ -591,7 +624,8 @@ export class Decider {
       return
     }
     const left = items.filter(({ leftToUser }) => leftToUser !== null)
-    if (left.length > 0) this.#tell(ended.id, deciderLeaves(left))
+    // Not when the user wrote while it thought: they answered it themselves, and a card under their reply would ask again.
+    if (left.length > 0 && run.userAnswer === null) this.#tellLeft(ended.id, deciderLeaves(left, goesOn))
     if (goesOn) this.#goOn(ended, message)
   }
 
@@ -765,9 +799,16 @@ export class Decider {
     return this.#store.listTurns(workspaceId).filter((turn) => turn.chatId === chatId)
   }
 
-  #tell(turnId: string, text: string): void {
+  /** A note for the user in the chat. `needsYou`: it asks them to act, like when the Decider waits for them. */
+  #tell(turnId: string, text: string, needsYou = false): void {
     const turn = this.#store.findTurn(turnId)
-    if (turn) this.#store.append(turn, { type: 'notice', text })
+    if (turn) this.#store.append(turn, { type: 'notice', text, ...(needsYou ? { needsYou } : {}) })
+  }
+
+  /** What the Decider leaves to the user, which the chat shows open with everything they need to decide. */
+  #tellLeft(turnId: string, left: LeftToYou): void {
+    const turn = this.#store.findTurn(turnId)
+    if (turn) this.#store.append(turn, { type: 'notice', text: leftText(left), left })
   }
 }
 
@@ -800,7 +841,13 @@ async function run(
 /** What the agent did in this turn before it asked: its last commands and words. */
 export function workSoFar(events: TurnEvent[]): string {
   const commands = events
-    .flatMap((event) => (event.type === 'tool.started' ? [`- ${event.title.replace(/\s+/g, ' ').slice(0, 200)}`] : []))
+    .flatMap((event) =>
+      event.type === 'tool.started'
+        ? [`- ${event.title.replace(/\s+/g, ' ').slice(0, 200)}`]
+        : event.type === 'skill.used'
+          ? [`- the skill ${event.name}`]
+          : [],
+    )
     .slice(-COMMANDS)
   const words = events.flatMap((event) => (event.type === 'text.delta' ? [event.text] : [])).join('')
   const said = words.length > WORDS ? `… ${words.slice(-WORDS)}` : words
@@ -893,13 +940,11 @@ export function found(cwd: string, source: string): boolean | null {
   const path = resolve(cwd, place[1])
   const inside = relative(cwd, path)
   if (inside.startsWith('..') || isAbsolute(inside)) return false
-  try {
-    if (!statSync(path).isFile()) return false
-  } catch {
-    return false
-  }
+  // Opened once, so that a pipe put in its place after a look never keeps the engine waiting.
+  const text = readItself(path, { limit: 64 * 1024 * 1024, follow: true })
+  if (!text) return false
   const line = Number(place[2] ?? 0)
-  return line === 0 || readFileSync(path, 'utf8').split('\n').length >= line
+  return line === 0 || text.toString('utf8').split('\n').length >= line
 }
 
 /** Midnight of today, in the time of this computer. */

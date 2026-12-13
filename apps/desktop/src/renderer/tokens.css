@@ -198,7 +198,7 @@ body {
 
 /*
  * Motion, the same everywhere: a popup drops from its button or rises to it, a menu beside another slides out of it, a
- * dialog fades in over the dimmed app, a panel slides. Quick, so that nothing waits for it, and none for those who asked
+ * card left of its line slides out of the line, a dialog fades in over the dimmed app, a panel slides. Quick, so that nothing waits for it, and none for those who asked
  * for less motion, in Settings › Appearance or on their Mac: then the root has `data-motion="less"`.
  */
 :root {
@@ -228,6 +228,13 @@ body {
   }
 }
 
+@keyframes vecdo-slide-left {
+  from {
+    opacity: 0;
+    transform: translateX(4px);
+  }
+}
+
 @keyframes vecdo-fade {
   from {
     opacity: 0;
@@ -253,6 +260,10 @@ body {
 
 [data-popup="side"] {
   animation: vecdo-slide-out var(--motion-fast) var(--ease-out);
+}
+
+[data-popup="left"] {
+  animation: vecdo-slide-left var(--motion-fast) var(--ease-out);
 }
 
 [data-dim] {

@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import type { KeyPress } from '../src/renderer/panel/tools.ts'
 import { githubRows, movedTabs, repositoryName } from '../src/renderer/shell/plan.ts'
-import { keysOf, shortcutOf } from '../src/renderer/shell/shortcuts.ts'
+import { keysOf, shortcutOf, taskKeyOf } from '../src/renderer/shell/shortcuts.ts'
 
 const press = (key: string, code: string, fields: Partial<KeyPress> = {}): KeyPress => ({
   ...{ key, code, metaKey: true, ctrlKey: false, shiftKey: false, altKey: false },
@@ -24,12 +24,30 @@ test('the keys of the app, with ⌘ on a Mac and Ctrl elsewhere, also with a Bur
   expect(shortcutOf(press('3', 'Digit3'), true)).toEqual({ tab: 3 })
   expect(shortcutOf(press('{', 'BracketLeft', { shiftKey: true }), true)).toBe('previousTab')
   expect(shortcutOf(press('}', 'BracketRight', { shiftKey: true }), true)).toBe('nextTab')
+  // ⇧⌘Return puts the panel over the whole window and back, Ctrl+Shift+Enter elsewhere; Return alone is the composer's.
+  expect(shortcutOf(press('Enter', 'Enter', { shiftKey: true }), true)).toBe('whole')
+  expect(shortcutOf(press('Enter', 'NumpadEnter', { shiftKey: true }), true)).toBe('whole')
+  expect(shortcutOf(press('Enter', 'Enter', { shiftKey: true, metaKey: false, ctrlKey: true }), false)).toBe('whole')
+  expect(shortcutOf(press('Enter', 'Enter'), true)).toBeNull()
+  expect(shortcutOf(press('Enter', 'Enter', { shiftKey: true, metaKey: false }), true)).toBeNull()
   // The panel has ⇧⌘D, and Option is not ours.
   expect(shortcutOf(press('d', 'KeyD', { shiftKey: true }), true)).toBeNull()
   expect(shortcutOf(press('n', 'KeyN', { altKey: true }), true)).toBeNull()
   expect(shortcutOf(press('n', 'KeyN', { metaKey: false }), true)).toBeNull()
   expect(keysOf('⇧⌘[ and ⇧⌘]', false)).toBe('Ctrl+Shift+[ and Ctrl+Shift+]')
   expect(keysOf('⌘K', true)).toBe('⌘K')
+})
+
+test('⌘L writes, also after opening a folded card; ⌘. only stops; ⌘↓ in words stays in the words', () => {
+  const now = { running: false, folded: false, inWords: false }
+  expect(taskKeyOf('focus', now)).toBe('write')
+  expect(taskKeyOf('focus', { ...now, folded: true })).toBe('open and write')
+  expect(taskKeyOf('stop', { ...now, running: true, folded: true })).toBe('stop')
+  expect(taskKeyOf('stop', { ...now, folded: true })).toBeNull()
+  expect(taskKeyOf('latest', now)).toBe('latest')
+  expect(taskKeyOf('latest', { ...now, inWords: true })).toBeNull()
+  expect(taskKeyOf('search', now)).toBeNull()
+  expect(taskKeyOf(null, { ...now, folded: true })).toBeNull()
 })
 
 test('the folder of a clone is named after the repository', () => {

@@ -15,7 +15,7 @@ import {
 import type { Permission, Question, TurnInput } from './adapter.ts'
 import type { Decider } from './decider.ts'
 import { onlyReports } from './instructions.ts'
-import { type Concern, concernsOf, forReadOnlyTurns } from './policy.ts'
+import { type Concern, concernsOf, forReadOnlyTurns, sinceChat } from './policy.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 import { bytesInWords, totalOf, trashLines } from './trash.ts'
 
@@ -45,6 +45,16 @@ const RECOMMENDED = /\(recommended\)/i
 interface Options {
   /** How long a minute of the settings lasts. Shorter in tests. */
   minuteMs?: number
+}
+
+/**
+ * A turn that ended before its question could wait, like while `ask_user` copied the pictures of its options or
+ * `move_to_trash` measured what it would move: nothing is asked then, because nothing would ever drop the question.
+ */
+export class TurnEnded extends Error {
+  constructor() {
+    super('The turn has ended, so nothing was asked')
+  }
 }
 
 /** Questions of agents that wait for the user. */
@@ -82,17 +92,17 @@ export class Decisions {
    * Waits until somebody answers. When the user wants it, a question that waits too long is answered with the option
    * the agent recommends, so that the work goes on.
    */
-  ask(turn: Turn, question: Question): Promise<string> {
+  ask(turn: Turn, question: Question, id: string = randomUUID()): Promise<string> {
     const options = question.options.map((option) =>
       RECOMMENDED.test(option.label) ? { ...option, recommended: true } : option,
     )
-    const id = randomUUID()
     const answered = this.#wait(turn, { category: 'question', ...question, options }, id)
+    const waiting = this.#waiting.get(id)
+    if (!waiting) return answered // the turn has ended: nothing waits, for the Decider or the time either
     this.#decider?.consider(turn, this.#store.getDecision(id))
     const recommended = options.filter((option) => option.recommended).map(({ label }) => label)
     const minutes = this.#store.getSettings().answerAfter
-    const waiting = this.#waiting.get(id)
-    if (minutes && waiting && recommended.length > 0 && (question.multiple || recommended.length === 1)) {
+    if (minutes && recommended.length > 0 && (question.multiple || recommended.length === 1)) {
       const answer = recommended.join(', ')
       waiting.timer = setTimeout(() => {
         try {
@@ -191,7 +201,7 @@ export class Decisions {
     }
     // A refusal holds up the whole line, also the harmless parts that the agent still needs.
     const others =
-      callsIn(detail, dialectOf(command, shell)).length > 1
+      partsOf(detail, dialectOf(command, shell)) > 1
         ? ' Nothing of this command has run. Run its other parts without it.'
         : ''
     const asked = distinct([first, ...rest].map(({ category, title, rule = detail }) => ({ category, title, rule })))
@@ -212,6 +222,7 @@ export class Decisions {
     folder: string | undefined,
     run: 'report' | 'code' | null,
     shell: Dialect,
+    unguarded = false,
   ): {
     worst: Concern | undefined
     open: Concern[]
@@ -220,9 +231,13 @@ export class Decisions {
     detail: string
     ran: () => string[]
   } {
-    // In a chat of This computer, deleting outside the agent's own folder is asked too.
-    const { computer } = this.#store.getProject(this.#store.projectOf(turn.chatId))
-    const concerns = bySeverity(concernsOf(command, workspace, folder, 0, computer, shell))
+    // In a chat of This computer, deleting outside the agent's own folder is asked too, and so it is with Full access or
+    // outside the data guard, where nothing guards the folders outside the task, as the re-review of cc88d93 asked.
+    const { computer, access } = this.#store.getProject(this.#store.projectOf(turn.chatId))
+    const outside = computer ? true : access === 'full' || unguarded ? 'full' : false
+    // The files that set up a shell count without reading them only as they were before the chat began (R5-1).
+    const began = this.#store.getChat(turn.chatId).createdAt
+    const concerns = bySeverity(sinceChat(began, () => concernsOf(command, workspace, folder, 0, outside, shell)))
     const detail = withoutShell(command)
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     const given: { concern: Concern; given: Given }[] = []
@@ -296,16 +311,16 @@ export class Decisions {
     command: string,
     why: string,
     workspace: readonly string[],
-  ): Promise<'once' | 'full' | { refused: string }> {
+  ): Promise<{ ran: 'once' | 'full'; told: string[] } | { refused: string }> {
     const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
     // What else the line does that is asked comes into the same question: one for the line, and nothing hides behind it.
-    const line = this.#judge(turn, command, workspace, undefined, null, 'sh')
+    const line = this.#judge(turn, command, workspace, undefined, null, 'sh', true)
     const also = distinct(line.open.map(({ category, title }) => ({ category, title })))
     const options: DecisionOption[] = [
       { label: PERMISSION.once, description: 'Only this command runs outside the guard, as you.' },
       {
         label: FULL_ACCESS,
-        description: `Every agent of ${project.name} works without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting the history of git and spending money are still asked. You can change it in the settings of the project.`,
+        description: `Every agent of ${project.name} works without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting the history of git, spending money and showing passwords, keys or tokens are still asked. You can change it in the settings of the project.`,
       },
       { label: PERMISSION.no, description: null },
     ]
@@ -317,9 +332,10 @@ export class Decisions {
       also,
     }
     const answer = await this.#wait(turn, { ...decision, options, multiple: false })
-    if (answer === PERMISSION.once || answer === FULL_ACCESS) line.ran()
-    if (answer === PERMISSION.once) return 'once'
-    if (answer === FULL_ACCESS) return 'full'
+    // What goes without a question in the line, like data of a database here, is told once it has run well, by the
+    // caller, which runs it, as the re-review of the freedom fixes found.
+    if (answer === PERMISSION.once) return { ran: 'once', told: line.ran() }
+    if (answer === FULL_ACCESS) return { ran: 'full', told: line.ran() }
     const words = answer === PERMISSION.no ? '' : ` They said: ${answer}`
     return {
       refused: `The user did not let this run outside the data guard.${words} Do not reach the same in another way, like by skipping or weakening tests.`,
@@ -477,7 +493,7 @@ export class Decisions {
       const everything = {
         label: PERMISSION.everything,
         description:
-          'This and every later tool and command of this task, without asking. What can lose data or rewrite the history of git is still asked, and so is spending money.',
+          'This and every later tool and command of this task, without asking. What can lose data or rewrite the history of git is still asked, and so are spending money and showing passwords, keys or tokens.',
       }
       options.splice(options.length - 1, 0, everything)
     }
@@ -526,6 +542,10 @@ export class Decisions {
     decision: Pick<Decision, 'category'> & Question & Partial<Pick<Decision, 'about' | 'trash' | 'also'>>,
     id: string = randomUUID(),
   ): Promise<string> {
+    // Only the running turn can wait, as the store keeps it: what a turn waits for is dropped when it ends. A turn that
+    // ended while this question was made ready, which may take a while, asks nothing. Checked in the same tick as the
+    // question is stored, so that no end comes between.
+    if (this.#store.findTurn(turn.id)?.status !== 'running') return Promise.reject(new TurnEnded())
     return new Promise((resolve, reject) => {
       this.#waiting.set(id, { turnId: turn.id, resolve, reject })
       this.#store.addDecision(turn, { id, ...decision })
@@ -579,9 +599,18 @@ const inWords = (items: readonly string[]) =>
  * The permission of an agent that may only look, like a reviewer or the Decider, also where the task may do more: a line
  * in which nothing would need a question runs, and any other is refused as a whole, with nobody to ask.
  */
-export function onlyLooking(cwd: string, message: string): TurnInput['permit'] {
-  return async (command, folder, _about, shell = 'sh') =>
-    forReadOnlyTurns(command, cwd, folder, shell) ? { allowed: true } : { allowed: false, message }
+export function onlyLooking(cwd: string, message: string, began?: number): TurnInput['permit'] {
+  return async (command, folder, _about, shell = 'sh') => {
+    try {
+      // `began`: when the chat began, before which the files that set up a shell count without reading them (R5-1).
+      return sinceChat(began, () => forReadOnlyTurns(command, cwd, folder, shell))
+        ? { allowed: true }
+        : { allowed: false, message }
+    } catch {
+      // What cannot be checked is not run by a turn that may only look.
+      return { allowed: false, message }
+    }
+  }
 }
 
 /** Allowed, with what the chat says once the command has run well (`Permission`). */
@@ -592,4 +621,16 @@ export function aboutOf(words: string | null | undefined): string | null {
   const line = words?.replace(/\s+/g, ' ').trim()
   if (!line) return null
   return line.length > 300 ? `${line.slice(0, 299).trimEnd()}…` : line
+}
+
+/**
+ * How many commands a line has. More than one when Vecdo cannot read it, like a line that nests too deep, as the
+ * re-review of 65dbce5 found the question about it lost: this only words the question.
+ */
+function partsOf(line: string, dialect: Dialect): number {
+  try {
+    return callsIn(line, dialect).length
+  } catch {
+    return 2
+  }
 }

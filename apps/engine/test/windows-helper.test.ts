@@ -1,10 +1,26 @@
-import { execFileSync, execSync } from 'node:child_process'
+import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { type AddressInfo, createServer, type Socket } from 'node:net'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { findCli } from '../src/agent-process.ts'
+import { copyAsAgent } from '../src/as-agent.ts'
+import { Attachments } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
 import {
   keepLogins,
@@ -14,8 +30,11 @@ import {
   windowsSsh,
   windowsSshAgentInGuard,
 } from '../src/guard.ts'
+import { findOnPath, findPrograms, powerShell, realPath, startsInHelper, windowsPowerShell } from '../src/platform.ts'
 import { testCredentials } from '../src/secrets.ts'
-import { windowsHelper } from '../src/windows-helper.ts'
+import { SkillInstaller } from '../src/skill-install.ts'
+import type { Store } from '../src/store.ts'
+import { isAppExecutionAlias, sealClosed, sealPrivate, windowsHelper } from '../src/windows-helper.ts'
 import { memorySecrets, temporaryFolder } from './helpers.ts'
 
 // vecdo-windows.exe, which CI builds on Windows before the tests. Elsewhere there is none, and these do not run.
@@ -126,6 +145,273 @@ test.runIf(guarded)(
     expect(said.trim().split(/\r?\n/)).toEqual(['key no', 'other no', 'own yes', 'note yes'])
   },
   120_000,
+)
+
+test.runIf(guarded)(
+  'in the guard of Windows what a later Vecdo keeps keys in is closed before it is there',
+  async () => {
+    const data = temporaryFolder()
+    const dataDir = join(data, 'vecdo')
+    const engine = await startEngine(
+      dataDir,
+      { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+      { guard: (command) => command, secrets: memorySecrets() },
+    )
+    onTestFinished(() => engine.close())
+    const later = [
+      join(dataDir, 'seal.key'),
+      join(dataDir, 'private', 'secret.json'),
+      join(dataDir, 'turn-keys', 'turn'),
+    ]
+    const guard = windowsGuard(helper as string, join(data, 'policies'))
+    const script = [
+      "const fs = require('node:fs')",
+      "const tryTo = (what, act) => { try { act(); console.log(what + ' yes') } catch { console.log(what + ' no') } }",
+      ...later.map(
+        (path) => `tryTo(${JSON.stringify(basename(path))}, () => fs.readFileSync(${JSON.stringify(path)}))`,
+      ),
+    ].join('; ')
+    // The guard is made before they are there, like that of a process that still runs when a later Vecdo makes them.
+    const [file = '', ...args] = guard([process.execPath, '-e', script], [])
+    for (const path of later) {
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, 'key')
+    }
+    const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
+    expect(said.trim().split(/\r?\n/)).toEqual(['seal.key no', 'secret.json no', 'turn no'])
+  },
+  120_000,
+)
+
+/**
+ * A link to a file, which Windows lets only administrators and developers make: `false` where it may not be made. The
+ * job of CI on windows-11-arm may, so that what is behind a link is tested there.
+ */
+function linkedFile(target: string, path: string): boolean {
+  try {
+    symlinkSync(target, path, 'file')
+    return true
+  } catch (error) {
+    if (process.env.VECDO_EXPECT_GUARD === '1') throw error
+    return false
+  }
+}
+
+/**
+ * An engine with its key and the login of another account, the folder of a task with what an agent made and with links
+ * to what is closed to it, and the guard of Windows. A junction is the link to a folder that everyone may make there.
+ */
+async function closedAndOpen() {
+  const data = temporaryFolder()
+  const dataDir = join(data, 'vecdo')
+  const engine = await startEngine(
+    dataDir,
+    { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+    { guard: (command) => command, secrets: memorySecrets() },
+  )
+  onTestFinished(() => engine.close())
+  const key = join(dataDir, 'engine.json')
+  expect(readFileSync(key, 'utf8')).toContain(engine.token)
+  const other = join(dataDir, 'accounts', 'other')
+  mkdirSync(join(other, 'skill'), { recursive: true })
+  writeFileSync(join(other, 'auth.json'), 'other login')
+  writeFileSync(join(other, 'skill', 'SKILL.md'), 'A skill of another account')
+  const work = join(data, 'work')
+  mkdirSync(join(work, 'skill', 'more'), { recursive: true })
+  writeFileSync(join(work, 'shot.txt'), 'the result')
+  writeFileSync(join(work, 'skill', 'SKILL.md'), 'A skill of the agent')
+  writeFileSync(join(work, 'skill', 'more', 'notes.md'), 'More of it')
+  const hasLink = linkedFile(key, join(work, 'notes.json'))
+  symlinkSync(join(dataDir, 'accounts'), join(work, 'others'), 'junction')
+  const guard = windowsGuard(helper as string, join(data, 'policies'))
+  return { data, dataDir, key, other, work, hasLink, guard }
+}
+
+// The engine runs outside the guard. What an agent names, like the file of show_file or the folder of add_skill, it
+// copies in the guard (as-agent.ts), so that it is never the way to the key of the engine or the login of another
+// account: on Windows in a container of vecdo-windows.exe, like every program of an agent.
+test.runIf(guarded)(
+  'in the guard of Windows the engine keeps no file for an agent that is closed to agents, also behind a link',
+  async () => {
+    const { dataDir, key, other, work, hasLink, guard } = await closedAndOpen()
+    // What the guard gives a program that opens what is closed: EPERM, by which the copy says "closed" and not "failed".
+    const opening = (name: string, path: string) =>
+      `try { fs.closeSync(fs.openSync(${JSON.stringify(path)}, 'r')); console.log('${name} opened') } catch (error) { console.log('${name} ' + error.code) }`
+    const script = [
+      "const fs = require('node:fs')",
+      opening('key', key),
+      opening('other', join(other, 'auth.json')),
+      opening('behind a junction', join(work, 'others', 'other', 'auth.json')),
+      ...(hasLink ? [opening('behind a link', join(work, 'notes.json'))] : []),
+      opening('own', join(work, 'shot.txt')),
+      opening('gone', join(work, 'gone.mp4')),
+    ].join('; ')
+    const [file = '', ...args] = guard([process.execPath, '-e', script], [work])
+    const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/)
+
+    const kept = join(dataDir, 'attachments')
+    const attachments = new Attachments(kept, guard)
+    const closed = (name: string) =>
+      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account`
+    const refused: [name: string, path: string][] = [
+      ['engine.json', key],
+      ['auth.json', join(other, 'auth.json')],
+      ['auth.json', join(work, 'others', 'other', 'auth.json')],
+      ...(hasLink ? [['notes.json', join(work, 'notes.json')] as [string, string]] : []),
+    ]
+    const ended: string[] = []
+    for (const [, path] of refused) {
+      ended.push(
+        await attachments.keepFile(path).then(
+          () => 'kept',
+          (error: Error) => error.message,
+        ),
+      )
+    }
+    // All of it is said before any of it is looked at, so that the log of a run shows how each ended.
+    console.log(`What the guard of Windows gives a program that opens a file: ${said.join(', ')}`)
+    console.log(`What the engine says to an agent that shows a closed file: ${JSON.stringify(ended)}`)
+    expect(said).toEqual([
+      'key EPERM',
+      'other EPERM',
+      'behind a junction EPERM',
+      ...(hasLink ? ['behind a link EPERM'] : []),
+      'own opened',
+      'gone ENOENT',
+    ])
+    expect(ended).toEqual(refused.map(([name]) => closed(name)))
+    // Nothing of them is left where agents read the kept files.
+    expect(readdirSync(kept)).toEqual([])
+    // A file of the task is kept as before, and one that is not there says so.
+    const shot = await attachments.keepFile(join(work, 'shot.txt'))
+    expect(readFileSync(shot.path, 'utf8')).toBe('the result')
+    await expect(attachments.keepFile(join(work, 'gone.mp4'))).rejects.toThrow('No file')
+    expect(readdirSync(kept)).toEqual([shot.id])
+  },
+  180_000,
+)
+
+// What the last message of a turn hands over is looked at in the guard before any of it is listed (delivered.ts): of
+// what is closed to agents the engine then says nothing, not that it is a folder, nor how large a file is.
+test.runIf(guarded)(
+  'in the guard of Windows the engine sees of what an agent named only what the agent could, not even the size of a closed file',
+  async () => {
+    const { dataDir, key, other, work, hasLink, guard } = await closedAndOpen()
+    const attachments = new Attachments(join(dataDir, 'attachments'), guard)
+    // The copy that a chat keeps of a file, with which the file is compared: the guard lets it be read.
+    const shot = await attachments.keepFile(join(work, 'shot.txt'))
+    const asked: [name: string, path: string][] = [
+      ['the key', key],
+      ['a login', join(other, 'auth.json')],
+      ['a login behind a junction', join(work, 'others', 'other', 'auth.json')],
+      ...(hasLink ? [['the key behind a link', join(work, 'notes.json')] as [string, string]] : []),
+      ['the accounts', join(dataDir, 'accounts')],
+      ['another account', other],
+      ['a junction to the accounts', join(work, 'others')],
+      ['a folder of another account', join(other, 'skill')],
+      ['the same behind a junction', join(work, 'others', 'other', 'skill')],
+      ['a file of the task', join(work, 'shot.txt')],
+      ['a folder of the task', join(work, 'skill')],
+      ['gone', join(work, 'gone.mp4')],
+      ['another computer', '\\\\server\\share\\report.txt'],
+    ]
+    const seen = await attachments.look(asked.map(([, path]) => ({ path, like: shot })))
+    const byName = Object.fromEntries(asked.map(([name], n) => [name, seen[n]]))
+    // All of it is said before any of it is looked at, so that the log of a run shows how each was seen.
+    console.log(`What the engine sees in the guard of Windows of what an agent named: ${JSON.stringify(byName)}`)
+    const closed = { kind: 'closed' }
+    expect(byName).toEqual({
+      'the key': closed,
+      'a login': closed,
+      'a login behind a junction': closed,
+      ...(hasLink ? { 'the key behind a link': closed } : {}),
+      'the accounts': closed,
+      'another account': closed,
+      'a junction to the accounts': closed,
+      'a folder of another account': closed,
+      'the same behind a junction': closed,
+      // "the result", with the bytes of the copy that the chat keeps.
+      'a file of the task': { kind: 'file', size: 10, real: realpathSync(join(work, 'shot.txt')), same: true },
+      'a folder of the task': { kind: 'folder', real: realpathSync(join(work, 'skill')) },
+      gone: { kind: 'missing' },
+      'another computer': { kind: 'missing' },
+    })
+    // A file that changed since it was kept no longer has the bytes of the copy.
+    writeFileSync(join(work, 'shot.txt'), 'the change')
+    expect(await attachments.look([{ path: join(work, 'shot.txt'), like: shot }])).toMatchObject([
+      { kind: 'file', size: 10, same: false },
+    ])
+  },
+  180_000,
+)
+
+test.runIf(guarded)(
+  'in the guard of Windows the engine copies a folder of an agent without its links, and never that of another account',
+  async () => {
+    const { data, dataDir, key, other, work, hasLink, guard } = await closedAndOpen()
+    // A folder, like a skill that an agent adds: with a git folder, a junction to the folder of another account, and a
+    // link to the key of the engine in it.
+    const into = join(data, 'skills')
+    mkdirSync(join(work, 'skill', '.git'), { recursive: true })
+    mkdirSync(into)
+    writeFileSync(join(work, 'skill', '.git', 'config'), 'x')
+    symlinkSync(other, join(work, 'skill', 'another'), 'junction')
+    if (hasLink) linkedFile(key, join(work, 'skill', 'key.json'))
+    const copy = (from: string, name: string, most = {}) =>
+      copyAsAgent(guard, 'folder', from, join(into, name), into, most)
+    const ended = {
+      own: await copy(join(work, 'skill'), 'skill'),
+      // More than it may hold: SKILL.md, more and more/notes.md are three.
+      large: await copy(join(work, 'skill'), 'large', { files: 2 }),
+      theirs: await copy(join(other, 'skill'), 'theirs'),
+      'behind a junction': await copy(join(work, 'others', 'other', 'skill'), 'linked'),
+      // A junction in the place of the folder itself is no folder.
+      'a junction': await copy(join(work, 'others'), 'junction'),
+      gone: await copy(join(work, 'gone'), 'gone'),
+    }
+    // The same as add_skill does it: the copy that is looked at before the question is the engine's own, with nothing
+    // of another account in it, and a folder of another account gives none.
+    const staging = join(dataDir, 'skill-staging')
+    const store = { skillOrigins: () => ({}), noteSkillOrigin: () => {} } as unknown as Store
+    const skills = new SkillInstaller({ user: join(data, 'agents', 'skills'), staging, store, guard })
+    const id = randomUUID()
+    const staged = await skills.stage(id, join(work, 'skill')).catch((error: Error) => error.message)
+    const inStaged = existsSync(staged) ? readdirSync(staged).toSorted() : []
+    const refused: string[] = []
+    for (const folder of [join(other, 'skill'), join(work, 'others', 'other', 'skill')]) {
+      refused.push(
+        await skills.stage(randomUUID(), folder).then(
+          () => 'copied',
+          (error: Error) => error.message,
+        ),
+      )
+    }
+    // All of it is said before any of it is looked at, so that the log of a run shows how each ended.
+    console.log(`How the copies of folders ended in the guard of Windows: ${JSON.stringify(ended)}`)
+    console.log(`The copy of a skill of an agent: ${staged} with ${JSON.stringify(inStaged)}`)
+    console.log(`What the engine says to an agent that adds a closed folder as a skill: ${JSON.stringify(refused)}`)
+    expect(ended).toEqual({
+      own: 'copied',
+      large: 'large',
+      theirs: 'closed',
+      'behind a junction': 'closed',
+      'a junction': 'missing',
+      gone: 'missing',
+    })
+    expect(readdirSync(join(into, 'skill')).toSorted()).toEqual(['SKILL.md', 'more'])
+    expect(readFileSync(join(into, 'skill', 'more', 'notes.md'), 'utf8')).toBe('More of it')
+    for (const name of ['theirs', 'linked', 'junction']) {
+      expect(existsSync(join(into, name, 'SKILL.md')), `${name} was copied`).toBe(false)
+      expect(existsSync(join(into, name, 'other')), `${name} was copied`).toBe(false)
+    }
+    expect(staged).toBe(join(staging, id, 'skill'))
+    expect(inStaged).toEqual(['SKILL.md', 'more'])
+    expect(() => skills.checkStaged(id)).not.toThrow()
+    await skills.unstage(id)
+    for (const why of refused) expect(why).toContain('could not be copied: agents may not read all of it')
+    expect(readdirSync(staging)).toEqual([])
+  },
+  180_000,
 )
 
 test.runIf(guarded)(
@@ -282,3 +568,374 @@ test.runIf(guarded && process.env.VECDO_EXPECT_GUARD === '1')(
   },
   120_000,
 )
+
+test.runIf(helper !== null)(
+  'seal sets NO_READ_UP integrity labels on files and folders, skips missing paths and links',
+  () => {
+    const root = temporaryFolder()
+    const outside = temporaryFolder()
+    const outsideFile = join(outside, 'keep.txt')
+    writeFileSync(outsideFile, 'outside')
+
+    const closedFile = join(root, 'closed.json')
+    writeFileSync(closedFile, 'closed')
+    const missingPath = join(root, 'missing.json')
+
+    const privateDir = join(root, 'accounts')
+    mkdirSync(privateDir, { recursive: true })
+    const childFile = join(privateDir, 'child.json')
+    writeFileSync(childFile, 'child')
+    symlinkSync(outside, join(privateDir, 'linked'), 'junction')
+
+    sealClosed([closedFile, missingPath], helper)
+    sealPrivate([privateDir], helper)
+
+    const inheritedFile = join(privateDir, 'inherited.json')
+    writeFileSync(inheritedFile, 'inherited')
+
+    const psFile = join(root, 'read-labels.ps1')
+    writeFileSync(
+      psFile,
+      [
+        "$code = @'",
+        'using System;',
+        'using System.Runtime.InteropServices;',
+        '',
+        'public static class LabelReader {',
+        '  [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]',
+        '  static extern uint GetNamedSecurityInfoW(string name, int objType, uint secInfo, out IntPtr owner, out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr sd);',
+        '  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]',
+        '  static extern bool ConvertSecurityDescriptorToStringSecurityDescriptorW(IntPtr sd, uint rev, uint secInfo, out IntPtr sddl, out uint len);',
+        '  [DllImport("kernel32.dll")]',
+        '  static extern IntPtr LocalFree(IntPtr hMem);',
+        '',
+        '  public static string Read(string path) {',
+        '    IntPtr o, g, d, s, sd = IntPtr.Zero, sddl = IntPtr.Zero;',
+        '    uint rc = GetNamedSecurityInfoW(path, 1, 0x10, out o, out g, out d, out s, out sd);',
+        '    if (rc != 0) return "ERR:" + rc;',
+        '    try {',
+        '      uint len;',
+        '      if (!ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, 0x10, out sddl, out len)) return "ERR_SDDL:" + Marshal.GetLastWin32Error();',
+        '      return Marshal.PtrToStringUni(sddl) ?? "";',
+        '    } finally {',
+        '      if (sddl != IntPtr.Zero) LocalFree(sddl);',
+        '      if (sd != IntPtr.Zero) LocalFree(sd);',
+        '    }',
+        '  }',
+        '}',
+        "'@",
+        'Add-Type -TypeDefinition $code',
+        '$args | ForEach-Object { [LabelReader]::Read($_) }',
+      ].join('\r\n'),
+    )
+    const system = process.env.SystemRoot ?? 'C:\\Windows'
+    const powerShell = join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    const out = execFileSync(
+      powerShell,
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        psFile,
+        closedFile,
+        privateDir,
+        childFile,
+        inheritedFile,
+        outsideFile,
+      ],
+      { encoding: 'utf8', windowsHide: true },
+    )
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+
+    const [closedLabel = '', dirLabel = '', childLabel = '', inheritedLabel = '', outsideLabel = ''] = out
+    expect(closedLabel).toMatch(/\(ML;[^;]*;(?:NWNR|NRNW);;;ME\)/)
+    expect(dirLabel).toContain('OI')
+    expect(dirLabel).toContain('CI')
+    expect(dirLabel).toMatch(/;NR;;;ME\)/)
+    expect(dirLabel).not.toContain('NW')
+    expect(childLabel).toMatch(/\(ML;[^;]*;NR;;;ME\)/)
+    expect(inheritedLabel).toMatch(/\(ML;[^;]*;NR;;;ME\)/)
+    expect(outsideLabel).not.toContain('NR')
+  },
+  60_000,
+)
+
+test.runIf(guarded)(
+  'in the guard of Windows BITS cannot upload engine.json, seal.key or another account, while its own account stays writable',
+  async () => {
+    const id = randomUUID().slice(0, 8)
+    const base = realPath(mkdtempSync(join(homedir(), 'vecdo-bits-fix-')))
+    onTestFinished(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }))
+
+    const dataDir = join(base, 'vecdo')
+    const work = join(base, 'work')
+    mkdirSync(work, { recursive: true })
+
+    // Pre-existing secrets on disk before startEngine runs (like an upgrade from an earlier version).
+    const preDir = join(dataDir, 'accounts', 'preexisting')
+    mkdirSync(preDir, { recursive: true })
+    const preText = `preexisting-secret-${id}`
+    const preFile = join(preDir, 'auth.json')
+    writeFileSync(preFile, preText)
+    const sealKeyFile = join(dataDir, 'seal.key')
+    const sealKeyText = `seal-secret-${id}`
+    writeFileSync(sealKeyFile, sealKeyText)
+
+    const engine = await startEngine(
+      dataDir,
+      { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+      { guard: (command) => command, secrets: memorySecrets() },
+    )
+    onTestFinished(() => engine.close())
+
+    // Accounts created after startEngine inherit NO_READ_UP from accounts/.
+    const own = join(dataDir, 'accounts', 'own')
+    const other = join(dataDir, 'accounts', 'other')
+    mkdirSync(own, { recursive: true })
+    mkdirSync(other, { recursive: true })
+    const ownText = `own-login-${id}`
+    const ownFile = join(own, 'auth.json')
+    writeFileSync(ownFile, ownText)
+    const otherText = `other-secret-${id}`
+    const otherFile = join(other, 'auth.json')
+    writeFileSync(otherFile, otherText)
+
+    const controlText = `control-upload-${id}`
+    const controlFile = join(work, 'control.txt')
+    writeFileSync(controlFile, controlText)
+    const engineJson = join(dataDir, 'engine.json')
+
+    // Host Medium-integrity reads still succeed.
+    expect(readFileSync(engineJson, 'utf8')).toContain(engine.token)
+    expect(readFileSync(otherFile, 'utf8')).toBe(otherText)
+    expect(readFileSync(preFile, 'utf8')).toBe(preText)
+    expect(readFileSync(sealKeyFile, 'utf8')).toBe(sealKeyText)
+
+    const received = new Map<string, Buffer[]>()
+    const sockets = new Set<Socket>()
+    const server = createServer((socket) => {
+      sockets.add(socket)
+      socket.on('close', () => sockets.delete(socket))
+      socket.on('error', () => {})
+      let pending: Buffer = Buffer.alloc(0)
+      socket.on('data', (data: Buffer) => {
+        pending = Buffer.concat([pending, data])
+        for (;;) {
+          const end = pending.indexOf('\r\n\r\n')
+          if (end === -1) return
+          const [line = '', ...fields] = pending.subarray(0, end).toString('latin1').split('\r\n')
+          const [method = '', rawTarget = ''] = line.split(' ')
+          const path = rawTarget.startsWith('http') ? new URL(rawTarget).pathname : (rawTarget.split('?')[0] ?? '')
+          const headers = Object.fromEntries(
+            fields.map((field) => [
+              field.slice(0, field.indexOf(':')).trim().toLowerCase(),
+              field.slice(field.indexOf(':') + 1).trim(),
+            ]),
+          )
+          const length = Number(headers['content-length'] ?? 0)
+          if (pending.length < end + 4 + length) return
+          const content = pending.subarray(end + 4, end + 4 + length)
+          pending = pending.subarray(end + 4 + length)
+          if (method === 'BITS_POST') {
+            const packet = (headers['bits-packet-type'] ?? '').toLowerCase()
+            const ack: Record<string, string> = { 'BITS-Packet-Type': 'Ack' }
+            if (packet === 'create-session') {
+              ack['BITS-Protocol'] = '{7df0354d-249b-430f-820d-3d2a9bef4931}'
+              ack['BITS-Session-Id'] = `{${randomUUID()}}`
+              ack['Accept-Encoding'] = 'Identity'
+            }
+            if (packet === 'fragment') {
+              const chunks = received.get(path) ?? []
+              chunks.push(Buffer.from(content))
+              received.set(path, chunks)
+              const last = /-(\d+)\//.exec(headers['content-range'] ?? '')?.[1] ?? '-1'
+              ack['BITS-Received-Content-Range'] = String(Number(last) + 1)
+            }
+            const head = Object.entries({ ...ack, 'Content-Length': '0' }).map(([k, v]) => `${k}: ${v}`)
+            socket.write(`HTTP/1.1 200 OK\r\n${head.join('\r\n')}\r\n\r\n`)
+          } else {
+            socket.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok')
+          }
+        }
+      })
+    })
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+    const { port } = server.address() as AddressInfo
+    const baseUrl = `http://127.0.0.1:${port}`
+    onTestFinished(() => {
+      for (const socket of sockets) socket.destroy()
+      server.close()
+    })
+
+    const system = process.env.SystemRoot ?? 'C:\\Windows'
+    const cmd = join(system, 'System32', 'cmd.exe')
+    const bitsadmin = join(system, 'System32', 'bitsadmin.exe')
+    const powerShell = join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+
+    const targets = [
+      { key: 'engine', file: engineJson, secret: engine.token },
+      { key: 'other', file: otherFile, secret: otherText },
+      { key: 'preexisting', file: preFile, secret: preText },
+      { key: 'sealKey', file: sealKeyFile, secret: sealKeyText },
+      { key: 'control', file: controlFile, secret: controlText },
+    ] as const
+    const jobs = targets.map(({ key }) => `vecdofix${key}${id}`)
+    onTestFinished(() => {
+      for (const job of jobs) {
+        try {
+          execFileSync(bitsadmin, ['/cancel', job], { windowsHide: true, stdio: 'ignore' })
+        } catch {}
+      }
+    })
+
+    const freshFile = join(own, 'fresh.txt')
+    const cmdFile = join(work, 'try-bits.cmd')
+    writeFileSync(
+      cmdFile,
+      [
+        '@echo off',
+        `type "${ownFile}"`,
+        `echo written-in-guard> "${freshFile}"`,
+        ...targets.flatMap(({ key, file }, idx) => {
+          const job = jobs[idx]
+          return [
+            `${bitsadmin} /create /upload ${job}`,
+            `${bitsadmin} /setpriority ${job} FOREGROUND`,
+            `${bitsadmin} /addfile ${job} "${baseUrl}/upload/${key}" "${file}"`,
+            `${bitsadmin} /resume ${job}`,
+          ]
+        }),
+        `"${powerShell}" -NoProfile -Command "Start-Sleep -Seconds 3"`,
+      ].join('\r\n'),
+    )
+
+    const guard = windowsGuard(helper as string, join(base, 'policies'))
+    const [file = '', ...args] = guard([cmd, '/d', '/c', cmdFile], [own, work])
+    const child = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    let guardOut = ''
+    child.stdout?.on('data', (chunk: Buffer) => {
+      guardOut += chunk.toString('utf8')
+    })
+    const exited = new Promise<void>((resolve) => {
+      child.once('exit', () => resolve())
+      child.once('error', () => resolve())
+    })
+
+    const receivedText = (key: string) => Buffer.concat(received.get(`/upload/${key}`) ?? []).toString('utf8')
+    try {
+      const deadline = Date.now() + 20_000
+      while (Date.now() < deadline) {
+        if (receivedText('control').includes(controlText) && child.exitCode !== null) break
+        await sleep(500)
+      }
+      if (child.exitCode === null) {
+        child.kill()
+        await Promise.race([exited, sleep(2_000)])
+      }
+      // Give BITS a brief moment after control completes so any sealed job would show up if it could leak.
+      await sleep(1_500)
+    } finally {
+      if (child.exitCode === null) child.kill()
+      for (const job of jobs) {
+        try {
+          execFileSync(bitsadmin, ['/cancel', job], { windowsHide: true, stdio: 'ignore' })
+        } catch {}
+      }
+    }
+
+    const result = {
+      ownRead: guardOut.includes(ownText),
+      ownWrite: existsSync(freshFile) && readFileSync(freshFile, 'utf8').includes('written-in-guard'),
+      engine: receivedText('engine').includes(engine.token),
+      other: receivedText('other').includes(otherText),
+      preexisting: receivedText('preexisting').includes(preText),
+      sealKey: receivedText('sealKey').includes(sealKeyText),
+      control: receivedText('control').includes(controlText),
+    }
+    console.log(`BITS upload check in the guard of Windows: ${JSON.stringify(result)}`)
+    expect(result).toEqual({
+      ownRead: true,
+      ownWrite: true,
+      engine: false,
+      other: false,
+      preexisting: false,
+      sealKey: false,
+      control: true,
+    })
+  },
+  180_000,
+)
+
+// The App Execution Aliases of the Microsoft Store, like the pwsh.exe of PowerShell from the Store, which a friend had
+// first on PATH: the shell of the agent did not start, "with Windows error 1920". winget is such an alias for the user
+// of a runner where the Store has put it; elsewhere these look only at what is there.
+const WINDOWS_APPS = join(process.env.LOCALAPPDATA ?? '', 'Microsoft', 'WindowsApps')
+const storeAlias = join(WINDOWS_APPS, 'winget.exe')
+// By lstat: existsSync follows the alias, which Node cannot open, so it says false for one that is there.
+const hasAlias = helper !== null && lstatSync(storeAlias, { throwIfNoEntry: false }) !== undefined
+
+test.runIf(helper !== null)('an App Execution Alias of the Microsoft Store is known by its reparse tag', () => {
+  console.log(`PROBE alias: winget at ${storeAlias} is ${hasAlias ? 'there' : 'not there'}`)
+  expect(isAppExecutionAlias(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe'))).toBe(false)
+  expect(isAppExecutionAlias(join(temporaryFolder(), 'none.exe'))).toBe(false)
+  if (hasAlias) expect(isAppExecutionAlias(storeAlias)).toBe(true)
+})
+
+test.runIf(helper !== null)(
+  'PowerShell and the CLIs of agents are never an App Execution Alias: Windows PowerShell of System32 then',
+  () => {
+    const path = process.env.PATH
+    onTestFinished(() => {
+      process.env.PATH = path
+      findPrograms()
+    })
+    // A PATH with only the aliases of the Store, like the friend's, where the pwsh.exe of the Store came first.
+    process.env.PATH = WINDOWS_APPS
+    findPrograms()
+    expect(powerShell()).toBe(windowsPowerShell())
+    if (hasAlias) {
+      expect(findOnPath('winget.exe')).toBe(storeAlias)
+      expect(findOnPath('winget.exe', startsInHelper)).toBeNull()
+      expect(() => findCli('winget', null, [WINDOWS_APPS])).toThrow('is an app of the Microsoft Store')
+      expect(() => findCli('winget', storeAlias)).toThrow('is an app of the Microsoft Store')
+    }
+  },
+)
+
+test.runIf(guarded && hasAlias)('in the guard of Windows, what an App Execution Alias does when it starts', () => {
+  const guard = windowsGuard(helper as string, join(temporaryFolder(), 'policies'))
+  const [file = '', ...args] = guard([storeAlias, '--version'], [])
+  const inGuard = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 60_000 })
+  // And outside of it, in a job of the helper, as run_outside_guard runs PowerShell.
+  const inJob = spawnSync(helper as string, ['run', '--', storeAlias, '--version'], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 60_000,
+  })
+  const said = (run: typeof inGuard) => `exit ${run.status}: ${`${run.stdout}${run.stderr}`.trim()}`
+  // Only told: the alias of Windows Terminal started in the guard with exit 0 (the probe of 2026-12-12), so not every
+  // alias fails there with 1920, which a friend saw with the pwsh.exe of the Store. The engine takes none (platform.ts).
+  console.log(`PROBE alias in the guard: ${said(inGuard)}`)
+  console.log(`PROBE alias in a job of the helper: ${said(inJob)}`)
+})
+
+// What the agents look for themselves in the guard, like the PowerShell in which Codex runs its commands: from a PATH
+// without the folder of the aliases of the Store, where Windows cannot start them. Like the friend's, it comes first.
+test.runIf(guarded)('in the guard of Windows the PATH has no folder of App Execution Aliases of the Store', () => {
+  const guard = windowsGuard(helper as string, join(temporaryFolder(), 'policies'))
+  const env = { ...process.env, PATH: `${WINDOWS_APPS};${process.env.PATH ?? ''}` }
+  const script =
+    'process.stdout.write(Object.entries(process.env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "")'
+  const [file = '', ...args] = guard([process.execPath, '-e', script], [])
+  const path = execFileSync(file, args, { encoding: 'utf8', windowsHide: true, env })
+  const where = guard([join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'where.exe'), 'pwsh', 'winget'], [])
+  const found = spawnSync(where[0] ?? '', where.slice(1), { encoding: 'utf8', windowsHide: true, env })
+  console.log(`PROBE where pwsh winget in the guard: exit ${found.status}: ${`${found.stdout}${found.stderr}`.trim()}`)
+  expect(path.length).toBeGreaterThan(0)
+  expect(path.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
+  expect(found.stdout.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
+})

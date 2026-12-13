@@ -1,0 +1,250 @@
+// Tests the browser of the tasks in Electron itself, on this computer, as agents use it: what they read, click and take
+// pictures of while the panel shows the page, after it hid it, when it never showed it, and while the window is hidden.
+// In the task of the owner on 2026-12-10, the agent opened the app on localhost while the user looked at the chat, and
+// every picture failed: such a page had no size, 0 by 0. It runs the code of the app itself, src/main/browser.ts and
+// src/main/agent-browser.ts, against a page on a server of its own.
+//
+//   pnpm --filter @vecdo/desktop browser-test            # a small window in a corner of the screen, without the focus
+//   pnpm --filter @vecdo/desktop browser-test --hidden   # the window stays hidden, like one that the user closed
+//
+// It needs no data of Vecdo and keeps its storage in a temporary folder, which it removes. It ends with 1 and says what
+// failed when something does.
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { app, BrowserWindow, nativeImage, screen } from 'electron'
+
+const hidden = process.argv.includes('--hidden')
+// No keychain of this computer: Chromium would ask it for the key of its cookies, and macOS could show a dialog.
+app.commandLine.appendSwitch('use-mock-keychain')
+// What earlier runs left: Chromium writes into its folder until the app has ended, so each run removes the folders of
+// runs whose process is gone.
+const running = (folder) => {
+  try {
+    process.kill(Number(readFileSync(join(folder, 'pid'), 'utf8')), 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+for (const name of readdirSync(tmpdir())) {
+  const old = join(tmpdir(), name)
+  if (name.startsWith('vecdo-browser-test-') && !running(old)) rmSync(old, { recursive: true, force: true })
+}
+const data = mkdtempSync(join(tmpdir(), 'vecdo-browser-test-'))
+writeFileSync(join(data, 'pid'), String(process.pid))
+app.setPath('userData', data)
+
+const PAGE = (colour, name) => `<!doctype html><html><head><title>${name}</title><style>
+  body { margin: 0; font: 16px sans-serif }
+  #box { position: absolute; left: 10px; top: 10px; width: 120px; height: 80px; background: ${colour} }
+  button { position: absolute; left: 10px; top: 120px }
+</style></head><body><div id="box"></div>
+<button onclick="this.textContent = 'Counted ' + (++window.count); document.getElementById('box').style.background = 'rgb(0,0,230)'">Count</button>
+<script>window.count = 0; window.first = innerWidth + 'x' + innerHeight; window.resizes = 0
+addEventListener('resize', () => window.resizes++)</script></body></html>`
+
+/** Like a big first script of a dev server: the page is busy for some seconds while it loads. */
+const BUSY = '<script>{ const until = Date.now() + 3000; while (Date.now() < until) {} }</script>'
+
+const server = createServer((request, response) => {
+  response.setHeader('content-type', 'text/html')
+  const page = request.url === '/green' ? PAGE('rgb(0,200,0)', 'Green') : PAGE('rgb(230,0,0)', 'Red')
+  response.end(request.url === '/busy' ? page.replace('<body>', `<body>${BUSY}`) : page)
+})
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const results = []
+const check = (what, ok, said = '') => {
+  results.push({ what, ok, said })
+  console.log(`${ok ? '✓' : '✗'} ${what}${said ? ` — ${said}` : ''}`)
+}
+
+/** The colours of a picture that the agent got: how many pixels are red and how many green. */
+function colours(reply) {
+  if (!reply.ok || !reply.picture) return null
+  const picture = nativeImage.createFromBuffer(Buffer.from(reply.picture.data, 'base64'))
+  const bitmap = picture.toBitmap()
+  let red = 0
+  let green = 0
+  let blue = 0
+  for (let at = 0; at < bitmap.length; at += 4) {
+    const [b, g, r] = [bitmap[at], bitmap[at + 1], bitmap[at + 2]]
+    if (r > 180 && g < 60 && b < 60) red++
+    if (g > 150 && r < 60 && b < 60) green++
+    if (b > 180 && r < 60 && g < 60) blue++
+  }
+  return { ...picture.getSize(), red, green, blue }
+}
+
+async function run() {
+  // Imported here, after Electron is ready, like the app does.
+  const { Browsers } = await import('../src/main/browser.ts')
+  const { runForAgent } = await import('../src/main/agent-browser.ts')
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  const { workArea } = screen.getPrimaryDisplay()
+  const window = new BrowserWindow({
+    ...{ width: 620, height: 460, show: false, frame: false, focusable: false, skipTaskbar: true },
+    ...{ x: workArea.x + workArea.width - 640, y: workArea.y + workArea.height - 480 },
+  })
+  await window.loadURL('data:text/html,<body style="background:#16171a"></body>')
+  if (!hidden) {
+    window.showInactive()
+    window.setIgnoreMouseEvents(true)
+  }
+  const browsers = new Browsers(window)
+  const agent = (tab, command) => runForAgent(browsers, tab, command)
+  const width = async (tab) => {
+    const reply = await agent(tab, { action: 'run', script: "innerWidth + 'x' + innerHeight" })
+    return reply.ok ? JSON.parse(reply.text) : reply.error
+  }
+  const PANEL = { x: 10, y: 10, width: 500, height: 400 }
+
+  // A page that the panel never showed, like the app that the agent opened while the user read the chat.
+  const opened = await agent('shop', { action: 'open', url: `${base}/red` })
+  check('the agent opens a page that the panel never showed', opened.ok && opened.title === 'Red', opened.error)
+  check('it has the size of a laptop screen, not 0 by 0', (await width('shop')) === '1280x800', await width('shop'))
+  const first = await agent('shop', { action: 'run', script: 'window.first' })
+  check('already its first script saw that size', first.ok && first.text === '"1280x800"', first.ok ? first.text : '')
+  check('Back does not lead to an empty page', !browsers.existing('shop').navigationHistory.canGoBack())
+  const button = /button "Count" \[(e\d+)\]/.exec(opened.ok ? opened.text : '')?.[1]
+  const clicked = button ? await agent('shop', { action: 'click', ref: button }) : { ok: false, error: 'no button' }
+  check('it clicks a button in it', clicked.ok && clicked.text.includes('Counted 1'), clicked.ok ? '' : clicked.error)
+  // The click turned the box blue: the picture shows what it did, not the page before it.
+  let shot = colours(await agent('shop', { action: 'screenshot' }))
+  check(
+    'its picture shows what the click did',
+    shot?.blue > 0 && shot.red === 0 && shot.width === 1280,
+    JSON.stringify(shot),
+  )
+
+  // The user opens the Browser tab: the page takes the size of the panel while they look at it.
+  browsers.place('shop', PANEL)
+  await wait(400)
+  check('shown in the panel, it has the size of the panel', (await width('shop')) === '500x400', await width('shop'))
+  shot = colours(await agent('shop', { action: 'screenshot' }))
+  check('its picture while shown', shot?.blue > 0, JSON.stringify(shot))
+  // A menu over the page hides it for a moment: no resize, the page stays as the user sees it.
+  const resizes = async () => (await agent('shop', { action: 'run', script: 'window.resizes' })).text
+  const before = await resizes()
+  browsers.place(null, null)
+  await wait(300)
+  browsers.place('shop', PANEL)
+  await wait(300)
+  check('hidden only a moment, it is not resized', (await resizes()) === before, `${before} → ${await resizes()}`)
+  // Hidden for good, it has the size of a laptop again, also at once when the agent acts in it.
+  browsers.place(null, null)
+  await wait(2_000)
+  // Read in the page itself, not as the agent, whose action would give the size at once.
+  const own = await browsers.existing('shop').executeJavaScript("innerWidth + 'x' + innerHeight")
+  check('hidden again, it has the size of a laptop again by itself', own === '1280x800', own)
+  shot = colours(await agent('shop', { action: 'screenshot' }))
+  check('its picture while hidden', shot?.blue > 0 && shot.width === 1280, JSON.stringify(shot))
+  await agent('shop', { action: 'open', url: `${base}/green` })
+  shot = colours(await agent('shop', { action: 'screenshot' }))
+  check(
+    'a page that came while hidden is in the picture, not the one before',
+    shot?.green > 0 && shot.red === 0,
+    JSON.stringify(shot),
+  )
+
+  // Another task, never shown, then shown once: the size that Vecdo gave it goes.
+  await agent('blog', { action: 'open', url: `${base}/red` })
+  shot = colours(await agent('blog', { action: 'screenshot' }))
+  check('a second hidden page gives its picture too', shot?.red > 0, JSON.stringify(shot))
+  browsers.place('blog', PANEL)
+  await wait(400)
+  check(
+    'when the panel shows it, it has the size of the panel',
+    (await width('blog')) === '500x400',
+    await width('blog'),
+  )
+  browsers.place(null, null)
+
+  // A page that is busy while it loads, and the user opens the panel meanwhile: it must take the size of the panel,
+  // also when the size of a laptop reached it late.
+  const busy = agent('busy', { action: 'open', url: `${base}/busy` })
+  await wait(600)
+  browsers.place('busy', PANEL)
+  await busy
+  await wait(600)
+  check(
+    'a busy page that the panel shows while it loads has the size of the panel',
+    (await width('busy')) === '500x400',
+    await width('busy'),
+  )
+
+  // A hidden page of an agent stops; the user opens Browser and clicks Try again, and the page shows while it loads.
+  await agent('crash', { action: 'open', url: `${base}/red` })
+  browsers.existing('crash').forcefullyCrashRenderer()
+  await wait(500)
+  browsers.act('crash', 'reload')
+  browsers.place('crash', PANEL)
+  await wait(1200)
+  check(
+    'a page that stopped and loads again in the panel has its size',
+    (await width('crash')) === '500x400',
+    await width('crash'),
+  )
+  browsers.place(null, null)
+
+  // The last address of the user did not load, so the panel never showed that page; then the agent opens its app.
+  // A port where nothing answers, like a dev server that is not running yet: Chromium shows its error page there.
+  const closed = createServer()
+  await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve))
+  const nobody = closed.address().port
+  await new Promise((resolve) => closed.close(resolve))
+  browsers.go('restored', `http://127.0.0.1:${nobody}/`)
+  await wait(800)
+  check('the page of the user has an address, without a size', browsers.existing('restored').getURL() !== '')
+  await agent('restored', { action: 'open', url: `${base}/red` })
+  const restored = await agent('restored', { action: 'run', script: 'window.first' })
+  check(
+    'on a page that never had a size, the first script of the agent sees room',
+    restored.ok && restored.text === '"1280x800"',
+    restored.ok ? restored.text : restored.error,
+  )
+
+  // The window closed, like with its close button, while the panel shows the page.
+  if (!hidden) {
+    browsers.place('blog', PANEL)
+    await agent('blog', { action: 'open', url: `${base}/green` })
+    window.hide()
+    await wait(400)
+    shot = colours(await agent('blog', { action: 'screenshot' }))
+    check('a picture while the window is closed', shot?.green > 0, JSON.stringify(shot))
+  }
+  browsers.place(null, null)
+  browsers.closeAll()
+  window.destroy()
+}
+
+app.whenReady().then(async () => {
+  app.dock?.hide()
+  const limit = setTimeout(() => {
+    console.error('The test took too long')
+    app.exit(1)
+  }, 120_000)
+  try {
+    await run()
+  } catch (error) {
+    check('the test ran to its end', false, error instanceof Error ? error.stack : String(error))
+  }
+  clearTimeout(limit)
+  server.close()
+  const failed = results.filter(({ ok }) => !ok)
+  console.log(failed.length === 0 ? `All ${results.length} checks passed.` : `${failed.length} checks failed.`)
+  try {
+    rmSync(data, { recursive: true, force: true, maxRetries: 3 })
+  } catch {} // Chromium may still write into it; the next run removes it
+  app.exit(failed.length === 0 ? 0 : 1)
+})
+
+// Chromium writes into its folder until the end, so it goes when the app has ended.
+process.on('exit', () => {
+  try {
+    rmSync(data, { recursive: true, force: true })
+  } catch {}
+})

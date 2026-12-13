@@ -1,17 +1,22 @@
 import type { BrowserCommand, BrowserReply } from '@vecdo/protocol'
 import type { WebContents } from 'electron'
 import { opensInBrowser } from '../shared/browser.ts'
-import type { Browsers } from './browser.ts'
+import { type Browsers, devtools } from './browser.ts'
 import { AGENT_WORLD, fieldScript, lookScript, pointScript, scrollScript, showsScript } from './page-scripts.ts'
 
 // What an agent does in the page of its task, which the user sees in the panel. It acts through the DevTools protocol of
 // the page, like a user would with the mouse and the keys, so that it works also while the page is hidden and the window
-// does not have the focus.
+// does not have the focus. A hidden page that the panel never showed gets the size of a laptop's screen first.
 
 /** How long a page may take to load before the agent gets what it shows so far. */
 const LOAD_MS = 30_000
 /** The widest screenshot an agent gets. */
 const PICTURE_WIDTH = 1_280
+/**
+ * How long the picture of a screenshot may take, within the 30 seconds that the engine waits for it; the size of the page
+ * before it, at most two commands of the DevTools protocol of 3 seconds, comes on top.
+ */
+const PICTURE_MS = 20_000
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -36,21 +41,6 @@ const KEYS: Record<string, { code: number; text?: string }> = {
 /** Alt, Control, Meta and Shift, as the DevTools protocol counts them. */
 const MODIFIERS: Record<string, number> = { Alt: 1, Control: 2, Ctrl: 2, Meta: 4, Command: 4, Cmd: 4, Shift: 8 }
 
-/** The DevTools protocol of a page, attached once. `null` when another debugger holds it. */
-async function devtools(contents: WebContents): Promise<WebContents['debugger'] | null> {
-  const tools = contents.debugger
-  if (!tools.isAttached()) {
-    try {
-      tools.attach('1.3')
-      // The page behaves as if it had the focus, also while the window has not.
-      await tools.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
-    } catch {
-      return null
-    }
-  }
-  return tools
-}
-
 /** Until the page has loaded, or a while has passed. */
 async function loaded(contents: WebContents, most = LOAD_MS): Promise<void> {
   if (!contents.isLoading()) return
@@ -74,24 +64,18 @@ async function settled(contents: WebContents): Promise<void> {
 const inWorld = (contents: WebContents, code: string) =>
   contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code }], true)
 
-/** A picture of the page, PNG, at most as wide as a screen. The first one now and then fails, so it tries again. */
-async function picture(contents: WebContents, hidden: boolean): Promise<{ mediaType: string; data: string } | null> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      let image = await contents.capturePage(undefined, hidden ? { stayHidden: true } : {})
-      if (!image.isEmpty()) {
-        if (image.getSize().width > PICTURE_WIDTH) image = image.resize({ width: PICTURE_WIDTH })
-        return { mediaType: 'image/png', data: image.toPNG().toString('base64') }
-      }
-    } catch {}
-    await wait(80)
-  }
-  return null
+/** A picture of the page of a task, PNG, at most as wide as a screen, also while it is hidden. */
+async function picture(browsers: Browsers, tab: string): Promise<{ mediaType: string; data: string } | null> {
+  let image = await browsers.picture(tab, Date.now() + PICTURE_MS)
+  if (!image) return null
+  if (image.getSize().width > PICTURE_WIDTH) image = image.resize({ width: PICTURE_WIDTH })
+  return { mediaType: 'image/png', data: image.toPNG().toString('base64') }
 }
 
 const failure = (error: string): BrowserReply => ({ ok: false, error })
 
 const GONE = 'There is no such element on the page now. Look at the page again with browser_look.'
+const CLOSED = 'The user closed the browser of this task. Open the page again with browser_open when you need it.'
 
 /** Does what an agent asked in the page of `tab`, and answers with the page after it. */
 export async function runForAgent(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
@@ -107,23 +91,33 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
   if (command.action === 'open') {
     if (!opensInBrowser(command.url)) return failure('Only pages of the web open: an address with http or https.')
     const contents = browsers.page(tab)
-    browsers.go(tab, command.url)
+    await browsers.open(tab, command.url)
+    // The user closed the browser of the task meanwhile, like its tab.
+    if (browsers.existing(tab) !== contents) return failure(CLOSED)
     await wait(100)
     await loaded(contents)
+    if (browsers.existing(tab) !== contents) return failure(CLOSED)
     const problem = browsers.problem(tab)
     if (problem) return failure(problem)
+    await browsers.drive(tab)
     return reply('', contents)
   }
   const contents = browsers.existing(tab)
   if (!contents || contents.getURL() === '' || contents.getURL() === 'about:blank') {
     return failure('No page is open in the browser of this task. Open one with browser_open.')
   }
+  await browsers.drive(tab)
   switch (command.action) {
     case 'look':
       return reply('', contents)
     case 'screenshot': {
-      const shot = await picture(contents, !browsers.visible(tab))
-      if (!shot) return failure('The browser could not take a picture of the page. Try again.')
+      const shot = await picture(browsers, tab)
+      // A page that stopped gives no picture however often it is asked.
+      if (!shot) {
+        return failure(
+          browsers.problem(tab) ?? 'The browser could not take a picture of the page. Try again in a moment.',
+        )
+      }
       return { ok: true, url: contents.getURL(), title: contents.getTitle(), text: '', picture: shot }
     }
     case 'click': {

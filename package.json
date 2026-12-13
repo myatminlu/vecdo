@@ -1,6 +1,6 @@
 {
   "name": "vecdo",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -24,6 +24,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
+    "jsdom": "31.0.1",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   }

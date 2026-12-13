@@ -27,10 +27,11 @@ import type { Browser } from './browser.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
+import type { DiagnosticsAsk } from './diagnostics.ts'
 import type { FileFinder } from './find-files.ts'
 import type { GitHub } from './github.ts'
 import type { Importer } from './importer.ts'
-import { findGit, install } from './install.ts'
+import { findGit } from './install.ts'
 import type { McpServers } from './mcp-servers.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Service } from './service.ts'
@@ -79,10 +80,14 @@ interface Parts {
   changeAccount(params: Params<'account.change'>): Promise<Account>
   removeAccount(params: Params<'account.remove'>): Promise<Result<'account.remove'>>
   separateAccount(params: Params<'account.separate'>): Promise<Account>
+  /** Installs a CLI, or git on Windows, with the installer of its maker (install.ts). */
+  install(params: Params<'agent.install'>): Promise<Result<'agent.install'>>
   /** Ends the engine, after the answer has gone out. */
   quit(): void
   /** What helps to find out why something does not work, as one text without secrets (diagnostics.ts). */
-  diagnostics(client?: string): Promise<{ name: string; text: string }>
+  diagnostics(ask: DiagnosticsAsk): Promise<{ name: string; text: string }>
+  /** The task that the diagnostics would hold. */
+  diagnosticsTask(): { turnId: string; title: string } | null
 }
 
 export interface Server {
@@ -137,7 +142,6 @@ class Connection implements Viewer {
 
   constructor(socket: WebSocket, engine: Parts, token: string) {
     const {
-      adapters,
       store,
       context,
       decisions,
@@ -192,7 +196,8 @@ class Connection implements Viewer {
         setImmediate(() => engine.quit())
         return {}
       },
-      'diagnostics.collect': ({ client }) => engine.diagnostics(client),
+      'diagnostics.task': () => engine.diagnosticsTask(),
+      'diagnostics.collect': (ask) => engine.diagnostics(ask),
       'settings.get': () => store.getSettings(),
       'settings.set': (params) => store.changeSettings(params),
       'account.add': async (params) => {
@@ -267,6 +272,7 @@ class Connection implements Viewer {
         terminals.close(id)
         return {}
       },
+      'terminal.running': async ({ id }) => ({ command: await terminals.running(id) }),
       'browser.host': () => {
         browser.host(this)
         return {}
@@ -295,7 +301,7 @@ class Connection implements Viewer {
       'context.read': (params) => context.read(params),
       'context.write': (params) => context.write(params),
       'agent.list': () => importer.agents(),
-      'agent.install': (params) => install(params, adapters),
+      'agent.install': (params) => engine.install(params),
       'git.find': () => findGit(),
       'import.scan': () => importer.scan(),
       'import.chats': ({ projectId }) => importer.chats(projectId),

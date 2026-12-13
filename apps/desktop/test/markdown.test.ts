@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
 import { Markdown } from '../src/renderer/task/Markdown.tsx'
+import { wordParts } from '../src/renderer/task/markdown.ts'
 
 const drawn = (text: string) => renderToStaticMarkup(createElement(Markdown, { text, onRun: () => {} }))
 
@@ -86,4 +87,64 @@ test('the status at the end of an answer is a checklist, with Reply on what the 
 test('a text of an agent is only read again when it changes, not for every letter typed in a long chat', () => {
   // A chat of 7,000 events took 70 ms for each letter typed, most of it reading the Markdown of every answer again.
   expect((Markdown as unknown as { $$typeof: symbol }).$$typeof).toBe(Symbol.for('react.memo'))
+})
+
+test('a point of a status shows as it was written, with its code and what can be opened in it', () => {
+  expect(
+    wordParts('1. Merge PR #31 (https://github.com/acme/shop/pull/31)? See [the guide](docs/guide.pdf), `pnpm test`.'),
+  ).toEqual([
+    { kind: 'words', text: '1. Merge PR #31 (' },
+    { kind: 'address', url: 'https://github.com/acme/shop/pull/31' },
+    { kind: 'words', text: ')? See ' },
+    { kind: 'link', label: 'the guide', target: 'docs/guide.pdf' },
+    { kind: 'words', text: ', ' },
+    { kind: 'code', text: 'pnpm test' },
+    { kind: 'words', text: '.' },
+  ])
+  // Burmese ends a sentence with ။, which is not part of an address.
+  expect(wordParts('PR က https://github.com/acme/shop/pull/31။')).toEqual([
+    { kind: 'words', text: 'PR က ' },
+    { kind: 'address', url: 'https://github.com/acme/shop/pull/31' },
+    { kind: 'words', text: '။' },
+  ])
+  expect(wordParts('Nothing to open, *as written* and _so_ on.')).toEqual([
+    { kind: 'words', text: 'Nothing to open, *as written* and _so_ on.' },
+  ])
+  expect(wordParts('')).toEqual([])
+})
+
+test('code that looks like a link stays as it was written, and what surrounds an address is not part of it', () => {
+  // Not a link of Markdown: it follows a letter, or goes nowhere.
+  expect(wordParts('Call handlers[i](event) again')).toEqual([{ kind: 'words', text: 'Call handlers[i](event) again' }])
+  expect(wordParts('See [1](note) below')).toEqual([{ kind: 'words', text: 'See [1](note) below' }])
+  expect(wordParts('[`README.md`](README.md) and [the plan](docs/plan.md)')).toEqual([
+    { kind: 'link', label: 'README.md', target: 'README.md' },
+    { kind: 'words', text: ' and ' },
+    { kind: 'link', label: 'the plan', target: 'docs/plan.md' },
+  ])
+  // Stars around an address, which no Markdown is read for here, and the marks that end a sentence in other scripts.
+  expect(wordParts('**https://github.com/a/b/pull/3**')).toEqual([
+    { kind: 'words', text: '**' },
+    { kind: 'address', url: 'https://github.com/a/b/pull/3' },
+    { kind: 'words', text: '**' },
+  ])
+  for (const end of ['…', '。', '、', '_', '.)']) {
+    expect(wordParts(`https://example.com/run/7${end}`)[0]).toEqual({
+      kind: 'address',
+      url: 'https://example.com/run/7',
+    })
+  }
+})
+
+test('the points of a status are drawn with links: an address, a link of Markdown, and code', () => {
+  const status = {
+    done: ['The PDF is at `docs/guide.pdf`, made with `pnpm guide:pdf`.'],
+    decide: ['1. Merge https://github.com/acme/shop/pull/31?', 'Read [the notes](https://example.com/notes) first'],
+  }
+  const html = drawn(`Ready.\n\n\`\`\`vecdo-status\n${JSON.stringify(status)}\n\`\`\``)
+  expect(html).toMatch(/1\. Merge <a[^>]*href="https:\/\/github\.com\/acme\/shop\/pull\/31"[^>]*>.*pull\/31<\/a>\?/)
+  expect(html).toMatch(/<a[^>]*href="https:\/\/example\.com\/notes"[^>]*>the notes<\/a> first/)
+  expect(html).toContain('<code>pnpm guide:pdf</code>')
+  // Without the links of a task, a path is code as it was written.
+  expect(html).toContain('<code>docs/guide.pdf</code>')
 })

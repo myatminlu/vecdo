@@ -2,6 +2,12 @@
 // colour for each kind, as the owner chose on 2026-12-09 (option 1 of the artifact "status-checklist"). The agent sorts
 // each point itself, in the user's language, so nothing reads its words to guess which kind a point is.
 
+/**
+ * The part of the block in which the agent names what it hands over, like the files it made and the pull request: these
+ * are no points, see delivered.ts.
+ */
+export const DELIVER = 'deliver'
+
 /** The language of the fenced block that holds the status. */
 export const STATUS_FENCE = 'vecdo-status'
 
@@ -24,6 +30,34 @@ export interface StatusSection {
   /** In the user's language, as the agent wrote it. */
   title: string
   items: string[]
+  /**
+   * For what the user decides: what each point offers besides its words, by its place among `items`, when the agent
+   * wrote a point as an object. `null` for a point of words alone.
+   */
+  points?: (StatusPoint | null)[]
+}
+
+/**
+ * What a point that the user decides offers: the choices, the one the agent recommends, and an MCP server that the user
+ * only needs to sign in to, which Vecdo can start itself.
+ */
+export interface StatusPoint {
+  options: string[]
+  recommended: string | null
+  signIn: string | null
+}
+
+/** A point as the agent wrote it: words, or an object with them and what it offers. */
+function pointOf(item: unknown): { text: string; point: StatusPoint | null } | null {
+  if (typeof item === 'string') return item.trim() ? { text: item.trim(), point: null } : null
+  if (typeof item !== 'object' || item === null || Array.isArray(item)) return null
+  const { text, options, recommended, signIn } = item as Record<string, unknown>
+  if (typeof text !== 'string' || !text.trim()) return null
+  const words = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null)
+  const choices = (Array.isArray(options) ? options : []).map(words).filter((option) => option !== null)
+  const point = { options: choices.slice(0, 6), recommended: words(recommended), signIn: words(signIn) }
+  const offers = point.options.length > 0 || point.recommended !== null || point.signIn !== null
+  return { text: text.trim(), point: offers ? point : null }
 }
 
 /**
@@ -39,20 +73,26 @@ export function readStatus(json: string): StatusSection[] | null {
   }
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return null
   const all = data as Record<string, unknown>
-  if (!STATUS_KINDS.some((kind) => kind in all)) return null
+  // A block that only names what is handed over is a status too, with no points.
+  if (!STATUS_KINDS.some((kind) => kind in all) && !(DELIVER in all)) return null
   return STATUS_KINDS.flatMap((kind) => {
     const section = all[kind]
     // A list alone is fine too, with the title of the kind.
     const given = Array.isArray(section) ? { items: section } : section
     if (typeof given !== 'object' || given === null) return []
     const { title, items } = given as { title?: unknown; items?: unknown }
-    const points = (Array.isArray(items) ? items : [])
-      .filter((item): item is string => typeof item === 'string')
-      .map((item) => item.trim())
-      .filter(Boolean)
-    if (points.length === 0) return []
+    // Only what the user decides may have points as objects; elsewhere a point is words.
+    const read = (Array.isArray(items) ? items : [])
+      .map((item) => (kind === 'decide' || typeof item === 'string' ? pointOf(item) : null))
+      .filter((point) => point !== null)
+    if (read.length === 0) return []
+    const offers = read.some(({ point }) => point !== null)
     return [
-      { kind, title: typeof title === 'string' && title.trim() ? title.trim() : STATUS_TITLES[kind], items: points },
+      {
+        ...{ kind, title: typeof title === 'string' && title.trim() ? title.trim() : STATUS_TITLES[kind] },
+        items: read.map(({ text }) => text),
+        ...(offers ? { points: read.map(({ point }) => point) } : {}),
+      },
     ]
   })
 }

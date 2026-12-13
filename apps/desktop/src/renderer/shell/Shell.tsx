@@ -22,7 +22,15 @@ import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { useNotifications } from '../notify/useNotifications.ts'
 import { changePages, NO_PAGES, showPage, type TaskPages } from '../panel/pages.ts'
-import { PANEL_START, type PanelState, shortcutTool, showTool, toggleTool } from '../panel/tools.ts'
+import {
+  escapeLeavesWhole,
+  PANEL_START,
+  type PanelState,
+  shortcutTool,
+  showTool,
+  toggleTool,
+  watchedBrowserOf,
+} from '../panel/tools.ts'
 import { Menu } from '../parts/Menu.tsx'
 import { accountColour, projectIcon } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
@@ -47,6 +55,7 @@ import { NewTab } from '../task/NewTab.tsx'
 import { TaskView } from '../task/TaskView.tsx'
 import { BranchMenu } from './BranchMenu.tsx'
 import { CloneDialog } from './CloneDialog.tsx'
+import { membersOf } from './lead.ts'
 import { useManage } from './manage.tsx'
 import {
   type DraftTab,
@@ -59,13 +68,14 @@ import {
   tabMark,
   tasksOf,
   withoutTab,
+  withoutTabs,
   withTab,
 } from './plan.ts'
 import styles from './Shell.module.css'
 import { ShortcutHints } from './ShortcutHints.tsx'
 import { Sidebar } from './Sidebar.tsx'
 import { shortcutOf } from './shortcuts.ts'
-import { TabBar, type TabItem } from './TabBar.tsx'
+import { MARK_NAMES, TabBar, type TabItem, TabMarkIcon } from './TabBar.tsx'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 import { UpdateCard } from './UpdateCard.tsx'
 
@@ -113,6 +123,8 @@ export function Shell({ client }: { client: EngineClient }) {
   /** Something to know after an action that is no problem, like a branch that stays after a delete. */
   const [note, setNote] = useState<string | null>(null)
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== 'hidden')
+  /** The panel lies over the whole window, the chat and the sidebar under it, as the owner chose on 2026-12-10 (1A). */
+  const [whole, setWhole] = useState(false)
   /** Once a start, when accounts share the login of the terminal: Vecdo gives them folders of their own. */
   const [keeping, setKeeping] = useState<boolean | null>(null)
   /** The branch of the title bar while its menu is open. */
@@ -143,6 +155,8 @@ export function Shell({ client }: { client: EngineClient }) {
       if (!tool) return
       event.preventDefault()
       event.stopPropagation()
+      // A held key opens or closes the panel once, not on and off while it repeats.
+      if (event.repeat) return
       const { task: inFront, pages: all } = keysSee.current
       if (inFront && all.get(inFront)?.shown) {
         setPages((now) => changePages(now, inFront, (own) => showPage(own, null)))
@@ -158,7 +172,8 @@ export function Shell({ client }: { client: EngineClient }) {
     setKeeping(sharedLogins(data.accounts).length > 0 && keepAccountsDue())
   }, [data.loaded, data.accounts, keeping])
 
-  // A key of the app pressed while a page of the browser had the keys comes here, as if it was pressed in the window.
+  // A key of the app pressed while a page had the keys, of the browser or of an agent in the chat or the panel, comes
+  // here, as if it was pressed in the window.
   useEffect(
     () =>
       bridge?.browser.onKey((press) => {
@@ -169,30 +184,83 @@ export function Shell({ client }: { client: EngineClient }) {
     [],
   )
 
-  // When the agent of the task on the screen opens a page, its browser shows, so that the user sees what it does, also
-  // in place of a page of the chat.
+  /** The task on the screen, whose browser the user may see in its panel. */
   const shownTask = route.kind === 'task' ? route.workspaceId : null
-  useEffect(
-    () =>
-      state.onBrowsing(({ tab, command }) => {
-        if (command.action !== 'open' || tab !== shownTask) return
-        setPages((all) => (all.get(tab)?.shown ? changePages(all, tab, (own) => showPage(own, null)) : all))
-        setPanel((now) => showTool(now, 'browser'))
-      }),
-    [state, shownTask],
-  )
 
-  // The page of the browser of a task ends when the task is gone or archived.
+  // The page of the browser of a task ends when the task is gone or archived, and so does its dot.
   const browsing = data.workspaces
     .filter((workspace) => workspace.archivedAt === null)
     .map((workspace) => workspace.id)
     .join(' ')
   useEffect(() => {
-    if (data.loaded) bridge?.browser.keep(browsing === '' ? [] : browsing.split(' '))
-  }, [data.loaded, browsing])
+    if (!data.loaded) return
+    const kept = browsing === '' ? [] : browsing.split(' ')
+    bridge?.browser.keep(kept)
+    state.browsed.keep(kept)
+  }, [state, data.loaded, browsing])
 
   const tasks = tasksOf(data.workspaces, data.chats)
+  // The browser that the user sees in the panel now. What an agent does in a browser that the user does not see leaves a
+  // quiet dot on the tab Browser of its panel, and the panel, the tab shown and the focus stay as the user left them, as
+  // the owner decided on 2026-12-10: the agent works in the page while it is hidden.
+  const watchedBrowser = watchedBrowserOf(shownTask, panel, {
+    pageShown: shownTask !== null && Boolean(pages.get(shownTask)?.shown),
+    hasTasks: shownTask !== null && membersOf(shownTask, tasks, data.chats).length > 0,
+  })
+  useEffect(() => state.browsed.watch(watchedBrowser), [state, watchedBrowser])
   const task = route.kind === 'task' ? tasks.find(({ workspace }) => workspace.id === route.workspaceId) : undefined
+  /** Only for a task on the screen with its panel open; an archived task has none. */
+  const wholeNow = whole && panel.open && task !== undefined && task.workspace.archivedAt === null
+  // Another task, another page or a closed panel ends it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the task shown is what ends it
+  useEffect(() => setWhole(false), [shownTask])
+  useEffect(() => {
+    if (!panel.open) setWhole(false)
+  }, [panel.open])
+  // Esc takes the panel back beside the chat, unless the terminal, a field, a menu or a dialog has the key. Whether a menu
+  // or a dialog was open is seen before anything handles the key, so that the Esc that closes a dialog closes only it.
+  useEffect(() => {
+    if (!wholeNow) return
+    const OVER = '[role="menu"], [role="dialog"], [role="alertdialog"], [data-dim]'
+    let overAtPress = false
+    const onPress = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') overAtPress = document.querySelector(OVER) !== null
+    }
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+      const target = event.target instanceof Element ? event.target : null
+      const at = {
+        terminal: target?.closest('.xterm') != null,
+        field: target?.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]') != null,
+        over: overAtPress || document.querySelector(OVER) !== null,
+        taken: event.defaultPrevented,
+      }
+      overAtPress = false
+      if (!escapeLeavesWhole(at)) return
+      event.preventDefault()
+      setWhole(false)
+    }
+    window.addEventListener('keydown', onPress, true)
+    window.addEventListener('keydown', onEscape)
+    return () => {
+      window.removeEventListener('keydown', onPress, true)
+      window.removeEventListener('keydown', onEscape)
+    }
+  }, [wholeNow])
+  /** The sidebar, also from the whole window, which it then leaves. */
+  const showSidebar = () => {
+    if (!wholeNow) return toggleSidebar()
+    setWhole(false)
+    if (!sidebar) toggleSidebar()
+  }
+  /** Whether ⇧⌘↩ does something here: in a task with a folder, whose panel can open. */
+  const canWhole = task !== undefined && task.workspace.archivedAt === null
+  /** ⇧⌘↩: the panel over the whole window and back, opening it first when it is closed. */
+  const toggleWhole = () => {
+    if (!canWhole) return
+    if (!panel.open) setPanel((now) => ({ ...now, open: true }))
+    setWhole(!wholeNow)
+  }
   const draft = route.kind === 'draft' ? drafts.find(({ id }) => id === route.id) : undefined
   const projectId = task?.workspace.projectId ?? draft?.projectId
   const project = projectId ? data.projects.find(({ id }) => id === projectId) : undefined
@@ -203,7 +271,7 @@ export function Shell({ client }: { client: EngineClient }) {
   // What comes into the chat shown while the window is in front is seen. The engine keeps that, for every app, and the
   // tab of a chat shows a dot for what the user has not seen yet.
   const front = useInFront()
-  const seeing = front && task ? task.chat : null
+  const seeing = front && task && !wholeNow ? task.chat : null
   const seeingId = seeing?.id ?? null
   const seeingLast = seeing?.lastSeq ?? 0
   const seeingRead = seeing?.readSeq
@@ -382,15 +450,25 @@ export function Shell({ client }: { client: EngineClient }) {
 
   // The keys of the app, from anywhere. Writing a message, stopping and going to the latest message belong to the task,
   // which handles them.
-  const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, toggleSidebar })
-  latest.current = { go, openTab, newTab, shown, tabs: shownTabs, toggleSidebar }
+  const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole })
+  latest.current = { go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole }
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       const shortcut = shortcutOf(event, mac)
       if (!shortcut || shortcut === 'focus' || shortcut === 'stop' || shortcut === 'latest') return
+      // ⇧⌘↩ elsewhere stays with what has the keys, like a new line in the composer of a new conversation.
+      if (shortcut === 'whole' && !latest.current.canWhole) return
       event.preventDefault()
       event.stopPropagation()
-      const { go: open, openTab: show, newTab: added, shown: now, tabs: opened, toggleSidebar: toggle } = latest.current
+      const {
+        go: open,
+        openTab: show,
+        newTab: added,
+        shown: now,
+        tabs: opened,
+        showSidebar,
+        toggleWhole,
+      } = latest.current
       const at = now ? opened.indexOf(now) : -1
       const tab = (index: number) => {
         const id = opened[(index + opened.length) % opened.length]
@@ -401,8 +479,11 @@ export function Shell({ client }: { client: EngineClient }) {
       else if (shortcut === 'settings') open({ kind: 'settings', page: 'general' })
       else if (shortcut === 'shortcuts') open({ kind: 'settings', page: 'shortcuts' })
       else if (shortcut === 'decisions') open({ kind: 'decisions' })
-      else if (shortcut === 'sidebar') toggle()
-      else if (shortcut === 'previousTab') tab(at - 1)
+      else if (shortcut === 'sidebar') showSidebar()
+      // Held down, it does it once, instead of flipping the panel back and forth.
+      else if (shortcut === 'whole') {
+        if (!event.repeat) toggleWhole()
+      } else if (shortcut === 'previousTab') tab(at - 1)
       else if (shortcut === 'nextTab') tab(at + 1)
       else if (opened[shortcut.tab - 1]) tab(shortcut.tab - 1)
     }
@@ -419,6 +500,17 @@ export function Shell({ client }: { client: EngineClient }) {
     else setRoute({ kind: 'new', projectId: project?.id ?? null })
   }
 
+  /** Closes tabs above the chat together, from the menu of a tab or the list of all tabs. Only the tabs go. */
+  const closeTabs = (ids: string[], at: string | null) => {
+    const gone = new Set(ids)
+    const { next } = withoutTabs(shownTabs, ids, shown, at)
+    setTabs((open) => open.filter((id) => !gone.has(id)))
+    setDrafts((open) => open.filter((draft) => !gone.has(draft.id)))
+    if (shown === null || !gone.has(shown)) return
+    if (next) openTab(next)
+    else setRoute({ kind: 'new', projectId: project?.id ?? null })
+  }
+
   const tabItems = shownTabs.flatMap((id): TabItem[] => {
     if (isDraft(id)) return [{ id, title: 'New conversation', account: null, mark: null }]
     const open = tasks.find(({ workspace }) => workspace.id === id)
@@ -427,15 +519,19 @@ export function Shell({ client }: { client: EngineClient }) {
     const account = turn ? data.allAccounts.find(({ id: other }) => other === turn.accountId) : undefined
     // Pixel V in the colour of the agent of the last turn, like in the sidebar.
     const colour = account ? accountColour(account) : 'var(--status-running)'
-    const mark = tabMark(open.chat, colour, front && id === shown)
+    const mark = tabMark(open.chat, colour, front && id === shown && !wholeNow)
     return [{ id, title: open.chat.title, account: account ?? null, mark }]
   })
+  /** What the chat under the panel has that the user has not seen, on Back to the chat, while the panel is over it. */
+  const wholeMark = wholeNow ? tabItems.find(({ id }) => id === shown)?.mark : null
+  const wholeNews = wholeMark ? { icon: <TabMarkIcon mark={wholeMark} />, label: MARK_NAMES[wholeMark.kind] } : null
   const tabBar = shown && (
     <TabBar
       tabs={tabItems}
       selected={shown}
       onOpen={openTab}
       onClose={close}
+      onCloseTabs={closeTabs}
       onMove={(order) => setTabs((open) => movedTabs(open, order))}
       onNew={newTab}
     />
@@ -472,7 +568,7 @@ export function Shell({ client }: { client: EngineClient }) {
           onBack={() => go(beforeSettings)}
         />
       ) : (
-        <Slide open={sidebar} side="left" width={SIDEBAR_WIDTH}>
+        <Slide open={sidebar && !wholeNow} side="left" width={SIDEBAR_WIDTH}>
           <Sidebar
             data={data}
             tasks={tasks}
@@ -496,7 +592,9 @@ export function Shell({ client }: { client: EngineClient }) {
       <div className={styles.main}>
         <TitleBar
           {...title}
-          sidebar={sidebar || route.kind === 'settings' ? undefined : { macOS: mac, onShow: toggleSidebar }}
+          sidebar={
+            (sidebar && !wholeNow) || route.kind === 'settings' ? undefined : { macOS: mac, onShow: showSidebar }
+          }
         />
         <main className={styles.panel}>
           {problem && <p className={styles.problem}>{problem}</p>}
@@ -565,6 +663,7 @@ export function Shell({ client }: { client: EngineClient }) {
             <SkillsPage
               state={state}
               data={data}
+              openSkill={route.skill ?? null}
               onAskAgent={(text) => {
                 saveDraft('new', text)
                 go({ kind: 'new', projectId: null })
@@ -618,10 +717,14 @@ export function Shell({ client }: { client: EngineClient }) {
               onCommand={command}
               panel={panel}
               onPanel={setPanel}
+              whole={wholeNow}
+              onWhole={setWhole}
+              wholeNews={wholeNews}
               pages={pages.get(task.workspace.id) ?? NO_PAGES}
               onPages={(change) => setPages((all) => changePages(all, task.workspace.id, change))}
               mac={mac}
               onOpenTask={openTab}
+              onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
             />
           )}
           {route.kind === 'task' && !task && data.loaded && <p className={styles.gone}>This task is gone.</p>}

@@ -47,3 +47,28 @@
 .gapBelow {
   padding-bottom: 10px;
 }
+
+/* What the diagnostics hold, read-only and scrolling, before they are saved. */
+.preview {
+  margin-top: 12px;
+  padding: 12px 14px;
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-code);
+}
+
+.previewText {
+  composes: code soft from "../type.module.css";
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.previewActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 10px;
+}

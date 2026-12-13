@@ -1,4 +1,6 @@
 node_modules/
+# The store of pnpm, which pnpm makes in the folder of a project when it cannot use its own, like in a sandbox
+.pnpm-store/
 .DS_Store
 .context/
 .data/

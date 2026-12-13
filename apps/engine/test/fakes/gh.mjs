@@ -3,8 +3,9 @@
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 
 const [planFile = '', ...args] = process.argv.slice(2)
-appendFileSync(`${planFile}.calls`, `${JSON.stringify(args)}\n`)
 const plan = JSON.parse(readFileSync(planFile, 'utf8'))
+// After the plan is read: a test that waits for this call may change the plan at once for the next one.
+appendFileSync(`${planFile}.calls`, `${JSON.stringify(args)}\n`)
 const say = (value) => process.stdout.write(typeof value === 'string' ? value : JSON.stringify(value))
 const fail = (message) => {
   process.stderr.write(`${message}\n`)

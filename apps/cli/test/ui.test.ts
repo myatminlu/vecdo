@@ -39,7 +39,7 @@ function fakeClaude(): ClaudeAdapter {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-claude-')))
   onTestFinished(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }))
   const command = [process.execPath, fileURLToPath(new URL('../../engine/test/fakes/claude.mjs', import.meta.url))]
-  const folders = { historyDir: join(folder, 'history'), linkDir: join(folder, 'links') }
+  const folders = { historyDir: join(folder, 'history'), linkDir: join(folder, 'links'), checkDir: join(folder, 'cli') }
   return new ClaudeAdapter({ guard: (words) => words, ...folders, command })
 }
 
@@ -190,6 +190,25 @@ test('what waits in another task can be found and answered', async () => {
   await send('2')
   await sees('You said: Friday')
   await other.sees('You said: Friday')
+})
+
+test('a question with pictures says where the picture of each choice is', async () => {
+  const { open, folder } = await setup()
+  const sheet = join(folder, 'sheet.png')
+  writeFileSync(
+    sheet,
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      'base64',
+    ),
+  )
+  const { sees, send } = await open({ columns: 200 })
+  const options = [{ label: '1 Sheet (Recommended)', picture: sheet }, { label: '2 Page' }]
+  await send(`tool ask_user ${JSON.stringify({ question: 'Which form?', options })}`)
+  await sees('❯ 1  1 Sheet (Recommended)')
+  await sees(`Picture: ${sheet}`)
+  await send('2')
+  await sees('The user answered: 2 Page')
 })
 
 test('what is written while the agent works goes to it without stopping it, or with the next message', async () => {
@@ -761,7 +780,11 @@ test('a review in a clean session is shown, and /review turns it off', async () 
     ...echoAdapter(),
     run({ text, cwd, readOnly }) {
       if (!readOnly) writeFileSync(join(cwd, 'code.ts'), text.startsWith('A reviewer') ? 'fixed' : 'first')
-      const say = readOnly ? 'VERDICT: CHANGES\n- code.ts:1 is not finished' : 'Written.'
+      // The review of the fixes finds them fixed.
+      const verdict = text.includes('A reviewer found these problems')
+        ? 'VERDICT: OK'
+        : 'VERDICT: CHANGES\n- code.ts:1 is not finished'
+      const say = readOnly ? verdict : 'Written.'
       return {
         stop() {},
         events: (async function* () {
@@ -776,7 +799,9 @@ test('a review in a clean session is shown, and /review turns it off', async () 
   const { sees, send } = await open()
   await send('Write the code')
   await sees(/◆ Review by Claude Writer, echo, in a clean session\s+└ problems\s+- code\.ts:1 is not finished/)
-  await sees(/The agent works on what the review found\.\s+Written\.\s+Done in/)
+  await sees(
+    /The agent works on what the review found\.\s+Written\.\s+◆ Claude Writer checks the fixes, echo, in a clean session\s+└ fixed\s+Done in \d+s · review problems fixed/,
+  )
   await send('/review off')
   await sees('Changes are not reviewed. Turn it on with: vecdo review on')
   await send('/review on')

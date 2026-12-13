@@ -1,12 +1,12 @@
-import { type ChildProcessWithoutNullStreams, execFile, spawn } from 'node:child_process'
 import { accessSync, constants } from 'node:fs'
 import type { Socket } from 'node:net'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
-import { isWindows, killTree } from './platform.ts'
-import { jobbed } from './windows-helper.ts'
+import { cliFolders, isWindows, killTree, startsInHelper, systemProgram } from './platform.ts'
+import { type ChildProcessWithoutNullStreams, execFile, spawn } from './processes.ts'
+import { jobbed, noteStartFailure } from './windows-helper.ts'
 
 const KILL_AFTER_MS = 3_000
 const LOGIN_TIMEOUT_MS = 5 * 60_000
@@ -17,10 +17,12 @@ const STDERR_TAIL = 2_000
  * only the engine holds, and then ends the group: politely first, then for sure, itself last. It ignores the polite end
  * that it sends to its own group, holds none of the pipes of the CLI, and is no child of the CLI, which never has to wait
  * for it. So a CLI never runs without its watcher, also when the engine is killed while it starts one, and agents do not
- * keep working when the engine is gone.
+ * keep working when the engine is gone. It runs outside the guard, so cat and sleep by their whole paths, never by their
+ * names, with which it would run what an agent made in a folder of PATH that stays open, like a temporary one; kill and
+ * trap are of sh itself.
  */
 export const START = [
-  '( (trap "" TERM; cat <&3 >/dev/null; kill -TERM 0; sleep 3; kill -KILL 0) & ) </dev/null >/dev/null 2>&1',
+  `( (trap "" TERM; '${systemProgram('cat')}' <&3 >/dev/null; kill -TERM 0; '${systemProgram('sleep')}' 3; kill -KILL 0) & ) </dev/null >/dev/null 2>&1`,
   'exec 3<&-',
   'exec "$0" "$@"',
 ].join('\n')
@@ -64,7 +66,10 @@ export class AgentProcess {
     this.lines = createInterface({ input: child.stdout })
     this.#closed = new Promise((resolve) => child.on('close', () => resolve()))
     child.on('error', (error) => (this.stderr = error.message))
-    child.stderr.on('data', (data) => (this.stderr = (this.stderr + data).slice(-STDERR_TAIL)))
+    child.stderr.on('data', (data) => {
+      this.stderr = (this.stderr + data).slice(-STDERR_TAIL)
+      noteStartFailure(String(data)) // for the diagnostics, when Windows did not start a program
+    })
     child.stdin.on('error', () => {}) // the CLI can end while we write to it, `lines` reports that
     if (child.pid === undefined) return
 
@@ -169,29 +174,39 @@ export async function detectCli(
  * Finds an installed CLI, also when the app was not started from a terminal and `PATH` is short, and in `places`, where
  * the installer of the CLI puts it. A program that the user has chosen is used as it is. When it is gone, nothing else
  * is used in its place. Only whole folders count, so that a program of the same name in the folder of a project never
- * runs instead. On Windows the program is the .exe, because Node.js cannot start the .cmd of npm by itself.
+ * runs instead. On Windows the program is the .exe, because Node.js cannot start the .cmd of npm by itself, and never
+ * an App Execution Alias of the Microsoft Store, which cannot start in the data guard (`startsInHelper`).
  */
 export function findCli(name: string, chosen: string | null = null, places: string[] = []): string {
   if (chosen) {
     try {
       accessSync(chosen, constants.X_OK)
-      return chosen
     } catch {
       throw new RequestError('not_found', `The program chosen for ${name} is not at ${chosen} any more`)
     }
+    if (!startsInHelper(chosen)) throw fromTheStore(name, chosen)
+    return chosen
   }
-  const folders = [
-    ...(process.env.PATH ?? '').split(delimiter),
-    join(homedir(), '.local', 'bin'),
-    ...(isWindows ? [] : ['/opt/homebrew/bin', '/usr/local/bin']),
-    ...places,
-  ].filter((folder) => isAbsolute(folder))
+  const folders = [...(process.env.PATH ?? '').split(delimiter), ...cliFolders(), ...places].filter((folder) =>
+    isAbsolute(folder),
+  )
+  let alias: string | null = null
   for (const folder of folders) {
     const file = join(folder, isWindows ? `${name}.exe` : name)
     try {
       accessSync(file, constants.X_OK)
-      return file
-    } catch {}
+    } catch {
+      continue
+    }
+    if (startsInHelper(file)) return file
+    alias ??= file
   }
-  throw new RequestError('not_found', `${name} is not installed`)
+  throw alias ? fromTheStore(name, alias) : new RequestError('not_found', `${name} is not installed`)
 }
+
+/** A CLI that is only an App Execution Alias of the Microsoft Store, which Windows cannot start in the data guard. */
+const fromTheStore = (name: string, path: string) =>
+  new RequestError(
+    'not_found',
+    `${name} at ${path} is an app of the Microsoft Store, which Windows cannot start in the data guard. Install ${name} with its own installer.`,
+  )

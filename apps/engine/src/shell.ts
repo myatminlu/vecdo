@@ -4,9 +4,18 @@ export interface Call {
   stdin: string
   /** Its input comes from the call before it, through a pipe, like psql in `cat reset.sql | psql`. */
   piped?: boolean
+  /**
+   * The call whose output a pipe gives it, like echo in `echo '…' | sh`. Missing when that is not one call, like the
+   * output of ( … ) or { …; }, or of >( … ).
+   */
+  producer?: Call
   /** The files that it reads with <, and those it writes with > or >>, which are among its words too. */
   inputs?: string[]
   outputs?: string[]
+  /** Those of `outputs` that it adds to, with >>. */
+  appends?: string[]
+  /** Its heredoc has a word without quotes after <<, so that $ and ` in it run when the line runs. */
+  expands?: boolean
 }
 
 /**
@@ -26,28 +35,86 @@ export function callsIn(text: string, dialect: Dialect = 'sh'): Call[] {
   return callsInSh(text)
 }
 
+/**
+ * How deep $(…), `…`, <(…) and the groups of PowerShell may nest before Vecdo stops reading a line, which then counts
+ * as one that it cannot read, as the re-review of ead0d89 found 20,000 of them overflow the stack.
+ */
+const MAX_NESTING = 64
+let nesting = 0
+
+/** A line that Vecdo cannot read, like one that nests deeper than `MAX_NESTING`. */
+export class UnreadableLine extends Error {}
+
+function nested<T>(read: () => T): T {
+  if (nesting >= MAX_NESTING) throw new UnreadableLine('The line nests too deep to read.')
+  nesting++
+  try {
+    return read()
+  } finally {
+    nesting--
+  }
+}
+
 function callsInSh(text: string): Call[] {
+  return nested(() => readSh(text))
+}
+
+function readSh(text: string): Call[] {
   const calls: Call[] = []
   let call: Call = { words: [], stdin: '' }
   let word: string | null = null
   let heredocs: { end: string; tabs: boolean; call: Call }[] = []
-  /** Where the next word goes besides the words: the file of a < or of a >. */
-  let redirect: 'in' | 'out' | null = null
+  /** Where the next word goes besides the words: the file of a < or of a >, or the text of a <<<, its input. */
+  let redirect: 'in' | 'out' | 'string' | null = null
+  /** The redirect is >>, which adds to its file. */
+  let appending = false
+
+  /** Which of the words of the call are files of < or >. */
+  let files: boolean[] = []
+  /**
+   * The groups that are open, ( … ) and { …; }, with the pipe into them: every call in a group may read what the pipe
+   * gives it, like sh in echo '…' | (cd /tmp && sh), as the re-review of ead0d89 found. `null` for one without a pipe.
+   */
+  const groups: { kind: '(' | '{'; pipe: { producer?: Call } | null }[] = []
+  /** The pipe of the group that a new call is in, unless a pipe of its own goes into it. */
+  const inherit = () => {
+    const pipe = groups.at(-1)?.pipe
+    if (pipe && !call.piped) call = { ...call, piped: true, ...(pipe.producer ? { producer: pipe.producer } : {}) }
+  }
+  /** The pipe into the call, for a group that it starts, or that of the group around it. */
+  const pipeOf = (): { producer?: Call } | null =>
+    call.piped ? (call.producer ? { producer: call.producer } : {}) : (groups.at(-1)?.pipe ?? null)
 
   const endWord = () => {
     if (word !== null) {
-      call.words.push(word)
+      if (redirect === 'string') call.stdin += `${word}\n`
+      else {
+        // { as the first word starts a group, and } as the first word ends one.
+        if (call.words.length === 0 && redirect === null && word === '{') groups.push({ kind: '{', pipe: pipeOf() })
+        if (call.words.length === 0 && redirect === null && word === '}' && groups.at(-1)?.kind === '{') groups.pop()
+        call.words.push(word)
+        files.push(redirect === 'in' || redirect === 'out')
+      }
       if (redirect === 'in') call.inputs = [...(call.inputs ?? []), word]
       if (redirect === 'out') call.outputs = [...(call.outputs ?? []), word]
+      if (redirect === 'out' && appending) call.appends = [...(call.appends ?? []), word]
       redirect = null
+      appending = false
     }
     word = null
   }
   const endCall = (piped = false) => {
     endWord()
     redirect = null
-    if (call.words.length) calls.push(call)
-    call = piped ? { words: [], stdin: '', piped: true } : { words: [], stdin: '' }
+    call.words = asRun(call.words, files, (call.inputs?.length ?? 0) > 0, true)
+    files = []
+    const ended = call
+    // The } that ends a group is no program.
+    if (call.words.length && !(call.words.length === 1 && call.words[0] === '}')) calls.push(call)
+    call = { words: [], stdin: '' }
+    if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
+    else if (ended.words.length === 0 && ended.piped) call = carried(ended)
+    else inherit()
   }
   const add = (more: string) => {
     word = (word ?? '') + more
@@ -74,6 +141,13 @@ function callsInSh(text: string): Call[] {
       calls.push(...callsInSh(text.slice(i + 2, end)))
       add('$()')
       i = end
+    } else if ((c === '<' || c === '>') && next === '(' && word === null) {
+      // A file made by a command, like bash <(curl …) or tee >(sh): what goes into >( … ) comes through a pipe of its own.
+      const end = endOfParentheses(text, i + 1)
+      const inner = callsInSh(text.slice(i + 2, end))
+      calls.push(...(c === '>' ? inner.map((found, n) => (n === 0 ? { ...found, piped: true } : found)) : inner))
+      add('$()')
+      i = end
     } else if (c === '`') {
       const end = indexOrEnd(text, '`', i + 1)
       calls.push(...callsInSh(text.slice(i + 1, end)))
@@ -81,10 +155,16 @@ function callsInSh(text: string): Call[] {
       i = end
     } else if (c === '#' && word === null) {
       i = indexOrEnd(text, '\n', i) - 1
+    } else if (c === '<' && next === '<' && text.charAt(i + 2) === '<') {
+      // A herestring, like bash <<< '…': the next word is its input.
+      endWord()
+      redirect = 'string'
+      i += 2
     } else if (c === '<' && next === '<' && text.charAt(i + 2) !== '<') {
       const match = /^<<(-?)\s*(['"]?)([\w.-]+)\2/.exec(text.slice(i))
       endWord()
       if (match) heredocs.push({ end: match[3] ?? '', tabs: match[1] === '-', call })
+      if (match && match[2] === '') call.expands = true
       i += (match?.[0].length ?? 2) - 1
     } else if (c === '\n') {
       endCall()
@@ -103,7 +183,8 @@ function callsInSh(text: string): Call[] {
       if (duplicate && duplicate.replace(/^>/, '').length > 1) i += duplicate.length
       else {
         redirect = c === '<' ? 'in' : 'out'
-        if (next === '>') i++ // >>
+        appending = c === '>' && next === '>'
+        if (c === '>' && (next === '>' || next === '|')) i++ // >>, and >| past noclobber
       }
     } else if (c === '&' && next === '>') {
       endWord()
@@ -112,7 +193,19 @@ function callsInSh(text: string): Call[] {
       i++
     } else if (c === '|') {
       endCall(true)
-    } else if (';&()'.includes(c)) {
+      if (next === '&') i++ // |& gives the errors through the pipe too
+    } else if (c === '(') {
+      const pipe = call.words.length === 0 && word === null ? pipeOf() : (groups.at(-1)?.pipe ?? null)
+      endCall()
+      groups.push({ kind: '(', pipe })
+      inherit()
+    } else if (c === ')') {
+      endCall()
+      if (groups.at(-1)?.kind === '(') groups.pop()
+      // The call after the group gets no pipe of it.
+      call = { words: [], stdin: '' }
+      inherit()
+    } else if (';&'.includes(c)) {
       endCall()
     } else if (/\s/.test(c)) {
       endWord()
@@ -122,6 +215,50 @@ function callsInSh(text: string): Call[] {
   }
   endCall()
   return calls
+}
+
+/**
+ * A new call with the pipe of a call that had no words, like after | at the end of a line, a comment or a (: the pipe
+ * goes on to the next call, like bash in curl … |⏎ bash, which the re-review of ead0d89 found let through.
+ */
+function carried({ producer }: Call): Call {
+  return { words: [], stdin: '', piped: true, ...(producer ? { producer } : {}) }
+}
+
+/**
+ * A word of sh that sets a variable for the call, like X=1 in X=1 make, by its name and value: also X+=1 of bash and
+ * zsh, which adds to it, and a part of an array, like a[0]=1. The same for every reader of the words: else `runs` of the
+ * policy took X+=1 for the program, and the one after it counted for nothing.
+ */
+export const ASSIGNMENT = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=(.*)$/s
+
+/** Words of sh and zsh that only shape the line in front of the program of a call, like then in if …; then psql …; fi. */
+const RESERVED = new Set(['!', '{', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'coproc'])
+
+/**
+ * The words of a call as its program gets them, the same for every reader of them:
+ * - without the words of sh in front of it, like then, { or !, and function f or coproc NAME {, which name a function,
+ *   and repeat 3 of zsh: before, only `runs` of the policy skipped some, so that the clients of databases were not
+ *   found in if …; then psql -h … -c "DROP TABLE …"; fi, and coproc git push … was not judged;
+ * - with the files of < and > after the other words, wherever they stood, so that 2>/dev/null git push … is git push,
+ *   also after sudo, and >nul git push … of cmd too; before, the first file was taken for the program;
+ * - and only files, with one to read, like $(< ~/.npmrc), which bash reads like $(cat ~/.npmrc), or < ~/.npmrc alone,
+ *   which zsh shows, are read by cat, as the re-review of cc88d93 found.
+ */
+function asRun(all: string[], allFiles: boolean[], reads: boolean, sh: boolean): string[] {
+  let start = 0
+  while (sh && start < all.length && allFiles[start] !== true) {
+    const word = all[start] ?? ''
+    if (word === 'function' || word === 'repeat' || (word === 'coproc' && all[start + 2] === '{')) start += 2
+    else if (RESERVED.has(word)) start += 1
+    else break
+  }
+  const words = all.slice(start)
+  const files = allFiles.slice(start)
+  const others = words.filter((_, n) => files[n] !== true)
+  const ordered = [...others, ...words.filter((_, n) => files[n] === true)]
+  const program = others.some((word) => !(sh && ASSIGNMENT.test(word)))
+  return program || !reads ? ordered : ['cat', ...ordered]
 }
 
 function indexOrEnd(text: string, what: string, from: number): number {
@@ -177,11 +314,22 @@ export function dialectOf(command: string, fallback: Dialect = 'sh'): Dialect {
   return unwrapped(command)?.dialect ?? fallback
 }
 
-/** The command inside `/bin/zsh -lc "…"`, `powershell.exe -NoProfile -Command "…"` or `cmd.exe /d /s /c "…"`. */
+/**
+ * The command inside `/bin/zsh -lc "…"`, `powershell.exe -NoProfile -Command "…"` or `cmd.exe /d /s /c "…"`. A line
+ * that Vecdo cannot read, like one that nests too deep (`UnreadableLine`), is the command as it is, which the policy
+ * then asks about, as the re-review of 65dbce5 found it refused without a question.
+ */
 function unwrapped(command: string): { inner: string; dialect: Dialect } | null {
   // A shell named with a path of Windows, like "C:\Program Files\PowerShell\7\pwsh.exe", is read without escapes.
   const first = /^\s*("[^"]*"|\S+)/.exec(command)?.[0] ?? ''
-  const [call, ...others] = callsIn(command, first.includes('\\') ? 'powershell' : 'sh')
+  let calls: Call[]
+  try {
+    calls = callsIn(command, first.includes('\\') ? 'powershell' : 'sh')
+  } catch (error) {
+    if (error instanceof UnreadableLine) return null
+    throw error
+  }
+  const [call, ...others] = calls
   if (!call || others.length > 0) return null
   const [shell = '', ...args] = call.words
   const name = programOf(shell)
@@ -229,17 +377,40 @@ export function programOf(path: string): string {
  * can run what stands in $(…). Script blocks and parentheses can run commands too, so their calls count.
  */
 function callsInPowerShell(text: string): Call[] {
+  return nested(() => readPowerShell(text))
+}
+
+function readPowerShell(text: string): Call[] {
   const calls: Call[] = []
   let call: Call = { words: [], stdin: '' }
   let word: string | null = null
+  /** Which of the words of the call are files of a redirection, and whether the next word is one. */
+  let files: boolean[] = []
+  let file = false
+  /** The next word is a file that the call writes, or adds to with >>. */
+  let writes: 'out' | 'append' | null = null
   const endWord = () => {
-    if (word !== null) call.words.push(word)
+    if (word !== null) {
+      call.words.push(word)
+      files.push(file)
+      if (writes) call.outputs = [...(call.outputs ?? []), word]
+      if (writes === 'append') call.appends = [...(call.appends ?? []), word]
+      file = false
+      writes = null
+    }
     word = null
   }
-  const endCall = () => {
+  const endCall = (piped = false) => {
     endWord()
+    call.words = asRun(call.words, files, false, false)
+    files = []
+    file = false
+    writes = null
+    const ended = call
     if (call.words.length) calls.push(call)
     call = { words: [], stdin: '' }
+    if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
+    else if (ended.words.length === 0 && ended.piped) call = carried(ended)
   }
   const add = (more: string) => {
     word = (word ?? '') + more
@@ -299,11 +470,15 @@ function callsInPowerShell(text: string): Call[] {
     } else if (c === '>' || (c === '<' && call.words.length > 0)) {
       if (word !== null && /^[\d*]$/.test(word)) word = null
       endWord()
-      i += /^>?(&\d)?/.exec(text.slice(i + 1))?.[0].length ?? 0 // like 2>&1 or >>
+      const more = /^>?(&\d)?/.exec(text.slice(i + 1))?.[0] ?? '' // like 2>&1 or >>
+      i += more.length
+      file = !more.includes('&')
+      writes = file && c === '>' ? (more.startsWith('>') ? 'append' : 'out') : null
     } else if (c === '&' && next !== '&' && word === null && call.words.length === 0) {
       // The call operator: what follows is the program.
     } else if (c === '\n' || c === ';' || c === '|' || c === '&') {
-      endCall()
+      // One | gives the output of a call to the next, like '…' | Invoke-Expression; || and && do not.
+      endCall(c === '|' && next !== '|')
       if ((c === '|' || c === '&') && next === c) i++
     } else if (/\s/.test(c)) {
       endWord()
@@ -321,14 +496,33 @@ function callsInCmd(text: string): Call[] {
   const calls: Call[] = []
   let call: Call = { words: [], stdin: '' }
   let word: string | null = null
+  /** Which of the words of the call are files of a redirection, and whether the next word is one. */
+  let files: boolean[] = []
+  let file = false
+  /** The next word is a file that the call writes, or adds to with >>. */
+  let writes: 'out' | 'append' | null = null
   const endWord = () => {
-    if (word !== null) call.words.push(word)
+    if (word !== null) {
+      call.words.push(word)
+      files.push(file)
+      if (writes) call.outputs = [...(call.outputs ?? []), word]
+      if (writes === 'append') call.appends = [...(call.appends ?? []), word]
+      file = false
+      writes = null
+    }
     word = null
   }
-  const endCall = () => {
+  const endCall = (piped = false) => {
     endWord()
+    call.words = asRun(call.words, files, false, false)
+    files = []
+    file = false
+    writes = null
+    const ended = call
     if (call.words.length && !/^rem$/i.test(call.words[0] ?? '')) calls.push(call)
     call = { words: [], stdin: '' }
+    if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
+    else if (ended.words.length === 0 && ended.piped) call = carried(ended)
   }
   for (let i = 0; i < text.length; i++) {
     const c = text.charAt(i)
@@ -339,12 +533,21 @@ function callsInCmd(text: string): Call[] {
       const end = indexOrEnd(text, '"', i + 1)
       word = (word ?? '') + text.slice(i + 1, end)
       i = end
-    } else if ('&|()\n'.includes(c)) {
+    } else if (c === '|' && text.charAt(i + 1) === '|') {
+      endCall()
+      i++
+    } else if (c === '|') {
+      // Its output goes to the next call, like echo … | cmd.
+      endCall(true)
+    } else if ('&()\n'.includes(c)) {
       endCall()
     } else if (c === '>' || c === '<') {
       if (word !== null && /^\d$/.test(word)) word = null
       endWord()
-      i += /^>?(&\d)?/.exec(text.slice(i + 1))?.[0].length ?? 0
+      const more = /^>?(&\d)?/.exec(text.slice(i + 1))?.[0] ?? '' // like 2>&1 or >>
+      i += more.length
+      file = !more.includes('&')
+      writes = file && c === '>' ? (more.startsWith('>') ? 'append' : 'out') : null
     } else if (/\s/.test(c)) {
       endWord()
     } else {

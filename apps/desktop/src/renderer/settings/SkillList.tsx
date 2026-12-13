@@ -14,7 +14,7 @@ import { Menu } from '../parts/Menu.tsx'
 import { Button, Icon, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { AddSkill, type AddWay } from './AddSkill.tsx'
-import { skillFits, skillGroups, skillSource } from './plan.ts'
+import { findSkill, skillFits, skillGroups, skillSource } from './plan.ts'
 import styles from './SkillList.module.css'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -36,12 +36,15 @@ export function SkillList({
   data,
   projectSkills,
   onAskAgent,
+  openName = null,
 }: {
   state: EngineState
   data: EngineData
   projectSkills: { project: string; skill: Skill }[]
   /** Starts a new conversation with these words, which ask an agent to write a skill. */
   onAskAgent: (text: string) => void
+  /** A skill to open and show, like one that an agent used, by its name. */
+  openName?: string | null
 }) {
   const { client } = state
   const [words, setWords] = useState('')
@@ -54,6 +57,19 @@ export function SkillList({
   const off = data.settings?.skillsOff ?? []
 
   const skills = [...(data.skills ?? []).map((skill) => ({ project: null as string | null, skill })), ...projectSkills]
+  // Once for each skill that is asked for, when the list has it: opened, with all of the user's shown, and in view.
+  const shownFor = useRef<string | null>(null)
+  const wanted = openName ? findSkill(skills, openName) : null
+  useEffect(() => {
+    if (!wanted || shownFor.current === wanted.path) return
+    shownFor.current = wanted.path
+    setWords('')
+    setAll(true)
+    setOpened(wanted.path)
+    requestAnimationFrame(() =>
+      document.querySelector(`[data-skill="${CSS.escape(wanted.path)}"]`)?.scrollIntoView({ block: 'center' }),
+    )
+  }, [wanted])
   const groups = skillGroups(skills.filter(({ skill }) => skillFits(skill, words)))
   const count = skills.length
   const turn = (name: string, on: boolean) => {
@@ -205,7 +221,7 @@ function SkillRow({
 }) {
   const source = skillSource(skill)
   return (
-    <div className={open ? styles.skillOpen : styles.skill}>
+    <div className={open ? styles.skillOpen : styles.skill} data-skill={skill.path}>
       <div className={styles.skillHead}>
         <button type="button" className={styles.skillText} aria-expanded={open} onClick={onToggle}>
           <span className={styles.skillName}>{skill.name}</span>

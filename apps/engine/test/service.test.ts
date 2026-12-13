@@ -39,8 +39,9 @@ test('macOS: it is set up and taken out with launchctl, in a home of the test', 
   expect(await service.set(true)).toEqual({ supported: true, on: true })
   expect(readFileSync(file, 'utf8')).toBe(launchAgent(program))
   expect(ran).toEqual([
-    expect.stringMatching(/^launchctl bootout gui\/\d+\/com\.vecdo\.engine$/),
-    expect.stringMatching(/^launchctl bootstrap gui\/\d+ /),
+    // By the whole path of the system's launchctl, never one that comes first on PATH.
+    expect.stringMatching(/^(\/|[A-Za-z]:\\)\S*launchctl bootout gui\/\d+\/com\.vecdo\.engine$/),
+    expect.stringMatching(/^(\/|[A-Za-z]:\\)\S*launchctl bootstrap gui\/\d+ /),
   ])
   expect(await service.set(false)).toEqual({ supported: true, on: false })
   expect(existsSync(file)).toBe(false)

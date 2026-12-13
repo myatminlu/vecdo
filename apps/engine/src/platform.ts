@@ -1,6 +1,8 @@
-import { type ChildProcess, spawn } from 'node:child_process'
-import { accessSync, constants, readlinkSync, realpathSync, symlinkSync } from 'node:fs'
-import { delimiter, join, resolve, sep } from 'node:path'
+import { accessSync, constants, existsSync, readlinkSync, realpathSync, symlinkSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { delimiter, isAbsolute, join, resolve, sep, win32 } from 'node:path'
+import { type ChildProcess, spawn } from './processes.ts'
+import { isAppExecutionAlias, SHELL_OPTIONS } from './windows-helper.ts'
 
 // What differs between the systems the engine runs on, in one place, so that the rest of the engine reads the same on
 // macOS, Linux and Windows.
@@ -46,22 +48,167 @@ export function linkTargetOf(path: string): string {
   return isWindows ? target.replace(/^\\\\\?\\/, '').replace(/\\$/, '') : target
 }
 
-/** The whole path of a program in a folder of `PATH`, `null` when none has it. */
-export function findOnPath(name: string): string | null {
+/**
+ * The whole path of a program in a folder of `PATH`, `null` when none has it. `usable`: whether a program found can be
+ * taken, or else the next folder is looked at.
+ */
+export function findOnPath(name: string, usable: (file: string) => boolean = () => true): string | null {
   for (const folder of (process.env.PATH ?? '').split(delimiter)) {
     if (!folder) continue
     const file = join(folder, name)
     try {
       accessSync(file, constants.X_OK)
-      return file
+      if (usable(file)) return file
     } catch {}
   }
   return null
 }
 
-/** PowerShell of this Windows: the newer one when it is installed, the one of Windows otherwise. */
+/**
+ * Whether a program can be started by the helper, in the data guard or in a job (`jobbed`): not an App Execution Alias
+ * of the Microsoft Store, like the pwsh.exe of PowerShell from the Store, which fails there with Windows error 1920.
+ */
+export const startsInHelper = (file: string): boolean => !isAppExecutionAlias(file)
+
+/**
+ * The folders where the CLIs of the agents are looked for after PATH (`findCli`), because an app started from the Dock
+ * has a short PATH. The guard closes them like those of PATH (`closedPrograms`): when one is not on PATH, an agent could
+ * otherwise put a CLI there that the engine runs outside the guard, like for the list of the agents (F1, the review of
+ * 2026-12-11).
+ */
+export function cliFolders(): string[] {
+  return [join(homedir(), '.local', 'bin'), ...(isWindows ? [] : ['/opt/homebrew/bin', '/usr/local/bin'])]
+}
+
+/**
+ * The programs of the user that the engine runs itself, outside the guard, by their whole paths as `findPrograms`
+ * found them. PowerShell 7 and winget are used only on Windows, ssh only elsewhere (`sshCommand`).
+ */
+const PROGRAMS = ['git', 'gh', 'docker', 'pwsh', 'winget', 'ssh'] as const
+const found = new Map<(typeof PROGRAMS)[number], string | null>()
+
+/**
+ * Finds the programs that the engine runs itself, outside the guard: when it starts, before any agent runs, and on
+ * Windows again after git was installed. PATH keeps only whole paths: a folder like `.` would name the folder that a
+ * program runs in, like a workspace, where an agent can make one (the review of 2026-12-11).
+ */
+export function findPrograms(): void {
+  process.env.PATH = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).join(delimiter)
+  // One that the helper can start before an App Execution Alias of the Microsoft Store, which is taken only when there is
+  // nothing else, like winget, which runs only outside of it (install.ts). PowerShell never takes one (`powerShell`).
+  for (const name of PROGRAMS) {
+    const file = isWindows ? `${name}.exe` : name
+    found.set(name, findOnPath(file, startsInHelper) ?? findOnPath(file))
+  }
+}
+
+/** What `findPrograms` found for each program, for the diagnostics: its whole path, `null` when it was not there. */
+export const foundPrograms = (): [name: string, path: string | null][] =>
+  PROGRAMS.map((name) => [name, foundProgram(name)])
+
+/** The whole path of a program as `findPrograms` found it, `null` when it was not there then. */
+export function foundProgram(name: (typeof PROGRAMS)[number]): string | null {
+  if (!found.has(name)) findPrograms()
+  return found.get(name) ?? null
+}
+
+/**
+ * A program that the engine runs itself, outside the guard: by the whole path that `findPrograms` found, never by its
+ * name, which an agent could give a program in a folder that comes earlier on PATH, or on Windows in the folder that it
+ * runs in, which is looked at first there. By its name only when it was not there then, like a CLI installed later; the
+ * guard keeps the folders of PATH closed too (`closedPrograms`).
+ */
+export function program(name: 'git' | 'gh' | 'docker' | 'ssh'): string {
+  return foundProgram(name) ?? name
+}
+
+/** The git that the engine runs itself, see `program`. */
+export const gitProgram = () => program('git')
+
+/**
+ * The ssh with which the git of the engine fetches and clones, never asking for anything (`BatchMode`), so that it never
+ * waits for a password or a host key: a line that git runs in a shell, with ssh by its whole path, see `program`. On
+ * Windows by its name, so that Git for Windows takes its own, as it always did: there nothing in the guard can make a
+ * program in a folder of PATH.
+ */
+export function sshCommand(): string {
+  const ssh = isWindows ? 'ssh' : `'${program('ssh').replaceAll("'", `'\\''`)}'`
+  return `${ssh} -o BatchMode=yes`
+}
+
+/**
+ * The folders of the programs of the system, which only an administrator can change: never a folder of PATH that the
+ * user may write in, and so an agent outside the guard, like ~/.local/bin or /opt/homebrew/bin. NixOS has its own.
+ */
+const SYSTEM_FOLDERS = isWindows
+  ? [join(process.env.SystemRoot || 'C:\\Windows', 'System32')]
+  : ['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/run/current-system/sw/bin']
+
+/**
+ * A program of the system that the engine runs itself, outside the guard, like du, ps, launchctl or taskkill.exe: by
+ * its whole path in a folder of the system, never by its name, with which it would run one that an agent made in a
+ * folder that comes earlier on PATH (the review of 2026-12-11). One that is not there is named in the first of them, so
+ * that it fails as a missing one does. On Windows the name may have folders in it, like that of Windows PowerShell.
+ */
+export function systemProgram(name: string): string {
+  const places = SYSTEM_FOLDERS.map((folder) => join(folder, name))
+  return (
+    places.find((place) => {
+      try {
+        accessSync(place, constants.X_OK)
+        return true
+      } catch {
+        return false
+      }
+    }) ?? (places[0] as string)
+  )
+}
+
+/**
+ * PSModulePath without the folders of modules that a PowerShell 7 puts first for itself, as it takes them out itself for
+ * a Windows PowerShell that it starts: its own modules, beside its pwsh.dll wherever it is installed, also from the
+ * Microsoft Store, which Windows PowerShell cannot load, and its folders for all users and for the user,
+ * `%ProgramFiles%\PowerShell\Modules` and `…\Documents\PowerShell\Modules`. A PowerShell 7 that Vecdo was started from,
+ * like a terminal of it, leaves them first, and a Windows PowerShell started with them has no Get-FileHash. The rest
+ * stays, in its order, like `…\Microsoft SQL Server\150\Tools\PowerShell\Modules`, and a PowerShell 7 puts its own first
+ * again when it starts. `undefined` when nothing is left. A folder on another computer is never looked at, so that one
+ * that does not answer cannot hold up the engine.
+ */
+export function withoutModulesOfPowerShell7(
+  value: string | undefined,
+  {
+    programFiles = process.env.ProgramFiles,
+    profile = process.env.USERPROFILE,
+    isItsHome = (folder: string) => existsSync(win32.join(folder, 'pwsh.dll')),
+  }: { programFiles?: string; profile?: string; isItsHome?: (folder: string) => boolean } = {},
+): string | undefined {
+  const trimmed = (path: string) =>
+    path
+      .trim()
+      .replace(/[\\/]+$/, '')
+      .toLowerCase()
+  const forAll = programFiles ? trimmed(win32.join(programFiles, 'PowerShell', 'Modules')) : null
+  const user = profile ? `${trimmed(profile)}\\` : null
+  const kept = (value ?? '').split(';').filter((entry) => {
+    const folder = trimmed(entry).replaceAll('/', '\\')
+    if (folder === forAll) return false
+    if (user && folder.startsWith(user) && folder.endsWith('\\powershell\\modules')) return false
+    return !(/^[a-z]:\\.*\\modules$/.test(folder) && isItsHome(win32.dirname(entry.trim().replace(/[\\/]+$/, ''))))
+  })
+  return kept.some((entry) => entry.trim()) ? kept.join(';') : undefined
+}
+
+/** Windows PowerShell, which every Windows has, by its whole path. */
+export const windowsPowerShell = () => systemProgram(join('WindowsPowerShell', 'v1.0', 'powershell.exe'))
+
+/**
+ * PowerShell of this Windows: the newer one when it was there when the engine started (`findPrograms`), the one of
+ * Windows otherwise, also when the newer one is only the App Execution Alias of the Microsoft Store.
+ */
 export function powerShell(): string {
-  return findOnPath('pwsh.exe') ?? 'powershell.exe'
+  // The commands of agents run in it through the helper (`jobbed`), which cannot start an alias.
+  const found = foundProgram('pwsh')
+  return found && startsInHelper(found) ? found : windowsPowerShell()
 }
 
 /**
@@ -83,14 +230,10 @@ export function inPowerShell(command: string): string[] {
  * for their scripts too. Spawn it with `SHELL_OPTIONS`.
  */
 export function inShell(command: string): string[] {
-  return isWindows ? [process.env.ComSpec || 'cmd.exe', '/d', '/s', '/c', `"${command}"`] : ['/bin/sh', '-c', command]
+  return isWindows ? [systemProgram('cmd.exe'), '/d', '/s', '/c', `"${command}"`] : ['/bin/sh', '-c', command]
 }
 
-/**
- * What a program started by `inShell` needs: `cmd.exe` reads its line as it is, so Node must not quote it again, and no
- * window of a console opens for it on Windows.
- */
-export const SHELL_OPTIONS = isWindows ? { windowsVerbatimArguments: true, windowsHide: true } : {}
+export { SHELL_OPTIONS }
 
 /**
  * Ends a process and everything it started. On macOS and Linux the process leads a group of its own, started with
@@ -102,7 +245,10 @@ export function killTree(child: ChildProcess, signal: NodeJS.Signals = 'SIGTERM'
   if (child.pid === undefined) return
   if (isWindows) {
     if (child.exitCode !== null || child.signalCode !== null) return
-    const taskkill = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+    const taskkill = spawn(systemProgram('taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    })
     taskkill.on('error', () => {}) // it has ended meanwhile
     return
   }

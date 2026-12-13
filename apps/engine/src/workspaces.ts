@@ -1,17 +1,5 @@
-import { execFile, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import {
-  appendFileSync,
-  chmodSync,
-  existsSync,
-  lstatSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
@@ -37,11 +25,23 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import { mediaTypeOf } from './attachments.ts'
-import { type Backups, currentTree, forgetTree, type Kept, keepPlain, US } from './backups.ts'
-import { UNGUARDED_GIT } from './guard.ts'
+import { addAll, type Backups, currentTree, forgetTree, type Kept, keepPlain, US } from './backups.ts'
+import { gitEnv, gitProgram, isWhereItShouldBe, UNGUARDED_GIT, unguardedGit } from './guard.ts'
 import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
-import { realPath } from './platform.ts'
+import {
+  createOwn,
+  isOwnFolder,
+  makeOwnFolder,
+  readItself,
+  readOwn,
+  removeTree,
+  wayIsClear,
+  writeOwn,
+} from './own-files.ts'
+import { isWindows, realPath, sshCommand } from './platform.ts'
+import { execFile, spawn } from './processes.ts'
 import type { Store } from './store.ts'
+import { type Holder, holdersOf } from './windows-helper.ts'
 
 const exec = promisify(execFile)
 
@@ -85,7 +85,7 @@ const FETCH_EVERY_MS = 2 * 60_000
 /** How long a new task waits for the server for the newest commit of its branch, before it starts from what is here. */
 const START_FETCH_MS = 10_000
 /** Git talks to a server without asking for anything, so that it never waits for a password or a host key. */
-const SERVER_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' }
+const serverEnv = () => ({ GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand() })
 /** How long a fetch of all branches may take, like the first one of a large repository over a slow connection. */
 const SYNC_FETCH_MS = 60_000
 /** Opening the menu of branches this soon after a fetch of all branches that worked asks the server nothing. */
@@ -145,10 +145,88 @@ interface Part extends TaskFolder {
   queue: string
 }
 
+/** A folder of Vecdo's own that goes with a task or a project. */
+interface Going {
+  path: string
+  /** What the user knows it as, for when a program holds it: like `the folder of its task "Login page"`. */
+  label: string
+  /** The queue of its repository, which waits while it moves. */
+  queue: string
+}
+
+/** A folder that `setAside` moved out of the way, from where it was to where it is now, to be removed. */
+interface Aside {
+  from: string
+  to: string
+}
+
+/** How the name of a folder that is set aside to be removed begins, next to where it was. */
+const LEAVING = '.leaving-'
+/** What Windows says of a folder that a program holds: one that works in it, or has a file of it open. */
+const HELD = ['EPERM', 'EACCES', 'EBUSY']
+
+/**
+ * Moves a folder out of the way, next to where it is, under a new name, which takes no time and changes nothing in it:
+ * a link in its place as a link. Windows moves no folder that a program holds, so then nothing of it has gone. There it
+ * tries again for about five seconds first, as something can hold it for a moment, like a virus scanner a new file or a
+ * program of the task that is ending. Elsewhere only the rights of a folder keep it, which do not change by waiting.
+ * `null` for a folder that is not there.
+ */
+async function setAside(folder: string): Promise<Aside | null> {
+  const to = join(dirname(folder), `${LEAVING}${randomUUID()}`)
+  for (let tries = 1; ; tries++) {
+    try {
+      renameSync(folder, to)
+      return { from: folder, to }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? ''
+      if (code === 'ENOENT') return null
+      if (!HELD.includes(code) || tries === 10 || !isWindows) throw error
+      await sleep(100 * tries)
+    }
+  }
+}
+
+/**
+ * Removes the folders that `setAside` moved away. One that cannot go now stays where it is, which no task names any
+ * more, until `removeLeftovers` removes it.
+ */
+async function removeAside(aside: Aside[]): Promise<void> {
+  for (const { to } of aside) {
+    await removeTree(to).catch((error) =>
+      console.error(`Could not remove ${to}, Vecdo tries again when it starts`, error),
+    )
+  }
+}
+
+/**
+ * Why a folder cannot go, in the words of the user: which programs hold it, with their process ids, as the Task Manager
+ * shows them, and where the folder is, so that they can close them. Vecdo ends none of them.
+ */
+function heldMessage(
+  refused: { what: string; nothing: string },
+  folder: Going,
+  error: Error,
+  holders: Holder[],
+): string {
+  const where = `${folder.label}, ${folder.path}`
+  if (!isWindows) return `${refused.what}: Vecdo may not move ${where} (${error.message}). ${refused.nothing}`
+  if (holders.length === 0) {
+    return `${refused.what}: another program uses ${where}, like a terminal or an editor that is open in it, or a virus scanner that checks it. Close it and try again. ${refused.nothing}`
+  }
+  const names = holders.slice(0, 5).map(({ name, pid }) => `${name || 'a program'} (process ${pid})`)
+  if (holders.length > 5) names.push(`${holders.length - 5} more`)
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+  const them = holders.length === 1 ? 'it' : 'them'
+  return `${refused.what}: ${list} ${holders.length === 1 ? 'uses' : 'use'} ${where}. Close ${them}, or end ${them} in the Task Manager, then try again. ${refused.nothing}`
+}
+
 async function git(cwd: string, ...args: string[]): Promise<string> {
   try {
     // A merge of another branch lists and changes many files: the 1 MB that Node allows at first is far too little.
-    return (await exec('git', [...UNGUARDED_GIT, '-C', cwd, ...args], { maxBuffer: GIT_OUTPUT })).stdout.trim()
+    return (
+      await exec(gitProgram(), [...unguardedGit(cwd), ...args], { maxBuffer: GIT_OUTPUT, env: gitEnv() })
+    ).stdout.trim()
   } catch (error) {
     throw new RequestError('invalid', (error as { stderr?: string }).stderr?.trim() || String(error))
   }
@@ -174,12 +252,18 @@ export class Workspaces {
   /** The folders of this computer whose files links may show besides those of the tasks, see `locate`. */
   readonly #ownFolders: string[]
   readonly #queue = new Map<string, Promise<unknown>>()
-  /** What goes before the folders of a task, like its shells, and when it is deleted what only its chats had. */
-  #leaving: (workspace: Workspace, deleted: boolean) => Promise<void> = async () => {}
+  /** What of Vecdo's own ends before the folders of a task go, like its shells. */
+  #leaving: (workspace: Workspace) => Promise<void> = async () => {}
+  /** What only the chats of a deleted task had, which goes once its folders have gone. */
+  #deleted: (workspace: Workspace) => void = () => {}
 
-  /** What ends before the folders of a task go, and what goes with a deleted task besides its folders. */
-  useLeaving(leaving: (workspace: Workspace, deleted: boolean) => Promise<void>): void {
+  /**
+   * What ends before the folders of a task go, and what goes with a deleted task besides its folders, once those have
+   * gone: a task whose folder cannot go stays as it was.
+   */
+  useLeaving(leaving: (workspace: Workspace) => Promise<void>, deleted: (workspace: Workspace) => void): void {
     this.#leaving = leaving
+    this.#deleted = deleted
   }
 
   constructor(
@@ -228,8 +312,8 @@ export class Workspaces {
     if (!existsSync(dirname(path))) throw new RequestError('not_found', `No folder ${dirname(path)}`)
     if (existsSync(path)) throw new RequestError('invalid', `${path} is there already. Choose another name.`)
     try {
-      await exec('git', [...UNGUARDED_GIT, 'clone', '--quiet', '--', url, path], {
-        env: { ...process.env, ...SERVER_ENV },
+      await exec(gitProgram(), [...UNGUARDED_GIT, 'clone', '--quiet', '--', url, path], {
+        env: { ...process.env, ...serverEnv() },
         timeout: CLONE_TIMEOUT_MS,
       })
     } catch (error) {
@@ -508,8 +592,8 @@ export class Workspaces {
     const fetch = async () => {
       const args = [...UNGUARDED_GIT, '-C', project.path, 'fetch', '--quiet', '--prune', '--no-tags', 'origin']
       // In English, so that what went wrong can be told apart.
-      const env = { ...process.env, ...SERVER_ENV, LC_ALL: 'C' }
-      const once = () => exec('git', args, { env, timeout: SYNC_FETCH_MS })
+      const env = { ...process.env, ...serverEnv(), LC_ALL: 'C' }
+      const once = () => exec(gitProgram(), args, { env, timeout: SYNC_FETCH_MS })
       const before = this.#fetched.get(repository)?.at ?? null
       try {
         await once().catch(async (error: { stderr?: string }) => {
@@ -775,8 +859,10 @@ export class Workspaces {
    */
   async mergeBase(workspaceId: string, base: string): Promise<{ commit: string; tree: string }> {
     const { path } = this.#part(workspaceId)
-    const fetch = [...UNGUARDED_GIT, '-C', path, 'fetch', '--quiet', '--no-tags', 'origin', base]
-    await exec('git', fetch, { env: { ...process.env, ...SERVER_ENV }, timeout: START_FETCH_MS }).catch(() => {})
+    const fetch = [...unguardedGit(path), 'fetch', '--quiet', '--no-tags', 'origin', base]
+    await exec(gitProgram(), fetch, { env: { ...process.env, ...serverEnv() }, timeout: START_FETCH_MS }).catch(
+      () => {},
+    )
     const remote = `refs/remotes/origin/${base}`
     const known = await git(path, 'rev-parse', '--verify', '--quiet', `${remote}^{commit}`).catch(() => '')
     const commit = await git(path, 'merge-base', 'HEAD', known ? remote : `refs/heads/${base}`)
@@ -805,9 +891,10 @@ export class Workspaces {
     const part = this.#part(workspaceId)
     const tree = await this.#treeOf(part)
     const { stdout } = await exec(
-      'git',
-      [...UNGUARDED_GIT, '-C', part.path, 'ls-tree', '-r', '-z', '--name-only', tree],
+      gitProgram(),
+      [...unguardedGit(part.path), 'ls-tree', '-r', '-z', '--name-only', tree],
       {
+        env: gitEnv(),
         maxBuffer: 256 * 1024 * 1024,
       },
     )
@@ -940,21 +1027,26 @@ export class Workspaces {
 
   /**
    * Archives a task: its folders are removed, which frees the disk, and their branches stay. What was not committed is
-   * kept in the backups first, so that `restore` brings it back. Not while a chat of the task works or waits.
+   * kept in the backups first, so that `restore` brings it back. Not while a chat of the task works or waits, and not
+   * while a program holds one of its folders (`#setAside`): then it stays as it was.
    */
   async archive(id: string): Promise<Workspace> {
     const workspace = this.#store.getWorkspace(id)
     if (workspace.archivedAt !== null) return workspace
     this.#notBusy(workspace)
-    await this.#leaving(workspace, false)
-    for (const part of this.#allParts(workspace)) {
-      await this.#alone(part.queue, async () => {
-        if (!existsSync(part.path)) return
-        await this.#backups.save(this.#keptAt(part), ARCHIVED)
-        await this.#removeFolder(part)
-      })
+    await this.#leaving(workspace)
+    const parts = this.#allParts(workspace).filter((part) => existsSync(part.path))
+    for (const part of parts) {
+      await this.#alone(part.queue, () => this.#backups.save(this.#keptAt(part), ARCHIVED))
     }
-    return this.#store.archiveWorkspace(id, Date.now())
+    const aside = await this.#setAside(this.#goingOf(workspace), {
+      what: `"${workspace.name}" cannot be archived now`,
+      nothing: 'Nothing was archived.',
+    })
+    for (const part of parts) await this.#alone(part.queue, () => this.#forgetFolder(part))
+    const archived = this.#store.archiveWorkspace(id, Date.now())
+    await removeAside(aside)
+    return archived
   }
 
   /**
@@ -994,41 +1086,147 @@ export class Workspaces {
   /**
    * Deletes a task: its folders, what the backups kept of it, and its chats. A branch that Vecdo made for it goes too when
    * it has nothing of its own that is merged nowhere, else it stays and is named. A branch of the user that the task went
-   * on with is never deleted.
+   * on with is never deleted. A task one of whose folders a program holds stays as it was (`#setAside`).
    */
   async delete(id: string): Promise<{ kept: string[] }> {
     const workspace = this.#store.getWorkspace(id)
     this.#notBusy(workspace)
-    await this.#leaving(workspace, true)
-    const kept: string[] = []
-    for (const part of this.#allParts(workspace)) {
-      await this.#alone(part.queue, async () => {
-        if (existsSync(part.path)) await this.#removeFolder(part)
-        await this.#backups.forget(this.#keptAt(part))
-        if (!(await this.#deleteBranch(part))) kept.push(part.branch)
-      })
-    }
-    this.#store.deleteWorkspace(id)
+    await this.#leaving(workspace)
+    const aside = await this.#setAside(this.#goingOf(workspace), {
+      what: `"${workspace.name}" cannot be deleted now`,
+      nothing: 'Nothing was deleted.',
+    })
+    const kept = await this.#forgetTask(workspace)
+    await removeAside(aside)
     return { kept }
   }
 
   /**
    * Vecdo forgets a project: its tasks are deleted, and Vecdo's own copies of its folder go. The folder itself, and the
-   * notes of the project with its rules, are never touched.
+   * notes of the project with its rules, are never touched. All of it goes or nothing: not while a program holds a
+   * folder of one of its tasks, or Vecdo's history or backups of it.
    */
   async removeProject(id: string): Promise<{ kept: string[] }> {
     const project = this.#store.getProject(id)
     if (this.#store.busyChats(id).length > 0) {
       throw new RequestError('busy', `A task of ${project.name} works or waits for you now. Stop it first.`)
     }
-    const kept: string[] = []
-    for (const workspace of this.#store.listWorkspaces(id)) kept.push(...(await this.delete(workspace.id)).kept)
-    await this.#alone(id, async () => {
-      rmSync(join(this.#folders, `${id}.git`), { recursive: true, force: true })
-      this.#backups.drop(id)
+    const workspaces = this.#store.listWorkspaces(id)
+    for (const workspace of workspaces) await this.#leaving(workspace)
+    const going: Going[] = [
+      ...workspaces.flatMap((workspace) => this.#goingOf(workspace, `the folder of its task "${workspace.name}"`)),
+      { path: join(this.#folders, `${id}.git`), label: "Vecdo's history of its folder", queue: id },
+      { path: this.#backups.folderOf(id), label: 'the backups of its tasks', queue: id },
+    ]
+    const aside = await this.#setAside(going, {
+      what: `${project.name} cannot be removed now`,
+      nothing: 'Nothing was removed.',
     })
+    // With its history and backups gone, what git and the backups knew of its tasks there goes with them.
+    const kept: string[] = []
+    for (const workspace of workspaces) kept.push(...(await this.#forgetTask(workspace)))
     this.#store.removeProject(id)
+    await removeAside(aside)
     return { kept }
+  }
+
+  /**
+   * Forgets a task whose folders have gone: what git and the backups knew of them, its branches when nothing is lost by
+   * it (`#deleteBranch`), what only its chats had, and the task. Returns the branches that stay.
+   */
+  async #forgetTask(workspace: Workspace): Promise<string[]> {
+    const kept: string[] = []
+    for (const part of this.#allParts(workspace)) {
+      await this.#alone(part.queue, async () => {
+        await this.#forgetFolder(part)
+        await this.#backups.forget(this.#keptAt(part))
+        if (!(await this.#deleteBranch(part))) kept.push(part.branch)
+      })
+    }
+    this.#deleted(workspace)
+    this.#store.deleteWorkspace(workspace.id)
+    return kept
+  }
+
+  /**
+   * The folders of a task that go with it: those that are there, in Vecdo's own place for them. One elsewhere, like of
+   * an older version, stays where it is, and git only forgets it.
+   */
+  #goingOf(workspace: Workspace, label = 'its folder'): Going[] {
+    return this.#allParts(workspace)
+      .filter((part) => existsSync(part.path) && this.#isOwnPlace(part.path))
+      .map((part) => ({ path: part.path, label, queue: part.queue }))
+  }
+
+  #isOwnPlace(path: string): boolean {
+    return [this.#root, realPath(this.#root)].some((root) => isInside(root, path) && root !== path)
+  }
+
+  /**
+   * Moves folders of Vecdo's own out of the way, next to where they are, before anything of what they belong to is
+   * forgotten: all of them, or none, so that a task or a project goes as a whole or not at all. Windows moves no folder
+   * while a program holds it, like a server that the user started in it, or an editor with a file of it open: then the
+   * folders moved already go back, and the user hears which programs hold it and where, to close them. Vecdo ends none
+   * of them, as they may be the user's. Meanwhile the queues of the folders wait, so that no `git worktree prune` of
+   * another task forgets one that goes back.
+   */
+  async #setAside(folders: Going[], refused: { what: string; nothing: string }): Promise<Aside[]> {
+    return this.#aloneAll(
+      folders.map(({ queue }) => queue),
+      async () => {
+        const moved: Aside[] = []
+        for (const folder of folders) {
+          try {
+            const aside = await setAside(folder.path)
+            if (aside) moved.push(aside)
+          } catch (error) {
+            for (const { from, to } of moved.reverse()) {
+              try {
+                renameSync(to, from)
+              } catch (again) {
+                console.error(`Could not move ${to} back to ${from}`, again)
+              }
+            }
+            if (!HELD.includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+            throw new RequestError('busy', heldMessage(refused, folder, error as Error, await holdersOf(folder.path)))
+          }
+        }
+        return moved
+      },
+    )
+  }
+
+  /** Work that waits for all these queues, each once, always in the same order, so that two such never wait for each other. */
+  #aloneAll<T>(queues: string[], work: () => Promise<T>): Promise<T> {
+    const [first, ...rest] = [...new Set(queues)].sort()
+    if (first === undefined) return work()
+    return this.#alone(first, () => this.#aloneAll(rest, work))
+  }
+
+  /**
+   * Removes what an earlier remove could not, like when the engine stopped meanwhile: the folders set aside in Vecdo's
+   * own places. Which they are it finds at once, as the engine starts and before it takes any request, and it removes
+   * only those: a folder that a remove of this engine sets aside meanwhile may still have to come back, when another
+   * folder of the same task or project cannot move (`#setAside`). They go in the background, as nothing waits for them.
+   */
+  async removeLeftovers(): Promise<void> {
+    const names = (folder: string): string[] => {
+      try {
+        return readdirSync(folder)
+      } catch {
+        return []
+      }
+    }
+    const places = [this.#folders, this.#backups.folder, ...names(this.#root).map((name) => join(this.#root, name))]
+    const leftovers = places.flatMap((place) =>
+      names(place)
+        .filter((name) => name.startsWith(LEAVING))
+        .map((name) => ({ from: '', to: join(place, name) })),
+    )
+    if (leftovers.length === 0) return
+    // Not while the engine starts.
+    await new Promise((resolve) => setImmediate(resolve))
+    await removeAside(leftovers)
   }
 
   #notBusy(workspace: Workspace): void {
@@ -1070,14 +1268,17 @@ export class Workspaces {
     }
   }
 
-  /** Removes a folder of a task, which is always one of Vecdo's own, and what git knows of it. */
-  async #removeFolder(part: Part): Promise<void> {
+  /**
+   * What git knows of a folder of a task that has gone, which `#setAside` moved away and `removeAside` removes. Never
+   * removed with git, which follows a link that something in the guard put in the place of the folder and empties the
+   * folder that it leads to, which may be one of the user's (the reviews of 2026-12-10): the folder itself is moved and
+   * removed, a link as a link, and git forgets the worktree that is gone. One that an agent locked is unlocked first, or
+   * git would keep it, and its branch, for good.
+   */
+  async #forgetFolder(part: Part): Promise<void> {
     forgetTree(this.#indexOf(part))
     const source = this.#sourceOf(part)
-    await git(source, 'worktree', 'remove', '--force', '--force', part.path).catch(() => {})
-    if (`${resolve(part.path)}${sep}`.startsWith(`${resolve(this.#root)}${sep}`)) {
-      rmSync(part.path, { recursive: true, force: true })
-    }
+    await git(source, 'worktree', 'unlock', part.path).catch(() => {})
     await git(source, 'worktree', 'prune').catch(() => {})
   }
 
@@ -1258,25 +1459,41 @@ export class Workspaces {
     return { history, now, changes }
   }
 
-  /** Writes files of Vecdo's history into the folder. `null` removes one. */
+  /**
+   * Writes files of Vecdo's history into the folder. `null` removes one. Only into folders of the folder itself: a link
+   * on the way, also one that an agent made there, which the guard allows, would lead the files of the task elsewhere,
+   * like into ~/Library/LaunchAgents. So when one is there, nothing is written, and the user is told.
+   */
   async #write(project: Project, history: string, files: Written[]): Promise<Omit<Applied, 'conflicts'>> {
+    const inside = files.filter(({ path }) => resolve(project.path, path).startsWith(`${project.path}${sep}`))
+    const blocked = inside.filter(({ path }) => !wayIsClear(dirname(resolve(project.path, path)), project.path))
+    if (blocked.length > 0) {
+      const named = blocked.map(({ path }) => path)
+      throw new RequestError(
+        'invalid',
+        `${named.slice(0, 3).join(', ')}${named.length > 3 ? ` and ${named.length - 3} more` : ''} would go through a link in ${project.path} that leads elsewhere, so Vecdo put nothing into the folder. Remove the link, or put these files in yourself.`,
+      )
+    }
     const written: string[] = []
     const removed: string[] = []
-    for (const { path, sha, mode } of files) {
+    for (const { path, sha, mode } of inside) {
       const file = resolve(project.path, path)
-      if (!file.startsWith(`${project.path}${sep}`)) continue
-      rmSync(file, { force: true })
       if (sha === null) {
+        // The file itself, never what a link in its place leads to, and only in a folder of the folder.
+        if (isOwnFolder(dirname(file), project.path)) rmSync(file, { force: true })
         removed.push(path)
         continue
       }
-      await mkdir(dirname(file), { recursive: true })
       const content = await blob(history, sha)
-      if (mode === LINK) symlinkSync(content.toString(), file)
-      else {
-        writeFileSync(file, content)
-        chmodSync(file, mode === '100755' ? 0o755 : 0o644)
+      if (!makeOwnFolder(dirname(file), project.path, { mode: 0o755 })) {
+        throw new RequestError(
+          'invalid',
+          `A folder of ${path} became a link, so Vecdo stopped putting files into the folder`,
+        )
       }
+      rmSync(file, { force: true })
+      if (mode === LINK) symlinkSync(content.toString(), file)
+      else createOwn(file, content, mode === '100755' ? 0o755 : 0o644) // only as a new file, never through a link
       written.push(path)
     }
     return { written, removed }
@@ -1309,8 +1526,8 @@ export class Workspaces {
     const merges = forward ? [[forward], ...merged] : merged
     if (merges.length === 0) return unchanged
     const ours = (args: string[]) =>
-      exec('git', [...UNGUARDED_GIT, '-C', path, ...args], { env: { ...process.env, ...US } }).then(({ stdout }) =>
-        stdout.trim(),
+      exec(gitProgram(), [...unguardedGit(path), ...args], { env: gitEnv({ ...process.env, ...US }) }).then(
+        ({ stdout }) => stdout.trim(),
       )
     try {
       let base = await ours(['commit-tree', from, '-p', startHead, '-m', 'The start of the turn'])
@@ -1397,17 +1614,23 @@ export class Workspaces {
       const into = await mainOf(part.path)
       if (!into) throw new RequestError('invalid', `${part.name} has no main branch to update from.`)
       if (into.ref.startsWith('refs/remotes/')) {
-        const fetch = [...UNGUARDED_GIT, '-C', part.path, 'fetch', '--quiet', '--no-tags', 'origin', into.name]
-        await exec('git', fetch, { env: { ...process.env, ...SERVER_ENV }, timeout: START_FETCH_MS }).catch(() => {})
+        const fetch = [...unguardedGit(part.path), 'fetch', '--quiet', '--no-tags', 'origin', into.name]
+        await exec(gitProgram(), fetch, { env: { ...process.env, ...serverEnv() }, timeout: START_FETCH_MS }).catch(
+          () => {},
+        )
       }
       const commits = Number(await git(part.path, 'rev-list', '--count', `HEAD..${into.ref}`))
       const branch = into.name
       if (commits === 0) return { state: 'nothing', branch, commits, files: [] }
       // Git works the merge out first without touching the folder: lines that both changed are for the agent.
-      const tried = await exec('git', [
-        ...[...UNGUARDED_GIT, '-C', part.path, 'merge-tree', '--write-tree', '--name-only', '--no-messages'],
-        ...['HEAD', into.ref],
-      ]).then(
+      const tried = await exec(
+        gitProgram(),
+        [
+          ...[...unguardedGit(part.path), 'merge-tree', '--write-tree', '--name-only', '--no-messages'],
+          ...['HEAD', into.ref],
+        ],
+        { env: gitEnv() },
+      ).then(
         () => [],
         (error: { stdout?: string }) => (error.stdout ?? '').split('\n').slice(1).filter(Boolean),
       )
@@ -1585,7 +1808,7 @@ export class Workspaces {
     if (Date.now() - last < FETCH_EVERY_MS) return
     this.#fetchedAt.set(origin.id, Date.now())
     const args = [...UNGUARDED_GIT, '-C', origin.path, 'fetch', '--quiet', '--no-tags', 'origin', origin.branch]
-    exec('git', args, { env: { ...process.env, ...SERVER_ENV }, timeout: 60_000 }).catch(() => {})
+    exec(gitProgram(), args, { env: { ...process.env, ...serverEnv() }, timeout: 60_000 }).catch(() => {})
   }
 
   /** One at a time per project or other repository, because git locks the repository. */
@@ -1655,7 +1878,9 @@ export class Workspaces {
     const name = from ?? (await currentBranch(project.path))
     if (!name) return here
     const fetch = [...UNGUARDED_GIT, '-C', project.path, 'fetch', '--quiet', '--no-tags', 'origin', name]
-    await exec('git', fetch, { env: { ...process.env, ...SERVER_ENV }, timeout: START_FETCH_MS }).catch(() => {})
+    await exec(gitProgram(), fetch, { env: { ...process.env, ...serverEnv() }, timeout: START_FETCH_MS }).catch(
+      () => {},
+    )
     this.#fetchedAt.set(project.id, Date.now())
     const remote = `refs/remotes/origin/${name}`
     const known = await git(project.path, 'rev-parse', '--verify', '--quiet', `${remote}^{commit}`).catch(() => '')
@@ -1673,7 +1898,7 @@ export class Workspaces {
       const project = this.#store.getProject(projectId)
       if (!project.git) return []
       const prune = [...UNGUARDED_GIT, '-C', project.path, 'remote', 'prune', 'origin']
-      await exec('git', prune, { env: { ...process.env, ...SERVER_ENV }, timeout: 30_000 }).catch(() => {})
+      await exec(gitProgram(), prune, { env: { ...process.env, ...serverEnv() }, timeout: 30_000 }).catch(() => {})
       const merged = (await this.#local(project)).filter(cleanable)
       const deleted: string[] = []
       for (const { name } of merged) {
@@ -1726,7 +1951,7 @@ export class Workspaces {
     await mkdir(this.#folders, { recursive: true, mode: 0o700 })
     const unfinished = `${history}.new`
     rmSync(unfinished, { recursive: true, force: true })
-    await exec('git', [...UNGUARDED_GIT, 'init', '--quiet', '--bare', unfinished])
+    await exec(gitProgram(), [...UNGUARDED_GIT, 'init', '--quiet', '--bare', unfinished], { env: gitEnv() })
     const settings: [string, string][] = [
       // The files as they are, also on Windows, where git would change their line ends.
       ['core.autocrlf', 'false'],
@@ -1735,6 +1960,8 @@ export class Workspaces {
       ['gc.reflogExpireUnreachable', 'never'],
     ]
     for (const [key, value] of settings) await git(unfinished, 'config', key, value)
+    // Made without git's template folder (`UNGUARDED_GIT`), which would have made `info`.
+    await mkdir(join(unfinished, 'info'), { recursive: true })
     writeFileSync(join(unfinished, 'info', 'exclude'), `${LEFT_OUT.join('\n')}\n`)
     renameSync(unfinished, history)
     // What it keeps of the folder, often large media, is not compressed.
@@ -1745,11 +1972,16 @@ export class Workspaces {
   /** Keeps the folder as it is now, when it has changed since the last time. Returns that commit. */
   async #snapshot(project: Project, history: string, message: string): Promise<string> {
     // An index of its own, so that only changed files are read again.
-    const env = { ...process.env, ...US, GIT_DIR: history, GIT_WORK_TREE: project.path }
-    const own = { ...env, GIT_INDEX_FILE: join(history, 'folder.index') }
-    const run = async (args: string[], withIndex = false) =>
-      (await exec('git', [...UNGUARDED_GIT, ...args], { cwd: project.path, env: withIndex ? own : env })).stdout.trim()
-    await run(['add', '--all'], true)
+    const folder = { ...US, GIT_DIR: history, GIT_WORK_TREE: project.path }
+    const withIndex = { ...folder, GIT_INDEX_FILE: join(history, 'folder.index') }
+    const run = async (args: string[], own = false) =>
+      (
+        await exec(gitProgram(), [...UNGUARDED_GIT, ...args], {
+          cwd: project.path,
+          env: gitEnv({ ...process.env, ...(own ? withIndex : folder) }),
+        })
+      ).stdout.trim()
+    await addAll(project.path, withIndex)
     const tree = await run(['write-tree'], true)
     const last = await run(['rev-parse', '--verify', '--quiet', `refs/heads/${FOLDER}`]).catch(() => null)
     if (last && (await run(['rev-parse', `${last}^{tree}`])) === tree) return last
@@ -1856,11 +2088,13 @@ async function initGit(project: Project): Promise<void> {
   }
   if (top === null) await git(project.path, 'init', '--quiet')
   // Packages and caches stay out, like in Vecdo's history of the folder, without a file in the folder.
+  // Only in the git folder itself, never through a link, like one that an agent made in the place of `info`.
   const exclude = resolve(project.path, await git(project.path, 'rev-parse', '--git-path', 'info/exclude'))
-  const said = existsSync(exclude) ? readFileSync(exclude, 'utf8') : ''
-  if (!said.includes(LEFT_OUT_NOTE)) {
-    await mkdir(dirname(exclude), { recursive: true })
-    appendFileSync(exclude, `${said && !said.endsWith('\n') ? '\n' : ''}${LEFT_OUT_NOTE}\n${LEFT_OUT.join('\n')}\n`)
+  const gitFolder = dirname(dirname(exclude))
+  const said = readOwn(exclude, gitFolder)
+  if (!said.includes(LEFT_OUT_NOTE) && makeOwnFolder(dirname(exclude), gitFolder, { mode: 0o755 })) {
+    const text = `${said}${said && !said.endsWith('\n') ? '\n' : ''}${LEFT_OUT_NOTE}\n${LEFT_OUT.join('\n')}\n`
+    writeOwn(exclude, text, { root: gitFolder, mode: 0o644 })
   }
   if (await git(project.path, 'rev-parse', '--verify', '--quiet', 'HEAD').catch(() => null)) return
   await git(project.path, 'add', '--all')
@@ -1895,19 +2129,182 @@ function notCommitted(status: string): string[] {
   return paths.filter(Boolean)
 }
 
-/** How many commits the main branch has that a folder of a task does not, `null` without a main branch. */
+/** How many of what came to main a folder of a task lists at most, see `Behind`. */
+const BEHIND_TITLES = 10
+/** GitHub's own message of a merge of a pull request, whose next line is the title of the pull request. */
+const PULL_MERGE = /^Merge pull request (#\d+) from /
+/** Bitbucket's: "Merged in fix-redirect (pull request #16)", with the title on its next line as well. */
+const BITBUCKET_MERGE = /^Merged in .+ \(pull request (#\d+)\)$/
+/** GitLab's: "Merge branch 'fix-redirect' into 'main'", then the title of the merge request. */
+const GITLAB_MERGE = /^Merge branch '.+' into '.+'$/
+/** The last line of GitLab's message, with the number of the merge request: "See merge request me/shop!16". */
+const GITLAB_REQUEST = /^See merge request \S*(!\d+)$/
+/**
+ * A line at the end of a message that says who and not what, in the form of a trailer of git: "Signed-off-by: …" of a
+ * sign-off on GitHub, "Co-authored-by: …", "Approved-by: …" of Bitbucket, "Reviewed-by: …" of a template of GitLab.
+ * Only one whose name ends with "-by": a title can have the form of a trailer too, like "fix: close the redirect" or
+ * "SHOP-12: prices in kyat", which git itself reads as one.
+ */
+const BY_TRAILER = /^[a-z0-9-]*-by\s*:/i
+/** What a commit without a message is called among what came to main. */
+const NO_MESSAGE = '(no message)'
+
+/**
+ * What `behindOf` found for a folder, with the commits its HEAD and its main branch were at. While both are the same
+ * commits, main has the same that the folder does not: the Changes are read after every tool of an agent and every
+ * minute, and nothing of main is read again for it.
+ */
+const behindSeen = new Map<string, { at: string; behind: Behind }>()
+/** How many folders `behindSeen` keeps: the ones that were read last. */
+const BEHIND_SEEN = 200
+
+/**
+ * How many commits the main branch has that a folder of a task does not, `null` without a main branch, with what came to
+ * main meanwhile: along main, so that a merged pull request is one, by its own title, and not again with its commits.
+ * A merge of what the folder already has, like the task's own pull request after it was merged, brings nothing into it:
+ * it is not among the titles and not counted with the rest, though git counts it.
+ */
 async function behindOf(path: string): Promise<Behind | null> {
   const into = await mainOf(path)
   if (!into) return null
-  const commits = Number(await git(path, 'rev-list', '--count', `HEAD..${into.ref}`).catch(() => '0'))
-  return { branch: into.name, commits }
+  // One process says whether anything has moved: the commits that HEAD and main are at. A shallow repository can get
+  // more of its history while both stay, so it is read every time.
+  const said = await git(path, 'rev-parse', '--is-shallow-repository', 'HEAD^{commit}', `${into.ref}^{commit}`).catch(
+    () => '',
+  )
+  const [shallow, head, main] = said.split('\n').map((line) => line.trim())
+  if (!head || !main) return { branch: into.name, commits: 0 }
+  const at = shallow === 'false' ? `${into.ref} ${head} ${main}` : null
+  const seen = behindSeen.get(path)
+  behindSeen.delete(path)
+  if (at && seen?.at === at) {
+    behindSeen.set(path, seen)
+    return seen.behind
+  }
+  // By the commits themselves and not by their names, so that it is the answer for exactly these two. When git could
+  // not say it, like when it could not be started, nothing is kept, and the next read asks again.
+  const found = await behindBetween(path, into.name, head, main).catch(() => null)
+  if (!found) return { branch: into.name, commits: 0 }
+  if (at && found.whole) behindSeen.set(path, { at, behind: found.behind })
+  for (const oldest of behindSeen.keys()) {
+    if (behindSeen.size <= BEHIND_SEEN) break
+    behindSeen.delete(oldest)
+  }
+  return found.behind
+}
+
+/**
+ * What the commit `main` of the branch `branch` has that the commit `head` does not, see `behindOf`. `whole` unless git
+ * could not give the messages that the titles are in: the commits are counted then all the same, each by its subject,
+ * and the next read asks for the titles again.
+ */
+async function behindBetween(
+  path: string,
+  branch: string,
+  head: string,
+  main: string,
+): Promise<{ behind: Behind; whole: boolean }> {
+  const missing = `${head}..${main}`
+  // All of them, and those along main, each with the commits it merged and, after a tab, its subject. No signature is
+  // checked, which `log.showSignature` of the user would do for every commit.
+  const [all, along] = await Promise.all([
+    git(path, 'rev-list', missing, '--'),
+    git(path, 'log', '--first-parent', '--no-show-signature', '--format=%H %P%x09%s', missing, '--'),
+  ])
+  const missed = new Set(all.split('\n').filter(Boolean))
+  if (missed.size === 0) return { behind: { branch, commits: 0 }, whole: true }
+  // A merge brings something when the folder does not have all that it merged: what it has is not among the missing.
+  const brought = along
+    .split('\n')
+    .map((line) => {
+      const [commits = '', ...subject] = line.split('\t')
+      const [hash = '', , ...merged] = commits.trim().split(' ')
+      return { hash, merged, subject: subject.join('\t') }
+    })
+    .filter(({ hash, merged }) => hash && (merged.length === 0 || merged.some((commit) => missed.has(commit))))
+  const listed = brought.slice(0, BEHIND_TITLES)
+  const titles = await titlesOf(
+    path,
+    listed.map(({ hash }) => hash),
+  ).catch(() => null)
+  return {
+    behind: {
+      branch,
+      commits: missed.size,
+      titles: titles ?? listed.map(({ subject }) => subject.trim() || NO_MESSAGE),
+      more: brought.length - listed.length,
+    },
+    whole: titles !== null,
+  }
+}
+
+/**
+ * What commits along main brought: each its subject. A merge of a pull request with GitHub's own message, "Merge pull
+ * request #16 from me/fix-redirect", has the title of the pull request on its next line, which comes with its number
+ * instead; the same goes for Bitbucket's own message and for GitLab's, whose merge request is "!16". Where such a
+ * message has no title, like one that is only who signed it off, a pull request of GitHub is called by its branch, with
+ * its number, and the others say their subject. Any other merge says what it brought in its subject, like the title of
+ * the pull request where a repository chose that, and its next lines may be a description.
+ */
+async function titlesOf(path: string, commits: string[]): Promise<string[]> {
+  if (commits.length === 0) return []
+  // One commit a record, apart by NUL, which no message can hold: its hash, its subject and the rest of its message.
+  const format = '--format=%H%n%s%n%b'
+  const shown = await git(path, 'show', '-s', '--no-show-signature', '-z', format, ...commits, '--')
+  const messages = new Map<string, { subject: string; body: string[] }>()
+  for (const record of shown.split('\0')) {
+    const [hash = '', subject = '', ...body] = record.replace(/^\n/, '').split('\n')
+    if (hash.trim()) messages.set(hash.trim(), { subject, body })
+  }
+  return commits.map((hash) => {
+    const { subject = '', body = [] } = messages.get(hash) ?? {}
+    // Only GitLab's own message names its merge request: a merge by hand has the same subject.
+    const request = GITLAB_MERGE.test(subject)
+      ? body.flatMap((line) => GITLAB_REQUEST.exec(line.trim())?.[1] ?? []).at(-1)
+      : undefined
+    const github = PULL_MERGE.exec(subject)?.[1]
+    const pull = github ?? BITBUCKET_MERGE.exec(subject)?.[1] ?? request
+    if (!pull) return subject.trim() || NO_MESSAGE
+    const title = titleIn(body.filter((line) => !request || !GITLAB_REQUEST.test(line.trim())))
+    if (title) return `${title} (${pull})`
+    const branch = github ? pullBranch(subject) : null
+    return branch ? `${branch} (${pull})` : subject.trim() || NO_MESSAGE
+  })
+}
+
+/**
+ * The title in what follows the subject of a host's own message of a merge: its first line that says what came. Not a
+ * line of its last paragraph that says who, see `BY_TRAILER`, nor the next lines of that one, which begin with a space
+ * and go on with it. `undefined` when it has no such line: nothing, or only who signed it off, approved it or wrote it.
+ */
+function titleIn(body: string[]): string | undefined {
+  let end = body.length
+  while (end > 0 && !body[end - 1]?.trim()) end--
+  let last = end
+  while (last > 0 && body[last - 1]?.trim()) last--
+  let who = false
+  for (const [index, line] of body.slice(0, end).entries()) {
+    if (!line.trim()) continue
+    who = index >= last && (BY_TRAILER.test(line) || (who && /^\s/.test(line)))
+    if (!who) return line.trim()
+  }
+  return undefined
+}
+
+/**
+ * The branch of a pull request in GitHub's own message of its merge, "… from me/fix-redirect": what is after its last
+ * slash, so without its owner. `null` when the message does not end with one.
+ */
+function pullBranch(subject: string): string | null {
+  const from = subject.trim().replace(PULL_MERGE, '')
+  return /\s/.test(from) ? null : from.split('/').at(-1) || null
 }
 
 /**
  * The main branch of a repository, which tasks go into: the default branch of origin when it has one, else main or
  * master, on origin first. `null` when there is none of these.
  */
-async function mainOf(path: string): Promise<{ name: string; ref: string } | null> {
+export async function mainOf(path: string): Promise<{ name: string; ref: string } | null> {
   const head = await git(path, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').catch(() => '')
   if (head.startsWith('refs/remotes/origin/')) return { name: head.slice('refs/remotes/origin/'.length), ref: head }
   for (const name of ['main', 'master']) {
@@ -1972,7 +2369,8 @@ function outputStart(
   problem = `git ${args[0]} failed`,
 ): Promise<{ bytes: Buffer; isCut: boolean }> {
   return new Promise((done, failed) => {
-    const child = spawn('git', [...UNGUARDED_GIT, '-C', cwd, ...args], {
+    const child = spawn(gitProgram(), [...unguardedGit(cwd), ...args], {
+      env: gitEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const said: Buffer[] = []
@@ -2041,10 +2439,14 @@ const cleanable = (branch: Pick<Local, 'merged' | 'current' | 'checkedOutIn' | '
 
 /** Whether commit `older` is in the history of `newer`. */
 async function isAncestor(cwd: string, older: string, newer: string): Promise<boolean> {
-  return exec('git', [...UNGUARDED_GIT, '-C', cwd, 'merge-base', '--is-ancestor', older, newer]).then(
-    () => true,
-    () => false,
-  )
+  return Promise.resolve()
+    .then(() =>
+      exec(gitProgram(), [...unguardedGit(cwd), 'merge-base', '--is-ancestor', older, newer], { env: gitEnv() }),
+    )
+    .then(
+      () => true,
+      () => false,
+    )
 }
 
 /**
@@ -2052,11 +2454,13 @@ async function isAncestor(cwd: string, older: string, newer: string): Promise<bo
  * into one: merging it in would change nothing. Lines that both changed in another way are not "everything".
  */
 async function contentIn(cwd: string, commit: string, into: string): Promise<boolean> {
-  const args = [...UNGUARDED_GIT, '-C', cwd, 'merge-tree', '--write-tree', '--no-messages', into, commit]
-  const merged = await exec('git', args).then(
-    ({ stdout }) => stdout.split('\n')[0]?.trim() ?? '',
-    () => '', // lines that both changed, or histories without a common commit
-  )
+  const args = ['merge-tree', '--write-tree', '--no-messages', into, commit]
+  const merged = await Promise.resolve()
+    .then(() => exec(gitProgram(), [...unguardedGit(cwd), ...args], { env: gitEnv() }))
+    .then(
+      ({ stdout }) => stdout.split('\n')[0]?.trim() ?? '',
+      () => '', // lines that both changed, or histories without a common commit
+    )
   return merged !== '' && merged === (await git(cwd, 'rev-parse', `${into}^{tree}`).catch(() => null))
 }
 
@@ -2125,7 +2529,8 @@ export function fetchProblem(error: unknown): Pick<BranchSync, 'problem' | 'said
 
 /** The content of a file in a git folder, as it is, also when it is not text. */
 async function blob(gitDir: string, sha: string): Promise<Buffer> {
-  const { stdout } = await exec('git', [...UNGUARDED_GIT, '-C', gitDir, 'cat-file', 'blob', sha], {
+  const { stdout } = await exec(gitProgram(), [...unguardedGit(gitDir), 'cat-file', 'blob', sha], {
+    env: gitEnv(),
     encoding: 'buffer',
     maxBuffer: 1024 * 1024 * 1024,
   })
@@ -2167,13 +2572,18 @@ function gitFolderOf(folder: string): string {
 /** The repository folder that holds the commits of a worktree. Agents need to write there to commit. */
 export function gitCommonDir(worktree: string): string {
   try {
-    const gitDir = resolve(
-      worktree,
-      readFileSync(join(worktree, '.git'), 'utf8')
-        .replace(/^gitdir: /, '')
-        .trim(),
-    )
-    return realPath(resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf8').trim()))
+    // Only from files themselves, in a worktree and from an admin folder that are no links: something in the guard may
+    // have put a link in their place in an earlier turn, which would lead to another folder, like the data folder of the
+    // engine, that the guard would then open (the reviews of 2026-12-10 and 2026-12-11).
+    if (!isWhereItShouldBe(worktree)) throw new Error('it is not where it should be')
+    const read = (file: string) => {
+      const text = readItself(file, { limit: 64 * 1024 })
+      if (!text) throw new Error(`${file} is no file`)
+      return text.toString('utf8').trim()
+    }
+    const gitDir = resolve(worktree, read(join(worktree, '.git')).replace(/^gitdir: /, ''))
+    if (!lstatSync(gitDir).isDirectory()) throw new Error(`${gitDir} is no folder`)
+    return realPath(resolve(gitDir, read(join(gitDir, 'commondir'))))
   } catch (error) {
     throw new RequestError('not_found', `The project of ${worktree} was moved or deleted (${(error as Error).message})`)
   }

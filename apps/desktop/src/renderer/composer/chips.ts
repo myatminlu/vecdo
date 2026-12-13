@@ -35,6 +35,9 @@ export function chipOf(value: unknown): Chip | null {
   return null
 }
 
+/** Words with the line breaks of Windows ("\r\n") and of old Macs ("\r") as "\n", the only one a box has. */
+export const oneLineBreak = (text: string) => text.replace(/\r\n?/g, '\n')
+
 /** Words without the signs of chips, like words pasted from elsewhere. */
 export const withoutSigns = (text: string) => text.replace(/[]/g, '')
 

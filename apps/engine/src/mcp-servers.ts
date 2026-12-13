@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdirSync, statSync } from 'node:fs'
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import {
   type CallToolResult,
@@ -805,15 +806,18 @@ export class McpServers {
       // its own, where it starts, and in those the user gave it.
       const folder = this.folderOf(server.id)
       mkdirSync(folder, { recursive: true, mode: 0o700 })
-      const [command = '', ...args] = this.#options.guard(withoutBrowserSandbox(server.command), [
-        folder,
-        ...server.folders,
-      ])
       const own = server.env.length > 0 ? await this.#options.secrets.readText(secretOf(server.id, 'env')) : null
       const env = Object.fromEntries(
         Object.entries(cleanEnv({ ...BROWSER_ENV, ...(own ? JSON.parse(own) : {}) })).filter(
           (entry): entry is [string, string] => entry[1] !== undefined,
         ),
+      )
+      const [command = '', ...args] = this.#options.guard(
+        withOwnBrowserProfile(
+          withoutBrowserSandbox(server.command),
+          server.command.some(isChromeDevtools) && chromeChosenInSettings(env),
+        ),
+        [folder, ...server.folders],
       )
       const transport = new StdioClientTransport({ command, args, env, cwd: folder, stderr: 'pipe' })
       live.stderr = ''
@@ -1003,9 +1007,124 @@ function short(error: unknown, said = ''): string {
  */
 const BROWSER_ENV = { PLAYWRIGHT_MCP_SANDBOX: 'false' }
 
+/**
+ * The program of chrome-devtools-mcp: `chrome-devtools-mcp@latest`, a path into its package, its bin file or the shim of
+ * npm on Windows (`chrome-devtools-mcp.cmd`), never a wrapper with a similar name.
+ */
+const isChromeDevtools = (part: string) =>
+  /(^|[/\\])chrome-devtools-mcp(@[^/\\]*)?(\.(cmd|exe|ps1|js|mjs|cjs))?([/\\]|$)/i.test(part)
+
 /** chrome-devtools-mcp takes it as a flag for Chrome. */
 export function withoutBrowserSandbox(command: string[]): string[] {
-  if (!command.some((part) => part.includes('chrome-devtools-mcp'))) return command
+  if (!command.some(isChromeDevtools)) return command
   if (command.some((part) => part.includes('--no-sandbox'))) return command
   return [...command, '--chromeArg=--no-sandbox']
+}
+
+/**
+ * The flags of chrome-devtools-mcp that say which Chrome it uses: a profile of the user's choice, a Chrome that runs
+ * already, a file with its settings, or `--isolated` itself. With one of them, the user chose, and it stays as it is.
+ */
+const CHOSEN_CHROME =
+  /^(--isolated|--no-isolated|--user-?data-?dir|--browser-?url|-u|--ws-?endpoint|-w|--auto-?connect|--config)(=|$)/i
+
+/** The same in its file of settings, where `isolated: false` is a choice too. */
+const CHOSEN_IN_SETTINGS = ['userDataDir', 'browserUrl', 'u', 'wsEndpoint', 'w', 'autoConnect']
+
+/**
+ * Whether the file of settings that chrome-devtools-mcp finds by itself, with the environment it runs in, chooses its
+ * Chrome, like a profile or a Chrome that runs already, which `--isolated` must not meet: it would not start
+ * ("Arguments userDataDir and isolated are mutually exclusive"). Found as chrome-devtools-mcp 1.16 finds it:
+ * `$PLUGIN_DATA/cd4a.config.json`, else `%LOCALAPPDATA%\Google\cd4a\config.json` on Windows or
+ * `$XDG_CONFIG_HOME/cd4a/config.json` elsewhere, else `~/.config/cd4a/config.json`; the first that is there counts. Only
+ * those keys are looked at, and nothing of it is kept.
+ */
+export function chromeChosenInSettings(
+  env: Record<string, string | undefined>,
+  platform: NodeJS.Platform = process.platform,
+  home: string = platform === 'win32' ? homedir() : env.HOME || homedir(),
+): boolean {
+  if (env.CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY) return false
+  const global =
+    platform === 'win32' && env.LOCALAPPDATA
+      ? join(env.LOCALAPPDATA, 'Google', 'cd4a', 'config.json')
+      : platform !== 'win32' && env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME)
+        ? join(env.XDG_CONFIG_HOME, 'cd4a', 'config.json')
+        : join(home, '.config', 'cd4a', 'config.json')
+  const places = [...(env.PLUGIN_DATA ? [join(env.PLUGIN_DATA, 'cd4a.config.json')] : []), global]
+  // Each place on its own, like chrome-devtools-mcp: one that cannot be looked into, like a ~/.config of sudo, is no file
+  // there, and the next place still counts.
+  const isFile = (place: string) => {
+    try {
+      return statSync(place, { throwIfNoEntry: false })?.isFile() === true
+    } catch {
+      return false
+    }
+  }
+  const file = places.find(isFile)
+  if (!file) return false
+  // An agent may write where it lies, like a pipe that takes its place after the look above: what is then no small file,
+  // read without waiting, counts as chosen, and the command stays as it is. A link is followed, as chrome-devtools-mcp
+  // follows it, like the links that tools for dotfiles make.
+  const text = smallFileOf(file)
+  if (text === null) return true
+  try {
+    const settings: unknown = JSON.parse(text.replace(/^\uFEFF/, ''))
+    if (typeof settings !== 'object' || settings === null) return true
+    const chosen = settings as Record<string, unknown>
+    // As chrome-devtools-mcp counts it: every value but none and false, also "" and null.
+    const given = (value: unknown) => value !== undefined && value !== false
+    return 'isolated' in chosen || CHOSEN_IN_SETTINGS.some((key) => given(chosen[key]))
+  } catch {
+    // A file that it cannot read stops it anyway, with its own words; nothing is added to that.
+    return true
+  }
+}
+
+/** The most that a file of settings may have: one that is larger is not read. */
+const SETTINGS_BYTES = 64 * 1024
+
+/**
+ * The text of a small file, `null` for anything else: never from a pipe or a device, which could hold the engine up for
+ * ever, and never more than `SETTINGS_BYTES`. A link is followed on every system, to a file that passes the same checks:
+ * what is read decides only whether `--isolated` is added, and nothing of it is kept or shown.
+ */
+export function smallFileOf(path: string): string | null {
+  let fd: number
+  try {
+    // Without waiting for a pipe that nothing writes to. Windows has no such flag, and no pipes in a folder.
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+  } catch {
+    return null
+  }
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.size > SETTINGS_BYTES) return null
+    const size = stat.size
+    const bytes = Buffer.alloc(size)
+    let read = 0
+    while (read < size) {
+      const count = readSync(fd, bytes, read, size - read, read)
+      if (count === 0) break
+      read += count
+    }
+    return bytes.subarray(0, read).toString('utf8')
+  } catch {
+    return null
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/**
+ * chrome-devtools-mcp keeps one profile of Chrome for every copy of it on this computer, and a second one that starts
+ * fails at once with "The browser is already running for …/chrome-devtools-mcp/chrome-profile", like beside the agents
+ * of another app. The one that the hub starts gets a profile of its own with `--isolated`, made for it and removed when
+ * its Chrome ends, unless the user chose which Chrome it uses, in its command or in its file of settings (`chosen`).
+ */
+export function withOwnBrowserProfile(command: string[], chosen = false): string[] {
+  const at = command.findIndex(isChromeDevtools)
+  if (at === -1 || chosen) return command
+  if (command.slice(at + 1).some((part) => CHOSEN_CHROME.test(part))) return command
+  return [...command, '--isolated']
 }

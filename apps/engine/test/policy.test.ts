@@ -240,8 +240,9 @@ test('scripts are opened and read', () => {
   expect(concernOf('./go.sh', cwd)).toMatchObject({ category: 'deploy' })
   expect(concernOf('npm run build', cwd)).toBeNull()
   expect(concernOf('npm run missing', cwd)).toBeNull()
+  // A loop goes deeper than Vecdo reads: asked, never let through, as the re-review of cc88d93 asked.
   writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { loop: 'npm run loop' } }))
-  expect(concernOf('npm run loop', cwd)).toBeNull()
+  expect(concernOf('npm run loop', cwd)).toMatchObject({ category: 'data' })
 })
 
 test('a command is judged in the folder it runs in', () => {
@@ -313,6 +314,18 @@ test('the shell reader keeps quoted text together and finds nested calls', () =>
     { words: ['last'] },
   ])
   expect(callsIn(`broken "quote && git push`)).toHaveLength(1) // does not hang or throw
+  // The files of < and > come after the words of the program, wherever they stand, and files alone are read by cat.
+  const words = (text: string, dialect?: 'sh' | 'powershell' | 'cmd') => callsIn(text, dialect).map((c) => c.words)
+  expect(words('2>/dev/null git push -f')).toEqual([['git', 'push', '-f', '/dev/null']])
+  expect(words('X=1 < in.txt sudo > out.txt sort -u')).toEqual([['X=1', 'sudo', 'sort', '-u', 'in.txt', 'out.txt']])
+  expect(words('echo "$(< ~/.npmrc)"')).toEqual([
+    ['cat', '~/.npmrc'],
+    ['echo', '$(< ~/.npmrc)'],
+  ])
+  expect(words('< notes.txt')).toEqual([['cat', 'notes.txt']])
+  expect(words('> empty.txt')).toEqual([['empty.txt']])
+  expect(words('>nul 2>&1 git push -f', 'cmd')).toEqual([['git', 'push', '-f', 'nul']])
+  expect(words('2>$null git push -f 2>&1', 'powershell')).toEqual([['git', 'push', '-f', '$null']])
 })
 
 test('commands are shown without what every command has in front', () => {

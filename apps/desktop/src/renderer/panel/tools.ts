@@ -43,6 +43,50 @@ export function toggleTool(panel: PanelState, tool: Tool): PanelState {
   return panel.open && panel.shown === tool ? { ...panel, open: false } : showTool(panel, tool)
 }
 
+/** The tool that the panel shows: Tasks only in a main chat, elsewhere the first other tool in its place. */
+export function shownToolOf(panel: PanelState, hasTasks: boolean): Tool {
+  if (panel.shown !== 'tasks' || hasTasks) return panel.shown
+  return panel.tools.find((tool) => tool !== 'tasks') ?? 'new'
+}
+
+/**
+ * The task whose browser the user sees in the panel now, `null` for none: the panel is open on Browser, and no page of
+ * the chat is in its place. What an agent does in another browser, or in this one while it is hidden, leaves a dot.
+ */
+export function watchedBrowserOf(
+  task: string | null,
+  panel: PanelState,
+  { pageShown, hasTasks }: { pageShown: boolean; hasTasks: boolean },
+): string | null {
+  return task !== null && panel.open && !pageShown && shownToolOf(panel, hasTasks) === 'browser' ? task : null
+}
+
+/**
+ * The tabs of the panel of a task. When an agent used the browser of the task while the user did not see it, the tab
+ * Browser is there with its dot, also when it was not open; it never becomes the tab shown by itself.
+ */
+export const withBrowsed = (tools: Tool[], browsed: boolean): Tool[] =>
+  browsed && !tools.includes('browser') ? [...tools, 'browser'] : tools
+
+/** Where the keys are when Esc is pressed while the panel is over the whole window. */
+export interface EscapeAt {
+  /** The terminal has the keys, whose programs use Esc, like vim. */
+  terminal: boolean
+  /** A field has them, like the address of the browser, where Esc puts back what was there. */
+  field: boolean
+  /** A menu or a dialog is open, which Esc closes first. */
+  over: boolean
+  /** Something took the key already. */
+  taken: boolean
+}
+
+/**
+ * Whether Esc takes the panel from the whole window back beside the chat, as the owner chose on 2026-12-10 (1A). Not
+ * while Esc means something where the keys are; ⇧⌘↩ and Back to the chat always do it.
+ */
+export const escapeLeavesWhole = ({ terminal, field, over, taken }: EscapeAt): boolean =>
+  !terminal && !field && !over && !taken
+
 /** How wide the panel is while it shows the browser: wide enough for a page, and the chat keeps its room. */
 export const browserWidth = (window: number) => Math.round(Math.min(760, Math.max(440, window * 0.42)))
 

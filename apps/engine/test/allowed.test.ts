@@ -152,6 +152,20 @@ test('after a few answers that allowed the same, "Always" is suggested', async (
   expect((await shop.say('run gh pr comment 4 --body "Done"')).asked).toBeNull()
 })
 
+test('ask_user tells the agent when Vecdo answered for the user, so that it does not say the user chose it', async () => {
+  const { client, task } = await setup({ minuteMs: 100 })
+  const shop = await task()
+  await client.request('settings.set', { answerAfter: 1 })
+  const options = [{ label: 'Sheet (Recommended)' }, { label: 'Page' }]
+  const answered = await shop.say(`tool ask_user ${JSON.stringify({ question: 'Which form?', options })}`)
+  expect(answered.text).toBe(
+    'Nobody answered in time, so Vecdo went on with the option you recommended: Sheet (Recommended)',
+  )
+  await client.request('settings.set', { answerAfter: null })
+  const mine = await shop.say(`tool ask_user ${JSON.stringify({ question: 'Which form?', options })}`, 'Page')
+  expect(mine.text).toBe('The user answered: Page')
+})
+
 test('a question that waits too long is answered with what the agent recommends, when the user wants that', async () => {
   const { client, task } = await setup({ minuteMs: 100 })
   const shop = await task()

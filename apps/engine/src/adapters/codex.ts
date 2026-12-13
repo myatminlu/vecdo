@@ -1,7 +1,6 @@
-import { execFile } from 'node:child_process'
-import { copyFileSync, globSync, mkdirSync, readFileSync } from 'node:fs'
+import { globSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, relative } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
@@ -30,11 +29,14 @@ import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { builtinSkills } from '../instructions.ts'
-import { inPowerShell } from '../platform.ts'
+import { copyOwn, makeOwnFolder, readItself } from '../own-files.ts'
+import { isInside } from '../platform.ts'
+import { execFile } from '../processes.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
 import { skillsOf } from '../skills.ts'
 import { onlyReads, textsOf } from './servers.ts'
+import { skillOfFile, skillRoots } from './skill-use.ts'
 import { TextBlocks } from './text.ts'
 
 /**
@@ -158,8 +160,8 @@ export class CodexAdapter implements AgentAdapter {
     }
   }
 
-  async login(account: Account): Promise<void> {
-    await runLogin([...this.#cli(), 'login'], env(account))
+  async login(account: Account, signal?: AbortSignal): Promise<void> {
+    await runLogin([...this.#cli(), 'login'], env(account), signal)
   }
 
   /** The skills of the login. Those that Codex brings itself, in `.system`, every login has. */
@@ -205,8 +207,10 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   /** The installer of OpenAI, which puts codex.exe in %LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin, on Windows. Elsewhere its page says how. */
-  installer() {
-    return process.platform === 'win32' ? inPowerShell('irm https://chatgpt.com/codex/install.ps1 | iex') : null
+  installScript() {
+    if (process.platform !== 'win32') return null
+    // Its address leads to releases.openai.com.
+    return { address: 'https://chatgpt.com/codex/install.ps1', hosts: ['chatgpt.com', 'releases.openai.com'] }
   }
 
   detect() {
@@ -215,6 +219,11 @@ export class CodexAdapter implements AgentAdapter {
 
   useCli(path: string | null): void {
     this.#chosen = path
+  }
+
+  /** What would start programs later in the user's own Codex, in the folder of its first login (`CODEX_SETTINGS`). */
+  userSettings(): string[] {
+    return codexSettings({ home: null })
   }
 
   moveSessions(from: Account, to: Account, sessionIds: string[]): void {
@@ -356,11 +365,9 @@ const directSetting = ({ name, url }: DirectServer) =>
  */
 function withoutOwnServers(account: Account, direct: DirectServer[]): string[] {
   let settings = ''
-  try {
-    settings = readFileSync(join(codexHome(account), 'config.toml'), 'utf8')
-  } catch {
-    return [] // no settings of its own
-  }
+  // The settings of the user may be a link, but never a pipe, which would keep the engine waiting.
+  settings = readItself(join(codexHome(account), 'config.toml'), { follow: true })?.toString('utf8') ?? ''
+  if (!settings) return [] // no settings of its own
   const names = [...settings.matchAll(/^\s*\[mcp_servers\.([\w-]+)\]/gm)].flatMap(([, name]) => (name ? [name] : []))
   const own = new Set([HUB_NAME, ...direct.map(({ name }) => name)])
   return [...new Set(names)].filter((name) => !own.has(name)).map((name) => `mcp_servers.${name}.enabled=false`)
@@ -387,7 +394,9 @@ async function* follow(
 ): AsyncGenerator<AgentEvent> {
   const sessionId = input.session ? bringSession(input.session, input.account) : null
   const server = start()
-  const parse = codexParser(input.cwd)
+  // Codex reads skills from its own folders as well, and those of the user and of the repository.
+  const own = [join(codexHome(input.account), 'skills'), join(codexHome(input.account), 'skills', '.system')]
+  const parse = codexParser(input.cwd, skillRoots(input, [...own, join(homedir(), '.agents', 'skills')]))
   const tokens = new CodexTokens()
   /** What the conversation had cost before this run, as Codex estimates it. A new one has cost nothing. */
   let before: Promise<number | null> = Promise.resolve(sessionId ? null : 0)
@@ -677,7 +686,8 @@ async function answerRequest(
       const about = typeof params.reason === 'string' ? params.reason : null
       // Codex runs its commands in PowerShell on Windows.
       const shell = process.platform === 'win32' ? 'powershell' : 'sh'
-      const permission = await permit(params.command ?? '', params.cwd ?? undefined, about, shell)
+      const tool = typeof params.itemId === 'string' ? params.itemId : undefined
+      const permission = await permit(params.command ?? '', params.cwd ?? undefined, about, shell, tool)
       if (permission.allowed) return { decision: 'accept' }
       steer(permission.message) // the answer itself has no place for the reason
       return { decision: 'decline' }
@@ -742,8 +752,12 @@ function periodOf(minutes: number | null): LimitWindow['period'] {
 }
 
 /** Translates the notifications of `codex app-server`. */
-export function codexParser(cwd: string): (message: Json) => AgentEvent[] {
+export function codexParser(cwd: string, skillFolders: string[] = []): (message: Json) => AgentEvent[] {
   const blocks = new TextBlocks()
+  /** Commands that only read the SKILL.md of skills, which show as those skills instead, and what they end. */
+  const skillReads = new Map<string, { ends: boolean }>()
+  /** The skills of this run so far. Codex reads a long SKILL.md in parts, which is one use of it. */
+  const skillsUsed = new Set<string>()
   return ({ method, params }) => {
     switch (method) {
       case 'item/agentMessage/delta':
@@ -751,11 +765,26 @@ export function codexParser(cwd: string): (message: Json) => AgentEvent[] {
       case 'item/started': {
         if (params.item.type === 'agentMessage') blocks.start()
         const tool = describeItem(params.item, cwd)
-        return tool ? [{ type: 'tool.started', id: params.item.id, ...tool }] : []
+        if (!tool) return []
+        // Codex has no tool for skills: it reads the SKILL.md of one, which the chat shows on a line of its own, ended by
+        // the end of the command.
+        const { id } = params.item
+        const { skills, only } = skillsRead(params.item, skillFolders, cwd)
+        const fresh = skills.filter((name) => !skillsUsed.has(name))
+        for (const name of fresh) skillsUsed.add(name)
+        const used = fresh.map((name): AgentEvent => ({ type: 'skill.used', id, name }))
+        if (only) {
+          skillReads.set(id, { ends: fresh.length > 0 })
+          return used
+        }
+        return [...used, { type: 'tool.started', id, ...tool }]
       }
-      case 'item/completed':
-        if (!describeItem(params.item, cwd)) return []
+      case 'item/completed': {
+        const read = skillReads.get(params.item.id)
+        skillReads.delete(params.item.id)
+        if (!describeItem(params.item, cwd) || read?.ends === false) return []
         return [{ type: 'tool.finished', id: params.item.id, ok: !['failed', 'declined'].includes(params.item.status) }]
+      }
       case 'thread/tokenUsage/updated': {
         // "last" is the request that was just made, so it is what the window holds now. "total" counts every request.
         const { last, modelContextWindow } = params.tokenUsage ?? {}
@@ -783,6 +812,23 @@ function failureReason(error: Json): Extract<AgentEvent, { type: 'turn.failed' }
   return details?.httpStatusCode === 401 ? 'auth' : 'other'
 }
 
+/**
+ * The skills whose SKILL.md a command reads, as Codex itself parses it (`commandActions`, 0.174.0), and whether that is
+ * all the command does. A skill in the workspace, which the agent may be writing, keeps its command in sight as well.
+ */
+function skillsRead(item: Json, folders: string[], cwd: string): { skills: string[]; only: boolean } {
+  if (item.type !== 'commandExecution' || !Array.isArray(item.commandActions)) return { skills: [], only: false }
+  const actions: Json[] = item.commandActions
+  const where = item.cwd ?? cwd
+  const of = (action: Json) =>
+    action?.type === 'read' && typeof action.path === 'string' ? skillOfFile(action.path, folders, where) : null
+  const skills = [...new Set(actions.map(of).filter((name): name is string => name !== null))]
+  const outside = actions.every(
+    (action) => typeof action?.path !== 'string' || !isInside(resolve(cwd), resolve(where, action.path)),
+  )
+  return { skills, only: skills.length > 0 && outside && actions.every((action) => of(action) !== null) }
+}
+
 /** Nothing for items that are not tools, like messages and reasoning. */
 function describeItem(item: Json, cwd: string): { kind: ToolKind; title: string } | null {
   switch (item.type) {
@@ -802,7 +848,7 @@ function env(account: Account): Record<string, string | undefined> {
   return cleanEnv(account.home ? { CODEX_HOME: account.home } : {})
 }
 
-function codexHome(account: Account): string {
+function codexHome(account: Pick<Account, 'home'>): string {
   return account.home ?? join(homedir(), '.codex')
 }
 
@@ -811,9 +857,10 @@ const defaultLogins = () => ['auth.json', '.credentials.json'].map((name) => joi
 
 /**
  * What would make Codex start programs or follow instructions later, outside the guard: its settings with their
- * servers, hooks and rules, its instructions, memories, skills and plugins, the parts of its app that start programs,
- * and the program itself, which it installs in this folder. The first login of a computer shares the folder with the
- * user's own Codex. Codex itself writes none of it during a turn.
+ * servers, hooks and rules, the variables of its `.env`, which Codex sets for itself and for every program it starts,
+ * like `PATH` or `NODE_OPTIONS`, its instructions, memories, skills and plugins, the parts of its app that start
+ * programs, and the program itself, which it installs in this folder. The first login of a computer shares the folder
+ * with the user's own Codex. Codex itself writes none of it during a turn.
  */
 const CODEX_SETTINGS = [
   ...[
@@ -821,6 +868,7 @@ const CODEX_SETTINGS = [
     'managed_config.toml',
     'requirements.toml',
     'hooks.json',
+    '.env',
     'rules',
     'AGENTS.md',
     'AGENTS.override.md',
@@ -829,7 +877,7 @@ const CODEX_SETTINGS = [
   ...['browser', 'chrome-native-hosts*', 'app-server-daemon', 'code-review-plugin', 'vendor_imports'],
 ]
 
-const codexSettings = (account: Account) => CODEX_SETTINGS.map((name) => join(codexHome(account), name))
+const codexSettings = (account: Pick<Account, 'home'>) => CODEX_SETTINGS.map((name) => join(codexHome(account), name))
 
 /**
  * Codex keeps a conversation in one file below the folder of the account. When another account continues it, that
@@ -844,9 +892,16 @@ function bringSession({ id, account: from }: { id: string; account: Account }, t
   const source = find(from)
   if (!source) return null
   if (codexHome(from) !== codexHome(to)) {
-    const copy = join(codexHome(to), 'sessions', source.file)
-    mkdirSync(dirname(copy), { recursive: true, mode: 0o700 })
-    copyFileSync(join(source.root, source.file), copy)
+    // Both folders are open to the agents of their accounts: only the file itself, never what a link in its place or on
+    // the way leads to, like the key of the engine, never into what one leads to, and never waiting for a pipe.
+    const [fromRoot, toRoot] = [codexHome(from), codexHome(to)]
+    const copy = join(toRoot, 'sessions', source.file)
+    mkdirSync(toRoot, { recursive: true, mode: 0o700 }) // the folder of the account, which Vecdo made
+    if (!makeOwnFolder(dirname(copy), toRoot)) return null
+    if (!copyOwn(join(source.root, source.file), copy, { limit: SESSION_LIMIT, fromRoot, toRoot })) return null
   }
   return id
 }
+
+/** The biggest conversation that another account takes over: one that big has never been. */
+const SESSION_LIMIT = 1024 * 1024 * 1024

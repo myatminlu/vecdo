@@ -1,6 +1,7 @@
-import { type ChildProcess, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { type Account, type ChatEvent, CONTINUE, type Params, percentLeft, type Turn } from '@vecdo/protocol'
+import { systemProgram, windowsPowerShell } from './platform.ts'
+import { type ChildProcess, spawn } from './processes.ts'
 import type { Store } from './store.ts'
 import { windowsHelper } from './windows-helper.ts'
 
@@ -153,7 +154,7 @@ export class GoingOn {
       turns.length - 1 - turns.findLastIndex((other) => other.status !== 'interrupted' || !this.#byVecdo(other))
     if (cutOff >= RESTARTS) {
       const text = `The task was cut off ${cutOff} times in a row after it went on by itself, so it waits for you now.`
-      if (this.#store.readTurn(turn.id).at(-1)?.type !== 'notice') this.#store.append(turn, { type: 'notice', text })
+      this.#waitsForYou(turn, text)
       return
     }
     this.#goOn(turn)
@@ -175,8 +176,14 @@ export class GoingOn {
     } catch (error) {
       console.error(`Vecdo could not go on in ${chatId}`, error)
       const text = `Vecdo could not go on by itself: ${error instanceof Error ? error.message : String(error)}`
-      if (this.#store.readTurn(turn.id).at(-1)?.type !== 'notice') this.#store.append(turn, { type: 'notice', text })
+      this.#waitsForYou(turn, text)
     }
+  }
+
+  /** Says once that the task waits for the user, who has to go on with it: the chat shows it open, never folded. */
+  #waitsForYou(turn: Turn, text: string): void {
+    if (this.#store.readTurn(turn.id).at(-1)?.type === 'notice') return
+    this.#store.append(turn, { type: 'notice', text, needsYou: true })
   }
 }
 
@@ -204,11 +211,11 @@ export function systemAwake(wanted: () => boolean): Awake {
       ? ['/usr/bin/caffeinate', '-i', '-s', '-w', String(process.pid)]
       : process.platform === 'linux'
         ? [
-            'systemd-inhibit',
+            systemProgram('systemd-inhibit'),
             '--what=idle:sleep',
             '--who=Vecdo',
             '--why=Agents work',
-            'tail',
+            systemProgram('tail'),
             `--pid=${process.pid}`,
             '-f',
             '/dev/null',
@@ -256,7 +263,7 @@ export function systemAwake(wanted: () => boolean): Awake {
 function awakeOnWindows(): string[] {
   const helper = windowsHelper()
   if (helper) return [helper, 'awake']
-  return ['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand', awakePowerShell(process.pid)]
+  return [windowsPowerShell(), '-NoProfile', '-NonInteractive', '-EncodedCommand', awakePowerShell(process.pid)]
 }
 
 /** The PowerShell for `awakeOnWindows`, encoded, so that no quotes are in the way. */

@@ -1,4 +1,4 @@
-import type { Located } from '@vecdo/protocol'
+import type { ArtifactKind, Located } from '@vecdo/protocol'
 import { createContext, useContext, useEffect, useReducer } from 'react'
 import { bridge } from '../engine.ts'
 import type { TaskFile } from '../panel/files.ts'
@@ -64,6 +64,10 @@ export interface ChatLinks {
   onOpenFile?: ((file: TaskFile) => void) | undefined
   /** Shows a folder of the task among its files. */
   onShowFolder?: ((place: PlaceInTask) => void) | undefined
+  /** Reads a file that the chat keeps, like one that an agent handed over, for the viewer. */
+  read?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
+  /** Opens a page that an agent showed beside the chat. */
+  onArtifact?: ((artifact: { name: string; title: string; kind: ArtifactKind }) => void) | undefined
 }
 
 /** Where a path of the chat is, as the engine said: `null` when it is not there, `undefined` while it looks. */

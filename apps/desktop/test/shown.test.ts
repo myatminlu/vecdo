@@ -1,0 +1,308 @@
+import type { Attachment, ChatEvent, Decision, DecisionOption } from '@vecdo/protocol'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { beforeEach, expect, test } from 'vitest'
+import type { Member } from '../src/renderer/shell/lead.ts'
+import { DecisionCard } from '../src/renderer/task/DecisionCard.tsx'
+import { familyLines, withFamily } from '../src/renderer/task/family.ts'
+import { keptLetters, pictureOf, ShownFiles } from '../src/renderer/task/ShownFiles.tsx'
+import { alsoShown, choicePictures, pickedPicture, type Shown, shownBefore } from '../src/renderer/task/shown.ts'
+
+// What agents showed comes where the user decides, as the owner chose on 2026-12-10 (1a 2a 3a 4a): in the main chat with
+// the lines of its tasks, in the card of a question, on the choices that have a picture, and in the Decision Box.
+
+// The storage of this computer, where cards keep what was typed in them.
+beforeEach(() => {
+  const kept = new Map<string, string>()
+  globalThis.localStorage = {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => void kept.set(key, value),
+  } as Storage
+})
+
+const file = (name: string, mediaType = 'image/png', size = 100): Attachment => ({
+  id: crypto.randomUUID(),
+  name,
+  mediaType,
+  size,
+})
+const shown = (name: string, title: string | null, from: string | null = `/work/${name}`): Shown => ({
+  file: file(name, /\.pdf$/.test(name) ? 'application/pdf' : /\.html$/.test(name) ? 'text/html' : 'image/png'),
+  title,
+  from,
+})
+const event = (seq: number, at: number, turnId: string, body: Record<string, unknown>) =>
+  ({ chatId: 'c', seq, at, turnId, event: body }) as unknown as ChatEvent
+const fileShown = ({ file: attached, title, from }: Shown) => ({ type: 'file.shown', file: attached, title, from })
+
+const member: Member = {
+  number: 6,
+  task: {
+    workspace: { id: 'w6', name: 'Order form screens' },
+    chat: { id: 'c6', title: 'Order form screens' },
+  } as unknown as Member['task'],
+}
+
+const decision = (fields: Partial<Decision>): Decision => ({
+  ...{ id: crypto.randomUUID(), chatId: 'c6', turnId: 't1', accountId: 'a', category: 'question' },
+  ...{ title: 'Which form should take the payments?', detail: null, about: null, options: [], multiple: false },
+  ...{ status: 'waiting', answer: null, createdAt: 1_000, answeredAt: null, byVecdo: false, byDecider: false },
+  ...{ deciding: false, trash: null, also: [] },
+  ...fields,
+})
+
+const sheet = shown('sheet.png', '1 Sheet — a form that slides up')
+const page = shown('page.png', '2 Page — two columns on a desktop')
+const tab = shown('tab.png', '3 ငွေ tab ထဲမှာ တန်း — ဖုန်း 390')
+const flows = shown('flows.pdf', 'The flows')
+
+test('a question shows what its turn showed before it asked, in order, not of other turns or later', () => {
+  const asked = decision({ id: 'd' })
+  const events = [
+    event(1, 100, 't0', fileShown(shown('old.png', 'Before'))),
+    event(2, 200, 't1', { type: 'turn.started', text: 'Draw the payment form three ways' }),
+    event(3, 300, 't1', fileShown(sheet)),
+    event(4, 400, 't1', { type: 'tool.started', id: 'x', kind: 'read', title: 'Read form.tsx' }),
+    event(5, 500, 't1', fileShown(page)),
+    event(6, 900, 't1', fileShown(flows)),
+    event(7, 1_000, 't1', { type: 'decision.asked', decisionId: 'd', title: 'Which form?' }),
+    // In the same millisecond as the question, but after it.
+    event(8, 1_000, 't1', fileShown(tab)),
+  ]
+  const names = (shownFiles: Shown[]) => shownFiles.map(({ file: one }) => one.name)
+  expect(names(shownBefore(events, asked))).toEqual(['sheet.png', 'page.png', 'flows.pdf'])
+  // Before the event that asked it has come, by time.
+  expect(names(shownBefore(events.slice(0, 6), asked))).toEqual(['sheet.png', 'page.png', 'flows.pdf'])
+  expect(shownBefore([], asked)).toEqual([])
+})
+
+test('in the main chat, what a task showed in a turn is one line, with its workspace for Show in Finder', () => {
+  const events = [
+    event(1, 100, 't1', { type: 'turn.started', text: 'Draw the payment form three ways' }),
+    event(2, 200, 't1', fileShown(sheet)),
+    event(3, 210, 't1', fileShown(page)),
+    event(4, 220, 't1', { type: 'artifact', name: 'flows', title: 'The flows', kind: 'html' }),
+    event(5, 230, 't1', fileShown(tab)),
+    event(6, 300, 't1', { type: 'turn.finished' }),
+    event(7, 400, 't2', { type: 'turn.started', text: 'And the PDF' }),
+    event(8, 410, 't2', fileShown(flows)),
+  ]
+  const lines = familyLines(member, events, new Map())
+  expect(lines.map((line) => [line.kind, line.at, line.kind === 'files' ? line.files.length : null])).toEqual([
+    ['files', 200, 2],
+    ['artifact', 220, null],
+    // After another line, a new line of files.
+    ['files', 230, 1],
+    ['to', 400, null],
+    ['files', 410, 1],
+  ])
+  const [first] = lines
+  expect(first).toMatchObject({ member: 6, title: 'Order form screens', workspaceId: 'w6' })
+  expect(first?.kind === 'files' && first.files[0]).toEqual(sheet)
+})
+
+test('a line of a task keeps its key while other tasks add lines, so its open viewer stays open', () => {
+  const other: Member = {
+    number: 5,
+    task: { workspace: { id: 'w5', name: 'Product photos' }, chat: { id: 'c5', title: 'Product photos' } },
+  } as unknown as Member
+  const six = [
+    event(1, 100, 't1', { type: 'turn.started', text: 'Draw the payment form' }),
+    event(2, 200, 't1', fileShown(sheet)),
+  ]
+  const keysOf = (five: ChatEvent[]) => {
+    const lines = [...familyLines(other, five, new Map()), ...familyLines(member, six, new Map())]
+    return withFamily([], [], lines, []).flatMap((block) => (block.type === 'member' ? [block.key] : []))
+  }
+  const before = keysOf([event(1, 50, 'u1', { type: 'turn.started', text: 'Take the photos' })])
+  const after = keysOf([
+    event(1, 50, 'u1', { type: 'turn.started', text: 'Take the photos' }),
+    event(2, 300, 'u1', { type: 'text.delta', text: 'The photos are done.' }),
+    event(3, 310, 'u1', { type: 'turn.finished' }),
+  ])
+  expect(before).toEqual(['member:6:2'])
+  expect(after).toEqual(['member:6:2', 'member:5:3'])
+})
+
+test('a picture shown long after the others of its turn starts a line of its own at the end', () => {
+  const fixed = shown('fixed.png', 'After the fix')
+  const events = [
+    event(1, 100, 't1', { type: 'turn.started', text: 'Fix the form' }),
+    event(2, 200, 't1', fileShown(sheet)),
+    event(3, 20_000, 't1', { type: 'tool.started', id: 'x', kind: 'edit', title: 'Edit form.tsx' }),
+    // Within a minute of the one before: the same line.
+    event(4, 50_000, 't1', fileShown(page)),
+    // Ten minutes later, after the fix: a line of its own, at its own time.
+    event(5, 650_000, 't1', fileShown(fixed)),
+  ]
+  const lines = familyLines(member, events, new Map())
+  expect(
+    lines.map((line) => [line.at, line.kind === 'files' ? line.files.map(({ file: one }) => one.name) : []]),
+  ).toEqual([
+    [200, ['sheet.png', 'page.png']],
+    [650_000, ['fixed.png']],
+  ])
+})
+
+/** Choices of ask_user: a picture on the first two. */
+const options: DecisionOption[] = [
+  {
+    label: '1 Sheet (Recommended)',
+    description: null,
+    recommended: true,
+    picture: { ...sheet.file, from: sheet.from ?? undefined },
+  },
+  { label: '2 Page', description: 'Two columns', picture: { ...page.file, from: page.from ?? undefined } },
+  { label: '3 In the money tab', description: null },
+]
+
+test('the pictures of choices are not shown twice beside them, and the Decision Box knows the picked one', () => {
+  expect(choicePictures(options).map(({ title, from }) => [title, from])).toEqual([
+    ['1 Sheet (Recommended)', '/work/sheet.png'],
+    ['2 Page', '/work/page.png'],
+  ])
+  // The same originals as the pictures of the choices go; the PDF and another picture stay.
+  expect(alsoShown([sheet, page, tab, flows], options).map(({ file: one }) => one.name)).toEqual([
+    'tab.png',
+    'flows.pdf',
+  ])
+  // Without the path of the original, the same name and size.
+  const copy = { ...sheet, from: null }
+  expect(alsoShown([copy], options)).toEqual([])
+  expect(pickedPicture({ options, answer: '2 Page' })?.file.name).toBe('page.png')
+  expect(pickedPicture({ options, answer: '3 In the money tab, 1 Sheet (Recommended)' })?.file.name).toBe('sheet.png')
+  expect(pickedPicture({ options, answer: 'Neither, a dialog' })).toBeNull()
+  expect(pickedPicture({ options, answer: null })).toBeNull()
+  const comma = [{ label: 'Sheet, small', description: null, picture: { ...sheet.file } }]
+  expect(pickedPicture({ options: comma, answer: 'Sheet, small' })?.file.name).toBe('sheet.png')
+})
+
+const drawn = (shownFiles: Shown[], fields: Partial<Decision> = {}, folded = false) =>
+  renderToStaticMarkup(
+    createElement(DecisionCard, {
+      decision: decision(fields),
+      account: 'Saya',
+      task: '6 · Order form screens',
+      position: 1,
+      count: 1,
+      onMove: () => {},
+      onAnswer: async () => true,
+      folded,
+      shown: shownFiles,
+      read: async () => ({ mediaType: 'image/png', data: '' }),
+    }),
+  )
+
+test('the card of a question shows the pictures of its turn in a row, and other files as cards', () => {
+  const html = drawn([sheet, tab, flows], {
+    options: ['1 Sheet', '3 In the money tab'].map((label) => ({ label, description: null })),
+  })
+  expect(html).toContain('Shown before it asked')
+  expect(html).toContain('1 Sheet — a form that slides up')
+  expect(html).toContain('3 ငွေ tab ထဲမှာ တန်း — ဖုန်း 390')
+  expect(html).toContain('flows.pdf')
+  expect(html).toContain('>PDF<')
+  // The pictures are read only when they come near the screen: none is in the page yet.
+  expect(html).not.toContain('<img')
+  // A permission shows none of them.
+  expect(drawn([sheet], { category: 'push', title: 'Push to GitHub?' })).not.toContain('Shown before it asked')
+})
+
+test('choices with pictures show each picture on its choice, the rest beside them; folded, no picture shows', () => {
+  const html = drawn([sheet, page, tab, flows], { options, multiple: true })
+  expect(html).toContain('aria-label="View 1 Sheet (Recommended)"')
+  expect(html).toContain('aria-label="View 2 Page"')
+  expect(html).not.toContain('aria-label="View 3 In the money tab"')
+  expect(html).toContain('aria-pressed="false"')
+  const also = html.slice(html.indexOf('Also shown'))
+  expect(also).toContain('3 ငွေ tab ထဲမှာ တန်း — ဖုန်း 390')
+  expect(also).toContain('flows.pdf')
+  expect(also).not.toContain('sheet.png')
+  expect(html).not.toContain('Shown before it asked')
+  // Folded, the line of the card has no picture: they are only in its hidden body.
+  const folded = drawn([sheet, page, tab, flows], { options, multiple: true }, true)
+  const line = folded.slice(0, folded.indexOf('hidden=""'))
+  expect(line).not.toContain('View')
+  expect(line).not.toContain('Also shown')
+})
+
+test('pictures and files of a task show as a row and as cards, each opening the viewer', () => {
+  const html = renderToStaticMarkup(
+    createElement(ShownFiles, {
+      files: [sheet, shown('receipt.html', null), shown('other.zip', 'Old build')],
+      read: async () => ({ mediaType: 'image/png', data: '' }),
+    }),
+  )
+  expect(html).toContain('aria-label="View 1 Sheet — a form that slides up"')
+  expect(html).toContain('>HTML<')
+  expect(html).toContain('receipt.html')
+  expect(html).toContain('other.zip')
+  expect(renderToStaticMarkup(createElement(ShownFiles, { files: [] }))).toBe('')
+})
+
+test('pictures are kept up to a size, not a number, and the one used least recently goes first', async () => {
+  const reads: string[] = []
+  const read = async (id: string) => {
+    reads.push(id)
+    return { mediaType: 'image/png', data: 'x'.repeat(40) }
+  }
+  // 62 letters each with "data:image/png;base64,", so two fit in 150.
+  const [a, b, c] = ['a', 'b', 'c'].map((name) => `${name}-${crypto.randomUUID()}`) as [string, string, string]
+  await pictureOf(a, read, 150)
+  await pictureOf(b, read, 150)
+  expect(keptLetters()).toBe(124)
+  await pictureOf(a, read, 150) // used again: b is now the one used least recently
+  await pictureOf(c, read, 150)
+  expect(keptLetters()).toBe(124)
+  expect(reads).toEqual([a, b, c])
+  await pictureOf(a, read, 150)
+  await pictureOf(b, read, 150) // gone, so read again
+  expect(reads).toEqual([a, b, c, b])
+})
+
+test('pictures are read two at a time, in the order they were asked for, also when one cannot be read', async () => {
+  // Like a question card with five large pictures: all of them at once could make the engine cut the window off.
+  const asked: string[] = []
+  const ends = new Map<string, (ok: boolean) => void>()
+  let reading = 0
+  let most = 0
+  const read = (id: string) => {
+    asked.push(id)
+    most = Math.max(most, ++reading)
+    return new Promise<{ mediaType: string; data: string }>((done, fail) =>
+      ends.set(id, (ok) => {
+        reading--
+        if (ok) done({ mediaType: 'image/png', data: 'x' })
+        else fail(new Error('The connection to the engine was closed'))
+      }),
+    )
+  }
+  const settle = () => new Promise((done) => setTimeout(done, 0))
+  const ids = ['a', 'b', 'c', 'd', 'e'].map((name) => `${name}-${crypto.randomUUID()}`)
+  const all = Promise.allSettled(ids.map((id) => pictureOf(id, read)))
+  await settle()
+  expect(asked).toEqual(ids.slice(0, 2))
+  ends.get(ids[0] as string)?.(false) // a read that fails gives its place to the next one too
+  await settle()
+  expect(asked).toEqual(ids.slice(0, 3))
+  ends.get(ids[1] as string)?.(true)
+  ends.get(ids[2] as string)?.(true)
+  await settle()
+  expect(asked).toEqual(ids)
+  ends.get(ids[3] as string)?.(true)
+  ends.get(ids[4] as string)?.(true)
+  expect((await all).map(({ status }) => status)).toEqual([
+    'rejected',
+    'fulfilled',
+    'fulfilled',
+    'fulfilled',
+    'fulfilled',
+  ])
+  expect(most).toBe(2)
+  // The places are free again.
+  const later = `f-${crypto.randomUUID()}`
+  const picture = pictureOf(later, read)
+  await settle()
+  ends.get(later)?.(true)
+  expect(await picture).toBe('data:image/png;base64,x')
+})

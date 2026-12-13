@@ -15,7 +15,7 @@ export interface BrowserHost {
 }
 
 const NO_APP =
-  'The browser of Vecdo is in its desktop app, which is not open now. Use the tools of chrome-devtools or a script of Playwright or Puppeteer instead, with --no-sandbox for Chrome.'
+  'The browser of Vecdo is in its desktop app, which is not open now. Use the tools of chrome-devtools or a script of Playwright or Puppeteer instead, with --no-sandbox for Chrome, and show_file for the screenshots.'
 
 interface Waiting {
   host: BrowserHost

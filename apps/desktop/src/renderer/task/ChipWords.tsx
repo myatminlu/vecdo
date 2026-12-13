@@ -1,10 +1,10 @@
 import type { Attachment, SharedFolder, TextChip } from '@vecdo/protocol'
-import { type ClipboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import iconCopy from '../assets/icon-copy.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import chipStyles from '../composer/Chip.module.css'
-import { type Chip, CLIP_TYPE, clipOf, keptFile, plainOf } from '../composer/chips.ts'
-import { partsOfNode, shortName } from '../composer/editor.ts'
+import type { Chip } from '../composer/chips.ts'
+import { shortName } from '../composer/editor.ts'
 import { bridge } from '../engine.ts'
 import { Menu } from '../parts/Menu.tsx'
 import { bytesOf, kindOfFile } from '../parts/viewer.ts'
@@ -34,7 +34,8 @@ export function named(chips: TextChip[]): { attachments: Set<string>; folders: S
 
 /**
  * Words with chips. A click on a file opens it in the viewer; on a folder, a menu shows it in Finder or copies its path.
- * Copying a selection puts the chips on the clipboard as Vecdo's composers read them, next to plain words.
+ * A copy of a selection, made by the chat (`copySelection`), puts the chips on the clipboard as Vecdo's composers read
+ * them, next to their words for other apps.
  */
 export function ChipWords({
   text,
@@ -78,22 +79,8 @@ export function ChipWords({
   }
   if (at < text.length) nodes.push(<Linked key={`w${at}`} text={text.slice(at)} />)
 
-  const copy = (event: ClipboardEvent<HTMLSpanElement>) => {
-    const selection = document.getSelection()
-    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return
-    const range = selection.getRangeAt(0)
-    const parts = partsOfNode(range.cloneContents(), false)
-    if (!parts.some((part) => typeof part !== 'string')) return
-    event.preventDefault()
-    event.clipboardData.setData(
-      'text/plain',
-      plainOf(parts, (id) => keptFile(id)?.from ?? null, bridge?.home ?? null),
-    )
-    event.clipboardData.setData(CLIP_TYPE, clipOf(parts))
-  }
-
   return (
-    <span onCopy={copy}>
+    <span>
       {nodes}
       {menu && (
         <Menu

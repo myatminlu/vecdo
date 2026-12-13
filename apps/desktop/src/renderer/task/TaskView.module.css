@@ -3,6 +3,7 @@
  * the owner chose on 2026-12-09. `--panel-width` says how wide the panel is, also while its edge is dragged.
  */
 .beside {
+  position: relative;
   flex: 1;
   display: flex;
   min-width: 0;
@@ -16,6 +17,14 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+}
+
+/*
+ * The panel over the whole window, as the owner chose on 2026-12-10 (1A): it lies over this row, and the chat stays
+ * where it was under it, unseen and out of reach of the keys, so that it is as it was when the panel goes back.
+ */
+.beside[data-whole] > .view {
+  visibility: hidden;
 }
 
 .scroll {

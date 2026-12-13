@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { EngineClient } from '@vecdo/client'
@@ -80,3 +81,21 @@ test('two clients that start the engine at the same moment both get the one that
   first.close()
   second.close()
 })
+
+test.skipIf(process.platform === 'win32')(
+  'the engine runs in its own folder, not in the folder of whoever started it, which agents may write',
+  async () => {
+    ;(await openEngine()).close()
+    const pid = String(readInfo()?.pid)
+    // As the system says: on Linux in /proc, on macOS with lsof.
+    const cwd =
+      process.platform === 'linux'
+        ? readlinkSync(`/proc/${pid}/cwd`)
+        : execFileSync('/usr/sbin/lsof', ['-a', '-p', pid, '-d', 'cwd', '-Fn'], { encoding: 'utf8' })
+            .split('\n')
+            .find((line) => line.startsWith('n'))
+            ?.slice(1)
+    // The tests run in the repository: an engine that took their folder would be elsewhere (H3).
+    expect(cwd).toBe(home)
+  },
+)

@@ -102,6 +102,29 @@
   height: 18px;
 }
 
+/* The picture of what was picked, small, before the question. */
+.picked {
+  flex: none;
+  display: block;
+}
+
+.pickedFrame {
+  display: block;
+  width: 40px;
+  height: 28px;
+  border: 1px solid var(--line-card);
+  border-radius: 5px;
+  background: var(--bg-code);
+  overflow: hidden;
+}
+
+.pickedFrame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
 .what {
   composes: ui soft cut from "../type.module.css";
   flex: 1;

@@ -1,4 +1,5 @@
 import { type Decision, PERMISSION } from '@vecdo/protocol'
+import { onMac, thisComputer } from '../where.ts'
 import { withoutFolder } from './transcript.ts'
 
 // How a decision of the engine is drawn, without React, so that tests can check it.
@@ -25,8 +26,11 @@ export function commandOf(detail: string, folder: string | null) {
   return { text, lines: lines.length, start: `${start}…`, cut: start.length < text.length }
 }
 
-/** What a permission can bring about, under what the agent wants to do, so that the user knows what they decide. */
-export const CONSEQUENCES: Partial<Record<Decision['category'], string>> = {
+/**
+ * What a permission can bring about, under what the agent wants to do, so that the user knows what they decide. `mac`:
+ * whether the computer is a Mac, which the words name.
+ */
+export const consequences = (mac: boolean): Partial<Record<Decision['category'], string>> => ({
   push: 'It goes to the server, where others can see it.',
   publish: 'People can get it, and it cannot be fully taken back.',
   deploy: 'It changes what runs somewhere else, which Vecdo cannot undo.',
@@ -34,8 +38,10 @@ export const CONSEQUENCES: Partial<Record<Decision['category'], string>> = {
   history: 'It changes the history of git, from which Vecdo undoes.',
   secret: 'The command gets a password or key from the keychain.',
   tool: 'A tool of an MCP server, which may change something.',
-  guard: 'It runs as you, without the data guard, so it can change files anywhere on this Mac.',
-}
+  guard: `It runs as you, without the data guard, so it can change files anywhere on ${thisComputer(mac)}.`,
+})
+
+export const CONSEQUENCES = consequences(onMac)
 
 /** The first line of a command, for the folded row under what the agent says it does. */
 export function firstLineOf(command: string): string {

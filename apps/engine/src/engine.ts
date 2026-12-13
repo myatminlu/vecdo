@@ -1,6 +1,5 @@
-import { execFile } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   type Account,
@@ -20,15 +19,28 @@ import { codeOf } from './code.ts'
 import { Context } from './context.ts'
 import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
-import { collectDiagnostics } from './diagnostics.ts'
+import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { type Guard, hostGuard, keepLogins, keepPrivate, keepUnreadable } from './guard.ts'
+import {
+  findPrograms,
+  type Guard,
+  hostGuard,
+  keepClosed,
+  keepData,
+  keepLogins,
+  keepPrivate,
+  keepUnreadable,
+} from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
+import { install } from './install.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
+import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
+import { systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
+import { execFile } from './processes.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
@@ -40,6 +52,7 @@ import { Store } from './store.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
 import type { Trash } from './trash.ts'
+import { sealClosed, sealPrivate } from './windows-helper.ts'
 
 import { Workspaces } from './workspaces.ts'
 
@@ -121,16 +134,78 @@ export async function startEngine(
 ): Promise<Engine> {
   // The address and the key of the engine are for the user's apps: nothing in the guard may read them. Nor the logins of
   // the accounts in their folders, like the auth.json of Codex: an agent reads only the folder of its own account.
+  // Nor what a later Vecdo keeps keys in: the key that seals its secrets in the keychain, the files with secrets before
+  // they are moved into place, and the keys of the turns of API keys. They are closed before any of them is there, so
+  // that a process that a guard of this Vecdo started, and that still runs after an update made them, cannot read them.
   const file = join(dataDir, 'engine.json')
-  keepUnreadable(file, `${file}.new`)
+  keepUnreadable(file, `${file}.new`, join(dataDir, 'seal.key'))
   // Nor Vecdo's own database, with the chats and decisions of every project.
   keepUnreadable(...['data.db', 'data.db-wal', 'data.db-shm'].map((name) => join(dataDir, name)))
-  keepPrivate(join(dataDir, 'accounts'))
+  keepPrivate(join(dataDir, 'accounts'), join(dataDir, 'private'), join(dataDir, 'turn-keys'))
+  // Nor the folders of the CLIs there that are only for their own turns, like those of Antigravity for each workspace,
+  // with the login that agy writes in one when the guard closes the keychain.
+  keepPrivate(...Object.values(adapters).flatMap((adapter) => adapter.privateFolders?.() ?? []))
   // Nor the default logins of the CLIs outside the data, like ~/.codex/auth.json: only the agents of that login.
   keepLogins(...Object.values(adapters).flatMap((adapter) => adapter.loginFiles?.() ?? []))
+  // Nothing in the guard writes in the data folder but its own folders there, nor moves it (guard.ts).
+  keepData(dataDir)
+  // Nor makes or changes what the user's own CLIs would run later, like their settings with hooks, in a turn of any
+  // account (H2).
+  keepClosed(...Object.values(adapters).flatMap((adapter) => adapter.userSettings?.() ?? []))
+  // Nor the secrets that a CLI keeps for the user in a file, like the plugin secrets of Antigravity on Windows.
+  const userSecrets = Object.values(adapters).flatMap((adapter) => adapter.userSecrets?.() ?? [])
+  keepUnreadable(...userSecrets)
+  // The git that the engine runs itself, by its whole path, found before any agent runs.
+  findPrograms()
+  // Every PowerShell that it starts, and the CLIs, checks and terminals that it starts, takes the modules of its own,
+  // also when a terminal of PowerShell 7 started Vecdo and left its modules first.
+  if (process.platform === 'win32') {
+    const modules = withoutModulesOfPowerShell7(process.env.PSModulePath)
+    if (modules === undefined) delete process.env.PSModulePath
+    else process.env.PSModulePath = modules
+  }
   const logDir = join(dataDir, 'logs')
-  mkdirSync(logDir, { recursive: true, mode: 0o700 })
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 })
+  if (!makeOwnFolder(logDir, dataDir, { heal: true })) throw new Error(`${logDir} could not be made`)
+  const accountsDir = join(dataDir, 'accounts')
+  if (!makeOwnFolder(accountsDir, dataDir)) throw new Error(`${accountsDir} could not be made`)
+  const closedSecrets = [
+    file,
+    `${file}.new`,
+    join(dataDir, 'seal.key'),
+    join(dataDir, 'private'),
+    join(dataDir, 'turn-keys'),
+    join(dataDir, 'guard'),
+  ].filter((path) => existsSync(path))
+  sealClosed(closedSecrets)
+  // Those of the user's CLIs too, which are not Vecdo's own: one that cannot be marked never keeps Vecdo from starting.
+  try {
+    sealClosed(userSecrets.filter((path) => existsSync(path)))
+  } catch (error) {
+    console.error('A file of secrets of a CLI could not be marked closed', error)
+  }
+  sealPrivate([accountsDir])
   const store = new Store(join(dataDir, 'data.db'))
+  /**
+   * The folder of a login that Vecdo keeps for the CLI's one account (`ownLoginFolder`), like that of Antigravity on
+   * Windows, which the guard keeps from the agents of every other account: `null` where the CLI keeps it itself.
+   */
+  const ownFolderOf = (account: Pick<Account, 'id' | 'family'>): string | null => {
+    if (!adapters[account.family].ownLoginFolder) return null
+    const folder = join(accountsDir, account.id)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    sealPrivate([folder])
+    return folder
+  }
+  // Also for an account that was added before its CLI kept the login there, once: it signs in again there, and is not
+  // signed in until then, so that it never looks usable and fails only in a task.
+  for (const account of store.listAccounts()) {
+    if (account.kind !== 'login' || account.home || account.removedAt) continue
+    const folder = ownFolderOf(account)
+    if (!folder) continue
+    store.moveAccount(account.id, folder)
+    if (account.info) store.saveAccountInfo(account.id, { ...account.info, signedIn: false })
+  }
   // The programs the user has chosen for the agents, now and whenever they change.
   const useClis = ({ cliPaths }: Settings) => {
     for (const family of Family.options) adapters[family].useCli?.(cliPaths[family] ?? null)
@@ -141,7 +216,11 @@ export async function startEngine(
   })
   const decisions = new Decisions(store, { minuteMs: options.minuteMs })
   // Its words follow how the user wants to be talked to, like in Burmese, from the notes made below.
-  const decider = new Decider(store, adapters, { style: () => context.style() })
+  const decider = new Decider(store, adapters, {
+    style: () => context.style(),
+    // Made below, and only asked once the engine runs.
+    pictureAt: (picture) => attachments.pathOf(picture),
+  })
   decisions.useDecider(decider)
   decider.useAnswer((id, answer) => void decisions.answer(id, answer, 'decider'))
   const backups = new Backups(join(dataDir, 'backups'))
@@ -163,7 +242,10 @@ export async function startEngine(
     })
   }
   // Adding skills, as the owner chose on 2026-12-10: into the folder for every project, with the list of npx skills.
-  const installer = new SkillInstaller({ user: userSkills, staging: join(dataDir, 'skill-staging'), store })
+  const installer = new SkillInstaller({ user: userSkills, staging: join(dataDir, 'skill-staging'), store, guard })
+  // What was copied to be looked at before the engine last ended is not used again. It never keeps the engine from
+  // starting, whatever was left there.
+  await installer.forgetStaged()
   const skills = new Skills(userSkills, {
     ...{ linkDir: join(dataDir, 'skills'), off: () => store.getSettings().skillsOff },
     others: skillSources,
@@ -177,7 +259,7 @@ export async function startEngine(
   const hub = new Hub({ store, decisions, servers: mcp })
   await hub.start()
   mcp.connectAll()
-  const attachments = new Attachments(join(dataDir, 'attachments'))
+  const attachments = new Attachments(join(dataDir, 'attachments'), guard)
   const runner = new Runner({
     attachments,
     store,
@@ -255,7 +337,7 @@ export async function startEngine(
     }
     if (adapters[account.family].hasOneLogin) {
       const other = store.listAccounts().find((a) => a.family === account.family && a.id !== account.id)
-      if (!other) return store.addAccount({ ...account, home: null })
+      if (!other) return store.addAccount({ ...account, home: ownFolderOf(account) })
       const name = FAMILY_NAMES[account.family]
       throw new RequestError('invalid', `${name} has one login for this computer, and that is "${other.label}" already`)
     }
@@ -303,7 +385,11 @@ export async function startEngine(
     const folder = join(dataDir, 'accounts', id)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const moved = { ...account, home: folder }
-    await adapter.login(moved)
+    try {
+      await adapter.login(moved)
+    } finally {
+      sealPrivate([folder])
+    }
     const info = await adapter.check(moved, null)
     if (!info.signedIn) throw new RequestError('unauthorized', `${account.label} is not signed in in its own folder`)
     // Whoever signs in is who it is from now on: the email Vecdo had for a login of the terminal may be the terminal's
@@ -316,14 +402,18 @@ export async function startEngine(
   const token = randomBytes(32).toString('base64url')
   const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
   const terminals = new Terminals(store, options.terminals)
-  // The shells of a task end before its folders go. A deleted task takes its notes and the files of its chats along.
-  workspaces.useLeaving(async (workspace, deleted) => {
-    await terminals.closeTask(workspace.id)
-    if (!deleted) return
-    attachments.forget(store.attachmentsOf(workspace.id))
-    context.forgetTask(workspace.id)
-    for (const turn of store.listTurns(workspace.id)) rmSync(join(logDir, `${turn.id}.jsonl`), { force: true })
-  })
+  // The shells of a task end before its folders go. A deleted task takes its notes and the files of its chats along,
+  // once its folders have gone.
+  workspaces.useLeaving(
+    (workspace) => terminals.closeTask(workspace.id),
+    (workspace) => {
+      attachments.forget(store.attachmentsOf(workspace.id))
+      context.forgetTask(workspace.id)
+      for (const turn of store.listTurns(workspace.id)) rmSync(join(logDir, `${turn.id}.jsonl`), { force: true })
+    },
+  )
+  // What a remove left when the engine stopped meanwhile, or a folder that could not go at once.
+  void workspaces.removeLeftovers()
   const storage = new StorageOfData(dataDir, store, workspaces, { unusedMs: options.unusedMs })
   let engine: Engine | null = null
   const parts = {
@@ -346,12 +436,18 @@ export async function startEngine(
       browser,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
+    install: (params: Params<'agent.install'>) => install(params, { adapters, dataDir }),
     service: options.service ?? noService,
     github,
     finder: new FileFinder(store, workspaces),
     // Not before the engine is there, which a client cannot ask before it has started anyway.
     quit: () => (options.quit ? options.quit() : void engine?.close()),
-    diagnostics: (client?: string) => collectDiagnostics({ store, adapters, dataDir, secrets: [token] }, client),
+    diagnostics: (ask: DiagnosticsAsk) =>
+      collectDiagnostics(
+        { store, adapters, dataDir, secrets: [token], logWritten: (turnId) => runner.logWritten(turnId) },
+        ask,
+      ),
+    diagnosticsTask: () => lastTaskOf(store),
   }
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid, code: codeOf() }
@@ -387,9 +483,14 @@ export async function startEngine(
     })
   }
 
-  // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it.
-  writeFileSync(`${file}.new`, JSON.stringify(info), { mode: 0o600 })
-  renameSync(`${file}.new`, file)
+  // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it: first as
+  // engine.json.new, which no guard lets read, also not the guard of an older Vecdo, then moved into place. Never through
+  // a link that something put there, which would write the key of the engine into a file of its choice. Only the engine
+  // that holds the database gets here, so no other engine writes it at the same moment.
+  const part = `${file}.new`
+  rmSync(part, { force: true }) // a link itself, never what it leads to
+  createOwn(part, JSON.stringify(info), 0o600, 0, () => sealClosed([part]))
+  renameOver(part, file) // tried again on Windows while something has it open for a moment
 
   engine = {
     ...info,
@@ -419,17 +520,34 @@ const noService: Service = {
   },
 }
 
-/** The browser of the user. On Windows through the shell of Windows, without cmd.exe, which would read `&` in the address. */
-async function openInBrowser(url: string): Promise<void> {
-  const [command = '', ...args] =
-    process.platform === 'darwin'
-      ? ['open', url]
-      : process.platform === 'win32'
-        ? ['rundll32', 'url.dll,FileProtocolHandler', url]
-        : ['xdg-open', url]
-  await new Promise<void>((resolve, reject) =>
-    execFile(command, args, { windowsHide: true }, (error) =>
-      error ? reject(new Error(`Open this page to sign in: ${url}`)) : resolve(),
-    ),
-  )
+/** The names of this computer, whose pages may come without https, like the sign-in of a server that runs here. */
+const THIS_COMPUTER = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+/**
+ * The browser of the user, with a sign-in page. On Windows through the shell of Windows, without cmd.exe, which would read
+ * `&` in the address. Only a page on the web, by https, or one of this computer, by http too: the address comes from
+ * outside, like from a server or from the CLI that signs in to it, and `open`, `rundll32` and `xdg-open` run outside the
+ * data guard, where a file, another scheme or `-a Terminal` would start a program. Anything else is not opened, and
+ * nothing is started for it.
+ */
+export async function openInBrowser(url: string): Promise<void> {
+  let page: URL | null = null
+  try {
+    page = new URL(url)
+  } catch {}
+  const here = page?.protocol === 'http:' && THIS_COMPUTER.has(page.hostname)
+  if (!page || (page.protocol !== 'https:' && !here)) {
+    throw new Error(`Vecdo opens only https pages and pages of this computer, so it did not open this one: ${url}`)
+  }
+  const { href } = page
+  await new Promise<void>((resolve, reject) => {
+    // The sign-in that gave the page stops with this, so the page is of no use any more.
+    const done = (error: Error | null) =>
+      error ? reject(new Error('Vecdo could not open your browser for the sign-in. Try again.')) : resolve()
+    const options = { windowsHide: true }
+    if (process.platform === 'darwin') execFile(systemProgram('open'), [href], options, done)
+    else if (process.platform === 'win32') {
+      execFile(systemProgram('rundll32.exe'), ['url.dll,FileProtocolHandler', href], options, done)
+    } else execFile(systemProgram('xdg-open'), [href], options, done)
+  })
 }

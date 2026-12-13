@@ -1,4 +1,4 @@
-import { type Located, readStatus, STATUS_FENCE } from '@vecdo/protocol'
+import { type Located, lastStatusJson, readStatus, STATUS_FENCE, type StatusSection } from '@vecdo/protocol'
 import { createContext, isValidElement, memo, type ReactNode, useContext, useMemo, useState } from 'react'
 import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -9,8 +9,10 @@ import iconFolderOpen from '../assets/icon-folder-open.svg'
 import { bridge } from '../engine.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
+import { DeliveredList } from './Delivered.tsx'
+import type { HandedOver } from './delivered.ts'
 import styles from './Markdown.module.css'
-import { bareUrl, commandIn } from './markdown.ts'
+import { bareUrl, commandIn, decodedUrl, readableUrl, wordParts } from './markdown.ts'
 import { pathOfCode, pathOfHref, pathsIn, withoutLine } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated } from './places.tsx'
 import { StatusCard, StatusComing } from './StatusCard.tsx'
@@ -19,13 +21,17 @@ import { StatusCard, StatusComing } from './StatusCard.tsx'
 // asked on 2026-12-08. It is drawn with React elements only, never as HTML, so nothing an agent writes can run in the
 // window, and pictures from the web are not loaded.
 
-/** A link to a page of the web, which opens in the browser: the window never leaves the app. */
+/**
+ * A link to a page of the web, which opens in the browser: the window never leaves the app. Its tip says where it leads,
+ * with the letters of the address, like Burmese, and not their codes, and always through `readableUrl`: a letter that
+ * does not show or that turns the words around is its codes there, however the address was written.
+ */
 export function WebLink({ url, children }: { url: string; children: ReactNode }) {
   return (
     <a
       className={styles.link}
       href={url}
-      title={url}
+      title={readableUrl(url)}
       onClick={(event) => {
         event.preventDefault()
         if (bridge) void bridge.open(url)
@@ -96,6 +102,60 @@ function rowsOf(found: Located, links: ChatLinks): MenuRow[] {
     onPick: () => void navigator.clipboard.writeText(disk),
   }
   return [...inVecdo, ...reveal, copy]
+}
+
+/** Words as they were written, with the files and folders of the task that they name as links. */
+function WithPaths({ text }: { text: string }) {
+  const nodes: ReactNode[] = []
+  let at = 0
+  for (const { at: start, path } of pathsIn(text)) {
+    if (start > at) nodes.push(text.slice(at, start))
+    nodes.push(<PathLink key={start} path={path} look="path" />)
+    at = start + path.length
+  }
+  if (at < text.length) nodes.push(text.slice(at))
+  return <>{nodes}</>
+}
+
+/**
+ * A line that an agent wrote outside the words of its answer, like a point of its status, with what can be opened in
+ * it: addresses and links of Markdown, and the files and folders of the task, also as code. Until 2026-12-10 a point was
+ * drawn as plain words, so that the path of a file or the address of a pull request in it could not be clicked.
+ */
+export function Words({ text }: { text: string }) {
+  return (
+    <>
+      {wordParts(text).map((part, index) => {
+        // The parts of a line never move.
+        const key = index
+        if (part.kind === 'words') return <WithPaths key={key} text={part.text} />
+        if (part.kind === 'address')
+          return (
+            <WebLink key={key} url={part.url}>
+              {part.url}
+            </WebLink>
+          )
+        if (part.kind === 'code') {
+          const path = pathOfCode(part.text)
+          return path ? <PathLink key={key} path={path} look="code" /> : <code key={key}>{part.text}</code>
+        }
+        if (/^https?:\/\//i.test(part.target))
+          return (
+            <WebLink key={key} url={part.target}>
+              {part.label}
+            </WebLink>
+          )
+        const path = pathOfHref(part.target)
+        return path ? (
+          <PathLink key={key} path={path} look="link">
+            {part.label}
+          </PathLink>
+        ) : (
+          `[${part.label}](${part.target})`
+        )
+      })}
+    </>
+  )
 }
 
 /** A part of Markdown with the words of a sentence, see `remarkPaths`. */
@@ -176,7 +236,7 @@ function CodeBlock({ text, language, onRun }: { text: string; language: string; 
   return (
     <div className={styles.block}>
       <pre className={styles.code}>{text}</pre>
-      <div className={styles.blockActions}>
+      <div className={styles.blockActions} data-copy="skip">
         <button type="button" className={styles.blockAction} onClick={copy}>
           {copied ? 'Copied' : 'Copy'}
         </button>
@@ -195,15 +255,6 @@ function CodeBlock({ text, language, onRun }: { text: string; language: string; 
   )
 }
 
-/** An address as it was written, without the %-codes that Markdown puts in for letters like ။. */
-function decoded(url: string): string {
-  try {
-    return decodeURI(url)
-  } catch {
-    return url
-  }
-}
-
 /** The words of a node, for a code block. */
 function textOf(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node)
@@ -212,8 +263,60 @@ function textOf(node: ReactNode): string {
   return ''
 }
 
+/** A point of a status, with what can be opened in it. */
+const words = (text: string) => <Words text={text} />
+
+/**
+ * What the agent handed over with the answer that is drawn, and the JSON of its last status, whose card ends with it:
+ * an answer has one status, and when an agent wrote more, only the last one shows the list.
+ */
+const HandedOverWith = createContext<{ handedOver: HandedOver; json: string } | null>(null)
+
+/**
+ * The card of a status, with what the agent handed over with the answer as its last group. A status without points
+ * shows no card, unless something was handed over.
+ */
+function Status({
+  status,
+  json,
+  onReply,
+}: {
+  status: StatusSection[]
+  /** The JSON of this status, as it was written. */
+  json: string
+  onReply?: ((point: string) => void) | undefined
+}) {
+  const with_ = useContext(HandedOverWith)
+  const handedOver = with_ && with_.json.trim() === json.trim() ? with_.handedOver : null
+  if (status.length === 0 && !handedOver) return null
+  return (
+    <StatusCard status={status} onReply={onReply} words={words}>
+      {handedOver && <HandedOverInCard handedOver={handedOver} />}
+    </StatusCard>
+  )
+}
+
+/** The list in the card, which opens its things with the links of the chat. */
+function HandedOverInCard({ handedOver }: { handedOver: HandedOver }) {
+  const links = useContext(Links)
+  return (
+    <DeliveredList
+      handedOver={handedOver}
+      inCard
+      read={links?.read}
+      locator={links?.locator}
+      onArtifact={links?.onArtifact}
+      onShowFolder={links?.onShowFolder}
+    />
+  )
+}
+
 /** How the parts of Markdown are drawn in the chat. */
-function componentsFor(onRun?: (command: string) => void, onReply?: (point: string) => void): Components {
+function componentsFor(
+  onRun?: (command: string) => void,
+  onReply?: (point: string) => void,
+  decideApart = false,
+): Components {
   return {
     // A block of code comes as <pre><code class="language-…">: drawn with Copy and Run.
     pre: ({ children }) => {
@@ -223,8 +326,10 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       // Where the task stands, which the agent ends its answer with: a checklist. Half written, it is not shown yet;
       // whole but not a status, it is shown as it was written.
       if (language === STATUS_FENCE) {
-        const status = readStatus(text)
-        if (status) return status.length > 0 ? <StatusCard status={status} onReply={onReply} /> : null
+        // What the user decides shows apart, in the card of what is left to them, when the chat has one for it. What
+        // the agent handed over stays here, also when the card has no other point left.
+        const status = readStatus(text)?.filter(({ kind }) => !decideApart || kind !== 'decide')
+        if (status) return <Status status={status} json={text} onReply={onReply} />
         if (!text.trimEnd().endsWith('}')) return <StatusComing />
       }
       return <CodeBlock text={text} language={language} onRun={onRun} />
@@ -242,13 +347,21 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       }
       // An address written in a sentence ends before its full stop or ။, which GitHub's Markdown keeps.
       const written = textOf(children)
-      const plain = decoded(href)
-      if (written === plain && bareUrl(plain) !== plain) {
-        const address = bareUrl(plain)
+      const plain = decodedUrl(href)
+      // The words are the address: as it is read, or written with the same codes, like `%20`, which are read in the
+      // address and stay in the words when another code in them is no letter.
+      const isAddress = written === plain || decodedUrl(written) === plain
+      if (isAddress && bareUrl(written) !== written) {
+        const address = bareUrl(written)
+        const after = written.slice(address.length)
+        // It leads where the address leads as it was written: `href` without what follows the address, as Markdown
+        // coded that. Read back from its letters, a % that is no code, which Markdown wrote as %25, was another address.
+        const coded = encodeURI(after)
+        const url = href.endsWith(coded) ? href.slice(0, -coded.length) : address
         return (
           <>
-            <WebLink url={address}>{address}</WebLink>
-            {plain.slice(address.length)}
+            <WebLink url={url}>{address}</WebLink>
+            {after}
           </>
         )
       }
@@ -278,12 +391,37 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       type === 'checkbox' ? (
         <input className={styles.check} type="checkbox" checked={checked ?? false} readOnly />
       ) : null,
-    h1: ({ children }) => <h3 className={styles.h1}>{children}</h3>,
-    h2: ({ children }) => <h3 className={styles.h2}>{children}</h3>,
-    h3: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
-    h4: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
-    h5: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
-    h6: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
+    // Smaller than in a document, in a chat. `data-level` keeps the level of the Markdown for a copy.
+    h1: ({ children }) => (
+      <h3 className={styles.h1} data-level={1}>
+        {children}
+      </h3>
+    ),
+    h2: ({ children }) => (
+      <h3 className={styles.h2} data-level={2}>
+        {children}
+      </h3>
+    ),
+    h3: ({ children }) => (
+      <h4 className={styles.heading} data-level={3}>
+        {children}
+      </h4>
+    ),
+    h4: ({ children }) => (
+      <h4 className={styles.heading} data-level={4}>
+        {children}
+      </h4>
+    ),
+    h5: ({ children }) => (
+      <h4 className={styles.heading} data-level={5}>
+        {children}
+      </h4>
+    ),
+    h6: ({ children }) => (
+      <h4 className={styles.heading} data-level={6}>
+        {children}
+      </h4>
+    ),
   }
 }
 
@@ -299,12 +437,18 @@ export const Markdown = memo(function Markdown({
   onRun,
   onReply,
   links = null,
+  handedOver = null,
+  decideApart = false,
 }: {
   text: string
   onRun?: ((command: string) => void) | undefined
   onReply?: ((point: string) => void) | undefined
   /** The links of the chat of a task: its files and folders that the text names open a menu. */
   links?: ChatLinks | null
+  /** What the agent handed over with this answer, which the card of its status ends with. */
+  handedOver?: HandedOver | null
+  /** What the user decides in its status shows in the card of what is left to them instead. */
+  decideApart?: boolean | undefined
 }) {
   const paths = links !== null
   // When the task may have changed its files, the paths of the text look again, without the text being read again.
@@ -312,18 +456,25 @@ export const Markdown = memo(function Markdown({
     () => (
       <ReactMarkdown
         remarkPlugins={paths ? [remarkGfm, remarkPaths] : [remarkGfm]}
-        components={componentsFor(onRun, onReply)}
+        components={componentsFor(onRun, onReply, decideApart)}
         urlTransform={urlOf}
         skipHtml
       >
         {text}
       </ReactMarkdown>
     ),
-    [text, onRun, onReply, paths],
+    [text, onRun, onReply, paths, decideApart],
   )
+  // The same while the answer and what it handed over stay the same, so that the card is not drawn again.
+  const withStatus = useMemo(() => {
+    const json = handedOver ? lastStatusJson(text) : null
+    return handedOver && json !== null ? { handedOver, json } : null
+  }, [text, handedOver])
   return (
     <div className={styles.text}>
-      <Links.Provider value={links}>{read}</Links.Provider>
+      <Links.Provider value={links}>
+        <HandedOverWith.Provider value={withStatus}>{read}</HandedOverWith.Provider>
+      </Links.Provider>
     </div>
   )
 })

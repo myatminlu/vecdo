@@ -1,6 +1,7 @@
 import type { NoteKind, NotePrefs } from '../notify/plan.ts'
 import { setNotePrefs, useNotePrefs } from '../notify/prefs.ts'
 import { Toggle } from '../parts/parts.tsx'
+import { onMac } from '../where.ts'
 import page from './page.module.css'
 import { SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
 
@@ -44,8 +45,9 @@ export function NotificationsPage() {
       <div className={page.content}>
         <h1 className={page.title}>Notifications</h1>
         <p className={page.intro}>
-          Vecdo tells you only while it is in the background, and follows Focus on your Mac. Closing its window keeps it
-          running; ⌘Q ends it.
+          Vecdo tells you only while it is in the background, and follows{' '}
+          {onMac ? 'Focus on your Mac' : 'Do not disturb of this computer'}. Closing its window keeps it running;{' '}
+          {onMac ? '⌘Q' : 'Ctrl+Q'} ends it.
         </p>
         <SettingsHeading title="Tell me when" />
         <SettingsList>

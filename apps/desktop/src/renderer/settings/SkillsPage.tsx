@@ -22,9 +22,12 @@ export function SkillsPage({
   state,
   data,
   onAskAgent,
+  openSkill = null,
 }: {
   state: EngineState
   data: EngineData
+  /** A skill to open at once, like one that an agent used, by its name. */
+  openSkill?: string | null
   /** Starts a new conversation with these words, which ask an agent to write a skill. */
   onAskAgent: (text: string) => void
 }) {
@@ -102,7 +105,13 @@ export function SkillsPage({
             control={<FixedValue>Always on</FixedValue>}
           />
         </SettingsList>
-        <SkillList state={state} data={data} projectSkills={projectSkills} onAskAgent={onAskAgent} />
+        <SkillList
+          state={state}
+          data={data}
+          projectSkills={projectSkills}
+          onAskAgent={onAskAgent}
+          openName={openSkill}
+        />
       </div>
     </div>
   )

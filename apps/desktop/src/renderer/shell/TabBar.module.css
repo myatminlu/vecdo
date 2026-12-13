@@ -71,6 +71,15 @@
   background: var(--bg-control);
 }
 
+/* Its menu is open: lit like under the pointer, in the grey of the controls. */
+.menuOpen {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.selectedTab.menuOpen {
+  background: var(--bg-control);
+}
+
 .tabTitle {
   composes: ui quiet cut from "../type.module.css";
 }
@@ -149,6 +158,62 @@
 
 .newTab:hover {
   background: var(--bg-control);
+}
+
+/* The list of all tabs is open, from its button at the end. */
+.listOpen,
+.listOpen:hover {
+  background: var(--bg-control);
+}
+
+/* Where a letter tile would be, for a new conversation in the list of all tabs. */
+.noTile {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+/* The tabs with news in the question before tabs close together: what each has, its title, and what that means. */
+.news {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0 0;
+  padding: 6px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  list-style: none;
+}
+
+.newsRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0 6px;
+}
+
+.newsMark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 14px;
+}
+
+.newsTitle {
+  composes: ui main cut from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
+.newsWhat {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.newsMore {
+  composes: meta quiet from "../type.module.css";
+  padding: 4px 6px 2px;
 }
 
 .tab:focus-visible,
