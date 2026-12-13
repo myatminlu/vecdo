@@ -55,6 +55,8 @@ interface Options {
   open?: (url: string) => Promise<void>
   /** How long a sign-in may wait for the browser, for tests: `LOGIN_TIMEOUT_MS` by default. */
   loginTimeoutMs?: number
+  /** How long agy may take to give the page of a sign-in on Windows, for tests: `LOGIN_TIMEOUT_MS` by default. */
+  pageTimeoutMs?: number
 }
 
 /**
@@ -96,7 +98,10 @@ const ANTIGRAVITY_SETTINGS = [
   ...['settings.json', 'config', 'skills', 'GEMINI.md', 'extensions', 'commands', 'hooks'],
   ...['.env'],
 ]
-/** How long a sign-in may wait for the browser, after which agy and all it started end. */
+/**
+ * How long a sign-in may wait for the browser, and on Windows how long agy may take to give its page, after which agy
+ * and all it started end.
+ */
 const LOGIN_TIMEOUT_MS = 10 * 60_000
 const QUESTION_TOOL = 'ask_question'
 
@@ -399,7 +404,7 @@ export class AntigravityAdapter implements AgentAdapter {
     let said = ''
     let opened: Promise<void> | null = null
     let refused: Error | null = null
-    let ended: 'timeout' | 'stopped' | null = null
+    let ended: 'timeout' | 'no-page' | 'stopped' | null = null
     let client = ''
     const stop = (why: typeof ended) => {
       ended ??= why
@@ -407,6 +412,11 @@ export class AntigravityAdapter implements AgentAdapter {
       // For sure, where a polite end is not enough: on Windows the job of the helper ends all of it at once.
       setTimeout(() => killTree(child, 'SIGKILL'), STOP_GRACE_MS).unref()
     }
+    const waits = this.#options.loginTimeoutMs ?? LOGIN_TIMEOUT_MS
+    const startWaits = this.#options.pageTimeoutMs ?? LOGIN_TIMEOUT_MS
+    // Until agy gives its page, as long as agy may take to start. The wait for the browser starts only when the page is
+    // opened, so that a slow start of agy, like on a busy computer, takes nothing from the time of the user.
+    let timer = setTimeout(() => stop('no-page'), startWaits)
     // The pages that agy printed, each on a line of its own that has ended, never an address in a line of its log. Each
     // of its outputs by itself, as a piece of one may come in the middle of a line of the other.
     const pages = new Set<string>()
@@ -429,6 +439,8 @@ export class AntigravityAdapter implements AgentAdapter {
         return
       }
       client = clientOf(url)
+      clearTimeout(timer)
+      timer = setTimeout(() => stop('timeout'), waits)
       shown(url)
       const open = this.#options.open
       opened = open
@@ -454,8 +466,6 @@ export class AntigravityAdapter implements AgentAdapter {
     }
     child.stdout?.on('data', hear('stdout'))
     child.stderr?.on('data', hear('stderr'))
-    const waits = this.#options.loginTimeoutMs ?? LOGIN_TIMEOUT_MS
-    const timer = setTimeout(() => stop('timeout'), waits)
     const abort = () => stop('stopped')
     signal?.addEventListener('abort', abort, { once: true })
     const code = await new Promise<number | null>((resolve) => {
@@ -477,14 +487,19 @@ export class AntigravityAdapter implements AgentAdapter {
             'unauthorized',
             `The sign-in of Antigravity waited ${minutes(waits)} for the browser, so Vecdo ended it. Try again, and finish it in the browser.`,
           )
-        : ended === 'stopped'
-          ? new RequestError('busy', 'The sign-in of Antigravity ended, as Vecdo stopped')
-          : code !== 0
-            ? new RequestError(
-                'unauthorized',
-                `The sign-in of Antigravity did not finish${words ? `: ${words}` : ''}. Try again, and finish it in the browser.`,
-              )
-            : null)
+        : ended === 'no-page'
+          ? new RequestError(
+              'unauthorized',
+              `Antigravity gave no sign-in page in ${minutes(startWaits)}, so Vecdo ended it. Try again.`,
+            )
+          : ended === 'stopped'
+            ? new RequestError('busy', 'The sign-in of Antigravity ended, as Vecdo stopped')
+            : code !== 0
+              ? new RequestError(
+                  'unauthorized',
+                  `The sign-in of Antigravity did not finish${words ? `: ${words}` : ''}. Try again, and finish it in the browser.`,
+                )
+              : null)
     // What agy said, why Vecdo ended it, when it did, and whether its page was of the client that agy was.
     const agySaid = `agy ended with ${code}${words ? `: ${words}` : ''}`
     const known = client && `, its page of ${client === KNOWN_CLIENT ? 'the same' : 'another'} client as agy 1.5.29`
