@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 
 use mxc_sdk::v1::{
     self, ContainerRequest, Containment, FilesystemPolicy, NetworkAction, NetworkEgressPolicy, NetworkIngressPolicy,
-    NetworkPolicy, SpawnExtendedOptions, SpawnStdio, UiPolicy, WaitResult, configs::ProcessContainerConfig,
+    NetworkPolicy, NetworkRuntimeConfig, SpawnExtendedOptions, SpawnStdio, UiPolicy, WaitResult,
+    configs::ProcessContainerConfig,
 };
 use serde::Deserialize;
 use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
@@ -23,7 +24,7 @@ const _: () = assert!(
 );
 
 /// What the engine allows a program, written to a file for `run --guard`.
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct Policy {
     /// Folders and files that may be changed, created and deleted.
     pub writable: Vec<String>,
@@ -33,6 +34,16 @@ pub struct Policy {
     /// A writable folder inside one of them stays open, as the more specific path wins in MXC.
     #[serde(default)]
     pub unreadable: Vec<String>,
+    /// PROBE ONLY (windows-deputy-probe.test.ts): no direct network out of this computer.
+    #[serde(default)]
+    pub no_egress: bool,
+    /// PROBE ONLY: no servers of this computer either.
+    #[serde(default)]
+    pub no_loopback: bool,
+    /// PROBE ONLY: the network out only through this proxy on this computer, like http://127.0.0.1:8080, which MXC
+    /// puts into HTTP_PROXY and HTTPS_PROXY of the program; no direct network out, so no internetClient.
+    #[serde(default)]
+    pub proxy: Option<String>,
 }
 
 /// The roots of the drives of this computer that are not removable or of the network, which the program may read.
@@ -61,14 +72,18 @@ fn request(command: String, policy: &Policy) -> ContainerRequest {
         denied_paths: policy.unreadable.clone(),
         ..Default::default()
     });
+    let direct = !policy.no_egress && policy.proxy.is_none();
     request.network = Some(NetworkPolicy {
-        egress: Some(NetworkEgressPolicy { default: Some(NetworkAction::Allow), ..Default::default() }),
+        egress: Some(NetworkEgressPolicy {
+            default: Some(if direct { NetworkAction::Allow } else { NetworkAction::Deny }),
+            ..Default::default()
+        }),
         // The hub of Vecdo and the servers of the project on this computer, which ask for their token anyway.
         ingress: Some(NetworkIngressPolicy {
             default: Some(NetworkAction::Deny),
-            host_loopback: Some(NetworkAction::Allow),
+            host_loopback: Some(if policy.no_loopback { NetworkAction::Deny } else { NetworkAction::Allow }),
         }),
-        ..Default::default()
+        runtime_config: policy.proxy.clone().map(|proxy| NetworkRuntimeConfig { network_proxy: Some(proxy) }),
     });
     // Without the user interface node, PowerShell and git do not even start.
     request.ui = Some(UiPolicy { disable: false, ..Default::default() });
@@ -135,11 +150,7 @@ pub fn check() -> Result<(), String> {
     }
     let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
     let denied = std::env::temp_dir().join("vecdo-guard-check-denied");
-    let policy = Policy {
-        writable: Vec::new(),
-        closed: Vec::new(),
-        unreadable: vec![denied.to_string_lossy().into_owned()],
-    };
+    let policy = Policy { unreadable: vec![denied.to_string_lossy().into_owned()], ..Default::default() };
     match run(format!("\"{system}\\System32\\cmd.exe\" /d /c exit 0"), &policy)? {
         0 => Ok(()),
         code => Err(format!("A program in the container ended with {code}")),
