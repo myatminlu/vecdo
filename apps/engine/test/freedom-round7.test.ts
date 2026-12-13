@@ -20,7 +20,7 @@ const titles = (command: string, folder: string, computer: Outside = false) => [
 ]
 const UNREADABLE = 'Run a script that Vecdo cannot read first?'
 const PUSH = 'Push and overwrite what is on the server?'
-const PUSHING = "git push --force origin main"
+const PUSHING = 'git push --force origin main'
 
 const git = (folder: string, ...args: string[]) =>
   execFileSync('git', ['-C', folder, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()

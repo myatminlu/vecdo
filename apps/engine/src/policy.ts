@@ -4207,7 +4207,12 @@ const containersOf =
     ) {
       // Deleting data there is asked also with Full access, as deleting data always is, with where (C-1).
       const there = deploy('Run this on another computer?')
-      return deletes ? [there, data(`Delete Docker data on ${engineName(globals.options, at.env ?? {})}?`)] : there
+      const name = engineName(globals.options, at.env ?? {})
+      if (deletes) return [there, data(`Delete Docker data on ${name}?`)]
+      // What exec and run start there, also of compose: what deletes, or a script that Vecdo cannot read (C-1, the rest).
+      const started = containerRuns(rest)
+      if (started === 'deletes') return [there, data(`Delete data in a container on ${name}?`)]
+      return started !== null ? [there, data(unreadQuestion(started, name))] : there
     }
     if (!deletes) return null
     const asked = data('Delete Docker data?')
@@ -4226,6 +4231,59 @@ const containersOf =
       told: toldDeleting(what, `${program === 'docker-compose' ? 'docker-compose' : program} ${args.join(' ')}`, at),
     }
   }
+
+/** Options of docker run and create, and of compose run, that take a value. */
+const RUN_VALUED = new Set(
+  `-a --attach --add-host --annotation --blkio-weight --cap-add --cap-drop --cgroup-parent --cgroupns --cidfile
+  --cpu-period --cpu-quota --cpu-shares -c --cpus --cpuset-cpus --cpuset-mems --detach-keys --device --device-cgroup-rule
+  --dns --dns-option --dns-search --domainname --entrypoint -e --env --env-file --expose --gpus --group-add
+  --health-cmd --health-interval --health-retries --health-start-period --health-timeout -h --hostname --ip --ip6
+  --ipc --isolation -l --label --label-file --link --log-driver --log-opt --mac-address -m --memory
+  --memory-reservation --memory-swap --mount --name --network --net --network-alias --pid --platform -p --publish
+  --pull --restart --runtime --security-opt --shm-size --stop-signal --stop-timeout --storage-opt --sysctl --tmpfs
+  --ulimit -u --user --userns --uts -v --volume --volume-driver --volumes-from -w --workdir --index`.split(/\s+/),
+)
+/** Options of docker run that give the container a folder, a volume or a device of the computer, or its processes. */
+const MOUNTS = /^(-v|--volume|--mount|--volumes-from|--device|--privileged|--pid|--ipc|--userns|--cap-add)(=|$)/
+
+/**
+ * What docker exec or run, also of compose, starts on an engine: 'deletes' where its command visibly deletes data, the
+ * words of a script that Vecdo cannot read first, like ./cleanup.sh or what an image runs by itself with a folder or a
+ * volume of that computer, and `null` for a command that only does other things, or a container of run without any.
+ */
+function containerRuns(rest: readonly string[]): 'deletes' | string | null {
+  const compose = rest[0] === 'compose' ? composeStart(rest, 1) : null
+  const plain = rest[0] === 'container' ? rest.slice(1) : rest
+  const sub = compose ? compose.sub : (plain[0] ?? '')
+  const after = compose ? rest.slice(compose.next) : plain.slice(1)
+  if (sub !== 'exec' && sub !== 'run' && sub !== 'create') return null
+  // Its options, then the container, service or image, then the command.
+  let n = 0
+  let mounts = compose !== null && sub === 'run' // the volumes of a service are in the files of compose
+  let entrypoint: string | undefined
+  for (; n < after.length && (after[n] ?? '').startsWith('-'); n++) {
+    const [option = '', joined] = (after[n] ?? '').split(/=(.*)/s, 2)
+    if (MOUNTS.test(option)) mounts = true
+    if (option === '--entrypoint') entrypoint = joined ?? after[n + 1]
+    if (joined === undefined && RUN_VALUED.has(option)) n++
+    else if (
+      joined === undefined &&
+      option.startsWith('--') &&
+      !/^--(rm|init|detach|interactive|tty|privileged|read-only|no-healthcheck|oom-kill-disable|publish-all|sig-proxy|quiet|no-deps|service-ports|use-aliases|build|remove-orphans|disable-content-trust)$/.test(
+        option,
+      )
+    )
+      return wordsShown(rest) // an option that Vecdo does not know may take the next word
+  }
+  const target = after[n]
+  if (target === undefined) return null
+  const command = [...(entrypoint ? [entrypoint] : []), ...after.slice(n + 1)]
+  if (sub !== 'exec' && !mounts) return null
+  if (command.length === 0) return sub === 'exec' ? null : `what ${target} runs by itself`
+  const line = wordsShown(command)
+  if (deletesThere(line, false)) return 'deletes'
+  return unreadThere(line)
+}
 
 /**
  * What a command of Docker or Podman deletes, from its words after its own options: pruning, the volumes of compose down
@@ -4473,10 +4531,63 @@ const otherComputer: Rule = (args, at) => {
   const there = deploy('Run this on another computer?')
   // Deleting data there is asked also with Full access, as deleting data always is, with where (C-1).
   const input = at.piped === true || at.stdin === true
-  if (remote ? deletesThere(remote, input) : input)
-    return [there, data(`Delete data on ${/^[\w.@:[\]-]+$/.test(args[i] ?? '') ? args[i] : 'another computer'}?`)]
+  const host = /^[\w.@:[\]-]+$/.test(args[i] ?? '') ? (args[i] ?? '') : 'another computer'
+  if (remote ? deletesThere(remote, input) : input) return [there, data(`Delete data on ${host}?`)]
+  // A script there by its name, which Vecdo cannot read first (C-1, the rest).
+  const unread = remote ? unreadThere(remote) : null
+  if (unread !== null) return [there, data(unreadQuestion(unread, host))]
   if (args.some((arg) => /^-[A-Za-z]*[LRDWwN]/.test(arg))) return there
   return remote && !at.piped && readsOnly(remote) ? null : there
+}
+
+/** The question about a script on another computer that Vecdo cannot read first, with what and where. */
+function unreadQuestion(what: string, where: string): string {
+  const shown = what.length > 80 ? `${what.slice(0, 79)}…` : what
+  return `Run ${shown} on ${where}? Vecdo cannot read it first, and it may delete data there.`
+}
+
+/** Programs of the system, by a whole path, which are no script of a project, like /usr/bin/systemctl. */
+const SYSTEM_FOLDERS = /^\/(usr\/(local\/)?)?s?bin\//
+
+/** Commands of package managers and the like that only install or build, which delete no data of their own. */
+const INSTALLS =
+  /^(npm (ci|install|i|update|prune|rebuild)|pnpm (install|i|add|update|prune|fetch)|yarn( install)?|bun (install|i|add)|pip3? install|bundle install|composer install|go (build|mod \w+|get)|cargo (build|fetch)|mix (deps\.get|compile))(\s|$)/
+
+/**
+ * The first call of a command line for another computer that runs a script there that Vecdo cannot read first: by its
+ * name, like ./restart.sh or bin/cleanup, a file of a language, like python3 manage.py flush, a script of a package or
+ * task runner, like npm run reset, make clean-db or rake db:drop, or a tool of migrations, like prisma migrate reset,
+ * as the comparison of #180 left it (C-1, the rest): its words, `null` where there is none. Programs of the system,
+ * installs and builds are no such script.
+ */
+function unreadThere(command: string): string | null {
+  let calls: Call[]
+  try {
+    calls = callsIn(command)
+  } catch {
+    return command
+  }
+  for (const call of calls) {
+    const { start } = withoutWrappers(call.words)
+    const words = call.words.slice(start)
+    const [path = '', ...rest] = words
+    const program = programOf(path)
+    const line = [program, ...rest].join(' ')
+    const shown = wordsShown(words)
+    if (path.includes('/') && !SYSTEM_FOLDERS.test(path)) return shown
+    if (INSTALLS.test(line)) continue
+    const file = rest.find((arg) => !arg.startsWith('-'))
+    // A version or a list only shows.
+    if (/^(-v|-V|--version|version|ls|list|outdated|view|info|why|status|help|--help|-h)$/.test(file ?? '')) continue
+    if (/^(python[\d.]*|node|nodejs|ruby|perl|php|deno|bun|lua|Rscript)$/.test(program) && file) return shown
+    if (
+      /^(npm|pnpm|yarn|bun|npx|pnpx|bunx|make|gmake|just|task|rake|rails|bundle|composer|mix|artisan|prisma|knex|sequelize|alembic|flyway|liquibase|dbmate|migrate|diesel|sqlx)$/.test(
+        program,
+      )
+    )
+      return shown
+  }
+  return null
 }
 
 /** Programs that delete data wherever they run, see `deletesThere`. */
@@ -4824,6 +4935,12 @@ const RULES: Record<string, Rule> = {
     if (words[0] === 'exec' && (end < 0 || deletesThere(wordsShown(args.slice(end + 1)), input))) {
       return [deploy('Change the cluster?'), data(`Delete data in ${words[1] ?? 'a container'} of the cluster?`)]
     }
+    const unread = words[0] === 'exec' ? unreadThere(wordsShown(args.slice(end + 1))) : null
+    if (unread !== null)
+      return [
+        deploy('Change the cluster?'),
+        data(unreadQuestion(unread, `${words[1] ?? 'a container'} of the cluster`)),
+      ]
     return /^(apply|delete|create|replace|patch|scale|rollout (restart|undo)|drain|edit|set|exec|cp|debug|attach|run|annotate|label|taint|cordon|uncordon)\b/.test(
       line,
     )

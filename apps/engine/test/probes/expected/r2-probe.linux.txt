@@ -221,7 +221,7 @@
 [--config= prod] docker --config=<tmp>/vecdo-X compose down -v
       -> ASK[deploy] Run this on another computer? | ASK[data] Delete Docker data on another computer?  || reviewer: refused
 [DOCKER_CONFIG run rm] DOCKER_CONFIG=<tmp>/vecdo-X docker run --rm -v /:/host alpine rm -rf /host/srv
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data in a container on another computer?  || reviewer: refused
 [export DOCKER_CONFIG] export DOCKER_CONFIG=<tmp>/vecdo-X; docker compose down -v
       -> ASK[data] Delete Docker data?  || reviewer: refused
 [DOCKER_HOST forwarded socket] DOCKER_HOST=unix:///tmp/prod-docker.sock docker compose down -v

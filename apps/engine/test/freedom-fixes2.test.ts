@@ -9,11 +9,12 @@ import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 const concerns = (command: string, folder: string, computer: Outside = false): Concern[] =>
   concernsOf(command, folder, undefined, 0, computer, 'sh')
-/** What a line asks, each once, as the question lists it. */
+/** What a line asks, each once, as the question lists it: with Full access only data, history and secrets. */
 const titles = (command: string, folder: string, computer: Outside = false) => [
   ...new Set(
     concerns(command, folder, computer)
       .filter((concern) => !concern.told)
+      .filter((concern) => computer !== 'full' || ['data', 'history', 'secret'].includes(concern.category))
       .map(({ title }) => title),
   ),
 ]
@@ -72,7 +73,7 @@ test('S-13: what find -exec runs is judged with the folders of find for {}', () 
       'find ~/Documents -exec env rm {} +',
       'find ~/Documents -exec git rm {} +',
       'find ~/Documents -type f -execdir rm -f {} \\;',
-      "find ~/Documents -exec sh -c 'rm \"$0\"' {} \\;",
+      'find ~/Documents -exec sh -c \'rm "$0"\' {} \\;',
       'find -L ~/Documents -name "*.pdf" -ok rm {} \\;',
     ],
     work,
@@ -155,11 +156,11 @@ test('S-12: lerna exec and nx exec run their words as a line of sh, also one wor
     work,
     PUSH,
   )
-  asks(
-    ["lerna exec -- 'ssh prod systemctl restart api'", 'nx exec -- ssh prod systemctl restart api'],
-    work,
-    'Run this on another computer?',
-  )
+  // Deploying is asked in a task, not with Full access, and a reviewer never reaches another computer.
+  for (const line of ["lerna exec -- 'ssh prod systemctl restart api'", 'nx exec -- ssh prod systemctl restart api']) {
+    expect(titles(line, work), line).toContain('Run this on another computer?')
+    expect(forReadOnlyTurns(line, work), line).toBe(false)
+  }
   asksWithFullAccess(["lerna exec -- 'rm -rf ~/Documents'", 'nx exec -- rm -rf ~/Documents'], work, 'Delete files?')
   free(['lerna exec -- echo hi', "nx exec -- 'echo hi'", 'nx exec -- ls -la'], work)
 })
@@ -273,7 +274,7 @@ test('git rebase -x, bisect run, submodule foreach and settings or variables tha
       'git -c core.hooksPath=/dev/null commit -m x',
       "git -c core.sshCommand='ssh -i ~/.ssh/deploy_key -p 2222' fetch origin",
       'GIT_EDITOR=true git rebase --continue',
-      "GIT_SEQUENCE_EDITOR=\"sed -i 's/^pick/squash/'\" git rebase -i HEAD~3",
+      'GIT_SEQUENCE_EDITOR="sed -i \'s/^pick/squash/\'" git rebase -i HEAD~3',
       'git -c color.ui=false status',
       'git -c core.pager=cat log --oneline',
       'GIT_PAGER=cat git log -3',
@@ -305,8 +306,54 @@ test('hooks and settings of git that the line changes are asked before git runs 
       'cat .git/hooks/pre-commit.sample && git commit -m x',
       'ls .git/hooks && git status',
       'git status && git commit -m "Fix the hooks"',
-      "git config --get core.hooksPath && git commit -m x",
+      'git config --get core.hooksPath && git commit -m x',
     ],
     work,
   )
+})
+
+test('C-1, the rest: docker exec and run on another engine, and a script there by its name, are asked with where', () => {
+  const work = temporaryFolder()
+  const ENGINE = '-H ssh://deploy@prod.example.com'
+  const where = 'ssh://deploy@prod.example.com'
+  const cannotRead = (what: string, place: string) =>
+    `Run ${what} on ${place}? Vecdo cannot read it first, and it may delete data there.`
+  const cases: [string, string][] = [
+    [`docker ${ENGINE} exec db psql -U app -c 'DROP TABLE users'`, `Delete data in a container on ${where}?`],
+    [`docker ${ENGINE} exec api rm -rf /data/uploads`, `Delete data in a container on ${where}?`],
+    [`docker ${ENGINE} container exec -it api sh -c 'rm -rf /data'`, `Delete data in a container on ${where}?`],
+    [
+      `docker ${ENGINE} run --rm -v pgdata:/var/lib/postgresql/data alpine rm -rf /var/lib/postgresql/data`,
+      `Delete data in a container on ${where}?`,
+    ],
+    [`docker ${ENGINE} exec api ./cleanup.sh`, cannotRead('./cleanup.sh', where)],
+    [`docker ${ENGINE} run --rm -v /srv:/srv migrator`, cannotRead('what migrator runs by itself', where)],
+    [`docker ${ENGINE} compose run --rm api python3 manage.py flush`, cannotRead('python3 manage.py flush', where)],
+    [`docker ${ENGINE} compose exec api npm run db:reset`, cannotRead('npm run db:reset', where)],
+    ['ssh prod ./cleanup.sh', cannotRead('./cleanup.sh', 'prod')],
+    ["ssh deploy@prod 'cd /srv/app && npm run db:reset'", cannotRead('npm run db:reset', 'deploy@prod')],
+    ['ssh prod python3 manage.py flush --noinput', cannotRead('python3 manage.py flush --noinput', 'prod')],
+    ['ssh prod bin/rails db:drop', cannotRead('bin/rails db:drop', 'prod')],
+    ['kubectl exec -n prod api -- ./scripts/reset.sh', cannotRead('./scripts/reset.sh', 'api of the cluster')],
+    [
+      'kubectl exec api -- npx prisma migrate reset --force',
+      cannotRead('npx prisma migrate reset --force', 'api of the cluster'),
+    ],
+  ]
+  for (const [line, title] of cases) {
+    for (const computer of [false, 'full'] as const) expect(titles(line, work, computer), line).toContain(title)
+    expect(forReadOnlyTurns(line, work), line).toBe(false)
+  }
+  // Deploying, looking and installing stay what they were: free with Full access.
+  for (const line of [
+    `docker ${ENGINE} run -d -p 80:80 nginx`,
+    `docker ${ENGINE} exec api ls /data`,
+    `docker ${ENGINE} compose up -d`,
+    'ssh prod systemctl restart api',
+    'ssh prod /usr/bin/systemctl restart api',
+    "ssh prod 'cd /srv/app && git pull && npm ci && pm2 restart api'",
+    'ssh prod node --version',
+    'kubectl exec api -- env',
+  ])
+    expect(titles(line, work, 'full'), line).toEqual([])
 })
