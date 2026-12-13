@@ -3,7 +3,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { expect, test } from 'vitest'
 import { type Concern, concernsOf, forReadOnlyTurns, type Outside } from '../src/policy.ts'
-import { temporaryFolder, temporaryRepository } from './helpers.ts'
+import { temporaryRepository } from './helpers.ts'
 
 // R6-3 and R6-4 of the re-review of ad28958: an option of tar that writes anywhere or runs a program, by any spelling,
 // and a script written through a name that Vecdo cannot read, like "$n.sh", a glob, xargs or a link that is there.

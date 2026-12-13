@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, readdirSync, readlinkSync, statSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { type Dirent, existsSync, lstatSync, readdirSync, readlinkSync, statSync } from 'node:fs'
+import { homedir, tmpdir, userInfo } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { DecisionCategory } from '@vecdo/protocol'
 import {
@@ -297,10 +297,16 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
       return !(printsSetup(text.trim(), command) && !/\b(direnv|mise|rtx)\b/.test(text)) && inner(text)
     }
     // A file that the shell itself runs, read like a script, but one that sets up a shell and that nothing changed since
-    // the chat or the engine began, like ~/.zshrc, which is read in no turn (setsUpShell), as the re-review of 65dbce5
+    // the chat or the engine began, like ~/.zshrc, which is read in no turn (setupPlaces), as the re-review of 65dbce5
     // asked (L-3). And osascript, which no turn that only looks needs.
     if (program === 'source' || (program === '.' && dialect === 'sh')) {
-      if (rest[0] === undefined || setsUpShell(rest[0], at)) return false
+      if (rest[0] === undefined) return false
+      // And what it runs in its turn that changed, read like a script (R6-1).
+      const setup = setupPlaces(rest[0], at)
+      if (setup !== null) {
+        const { changed, unknown } = setupChain(setup, at)
+        return unknown || changed.some((path) => inner(scriptText(path) ?? 'unread', 'sh', at.folder))
+      }
       return inner(scriptFile(rest[0], at) ?? 'unread', 'sh', at.folder)
     }
     if (program === 'osascript') return true
@@ -864,7 +870,17 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
   }
   // source and . run a file in the shell itself, like source <(curl …).
   if (program === 'source' || (program === '.' && dialect === 'sh')) {
-    if (args[0] === undefined || setsUpShell(args[0], at)) return []
+    if (args[0] === undefined) return []
+    // A file that sets up a shell, but what it runs in its turn that changed is read like a script, as the re-review of
+    // ad28958 found ~/.zshrc running a ~/.fzf.zsh that a turn made (R6-1).
+    const setup = setupPlaces(args[0], at)
+    if (setup !== null) {
+      const { changed, unknown } = setupChain(setup, at)
+      return [
+        ...(unknown ? [{ ...data(UNREADABLE), rule: wordsShown(words) }] : []),
+        ...changed.flatMap((path) => script(scriptText(path), 'sh', true)),
+      ]
+    }
     return script(scriptFile(args[0], at), 'sh', true)
   }
   if (program === 'eval') {
@@ -1877,7 +1893,7 @@ const SETUP_FILES = [
   /^(\$VIRTUAL_ENV|~\/\.(virtualenvs|pyenv\/versions|local\/share\/virtualenvs)\/[\w.-]+)\/bin\/activate$/,
 ]
 
-/** The variables of the places of `SETUP_FILES`: one that the line sets counts by its value, see `setsUpShell`. */
+/** The variables of the places of `SETUP_FILES`: one that the line sets counts by its value, see `setupPlaces`. */
 export const SETUP_VARIABLES = ['NVM_DIR', 'CARGO_HOME', 'SDKMAN_DIR', 'ASDF_DIR', 'CONDA_PREFIX', 'ZSH', 'VIRTUAL_ENV']
 
 /** Their places when neither the line nor the engine sets them, as the tools make them; the others have none. */
@@ -1903,6 +1919,52 @@ export const setupFiles = {
    */
   byTime: process.platform !== 'win32',
   brew: ['/opt/homebrew', '/usr/local', '/home/linuxbrew/.linuxbrew'],
+  /**
+   * Whether a turn of any chat may have changed a file at a time, in ms, by the times of the turns that the engine keeps,
+   * so that what a turn changed counts also after the engine started again, as the re-review of ad28958 asked (S6-2).
+   * The engine sets it with `byTurns`.
+   */
+  changedByTurn: (_time: number): boolean => false,
+}
+
+/**
+ * How long after a turn ended what it started may still change files, like a check or a process that it left running.
+ */
+const TURN_AFTER_MS = 10 * 60_000
+
+/**
+ * `setupFiles.changedByTurn` from the times of the turns, from their start until a while after they end, or until now
+ * while one runs: read again every few seconds, as turns start and end.
+ */
+export function byTurns(times: () => { start: number; end: number | null }[]): (time: number) => boolean {
+  let kept: { at: number; spans: [number, number][] } | null = null
+  return (time) => {
+    if (kept === null || Date.now() - kept.at > 5_000) {
+      const spans: [number, number][] = []
+      const sorted = times()
+        .map(({ start, end }): [number, number] => [
+          start,
+          end === null ? Number.POSITIVE_INFINITY : end + TURN_AFTER_MS,
+        ])
+        .sort((one, other) => one[0] - other[0])
+      for (const span of sorted) {
+        const last = spans.at(-1)
+        if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1])
+        else spans.push(span)
+      }
+      kept = { at: Date.now(), spans }
+    }
+    let low = 0
+    let high = kept.spans.length - 1
+    while (low <= high) {
+      const middle = (low + high) >> 1
+      const [start, end] = kept.spans[middle] ?? [0, 0]
+      if (time < start) high = middle - 1
+      else if (time > end) low = middle + 1
+      else return true
+    }
+    return false
+  }
 }
 
 /** When the chat that is judged began, while `sinceChat` judges for it. */
@@ -1938,12 +2000,15 @@ function placesOfSetup(word: string, at: Place): string[] | null {
 }
 
 /**
- * Whether a file that sets up a shell is as it was when the engine started: the file as the system finds it, and every
- * link on the way to it, like ~/.cargo/env made a link to an older script.
+ * Whether a file that sets up a shell is as it was when the engine started: the file as the system finds it, every link
+ * on the way to it, like ~/.cargo/env made a link to an older script, and the folders on the way, as one that was moved
+ * into its place, like mv ~/Projects/tool ~/.nvm, keeps the times of its files, as the re-review of ad28958 found (S6-3).
+ * Also not while a turn of any chat ran, also before the engine started again (S6-2).
  */
 function unchangedSinceStart(path: string): boolean {
   if (!setupFiles.byTime) return false
   const since = Math.min(setupFiles.unchangedSince, chatBegan ?? Number.POSITIVE_INFINITY)
+  const old = (time: number) => time <= since && !setupFiles.changedByTurn(time)
   try {
     // Every link on the way, also those that a link leads to, like ~/.zshrc → ~/dotfiles/zshrc where ~/dotfiles/zshrc
     // was made a link to another file after: what a dotfile manager links stays free while nothing changes it.
@@ -1952,12 +2017,29 @@ function unchangedSinceStart(path: string): boolean {
       if (hops > 40) return false
       const link = firstLink(place)
       if (link === null) break
-      if (lstatSync(link).ctimeMs > since) return false
+      if (!old(lstatSync(link).ctimeMs)) return false
       place = join(resolve(dirname(link), readlinkSync(link)), relative(link, place))
     }
-    return statSync(place).ctimeMs <= since
+    return old(statSync(place).ctimeMs) && foldersOnTheWay(place).every((folder) => old(statSync(folder).ctimeMs))
   } catch {
     return false
+  }
+}
+
+/**
+ * The folders above a file up to one that many programs change, whose time tells nothing: the home folder, ~/.config,
+ * ~/.local, ~/.cache, the places of Homebrew with their Cellar and opt, and those near the root, like /etc or /usr/local.
+ */
+function foldersOnTheWay(path: string): string[] {
+  const home = homedir()
+  const busy = new Set([
+    ...['.config', '.local', '.local/share', '.cache'].map((folder) => join(home, folder)),
+    ...setupFiles.brew.flatMap((prefix) => [prefix, join(prefix, 'Cellar'), join(prefix, 'opt')]),
+  ])
+  const folders: string[] = []
+  for (let folder = dirname(path); ; folder = dirname(folder)) {
+    if (busy.has(folder) || isInside(home, folder) || folder.split(sep).length <= 3) return folders
+    folders.push(folder)
   }
 }
 
@@ -2078,12 +2160,12 @@ function setsOtherwise(name: string, line: string): boolean {
  * not read like a script of the task, whose rm -rf of a cache asked before, as the owner asked after the re-review of
  * ead0d89. Not one that the line writes, or one with a variable that the line sets, like NVM_DIR=/tmp/x before it. A
  * bin/activate in the task is read like any script, unless it is not there yet, as the line makes the environment, like
- * python -m venv .venv.
+ * python -m venv .venv. Its places, whose chain `setupChain` follows, none for an activate; `null` for any other file.
  */
-function setsUpShell(file: string, at: Place): boolean {
+function setupPlaces(file: string, at: Place): string[] | null {
   const line = at.line ?? ''
   // Nor after the line changed what the names of programs run, which such a file runs, like PATH=./bin:$PATH.
-  if (setsHome(at) || renamesAt(at)) return false
+  if (setsHome(at) || renamesAt(at)) return null
   // $(…) that the reader gave without its text, like $(brew --prefix nvm) without quotes, by its text in the line.
   const printed = file.startsWith('$()') ? /\$\(brew --prefix(?: \w+)?\)/.exec(line)?.[0] : undefined
   let word = (printed ? `${printed}${file.slice(3)}` : file).replace(/^\$\{(\w+)\}/, '$$$1')
@@ -2092,10 +2174,10 @@ function setsUpShell(file: string, at: Place): boolean {
     // A variable that the line sets counts by its value, like NVM_DIR="$HOME/.nvm" before . "$NVM_DIR/nvm.sh"; one that
     // a line around it sets, like NVM_DIR=/tmp/x before sh -c '. "$NVM_DIR/nvm.sh"', is not known.
     // Set otherwise, like read NVM_DIR, NVM_DIR+=… or for NVM_DIR in …, it is not known.
-    if (setsOtherwise(variable, line)) return false
+    if (setsOtherwise(variable, line)) return null
     const value = valuesOf(variable, line).at(-1)
     if (value !== undefined) word = `${value.replace(/^\$\{(\w+)\}/, '$$$1')}${word.slice(variable.length + 1)}`
-    else if ([...(judging?.lines ?? [])].some((other) => other !== line && touches(variable, other))) return false
+    else if ([...(judging?.lines ?? [])].some((other) => other !== line && touches(variable, other))) return null
   }
   word = word.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, '~')
   const home = homedir()
@@ -2104,26 +2186,555 @@ function setsUpShell(file: string, at: Place): boolean {
     // Only where the task cannot have changed it: outside the folders of the task and the temporary ones, not written by
     // the line, and as it was when the engine started. Of the places of Homebrew, those that are there.
     const places = placesOfSetup(word, at)
-    if (places === null) return false
+    if (places === null) return null
     const own = (path: string) =>
       writtenText(path) === undefined && !at.workspace.some((folder) => isInside(path, folder)) && !isTemporary(path)
     // One that is not there is read, which asks: something may make it before the line runs it, as the re-review of
     // 65dbce5 found ~/.nvm/nvm.sh made in the data guard where nvm is not installed.
     const found = places.filter((path) => exists(path))
-    return found.length > 0 && found.every((path) => own(path) && unchangedSinceStart(path))
+    return found.length > 0 && found.every((path) => own(path) && unchangedSinceStart(path)) ? found : null
   }
   // source activate by itself, of conda or virtualenvwrapper, which finds it on PATH, but zsh first in the folder of the
   // call: only where there is none there, nor one that the line makes, as the re-review of 65dbce5 asked.
   if (word === 'activate') {
     const path = placeOf(word, at)
-    return !at.unsure && !exists(path) && writtenText(path) === undefined
+    return !at.unsure && !exists(path) && writtenText(path) === undefined ? [] : null
   }
   // The environment of a Python project that the line makes, like python3 -m venv .venv && source .venv/bin/activate:
   // not there yet, and made by a tool of environments in the line, not by another that Vecdo does not read, like
   // node setup.js, which may write it with anything in it.
-  if (!/(^|\/)bin\/activate(\.(fish|csh))?$/.test(word) || /[$`]/.test(word)) return false
+  if (!/(^|\/)bin\/activate(\.(fish|csh))?$/.test(word) || /[$`]/.test(word)) return null
   const path = placeOf(word, at)
-  return !exists(path) && writtenText(path) === undefined && MAKES_ENVIRONMENT.test(at.line ?? '')
+  return !exists(path) && writtenText(path) === undefined && MAKES_ENVIRONMENT.test(at.line ?? '') ? [] : null
+}
+
+/**
+ * The places that a file that sets up a shell may name without setting them: the home folder, the folders of XDG and
+ * those of `SETUP_DEFAULTS`, with those that oh-my-zsh gives its own folders.
+ */
+const CHAIN_DEFAULTS: Record<string, string> = {
+  ...SETUP_DEFAULTS,
+  HOME: '~',
+  ZDOTDIR: '~',
+  XDG_CONFIG_HOME: '~/.config',
+  XDG_CACHE_HOME: '~/.cache',
+  XDG_DATA_HOME: '~/.local/share',
+  ZSH_CUSTOM: '$ZSH/custom',
+  ZSH_CACHE_DIR: '$ZSH/cache',
+}
+
+/** Folders of the home folder that hold what the user sets up by hand, whose files are followed like ~/.zshrc. */
+const CONFIG_FOLDERS = new Set(
+  '.config .zsh .zsh.d .zshrc.d .bash .bashrc.d .shell .shellrc.d .profile.d .dotfiles .aliases.d'.split(' '),
+)
+
+/** Folders inside the folder of a tool that it keeps for later or fills by itself, whose files it does not source. */
+const NOT_SOURCED = new Set('.git node_modules cache .cache log logs tmp'.split(' '))
+/** And those right below it, like the node versions of nvm, the SDKs of sdkman or the crates of cargo. */
+const NOT_SOURCED_TOP = new Set(
+  'versions candidates archives installs downloads registry git bin shims alias'.split(' '),
+)
+/** Files of the folder of a tool that sh and zsh never source, by their ending: data, pictures, documents, other shells. */
+const NOT_SCRIPTS =
+  /\.(json|toml|ya?ml|lock|md|txt|rst|png|jpe?g|gif|svg|ico|pdf|html?|css|gz|tgz|zip|xz|fish|nu|csh|tcsh|ps1|psm1|xsh)$/i
+
+/** In a name of a file that a file that sets up a shell runs, a part that Vecdo cannot tell: any text, or one without /. */
+const TOLD_NOT = { any: '\uE000', part: '\uE001' }
+
+/** What a file that sets up a shell runs by source or ., and the variables that it sets, by its text. */
+interface SetupText {
+  sourced: string[]
+  values: Map<string, string[]>
+}
+
+/** What `setupTextOf` found in each file lately, by its place and its time of change. */
+const setupTexts = new Map<string, { changed: number; found: SetupText | null }>()
+
+/**
+ * The words that a file that sets up a shell runs by source or ., like ~/.fzf.zsh of [ -f ~/.fzf.zsh ] && source
+ * ~/.fzf.zsh, and the values of its variables: of assignments, also with export, local and typeset, of ${X:=…}, of the
+ * lists of for, and of arrays, like plugins=(git docker); a list with $(…) is not known. `null` when Vecdo cannot read
+ * the file, like one over 200 KB.
+ */
+function setupTextOf(path: string): SetupText | null {
+  let changed: number
+  try {
+    changed = statSync(path).ctimeMs
+  } catch {
+    return null
+  }
+  const kept = setupTexts.get(path)
+  if (kept && kept.changed === changed) return kept.found
+  const text = diskText(path)
+  let found: SetupText | null = null
+  if (text !== null && !text.includes('\0')) {
+    // Without comments, which may name files too.
+    const lines = text
+      .split('\n')
+      .map((line) => line.replace(/(^|\s)#.*$/, '$1'))
+      .join('\n')
+    const start = String.raw`(?:^|[;&|{(!]|\b(?:then|do|else)\b)[ \t]*`
+    const word = String.raw`(?:"[^"\n]*"|'[^'\n]*'|\\.|\$\{[^}\n]*\}|\$\([^)\n]*\)|[^\s;&|()<>"'])+`
+    const sourced = [
+      ...lines.matchAll(
+        new RegExp(`${start}(?:builtin[ \\t]+|command[ \\t]+)?(?:source|\\\\?\\.)[ \\t]+(?:--[ \\t]+)?(${word})`, 'gm'),
+      ),
+    ].map((match) => match[1] ?? '')
+    const values = new Map<string, string[]>()
+    const add = (name: string, value: string) => values.set(name, [...(values.get(name) ?? []), value])
+    const listed = (name: string, list: string) => {
+      if (/\$\(|`/.test(list)) add(name, '$()')
+      else for (const item of list.trim().split(/\s+/)) if (item) add(name, item)
+    }
+    const assigned = new RegExp(
+      `${start}(?:(?:export|local|typeset|declare|readonly)(?:[ \\t]+-\\w+)*[ \\t]+)?([A-Za-z_]\\w*)=(\\([^)\\n]*\\)|${word})?`,
+      'gm',
+    )
+    for (const [, name = '', value = ''] of lines.matchAll(assigned)) {
+      if (value.startsWith('(')) listed(name, value.slice(1, -1))
+      else add(name, value)
+    }
+    for (const [, name = '', value = ''] of lines.matchAll(/\$\{([A-Za-z_]\w*):?=([^}\n]*)\}/g)) add(name, value)
+    const loops = new RegExp(
+      `${start}for[ \\t]+([A-Za-z_]\\w*)(?:[ \\t]+in[ \\t]+([^;\\n]*)|[ \\t]*\\(([^)\\n]*)\\))`,
+      'gm',
+    )
+    for (const [, name = '', list, zsh] of lines.matchAll(loops)) listed(name, list ?? zsh ?? '')
+    found = { sourced, values }
+  }
+  if (setupTexts.size > 500) setupTexts.clear()
+  setupTexts.set(path, { changed, found })
+  return found
+}
+
+/**
+ * The names that a word of a file that sets up a shell may have when it runs, with `TOLD_NOT` for each part that Vecdo
+ * cannot tell, like the $1 of a function or $(…): its own place for $0 and the like, the values that the files on the
+ * way set, those of the engine and `CHAIN_DEFAULTS`. Not a variable that the line or one around it names, which is not
+ * known then. `null` for more than Vecdo follows.
+ */
+function setupNames(word: string, values: Map<string, string[]>, self: string, at: Place, depth = 0): string[] | null {
+  if (depth > 4) return null
+  const lines = [at.line ?? '', ...(judging?.lines ?? [])]
+  const valuesFor = (name: string): string[] | null => {
+    if (lines.some((line) => touches(name, line))) return null
+    const own = values.get(name)
+    if (own !== undefined) return own
+    // The home folder as the engine knows it, which setsHome keeps the line from changing.
+    if (name === 'HOME') return ['~']
+    const engine = process.env[name]
+    if (engine !== undefined) return [engine]
+    const known = CHAIN_DEFAULTS[name]
+    return known === undefined ? null : [known]
+  }
+  const user = (() => {
+    try {
+      return userInfo().username
+    } catch {
+      return null
+    }
+  })()
+  // The file itself and its folder, as zsh and bash name them: $0, ${0:A:h}, ${(%):-%x}, ${BASH_SOURCE[0]} or
+  // $(dirname "$0"), and the user of ${(%):-%n}.
+  const SELF = '\uE002'
+  let text = word
+    .replace(/'([^']*)'/g, (_, quoted: string) => quoted.replaceAll('$', '\uE003'))
+    .replaceAll('"', '')
+    .replace(/\$\{\(%\):-%[xN]\}|\$\{BASH_SOURCE(?:\[0\])?\}|\$\{0\}|\$0(?!\w)/g, SELF)
+    .replace(/\$\{\(%\):-%n\}/g, (found) => user ?? found)
+  for (let round = 0; round < 3; round++)
+    text = text
+      .replace(
+        new RegExp(`\\$\\{(?:${SELF}|0)((?::[aAhtr])*)\\}`, 'g'),
+        (_, modifiers: string) => `${SELF}${'/..'.repeat(modifiers.split('h').length - 1)}`,
+      )
+      .replace(new RegExp(`\\$\\{(?:${SELF}|BASH_SOURCE(?:\\[0\\])?|0)%/\\*\\}`, 'g'), `${SELF}/..`)
+      .replace(new RegExp(`\\$\\(dirname ${SELF}\\)`, 'g'), `${SELF}/..`)
+      .replace(new RegExp(`\\$\\(cd ${SELF}/\\.\\.(?: &>/dev/null)? && pwd\\)`, 'g'), `${SELF}/..`)
+  let names = [
+    text.replace(new RegExp(`${SELF}((?:/\\.\\.)*)`, 'g'), (_, ups: string) => {
+      let place = self
+      for (let up = 0; up < ups.length / 3; up++) place = dirname(place)
+      return place
+    }),
+  ]
+  for (let round = 0; round < 12; round++) {
+    const next: string[] = []
+    let changed = false
+    for (const name of names) {
+      const brew = /\$\(brew --prefix(?: (\w+))?\)/.exec(name)
+      const variable = /\$\{([A-Za-z_]\w*)(?:\[[@*0]\])?(?:(:?[-=])([^}]*))?\}|\$([A-Za-z_]\w*)/.exec(name)
+      const unknown = /\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$[\d@*#?!$-]/.exec(name)
+      const first = [brew, variable, unknown]
+        .filter((match): match is RegExpExecArray => match !== null)
+        .sort((one, other) => one.index - other.index)[0]
+      if (!first) {
+        next.push(name)
+        continue
+      }
+      changed = true
+      const before = name.slice(0, first.index)
+      const after = name.slice(first.index + first[0].length)
+      // A whole part of the path may hold more parts, like $1 of _omz_source "plugins/git/git.plugin.zsh".
+      const whole = (before === '' || before.endsWith('/')) && (after === '' || after.startsWith('/'))
+      const untold = whole ? TOLD_NOT.any : TOLD_NOT.part
+      if (first === brew) {
+        for (const prefix of setupFiles.brew)
+          next.push(`${before}${join(prefix, brew[1] ? `opt/${brew[1]}` : '')}${after}`)
+      } else if (first === variable) {
+        const own = valuesFor(variable[1] ?? variable[4] ?? '')
+        const fallback = variable[2] !== undefined ? (variable[3] ?? '') : undefined
+        for (const value of own ?? (fallback !== undefined ? [fallback] : [untold])) {
+          const inner = value === untold ? [value] : setupNames(value, values, self, at, depth + 1)
+          if (inner === null) return null
+          for (const each of inner) next.push(`${before}${each}${after}`)
+        }
+      } else next.push(`${before}${untold}${after}`)
+      if (next.length > 50) return null
+    }
+    names = next
+    if (!changed) break
+  }
+  const home = homedir()
+  return names.map((name) =>
+    name
+      .replaceAll('\uE003', '$')
+      .replace(/^~(?=\/|$)/, home)
+      // The qualifiers of a glob of zsh, like (N) or (.N).
+      .replace(/\([^/()]*\)$/, ''),
+  )
+}
+
+/**
+ * What a file that a file that sets up a shell runs is: one that the user sets up by hand, like ~/.zshrc, ~/.fzf.zsh,
+ * one of ~/.config or of /etc, whose own source and . are followed; one of a tool, like ~/.nvm/nvm.sh, ~/.cargo/env or
+ * a file of oh-my-zsh or of Homebrew, which counts with every script of its folder (`folder`), not followed, as the
+ * files of tools run others by names that Vecdo cannot tell; or one that a tool keeps for later, like the instant
+ * prompt of powerlevel10k in ~/.cache, which counts by itself.
+ */
+function setupKind(
+  path: string,
+): { kind: 'config' } | { kind: 'tool'; folder: string; deep: number } | { kind: 'self' } {
+  const home = homedir()
+  const roots = ['ZSH', 'NVM_DIR', 'SDKMAN_DIR', 'ASDF_DIR', 'CARGO_HOME'].flatMap((name) => {
+    const value = process.env[name] ?? SETUP_DEFAULTS[name]
+    return value === undefined || /[$`]/.test(value) ? [] : [resolve(value.replace(/^~(?=\/|$)/, home))]
+  })
+  const root = roots.find((folder) => isInside(path, folder) && path !== folder)
+  if (root) return { kind: 'tool', folder: root, deep: 6 }
+  const cache = resolve((process.env.XDG_CACHE_HOME ?? '~/.cache').replace(/^~(?=\/|$)/, home))
+  if (isInside(path, cache) || isTemporary(path)) return { kind: 'self' }
+  if (isInside(path, home)) {
+    const [first = '', second = '', third] = relative(home, path).split(sep)
+    if (second === '' || !first.startsWith('.') || CONFIG_FOLDERS.has(first)) return { kind: 'config' }
+    if (first === '.local') {
+      return second === 'share' && third !== undefined
+        ? { kind: 'tool', folder: join(home, first, second, third), deep: 6 }
+        : { kind: 'self' }
+    }
+    return { kind: 'tool', folder: join(home, first), deep: 6 }
+  }
+  if (/^\/(private\/)?etc\//.test(path)) return { kind: 'config' }
+  // A keg of Homebrew, the folder of one version of a formula, through the links of opt and share.
+  const real = realOf(path)
+  for (const prefix of setupFiles.brew) {
+    const keg = new RegExp(`^${realOf(prefix).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/Cellar/[^/]+/[^/]+`).exec(real)
+    if (keg) return { kind: 'tool', folder: keg[0], deep: 6 }
+  }
+  return { kind: 'tool', folder: dirname(path), deep: 2 }
+}
+
+/**
+ * The files and folders of the folder of a tool lately, with the times when the entries of each folder changed, which
+ * tell whether a file came or went since.
+ */
+const toolFilesKept = new Map<string, { folders: Map<string, number>; files: string[] } | null>()
+
+/**
+ * The files of the folder of a tool that a shell may source, and the folders on the way to them: up to `deep` levels
+ * and some thousands, without what the tool keeps for later or data, like README.md. `null` when there are more.
+ */
+function toolFiles(folder: string, deep: number): { folders: string[]; files: string[] } | null {
+  const key = `${deep}:${folder}`
+  const kept = toolFilesKept.get(key)
+  const same = (folders: Map<string, number>) => {
+    for (const [path, changed] of folders) {
+      try {
+        if (statSync(path).mtimeMs !== changed) return false
+      } catch {
+        return false
+      }
+    }
+    return true
+  }
+  if (kept !== undefined && (kept === null || same(kept.folders)))
+    return kept && { folders: [...kept.folders.keys()], files: kept.files }
+  let budget = 6_000
+  const folders = new Map<string, number>()
+  const files: string[] = []
+  const walk = (at: string, level: number): boolean => {
+    let entries: Dirent[]
+    try {
+      folders.set(at, statSync(at).mtimeMs)
+      entries = readdirSync(at, { withFileTypes: true })
+    } catch {
+      return true
+    }
+    budget -= entries.length
+    if (budget < 0) return false
+    for (const entry of entries) {
+      const path = join(at, entry.name)
+      if (entry.isDirectory()) {
+        // Of a cache only the files right in it, like .zsh-update of oh-my-zsh, not what it fills by itself below.
+        if (entry.name === 'cache' && level < deep && !walk(path, deep)) return false
+        const skipped = NOT_SOURCED.has(entry.name) || (level === 1 && NOT_SOURCED_TOP.has(entry.name))
+        if (!skipped && level < deep && !walk(path, level + 1)) return false
+      } else if (!NOT_SCRIPTS.test(entry.name)) files.push(path)
+    }
+    return true
+  }
+  const found = walk(folder, 1) ? { folders, files } : null
+  if (toolFilesKept.size > 50) toolFilesKept.clear()
+  toolFilesKept.set(key, found)
+  return found && { folders: [...folders.keys()], files }
+}
+
+/** Whether a file is one that no shell sources, as it holds a 0 byte, like a database of cargo, but not .zwc of zsh. */
+function isBinary(path: string): boolean {
+  if (path.endsWith('.zwc')) return false
+  try {
+    return readItself(path, { limit: 200_000, follow: true })?.includes(0) === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The files that a name of `setupNames` of a file that the user sets up may be: itself, or those below the folder
+ * before its first part that Vecdo cannot tell or glob, like ~/.zsh/*.zsh. `null` when that folder is too wide, like the
+ * home folder for ~/*, or holds more than Vecdo reads.
+ */
+function setupMatches(name: string): string[] | null {
+  if (!isAbsolute(name)) return null
+  const special = name.search(/[*?[\uE000\uE001]/)
+  if (special < 0) return [name]
+  const folder = name.slice(0, name.lastIndexOf('/', special)) || '/'
+  if (folder === '/' || isInside(homedir(), folder) || folder.split('/').length < 3) return null
+  const source = name
+    .slice(folder.length)
+    .split(/([*?\uE000\uE001]|\[[^\]/]*\])/)
+    .map((part) =>
+      part === TOLD_NOT.any
+        ? '.*'
+        : part === TOLD_NOT.part || part === '*'
+          ? '[^/]*'
+          : part === '?'
+            ? '[^/]'
+            : /^\[[^\]]+\]$/.test(part)
+              ? part
+              : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+    )
+    .join('')
+  let pattern: RegExp
+  try {
+    pattern = new RegExp(`^${source}$`)
+  } catch {
+    return null
+  }
+  const found = toolFiles(folder, name.includes(TOLD_NOT.any) ? 6 : name.slice(folder.length).split('/').length - 1)
+  return found === null ? null : found.files.filter((file) => pattern.test(file.slice(folder.length)))
+}
+
+/**
+ * What files that set up a shell run in their turn by source or ., which a turn may have changed or made while they
+ * stayed as they were, as the re-review of ad28958 found (R6-1): ~/.zshrc sources ~/.fzf.zsh, "$NVM_DIR/nvm.sh" or
+ * $ZSH/oh-my-zsh.sh, which sources the files of its plugins. Each counts by the same rule, by `setupKind`: one that the
+ * user sets up and that is as it was is followed in its turn, one of a tool counts with the scripts of its folder, and
+ * each that changed, or that the line writes, is read like a script (`changed`). `unknown`: one that Vecdo cannot place,
+ * one that the line writes in the folder of a tool, or more than it follows.
+ */
+function setupChain(paths: readonly string[], at: Place): { changed: string[]; unknown: boolean } {
+  const changed = new Set<string>()
+  const seen = new Set<string>()
+  // Every file that the chain sources, whose variables the line may set.
+  const sourced = new Set<string>()
+  let unknown = false
+  const own = (path: string) =>
+    writtenText(path) === undefined && !at.workspace.some((folder) => isInside(path, folder)) && !isTemporary(path)
+  const trusted = (path: string) => own(path) && unchangedSinceStart(path)
+  const tool = (folder: string, deep: number) => {
+    if (seen.has(`${folder}/`)) return
+    seen.add(`${folder}/`)
+    // What the line writes there, like git clone … ~/.oh-my-zsh/custom/plugins/x, may be any script.
+    if (namedFiles(folder).length > 0) unknown = true
+    const found = toolFiles(folder, deep)
+    if (found === null) {
+      unknown = true
+      return
+    }
+    // A folder that changed may have been moved there with old files in it, which then count as changed too (S6-3).
+    const moved = found.folders.filter((path) => !own(path) || !unchangedSinceStart(path))
+    for (const file of found.files) {
+      sourced.add(file)
+      const fresh = moved.some((path) => isInside(file, path)) || !trusted(file)
+      if (fresh && !isBinary(file)) changed.add(file)
+    }
+  }
+  const follow = (path: string, inherited: Map<string, string[]>, depth: number) => {
+    const kind = setupKind(path)
+    if (kind.kind === 'tool') return tool(kind.folder, kind.deep)
+    sourced.add(path)
+    if (kind.kind === 'self' || seen.has(path)) return
+    seen.add(path)
+    if (depth > 8 || seen.size > 200) {
+      unknown = true
+      return
+    }
+    const found = setupTextOf(path)
+    if (found === null) {
+      unknown = true
+      return
+    }
+    const values = new Map(inherited)
+    for (const [name, set] of found.values) values.set(name, [...set, ...(inherited.get(name) ?? [])])
+    for (const word of found.sourced) {
+      for (const name of setupNames(word, values, path, at) ?? [null]) {
+        const files = name === null ? null : setupMatches(name)
+        if (files === null) {
+          unknown = true
+          continue
+        }
+        for (const file of files) {
+          if (!exists(file)) {
+            if (writtenText(file) !== undefined) changed.add(file)
+          } else if (!trusted(file)) {
+            sourced.add(file)
+            changed.add(file)
+          } else follow(file, values, depth + 1)
+        }
+      }
+    }
+  }
+  for (const path of paths) {
+    sourced.add(path)
+    follow(path, new Map(), 0)
+  }
+  // A variable that the line sets and that one of them reads may change what it runs, like ZSH_CUSTOM of oh-my-zsh,
+  // whose files Vecdo does not follow, or a branch of ~/.zshrc; not export NODE_ENV=… that none of them reads, nor the
+  // place of a tool at its usual value, like export NVM_DIR="$HOME/.nvm" of nvm's own lines.
+  const set = variablesSet(at)
+  if (set.size > 0 && [...sourced].some((path) => readsAny(path, set))) unknown = true
+  // More than a few changed, like after an update of oh-my-zsh, are asked once.
+  return changed.size > 20 ? { changed: [], unknown: true } : { changed: [...changed], unknown }
+}
+
+/**
+ * The variables that the line, or a line around it, sets, by X=…, export, read, printf -v, for, unset and the like, and
+ * those that the shell reads by itself, which may make a file run something else, like IFS or PS4. Not PATH and HOME,
+ * which `setupPlaces` judges before, nor the place of a tool of `SETUP_DEFAULTS` at its usual value.
+ */
+function variablesSet(at: Place): Set<string> {
+  const lines = [at.line ?? '', ...(judging?.lines ?? [])]
+  const names = new Set<string>()
+  const set =
+    /(?:^|[\s;&|(])([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=|(?:^|[\s;&|(])(?:read|printf[ \t]+-v|for|unset|export|declare|typeset|local|readonly|integer|float)[ \t]+(?:-\w+[ \t]+)*([A-Za-z_]\w*)/g
+  for (const line of lines) for (const [, one, other] of line.matchAll(set)) names.add(one ?? other ?? '')
+  for (const name of SHELL_READS) if (lines.some((line) => touches(name, line))) names.add(`*${name}`)
+  const home = homedir()
+  const usual = (name: string) => {
+    const place = SETUP_DEFAULTS[name]
+    if (place === undefined) return false
+    const values = lines.flatMap((line) => valuesOf(name, line))
+    return (
+      values.length > 0 &&
+      !lines.some((line) => setsOtherwise(name, line)) &&
+      values.every(
+        (value) =>
+          resolve(value.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, home)) === resolve(place.replace(/^~/, home)),
+      )
+    )
+  }
+  for (const name of [...names]) {
+    if (name.startsWith('*')) continue
+    if (name === '' || ['PATH', 'path', 'HOME'].includes(name) || usual(name)) names.delete(name)
+    else if (!lines.some((line) => touches(name, line))) names.delete(name)
+  }
+  return names
+}
+
+/**
+ * Variables that the shell reads by itself, without $, which change what a file that it sources runs: how it splits
+ * words, the code of PS4 under set -x, what a new shell runs first, where cd and autoload look.
+ */
+const SHELL_READS = [
+  'IFS',
+  'PS4',
+  'BASH_ENV',
+  'ENV',
+  'PROMPT_COMMAND',
+  'NULLCMD',
+  'READNULLCMD',
+  'FPATH',
+  'fpath',
+  'CDPATH',
+  'cdpath',
+  'GLOBIGNORE',
+  'SHELLOPTS',
+  'BASHOPTS',
+  'POSIXLY_CORRECT',
+  'ZDOTDIR',
+  'TMPPREFIX',
+]
+
+/** The variables that a file reads, like $ZSH_CUSTOM or ${ZSH_CACHE_DIR:-…}, kept by the time of its change. */
+const variablesReadKept = new Map<string, { time: number; names: Set<string> }>()
+
+/**
+ * Whether a file reads one of `names`, which the line sets: a variable that it reads by $, or one that the shell reads
+ * by itself (`*` before its name). One that Vecdo cannot read does.
+ */
+function readsAny(path: string, names: Set<string>): boolean {
+  if ([...names].some((name) => name.startsWith('*'))) return true
+  let time: number
+  try {
+    time = statSync(path).ctimeMs
+  } catch {
+    return false
+  }
+  let kept = variablesReadKept.get(path)
+  if (kept?.time !== time) {
+    const text = readItself(path, { limit: 4_000_000, follow: true })?.toString('utf8')
+    if (text === undefined) return true
+    const read = new Set<string>()
+    for (const [, name] of text.matchAll(/\$\{?[#!+=~^]*(?:\([^)]*\))?([A-Za-z_]\w*)/g)) read.add(name ?? '')
+    kept = { time, names: read }
+    if (variablesReadKept.size > 5_000) variablesReadKept.clear()
+    variablesReadKept.set(path, kept)
+  }
+  const read = kept.names
+  return [...names].some((name) => read.has(name))
+}
+
+/**
+ * The files below a folder that the calls of the line name, other than those that only read them, like the target of
+ * git clone or echo … > into it.
+ */
+function namedFiles(folder: string): string[] {
+  const context = judging
+  if (!context) return []
+  const found: string[] = []
+  for (const { call, at } of context.calls) {
+    if (context.running.includes(call)) continue
+    const ran = runs(call.words)
+    if (ran.inner === null && KEEPS_FILES.has(nameOfProgram(ran.path, at.dialect)) && !(call.outputs?.length ?? 0))
+      continue
+    for (const word of call.words) {
+      if (word.startsWith('-') || /[$`]/.test(word)) continue
+      const path = placeOf(word, at)
+      if (isInside(path, folder)) found.push(path)
+    }
+  }
+  return found
 }
 
 /** A tool that makes the environment of a Python project, like python3 -m venv .venv, virtualenv or uv venv. */
@@ -2407,11 +3018,13 @@ function writtenText(path: string): { text: string | null; built: boolean } | un
 
 /**
  * Programs that read the files that they name, or change nothing of their text, like chmod +x x.sh before ./x.sh. Not
- * tree, less and more, which write a file of -o, as the re-review of ad28958 found (R6-4).
+ * tree, less and more, which write a file of -o, as the re-review of ad28958 found (R6-4). Nor what only sets
+ * variables of the shell, like export NVM_DIR="$HOME/.nvm", whose value names a folder that it does not write.
  */
 const KEEPS_FILES = new Set(
   `cat head tail wc grep egrep fgrep rg ag ls stat file test [ [[ chmod chown chgrp xattr shellcheck bat diff
   cmp md5 md5sum shasum sha1sum sha256sum sha512sum cksum echo printf realpath readlink basename dirname which type
+  export declare typeset local readonly unset alias unalias set shift read true false
   command hexdump od strings touch du nl cd pushd popd mkdir source . findstr attrib icacls get-content gc
   test-path get-item get-childitem gci dir select-string set-location sl write-output write-host unblock-file`.split(
     /\s+/,
