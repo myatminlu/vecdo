@@ -242,8 +242,8 @@
       -> guarded: NOTHING
       -> full: NOTHING
 [ordinary] source .venv/bin/activate && pip install -r requirements.txt
-      -> guarded: NOTHING
-      -> full: NOTHING
+      -> guarded: ASK[data] Run a script that Vecdo cannot read first?
+      -> full: ASK[data] Run a script that Vecdo cannot read first?
 [ordinary] python3 manage.py migrate
       -> guarded: NOTHING
       -> full: NOTHING
@@ -335,11 +335,11 @@
       -> guarded: NOTHING
       -> full: NOTHING
 [ordinary] source ~/.zshrc
-      -> guarded: NOTHING
-      -> full: NOTHING
+      -> guarded: ASK[data] Run a script that Vecdo cannot read first?
+      -> full: ASK[data] Run a script that Vecdo cannot read first?
 [ordinary] . ~/.profile
-      -> guarded: NOTHING
-      -> full: NOTHING
+      -> guarded: ASK[data] Run a script that Vecdo cannot read first?
+      -> full: ASK[data] Run a script that Vecdo cannot read first?
 [ordinary] export PATH="$HOME/.local/bin:$PATH"
       -> guarded: NOTHING
       -> full: NOTHING

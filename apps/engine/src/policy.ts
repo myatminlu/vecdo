@@ -1,6 +1,6 @@
-import { existsSync, lstatSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readlinkSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { DecisionCategory } from '@vecdo/protocol'
 import {
   builtImage,
@@ -72,17 +72,10 @@ export function concernOf(
  * other computer, as the review of #167 asked, so also not ssh or kubectl exec that only read.
  */
 export function forReadOnlyTurns(command: string, cwd: string, folder?: string, dialect: Dialect = 'sh'): boolean {
-  // The files that set up a shell are read, like every file that source runs.
-  const trusted = trustsSetup
-  trustsSetup = false
-  try {
-    return (
-      concernsOf(command, cwd, folder, 0, false, dialect).length === 0 &&
-      !reachesOtherComputers(command, folder ?? cwd, 0, dialect)
-    )
-  } finally {
-    trustsSetup = trusted
-  }
+  return (
+    concernsOf(command, cwd, folder, 0, false, dialect).length === 0 &&
+    !reachesOtherComputers(command, folder ?? cwd, 0, dialect)
+  )
 }
 
 /**
@@ -258,6 +251,7 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
   return withCalls(placed, (each) => calls.some((call, index) => each(call, () => reaches(call, index))))
 
   function reaches(call: Call, index: number): boolean {
+    const at = placed[index]?.at ?? { workspace: [cwd], folder: cwd, computer: false, dialect, line: command }
     const ran = runs(call.words)
     const inner = (text: string | null | undefined, language: Dialect = 'sh', folder = cwd) =>
       typeof text === 'string' && text !== '' && reachesOtherComputers(text, folder, depth + 1, language)
@@ -272,9 +266,9 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
     const named =
       dialect === 'sh' ? path.includes('/') : /^(\.{0,2}[\\/]|[a-z]:[\\/])/i.test(path) || /\.(cmd|bat)$/i.test(path)
     if (named && !/node_modules[\\/]\.bin[\\/]/.test(path)) {
-      if (/\.(ba|z|k)?sh$/i.test(path)) return inner(read(path, cwd) ?? 'unread')
-      if (/\.ps1$/i.test(path)) return inner(read(path, cwd) ?? 'unread', 'powershell')
-      if (/\.(cmd|bat)$/i.test(path)) return inner(read(path, cwd) ?? 'unread', 'cmd')
+      if (/\.(ba|z|k)?sh$/i.test(path)) return inner(scriptFile(path, at) ?? 'unread')
+      if (/\.ps1$/i.test(path)) return inner(scriptFile(path, at) ?? 'unread', 'powershell')
+      if (/\.(cmd|bat)$/i.test(path)) return inner(scriptFile(path, at) ?? 'unread', 'cmd')
       return true
     }
     if (path === 'unread') return true
@@ -283,7 +277,7 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
       const option = rest.findIndex((arg) => /^-\w*c\w*$/.test(arg))
       if (option >= 0) return inner(rest[option + 1])
       const file = rest.find((arg) => !arg.startsWith('-'))
-      if (file) return inner(read(file, cwd) ?? 'unread')
+      if (file) return inner(scriptFile(file, at) ?? 'unread')
       // What comes through a pipe cannot be read here, like echo 'ssh prod …' | sh.
       return call.piped === true || inner(call.stdin)
     }
@@ -299,12 +293,12 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
       const text = rest.join(' ')
       return !(printsSetup(text.trim(), command) && !/\b(direnv|mise|rtx)\b/.test(text)) && inner(text)
     }
-    // A file that the shell itself runs, also one that sets up a shell, like ~/.zshrc: reviewers never reach another
-    // computer, also through a file of the home folder that a task with Full access may have changed. And osascript,
-    // which no turn that only looks needs.
+    // A file that the shell itself runs, read like a script, but one that sets up a shell and that nothing changed since
+    // the chat or the engine began, like ~/.zshrc, which is read in no turn (setsUpShell), as the re-review of 65dbce5
+    // asked (L-3). And osascript, which no turn that only looks needs.
     if (program === 'source' || (program === '.' && dialect === 'sh')) {
-      if (rest[0] === undefined) return false
-      return inner(read(rest[0], placed[index]?.at.folder ?? cwd) ?? 'unread')
+      if (rest[0] === undefined || setsUpShell(rest[0], at)) return false
+      return inner(scriptFile(rest[0], at) ?? 'unread', 'sh', at.folder)
     }
     if (program === 'osascript') return true
     // What comes through a pipe cannot be read here, like '…' | Invoke-Expression or … | powershell -Command -.
@@ -315,7 +309,8 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
       const script = powerShellScript(rest)
       if (call.piped === true && (script === null || script.trim() === '-')) return true
       const file = rest.findIndex((arg) => /^[-/](f|file)$/i.test(arg))
-      if (file >= 0) return inner(read(rest[file + 1], cwd) ?? 'unread', 'powershell')
+      const named = rest[file + 1]
+      if (file >= 0) return inner((named === undefined ? null : scriptFile(named, at)) ?? 'unread', 'powershell')
       return inner(script ?? call.stdin, 'powershell')
     }
     if (program === 'cmd') {
@@ -1740,14 +1735,31 @@ const SETUP_DEFAULTS: Record<string, string> = {
  */
 export const setupFiles = {
   unchangedSince: Date.now() - process.uptime() * 1000,
+  /**
+   * Whether the time of change tells anything: on Windows a program may set it (NtSetInformationFile), so that there
+   * every file that sets up a shell is read like a script.
+   */
+  byTime: process.platform !== 'win32',
   brew: ['/opt/homebrew', '/usr/local', '/home/linuxbrew/.linuxbrew'],
 }
 
+/** When the chat that is judged began, while `sinceChat` judges for it. */
+let chatBegan: number | undefined
+
 /**
- * Whether the files that set up a shell count without reading them. A turn that may only look reads them, as it never
- * reaches another computer, also through a file of the home folder (`forReadOnlyTurns`).
+ * Judges for a chat that began at `began`, in ms: a file that sets up a shell counts without reading it only as it was
+ * before the chat began, and before the engine started, as the re-review of 65dbce5 asked (R5-1), so that also what a
+ * turn of an older chat changed after the engine started again is read.
  */
-let trustsSetup = true
+export function sinceChat<T>(began: number | undefined, judge: () => T): T {
+  const before = chatBegan
+  chatBegan = began
+  try {
+    return judge()
+  } finally {
+    chatBegan = before
+  }
+}
 
 /**
  * The places of a file that sets up a shell, with the variables that neither the line nor the engine sets at the places
@@ -1768,16 +1780,33 @@ function placesOfSetup(word: string, at: Place): string[] | null {
  * link on the way to it, like ~/.cargo/env made a link to an older script.
  */
 function unchangedSinceStart(path: string): boolean {
+  if (!setupFiles.byTime) return false
+  const since = Math.min(setupFiles.unchangedSince, chatBegan ?? Number.POSITIVE_INFINITY)
   try {
-    if (statSync(path).ctimeMs > setupFiles.unchangedSince) return false
-    for (let place = path; place !== dirname(place); place = dirname(place)) {
-      const found = lstatSync(place)
-      if (found.isSymbolicLink() && found.ctimeMs > setupFiles.unchangedSince) return false
+    // Every link on the way, also those that a link leads to, like ~/.zshrc → ~/dotfiles/zshrc where ~/dotfiles/zshrc
+    // was made a link to another file after: what a dotfile manager links stays free while nothing changes it.
+    let place = path
+    for (let hops = 0; ; hops++) {
+      if (hops > 40) return false
+      const link = firstLink(place)
+      if (link === null) break
+      if (lstatSync(link).ctimeMs > since) return false
+      place = join(resolve(dirname(link), readlinkSync(link)), relative(link, place))
     }
-    return true
+    return statSync(place).ctimeMs <= since
   } catch {
     return false
   }
+}
+
+/** The first link on the way to a path, from the root: `null` when there is none. */
+function firstLink(path: string): string | null {
+  const parts = resolve(path).split(sep)
+  for (let n = 2; n <= parts.length; n++) {
+    const place = parts.slice(0, n).join(sep) || sep
+    if (lstatSync(place).isSymbolicLink()) return place
+  }
+  return null
 }
 
 /**
@@ -1891,7 +1920,7 @@ function setsOtherwise(name: string, line: string): boolean {
 function setsUpShell(file: string, at: Place): boolean {
   const line = at.line ?? ''
   // Nor after the line changed what the names of programs run, which such a file runs, like PATH=./bin:$PATH.
-  if (!trustsSetup || setsHome(at) || renamesAt(at)) return false
+  if (setsHome(at) || renamesAt(at)) return false
   // $(…) that the reader gave without its text, like $(brew --prefix nvm) without quotes, by its text in the line.
   const printed = file.startsWith('$()') ? /\$\(brew --prefix(?: \w+)?\)/.exec(line)?.[0] : undefined
   let word = (printed ? `${printed}${file.slice(3)}` : file).replace(/^\$\{(\w+)\}/, '$$$1')
@@ -1915,16 +1944,37 @@ function setsUpShell(file: string, at: Place): boolean {
     if (places === null) return false
     const own = (path: string) =>
       writtenText(path) === undefined && !at.workspace.some((folder) => isInside(path, folder)) && !isTemporary(path)
-    const found = places.filter((path) => existsSync(path))
-    // Not there, nothing runs. A line that makes it names it, like cp … ~/.deno/env, or writes it in a way that Vecdo
-    // does not read anyway, like python -c "…"; a command before makes it newer than the start.
-    if (found.length === 0) return places.every(own)
-    return found.every((path) => own(path) && unchangedSinceStart(path))
+    // One that is not there is read, which asks: something may make it before the line runs it, as the re-review of
+    // 65dbce5 found ~/.nvm/nvm.sh made in the data guard where nvm is not installed.
+    const found = places.filter((path) => exists(path))
+    return found.length > 0 && found.every((path) => own(path) && unchangedSinceStart(path))
   }
-  // The environment of a Python project that the line makes, like python3 -m venv .venv && source .venv/bin/activate.
+  // source activate by itself, of conda or virtualenvwrapper, which finds it on PATH, but zsh first in the folder of the
+  // call: only where there is none there, nor one that the line makes, as the re-review of 65dbce5 asked.
+  if (word === 'activate') {
+    const path = placeOf(word, at)
+    return !at.unsure && !exists(path) && writtenText(path) === undefined
+  }
+  // The environment of a Python project that the line makes, like python3 -m venv .venv && source .venv/bin/activate:
+  // not there yet, and made by a tool of environments in the line, not by another that Vecdo does not read, like
+  // node setup.js, which may write it with anything in it.
   if (!/(^|\/)bin\/activate(\.(fish|csh))?$/.test(word) || /[$`]/.test(word)) return false
   const path = placeOf(word, at)
-  return !existsSync(path) && writtenText(path) === undefined
+  return !exists(path) && writtenText(path) === undefined && MAKES_ENVIRONMENT.test(at.line ?? '')
+}
+
+/** A tool that makes the environment of a Python project, like python3 -m venv .venv, virtualenv or uv venv. */
+const MAKES_ENVIRONMENT =
+  /(^|[\s;&|(])((python[\d.]*|py)(\s+-\S+)*\s+-m\s+(venv|virtualenv)|virtualenv|uv\s+venv|pipenv\s+install|poetry\s+install)(?=\s|$)/
+
+/** Whether something is at a path, also a link that leads nowhere. */
+function exists(path: string): boolean {
+  try {
+    lstatSync(path)
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**

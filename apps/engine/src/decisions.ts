@@ -15,7 +15,7 @@ import {
 import type { Permission, Question, TurnInput } from './adapter.ts'
 import type { Decider } from './decider.ts'
 import { onlyReports } from './instructions.ts'
-import { type Concern, concernsOf, forReadOnlyTurns } from './policy.ts'
+import { type Concern, concernsOf, forReadOnlyTurns, sinceChat } from './policy.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 import { bytesInWords, totalOf, trashLines } from './trash.ts'
 
@@ -235,7 +235,9 @@ export class Decisions {
     // outside the data guard, where nothing guards the folders outside the task, as the re-review of cc88d93 asked.
     const { computer, access } = this.#store.getProject(this.#store.projectOf(turn.chatId))
     const outside = computer ? true : access === 'full' || unguarded ? 'full' : false
-    const concerns = bySeverity(concernsOf(command, workspace, folder, 0, outside, shell))
+    // The files that set up a shell count without reading them only as they were before the chat began (R5-1).
+    const began = this.#store.getChat(turn.chatId).createdAt
+    const concerns = bySeverity(sinceChat(began, () => concernsOf(command, workspace, folder, 0, outside, shell)))
     const detail = withoutShell(command)
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     const given: { concern: Concern; given: Given }[] = []
@@ -597,10 +599,13 @@ const inWords = (items: readonly string[]) =>
  * The permission of an agent that may only look, like a reviewer or the Decider, also where the task may do more: a line
  * in which nothing would need a question runs, and any other is refused as a whole, with nobody to ask.
  */
-export function onlyLooking(cwd: string, message: string): TurnInput['permit'] {
+export function onlyLooking(cwd: string, message: string, began?: number): TurnInput['permit'] {
   return async (command, folder, _about, shell = 'sh') => {
     try {
-      return forReadOnlyTurns(command, cwd, folder, shell) ? { allowed: true } : { allowed: false, message }
+      // `began`: when the chat began, before which the files that set up a shell count without reading them (R5-1).
+      return sinceChat(began, () => forReadOnlyTurns(command, cwd, folder, shell))
+        ? { allowed: true }
+        : { allowed: false, message }
     } catch {
       // What cannot be checked is not run by a turn that may only look.
       return { allowed: false, message }

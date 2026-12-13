@@ -42,6 +42,7 @@ probe.publishedImages = () => null
 // The files that set up a shell, which the probes make in their homes, count as those of the computer when the engine
 // started, like the user's own; freedom-round5-setup.test.ts tests the ones changed after it.
 setupFiles.unchangedSince = Number.POSITIVE_INFINITY
+setupFiles.byTime = true
 // sqlite3 that only makes the file of its database, for the probes that run it through the engine.
 const programs = realpathSync(mkdtempSync(join(tmpdir(), 'probe-bin-')))
 writeFileSync(join(programs, 'sqlite3'), '#!/bin/sh\n: > "$1"\n')

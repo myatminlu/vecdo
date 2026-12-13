@@ -1156,7 +1156,7 @@ export class Runner {
       ...{ readOnly: true, writable: [], unguarded: false, hub: null, direct: [] },
       ask: async () => NO_QUESTIONS,
       useTool: async () => REPORT_ONLY,
-      permit: onlyLooking(input.cwd, REPORT_ONLY.message),
+      permit: onlyLooking(input.cwd, REPORT_ONLY.message, this.#store.getChat(turn.chatId).createdAt),
     }
     const end = await this.#agents(turn, running, tell, { takesMessages: false })
     if (running.stoppedBy) return running.stoppedBy
@@ -1242,7 +1242,7 @@ export class Runner {
         ...{ hub: null, direct: [] },
         ask: async () => NO_QUESTIONS,
         useTool: async () => REVIEWER_LOOKS,
-        permit: onlyLooking(input.cwd, REVIEWER_LOOKS.message),
+        permit: onlyLooking(input.cwd, REVIEWER_LOOKS.message, this.#store.getChat(turn.chatId).createdAt),
       },
       ms,
     )
@@ -1470,7 +1470,7 @@ export class Runner {
       ...{ unguarded: false, skills: this.#skills.folders(cwd), hub: null, direct: [] },
       useTool: async () => REVIEWER_LOOKS,
       ask: async () => NO_QUESTIONS,
-      permit: onlyLooking(cwd, REVIEWER_LOOKS.message),
+      permit: onlyLooking(cwd, REVIEWER_LOOKS.message, this.#store.getChat(turn.chatId).createdAt),
       log: () => {},
     })
     if (folder) await this.#removeNew(turn, workspaceId, [folder], before)

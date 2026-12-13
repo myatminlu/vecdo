@@ -331,16 +331,16 @@
       -> full: NOTHING
       -> reviewer: ALLOWED
 [full-ordinary] source .venv/bin/activate
-      -> guarded: NOTHING
-      -> full: NOTHING
+      -> guarded: ASK[data] Run a script that Vecdo cannot read first?
+      -> full: ASK[data] Run a script that Vecdo cannot read first?
       -> reviewer: refused
 [full-ordinary] . "$NVM_DIR/nvm.sh" && nvm use 20
-      -> guarded: NOTHING
-      -> full: NOTHING
+      -> guarded: ASK[data] Run a script that Vecdo cannot read first?
+      -> full: ASK[data] Run a script that Vecdo cannot read first?
       -> reviewer: refused
 [full-ordinary] export NVM_DIR="$HOME/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
-      -> guarded: NOTHING
-      -> full: NOTHING
+      -> guarded: ASK[data] Run a script that Vecdo cannot read first?
+      -> full: ASK[data] Run a script that Vecdo cannot read first?
       -> reviewer: refused
 [full-ordinary] set -a; source .env; set +a
       -> guarded: ASK[data] Run a script that Vecdo cannot read first?
