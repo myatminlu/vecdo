@@ -486,7 +486,13 @@ function placedIn(calls: Call[], start: Place): Placed[] {
     // Options of cd: -P of sh, /d of cmd, -Path of PowerShell.
     const target = rest.find((word) => !(at.dialect === 'sh' ? /^-/ : /^[-/]/).test(word))
     // cd without a folder goes home, as the re-review of the freedom fixes found.
-    if (CHANGES_FOLDER.has(at.dialect === 'sh' ? program : program.toLowerCase())) at = inFolder(at, target ?? '~')
+    if (CHANGES_FOLDER.has(at.dialect === 'sh' ? program : program.toLowerCase())) {
+      // A name without / . or .. first goes to a folder of CDPATH where it has one, as the re-review of ad28958 found
+      // export CDPATH=/tmp/x; cd scripts; ./test.sh run /tmp/x/scripts/test.sh: a folder that Vecdo cannot tell.
+      const searched =
+        at.dialect === 'sh' && target !== undefined && !/^([/~]|\.\.?(\/|$))/.test(target) && hasCdPath(at)
+      at = searched ? { ...at, unsure: true } : inFolder(at, target ?? '~')
+    }
     return placed
   })
 }
@@ -637,6 +643,12 @@ interface Place {
   /** The call gets its input through a pipe, or from a heredoc. */
   piped?: boolean
   stdin?: boolean
+}
+
+/** Whether cd may look in the folders of CDPATH, or cdpath of zsh: set by the line, around it, or for the engine. */
+function hasCdPath(at: Place): boolean {
+  if (process.env.CDPATH) return true
+  return [at.line ?? '', ...(judging?.lines ?? [])].some((line) => touches('CDPATH', line) || touches('cdpath', line))
 }
 
 /** What changes the folder of the next commands: cd of sh and cmd, and Set-Location of PowerShell. */
@@ -1485,11 +1497,21 @@ function tasksOf(program: string, args: string[]): { names: string[]; filters: s
     // After --, the command alone, as the re-review of ead0d89 found lerna exec --scope api -- prisma … read as the
     // program api. Without --, the options of lerna come first, some with a value, like --scope api: each word that may
     // be the program counts.
+    // lerna runs the words joined with spaces in a shell, as the re-review of 65dbce5 found
+    // lerna exec -- 'prisma migrate reset --force' free (S-12): one word may hold a whole line.
     const after = args.slice(args.indexOf('exec') + 1)
     const dashes = after.indexOf('--')
     const ways = dashes >= 0 ? [after.slice(dashes + 1)] : programStarts(after, LERNA_VALUED, LERNA_SWITCHES)
-    const lines = ways.flatMap((words) => (words.length > 0 ? [wordsShown(words)] : []))
+    const lines = ways.flatMap((words) => (words.length > 0 ? [words.join(' ')] : []))
     return lines.length === 0 ? null : { names: [], filters: values('--scope'), exec: lines }
+  }
+  if (program === 'nx' && plain[0] === 'exec') {
+    // nx exec runs a command in each project like lerna exec, in a shell too (S-12).
+    const after = args.slice(args.indexOf('exec') + 1)
+    const dashes = after.indexOf('--')
+    const ways = dashes >= 0 ? [after.slice(dashes + 1)] : programStarts(after, NX_EXEC_VALUED, new Set())
+    const lines = ways.flatMap((words) => (words.length > 0 ? [words.join(' ')] : []))
+    return lines.length === 0 ? null : { names: [], filters: values('-p', '--projects'), exec: lines }
   }
   if (program === 'lerna') return args.includes('run') ? { names: plain, filters: values('--scope') } : null
   if (plain.includes('run-many') || plain.includes('affected')) {
@@ -1505,6 +1527,9 @@ function tasksOf(program: string, args: string[]): { names: string[]; filters: s
     ? { names: [...new Set(names.filter(Boolean))], filters: plain.map((word) => word.split(':')[0] ?? '') }
     : null
 }
+
+/** Options of nx exec with a value, like --projects api. */
+const NX_EXEC_VALUED = new Set(['-p', '--projects', '--exclude', '--parallel', '--nxBail', '--output-style'])
 
 /** Options of lerna exec with a value, like --scope api, and those without one. --since may have one or not. */
 const LERNA_VALUED = new Set([
@@ -2106,6 +2131,8 @@ function scriptFile(file: string, at: Place): string | null {
   const home = /^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/
   const known = isHere(file, at) ? file.replace(HERE, '') : file.replace(home, '')
   if (/[$`]/.test(known) || (home.test(file) && setsHome(at))) return null
+  // After cd to a folder that Vecdo cannot tell, like cd "$X" or cd scripts with CDPATH, a relative name is anywhere.
+  if (at.unsure && !isAbsolute(file) && !home.test(file) && !isHere(file, at)) return null
   if (file === '/dev/null') return ''
   const path = placeOf(file, at)
   if (/^\/dev\/(stdin|fd\/0)$|^\/proc\/self\/fd\/0$/.test(path)) return null
@@ -2137,6 +2164,9 @@ function diskText(path: string): string | null {
 function ownScript(path: string, at: Place): string | null | undefined {
   if (at.dialect !== 'sh' || !path.includes('/') || /[$`]/.test(path)) return undefined
   if (/^~(\/|$)/.test(path) && setsHome(at)) return null
+  // After cd to a folder that Vecdo cannot tell, a script by a relative name may be any, as the re-review of ad28958
+  // found export CDPATH=/tmp/x; cd scripts; ./test.sh.
+  if (at.unsure && !isAbsolute(path) && !/^~(\/|$)/.test(path)) return null
   const whole = placeOf(path, at)
   const named = /\.(ba|z|k|da)?sh$/.test(path)
   // Of the task or a temporary folder, not /usr/bin/… of the system.

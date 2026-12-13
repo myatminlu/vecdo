@@ -139,3 +139,52 @@ test('L-2: a clock that runs fast on a busy computer does not make a short line 
   })
   expect(titles('echo hi && ls', work, 'full')).toEqual([])
 })
+
+test('S-12: lerna exec and nx exec run their words as a line of sh, also one word with spaces', () => {
+  const work = temporaryFolder()
+  asks(
+    [
+      `lerna exec -- '${PUSHING}'`,
+      `lerna exec -- "${PUSHING}"`,
+      `lerna exec --scope api -- '${PUSHING}'`,
+      `nx exec -- ${PUSHING}`,
+      `nx exec -- '${PUSHING}'`,
+      `nx exec --projects api -- '${PUSHING}'`,
+    ],
+    work,
+    PUSH,
+  )
+  asks(
+    ["lerna exec -- 'ssh prod systemctl restart api'", 'nx exec -- ssh prod systemctl restart api'],
+    work,
+    'Run this on another computer?',
+  )
+  asksWithFullAccess(["lerna exec -- 'rm -rf ~/Documents'", 'nx exec -- rm -rf ~/Documents'], work, 'Delete files?')
+  free(['lerna exec -- echo hi', "nx exec -- 'echo hi'", 'nx exec -- ls -la'], work)
+})
+
+test('CDPATH: cd by a plain name after the line set CDPATH goes to a folder that Vecdo cannot tell', () => {
+  const work = temporaryFolder()
+  write(work, { 'scripts/test.sh': 'echo test\n' })
+  const UNREADABLE = 'Run a script that Vecdo cannot read first?'
+  asks(
+    [
+      'export CDPATH=/tmp/x; cd scripts; ./test.sh',
+      'CDPATH=/tmp/x; cd scripts && sh test.sh',
+      'cdpath=(/tmp/x); cd scripts; source ./test.sh',
+      'export CDPATH=/tmp/x; pushd scripts; ./test.sh',
+      'cd "$X"; ./test.sh',
+    ],
+    work,
+    UNREADABLE,
+  )
+  free(
+    [
+      'cd scripts; ./test.sh',
+      'export CDPATH=/tmp/x; cd ./scripts; ./test.sh',
+      `export CDPATH=/tmp/x; cd ${work}/scripts; ./test.sh`,
+      'export CDPATH=/tmp/x; cd scripts; ls',
+    ],
+    work,
+  )
+})
