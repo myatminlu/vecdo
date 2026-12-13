@@ -237,9 +237,11 @@ test('B3: Docker of another computer, by its context or DOCKER_HOST, is never he
   expect(isAsked('podman --remote volume rm shop_pgdata', folder)).toBe(true)
   process.env.DOCKER_HOST = 'ssh://deploy@prod.example.com'
   expect(isAsked('docker compose down -v', folder)).toBe(true)
-  // Over ssh docker also works from inside the guard: running anything there is asked, looking is not.
+  // Over ssh docker also works from inside the guard: running anything there is asked, looking is not; and what deletes
+  // there is asked with where, also with Full access (C-1, the rest).
   expect(concernsOf('docker run --rm -v /:/host alpine rm -rf /host/srv', folder)).toMatchObject([
     { category: 'deploy', title: 'Run this on another computer?' },
+    { category: 'data', title: 'Delete data in a container on ssh://deploy@prod.example.com?' },
   ])
   expect(concernsOf('docker ps', folder)).toEqual([])
   expect(isAsked('docker exec db psql -c "DROP SCHEMA public CASCADE"', folder)).toBe(true)

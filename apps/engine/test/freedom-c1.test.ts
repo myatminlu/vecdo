@@ -128,7 +128,8 @@ test('C-1, B5: a delete over ssh or kubectl exec is asked also with Full access,
   deletesThere(`kubectl exec -n prod db -- psql -c 'TRUNCATE orders'`, folder, 'Delete data in db of the cluster?')
   deletesThere('cat drop.sql | kubectl exec -i -n prod db -- psql shop', folder, 'Delete data in db of the cluster?')
   // What only reads there stays free, and what changes but deletes nothing stays deploy, which Full access lets
-  // through, like a restart or a script there by its name.
+  // through, like a restart. A script there by its name Vecdo cannot read first, so it is asked with what and where
+  // (C-1, the rest).
   for (const command of [
     'ssh prod "tail -200 /var/log/app/error.log"',
     `ssh prod "psql -c 'select count(*) from orders'"`,
@@ -138,7 +139,6 @@ test('C-1, B5: a delete over ssh or kubectl exec is asked also with Full access,
   }
   for (const command of [
     'ssh prod "sudo systemctl restart app"',
-    'ssh prod "cd /srv/app && git pull && ./restart.sh"',
     'ssh prod "mkdir -p /srv/app/releases/42"',
     'kubectl exec -n prod api -- touch /tmp/ready',
     'ssh -N -L 5433:localhost:5432 prod',
@@ -146,4 +146,9 @@ test('C-1, B5: a delete over ssh or kubectl exec is asked also with Full access,
     expect(guarded(command, folder).length, command).toBeGreaterThan(0)
     expect(full(command, folder), command).toEqual([])
   }
+  deletesThere(
+    'ssh prod "cd /srv/app && git pull && ./restart.sh"',
+    folder,
+    'Run ./restart.sh on prod? Vecdo cannot read it first, and it may delete data there.',
+  )
 })
