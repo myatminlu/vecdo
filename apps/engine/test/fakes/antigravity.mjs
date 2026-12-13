@@ -59,7 +59,10 @@ if (args[0] === 'login') {
       process.exit(0)
     })
   })
-  server.listen(0, '127.0.0.1', () => {
+  // FAKE_PAGE_DELAY_MS: like an agy that takes long to start, on a busy computer.
+  const delay = Number(process.env.FAKE_PAGE_DELAY_MS ?? 0)
+  server.listen(0, '127.0.0.1', () => setTimeout(showPage, delay))
+  function showPage() {
     const redirect = encodeURIComponent(`http://localhost:${server.address().port}/auth/callback`)
     const page = process.env.FAKE_LOGIN_PAGE ?? 'https://accounts.google.com/o/oauth2/auth'
     // A line of its log that names an address, which is not the page.
@@ -83,7 +86,7 @@ if (args[0] === 'login') {
     console.log(`  ${url}\n`)
     if (process.env.FAKE_PAGES === 'two') console.log(`  ${url.replace('state=', 'state=other-')}\n`)
     waiting()
-  })
+  }
 } else if (args[0] === 'models') {
   if (!signedIn) fail('Error: Please sign in to view available models. Launch the CLI without arguments to sign in.')
   console.log('gemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)')
