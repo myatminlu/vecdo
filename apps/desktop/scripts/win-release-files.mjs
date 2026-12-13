@@ -71,7 +71,8 @@ if (names.every((name) => existsSync(join(dist, name)))) {
 }
 
 // Where electron-updater of the installed app looks for new versions: in the releases of Vecdo on GitHub, without a
-// publisher whose signature it would ask of an update.
+// publisher whose signature it would ask of an update. VECDO_UPDATE_URL is only for the test of updates.
+check(!process.env.VECDO_UPDATE_URL, 'VECDO_UPDATE_URL is not set: it is only for the test of updates')
 const updateConfig = join(dist, 'app', 'Vecdo-win32-x64', 'resources', 'app-update.yml')
 check(existsSync(updateConfig), 'the app has resources\\app-update.yml')
 if (existsSync(updateConfig)) {
