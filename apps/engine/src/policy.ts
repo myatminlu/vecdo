@@ -22,6 +22,7 @@ import {
   withoutWrappers,
   wordsShown,
 } from './databases.ts'
+import { blobId, gitObjects, treeEntries } from './git-objects.ts'
 import { readItself } from './own-files.ts'
 import { isInside as isWithin, realPath } from './platform.ts'
 import { holdsSecrets, secretWords } from './secret-paths.ts'
@@ -274,6 +275,8 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
     if (path === 'unread') return true
     if (RUNS_FILE.has(program)) return true
     if (SHELLS.has(program)) {
+      // -n only reads, like bash -n deploy.sh.
+      if (shellRuns(rest) === 'nothing') return false
       const option = rest.findIndex((arg) => /^-\w*c\w*$/.test(arg))
       if (option >= 0) return inner(rest[option + 1])
       const file = rest.find((arg) => !arg.startsWith('-'))
@@ -486,6 +489,9 @@ let judging: {
   lines: Set<string>
   /** One of them sets HOME, see `setsHome`. */
   home: boolean
+  /** What git said about the repositories of the line, see `gitKeeps`, and how often it ran. */
+  git: Map<string, unknown>
+  gitRuns: number
 } | null = null
 
 /**
@@ -500,6 +506,8 @@ function withCalls<T>(placed: Placed[], judge: (each: <U>(call: Call, run: () =>
     deadline: Date.now() + BUDGET_MS,
     lines: new Set<string>(),
     home: false,
+    git: new Map<string, unknown>(),
+    gitRuns: 0,
   }
   judging = context
   context.calls.push(...placed)
@@ -802,6 +810,7 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
   if (SHELLS.has(program)) {
     // With the doubt of the line around it, like a shell in a container whose settings Vecdo does not see.
     const takes = shellRuns(args)
+    if (takes === 'nothing') return []
     // Through xargs, what comes in may become the script itself, like xargs -I{} sh -c '{}' or xargs sh: only a line or
     // a file of its own, which gets what comes in as its words, can be read first.
     const xargs = xargsOf(call, path)
@@ -2019,24 +2028,37 @@ function wholeIsUnknown(text: string, dialect: Dialect): boolean {
 
 /**
  * What a shell runs by its words: the line of -c, a file, or its input, like sh -s, sh - or sh with nothing else. The
- * line of -c is the first word that is not an option, also after others like -x.
+ * line of -c is the first word that is not an option, also after others like -x. 'nothing' with -n or -o noexec, which
+ * only read the line or the file, like bash -n deploy.sh, as the re-review of 65dbce5 asked (R5-3); not for what comes
+ * in, nor with -i, where a shell that talks to a person runs it anyway.
  */
-function shellRuns(args: string[]): { line: string } | { file: string } | 'input' {
+function shellRuns(args: string[]): { line: string } | { file: string } | 'input' | 'nothing' {
   let line = false
+  let noexec = false
+  let interactive = false
+  const runs = (takes: { line: string } | { file: string } | 'input') =>
+    noexec && !interactive && takes !== 'input' ? 'nothing' : takes
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? ''
     if (arg === '--') {
       const next = args[i + 1]
-      return line ? { line: next ?? '' } : next === undefined || next === '-' ? 'input' : { file: next }
+      return runs(line ? { line: next ?? '' } : next === undefined || next === '-' ? 'input' : { file: next })
     }
-    if (arg === '-') return line ? { line: '' } : 'input'
-    if (/^[-+][oO]$|^--(rcfile|init-file)$/.test(arg))
-      i++ // options with a value, like -o pipefail
-    else if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)) line = true
-    else if (/^-[a-zA-Z]*s[a-zA-Z]*$/.test(arg) && !line) return 'input'
-    else if (!/^[-+]/.test(arg)) return line ? { line: arg } : { file: arg }
+    if (arg === '-') return runs(line ? { line: '' } : 'input')
+    if (/^[-+][oO]$|^--(rcfile|init-file)$/.test(arg)) {
+      // Options with a value, like -o pipefail.
+      if (/^[-+]o$/.test(arg) && args[i + 1] === 'noexec') noexec = arg === '-o'
+      i++
+    } else if (/^-[a-zA-Z]+$/.test(arg)) {
+      noexec ||= arg.includes('n')
+      interactive ||= arg.includes('i')
+      if (arg.includes('c')) line = true
+      else if (arg.includes('s') && !line) return runs('input')
+    } else if (/^\+[a-zA-Z]+$/.test(arg)) {
+      if (arg.includes('n')) noexec = false
+    } else if (!/^[-+]/.test(arg)) return runs(line ? { line: arg } : { file: arg })
   }
-  return line ? { line: '' } : 'input'
+  return runs(line ? { line: '' } : 'input')
 }
 
 /**
@@ -2163,6 +2185,533 @@ function changesFiles(program: string, args: string[]): boolean {
   )
 }
 
+/**
+ * The folder that an archive tool unpacks into, as the re-review of 65dbce5 asked (R5-3): tar -C out, unzip -d out,
+ * 7z x -oout, unar -o out, Expand-Archive -DestinationPath out or degit … out, else the folder of the call, which the
+ * tools never write above. `null` when it may write anywhere, like tar -P, unzip -: or 7z -spf, or into a folder that
+ * Vecdo cannot tell, '' when it only prints what it unpacks, like tar -O, and `undefined` when it is no such tool.
+ */
+function unpacksInto(program: string, args: string[], at: Place): string | null | undefined {
+  const here = at.unsure ? null : at.folder
+  const folder = (value: string | undefined) =>
+    value === undefined || value === '' || /[$`%]/.test(value) || (at.unsure && !isAbsolute(value))
+      ? null
+      : placeOf(value, at)
+  if (program === 'tar' || program === 'bsdtar') {
+    if (!changesFiles(program, args)) return undefined
+    // Letters that take a value, which then is the rest of the word or the next one, like -f x.tgz or -C out.
+    const VALUED = 'bCfFgHIKLNTVX'
+    let into: string | null | undefined
+    const oneFolder = (value: string | undefined) => {
+      if (into !== undefined) return false // more than one folder, each from the one before
+      into = folder(value)
+      return true
+    }
+    for (let n = 0; n < args.length; n++) {
+      const arg = args[n] ?? ''
+      // The first word without -, like xzf of tar xzf x.tgz, takes its values from the words after it in turn.
+      const old = n === 0 && /^[a-zA-Z]+$/.test(arg)
+      if (old || /^-[a-zA-Z]/.test(arg)) {
+        const letters = old ? arg : arg.slice(1)
+        let next = n + 1
+        for (let at = 0; at < letters.length; at++) {
+          const letter = letters[at] ?? ''
+          // Whole names, which may be anywhere, renamed names of bsdtar, and only to its output.
+          if ('Ps'.includes(letter)) return null
+          if (letter === 'O') return ''
+          if (!VALUED.includes(letter)) continue
+          const joined = old ? '' : letters.slice(at + 1)
+          const value = joined || args[next++]
+          if (letter === 'C' && !oneFolder(value)) return null
+          if (!old) break
+        }
+        n = next - 1
+        continue
+      }
+      // Long options, also shortened as far as they stay one, like --dir out.
+      const [option = '', joined] = arg.split(/=(.*)/s, 2)
+      const long = (name: string) => option.length > 4 && `--${name}`.startsWith(option)
+      const anywhere =
+        `absolute-names transform xform to-command use-compress-program rmt-command rsh-command info-script
+        new-volume-script`.split(/\s+/)
+      if (anywhere.some(long)) return null
+      if (long('to-stdout')) return ''
+      if ((long('directory') || option === '--cd') && !oneFolder(joined ?? args[++n])) return null
+    }
+    return into === undefined ? here : into
+  }
+  if (program === 'unzip') {
+    let into: string | null | undefined
+    for (let n = 0; n < args.length; n++) {
+      const arg = args[n] ?? ''
+      if (!/^-[^-]/.test(arg)) continue
+      // -: keeps ../ in names, which would write above the folder.
+      if (arg.includes(':')) return null
+      if (!arg.includes('d')) continue
+      if (into !== undefined) return null
+      if (arg.startsWith('-d') && arg.length > 2) into = folder(arg.slice(2))
+      else if (arg.endsWith('d')) into = folder(args[++n])
+      else return null
+    }
+    return into === undefined ? here : into
+  }
+  if (/^(7z|7za|7zz|7zr)$/.test(program)) {
+    if (!changesFiles(program, args)) return undefined
+    if (args.some((arg) => /^-spf/i.test(arg))) return null // whole paths, anywhere
+    const out = args.filter((arg) => arg.startsWith('-o'))
+    return out.length > 1 ? null : out[0] !== undefined ? folder(out[0].slice(2)) : here
+  }
+  if (program === 'unar') {
+    const option = args.findIndex((arg) => /^--?(o|output-directory)$/.test(arg))
+    return option >= 0 ? folder(args[option + 1]) : here
+  }
+  if (program === 'expand-archive') {
+    const option = args.findIndex((arg) => /^-des/i.test(arg))
+    if (option >= 0) return (args[option] ?? '').includes(':') ? null : folder(args[option + 1])
+    // Words without a name of their own: the archive, then where it goes, unless the archive has its name.
+    const loose = args.filter((arg, n) => !arg.startsWith('-') && !(args[n - 1] ?? '').startsWith('-'))
+    const named = args.some((arg) => /^-(path|literalpath|lp)$/i.test(arg))
+    if (loose.length > (named ? 0 : 1)) return loose.length === (named ? 1 : 2) ? folder(loose.at(-1)) : null
+    return here
+  }
+  if (program === 'degit' || program === 'tiged') {
+    const positional = args.filter((arg) => !arg.startsWith('-'))
+    return positional.length > 1 ? folder(positional[1]) : here
+  }
+  return undefined
+}
+
+/** The place of a path on the disk, through the links of the folders above it that are there already. */
+function realOf(path: string): string {
+  let place = path
+  const rest: string[] = []
+  for (;;) {
+    try {
+      return join(realPath(place), ...rest)
+    } catch {
+      const up = dirname(place)
+      if (up === place) return path
+      rest.unshift(basename(place))
+      place = up
+    }
+  }
+}
+
+/** Programs that make links, which could lead what another program writes into another folder. */
+const LINKS = /^(ln|link|mklink|new-item|ni|symlink)$/
+
+/**
+ * Whether another call of the line, or of the lines that it runs, changes files in a way that Vecdo does not read, like
+ * cp, curl -o, ln, tar x or git clone: it could put a link where an archive tool writes, or another .git where git looks.
+ * `forGit`: the git commands that `gitKeeps` reads do not count, as each is read for itself.
+ */
+function othersChangeFiles(call: Call, forGit: boolean): boolean {
+  const context = judging
+  if (!context) return true
+  return context.calls.some(({ call: other, at }) => {
+    if (other === call) return false
+    const ran = runs(other.words)
+    if (ran.inner !== null) return false // a line of its own, whose calls are there too
+    const program = nameOfProgram(ran.path, at.dialect)
+    if (program === 'git') {
+      const { command } = gitIn(ran.args, at)
+      return !(forGit && READ_BY_GIT_KEEPS.has(command)) && !gitOnlyLooks(ran.args, at)
+    }
+    return (
+      changesFiles(program, ran.args) ||
+      unpacksInto(program, ran.args, at) !== undefined ||
+      COPIES.has(program) ||
+      DOWNLOADS.test(program) ||
+      LINKS.test(program)
+    )
+  })
+}
+
+/** The git commands that change the work tree whose sources `gitKeeps` reads. */
+const READ_BY_GIT_KEEPS = new Set(['checkout', 'switch', 'restore', 'reset', 'pull', 'merge', 'rebase', 'stash'])
+
+/** git commands that change no file of the work tree, nor where its branches are: they read, or keep what is there. */
+const GIT_LOOKS = new Set(
+  `status log diff show blame annotate ls-files ls-tree rev-parse cat-file describe shortlog grep check-ignore
+  check-attr hash-object add stage commit version help whatchanged`.split(/\s+/),
+)
+
+/**
+ * Whether a git command only reads the files that it names, and moves no branch that another git command of the line
+ * could bring in: git add x.sh, git diff x.sh, git commit -m "… x.sh", git fetch without a place of its own for what it
+ * fetches, or git branch, git remote and git tag that only list, as the re-review of 65dbce5 asked (R5-3).
+ */
+function gitOnlyLooks(args: string[], at: Place): boolean {
+  const { command, rest } = gitIn(args, at)
+  // diff, log and show write to a file of their own with --output.
+  if (rest.some((arg) => /^--output(=|$)/.test(arg))) return false
+  if (GIT_LOOKS.has(command)) return true
+  const positional = rest.filter((arg) => !arg.startsWith('-'))
+  if (command === 'fetch') {
+    // Into a branch of its own, like git fetch origin main:main, or with --refmap or --update-head-ok.
+    return !positional.some((arg) => arg.includes(':')) && !rest.some((arg) => /^--(refmap|update-head-ok)/.test(arg))
+  }
+  if (command === 'stash') return ['list', 'show'].includes(positional[0] ?? '')
+  if (command === 'branch' || command === 'tag') {
+    return (
+      positional.length === 0 &&
+      rest.every((arg) => /^(-a|--all|-r|--remotes|-v|-vv|--verbose|-l|--list|--show-current)$/.test(arg))
+    )
+  }
+  if (command === 'remote') return positional.length === 0 && rest.every((arg) => /^(-v|--verbose)$/.test(arg))
+  return false
+}
+
+/** Where a git command takes a file from, see `gitSources`. */
+type GitSource =
+  /** A commit by a name of git, like main, origin/main or HEAD~1, which has to be there. */
+  | { rev: string }
+  /** A branch, refs/heads/<name>; else, with `dwim`, any commit by that name. */
+  | { branch: string; dwim: boolean }
+  /** A commit when the word is one, else a path, like git reset x.sh. */
+  | { revOrPath: string }
+  /** A name with @{, like @{upstream} of git pull or @{-1} of git checkout -. */
+  | { special: string }
+  /** What git stash pop or apply brings back: its files, its index and the files that git did not keep. */
+  | { stash: string }
+
+/** A name of a commit that Vecdo passes to git: no option, range, @{, path or other form. */
+const REV_NAME = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\/$)[\w./+-]+(?:[~^]\d*)*$/
+
+/**
+ * The words of a git command after its options, when Vecdo knows every option: `flags` take no value, `valued` one,
+ * joined with = or, when short, right after it. A flag that ends with =* takes any value with =. `null` for another
+ * option, which might take the next word or change what the command does.
+ */
+function gitWords(
+  rest: string[],
+  flags: string,
+  valued = '',
+): { words: string[]; seen: Set<string>; values: Map<string, string>; paths: string[] | null } | null {
+  const flag = new Set(flags.split(/\s+/).filter(Boolean))
+  const value = new Set(valued.split(/\s+/).filter(Boolean))
+  const words: string[] = []
+  const seen = new Set<string>()
+  const values = new Map<string, string>()
+  for (let n = 0; n < rest.length; n++) {
+    const word = rest[n] ?? ''
+    if (word === '--') return { words, seen, values, paths: rest.slice(n + 1) }
+    if (!word.startsWith('-') || word === '-') {
+      words.push(word)
+      continue
+    }
+    const long = word.startsWith('--')
+    const [option = '', joined] = long ? word.split(/=(.*)/s, 2) : [word.slice(0, 2), word.slice(2) || undefined]
+    if (value.has(option)) {
+      const given = joined ?? rest[++n]
+      if (given === undefined) return null
+      values.set(option, given)
+      seen.add(option)
+    } else if (flag.has(word) || (long && joined !== undefined && flag.has(`${option}=*`))) seen.add(option)
+    else return null
+  }
+  return { words, seen, values, paths: null }
+}
+
+/** A word that names a commit for git, like main, `-` for the branch before, or a number of git stash pop. */
+function revOf(word: string): GitSource | null {
+  if (word === '-') return { special: '@{-1}' }
+  if (/^[\w./-]*@\{(-?\d+|u|upstream|push)\}$/.test(word)) return { special: word }
+  return REV_NAME.test(word) ? { rev: word } : null
+}
+
+/**
+ * What a git command that changes the work tree may bring into it, besides HEAD and the index, which count for each:
+ * `null` when Vecdo does not know, like a command with an option that it does not know or one that runs a program.
+ */
+function gitSources(command: string, rest: string[]): GitSource[] | null {
+  const many = (sources: (GitSource | null)[]) => (sources.includes(null) ? null : (sources as GitSource[]))
+  switch (command) {
+    case 'checkout': {
+      const parsed = gitWords(
+        rest,
+        `-q --quiet -f --force --detach --no-track -t --track --track=* --guess --no-guess --ignore-other-worktrees
+        --overwrite-ignore --no-overwrite-ignore --progress --no-progress -m --merge -l --recurse-submodules
+        --no-recurse-submodules`,
+        '-b -B --orphan --conflict',
+      )
+      if (!parsed) return null
+      const { words, values, paths } = parsed
+      if (['-b', '-B', '--orphan'].some((option) => values.has(option))) {
+        return words.length <= 1 && paths === null ? many([revOf(words[0] ?? 'HEAD')]) : null
+      }
+      const [first] = words
+      if (first === undefined) return []
+      if (paths !== null) return words.length === 1 ? many([revOf(first)]) : null
+      if (words.length > 1) return REV_NAME.test(first) ? [{ revOrPath: first }] : null
+      if (first === '-') return [{ special: '@{-1}' }]
+      return REV_NAME.test(first) ? [{ branch: first, dwim: true }] : null
+    }
+    case 'switch': {
+      const parsed = gitWords(
+        rest,
+        `-q --quiet -f --force --discard-changes -m --merge --detach -d --guess --no-guess -t --track --track=*
+        --no-track --ignore-other-worktrees --progress --no-progress --recurse-submodules --no-recurse-submodules`,
+        '-c -C --create --force-create --orphan',
+      )
+      if (!parsed || parsed.paths !== null || parsed.words.length > 1) return null
+      const { words, values, seen } = parsed
+      const [first] = words
+      if (values.has('--orphan')) return first === undefined ? [] : null
+      if (
+        ['-c', '-C', '--create', '--force-create'].some((option) => values.has(option)) ||
+        seen.has('--detach') ||
+        seen.has('-d')
+      ) {
+        return many([revOf(first ?? 'HEAD')])
+      }
+      if (first === undefined) return null
+      if (first === '-') return [{ special: '@{-1}' }]
+      return REV_NAME.test(first) ? [{ branch: first, dwim: false }] : null
+    }
+    case 'restore': {
+      const parsed = gitWords(
+        rest,
+        `-S --staged -W --worktree -q --quiet --progress --no-progress --overlay --no-overlay --ignore-unmerged
+        --ignore-skip-worktree-bits --recurse-submodules --no-recurse-submodules`,
+        '-s --source',
+      )
+      if (!parsed) return null
+      const source = parsed.values.get('-s') ?? parsed.values.get('--source')
+      return source === undefined ? [] : many([revOf(source)])
+    }
+    case 'reset': {
+      const parsed = gitWords(
+        rest,
+        `--hard --keep --merge --soft --mixed -q --quiet --no-refresh --refresh -N --intent-to-add --recurse-submodules
+        --no-recurse-submodules`,
+      )
+      if (!parsed) return null
+      const [first] = parsed.words
+      if (first === undefined) return []
+      if (parsed.paths !== null) return parsed.words.length === 1 ? many([revOf(first)]) : null
+      if (first.includes('@{') || first === '-') return many([revOf(first)])
+      return REV_NAME.test(first) ? [{ revOrPath: first }] : null
+    }
+    case 'pull': {
+      const parsed = gitWords(
+        rest,
+        `--rebase --rebase=* -r --no-rebase --ff-only --ff --no-ff -q --quiet -v --verbose --no-edit --autostash
+        --no-autostash --prune -p --tags --no-tags --progress --no-progress --stat --no-stat -n --no-recurse-submodules
+        --no-verify --verify --no-gpg-sign --signoff --no-signoff --log --no-log`,
+      )
+      // --rebase=interactive asks a person what to do.
+      if (!parsed || parsed.paths !== null || rest.some((arg) => /^--rebase=i/.test(arg))) return null
+      const [remote, branch, ...more] = parsed.words
+      if (remote === undefined) return [{ special: '@{upstream}' }]
+      if (branch === undefined || more.length > 0 || !REV_NAME.test(remote) || !REV_NAME.test(branch)) return null
+      return [{ rev: `refs/remotes/${remote}/${branch}` }]
+    }
+    case 'merge': {
+      const parsed = gitWords(
+        rest,
+        `--ff-only --ff --no-ff -q --quiet -v --verbose --no-edit --edit -e --autostash --no-autostash --stat -n
+        --no-stat --progress --no-progress --squash --no-squash --no-verify --verify --log --no-log --signoff
+        --no-signoff --no-gpg-sign --allow-unrelated-histories --no-commit --commit`,
+        '-m --message',
+      )
+      if (!parsed || parsed.paths !== null || parsed.words.length > 1) return null
+      const [first] = parsed.words
+      return first === undefined ? [{ special: '@{upstream}' }] : many([revOf(first)])
+    }
+    case 'rebase': {
+      const parsed = gitWords(
+        rest,
+        `-q --quiet -v --verbose --autostash --no-autostash -f --force-rebase --no-ff --stat -n --no-stat --no-verify
+        --verify --committer-date-is-author-date --ignore-date --reset-author-date --signoff --no-gpg-sign
+        --update-refs --no-update-refs --apply --merge -m --fork-point --no-fork-point`,
+      )
+      if (!parsed || parsed.paths !== null || parsed.words.length > 2) return null
+      const [upstream, branch] = parsed.words
+      if (upstream === undefined) return [{ special: '@{upstream}' }]
+      if (branch !== undefined && !REV_NAME.test(branch)) return null
+      return many([revOf(upstream), branch === undefined ? { rev: 'HEAD' } : { branch, dwim: true }])
+    }
+    case 'stash': {
+      const [sub] = rest
+      if (sub === undefined || sub.startsWith('-') || sub === 'push' || sub === 'save') {
+        const own = sub === 'push' || sub === 'save' ? rest.slice(1) : rest
+        const parsed = gitWords(
+          own,
+          '-u --include-untracked -a --all -k --keep-index --no-keep-index -q --quiet -S --staged',
+          '-m --message',
+        )
+        return parsed ? [] : null
+      }
+      if (sub === 'list' || sub === 'show') return []
+      if (sub !== 'pop' && sub !== 'apply') return null
+      const parsed = gitWords(rest.slice(1), '--index -q --quiet')
+      if (!parsed || parsed.paths !== null || parsed.words.length > 1) return null
+      const [which = '0'] = parsed.words
+      const name = /^\d+$/.test(which) ? `stash@{${which}}` : which
+      return /^stash@\{\d+\}$/.test(name) ? [{ stash: name }] : null
+    }
+    default:
+      return null
+  }
+}
+
+/**
+ * Whether a git command keeps the text of a script that the line runs, as the re-review of 65dbce5 asked (R5-3): when
+ * the script is the same on the disk, in HEAD, in the index and in every commit that the command brings in, like
+ * @{upstream} for git pull, the start of git switch -c or HEAD for git stash, it cannot become another. `false` when it
+ * may, or Vecdo cannot tell, like after a change to .git, to the variables of git, or another program in the line that
+ * changes files; `undefined` for a git command that changes no file of the work tree. Not in it: what git pull and git
+ * fetch bring from the server since the last fetch, and what hooks and filters of a repository run, which are commands
+ * of their own.
+ */
+function gitKeeps(call: Call, args: string[], at: Place, path: string): boolean | undefined {
+  const { command, rest } = gitIn(args, at)
+  if (!changesFiles('git', [command])) return undefined
+  if (!READ_BY_GIT_KEEPS.has(command)) return false
+  const context = judging
+  if (!context || at.unsure || context.home) return false
+  // Options of git itself that change where it looks or what it runs.
+  const globals = args.slice(0, args.length - rest.length - 1)
+  if (!globals.every((arg) => /^(--no-pager|-P|--no-optional-locks)$/.test(arg))) return false
+  // A variable of git, or .git itself, changed in the line, like GIT_DIR=… or cp x .git/index.
+  const lines = [at.line ?? '', ...context.lines]
+  if (lines.some((line) => /\bGIT_[A-Z]|XDG_CONFIG_HOME|(^|[\s'"=:/\\])\.git([/\\\s'"]|$)/.test(line))) return false
+  if (othersChangeFiles(call, true)) return false
+  const sources = gitSources(command, rest)
+  if (sources === null) return false
+  // Where there is no repository, git stops with an error and changes nothing.
+  if (outsideRepositories(at.folder)) return true
+  const script = scriptInRepository(at.folder, path)
+  if (!script) return false
+  const key = `${script.top}\n${script.path}\n${JSON.stringify(sources)}`
+  if (!context.git.has(key)) context.git.set(key, sameInSources(script, sources))
+  return context.git.get(key) === true
+}
+
+/** Whether no folder from `folder` up has a .git, which git would take as its repository. */
+function outsideRepositories(folder: string): boolean {
+  let place = folder
+  for (;;) {
+    try {
+      if (lstatSync(join(place, '.git'), { throwIfNoEntry: false })) return false
+    } catch {
+      return false // a folder that this user may not look into
+    }
+    const up = dirname(place)
+    if (up === place) return true
+    place = up
+  }
+}
+
+/** A script that git keeps, with its repository, its path there with /, and its bytes on the disk. */
+interface ScriptInGit {
+  top: string
+  path: string
+  bytes: Buffer
+}
+
+/**
+ * A script that a git command in `folder` may change: a file of its own, no link, in the same repository, with no link
+ * on the way from its top folder, which git could put elsewhere. `null` when it is not such a file.
+ */
+function scriptInRepository(folder: string, path: string): ScriptInGit | null {
+  const repository = gitFolders(folder)
+  if (!repository || gitFolders(dirname(path))?.top !== repository.top) return null
+  const { top } = repository
+  const inside = relative(top, path)
+  if (!inside || inside.startsWith('..') || isAbsolute(inside)) return null
+  try {
+    if (!lstatSync(path).isFile()) return null
+    if (realPath(dirname(path)) !== join(realPath(top), dirname(inside))) return null
+  } catch {
+    return null
+  }
+  const bytes = readItself(path, { limit: 200_000 })
+  return bytes ? { top, path: inside.split(sep).join('/'), bytes } : null
+}
+
+/** Whether a name in a tree of git is the name of a file on this file system, which may not tell capitals apart. */
+function sameName(name: string, file: string): boolean {
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return name === file
+  return name.normalize('NFC').toLowerCase() === file.normalize('NFC').toLowerCase()
+}
+
+/** Asks git, when the line still has time and has not asked it too often. */
+function askGit<T>(ask: (wait: number) => T | undefined): T | undefined {
+  const context = judging
+  if (!context) return undefined
+  const wait = context.deadline - Date.now() - 250
+  if (wait < 100 || context.gitRuns >= 12) return undefined
+  context.gitRuns++
+  return ask(wait)
+}
+
+/** Whether the script is the same on the disk, in HEAD, in the index and in each source, or missing there. */
+function sameInSources(script: ScriptInGit, sources: GitSource[]): boolean {
+  const { top, path } = script
+  const anyCase = process.platform === 'darwin' || process.platform === 'win32'
+  const folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+  const file = path.slice(path.lastIndexOf('/') + 1)
+  // The commits by their names, first those with @{, which git cannot take in a batch.
+  const named: { name: string; must: boolean; dwim?: string }[] = [{ name: 'HEAD', must: true }]
+  for (const source of sources) {
+    if ('rev' in source) named.push({ name: source.rev, must: true })
+    else if ('revOrPath' in source) named.push({ name: source.revOrPath, must: false })
+    else if ('branch' in source) {
+      named.push({ name: `refs/heads/${source.branch}`, must: false, dwim: source.dwim ? source.branch : '' })
+    } else {
+      const commit = askGit((wait) =>
+        gitObjects.commitOf(top, 'special' in source ? source.special : source.stash, wait),
+      )
+      if (commit === undefined) return false
+      if (commit === null) {
+        // No stash: git stash pop brings nothing back, or what the line put there before.
+        if ('special' in source) return false
+        continue
+      }
+      named.push({ name: commit, must: true })
+      if ('stash' in source) named.push({ name: `${commit}^2`, must: true }, { name: `${commit}^3`, must: false })
+    }
+  }
+  const names = named.flatMap(({ name, dwim }) => [
+    `${name}^{commit}`,
+    `${name}:${folder}`,
+    ...(dwim ? [`${dwim}^{commit}`, `${dwim}:${folder}`] : []),
+  ])
+  const found = askGit((wait) => gitObjects.read(top, names, wait))
+  if (!found) return false
+  const like = found.find((object) => object?.type === 'commit')?.oid
+  if (!like) return false
+  const disk = blobId(script.bytes, like)
+  let at = 0
+  for (const { must, dwim } of named) {
+    let [commit, tree] = [found[at], found[at + 1]]
+    at += 2
+    if (dwim !== undefined) {
+      const [other, otherTree] = [found[at], found[at + 1]]
+      if (dwim) at += 2
+      if (!commit) {
+        // Not a branch: with dwim, a commit by that name, like a tag; else git would make a branch from elsewhere.
+        if (!dwim || !other) return false
+        ;[commit, tree] = [other, otherTree]
+      }
+    }
+    if (!commit) {
+      if (must) return false
+      continue
+    }
+    if (commit.type !== 'commit' || tree?.type !== 'tree') return false
+    for (const [name, entry] of treeEntries(tree.content, like)) {
+      if (!sameName(name, file)) continue
+      if (!/^100(644|755)$/.test(entry.mode) || entry.oid !== disk) return false
+    }
+  }
+  const staged = askGit((wait) => gitObjects.staged(top, path, anyCase, wait))
+  if (!staged) return false
+  return staged.every((entry) => entry.stage === '0' && /^100(644|755)$/.test(entry.mode) && entry.oid === disk)
+}
+
 /** Programs that build a program at the place of -o, like go build -o app or gcc -o app main.c. */
 const BUILDS =
   /^(go|gcc|g\+\+|cc|c\+\+|clang|clang\+\+|rustc|swiftc|zig|tinygo|ghc|nim|crystal|dmd|ldc2|nvcc|gfortran|deno|bun|javac|kotlinc|dotnet|pyinstaller|nuitka|pkg|nexe)$/
@@ -2205,6 +2754,22 @@ function writeOf(
       return { text: inputOf({ ...call, words: own }, at.dialect, at), append }
     }
   }
+  const into = unpacksInto(program, args, at)
+  if (into === '') return undefined
+  if (into !== undefined) {
+    // An archive tool writes only into the folder that it unpacks into, when nothing else in the line changes files in a
+    // way that Vecdo does not read, like a link from there to another folder, as the re-review of 65dbce5 asked (R5-3).
+    const known = into !== null && !othersChangeFiles(call, false)
+    return known && !isInside(path, into) && !isInside(realOf(path), realOf(into))
+      ? undefined
+      : { text: null, append: false }
+  }
+  if (program === 'git') {
+    const kept = gitKeeps(call, args, at, path)
+    if (kept !== undefined) return kept ? undefined : { text: null, append: false }
+    // git add x.sh, git diff x.sh or git commit -m "… x.sh" only read the files that they name.
+    if (gitOnlyLooks(args, at)) return undefined
+  }
   if (changesFiles(program, args)) return { text: null, append: false }
   if (COPIES.has(program) || DOWNLOADS.test(program)) {
     // Into a folder that holds it, like cp -r /tmp/new/. ./scripts or aws s3 sync s3://… ./scripts.
@@ -2219,7 +2784,20 @@ function writeOf(
   }
   // A program that may write a file that it names, like python -c "open('x.sh', 'w')…", curl -o x.sh or go build -o.
   if (KEEPS_FILES.has(program)) return undefined
-  if (![...own, call.stdin].some((text) => named.test(text))) return undefined
+  // Not the script that it runs, by its own name or as the file of a shell, like ./x.sh or bash x.sh, nor a shell that
+  // only reads it, like bash -n x.sh: what a script writes is in its own lines, which count too, as the re-review of
+  // 65dbce5 asked (R5-3).
+  const skipped = new Set<number>()
+  const first = own.length - args.length - 1
+  if (SHELLS.has(program) && shellRuns(args) === 'nothing') return undefined
+  if (own[first] === ran.path) {
+    skipped.add(first)
+    const takes = SHELLS.has(program) ? shellRuns(args) : null
+    if (typeof takes === 'object' && takes !== null && 'file' in takes)
+      skipped.add(first + 1 + args.indexOf(takes.file))
+  }
+  const words = own.filter((_, index) => !skipped.has(index))
+  if (![...words, call.stdin].some((text) => named.test(text))) return undefined
   const built =
     BUILDS.test(program) && !DOWNLOADS.test(program) && own.some((word) => /^(-o|--output|--outfile|-out)/.test(word))
   return { text: null, append: false, built }
@@ -2614,8 +3192,8 @@ function forwardToServer(command: string, args: string[], at: Place): boolean {
   return refs.every((ref) => remotes.some((remote) => ref === `${remote}/${current}`))
 }
 
-/** The git folder of the checkout or worktree that a folder is in, and the folder with its settings. */
-function gitFolders(folder: string): { gitDir: string; common: string } | null {
+/** The git folder of the checkout or worktree that a folder is in, the folder with its settings, and its top folder. */
+function gitFolders(folder: string): { gitDir: string; common: string; top: string } | null {
   let place = folder
   for (;;) {
     const dotGit = join(place, '.git')
@@ -2625,12 +3203,12 @@ function gitFolders(folder: string): { gitDir: string; common: string } | null {
     } catch {
       return null // a folder that this user may not look into, like /var/root
     }
-    if (kind?.isDirectory()) return { gitDir: dotGit, common: dotGit }
+    if (kind?.isDirectory()) return { gitDir: dotGit, common: dotGit, top: place }
     if (kind?.isFile()) {
       const pointer = /^gitdir: (.+)$/m.exec(read('.git', place) ?? '')?.[1]?.trim()
       if (!pointer) return null
       const gitDir = resolve(place, pointer)
-      return { gitDir, common: resolve(gitDir, read('commondir', gitDir)?.trim() ?? '.') }
+      return { gitDir, common: resolve(gitDir, read('commondir', gitDir)?.trim() ?? '.'), top: place }
     }
     const up = resolve(place, '..')
     if (up === place) return null
