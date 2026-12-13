@@ -246,13 +246,14 @@ try {
     `${JSON.stringify({ name: 'vecdo', productName: appName, version, private: true, main: 'apps/desktop/out/main/index.js' }, null, 2)}\n`,
   )
   // The icon of the notification area (main/tray.ts), and where electron-updater looks for new versions: the releases of
-  // Vecdo on GitHub, which it reads without a token.
+  // Vecdo on GitHub, which it reads without a token. A build for the test of updates (win-update-test.mjs) reads them
+  // from a server of the computer that VECDO_UPDATE_URL names.
   mkdirSync(resources, { recursive: true })
   copyFileSync(join(root, 'docs/brand/app-icon/macos/vecdo-icon-1024.png'), join(resources, 'icon.png'))
-  writeFileSync(
-    join(resources, 'app-update.yml'),
-    'provider: github\nowner: myatminlu\nrepo: vecdo\nupdaterCacheDirName: vecdo-updater\n',
-  )
+  const where = process.env.VECDO_UPDATE_URL
+    ? `provider: generic\nurl: ${process.env.VECDO_UPDATE_URL}\n`
+    : 'provider: github\nowner: myatminlu\nrepo: vecdo\n'
+  writeFileSync(join(resources, 'app-update.yml'), `${where}updaterCacheDirName: vecdo-updater\n`)
 
   // Electron as the app has it, like scripts/dmg.mjs.
   const electron = JSON.parse(readFileSync(createRequire(import.meta.url).resolve('electron/package.json'), 'utf8'))
