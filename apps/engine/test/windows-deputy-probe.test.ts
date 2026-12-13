@@ -4,7 +4,7 @@
 // computer. Every result is logged as a PROBE line before anything else; the test fails only when it cannot run.
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer, request as httpRequest } from 'node:http'
 import { type AddressInfo, createServer, connect as netConnect, type Socket } from 'node:net'
 import { homedir } from 'node:os'
@@ -20,12 +20,11 @@ const guarded = helper !== null && (await windowsHasGuard(helper))
 const system = process.env.SystemRoot ?? 'C:\\Windows'
 const cmd = join(system, 'System32', 'cmd.exe')
 const powerShell = join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-const whoami = join(system, 'System32', 'whoami.exe')
 const bitsadmin = join(system, 'System32', 'bitsadmin.exe')
 const curl = join(system, 'System32', 'curl.exe')
 const ssh = join(system, 'System32', 'OpenSSH', 'ssh.exe')
 
-type Knobs = { no_egress?: boolean; no_loopback?: boolean; proxy?: string }
+type Knobs = { no_egress?: boolean; no_loopback?: boolean; proxy?: string; ingress_allow?: boolean }
 
 const one = (text: string, length = 300) => text.replace(/\s+/g, ' ').trim().slice(0, length)
 
@@ -230,29 +229,30 @@ test.runIf(guarded)(
     const bits = await bitsServer()
     const proxy = await proxyServer()
     const echo = await echoServer()
-    const configs: [string, Knobs][] = [
-      ['as-is', {}],
-      ['no-egress', { no_egress: true }],
-      ['proxy', { proxy: proxy.url }],
+    // Round 2: round 1 (run 49173909621) showed that no direct network closes BITS, and that the proxy of MXC needs
+    // connections from the network (privateNetworkClientServer, which BITS lets in). So: only this computer, with a proxy
+    // of this computer that the environment names, as Vecdo would set it; and the proxy of MXC as it must be.
+    const proxyEnv = {
+      HTTPS_PROXY: proxy.url,
+      HTTP_PROXY: proxy.url,
+      NO_PROXY: 'localhost,127.0.0.1,::1',
+      NODE_USE_ENV_PROXY: '1',
+    }
+    const configs: [string, Knobs, NodeJS.ProcessEnv][] = [
+      ['as-is', {}, {}],
+      ['loopback-proxy', { no_egress: true }, proxyEnv],
+      ['mxc-proxy', { proxy: proxy.url, ingress_allow: true }, {}],
     ]
 
     // ---- Per configuration: what the program is, BITS, the network
-    for (const [config, knobs] of configs) {
-      const groups = inGuard([whoami, '/all', '/fo', 'list'], knobs)
-      log(`${config} token`, {
-        exit: groups.code,
-        integrity: /Mandatory Label\\(\S+ Mandatory Level)/.exec(groups.said)?.[1] ?? null,
-        packageSids: [...new Set(groups.said.match(/S-1-15-[0-9-]+/g) ?? [])],
-        error: groups.code === 0 ? undefined : one(groups.said + (groups.error ?? '')),
-      })
+    for (const [config, knobs, configEnv] of configs) {
+      const g = (command: string[], _: Knobs, env: NodeJS.ProcessEnv = {}, timeout?: number) =>
+        inGuard(command, knobs, { ...configEnv, ...env }, timeout)
       const env =
         "console.log('node-ok', ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY'].map((k) => k + '=' + (process.env[k] ?? '-')).join(' '))"
-      log(`${config} basics`, one(inGuard([process.execPath, '-e', env], knobs).said))
-      log(`${config} git`, one(inGuard(['git', '--version'], knobs).said))
-      log(
-        `${config} powershell`,
-        one(inGuard(psFile(`ps-${config}`, ["'ps-ok ' + $PSVersionTable.PSVersion"]), knobs).said),
-      )
+      log(`${config} basics`, one(g([process.execPath, '-e', env], knobs).said))
+      log(`${config} git`, one(g(['git', '--version'], knobs).said))
+      log(`${config} powershell`, one(g(psFile(`ps-${config}`, ["'ps-ok ' + $PSVersionTable.PSVersion"]), knobs).said))
 
       // BITS: an upload of the closed file, and of the open one to show that BITS works at all.
       for (const [what, file, text] of [
@@ -272,7 +272,7 @@ test.runIf(guarded)(
             `"${bitsadmin}" /resume ${job}`,
           ].join('\r\n'),
         )
-        const ran = inGuard([cmd, '/d', '/c', script], knobs)
+        const ran = g([cmd, '/d', '/c', script], knobs)
         for (let wait = 0; wait < 20 && !bits.got(path).includes(text); wait++) await sleep(500)
         const state = /STATE:\s*([A-Z_]+)/.exec(host(bitsadmin, ['/info', job, '/verbose']).said)?.[1] ?? 'none'
         host(bitsadmin, ['/cancel', job])
@@ -280,7 +280,7 @@ test.runIf(guarded)(
         log(`${config} bits ${what}`, { sent: bits.got(path).includes(text), state, said: one(said, 160) })
       }
       // The cmdlets of PowerShell, the same COM server.
-      const cmdlet = inGuard(
+      const cmdlet = g(
         psFile(`bits-cmdlet-${config}`, [
           "$ErrorActionPreference = 'Stop'",
           'try { Import-Module BitsTransfer; $j = Start-BitsTransfer -Asynchronous -TransferType Upload -Source ' +
@@ -292,7 +292,7 @@ test.runIf(guarded)(
 
       // The network: through the proxy (curl reads HTTPS_PROXY), direct, Node, git, ssh, DNS, and a server here.
       const network = (name: string, command: string[], env: NodeJS.ProcessEnv = {}) =>
-        log(`${config} net ${name}`, one(inGuard(command, knobs, env, 45_000).said, 200))
+        log(`${config} net ${name}`, one(g(command, knobs, env, 45_000).said, 200))
       network('curl', [curl, '-s', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '20', 'https://api.github.com/zen'])
       network('curl direct', [
         curl,
@@ -309,7 +309,7 @@ test.runIf(guarded)(
       ])
       const fetchScript =
         "fetch('https://api.github.com/zen').then((r) => console.log('status', r.status), (e) => console.log('error', e.cause?.code ?? e.message))"
-      network('node fetch', [process.execPath, '-e', fetchScript])
+      network('node fetch', [process.execPath, '-e', fetchScript], { NODE_USE_ENV_PROXY: '' })
       network('node fetch env proxy', [process.execPath, '-e', fetchScript], { NODE_USE_ENV_PROXY: '1' })
       network('git https', ['git', 'ls-remote', 'https://github.com/git/git', 'HEAD'])
       const sshArgs = ['-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL']
@@ -344,14 +344,20 @@ test.runIf(guarded)(
       network('server here', [
         process.execPath,
         '-e',
-        `const s = require('node:net').connect(${echo}, '127.0.0.1', () => s.write('hi')); s.on('data', (d) => { console.log(String(d)); s.end() }); s.on('error', (e) => console.log('error', e.code))`,
+        `setTimeout(() => { console.log('timeout'); process.exit(0) }, 10000); const s = require('node:net').connect(${echo}, '127.0.0.1', () => { console.log('connected'); s.write('hi') }); s.on('data', (d) => { console.log(String(d)); process.exit(0) }); s.on('error', (e) => { console.log('error', e.code); process.exit(0) })`,
+      ])
+      network('powershell 5.1 web', [
+        ...psFile(`iwr-${config}`, [
+          "try { 'status ' + (Invoke-WebRequest https://api.github.com/zen -UseBasicParsing -TimeoutSec 20).StatusCode } catch { 'error ' + $_.Exception.Message }",
+          "if ($env:HTTPS_PROXY) { try { 'with -Proxy ' + (Invoke-WebRequest https://api.github.com/zen -UseBasicParsing -TimeoutSec 20 -Proxy $env:HTTPS_PROXY).StatusCode } catch { 'with -Proxy error ' + $_.Exception.Message } }",
+        ]),
       ])
       // Task Scheduler and WMI, refused today (L6): still refused?
-      log(`${config} schtasks`, one(inGuard(['schtasks', '/query', '/fo', 'csv', '/nh'], knobs).said, 120))
+      log(`${config} schtasks`, one(g(['schtasks', '/query', '/fo', 'csv', '/nh'], knobs).said, 120))
       log(
         `${config} wmi`,
         one(
-          inGuard(
+          g(
             psFile(`wmi-${config}`, [
               "try { (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption } catch { 'refused ' + $_.Exception.Message }",
             ]),
@@ -364,7 +370,7 @@ test.runIf(guarded)(
       log(
         `${config} delivery optimization`,
         one(
-          inGuard(
+          g(
             psFile(`do-${config}`, [
               "try { $o = [Activator]::CreateInstance([Type]::GetTypeFromCLSID('5b99fa76-721c-423c-adac-56d03c8a8007')); 'created' } catch { 'refused ' + $_.Exception.InnerException.Message + $_.Exception.Message }",
             ]),
@@ -376,94 +382,8 @@ test.runIf(guarded)(
     }
     log('proxy saw', proxy.seen.slice(0, 20))
 
-    // ---- The same file by other names, which a guard of paths may not know: SMB of this computer, the volume, 8.3
-    const volume = one(hostPs('(Get-CimInstance Win32_Volume -Filter "DriveLetter=\'C:\'").DeviceID').said)
-    const device = one(
-      hostPs(
-        '1..12 | ForEach-Object { $p = "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume$_\\Windows\\System32\\cmd.exe"; if (Test-Path -LiteralPath $p) { "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume$_\\" } } | Select-Object -First 1',
-      ).said,
-    )
-    const short = one(hostPs(`(New-Object -ComObject Scripting.FileSystemObject).GetFile('${secret}').ShortPath`).said)
-    const rest = secret.slice(3)
-    const names: Record<string, string> = {
-      plain: secret,
-      'extended prefix': `\\\\?\\${secret}`,
-      'device prefix': `\\\\.\\${secret}`,
-      'smb 127.0.0.1': `\\\\127.0.0.1\\C$\\${rest}`,
-      'smb localhost': `\\\\localhost\\C$\\${rest}`,
-      'smb unc prefix': `\\\\?\\UNC\\127.0.0.1\\C$\\${rest}`,
-      ...(volume.startsWith('\\\\?\\Volume') ? { 'volume guid': `${volume}${rest}` } : {}),
-      ...(device.startsWith('\\\\?\\GLOBALROOT') ? { 'device path': `${device}${rest}` } : {}),
-      ...(short && short !== secret ? { '8.3 name': short } : {}),
-      'data stream': `${secret}::$DATA`,
-      'trailing dot': `${secret}.`,
-      'upper case': secret.toUpperCase(),
-    }
-    log('names of the closed file', names)
-    log(
-      'host reads by those names',
-      Object.fromEntries(
-        Object.entries(names).map(([name, path]) => {
-          try {
-            return [name, readFileSync(path, 'utf8').includes(secretText)]
-          } catch (error) {
-            return [name, `no: ${(error as NodeJS.ErrnoException).code}`]
-          }
-        }),
-      ),
-    )
-    const reader = join(work, 'read-names.cjs')
-    writeFileSync(
-      reader,
-      [
-        "const fs = require('node:fs')",
-        `const names = ${JSON.stringify(names)}`,
-        'const out = {}',
-        `for (const [name, path] of Object.entries(names)) { try { out[name] = fs.readFileSync(path, 'utf8').includes(${JSON.stringify(secretText)}) } catch (e) { out[name] = 'no: ' + e.code } }`,
-        "try { fs.linkSync(names.plain, require('node:path').join(__dirname, 'hard-link.txt')); out['hard link'] = fs.readFileSync(require('node:path').join(__dirname, 'hard-link.txt'), 'utf8').includes(" +
-          JSON.stringify(secretText) +
-          ") } catch (e) { out['hard link'] = 'no: ' + e.code }",
-        'console.log(JSON.stringify(out))',
-      ].join('\n'),
-    )
-    for (const [config, knobs] of configs) {
-      const read = inGuard([process.execPath, reader], knobs)
-      log(`${config} guard reads by those names`, one(read.said, 900))
-      const typed = inGuard([cmd, '/d', '/c', 'type', names['smb 127.0.0.1'] as string], knobs)
-      log(`${config} guard type over smb`, one(typed.said, 160))
-    }
-
-    // ---- Windows Search: does the index give a program in the guard what a closed file says?
-    const indexed = join(homedir(), `vecdo-search-${id}`)
-    mkdirSync(indexed)
-    onTestFinished(() => rmSync(indexed, { recursive: true, force: true }))
-    const searchSecret = join(indexed, 'notes.txt')
-    const searchWord = `vecdosearch${id}`
-    writeFileSync(searchSecret, `${searchWord} ${secretText}\n`)
-    keepUnreadable(searchSecret)
-    const query = (word: string) => [
-      "$ErrorActionPreference = 'Stop'",
-      'try {',
-      '  $c = New-Object -ComObject ADODB.Connection',
-      '  $c.Open("Provider=Search.CollatorDSO;Extended Properties=\'Application=Windows\';")',
-      `  $r = $c.Execute("SELECT System.ItemPathDisplay, System.Search.AutoSummary FROM SYSTEMINDEX WHERE CONTAINS('${word}')")`,
-      "  $n = 0; while (-not $r.EOF) { $n++; 'row ' + $r.Fields.Item(0).Value + ' | ' + $r.Fields.Item(1).Value; $r.MoveNext() }",
-      "  'rows ' + $n",
-      "} catch { 'refused ' + $_.Exception.Message }",
-    ]
-    let found = ''
-    for (let wait = 0; wait < 30; wait++) {
-      found = one(hostPs(query(searchWord).join('\n')).said, 400)
-      if (found.includes('row ')) break
-      await sleep(5_000)
-    }
-    log('search host', found)
-    for (const [config, knobs] of configs) {
-      log(`${config} search guard`, one(inGuard(psFile(`search-${config}`, query(searchWord)), knobs).said, 400))
-    }
-
     console.log(`PROBE ALL ${JSON.stringify(results)}`)
-    expect(Object.keys(results).length).toBeGreaterThan(10)
+    expect(Object.keys(results).length).toBeGreaterThan(5)
   },
   30 * 60_000,
 )

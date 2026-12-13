@@ -44,6 +44,9 @@ pub struct Policy {
     /// puts into HTTP_PROXY and HTTPS_PROXY of the program; no direct network out, so no internetClient.
     #[serde(default)]
     pub proxy: Option<String>,
+    /// PROBE ONLY: connections from the network to the program, which the proxy of MXC needs.
+    #[serde(default)]
+    pub ingress_allow: bool,
 }
 
 /// The roots of the drives of this computer that are not removable or of the network, which the program may read.
@@ -80,7 +83,7 @@ fn request(command: String, policy: &Policy) -> ContainerRequest {
         }),
         // The hub of Vecdo and the servers of the project on this computer, which ask for their token anyway.
         ingress: Some(NetworkIngressPolicy {
-            default: Some(NetworkAction::Deny),
+            default: Some(if policy.ingress_allow { NetworkAction::Allow } else { NetworkAction::Deny }),
             host_loopback: Some(if policy.no_loopback { NetworkAction::Deny } else { NetworkAction::Allow }),
         }),
         runtime_config: policy.proxy.clone().map(|proxy| NetworkRuntimeConfig { network_proxy: Some(proxy) }),
