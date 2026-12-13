@@ -1372,7 +1372,7 @@ test('antigravity on Windows: the sign-in ends with the engine, and nothing of i
 })
 
 /** The adapter of Antigravity on Windows with the stand-in of agy, whose sign-in waits until a test comes back to it. */
-function signingIn({ loginTimeoutMs }: { loginTimeoutMs?: number } = {}) {
+function signingIn({ loginTimeoutMs, pageTimeoutMs }: { loginTimeoutMs?: number; pageTimeoutMs?: number } = {}) {
   const folder = temporaryFolder()
   const guard = vi.fn((command: string[], _writable: string[]) => command)
   const pages: string[] = []
@@ -1380,6 +1380,7 @@ function signingIn({ loginTimeoutMs }: { loginTimeoutMs?: number } = {}) {
     ...{ guard, rootDir: join(folder, 'antigravity'), command: fake('antigravity'), platform: 'win32' },
     open: async (url) => void pages.push(url),
     ...(loginTimeoutMs ? { loginTimeoutMs } : {}),
+    ...(pageTimeoutMs ? { pageTimeoutMs } : {}),
   })
   const home = join(folder, 'accounts', 'a')
   mkdirSync(home, { recursive: true })
@@ -1449,8 +1450,7 @@ test('antigravity on Windows: what agy says when a sign-in fails is shown withou
 })
 
 test('antigravity on Windows: a sign-in that Vecdo stops, or that waits too long, leaves nothing that listens', async () => {
-  // Long enough for the fake agy to show its page first also on a busy runner, where 1.5 s ended it before that (#180).
-  const { adapter, pages, account, comeBack } = signingIn({ loginTimeoutMs: 8_000 })
+  const { adapter, pages, account, comeBack } = signingIn({ loginTimeoutMs: 1_500 })
   const stop = new AbortController()
   const stopped = adapter.login(account, stop.signal)
   await vi.waitFor(() => expect(pages).toHaveLength(1), { timeout: 10_000 })
@@ -1468,6 +1468,30 @@ test('antigravity on Windows: a sign-in that Vecdo stops, or that waits too long
   expect(adapter.diagnose(account).join('\n')).toContain(
     'last sign-in through Vecdo: The sign-in of Antigravity waited',
   )
+})
+
+// The wait for the browser starts when the page is opened, not when agy starts: on a busy computer, like a runner of CI
+// with an Intel Mac, agy took longer to give its page than the whole wait of a test.
+test('antigravity on Windows: an agy that is slow to give its page still gets the whole wait for the browser', async () => {
+  const { adapter, pages, account, home, comeBack } = signingIn({ loginTimeoutMs: 1_500 })
+  vi.stubEnv('FAKE_PAGE_DELAY_MS', '2500')
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const slow = adapter.login(account)
+  await vi.waitFor(() => expect(pages).toHaveLength(1), { timeout: 10_000 })
+  await comeBack(pages[0] ?? '')
+  await slow
+  expect(existsSync(join(home, 'agy', LOGIN_FILE))).toBe(true)
+})
+
+test('antigravity on Windows: an agy that gives no page ends, with why', async () => {
+  const { adapter, pages, account } = signingIn({ pageTimeoutMs: 1_000 })
+  vi.stubEnv('FAKE_PAGE_DELAY_MS', '600000')
+  onTestFinished(() => void vi.unstubAllEnvs())
+  await expect(adapter.login(account)).rejects.toThrow(
+    'Antigravity gave no sign-in page in 1 minute, so Vecdo ended it. Try again.',
+  )
+  expect(pages).toEqual([])
+  expect(adapter.diagnose(account).join('\n')).toContain('last sign-in through Vecdo: Antigravity gave no sign-in page')
 })
 
 // Like the folder of Codex (CODEX_HOME), also for a reviewer and the Decider, which only look: agy renews its login there.
