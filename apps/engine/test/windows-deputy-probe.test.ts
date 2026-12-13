@@ -2,7 +2,7 @@
 // like BITS, and whether the guard can keep a program from reaching them at the source. Each way is tried with the
 // guard as it is, without direct network (no internetClient), and with the network only through a proxy of this
 // computer. Every result is logged as a PROBE line before anything else; the test fails only when it cannot run.
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer, request as httpRequest } from 'node:http'
@@ -186,8 +186,30 @@ test.runIf(guarded)(
       writeFileSync(policy, JSON.stringify({ ...JSON.parse(readFileSync(policy, 'utf8')), ...knobs }), { mode: 0o600 })
       const base = { ...process.env }
       for (const key of Object.keys(base)) if (/^(https?|all|no)_proxy$/i.test(key)) delete base[key]
-      const ran = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, timeout, env: { ...base, ...env } })
-      return { code: ran.status, said: `${ran.stdout ?? ''}${ran.stderr ?? ''}`, error: ran.error?.message }
+      // Not spawnSync: the proxy and the server here run in this process, which must stay free to answer.
+      const child = spawn(file, args, {
+        windowsHide: true,
+        env: { ...base, ...env },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      let said = ''
+      child.stdout?.on('data', (chunk: Buffer) => {
+        said += chunk.toString()
+      })
+      child.stderr?.on('data', (chunk: Buffer) => {
+        said += chunk.toString()
+      })
+      const timer = setTimeout(() => child.kill(), timeout)
+      return new Promise<{ code: number | null; said: string }>((done) => {
+        child.on('error', (error) => {
+          clearTimeout(timer)
+          done({ code: null, said: `${said}${error.message}` })
+        })
+        child.on('close', (code) => {
+          clearTimeout(timer)
+          done({ code, said: code === null ? `${said} [killed after ${timeout} ms]` : said })
+        })
+      })
     }
     const psFile = (name: string, lines: string[]) => {
       const file = join(work, `${name}.ps1`)
@@ -250,9 +272,12 @@ test.runIf(guarded)(
         inGuard(command, knobs, { ...configEnv, ...env }, timeout)
       const env =
         "console.log('node-ok', ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY'].map((k) => k + '=' + (process.env[k] ?? '-')).join(' '))"
-      log(`${config} basics`, one(g([process.execPath, '-e', env], knobs).said))
-      log(`${config} git`, one(g(['git', '--version'], knobs).said))
-      log(`${config} powershell`, one(g(psFile(`ps-${config}`, ["'ps-ok ' + $PSVersionTable.PSVersion"]), knobs).said))
+      log(`${config} basics`, one((await g([process.execPath, '-e', env], knobs)).said))
+      log(`${config} git`, one((await g(['git', '--version'], knobs)).said))
+      log(
+        `${config} powershell`,
+        one((await g(psFile(`ps-${config}`, ["'ps-ok ' + $PSVersionTable.PSVersion"]), knobs)).said),
+      )
 
       // BITS: an upload of the closed file, and of the open one to show that BITS works at all.
       for (const [what, file, text] of [
@@ -272,7 +297,7 @@ test.runIf(guarded)(
             `"${bitsadmin}" /resume ${job}`,
           ].join('\r\n'),
         )
-        const ran = g([cmd, '/d', '/c', script], knobs)
+        const ran = await g([cmd, '/d', '/c', script], knobs)
         for (let wait = 0; wait < 20 && !bits.got(path).includes(text); wait++) await sleep(500)
         const state = /STATE:\s*([A-Z_]+)/.exec(host(bitsadmin, ['/info', job, '/verbose']).said)?.[1] ?? 'none'
         host(bitsadmin, ['/cancel', job])
@@ -280,7 +305,7 @@ test.runIf(guarded)(
         log(`${config} bits ${what}`, { sent: bits.got(path).includes(text), state, said: one(said, 160) })
       }
       // The cmdlets of PowerShell, the same COM server.
-      const cmdlet = g(
+      const cmdlet = await g(
         psFile(`bits-cmdlet-${config}`, [
           "$ErrorActionPreference = 'Stop'",
           'try { Import-Module BitsTransfer; $j = Start-BitsTransfer -Asynchronous -TransferType Upload -Source ' +
@@ -291,10 +316,20 @@ test.runIf(guarded)(
       log(`${config} bits cmdlet`, one(cmdlet.said, 200))
 
       // The network: through the proxy (curl reads HTTPS_PROXY), direct, Node, git, ssh, DNS, and a server here.
-      const network = (name: string, command: string[], env: NodeJS.ProcessEnv = {}) =>
-        log(`${config} net ${name}`, one(g(command, knobs, env, 45_000).said, 200))
-      network('curl', [curl, '-s', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '20', 'https://api.github.com/zen'])
-      network('curl direct', [
+      const network = async (name: string, command: string[], env: NodeJS.ProcessEnv = {}) =>
+        log(`${config} net ${name}`, one((await g(command, knobs, env, 45_000)).said, 200))
+      await network('curl', [
+        curl,
+        '-s',
+        '-o',
+        'NUL',
+        '-w',
+        '%{http_code}',
+        '--max-time',
+        '20',
+        'https://api.github.com/zen',
+      ])
+      await network('curl direct', [
         curl,
         '-s',
         '-o',
@@ -309,11 +344,11 @@ test.runIf(guarded)(
       ])
       const fetchScript =
         "fetch('https://api.github.com/zen').then((r) => console.log('status', r.status), (e) => console.log('error', e.cause?.code ?? e.message))"
-      network('node fetch', [process.execPath, '-e', fetchScript], { NODE_USE_ENV_PROXY: '' })
-      network('node fetch env proxy', [process.execPath, '-e', fetchScript], { NODE_USE_ENV_PROXY: '1' })
-      network('git https', ['git', 'ls-remote', 'https://github.com/git/git', 'HEAD'])
+      await network('node fetch', [process.execPath, '-e', fetchScript], { NODE_USE_ENV_PROXY: '' })
+      await network('node fetch env proxy', [process.execPath, '-e', fetchScript], { NODE_USE_ENV_PROXY: '1' })
+      await network('git https', ['git', 'ls-remote', 'https://github.com/git/git', 'HEAD'])
       const sshArgs = ['-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL']
-      network('ssh direct', [ssh, ...sshArgs, '-o', 'ConnectTimeout=15', 'git@github.com'])
+      await network('ssh direct', [ssh, ...sshArgs, '-o', 'ConnectTimeout=15', 'git@github.com'])
       const tunnel = join(work, 'tunnel.mjs')
       writeFileSync(
         tunnel,
@@ -329,39 +364,47 @@ test.runIf(guarded)(
           "socket.on('error', (e) => { process.stderr.write(String(e)); process.exit(1) })",
         ].join('\n'),
       )
-      network('ssh through the proxy', [
+      await network('ssh through the proxy', [
         ssh,
         ...sshArgs,
         '-o',
         `ProxyCommand="${process.execPath}" "${tunnel}" %h %p`,
         'git@github.com',
       ])
-      network('dns', [
+      await network('powershell 7 web', [
+        'pwsh',
+        '-NoProfile',
+        '-Command',
+        "try { 'status ' + (Invoke-WebRequest https://api.github.com/zen -TimeoutSec 20).StatusCode } catch { 'error ' + $_.Exception.Message }",
+      ])
+      await network('dns', [
         process.execPath,
         '-e',
         "require('node:dns').lookup('github.com', (e, a) => console.log(e ? 'error ' + e.code : 'address ' + a))",
       ])
-      network('server here', [
+      await network('server here', [
         process.execPath,
         '-e',
         `setTimeout(() => { console.log('timeout'); process.exit(0) }, 10000); const s = require('node:net').connect(${echo}, '127.0.0.1', () => { console.log('connected'); s.write('hi') }); s.on('data', (d) => { console.log(String(d)); process.exit(0) }); s.on('error', (e) => { console.log('error', e.code); process.exit(0) })`,
       ])
-      network('powershell 5.1 web', [
+      await network('powershell 5.1 web', [
         ...psFile(`iwr-${config}`, [
           "try { 'status ' + (Invoke-WebRequest https://api.github.com/zen -UseBasicParsing -TimeoutSec 20).StatusCode } catch { 'error ' + $_.Exception.Message }",
           "if ($env:HTTPS_PROXY) { try { 'with -Proxy ' + (Invoke-WebRequest https://api.github.com/zen -UseBasicParsing -TimeoutSec 20 -Proxy $env:HTTPS_PROXY).StatusCode } catch { 'with -Proxy error ' + $_.Exception.Message } }",
         ]),
       ])
       // Task Scheduler and WMI, refused today (L6): still refused?
-      log(`${config} schtasks`, one(g(['schtasks', '/query', '/fo', 'csv', '/nh'], knobs).said, 120))
+      log(`${config} schtasks`, one((await g(['schtasks', '/query', '/fo', 'csv', '/nh'], knobs)).said, 120))
       log(
         `${config} wmi`,
         one(
-          g(
-            psFile(`wmi-${config}`, [
-              "try { (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption } catch { 'refused ' + $_.Exception.Message }",
-            ]),
-            knobs,
+          (
+            await g(
+              psFile(`wmi-${config}`, [
+                "try { (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption } catch { 'refused ' + $_.Exception.Message }",
+              ]),
+              knobs,
+            )
           ).said,
           160,
         ),
@@ -370,11 +413,13 @@ test.runIf(guarded)(
       log(
         `${config} delivery optimization`,
         one(
-          g(
-            psFile(`do-${config}`, [
-              "try { $o = [Activator]::CreateInstance([Type]::GetTypeFromCLSID('5b99fa76-721c-423c-adac-56d03c8a8007')); 'created' } catch { 'refused ' + $_.Exception.InnerException.Message + $_.Exception.Message }",
-            ]),
-            knobs,
+          (
+            await g(
+              psFile(`do-${config}`, [
+                "try { $o = [Activator]::CreateInstance([Type]::GetTypeFromCLSID('5b99fa76-721c-423c-adac-56d03c8a8007')); 'created' } catch { 'refused ' + $_.Exception.InnerException.Message + $_.Exception.Message }",
+              ]),
+              knobs,
+            )
           ).said,
           200,
         ),
