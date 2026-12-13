@@ -536,6 +536,13 @@ let judging: {
   memo: Map<string, Map<string, unknown>>
   /** The calls that may change what git runs, see `changesWhatGitRuns`: of the first `seen` calls. */
   gitWriters: { seen: number; found: { placed: Placed; always: boolean }[] }
+  /** The lines in their order, and how many of the first `seen` name a variable or build names, see `linesAbout`. */
+  lineList: string[]
+  about: Map<string, { seen: number; count: number }>
+  /** What the words of a call name, see `namingOf`, for each place, with the `versionOf` they were found for. */
+  naming: WeakMap<Place, Map<string, { version: string; naming: Naming }>>
+  /** The whole paths of the words of a call, see `placeOf`, for each place. */
+  places: WeakMap<Place, Map<string, string>>
 } | null = null
 
 /**
@@ -559,6 +566,40 @@ function once<T>(kind: string, key: string, find: () => T): T {
 }
 
 /**
+ * How many of the lines judged so far may change what Vecdo reads of a variable: those that name it as a word, like
+ * f=…, for f in … or read f, and those that build names, see `buildsNames`; `name` '' counts only these. The values of
+ * a variable change only with these, so they key what is found from them, as a run of another script, like sh
+ * scripts/s1.sh, adds a line that does not, and found again for each, a loop of many words took seconds, as the
+ * re-check of 6e5d0c08 found.
+ */
+function linesAbout(name: string): number {
+  const context = judging
+  if (!context) return 0
+  let found = context.about.get(name)
+  if (!found) {
+    found = { seen: 0, count: 0 }
+    context.about.set(name, found)
+  }
+  const named = name ? new RegExp(`(?:^|\\W)${name}(?!\\w)`) : undefined
+  for (; found.seen < context.lineList.length; found.seen++) {
+    const line = context.lineList[found.seen] ?? ''
+    if (named?.test(line) || buildsNames(line)) found.count++
+  }
+  return found.count
+}
+
+/** What the values of the variables of a word depend on among the lines judged so far, to key what is found of it. */
+function versionOf(word: string): string {
+  if (!judging) return ''
+  const names = once('variables', word, () => [
+    ...new Set([...word.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map(([, name = '']) => name)),
+  ])
+  let version = `${judging.home} ${linesAbout('')}`
+  for (const name of names) version += ` ${name}=${linesAbout(name)}`
+  return version
+}
+
+/**
  * Judges the calls of a line knowing all of them, for what they write: every call counts, also one after the script
  * that runs it, as a loop or a function may run that later. `each` judges one call as one that runs.
  */
@@ -574,6 +615,10 @@ function withCalls<T>(placed: Placed[], judge: (each: <U>(call: Call, run: () =>
     gitRuns: 0,
     memo: new Map<string, Map<string, unknown>>(),
     gitWriters: { seen: 0, found: [] },
+    lineList: [],
+    about: new Map<string, { seen: number; count: number }>(),
+    naming: new WeakMap<Place, Map<string, { version: string; naming: Naming }>>(),
+    places: new WeakMap<Place, Map<string, string>>(),
   }
   judging = context
   context.calls.push(...placed)
@@ -581,6 +626,7 @@ function withCalls<T>(placed: Placed[], judge: (each: <U>(call: Call, run: () =>
     const line = at.line ?? ''
     if (context.lines.has(line)) continue
     context.lines.add(line)
+    context.lineList.push(line)
     context.home ||= touches('HOME', line)
   }
   try {
@@ -3907,13 +3953,13 @@ const UNKNOWN_VARIABLES =
  */
 function valuesFor(name: string, at: Place): readonly string[] | null {
   const line = at.line ?? ''
-  const lines = [line, ...(judging?.lines ?? [])]
   if (!/^[A-Za-z_]\w*$/.test(name) || UNKNOWN_VARIABLES.test(name)) return null
-  // Found once for the lines judged so far, which only grow, as each call of a long line asks again.
-  if (once(`builds ${lines.length}`, line, () => lines.some(buildsNames))) return null
+  if (buildsNames(line) || linesAbout('') > 0) return null
   if (name === 'HOME') return setsHome(at) ? null : [homedir()]
   if (name === 'PWD') return at.unsure || touches('PWD', line) ? null : [at.folder]
-  return once(`values ${name} ${lines.length}`, line, () => {
+  // Found once for the lines judged so far that may change it, see `linesAbout`, as each call of a long line asks.
+  return once(`values ${name} ${linesAbout(name)}`, line, () => {
+    const lines = [line, ...(judging?.lines ?? [])]
     // A loop over words, like for f in src/*.ts, gives the variable each of them, globs and all, as the review of
     // c8796fd found sed -i "$f" in such a loop asked of every script (S4).
     const loops = lines.map((each) => forLists(name, each))
@@ -4191,6 +4237,11 @@ function globMatches(
   fold: boolean,
   holds = false,
 ): boolean {
+  return globRuns(globCompiled(parts, fold), path, fold, holds)
+}
+
+/** The steps of the automaton of a glob, see `globMatches`: made once for a glob that many paths are matched with. */
+function globCompiled(parts: readonly ({ literal: string } | { glob: string })[], fold: boolean): GlobStep[] {
   const steps: GlobStep[] = []
   for (const part of parts) {
     if ('glob' in part) globSteps(part.glob, steps, fold)
@@ -4200,21 +4251,29 @@ function globMatches(
     }
   }
   steps.push({ kind: 'end' })
-  const closure = (from: Iterable<number>) => {
-    const found = new Set<number>()
-    const todo = [...from]
+  return steps
+}
+
+/** Whether the steps of a glob, see `globCompiled`, match a path, as in `globMatches`. */
+function globRuns(steps: readonly GlobStep[], path: string, fold: boolean, holds: boolean): boolean {
+  // The steps that letters reach, each once for each letter of the path: marked by the number of that letter.
+  const seen = new Uint32Array(steps.length)
+  let round = 1
+  const reach = (into: number[], from: number) => {
+    const todo = [from]
     while (todo.length > 0) {
       const at = todo.pop() ?? 0
-      if (found.has(at)) continue
-      found.add(at)
+      if (seen[at] === round) continue
+      seen[at] = round
       const step = steps[at]
       if (step?.kind === 'fork') todo.push(...step.to)
       else if (step?.kind === 'jump') todo.push(step.to)
+      else into.push(at)
     }
-    return found
   }
   const text = [...(fold ? path.normalize('NFC').toLowerCase() : path)]
-  let current = closure([0])
+  let current: number[] = []
+  reach(current, 0)
   for (let at = 0; at <= text.length; at++) {
     for (const index of current) {
       if (steps[index]?.kind === 'end' && (at === text.length || (holds && isSeparator(text[at])))) return true
@@ -4222,12 +4281,13 @@ function globMatches(
     if (at === text.length) return false
     const letter = text[at] ?? ''
     const next: number[] = []
+    round++
     for (const index of current) {
       const step = steps[index]
-      if (step?.kind === 'letter' && step.test(letter)) next.push(index + 1)
+      if (step?.kind === 'letter' && step.test(letter)) reach(next, index + 1)
     }
     if (next.length === 0) return false
-    current = closure(next)
+    current = next
   }
   return false
 }
@@ -4240,39 +4300,139 @@ function globMatches(
  * target of cp.
  */
 function mayName(word: string, path: string, at: Place, holds = false): boolean {
-  // Once for each place and the lines judged so far, as each run of a long line asks it of every write before it.
-  const lines = 1 + (judging?.lines.size ?? 0)
-  const where = `${lines} ${holds} ${at.dialect} ${at.unsure === true} ${at.folder}\0${word}\0${path}`
-  return once(`may name ${where}`, at.line ?? '', () => namesMaybe(word, path, at, holds))
+  const naming = namingOf(word, at)
+  if (naming.any) return true
+  const { name, starts } = pathParts(path)
+  if (naming.folded.has(name)) return true
+  if (holds && heldBy(naming, path)) return true
+  if (naming.globs.size === 0) return false
+  // Only the globs whose letters before them the path starts with, and whose last letters it ends with, or a folder of
+  // it where it may hold the path.
+  const ends = (tail: string) =>
+    name.endsWith(tail) || (holds && (name.includes(`${tail}/`) || (sep === '\\' && name.includes(`${tail}\\`))))
+  return starts.some((start) =>
+    (naming.globs.get(start) ?? []).some(
+      ({ steps, tail }) => (tail === '' || ends(tail)) && globRuns(steps, path, CASELESS, holds),
+    ),
+  )
 }
 
-function namesMaybe(word: string, path: string, at: Place, holds: boolean): boolean {
-  const flags = process.platform === 'darwin' || process.platform === 'win32' ? 'i' : ''
-  const same = (place: string) =>
-    flags ? place.normalize('NFC').toLowerCase() === path.normalize('NFC').toLowerCase() : place === path
+/** A path as the system compares names, see `caseless`, and what it starts with: '' and each folder with its /. */
+function pathParts(path: string): { name: string; starts: string[] } {
+  return once('path', path, () => {
+    const name = caseless(path)
+    const starts = ['']
+    for (let n = 0; n < name.length; n++) if (name[n] === sep) starts.push(name.slice(0, n + 1))
+    return { name, starts }
+  })
+}
+
+/** The system does not tell capitals from small letters in names, like macOS and Windows. */
+const CASELESS = process.platform === 'darwin' || process.platform === 'win32'
+
+/** A name as the system compares it, without capitals where it does not tell them apart, see `CASELESS`. */
+function caseless(name: string): string {
+  return CASELESS ? name.normalize('NFC').toLowerCase() : name
+}
+
+/** What the templates of a word name, see `namingOf`. */
+interface Naming {
+  /** Any path: a template whose place Vecdo cannot tell, like a relative one after cd to a folder it cannot tell. */
+  any: boolean
+  /** The places of its templates without globs. */
+  places: Set<string>
+  /** The same, as the system compares them. */
+  folded: Set<string>
+  /** Their places on the disk, through links, found when a folder that holds a path is first asked. */
+  real?: Set<string>
+  /**
+   * The steps of its templates with globs, see `globCompiled`, by what a path must start with to match them, as the
+   * system compares names: '' or a folder with its separator. `tail`: the letters that its glob ends with, which the
+   * path then ends with too, or '' where Vecdo does not take them.
+   */
+  globs: Map<string, { steps: GlobStep[]; tail: string }[]>
+}
+
+/**
+ * What the templates of a word name, found once for each word, place and the lines judged so far: its places without
+ * globs as one set, so that a path is one look, and its globs. Each path asked again of every template of a loop of
+ * many words, a line of many writes and runs took seconds and was asked, as the re-check of 6e5d0c08 found.
+ */
+function namingOf(word: string, at: Place): Naming {
+  // Kept for the place of the call, which holds all that it depends on but the lines judged so far (`versionOf`).
+  const version = versionOf(word)
+  const kept = judging?.naming
+  let words = kept?.get(at)
+  if (kept && !words) {
+    words = new Map()
+    kept.set(at, words)
+  }
+  const found = words?.get(word)
+  if (found?.version === version) return found.naming
+  const naming = namesOf(word, at)
+  words?.set(word, { version, naming })
+  return naming
+}
+
+function namesOf(word: string, at: Place): Naming {
+  const naming: Naming = { any: false, places: new Set(), folded: new Set(), globs: new Map() }
+  const glob = (start: string, parts: ({ literal: string } | { glob: string })[], text: string) => {
+    // The letters after the last that `globSteps` takes for more than itself, or that may be in a class or braces
+    // before: each is a step of its own, the last before the end. Only ASCII, which has capitals the same way alone,
+    // and which ANY is not.
+    const letters = /[^*?[\]{},\\/]*$/.exec(text)?.[0] ?? ''
+    const ascii = /[\x20-\x7e]*$/.exec(letters)?.[0] ?? ''
+    const found = { steps: globCompiled(parts, CASELESS), tail: CASELESS ? ascii.toLowerCase() : ascii }
+    const same = naming.globs.get(start)
+    if (same) same.push(found)
+    else naming.globs.set(start, [found])
+  }
+  // A name without folders is right in the folder of the call, as `placeOf` makes it, without resolving it again.
+  const folder = resolve(at.folder)
+  const simple = /^[^\\/:~$`]+$/
   for (const template of templatesOf(word, at)) {
     const first = firstSpecial(template)
     if (first < 0) {
-      if (at.unsure && !isAbsolute(template) && !template.startsWith('~')) return true
-      const place = placeOf(template, at)
-      if (same(place) || (holds && (path.startsWith(`${place}${sep}`) || isInside(path, place)))) return true
+      if (at.unsure && !isAbsolute(template) && !template.startsWith('~')) return { ...naming, any: true }
+      const place =
+        simple.test(template) && template !== '.' && template !== '..'
+          ? `${folder.endsWith(sep) ? folder : `${folder}${sep}`}${template}`
+          : placeOf(template, at)
+      naming.places.add(place)
+      naming.folded.add(caseless(place))
       continue
     }
-    let parts: ({ literal: string } | { glob: string })[]
-    if (first === 0 && template[0] === ANY) parts = [{ glob: template }]
-    else {
-      const literal = template.slice(0, first)
-      const cut = Math.max(
-        literal.lastIndexOf('/'),
-        sep === '\\' || at.dialect !== 'sh' ? literal.lastIndexOf('\\') : -1,
-      )
-      if (at.unsure && !isAbsolute(literal) && !literal.startsWith('~')) return true
-      const base = cut >= 0 ? placeOf(literal.slice(0, cut + 1), at) : at.folder
-      parts = [{ literal: base.endsWith(sep) ? base : `${base}${sep}` }, { glob: template.slice(cut + 1) }]
+    if (first === 0 && template[0] === ANY) {
+      glob('', [{ glob: template }], template)
+      continue
     }
-    if (globMatches(parts, path, flags !== '', holds)) return true
+    const literal = template.slice(0, first)
+    const cut = Math.max(literal.lastIndexOf('/'), sep === '\\' || at.dialect !== 'sh' ? literal.lastIndexOf('\\') : -1)
+    if (at.unsure && !isAbsolute(literal) && !literal.startsWith('~')) return { ...naming, any: true }
+    const base = cut >= 0 ? placeOf(literal.slice(0, cut + 1), at) : at.folder
+    const prefix = base.endsWith(sep) ? base : `${base}${sep}`
+    // The automaton matches the letters of the prefix one by one, as the system compares them.
+    glob(caseless(prefix), [{ literal: prefix }, { glob: template.slice(cut + 1) }], template.slice(cut + 1))
   }
-  return false
+  return naming
+}
+
+/**
+ * Whether a place of the templates holds a path, as a folder that it is in: by their names, `path` starting with
+ * `place/`, or on the disk through links, like `isInside`. Each by one look for each folder above the path.
+ */
+function heldBy(naming: Naming, path: string): boolean {
+  // The texts before each separator, which are exactly those that `text` starts with, followed by a separator.
+  const above = (text: string) => {
+    const folders: string[] = []
+    for (let n = 0; n < text.length; n++) if (text[n] === sep) folders.push(text.slice(0, n))
+    return folders
+  }
+  if (above(path).some((folder) => naming.places.has(folder))) return true
+  naming.real ??= new Set([...naming.places].map(real))
+  const whole = real(path)
+  const held = naming.real
+  return [...above(whole), whole].some((folder) => naming.places.has(folder) || held.has(folder))
 }
 
 /**
@@ -6421,6 +6581,23 @@ function isHere(path: string, at: Place): boolean {
  * every system, like .\deploy.ps1 of pwsh on a Mac.
  */
 function placeOf(path: string, at: Place): string {
+  // Once for each place of a line, as each run of a long line asks it of the words of every call before it.
+  const kept = judging?.places
+  if (!kept) return placed(path, at)
+  let paths = kept.get(at)
+  if (!paths) {
+    paths = new Map()
+    kept.set(at, paths)
+  }
+  let found = paths.get(path)
+  if (found === undefined) {
+    found = placed(path, at)
+    paths.set(path, found)
+  }
+  return found
+}
+
+function placed(path: string, at: Place): string {
   const own = at.dialect !== 'sh' && sep === '/' ? path.replaceAll('\\', '/') : path
   // The folder of the call, which $PWD, $(pwd) and ~+ of sh name, as the re-review of 65dbce5 found a script written to
   // "$PWD/c.sh" read as it was on the disk: only where Vecdo knows the folder and the line does not set PWD itself.

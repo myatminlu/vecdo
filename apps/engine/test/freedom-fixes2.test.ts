@@ -616,12 +616,17 @@ function workOf(read: () => unknown): number {
 test('a long line of many writes and runs is read in time, as on b7426ee1, and never asked for its time', () => {
   // The re-check of 8f5084e: every run of a script asked the disk again of every write before it, and read the whole
   // line again for each variable and each git, so that a 2 KB line took 170 ms, and 60 KB of git status ran out of time.
+  // The re-check of 6e5d0c0: a write by a loop variable looked at each of its up to 1024 words again for each script
+  // run, so that a 7.8 KB line ran out of time.
   const work = temporaryFolder()
   write(work, {
     'package.json': JSON.stringify({ scripts: { test: './scripts/test.sh', build: 'tsc -p .' } }),
     'scripts/test.sh': '#!/bin/sh\necho test\n',
     'src/a.ts': 'export {}\n',
+    ...Object.fromEntries(Array.from({ length: 140 }, (_, n) => [`scripts/s${n}.sh`, `echo ${n}\n`])),
   })
+  const runs = (count: number) => Array.from({ length: count }, (_, n) => `sh scripts/s${n}.sh`).join('; ')
+  const listed = (name: string, count: number) => Array.from({ length: count }, (_, n) => `${name}${n}`).join(' ')
   // 2 KB, like agents write them: 60 steps with logs, 10 of them a script.
   const steps = Array.from({ length: 60 }, (_, n) =>
     n % 6 === 0 ? `./scripts/test.sh >> log${n}.txt 2>&1` : `npm run build > out${n}.txt 2>&1`,
@@ -633,17 +638,25 @@ test('a long line of many writes and runs is read in time, as on b7426ee1, and n
     `${'o=$(mktemp); echo x > "$o"; '.repeat(1000)}./scripts/test.sh`,
     `${"find src -name '*.ts' | xargs sed -i '' s/a/b/; ".repeat(1000)}npm test`,
     'git status; '.repeat(5000),
+    // Two loops of 32 words, 140 writes "$d/$f".N and 140 runs of other scripts (5.9 KB).
+    `for d in ${listed('d', 32)}; do for f in ${listed('f', 32)}; do ${Array.from({ length: 140 }, (_, n) => `echo x > "$d/$f".${n}`).join('; ')}; done; done; ${runs(140)}`,
+    // A loop of 1000 words, 80 writes "$f".N and 80 runs (7.8 KB).
+    `for f in ${listed('a', 1000)}; do ${Array.from({ length: 80 }, (_, n) => `echo x > "$f".${n}`).join('; ')}; done; ${runs(80)}`,
   ]
   free([steps, ...long], work)
   for (const line of [steps, ...long]) expect(forReadOnlyTurns(line, work), line.slice(0, 40)).toBe(true)
-  // Far above what they take here, 10 to 40 ms, and far below what 8f5084e took: 170 ms and 1.6 s to 3 s.
+  // Far above what they take here, 10 to 80 ms, and far below what 8f5084e and 6e5d0c0 took: 170 ms and 1.6 s to 3 s.
   expect(workOf(() => concerns(steps, work))).toBeLessThan(100)
   expect(workOf(() => forReadOnlyTurns(steps, work))).toBeLessThan(200)
-  for (const line of long)
+  for (const line of long) {
+    const task = workOf(() => concerns(line, work))
+    expect(task, line.slice(0, 40)).toBeLessThan(600)
+    // A reviewer reads the line twice, for its concerns and for other computers.
     expect(
-      workOf(() => concerns(line, work)),
+      workOf(() => forReadOnlyTurns(line, work)),
       line.slice(0, 40),
-    ).toBeLessThan(600)
+    ).toBeLessThan(2.5 * task + 50)
+  }
   // A loop over many files, like 200, names only them: 16 made it unknown.
   const files = Array.from({ length: 200 }, (_, n) => `src/f${n}.ts`).join(' ')
   free([`for f in ${files}; do sed -i '' 's/a/b/' "$f"; done && npm test`], work)
