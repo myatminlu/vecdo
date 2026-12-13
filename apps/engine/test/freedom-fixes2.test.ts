@@ -391,3 +391,41 @@ test('S-10: a program or its command named by a variable counts by the value tha
     work,
   )
 })
+
+test('what a line pipes into if, while, until, case, for, a group or a function of its own is judged like a pipe into sh (S-11)', () => {
+  const work = temporaryRepository()
+  asks(
+    [
+      `echo '${PUSHING}' | if true; then sh; fi`,
+      `echo '${PUSHING}' | while true; do sh; break; done`,
+      `echo '${PUSHING}' | until false; do sh; break; done`,
+      `echo '${PUSHING}' | case x in x) sh ;; esac`,
+      `echo '${PUSHING}' | for i in 1; do sh; done`,
+      `echo '${PUSHING}' | { sh; }`,
+      `echo '${PUSHING}' | (sh)`,
+      `if true; then sh; fi <<'EOS'\n${PUSHING}\nEOS`,
+    ],
+    work,
+    PUSH,
+  )
+  asks(
+    [
+      `f() { sh; }; echo '${PUSHING}' | f`,
+      `function f { sh; }; echo '${PUSHING}' | f`,
+      'while true; do sh; break; done < commands.txt',
+      'if true; then bash; fi < commands.txt',
+    ],
+    work,
+    'Run a script that Vecdo cannot read first?',
+  )
+  free(
+    [
+      'cat notes.txt | while read l; do echo "$l"; done',
+      'git log --oneline | while read sha rest; do git show --stat "$sha"; done',
+      'ls | for f in a b; do echo "$f"; done',
+      'f() { echo hi; }; f',
+      'echo x | { cat; wc -l; }',
+    ],
+    work,
+  )
+})

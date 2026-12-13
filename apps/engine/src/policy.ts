@@ -807,6 +807,11 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
         ? concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, language, at.doubtful)
         : []
 
+  // What goes into a function of the line, like f() { sh; }; echo '…' | f: each of its calls may run it, as the re-review
+  // of 65dbce5 found (S-11).
+  const fed = piped === true || stdin !== '' || (call.inputs?.length ?? 0) > 0
+  if (fed && dialect === 'sh' && definesFunction(program, [at.line ?? '', ...(judging?.lines ?? [])]))
+    return [{ ...data(UNREADABLE), rule: wordsShown(words) }]
   if (program === 'powershell' || program === 'pwsh') {
     // -File runs a file, and -Command - or -File -, or no command at all, what comes in.
     const option = args.findIndex((arg) => /^[-/](f|file)$/i.test(arg))
@@ -2090,6 +2095,14 @@ function unknownScript(text: string, dialect: Dialect, file: boolean): boolean {
   if (dialect === 'sh') return callsOf(text, dialect).some((call) => namedByVariable(call, text) === null)
   const named = dialect === 'cmd' ? /[%!]/ : /[$`]/
   return callsOf(text, dialect).some((call) => named.test(runs(call.words).path))
+}
+
+/** Whether one of the lines defines a function of this name, like f() { …; } or function f { …; }. */
+function definesFunction(name: string, lines: readonly string[]): boolean {
+  if (!/^[\w.:-]+$/.test(name)) return false
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const defined = new RegExp(`(?:^|[\\s;&|({])(?:function\\s+${escaped}(?![\\w.:-])|${escaped}\\s*\\(\\s*\\))`)
+  return lines.some((line) => defined.test(line))
 }
 
 /** Programs whose command, like push of git push or rm of aws s3 rm, decides what is asked. */
