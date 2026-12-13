@@ -95,14 +95,21 @@ try {
     )
   const view = () =>
     page.run(
-      `JSON.stringify({ marker: window.__probe ?? null, sidebar: !!document.querySelector('nav[aria-label="Sidebar"]'), text: document.body.textContent.slice(0, 160) })`,
+      `JSON.stringify({ marker: window.__probe ?? null, sidebar: !!document.querySelector('nav[aria-label="Sidebar"]'), text: (document.body?.textContent ?? '(no body)').slice(0, 160) })`,
     )
 
+  const seen = (text) => {
+    try {
+      return JSON.parse(text ?? '{}')
+    } catch {
+      return {}
+    }
+  }
   log(`platform ${process.platform}`)
   log(
     `menu: ${await inMain(`const walk = (menu) => menu ? menu.items.map((item) => ({ label: item.label, role: item.role, key: item.accelerator, sub: walk(item.submenu) })).map((item) => item.sub ? item : { label: item.label, role: item.role, key: item.key }) : null; return JSON.stringify(walk(electron.Menu.getApplicationMenu()))`)}`,
   )
-  await until('the first screen', async () => JSON.parse((await view()) ?? '{}').text, 60)
+  await until('the first screen', async () => seen(await view()).text, 60)
   log(`before: ${await view()}`)
 
   const engine = await until(
@@ -138,7 +145,7 @@ try {
     log('B through Page.reload of the DevTools protocol instead, which the browser starts too')
     await page.send('Page.reload')
   }
-  const shown = await until('the sidebar after B', async () => JSON.parse((await view()) ?? '{}').sidebar, 60)
+  const shown = await until('the sidebar after B', async () => seen(await view()).sidebar, 60)
   log(`B, ${shown ? 'sidebar shown' : 'NO sidebar'}: ${await view()}`)
 } finally {
   app.kill()

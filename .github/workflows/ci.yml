@@ -41,4 +41,4 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @vecdo/desktop build
       - shell: bash
-        run: node apps/desktop/scripts/probe-reload.mjs "$RUNNER_TEMP/home" "$(cd apps/desktop && node -p "require('electron')")" apps/desktop
+        run: node apps/desktop/scripts/probe-reload.mjs "$RUNNER_TEMP/home" "$(cd apps/desktop && node -p "require('electron')" | tail -1)" apps/desktop
