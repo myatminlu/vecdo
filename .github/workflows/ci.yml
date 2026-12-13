@@ -22,7 +22,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm win
-      - run: node -e "require('child_process').execFileSync('apps/desktop/dist/Vecdo-Setup-0.1.0.exe', ['/S'], { stdio: 'inherit' })"
+      - name: Install Vecdo
+        run: |
+          node -e "require('child_process').execFileSync('apps/desktop/dist/Vecdo-Setup-0.1.0.exe', ['/S'], { stdio: 'inherit' })"
       - run: node apps/desktop/scripts/probe-reload.mjs "$env:RUNNER_TEMP\home" "$env:LOCALAPPDATA\Programs\vecdo\Vecdo.exe"
   mac:
     runs-on: macos-15
