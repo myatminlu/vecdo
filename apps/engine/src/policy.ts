@@ -2659,11 +2659,29 @@ function runsOtherwise(lines: string, start: string): boolean {
     const words = printed.trim().replace(/(\s+(?:[12]?>\s*\/dev\/null|2>&1))+$/, '')
     return SETS_UP_SHELL.test(words) && !/\b(direnv|mise|rtx)\b/.test(words)
   }
-  for (const [, rest = ''] of text.matchAll(
-    new RegExp(`${start}(?:builtin[ \\t]+|command[ \\t]+)?eval\\b([^;&|\\n]*)`, 'gm'),
-  )) {
+  // Its words, with quotes, which may hold ; or |, as code that eval reads again.
+  const evals = new RegExp(
+    `${start}(?:builtin[ \\t]+|command[ \\t]+)?eval\\b((?:[ \\t]+(?:'[^'\\n]*'|"(?:[^"\\\\\\n]|\\\\.)*"|\\\\.|[^\\s;&|'"\\\\])+)*)`,
+    'gm',
+  )
+  for (const match of text.matchAll(evals)) {
+    const rest = match[1] ?? ''
+    // A quote that does not end on its line holds code that Vecdo does not read so.
+    if (/['"]/.test(text[(match.index ?? 0) + match[0].length] ?? '')) return true
     const printed = /^\s*"?\$\(([^()]*)\)"?\s*$/.exec(rest.replace(/(\s+(?:[12]?>\s*\/dev\/null|2>&1))+\s*$/, ''))?.[1]
-    if (printed === undefined || !setup(printed)) return true
+    if (printed !== undefined) {
+      if (!setup(printed)) return true
+      continue
+    }
+    // Code that the file spells itself, with variables in it, like eval '[[ -w "$'"${f}"'" ]] || x="$(…)"' of the
+    // completion of gcloud, is code of the file, whose variables `readsAny` judges: not what a program prints, like
+    // eval "$(cat x)" or `…`, also where eval runs it as a command, like eval 'a; $(cat x)', but not in a value, like x=($(…)), nor source or . in it, nor
+    // only a variable, like eval "$x", whose value may be any code.
+    const code = rest.replace(/['"]/g, '')
+    if (/\$\(|`/.test(rest.replace(/'[^']*'/g, ''))) return true
+    if (/(^|[;&|{]|(?<!=)\(|\b(?:then|do|else)\b)\s*(?:\$\(|`)/.test(code.trim())) return true
+    if (/(^|[\s;&|'"(])(source|\.)(?=[\s'"])/.test(rest)) return true
+    if (/^\s*"?\$\{?\w+\}?"?\s*$/.test(rest.replace(/(\s+(?:[12]?>\s*\/dev\/null|2>&1))+\s*$/, ''))) return true
   }
   const prefix = `${start}(?:builtin[ \\t]+|command[ \\t]+)?(?:source|\\\\?\\.)[ \\t]+(?:--[ \\t]+)?`
   for (const [, printed = ''] of text.matchAll(new RegExp(`${prefix}[<=]\\(([^)\\n]*)\\)`, 'gm')))
@@ -3557,10 +3575,19 @@ function isTemporary(path: string): boolean {
  */
 function writtenText(path: string): { text: string | null; built: boolean } | undefined {
   const context = judging
-  if (!context) return undefined
-  const writes = context.calls
-    .filter(({ call }) => !context.running.includes(call))
-    .flatMap((placed) => writeOf(placed, path) ?? [])
+  // Not again while it finds what is written to the same file: git finds its folder by the .git file of a worktree,
+  // which git itself never writes, and found it again and again, until the stack ran out and every git pull && npm
+  // test in the worktree of a task was asked, as the check of freedom fixes 3 found on main and not on b7426ee1.
+  if (!context || findingWrites.has(path)) return undefined
+  findingWrites.add(path)
+  let writes: NonNullable<ReturnType<typeof writeOf>>[]
+  try {
+    writes = context.calls
+      .filter(({ call }) => !context.running.includes(call))
+      .flatMap((placed) => writeOf(placed, path) ?? [])
+  } finally {
+    findingWrites.delete(path)
+  }
   const [first] = writes
   if (!first) return undefined
   const built = writes.every((write) => write.built === true)
@@ -3572,6 +3599,9 @@ function writtenText(path: string): { text: string | null; built: boolean } | un
   }
   return { text, built }
 }
+
+/** The files whose writes `writtenText` finds now. */
+const findingWrites = new Set<string>()
 
 /**
  * Programs that read the files that they name, or change nothing of their text, like chmod +x x.sh before ./x.sh. Not

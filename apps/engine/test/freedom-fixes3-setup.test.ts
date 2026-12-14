@@ -205,9 +205,26 @@ test('B3: what a file that sets up a shell runs other than by source or . at the
     'zinit light zsh-users/zsh-autosuggestions',
     'eval "$(sheldon source)"',
     'eval "$(direnv hook zsh)"',
+    "eval 'source ~/.extra'",
+    'eval ". ~/.extra"',
+    "eval 'echo x; $(cat ~/.extra)'",
+    'eval `cat ~/.extra`',
+    'eval $EXTRA',
   ]) {
     home({ ...USUAL, '.zshrc': `${USUAL['.zshrc']}${text}\n`, '.antidote/antidote.zsh': 'antidote() { :; }\n' })
     asks(ORDINARY, UNREADABLE)
+  }
+})
+
+test('B3: eval of code that the file spells itself stays free, like that of the completion of gcloud', () => {
+  for (const text of [
+    `_c() { eval '[[ -w "$'"\${1}"'" ]] && return'; }`,
+    `eval 'alias ll="ls -l"'`,
+    `eval "zstyle ':completion:*' menu select"`,
+    `_d() { eval 'words=($(compgen -W "$'"\${2}"'"))'; }`,
+  ]) {
+    home({ ...USUAL, '.zshrc': `${USUAL['.zshrc']}${text}\n` })
+    free(ORDINARY)
   }
 })
 

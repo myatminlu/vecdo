@@ -98,6 +98,9 @@ function readSh(text: string): Call[] {
         // echo '…' | if true; then sh; fi free (S-11).
         const first = call.words.length === 0 && redirect === null
         if (first && word === '{') groups.push({ kind: '{', pipe: pipeOf(), start: calls.length })
+        // The calls of coproc { …; } or coproc NAME { …; } read what the line writes to the coproc later, like
+        // >&"${COPROC[1]}" or print -p, which Vecdo does not follow: as from a pipe that Vecdo cannot read.
+        if (word === '{' && redirect === null && atCoproc()) groups.push({ kind: '{', pipe: {}, start: calls.length })
         if (first && word === '}' && groups.at(-1)?.kind === '{') closing = groups.pop()
         if (first && /^(if|while|until|for|case|select)$/.test(word))
           groups.push({ kind: 'k', pipe: pipeOf(), start: calls.length })
@@ -113,9 +116,17 @@ function readSh(text: string): Call[] {
     }
     word = null
   }
+  /** The words of the call so far are coproc, or coproc NAME, before what it runs. */
+  const atCoproc = () => call.words[0] === 'coproc' && files[0] !== true && call.words.length <= 2
   const endCall = (piped = false) => {
     endWord()
     redirect = null
+    // What coproc runs reads what the line writes to it later, like echo … >&"${COPROC[1]}", as the re-check of
+    // 66e82127 found coproc sh free once >& was read as a file of the call (B4).
+    if (call.words[0] === 'coproc' && files[0] !== true) {
+      call.piped = true
+      delete call.producer
+    }
     call.words = asRun(call.words, files, (call.inputs?.length ?? 0) > 0, true)
     files = []
     const ended = call
@@ -232,7 +243,12 @@ function readSh(text: string): Call[] {
       endCall(true)
       if (next === '&') i++ // |& gives the errors through the pipe too
     } else if (c === '(') {
-      const pipe = call.words.length === 0 && word === null ? pipeOf() : (groups.at(-1)?.pipe ?? null)
+      const pipe =
+        word === null && atCoproc()
+          ? {}
+          : call.words.length === 0 && word === null
+            ? pipeOf()
+            : (groups.at(-1)?.pipe ?? null)
       endCall()
       groups.push({ kind: '(', pipe, start: calls.length })
       inherit()

@@ -587,3 +587,36 @@ test("the reader of sh keeps where a name ends at quotes, and the text of $'…'
     ['echo', 'a\tb', "tAé'", 'x', '$$y', '$()', '$()'],
   ])
 })
+
+test('in the worktree of a task, git pull and git stash before npm test are free, as on b7426ee1', () => {
+  const origin = temporaryFolder()
+  execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch=main', origin], { stdio: 'pipe' })
+  const main = temporaryRepository()
+  const git = (folder: string, ...args: string[]) => execFileSync('git', ['-C', folder, ...args], { stdio: 'pipe' })
+  write(main, { 'package.json': JSON.stringify({ scripts: { test: 'vitest run' } }) })
+  git(main, 'add', '-A')
+  git(main, 'commit', '--quiet', '-m', 'Package')
+  git(main, 'remote', 'add', 'origin', origin)
+  git(main, 'push', '--quiet', '-u', 'origin', 'main')
+  // A worktree, like those of the tasks, whose .git is a file that names its folder in the repository.
+  const task = join(temporaryFolder(), 'task')
+  git(main, 'worktree', 'add', '--quiet', '-b', 'task', task)
+  git(task, 'branch', '--quiet', '--set-upstream-to=origin/main')
+  free(['git pull --ff-only && npm test', 'git stash && npm test && git stash pop', 'npm test'], task)
+  expect(forReadOnlyTurns('git status && git diff', task)).toBe(true)
+})
+
+test('what coproc runs reads what the line writes to it later', () => {
+  const work = temporaryFolder()
+  asks(
+    [
+      `coproc sh; echo '${PUSHING}' >&"\${COPROC[1]}"`,
+      `coproc bash -s; printf '%s\\n' '${PUSHING}' >&"\${COPROC[1]}"`,
+      `coproc w { cd /tmp; sh; }; echo '${PUSHING}' >&"\${w[1]}"`,
+      `coproc (sh); echo '${PUSHING}' >&3`,
+    ],
+    work,
+    UNREADABLE,
+  )
+  free(['coproc git status', 'echo hi >&2'], work)
+})
