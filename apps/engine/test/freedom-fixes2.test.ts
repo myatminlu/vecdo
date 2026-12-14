@@ -597,18 +597,19 @@ test('S4: a loop over files, find into xargs, and $(mktemp) name only what they 
 })
 
 /**
- * The work of this thread for reading a line once, in ms: after a reading that warms up, the least of three, each of as
- * many readings as take 50 ms, for clocks that count in steps of 16 ms, like that of Windows.
+ * The work of this thread for reading a line once, in ms, and what the first reading, which warms up, gave: then the
+ * least of `rounds`, each of as many readings as take 50 ms, for clocks that count in steps of 16 ms, like that of
+ * Windows.
  */
-function workOf(read: () => unknown): number {
+function workOf<T>(read: () => T, rounds = 2): { ms: number; first: T } {
   const worked = () => {
     const { user, system } =
       typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage() : process.cpuUsage()
     return (user + system) / 1000
   }
-  read()
+  const first = read()
   let least = Number.POSITIVE_INFINITY
-  for (let n = 0; n < 3; n++) {
+  for (let n = 0; n < rounds; n++) {
     const start = worked()
     let count = 0
     do {
@@ -617,14 +618,17 @@ function workOf(read: () => unknown): number {
     } while (worked() - start < 50)
     least = Math.min(least, (worked() - start) / count)
   }
-  return least
+  return { ms: least, first }
 }
 
-test('a long line of many writes and runs is read in time, as on b7426ee1, and never asked for its time', () => {
+test('a long line of many writes and runs is read in time, as on b7426ee1, and never asked for its time', {
+  // Each line is read 6 times: on the Intel Mac of CI, 9 times slower than here, this takes about 40 s.
+  timeout: 240_000,
+}, () => {
   // The re-check of 8f5084e: every run of a script asked the disk again of every write before it, and read the whole
   // line again for each variable and each git, so that a 2 KB line took 170 ms, and 60 KB of git status ran out of time.
   // The re-check of 6e5d0c0: a write by a loop variable looked at each of its up to 1024 words again for each script
-  // run, so that a 7.8 KB line ran out of time.
+  // run, so that a 7.8 KB line ran out of time. The re-check of f88aa84: so did a write by a glob after it, "$f"*1*.
   const work = temporaryFolder()
   write(work, {
     'package.json': JSON.stringify({ scripts: { test: './scripts/test.sh', build: 'tsc -p .' } }),
@@ -649,32 +653,82 @@ test('a long line of many writes and runs is read in time, as on b7426ee1, and n
     `for d in ${listed('d', 32)}; do for f in ${listed('f', 32)}; do ${Array.from({ length: 140 }, (_, n) => `echo x > "$d/$f".${n}`).join('; ')}; done; done; ${runs(140)}`,
     // A loop of 1000 words, 80 writes "$f".N and 80 runs (7.8 KB).
     `for f in ${listed('a', 1000)}; do ${Array.from({ length: 80 }, (_, n) => `echo x > "$f".${n}`).join('; ')}; done; ${runs(80)}`,
+    // The same with globs, "$f"*N* (7.9 KB), and two loops of 32 words with 40 writes scripts/"$d$f"*N* and 40 runs.
+    `for f in ${listed('a', 1000)}; do ${Array.from({ length: 80 }, (_, n) => `echo x > "$f"*${n}*`).join('; ')}; done; ${runs(80)}`,
+    `for d in ${listed('d', 32)}; do for f in ${listed('f', 32)}; do ${Array.from({ length: 40 }, (_, n) => `echo x > scripts/"$d$f"*${n}*`).join('; ')}; done; done; ${runs(40)}`,
+    // 500 globs of one folder and 200 runs of a script there (14 KB), and a loop over globs without letters around them.
+    `${Array.from({ length: 500 }, (_, n) => `echo x > scripts/q${n}*`).join('; ')}; ${'sh scripts/test.sh; '.repeat(200)}`,
+    `for f in ${Array.from({ length: 40 }, (_, n) => `*${n}*`).join(' ')}; do ${Array.from({ length: 80 }, (_, n) => `echo x > "$f".${n}`).join('; ')}; done; ${'npm run build; ./scripts/test.sh; '.repeat(40)}`,
   ]
-  free([steps, ...long], work)
-  for (const line of [steps, ...long]) expect(forReadOnlyTurns(line, work), line.slice(0, 40)).toBe(true)
+  free([steps], work)
   // Counted in the work of a short line of a script and a build, so that a slower computer, like the Intel Mac of CI that
   // took 112 ms for what takes 10 ms here, counts the same: the short line asks the disk as often for its work as the
-  // long ones, so a slow disk, like that of Windows, slows it as much. Far above what they take here, 45 and up to 340
-  // short lines, and far below what 8f5084e and 6e5d0c0 took: 1,000 and 1,100 to 18,700.
-  const unit = workOf(() => concerns('./scripts/test.sh >> log.txt 2>&1 && npm run build > out.txt 2>&1', work))
+  // long ones, so a slow disk, like that of Windows, slows it as much. Each far above what it takes here, 45 and up to
+  // 650 short lines, and a reviewer, which reads the line twice, for its concerns and for other computers, up to 3 times
+  // a task on Linux; and far below what 8f5084e, 6e5d0c0 and f88aa84 took: 1,000 and 10,000 to 22,000.
+  const unit = workOf(() => concerns('./scripts/test.sh >> log.txt 2>&1 && npm run build > out.txt 2>&1', work), 3).ms
+  // Free as on b7426ee1, for a task and a reviewer, and how long each takes.
   const steady = (line: string) => {
     const task = workOf(() => concerns(line, work))
-    // A reviewer reads the line twice, for its concerns and for other computers.
     const reviewer = workOf(() => forReadOnlyTurns(line, work))
-    return { task: task / unit, reviewer: reviewer / unit }
+    expect(task.first, line.slice(0, 40)).toEqual([])
+    expect(reviewer.first, line.slice(0, 40)).toBe(true)
+    return { task: task.ms / unit, reviewer: reviewer.ms / unit }
   }
   const short = steady(steps)
   expect(short.task).toBeLessThan(300)
-  expect(short.reviewer).toBeLessThan(2.5 * short.task + 20)
+  expect(short.reviewer).toBeLessThan(900)
   for (const line of long) {
     const { task, reviewer } = steady(line)
-    expect(task, line.slice(0, 40)).toBeLessThan(2000)
-    expect(reviewer, line.slice(0, 40)).toBeLessThan(2.5 * task + 20)
+    expect(task, line.slice(0, 40)).toBeLessThan(3000)
+    expect(reviewer, line.slice(0, 40)).toBeLessThan(6000)
   }
   // A loop over many files, like 200, names only them: 16 made it unknown.
   const files = Array.from({ length: 200 }, (_, n) => `src/f${n}.ts`).join(' ')
   free([`for f in ${files}; do sed -i '' 's/a/b/' "$f"; done && npm test`], work)
   asks([`for f in ${files} scripts/test.sh; do echo '${PUSHING}' >> "$f"; done && npm test`], work, UNREADABLE)
+})
+
+test('inside its loops a variable has only their words, never the value that it had before them', () => {
+  // The re-check of f88aa84: '' of the engine made scripts/"$d$f"*1* name scripts/s1.sh inside the loops.
+  const work = temporaryFolder()
+  write(work, { 'scripts/s1.sh': 'echo 1\n' })
+  free(
+    [
+      'for d in d0 d1; do for f in f0 f1; do echo x > scripts/"$d$f"*1*; done; done; sh scripts/s1.sh',
+      'for f in a b; do echo x > scripts/"$f"*1*; done && sh scripts/s1.sh',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a variable of the shell, which stays
+      'for f in a b\ndo\n  echo x > scripts/"${f}"*1*\ndone\nsh scripts/s1.sh',
+    ],
+    work,
+  )
+  // Before or after the loop, where it may not run, after the line changed it, and where Vecdo cannot tell for sure
+  // where a loop ends: a do or done in quotes, a comment, (…), $'…', ${…}, $[…] or case, or a redirect with & or |.
+  asks(
+    [
+      'echo x > scripts/"$f"*1*; for f in a; do :; done; sh scripts/s1.sh',
+      'false && for f in a; do :; done; echo x > scripts/"$f"*1*; sh scripts/s1.sh',
+      'for f in; do :; done; echo x > scripts/"$f"*1*; sh scripts/s1.sh',
+      'function g { echo x > scripts/"$f"*1*; }; g; for f in a; do g; done; sh scripts/s1.sh',
+      'for f in a; do unset f; echo x > scripts/"$f"*1*; done; sh scripts/s1.sh',
+      'for f in a; do read f; echo x > scripts/"$f"*1*; done; sh scripts/s1.sh',
+      'for f in a; do :; done; f=; echo x > scripts/"$f"*1*; sh scripts/s1.sh',
+      ...[
+        'echo "a; do"',
+        'echo x # ; do\n',
+        'x=$(( 1 | do ))',
+        "echo $'a\\'; do x; '",
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: a variable of the shell, which stays
+        'y=${x//; do /}',
+        'echo $[ 1 |do ]',
+        'case x in a | do ) ;; esac',
+        'echo x >| do ',
+        'echo x >& do ',
+      ].map((body) => `false && for f in a; do ${body}; done; echo x > scripts/"$f"*1*; sh scripts/s1.sh`),
+    ],
+    work,
+    UNREADABLE,
+  )
 })
 
 test('what the disk says is found again for each line, never kept from one line for the next', () => {

@@ -591,11 +591,17 @@ function linesAbout(name: string): number {
 /** What the values of the variables of a word depend on among the lines judged so far, to key what is found of it. */
 function versionOf(word: string): string {
   if (!judging) return ''
-  const names = once('variables', word, () => [
-    ...new Set([...word.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map(([, name = '']) => name)),
-  ])
+  // Found again only after more lines were judged, which is all that it depends on.
+  const kept = once('variables', word, () => ({
+    names: [...new Set([...word.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map(([, name = '']) => name))],
+    seen: -1,
+    version: '',
+  }))
+  if (kept.seen === judging.lineList.length) return kept.version
   let version = `${judging.home} ${linesAbout('')}`
-  for (const name of names) version += ` ${name}=${linesAbout(name)}`
+  for (const name of kept.names) version += ` ${name}=${linesAbout(name)}`
+  kept.seen = judging.lineList.length
+  kept.version = version
   return version
 }
 
@@ -3972,8 +3978,62 @@ function valuesFor(name: string, at: Place): readonly string[] | null {
       ...loops.flatMap((each) => each ?? []),
     ]
     if (values.some((value) => /[$`]/.test(value))) return null
-    return [...new Set([...values, process.env[name] ?? ''])]
+    // Inside its loops the variable has only their words, never the value that the engine gives it, whose '' made
+    // scripts/"$d$f"*1* name scripts/s1.sh, as the re-check of f88aa84b found.
+    const outside = onlyInItsLoops(name, line) ? [] : [process.env[name] ?? '']
+    return [...new Set([...values, ...outside])]
   })
+}
+
+/**
+ * Whether each $name and ${name of a line is in the body of one of its loops over words of that variable, like "$f" of
+ * for f in a b; do echo x > "$f"; done, where it has one of their words, never the value that it had before. Only in a
+ * line whose loops Vecdo can tell for sure (`shellText`); a do counts only where a command starts, and a done wherever
+ * it is a word, which may end a loop too early but never too late.
+ */
+function onlyInItsLoops(name: string, line: string): boolean {
+  const text = shellText(line)
+  if (text === null) return false
+  const bodies: [number, number][] = []
+  for (const header of text.matchAll(forLoopsOf(name))) {
+    const start = (header.index ?? 0) + header[0].length
+    let depth = 1
+    let end = -1
+    for (const keyword of text.slice(start).matchAll(/(?:^|[;&|\n])[ \t\n]*(do)(?=[ \t\n]|$)|(?<!\w)(done)(?!\w)/g)) {
+      depth += keyword[1] ? 1 : -1
+      if (depth === 0) {
+        end = start + (keyword.index ?? 0)
+        break
+      }
+    }
+    if (end < 0) return false
+    bodies.push([start, end])
+  }
+  const uses = [...line.matchAll(new RegExp(`\\$\\{?${name}(?!\\w)`, 'g'))]
+  return uses.length > 0 && uses.every(({ index = 0 }) => bodies.some(([start, end]) => index > start && index < end))
+}
+
+/**
+ * A line as the shell reads its words: quotes and ${…} as spaces, of the same length. `null` where Vecdo cannot tell its
+ * words so for sure: a quote that does not end, $'…', \, `…` or $(…) in double quotes, a comment, a heredoc, (…), [[,
+ * $[, or a redirect with & or |, which may hide or make a do or done.
+ */
+function shellText(line: string): string | null {
+  if (line.includes("$'")) return null
+  let text = ''
+  for (let n = 0; n < line.length; n++) {
+    const char = line[n] ?? ''
+    if (char !== "'" && char !== '"') {
+      text += char
+      continue
+    }
+    const end = line.indexOf(char, n + 1)
+    if (end < 0 || (char === '"' && /[\\`]|\$\(/.test(line.slice(n + 1, end)))) return null
+    text += ' '.repeat(end - n + 1)
+    n = end
+  }
+  text = text.replace(/\$\{[^{}]*\}/g, (part) => ' '.repeat(part.length))
+  return /[#\\`()]|<<|\[\[|\$\[|[<>]&|>\||\$\{/.test(text) ? null : text
 }
 
 /**
@@ -4237,7 +4297,7 @@ function globMatches(
   fold: boolean,
   holds = false,
 ): boolean {
-  return globRuns(globCompiled(parts, fold), path, fold, holds)
+  return globRuns(globCompiled(parts, fold), [...(fold ? path.normalize('NFC').toLowerCase() : path)], 0, holds)
 }
 
 /** The steps of the automaton of a glob, see `globMatches`: made once for a glob that many paths are matched with. */
@@ -4254,8 +4314,11 @@ function globCompiled(parts: readonly ({ literal: string } | { glob: string })[]
   return steps
 }
 
-/** Whether the steps of a glob, see `globCompiled`, match a path, as in `globMatches`. */
-function globRuns(steps: readonly GlobStep[], path: string, fold: boolean, holds: boolean): boolean {
+/**
+ * Whether the steps of a glob, see `globCompiled`, match the letters of a path from `from` on, as in `globMatches`: each
+ * a whole letter of the path, as `fold` made it there.
+ */
+function globRuns(steps: readonly GlobStep[], text: readonly string[], from: number, holds: boolean): boolean {
   // The steps that letters reach, each once for each letter of the path: marked by the number of that letter.
   const seen = new Uint32Array(steps.length)
   let round = 1
@@ -4271,10 +4334,9 @@ function globRuns(steps: readonly GlobStep[], path: string, fold: boolean, holds
       else into.push(at)
     }
   }
-  const text = [...(fold ? path.normalize('NFC').toLowerCase() : path)]
   let current: number[] = []
   reach(current, 0)
-  for (let at = 0; at <= text.length; at++) {
+  for (let at = from; at <= text.length; at++) {
     for (const index of current) {
       if (steps[index]?.kind === 'end' && (at === text.length || (holds && isSeparator(text[at])))) return true
     }
@@ -4302,33 +4364,70 @@ function globRuns(steps: readonly GlobStep[], path: string, fold: boolean, holds
 function mayName(word: string, path: string, at: Place, holds = false): boolean {
   const naming = namingOf(word, at)
   if (naming.any) return true
-  const { name, starts } = pathParts(path)
+  // Once for each path, as a line may run the same script or package.json again and again.
+  naming.answers ??= new Map()
+  const key = holds ? `held ${path}` : path
+  let known = naming.answers.get(key)
+  if (known === undefined) {
+    known = names(naming, path, holds)
+    naming.answers.set(key, known)
+  }
+  return known
+}
+
+/** Whether the templates of a word name a path, see `mayName`. */
+function names(naming: Naming, path: string, holds: boolean): boolean {
+  const { name, letters, starts } = pathParts(path)
   if (naming.folded.has(name)) return true
+  const { within } = naming
+  if (within && name.startsWith(within.folded) && within.names.has(name.slice(within.folded.length))) return true
   if (holds && heldBy(naming, path)) return true
   if (naming.globs.size === 0) return false
   // Only the globs whose letters before them the path starts with, and whose last letters it ends with, or a folder of
   // it where it may hold the path.
   const ends = (tail: string) =>
     name.endsWith(tail) || (holds && (name.includes(`${tail}/`) || (sep === '\\' && name.includes(`${tail}\\`))))
-  return starts.some((start) =>
-    (naming.globs.get(start) ?? []).some(
-      ({ steps, tail }) => (tail === '' || ends(tail)) && globRuns(steps, path, CASELESS, holds),
-    ),
-  )
+  // The automaton of a glob, made when a path first leads to it, runs on the letters after the folder, and only when
+  // they have the letters that the glob has in its middle too.
+  const runs = (glob: NamedGlob, start: string, from: number) => {
+    if (glob.tail !== '' && !ends(glob.tail)) return false
+    if (glob.middle !== '' && !name.includes(glob.middle, start.length)) return false
+    glob.steps ??= globCompiled([{ glob: glob.text }], CASELESS)
+    return globRuns(glob.steps, letters, from, holds)
+  }
+  return starts.some(({ start, from }) => {
+    const found = naming.globs.get(start)
+    return found?.lengths.some((length) =>
+      (found.byLead.get(name.slice(start.length, start.length + length)) ?? []).some((glob) => runs(glob, start, from)),
+    )
+  })
 }
 
-/** A path as the system compares names, see `caseless`, and what it starts with: '' and each folder with its /. */
-function pathParts(path: string): { name: string; starts: string[] } {
+/**
+ * A path as the system compares names, see `caseless`, with its whole letters, and what it starts with: '' and each
+ * folder with its separator, with the index of the letter after it.
+ */
+function pathParts(path: string): { name: string; letters: string[]; starts: { start: string; from: number }[] } {
   return once('path', path, () => {
     const name = caseless(path)
-    const starts = ['']
-    for (let n = 0; n < name.length; n++) if (name[n] === sep) starts.push(name.slice(0, n + 1))
-    return { name, starts }
+    const letters = [...name]
+    const starts = [{ start: '', from: 0 }]
+    let length = 0
+    for (let n = 0; n < letters.length; n++) {
+      length += letters[n]?.length ?? 0
+      if (letters[n] === sep) starts.push({ start: name.slice(0, length), from: n + 1 })
+    }
+    return { name, letters, starts }
   })
 }
 
 /** The system does not tell capitals from small letters in names, like macOS and Windows. */
 const CASELESS = process.platform === 'darwin' || process.platform === 'win32'
+
+/** A letter of ASCII that `globSteps` takes as itself, never for more, nor in a class or braces: not * ? [ ] { } , \\ /. */
+function plainLetter(code: number): boolean {
+  return code >= 0x20 && code <= 0x7e && !'*?[]{},\\/'.includes(String.fromCharCode(code))
+}
 
 /** A name as the system compares it, without capitals where it does not tell them apart, see `CASELESS`. */
 function caseless(name: string): string {
@@ -4339,18 +4438,39 @@ function caseless(name: string): string {
 interface Naming {
   /** Any path: a template whose place Vecdo cannot tell, like a relative one after cd to a folder it cannot tell. */
   any: boolean
-  /** The places of its templates without globs. */
+  /** The places of its templates without globs, but those of `within`. */
   places: Set<string>
   /** The same, as the system compares them. */
   folded: Set<string>
+  /**
+   * Those right in a folder of the folder of the call, by their names after it, as the system compares them, so that
+   * the up to 1024 of a word need not be made whole: that folder with its separator (`place`, and `folded`).
+   */
+  within?: { place: string; folded: string; names: Set<string>; own: Set<string> }
   /** Their places on the disk, through links, found when a folder that holds a path is first asked. */
   real?: Set<string>
   /**
-   * The steps of its templates with globs, see `globCompiled`, by what a path must start with to match them, as the
-   * system compares names: '' or a folder with its separator. `tail`: the letters that its glob ends with, which the
-   * path then ends with too, or '' where Vecdo does not take them.
+   * Its templates with globs by the folder that a path must start with to match them, as the system compares names: ''
+   * or a folder with its separator; and then by the letters of their name before the first glob (`byLead`), which the
+   * automaton takes one by one as they are, so that a path is tried only with the globs whose letters it has next, of
+   * each length in `lengths`. The re-check of f88aa84b found each of the 1024 words of a loop, like "$f"*1* of
+   * for f in a0 … a999, tried with every script of a line.
    */
-  globs: Map<string, { steps: GlobStep[]; tail: string }[]>
+  globs: Map<string, { lengths: number[]; byLead: Map<string, NamedGlob[]> }>
+  /** What `mayName` answered for each path, with `held ` before it where the place may hold it. */
+  answers?: Map<string, boolean>
+}
+
+/**
+ * A glob of a template after its folder, with the steps of its automaton once a path needs them. `tail`: the letters
+ * that it ends with, which the path then ends with too, or '' where Vecdo does not take them; `middle`: the longest of
+ * the others that are each a step of their own in a row, which the path then has too.
+ */
+interface NamedGlob {
+  text: string
+  tail: string
+  middle: string
+  steps?: GlobStep[]
 }
 
 /**
@@ -4376,34 +4496,69 @@ function namingOf(word: string, at: Place): Naming {
 
 function namesOf(word: string, at: Place): Naming {
   const naming: Naming = { any: false, places: new Set(), folded: new Set(), globs: new Map() }
-  const glob = (start: string, parts: ({ literal: string } | { glob: string })[], text: string) => {
-    // The letters after the last that `globSteps` takes for more than itself, or that may be in a class or braces
-    // before: each is a step of its own, the last before the end. Only ASCII, which has capitals the same way alone,
-    // and which ANY is not.
-    const letters = /[^*?[\]{},\\/]*$/.exec(text)?.[0] ?? ''
-    const ascii = /[\x20-\x7e]*$/.exec(letters)?.[0] ?? ''
-    const found = { steps: globCompiled(parts, CASELESS), tail: CASELESS ? ascii.toLowerCase() : ascii }
-    const same = naming.globs.get(start)
+  // The glob of a template after the folder that a path must start with, as the system compares names.
+  const glob = (start: string, text: string) => {
+    // The letters before the first and after the last that `globSteps` takes for more than itself, or that may be in a
+    // class or braces: each is a step of its own, right after the folder or right before the end. Only ASCII, which has
+    // capitals the same way alone, and which ANY is not.
+    let lead = 0
+    while (lead < text.length && plainLetter(text.charCodeAt(lead))) lead++
+    let tail = text.length
+    while (tail > lead && plainLetter(text.charCodeAt(tail - 1))) tail--
+    const fold = (letters: string) => (CASELESS ? letters.toLowerCase() : letters)
+    // Between them, outside a class, like [a-z], and in no glob with braces, whose words are each but one way.
+    let middle = ''
+    if (!text.includes('{')) {
+      let from = lead
+      for (let n = lead; n <= tail; n++) {
+        if (n < tail && plainLetter(text.charCodeAt(n))) continue
+        if (n - from > middle.length) middle = text.slice(from, n)
+        const end = text[n] === '[' ? text.indexOf(']', n + 2) : -1
+        if (end >= 0) n = end
+        from = n + 1
+      }
+    }
+    const found: NamedGlob = { text, tail: fold(text.slice(tail)), middle: fold(middle) }
+    let globs = naming.globs.get(start)
+    if (!globs) {
+      globs = { lengths: [], byLead: new Map() }
+      naming.globs.set(start, globs)
+    }
+    const key = fold(text.slice(0, lead))
+    const same = globs.byLead.get(key)
     if (same) same.push(found)
-    else naming.globs.set(start, [found])
+    else {
+      globs.byLead.set(key, [found])
+      if (!globs.lengths.includes(lead)) globs.lengths.push(lead)
+    }
   }
-  // A name without folders is right in the folder of the call, as `placeOf` makes it, without resolving it again.
+  // A name in folders of the folder of the call, without . or .. and with one / between them, is there as `placeOf` makes
+  // it, without resolving each of up to 1024 again, and as the system compares names after that folder: the separator
+  // before it joins no letters and ends what capitals depend on.
   const folder = resolve(at.folder)
-  const simple = /^[^\\/:~$`]+$/
+  const place = folder.endsWith(sep) ? folder : `${folder}${sep}`
+  const within = { place, folded: caseless(place), names: new Set<string>(), own: new Set<string>() }
+  const starts = new Map<string, string>()
+  const simple = /^(?:[^\\/:~$`]+\/)*[^\\/:~$`]+$/
+  const dots = /(?:^|\/)\.\.?(?:\/|$)/
   for (const template of templatesOf(word, at)) {
     const first = firstSpecial(template)
     if (first < 0) {
       if (at.unsure && !isAbsolute(template) && !template.startsWith('~')) return { ...naming, any: true }
-      const place =
-        simple.test(template) && template !== '.' && template !== '..'
-          ? `${folder.endsWith(sep) ? folder : `${folder}${sep}`}${template}`
-          : placeOf(template, at)
+      if (simple.test(template) && !dots.test(template)) {
+        const own = sep === '/' ? template : template.replaceAll('/', sep)
+        within.own.add(own)
+        within.names.add(caseless(own))
+        naming.within = within
+        continue
+      }
+      const place = placeOf(template, at)
       naming.places.add(place)
       naming.folded.add(caseless(place))
       continue
     }
     if (first === 0 && template[0] === ANY) {
-      glob('', [{ glob: template }], template)
+      glob('', template)
       continue
     }
     const literal = template.slice(0, first)
@@ -4411,8 +4566,12 @@ function namesOf(word: string, at: Place): Naming {
     if (at.unsure && !isAbsolute(literal) && !literal.startsWith('~')) return { ...naming, any: true }
     const base = cut >= 0 ? placeOf(literal.slice(0, cut + 1), at) : at.folder
     const prefix = base.endsWith(sep) ? base : `${base}${sep}`
-    // The automaton matches the letters of the prefix one by one, as the system compares them.
-    glob(caseless(prefix), [{ literal: prefix }, { glob: template.slice(cut + 1) }], template.slice(cut + 1))
+    let start = starts.get(prefix)
+    if (start === undefined) {
+      start = caseless(prefix)
+      starts.set(prefix, start)
+    }
+    glob(start, template.slice(cut + 1))
   }
   return naming
 }
@@ -4428,11 +4587,17 @@ function heldBy(naming: Naming, path: string): boolean {
     for (let n = 0; n < text.length; n++) if (text[n] === sep) folders.push(text.slice(0, n))
     return folders
   }
-  if (above(path).some((folder) => naming.places.has(folder))) return true
-  naming.real ??= new Set([...naming.places].map(real))
+  const { within } = naming
+  const named = (folder: string) =>
+    naming.places.has(folder) ||
+    (within !== undefined && folder.startsWith(within.place) && within.own.has(folder.slice(within.place.length)))
+  if (above(path).some(named)) return true
+  naming.real ??= new Set(
+    [...naming.places, ...[...(within?.own ?? [])].map((own) => `${within?.place}${own}`)].map(real),
+  )
   const whole = real(path)
   const held = naming.real
-  return [...above(whole), whole].some((folder) => naming.places.has(folder) || held.has(folder))
+  return [...above(whole), whole].some((folder) => named(folder) || held.has(folder))
 }
 
 /**
