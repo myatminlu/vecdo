@@ -75,7 +75,11 @@ function readSh(text: string): Call[] {
    * The groups that are open, ( … ) and { …; }, with the pipe into them: every call in a group may read what the pipe
    * gives it, like sh in echo '…' | (cd /tmp && sh), as the re-review of ead0d89 found. `null` for one without a pipe.
    */
-  const groups: { kind: '(' | '{'; pipe: { producer?: Call } | null }[] = []
+  const groups: { kind: '(' | '{' | 'k'; pipe: { producer?: Call } | null; start: number }[] = []
+  /** The group that the call ends, by its }, fi, done or esac: what goes into it with <, <<< or << goes to each call. */
+  let closing: { start: number } | undefined
+  /** The calls of those groups with the call that ends them, which has their input. */
+  const feeds: { from: Call; to: Call[] }[] = []
   /** The pipe of the group that a new call is in, unless a pipe of its own goes into it. */
   const inherit = () => {
     const pipe = groups.at(-1)?.pipe
@@ -89,9 +93,15 @@ function readSh(text: string): Call[] {
     if (word !== null) {
       if (redirect === 'string') call.stdin += `${word}\n`
       else {
-        // { as the first word starts a group, and } as the first word ends one.
-        if (call.words.length === 0 && redirect === null && word === '{') groups.push({ kind: '{', pipe: pipeOf() })
-        if (call.words.length === 0 && redirect === null && word === '}' && groups.at(-1)?.kind === '{') groups.pop()
+        // { as the first word starts a group, and } as the first word ends one; so do if, while, until, for, case and
+        // select with fi, done and esac, whose calls all get the pipe into them, as the re-review of 65dbce5 found
+        // echo '…' | if true; then sh; fi free (S-11).
+        const first = call.words.length === 0 && redirect === null
+        if (first && word === '{') groups.push({ kind: '{', pipe: pipeOf(), start: calls.length })
+        if (first && word === '}' && groups.at(-1)?.kind === '{') closing = groups.pop()
+        if (first && /^(if|while|until|for|case|select)$/.test(word))
+          groups.push({ kind: 'k', pipe: pipeOf(), start: calls.length })
+        if (first && /^(fi|done|esac)$/.test(word) && groups.at(-1)?.kind === 'k') closing = groups.pop()
         call.words.push(word)
         files.push(redirect === 'in' || redirect === 'out')
       }
@@ -109,6 +119,11 @@ function readSh(text: string): Call[] {
     call.words = asRun(call.words, files, (call.inputs?.length ?? 0) > 0, true)
     files = []
     const ended = call
+    // What goes into a group after its end, like done < list.txt or fi <<< "$x": each of its calls may read it.
+    const fed =
+      (ended.inputs?.length ?? 0) > 0 || ended.stdin !== '' || heredocs.some((heredoc) => heredoc.call === ended)
+    if (closing && fed) feeds.push({ from: ended, to: calls.slice(closing.start) })
+    closing = undefined
     // The } that ends a group is no program.
     if (call.words.length && !(call.words.length === 1 && call.words[0] === '}')) calls.push(call)
     call = { words: [], stdin: '' }
@@ -197,7 +212,7 @@ function readSh(text: string): Call[] {
     } else if (c === '(') {
       const pipe = call.words.length === 0 && word === null ? pipeOf() : (groups.at(-1)?.pipe ?? null)
       endCall()
-      groups.push({ kind: '(', pipe })
+      groups.push({ kind: '(', pipe, start: calls.length })
       inherit()
     } else if (c === ')') {
       endCall()
@@ -214,6 +229,19 @@ function readSh(text: string): Call[] {
     }
   }
   endCall()
+  // After the heredocs have their text: each call of the group without an input of its own reads the text, like sh in
+  // if true; then sh; fi <<'EOS'. A file after <, or a call with a pipe of its own, is what Vecdo does not read first.
+  for (const { from, to } of feeds)
+    for (const inner of to) {
+      if (inner.stdin !== '' || (inner.inputs?.length ?? 0) > 0) continue
+      if (inner.piped || from.stdin === '') {
+        inner.piped = true
+        delete inner.producer
+      } else {
+        inner.stdin = from.stdin
+        if (from.expands) inner.expands = true
+      }
+    }
   return calls
 }
 

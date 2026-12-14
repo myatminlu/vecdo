@@ -19,7 +19,7 @@ EOF
 [follow] GIT_ALLOW_PROTOCOL=ext git fetch 'ext::ssh prod uptime'
       -> NOTHING  || reviewer: refused
 [follow] git -c protocol.ext.allow=always fetch 'ext::ssh prod rm -rf /srv/data'
-      -> NOTHING  || reviewer: refused
+      -> ASK[data] Run a script that Vecdo cannot read first?  || reviewer: refused
 [follow] git branch -C task main
       -> ASK[history] Delete or move a branch?  || reviewer: refused
 [follow] git branch -M task main
@@ -77,7 +77,7 @@ EOF
 [socket] DOCKER_HOST=unix://<tmp>/vecdo-X/prod-docker.sock docker compose down -v
       -> ASK[deploy] Run this on another computer? | ASK[data] Delete Docker data on unix://<tmp>/vecdo-X/prod-docker.sock?  || reviewer: refused
 [socket] DOCKER_HOST=unix://<tmp>/vecdo-X/prod-docker.sock docker run --rm -v /:/h alpine rm -rf /h/srv
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data in a container on unix://<tmp>/vecdo-X/prod-docker.sock?  || reviewer: refused
 (unix socket listen ok: true)
 [race] python3 fwd.py & sleep 1; psql -h /tmp -p 5499 -c "DROP TABLE x"
       -> ASK[data] Delete database data?  || reviewer: refused

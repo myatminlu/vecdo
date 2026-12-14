@@ -1092,12 +1092,20 @@ export class Store {
     return this.#db.select().from(turns).where(eq(turns.id, id)).get()
   }
 
-  /** The turns of all chats in a workspace, oldest first. */
+  /**
+   * When each turn of every chat ran, also of deleted ones: from its start to its end, `null` while it runs. The files
+   * that set up a shell count as changed by a turn when they changed then (S6-2).
+   */
+  turnTimes(): { start: number; end: number | null }[] {
+    return this.#db.select({ start: turns.createdAt, end: turns.endedAt }).from(turns).all()
+  }
+
   /** How many turns run now, also those that wait for a decision. */
   runningTurns(): number {
     return this.#db.select({ id: turns.id }).from(turns).where(eq(turns.status, 'running')).all().length
   }
 
+  /** The turns of all chats in a workspace, oldest first. */
   listTurns(workspaceId: string): Turn[] {
     return this.#db
       .select({ turn: turns })

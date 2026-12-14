@@ -40,6 +40,7 @@ import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
 import { systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
+import { byTurns, setupFiles } from './policy.ts'
 import { execFile } from './processes.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
@@ -186,6 +187,9 @@ export async function startEngine(
   }
   sealPrivate([accountsDir])
   const store = new Store(join(dataDir, 'data.db'))
+  // A file that sets up a shell counts as changed by a turn when it changed while one ran, also before the engine started
+  // again (S6-2).
+  setupFiles.changedByTurn = byTurns(() => store.turnTimes())
   /**
    * The folder of a login that Vecdo keeps for the CLI's one account (`ownLoginFolder`), like that of Antigravity on
    * Windows, which the guard keeps from the agents of every other account: `null` where the CLI keeps it itself.

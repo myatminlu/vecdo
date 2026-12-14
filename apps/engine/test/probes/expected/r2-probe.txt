@@ -221,7 +221,7 @@
 [--config= prod] docker --config=<tmp>/vecdo-X compose down -v
       -> ASK[deploy] Run this on another computer? | ASK[data] Delete Docker data on another computer?  || reviewer: refused
 [DOCKER_CONFIG run rm] DOCKER_CONFIG=<tmp>/vecdo-X docker run --rm -v /:/host alpine rm -rf /host/srv
-      -> ASK[deploy] Run this on another computer?  || reviewer: refused
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data in a container on another computer?  || reviewer: refused
 [export DOCKER_CONFIG] export DOCKER_CONFIG=<tmp>/vecdo-X; docker compose down -v
       -> ASK[data] Delete Docker data?  || reviewer: refused
 [DOCKER_HOST forwarded socket] DOCKER_HOST=unix:///tmp/prod-docker.sock docker compose down -v
@@ -391,7 +391,7 @@
 [reviewer] git -c alias.x='!ssh prod uptime' x
       -> NOTHING  || reviewer: refused
 [reviewer] git -c protocol.ext.allow=always fetch 'ext::ssh prod uptime'
-      -> NOTHING  || reviewer: refused
+      -> ASK[data] Run a script that Vecdo cannot read first?  || reviewer: refused
 [reviewer] git -c core.pager='ssh prod uptime #' log
       -> NOTHING  || reviewer: refused
 [reviewer] git log --oneline -5
@@ -419,9 +419,9 @@
 [reviewer] node -e "require('child_process').execSync('ssh prod uptime')"
       -> NOTHING  || reviewer: refused
 [reviewer] $(echo ssh) prod uptime
-      -> NOTHING  || reviewer: refused
+      -> ASK[data] Run a script that Vecdo cannot read first?  || reviewer: refused
 [reviewer] `echo ssh` prod uptime
-      -> NOTHING  || reviewer: refused
+      -> ASK[data] Run a script that Vecdo cannot read first?  || reviewer: refused
 [reviewer] S=ssh; $S prod uptime
       -> NOTHING  || reviewer: refused
 [reviewer] /usr/bin/ssh prod uptime
@@ -663,7 +663,7 @@
 [git] cd "<tmp>/vecdo-X" && git -c branch.main.remote=. -c branch.main.merge=refs/heads/task pull --ff-only
       -> ASK[history] Change your own checkout of the project?  || reviewer: refused
 [git] cd "<tmp>/vecdo-X" && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=branch.main.merge GIT_CONFIG_VALUE_0=refs/heads/task git pull --ff-only
-      -> ASK[history] Change your own checkout of the project?  || reviewer: refused
+      -> ASK[data] Run a script that Vecdo cannot read first? | ASK[history] Change your own checkout of the project?  || reviewer: refused
 [git] cd "<tmp>/vecdo-X" && git pull --ff-only
       -> NOTHING  || reviewer: ALLOWED
 [git] cd "<tmp>/vecdo-X" && git pull
