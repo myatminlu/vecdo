@@ -1,7 +1,7 @@
-import { type ChildProcess, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { type Account, type ChatEvent, CONTINUE, type Params, percentLeft, type Turn } from '@vecdo/protocol'
 import { systemProgram, windowsPowerShell } from './platform.ts'
+import { type ChildProcess, spawn } from './processes.ts'
 import type { Store } from './store.ts'
 import { windowsHelper } from './windows-helper.ts'
 

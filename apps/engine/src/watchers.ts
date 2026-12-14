@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { existsSync, type FSWatcher, watch } from 'node:fs'
 import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -7,6 +6,7 @@ import { type AutomationTrigger, type News, RequestError } from '@vecdo/protocol
 import { cleanEnv } from './agent-process.ts'
 import { gitEnv, gitProgram, program, UNGUARDED_GIT } from './guard.ts'
 import type { McpServers } from './mcp-servers.ts'
+import { execFile } from './processes.ts'
 import type { WatchState } from './schema.ts'
 
 // Watchers: what starts automations that wait for something to happen, as the owner decided on 2026-12-09 (1B). The

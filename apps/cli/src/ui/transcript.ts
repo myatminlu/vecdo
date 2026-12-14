@@ -15,7 +15,7 @@ import {
   workedUntil,
 } from '@vecdo/protocol'
 import { describeAbout, dollars, forUserWords, lastLines, secretWords, VERBS } from '../print.ts'
-import { STATUS_COLOURS, statusText } from '../status.ts'
+import { deliveredText, STATUS_COLOURS, statusText } from '../status.ts'
 import { Lines, spokenText } from './parts.ts'
 import { amber, blue, bold, colored, green, markdownTheme, quiet, red } from './theme.ts'
 
@@ -159,6 +159,10 @@ export class Transcript extends Container {
         // What only the user can decide or do is shown whole, in the colour of what waits for them.
         if (forUser(event)) this.#add(new Text(forUserWords(event, amber), 2, 0))
         else this.say(event.text)
+        break
+      case 'delivered':
+        // Under the status of the answer: what the agent handed over, with whole paths and addresses to click.
+        this.#add(new Text(deliveredText(event.title, event.items, bold, quiet), 2, 0))
         break
       case 'jobs':
         if (event.waiting && event.jobs.length > 0) this.say(waitingFor(event.jobs))
@@ -307,6 +311,8 @@ export class Transcript extends Container {
     if (found?.end != null && found.status) {
       said.component.setText(`${said.text.slice(0, found.start)}${said.text.slice(found.end)}`.trimEnd())
       const rows = statusText(found.status, (kind, words) => STATUS_PAINT[kind](words))
+      // A status that only hands over has no points: its list comes by itself, and nothing empty stands for it.
+      if (!rows) return
       if (said.status) said.status.setText(rows)
       else {
         said.status = new Text(rows, 2, 0)

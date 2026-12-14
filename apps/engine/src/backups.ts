@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, renameSync, rmSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
@@ -7,6 +6,7 @@ import { promisify } from 'node:util'
 import { RequestError } from '@vecdo/protocol'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { copyOwn, readOwn, writeOwn } from './own-files.ts'
+import { execFile } from './processes.ts'
 
 const exec = promisify(execFile)
 
@@ -289,9 +289,14 @@ export class Backups {
     for (const ref of refs.split('\n').filter(Boolean)) await git(backup, ['update-ref', '-d', ref])
   }
 
-  /** Forgets all that was kept of a project that Vecdo forgets. */
-  drop(backup: string): void {
-    rmSync(join(this.#root, `${backup}.git`), { recursive: true, force: true })
+  /** Where all that was kept of a project is, which goes as a whole when Vecdo forgets the project. */
+  folderOf(backup: string): string {
+    return join(this.#root, `${backup}.git`)
+  }
+
+  /** The folder of all backups. */
+  get folder(): string {
+    return this.#root
   }
 
   /** The index of `currentTree` for a folder of a task, which stays for a copy of a folder without git. */

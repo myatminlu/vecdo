@@ -1,6 +1,5 @@
-import { execFile, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
@@ -39,8 +38,10 @@ import {
   wayIsClear,
   writeOwn,
 } from './own-files.ts'
-import { realPath, sshCommand } from './platform.ts'
+import { isWindows, realPath, sshCommand } from './platform.ts'
+import { execFile, spawn } from './processes.ts'
 import type { Store } from './store.ts'
+import { type Holder, holdersOf } from './windows-helper.ts'
 
 const exec = promisify(execFile)
 
@@ -144,6 +145,82 @@ interface Part extends TaskFolder {
   queue: string
 }
 
+/** A folder of Vecdo's own that goes with a task or a project. */
+interface Going {
+  path: string
+  /** What the user knows it as, for when a program holds it: like `the folder of its task "Login page"`. */
+  label: string
+  /** The queue of its repository, which waits while it moves. */
+  queue: string
+}
+
+/** A folder that `setAside` moved out of the way, from where it was to where it is now, to be removed. */
+interface Aside {
+  from: string
+  to: string
+}
+
+/** How the name of a folder that is set aside to be removed begins, next to where it was. */
+const LEAVING = '.leaving-'
+/** What Windows says of a folder that a program holds: one that works in it, or has a file of it open. */
+const HELD = ['EPERM', 'EACCES', 'EBUSY']
+
+/**
+ * Moves a folder out of the way, next to where it is, under a new name, which takes no time and changes nothing in it:
+ * a link in its place as a link. Windows moves no folder that a program holds, so then nothing of it has gone. There it
+ * tries again for about five seconds first, as something can hold it for a moment, like a virus scanner a new file or a
+ * program of the task that is ending. Elsewhere only the rights of a folder keep it, which do not change by waiting.
+ * `null` for a folder that is not there.
+ */
+async function setAside(folder: string): Promise<Aside | null> {
+  const to = join(dirname(folder), `${LEAVING}${randomUUID()}`)
+  for (let tries = 1; ; tries++) {
+    try {
+      renameSync(folder, to)
+      return { from: folder, to }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? ''
+      if (code === 'ENOENT') return null
+      if (!HELD.includes(code) || tries === 10 || !isWindows) throw error
+      await sleep(100 * tries)
+    }
+  }
+}
+
+/**
+ * Removes the folders that `setAside` moved away. One that cannot go now stays where it is, which no task names any
+ * more, until `removeLeftovers` removes it.
+ */
+async function removeAside(aside: Aside[]): Promise<void> {
+  for (const { to } of aside) {
+    await removeTree(to).catch((error) =>
+      console.error(`Could not remove ${to}, Vecdo tries again when it starts`, error),
+    )
+  }
+}
+
+/**
+ * Why a folder cannot go, in the words of the user: which programs hold it, with their process ids, as the Task Manager
+ * shows them, and where the folder is, so that they can close them. Vecdo ends none of them.
+ */
+function heldMessage(
+  refused: { what: string; nothing: string },
+  folder: Going,
+  error: Error,
+  holders: Holder[],
+): string {
+  const where = `${folder.label}, ${folder.path}`
+  if (!isWindows) return `${refused.what}: Vecdo may not move ${where} (${error.message}). ${refused.nothing}`
+  if (holders.length === 0) {
+    return `${refused.what}: another program uses ${where}, like a terminal or an editor that is open in it, or a virus scanner that checks it. Close it and try again. ${refused.nothing}`
+  }
+  const names = holders.slice(0, 5).map(({ name, pid }) => `${name || 'a program'} (process ${pid})`)
+  if (holders.length > 5) names.push(`${holders.length - 5} more`)
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+  const them = holders.length === 1 ? 'it' : 'them'
+  return `${refused.what}: ${list} ${holders.length === 1 ? 'uses' : 'use'} ${where}. Close ${them}, or end ${them} in the Task Manager, then try again. ${refused.nothing}`
+}
+
 async function git(cwd: string, ...args: string[]): Promise<string> {
   try {
     // A merge of another branch lists and changes many files: the 1 MB that Node allows at first is far too little.
@@ -175,12 +252,18 @@ export class Workspaces {
   /** The folders of this computer whose files links may show besides those of the tasks, see `locate`. */
   readonly #ownFolders: string[]
   readonly #queue = new Map<string, Promise<unknown>>()
-  /** What goes before the folders of a task, like its shells, and when it is deleted what only its chats had. */
-  #leaving: (workspace: Workspace, deleted: boolean) => Promise<void> = async () => {}
+  /** What of Vecdo's own ends before the folders of a task go, like its shells. */
+  #leaving: (workspace: Workspace) => Promise<void> = async () => {}
+  /** What only the chats of a deleted task had, which goes once its folders have gone. */
+  #deleted: (workspace: Workspace) => void = () => {}
 
-  /** What ends before the folders of a task go, and what goes with a deleted task besides its folders. */
-  useLeaving(leaving: (workspace: Workspace, deleted: boolean) => Promise<void>): void {
+  /**
+   * What ends before the folders of a task go, and what goes with a deleted task besides its folders, once those have
+   * gone: a task whose folder cannot go stays as it was.
+   */
+  useLeaving(leaving: (workspace: Workspace) => Promise<void>, deleted: (workspace: Workspace) => void): void {
     this.#leaving = leaving
+    this.#deleted = deleted
   }
 
   constructor(
@@ -944,21 +1027,26 @@ export class Workspaces {
 
   /**
    * Archives a task: its folders are removed, which frees the disk, and their branches stay. What was not committed is
-   * kept in the backups first, so that `restore` brings it back. Not while a chat of the task works or waits.
+   * kept in the backups first, so that `restore` brings it back. Not while a chat of the task works or waits, and not
+   * while a program holds one of its folders (`#setAside`): then it stays as it was.
    */
   async archive(id: string): Promise<Workspace> {
     const workspace = this.#store.getWorkspace(id)
     if (workspace.archivedAt !== null) return workspace
     this.#notBusy(workspace)
-    await this.#leaving(workspace, false)
-    for (const part of this.#allParts(workspace)) {
-      await this.#alone(part.queue, async () => {
-        if (!existsSync(part.path)) return
-        await this.#backups.save(this.#keptAt(part), ARCHIVED)
-        await this.#removeFolder(part)
-      })
+    await this.#leaving(workspace)
+    const parts = this.#allParts(workspace).filter((part) => existsSync(part.path))
+    for (const part of parts) {
+      await this.#alone(part.queue, () => this.#backups.save(this.#keptAt(part), ARCHIVED))
     }
-    return this.#store.archiveWorkspace(id, Date.now())
+    const aside = await this.#setAside(this.#goingOf(workspace), {
+      what: `"${workspace.name}" cannot be archived now`,
+      nothing: 'Nothing was archived.',
+    })
+    for (const part of parts) await this.#alone(part.queue, () => this.#forgetFolder(part))
+    const archived = this.#store.archiveWorkspace(id, Date.now())
+    await removeAside(aside)
+    return archived
   }
 
   /**
@@ -998,41 +1086,147 @@ export class Workspaces {
   /**
    * Deletes a task: its folders, what the backups kept of it, and its chats. A branch that Vecdo made for it goes too when
    * it has nothing of its own that is merged nowhere, else it stays and is named. A branch of the user that the task went
-   * on with is never deleted.
+   * on with is never deleted. A task one of whose folders a program holds stays as it was (`#setAside`).
    */
   async delete(id: string): Promise<{ kept: string[] }> {
     const workspace = this.#store.getWorkspace(id)
     this.#notBusy(workspace)
-    await this.#leaving(workspace, true)
-    const kept: string[] = []
-    for (const part of this.#allParts(workspace)) {
-      await this.#alone(part.queue, async () => {
-        if (existsSync(part.path)) await this.#removeFolder(part)
-        await this.#backups.forget(this.#keptAt(part))
-        if (!(await this.#deleteBranch(part))) kept.push(part.branch)
-      })
-    }
-    this.#store.deleteWorkspace(id)
+    await this.#leaving(workspace)
+    const aside = await this.#setAside(this.#goingOf(workspace), {
+      what: `"${workspace.name}" cannot be deleted now`,
+      nothing: 'Nothing was deleted.',
+    })
+    const kept = await this.#forgetTask(workspace)
+    await removeAside(aside)
     return { kept }
   }
 
   /**
    * Vecdo forgets a project: its tasks are deleted, and Vecdo's own copies of its folder go. The folder itself, and the
-   * notes of the project with its rules, are never touched.
+   * notes of the project with its rules, are never touched. All of it goes or nothing: not while a program holds a
+   * folder of one of its tasks, or Vecdo's history or backups of it.
    */
   async removeProject(id: string): Promise<{ kept: string[] }> {
     const project = this.#store.getProject(id)
     if (this.#store.busyChats(id).length > 0) {
       throw new RequestError('busy', `A task of ${project.name} works or waits for you now. Stop it first.`)
     }
-    const kept: string[] = []
-    for (const workspace of this.#store.listWorkspaces(id)) kept.push(...(await this.delete(workspace.id)).kept)
-    await this.#alone(id, async () => {
-      rmSync(join(this.#folders, `${id}.git`), { recursive: true, force: true })
-      this.#backups.drop(id)
+    const workspaces = this.#store.listWorkspaces(id)
+    for (const workspace of workspaces) await this.#leaving(workspace)
+    const going: Going[] = [
+      ...workspaces.flatMap((workspace) => this.#goingOf(workspace, `the folder of its task "${workspace.name}"`)),
+      { path: join(this.#folders, `${id}.git`), label: "Vecdo's history of its folder", queue: id },
+      { path: this.#backups.folderOf(id), label: 'the backups of its tasks', queue: id },
+    ]
+    const aside = await this.#setAside(going, {
+      what: `${project.name} cannot be removed now`,
+      nothing: 'Nothing was removed.',
     })
+    // With its history and backups gone, what git and the backups knew of its tasks there goes with them.
+    const kept: string[] = []
+    for (const workspace of workspaces) kept.push(...(await this.#forgetTask(workspace)))
     this.#store.removeProject(id)
+    await removeAside(aside)
     return { kept }
+  }
+
+  /**
+   * Forgets a task whose folders have gone: what git and the backups knew of them, its branches when nothing is lost by
+   * it (`#deleteBranch`), what only its chats had, and the task. Returns the branches that stay.
+   */
+  async #forgetTask(workspace: Workspace): Promise<string[]> {
+    const kept: string[] = []
+    for (const part of this.#allParts(workspace)) {
+      await this.#alone(part.queue, async () => {
+        await this.#forgetFolder(part)
+        await this.#backups.forget(this.#keptAt(part))
+        if (!(await this.#deleteBranch(part))) kept.push(part.branch)
+      })
+    }
+    this.#deleted(workspace)
+    this.#store.deleteWorkspace(workspace.id)
+    return kept
+  }
+
+  /**
+   * The folders of a task that go with it: those that are there, in Vecdo's own place for them. One elsewhere, like of
+   * an older version, stays where it is, and git only forgets it.
+   */
+  #goingOf(workspace: Workspace, label = 'its folder'): Going[] {
+    return this.#allParts(workspace)
+      .filter((part) => existsSync(part.path) && this.#isOwnPlace(part.path))
+      .map((part) => ({ path: part.path, label, queue: part.queue }))
+  }
+
+  #isOwnPlace(path: string): boolean {
+    return [this.#root, realPath(this.#root)].some((root) => isInside(root, path) && root !== path)
+  }
+
+  /**
+   * Moves folders of Vecdo's own out of the way, next to where they are, before anything of what they belong to is
+   * forgotten: all of them, or none, so that a task or a project goes as a whole or not at all. Windows moves no folder
+   * while a program holds it, like a server that the user started in it, or an editor with a file of it open: then the
+   * folders moved already go back, and the user hears which programs hold it and where, to close them. Vecdo ends none
+   * of them, as they may be the user's. Meanwhile the queues of the folders wait, so that no `git worktree prune` of
+   * another task forgets one that goes back.
+   */
+  async #setAside(folders: Going[], refused: { what: string; nothing: string }): Promise<Aside[]> {
+    return this.#aloneAll(
+      folders.map(({ queue }) => queue),
+      async () => {
+        const moved: Aside[] = []
+        for (const folder of folders) {
+          try {
+            const aside = await setAside(folder.path)
+            if (aside) moved.push(aside)
+          } catch (error) {
+            for (const { from, to } of moved.reverse()) {
+              try {
+                renameSync(to, from)
+              } catch (again) {
+                console.error(`Could not move ${to} back to ${from}`, again)
+              }
+            }
+            if (!HELD.includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+            throw new RequestError('busy', heldMessage(refused, folder, error as Error, await holdersOf(folder.path)))
+          }
+        }
+        return moved
+      },
+    )
+  }
+
+  /** Work that waits for all these queues, each once, always in the same order, so that two such never wait for each other. */
+  #aloneAll<T>(queues: string[], work: () => Promise<T>): Promise<T> {
+    const [first, ...rest] = [...new Set(queues)].sort()
+    if (first === undefined) return work()
+    return this.#alone(first, () => this.#aloneAll(rest, work))
+  }
+
+  /**
+   * Removes what an earlier remove could not, like when the engine stopped meanwhile: the folders set aside in Vecdo's
+   * own places. Which they are it finds at once, as the engine starts and before it takes any request, and it removes
+   * only those: a folder that a remove of this engine sets aside meanwhile may still have to come back, when another
+   * folder of the same task or project cannot move (`#setAside`). They go in the background, as nothing waits for them.
+   */
+  async removeLeftovers(): Promise<void> {
+    const names = (folder: string): string[] => {
+      try {
+        return readdirSync(folder)
+      } catch {
+        return []
+      }
+    }
+    const places = [this.#folders, this.#backups.folder, ...names(this.#root).map((name) => join(this.#root, name))]
+    const leftovers = places.flatMap((place) =>
+      names(place)
+        .filter((name) => name.startsWith(LEAVING))
+        .map((name) => ({ from: '', to: join(place, name) })),
+    )
+    if (leftovers.length === 0) return
+    // Not while the engine starts.
+    await new Promise((resolve) => setImmediate(resolve))
+    await removeAside(leftovers)
   }
 
   #notBusy(workspace: Workspace): void {
@@ -1075,17 +1269,15 @@ export class Workspaces {
   }
 
   /**
-   * Removes a folder of a task, which is always one of Vecdo's own, and what git knows of it. Never with git, which
-   * follows a link that something in the guard put in the place of the folder and empties the folder that it leads to,
-   * which may be one of the user's (the reviews of 2026-12-10): the folder itself is removed, a link as a link, and git
-   * forgets the worktree that is gone (`removeTree`, which tries again for a while, as git did). One that an agent locked
-   * is unlocked first, or git would keep it, and its branch, for good.
+   * What git knows of a folder of a task that has gone, which `#setAside` moved away and `removeAside` removes. Never
+   * removed with git, which follows a link that something in the guard put in the place of the folder and empties the
+   * folder that it leads to, which may be one of the user's (the reviews of 2026-12-10): the folder itself is moved and
+   * removed, a link as a link, and git forgets the worktree that is gone. One that an agent locked is unlocked first, or
+   * git would keep it, and its branch, for good.
    */
-  async #removeFolder(part: Part): Promise<void> {
+  async #forgetFolder(part: Part): Promise<void> {
     forgetTree(this.#indexOf(part))
     const source = this.#sourceOf(part)
-    const inRoot = [this.#root, realPath(this.#root)].some((root) => isInside(root, part.path) && root !== part.path)
-    if (inRoot) await removeTree(part.path)
     await git(source, 'worktree', 'unlock', part.path).catch(() => {})
     await git(source, 'worktree', 'prune').catch(() => {})
   }

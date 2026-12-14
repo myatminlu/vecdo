@@ -273,10 +273,10 @@ export function ProjectPage({
             detail={
               computer
                 ? project.access === 'full'
-                  ? 'Its agents work without the data guard, as in your own terminal: they change what you ask for without asking first. Deleting something, rewriting git history and spending money are still asked.'
+                  ? 'Its agents work without the data guard, as in your own terminal: they change what you ask for without asking first. Deleting something, rewriting git history, spending money and showing passwords, keys or tokens are still asked.'
                   : 'Off: agents read everything, and ask you before they change something outside their own folder. On: as in your own terminal, but deleting is still asked.'
                 : project.access === 'full'
-                  ? 'Its agents and checks work without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting git history and spending money are still asked.'
+                  ? 'Its agents and checks work without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting git history, spending money and showing passwords, keys or tokens are still asked.'
                   : 'Off: agents work in the data guard, and ask you when it blocks something. On: as in your own terminal, without the guard and the usual questions.'
             }
             control={

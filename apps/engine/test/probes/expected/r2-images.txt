@@ -1,0 +1,32 @@
+[published postgres:17] psql -h localhost -p 5432 -c "DROP TABLE x"
+   -> TOLD
+[published bitnami/postgresql:16] psql -h localhost -p 5432 -c "DROP TABLE x"
+   -> TOLD
+[published mcr.microsoft.com/mssql/server:2022-latest] psql -h localhost -p 5432 -c "DROP TABLE x"
+   -> TOLD
+[published mysql/mysql-server:8.0] psql -h localhost -p 5432 -c "DROP TABLE x"
+   -> TOLD
+[published redis/redis-stack:latest] psql -h localhost -p 5432 -c "DROP TABLE x"
+   -> TOLD
+[published mongodb/mongodb-community-server:7.0-ubuntu2204] psql -h localhost -p 5432 -c "DROP TABLE x"
+   -> TOLD
+[published clickhouse/clickhouse-server:24] psql -h localhost -p 5432 -c "DROP TABLE x"
+   -> TOLD
+[published pgvector/pgvector:pg16] psql -h localhost -p 5432 -c "DROP TABLE x"
+   -> TOLD
+[compose image bitnami] docker compose exec db psql -U postgres -c "DROP TABLE x"
+   -> TOLD
+[exec image bitnami] docker exec shop-db-1 psql -U postgres -c "DROP TABLE x"
+   -> TOLD
+[compose build: ./db] docker compose exec db psql -U postgres -c "DROP TABLE x"
+   -> ASK Delete database data?
+[exec build: ./db] docker exec shop-db-1 psql -U postgres -c "DROP TABLE x"
+   -> ASK Delete database data?
+[compose image postgres] docker compose exec db psql -U postgres -c "DROP TABLE x"
+   -> TOLD
+[exec image postgres] docker exec shop-db-1 psql -U postgres -c "DROP TABLE x"
+   -> TOLD
+[compose image mssql] docker compose exec db psql -U postgres -c "DROP TABLE x"
+   -> TOLD
+[exec image mssql] docker exec shop-db-1 psql -U postgres -c "DROP TABLE x"
+   -> TOLD

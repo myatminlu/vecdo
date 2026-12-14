@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   existsSync,
@@ -22,6 +21,7 @@ import { type FoundSkill, RequestError, type SkillOrigin, type SkillSource } fro
 import { copyAsAgent, copyFolder, type Most, notPlainFolder, readFileItself, removeItself } from './as-agent.ts'
 import { type Guard, gitProgram } from './guard.ts'
 import { sshCommand } from './platform.ts'
+import { execFile } from './processes.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
 

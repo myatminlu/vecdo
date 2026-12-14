@@ -393,7 +393,7 @@ export class Decider {
     text: string,
     attachments: TurnInput['attachments'] = [],
   ): TurnInput {
-    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const { workspaceId, createdAt } = this.#store.getChat(turn.chatId)
     const cwd = this.#store.getWorkspace(workspaceId).path
     return {
       ...{ account: this.#store.getAccount(by.accountId), model: by.model, effort: null, key: null, session: null },
@@ -409,7 +409,7 @@ export class Decider {
       direct: [],
       useTool: async () => ({ allowed: false, message: 'The Decider may only look.' }),
       ask: async () => 'Do not ask. Decide yourself and say in your answer what you assumed.',
-      permit: onlyLooking(cwd, 'The Decider may only look.'),
+      permit: onlyLooking(cwd, 'The Decider may only look.', createdAt),
       log: () => {},
     }
   }

@@ -8,21 +8,25 @@ import { ClaudeAdapter, claudeCheckDir } from './adapters/claude.ts'
 import { CodexAdapter } from './adapters/codex.ts'
 import { echoAdapter } from './adapters/echo.ts'
 import { dataDir } from './data-dir.ts'
-import { startEngine } from './engine.ts'
-import { hostGuard, windowsGuard, windowsHasGuard } from './guard.ts'
+import { openInBrowser, startEngine } from './engine.ts'
+import { hostGuard, windowsGuard, windowsHasGuard, windowsSshAgentInGuard } from './guard.ts'
 import { hostService } from './service.ts'
 import { windowsHelper } from './windows-helper.ts'
 
 // On Windows the guard is there when the helper finds that this Windows has it.
 const helper = windowsHelper()
-const guard = hostGuard(helper && (await windowsHasGuard(helper)) ? windowsGuard(helper, join(dataDir, 'guard')) : null)
+const windows = helper && (await windowsHasGuard(helper)) ? windowsGuard(helper, join(dataDir, 'guard')) : null
+// Whether git in the guard can sign with ssh-agent, so that the keys it holds can be closed, asked in the background.
+if (windows) void windowsSshAgentInGuard(windows)
+const guard = hostGuard(windows)
 const adapters = {
   claude: new ClaudeAdapter({
     ...{ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') },
     checkDir: claudeCheckDir(dataDir),
   }),
   codex: new CodexAdapter({ guard }),
-  antigravity: new AntigravityAdapter({ guard, rootDir: join(dataDir, 'antigravity') }),
+  // On Windows agy signs in in the guard, from where it cannot open the browser: Vecdo opens Google's page.
+  antigravity: new AntigravityAdapter({ guard, rootDir: join(dataDir, 'antigravity'), open: openInBrowser }),
   echo: echoAdapter(),
 }
 // As a service of the user's session it starts the same way, with what it needs to find the CLIs.

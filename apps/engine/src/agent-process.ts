@@ -1,12 +1,12 @@
-import { type ChildProcessWithoutNullStreams, execFile, spawn } from 'node:child_process'
 import { accessSync, constants } from 'node:fs'
 import type { Socket } from 'node:net'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
-import { cliFolders, isWindows, killTree, systemProgram } from './platform.ts'
-import { jobbed } from './windows-helper.ts'
+import { cliFolders, isWindows, killTree, startsInHelper, systemProgram } from './platform.ts'
+import { type ChildProcessWithoutNullStreams, execFile, spawn } from './processes.ts'
+import { jobbed, noteStartFailure } from './windows-helper.ts'
 
 const KILL_AFTER_MS = 3_000
 const LOGIN_TIMEOUT_MS = 5 * 60_000
@@ -66,7 +66,10 @@ export class AgentProcess {
     this.lines = createInterface({ input: child.stdout })
     this.#closed = new Promise((resolve) => child.on('close', () => resolve()))
     child.on('error', (error) => (this.stderr = error.message))
-    child.stderr.on('data', (data) => (this.stderr = (this.stderr + data).slice(-STDERR_TAIL)))
+    child.stderr.on('data', (data) => {
+      this.stderr = (this.stderr + data).slice(-STDERR_TAIL)
+      noteStartFailure(String(data)) // for the diagnostics, when Windows did not start a program
+    })
     child.stdin.on('error', () => {}) // the CLI can end while we write to it, `lines` reports that
     if (child.pid === undefined) return
 
@@ -171,26 +174,39 @@ export async function detectCli(
  * Finds an installed CLI, also when the app was not started from a terminal and `PATH` is short, and in `places`, where
  * the installer of the CLI puts it. A program that the user has chosen is used as it is. When it is gone, nothing else
  * is used in its place. Only whole folders count, so that a program of the same name in the folder of a project never
- * runs instead. On Windows the program is the .exe, because Node.js cannot start the .cmd of npm by itself.
+ * runs instead. On Windows the program is the .exe, because Node.js cannot start the .cmd of npm by itself, and never
+ * an App Execution Alias of the Microsoft Store, which cannot start in the data guard (`startsInHelper`).
  */
 export function findCli(name: string, chosen: string | null = null, places: string[] = []): string {
   if (chosen) {
     try {
       accessSync(chosen, constants.X_OK)
-      return chosen
     } catch {
       throw new RequestError('not_found', `The program chosen for ${name} is not at ${chosen} any more`)
     }
+    if (!startsInHelper(chosen)) throw fromTheStore(name, chosen)
+    return chosen
   }
   const folders = [...(process.env.PATH ?? '').split(delimiter), ...cliFolders(), ...places].filter((folder) =>
     isAbsolute(folder),
   )
+  let alias: string | null = null
   for (const folder of folders) {
     const file = join(folder, isWindows ? `${name}.exe` : name)
     try {
       accessSync(file, constants.X_OK)
-      return file
-    } catch {}
+    } catch {
+      continue
+    }
+    if (startsInHelper(file)) return file
+    alias ??= file
   }
-  throw new RequestError('not_found', `${name} is not installed`)
+  throw alias ? fromTheStore(name, alias) : new RequestError('not_found', `${name} is not installed`)
 }
+
+/** A CLI that is only an App Execution Alias of the Microsoft Store, which Windows cannot start in the data guard. */
+const fromTheStore = (name: string, path: string) =>
+  new RequestError(
+    'not_found',
+    `${name} at ${path} is an app of the Microsoft Store, which Windows cannot start in the data guard. Install ${name} with its own installer.`,
+  )

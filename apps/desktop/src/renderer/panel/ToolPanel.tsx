@@ -516,7 +516,13 @@ export function ToolPanel({
             if (event.target === event.currentTarget) onPages((now) => ({ ...now, arriving: null }))
           }}
         >
-          <ArtifactView state={state} projectId={projectId} name={page.name} title={page.title} kind={page.kind} />
+          <ArtifactView
+            state={state}
+            projectId={page.projectId ?? projectId}
+            name={page.name}
+            title={page.title}
+            kind={page.kind}
+          />
         </div>
       ) : (
         <div className={styles.tool}>

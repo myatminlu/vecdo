@@ -1,15 +1,16 @@
-import { execFile } from 'node:child_process'
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
 import { arch, cpus, homedir, hostname, release, totalmem, userInfo, version } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { promisify } from 'node:util'
 import { type Account, type Decision, FAMILY_NAMES, type Family, KnownValues, type Turn } from '@vecdo/protocol'
 import { codeOf } from './code.ts'
 import { gitProgram, windowsGuardState } from './guard.ts'
 import { isPlaceholder, lineUpTo, looksLikeCode, unspacedAt, withoutSecrets } from './masking.ts'
+import { foundPrograms, powerShell } from './platform.ts'
+import { execFile } from './processes.ts'
 import type { Adapters } from './runner.ts'
 import type { Store } from './store.ts'
-import { windowsHelper } from './windows-helper.ts'
+import { isAppExecutionAlias, startFailures, windowsHelper } from './windows-helper.ts'
 
 // What helps whoever helps the user to find out why something does not work, as one text the user saves and sends, like
 // a friend who tries Vecdo on Windows: the versions, the system, the data guard, the agents found, the accounts without
@@ -56,6 +57,8 @@ export interface DiagnosticsParts {
    * log of a CLI has them as the agent gave them to `save_secret` or read them from their files.
    */
   kept?: (chatId: string | null) => string[]
+  /** Until the log of a turn that has ended is on the disk whole (`Runner.logWritten`). */
+  logWritten?: (turnId: string) => Promise<void>
 }
 
 export interface DiagnosticsAsk {
@@ -74,13 +77,15 @@ export function lastTaskOf(store: Store): { turnId: string; title: string } | nu
 }
 
 export async function collectDiagnostics(
-  { store, adapters, dataDir, secrets: engineOwn, kept }: DiagnosticsParts,
+  { store, adapters, dataDir, secrets: engineOwn, kept, logWritten }: DiagnosticsParts,
   { client, turnId }: DiagnosticsAsk = {},
 ): Promise<{ name: string; text: string }> {
   const now = new Date()
   const accounts = store.listAccounts({ removed: true })
   const who: Who = { people: await gitPeople(), computer: hostname() }
   const turn = turnId === null ? null : turnId ? (store.findTurn(turnId) ?? null) : newestTurn(store)
+  // What the CLI said last, often why it failed, can still be on its way to the log.
+  if (turn) await logWritten?.(turn.id)
   // In what the agents and the CLIs said, also the names of the accounts, which are free text, and the answers of the
   // user to questions about a secret in every chat, which an agent may use again in a later task: also those of tasks
   // that were deleted since, as the notes of the project keep what was decided in them.
@@ -107,9 +112,11 @@ export async function collectDiagnostics(
       `${process.platform} ${release()} (${version()}), ${arch()}`,
       `${cpus().length} processors, ${Math.round(totalmem() / 2 ** 30)} GB of memory`,
     ]),
-    section('Data guard', await guardLines()),
+    section('Data guard', [...(await guardLines()), ...secretLines(adapters)]),
+    ...(process.platform === 'win32' ? [section('Programs', programLines(hide))] : []),
     section('Agents', await agentLines(adapters)),
     section('Accounts', accountLines(accounts)),
+    section('Logins', loginLines(accounts, adapters, hide)),
     section('Projects', projectLines(store)),
     ...(turn
       ? taskSections(store, dataDir, turn, accounts, hide, new Set(ids))
@@ -162,6 +169,49 @@ async function guardLines(): Promise<string[]> {
   ]
 }
 
+/**
+ * The files of secrets that the user's CLIs keep outside the keychain, which the guard keeps from every agent: whether
+ * they are there, never what is in them.
+ */
+function secretLines(adapters: Adapters): string[] {
+  return Object.values(adapters)
+    .flatMap((adapter) => adapter.userSecrets?.() ?? [])
+    .map((path) => {
+      let there = false
+      try {
+        lstatSync(path)
+        there = true
+      } catch {}
+      return `closed to every agent: ${path}, ${there ? 'there' : 'not there'}`
+    })
+}
+
+/**
+ * On Windows, the programs that the engine found when it started (`findPrograms`), with those that are an App Execution
+ * Alias of the Microsoft Store, the PowerShell in which the commands of agents run, whether the folder of those aliases
+ * is on the PATH of the engine, and every program that Windows did not start since, with its error, like 1920 for the
+ * friend's pwsh.exe of the Store, which no runner of GitHub showed.
+ */
+function programLines(hide: Hide): string[] {
+  const aliases = join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'Microsoft', 'WindowsApps')
+  const onPath = (process.env.PATH ?? '')
+    .split(delimiter)
+    .some((folder) => folder.replace(/[\\/]+$/, '').toLowerCase() === aliases.toLowerCase())
+  const failures = startFailures()
+  return [
+    `${aliases} on the PATH of the engine: ${onPath ? 'yes' : 'no'}`,
+    ...foundPrograms().map(([name, path]) =>
+      path
+        ? `${name}: ${path}${isAppExecutionAlias(path) ? ', an App Execution Alias of the Microsoft Store' : ''}`
+        : `${name}: not found`,
+    ),
+    `PowerShell for the commands of agents: ${powerShell()}`,
+    ...(failures.length > 0
+      ? failures.map((failure) => `Windows did not start: ${cleanedLine(failure, hide)}`)
+      : ['Windows did not start: nothing since the engine started']),
+  ]
+}
+
 /** The CLIs found, with their versions, as the first launch finds them. */
 async function agentLines(adapters: Adapters): Promise<string[]> {
   const families = (Object.keys(adapters) as Family[]).filter((family) => family !== 'echo')
@@ -195,6 +245,24 @@ function accountLines(accounts: Account[]): string[] {
       : 'not checked'
     return `account ${n + 1}, ${FAMILY_NAMES[account.family]}: ${login}, ${state}${account.removedAt ? ', removed' : ''}`
   })
+}
+
+/**
+ * Where the CLIs keep the logins of the accounts that are there, by their number in Accounts, as their adapters say:
+ * whether a login file is there, never what is in it, and what the CLI logged about it, cleaned like every log.
+ */
+function loginLines(accounts: Account[], adapters: Adapters, hide: Hide): string[] {
+  const lines = accounts.flatMap((account, n) => {
+    if (account.removedAt || account.kind !== 'login') return []
+    let said: string[] = []
+    try {
+      said = adapters[account.family].diagnose?.(account) ?? []
+    } catch (error) {
+      said = [`could not be looked at: ${(error as Error).message}`]
+    }
+    return said.map((line) => `account ${n + 1}: ${cleanedLine(line, hide)}`)
+  })
+  return lines.length > 0 ? lines : ['nothing to say']
 }
 
 function projectLines(store: Store): string[] {

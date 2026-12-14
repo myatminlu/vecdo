@@ -1,8 +1,8 @@
-import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { type GithubRepo, RequestError } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
 import { program } from './guard.ts'
+import { execFile } from './processes.ts'
 
 const exec = promisify(execFile)
 
