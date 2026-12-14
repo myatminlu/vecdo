@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { APP } from '@vecdo/protocol'
 import { AntigravityAdapter } from './adapters/antigravity.ts'
-import { ClaudeAdapter, claudeCheckDir } from './adapters/claude.ts'
+import { ClaudeAdapter, claudeCheckDir, claudeTmpDir } from './adapters/claude.ts'
 import { CodexAdapter } from './adapters/codex.ts'
 import { echoAdapter } from './adapters/echo.ts'
 import { dataDir } from './data-dir.ts'
@@ -22,7 +22,7 @@ const guard = hostGuard(windows)
 const adapters = {
   claude: new ClaudeAdapter({
     ...{ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') },
-    checkDir: claudeCheckDir(dataDir),
+    ...{ checkDir: claudeCheckDir(dataDir), tmpDir: claudeTmpDir(dataDir) },
   }),
   codex: new CodexAdapter({ guard }),
   // On Windows agy signs in in the guard, from where it cannot open the browser: Vecdo opens Google's page.

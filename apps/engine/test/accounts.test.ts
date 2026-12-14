@@ -132,6 +132,7 @@ test('the program the user chooses for an agent is the one that runs', async () 
     historyDir: join(folder, 'history'),
     linkDir: join(folder, 'links'),
     checkDir: join(folder, 'cli'),
+    tmpDir: join(folder, 'claude-tmp'),
   })
   const { client } = await setup({ claude })
   const settings = await client.request('settings.set', { cliPaths: { claude: program } })

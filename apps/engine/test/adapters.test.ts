@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -107,6 +108,7 @@ async function setup({
       claude: new ClaudeAdapter({
         ...{ guard, historyDir: join(folder, 'data/history'), linkDir: join(folder, 'data/links') },
         checkDir: join(folder, 'data/cli'),
+        tmpDir: join(folder, 'data/claude-tmp'),
         command: fake('claude'),
       }),
       codex: new CodexAdapter({ guard, command: fake('codex') }),
@@ -395,7 +397,7 @@ test('agents do not see variables that would change the account, only the key fo
   // On Windows also its PowerShell tool, since Git Bash does not run in the guard there.
   const windows = process.platform === 'win32' ? ['CLAUDE_CODE_USE_POWERSHELL_TOOL'] : []
   expect(names.sort()).toEqual(
-    ['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CONFIG_DIR', ...windows, 'VECDO_HUB_TOKEN'].sort(),
+    ['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CODE_TMPDIR', 'CLAUDE_CONFIG_DIR', ...windows, 'VECDO_HUB_TOKEN'].sort(),
   )
 })
 
@@ -407,7 +409,10 @@ test('the guard opens the workspace, the commits of the project, the notes of th
   const history = join(folder, 'data/history/claude', workspace.path.replace(/[^a-zA-Z0-9]/g, '-'))
   const notes = realpathSync(join(workspace.path, '.context/task'))
   expect(notes).toContain(join(folder, 'data/context'))
-  expect(writable).toEqual([workspace.path, join(project.path, '.git'), notes, history, join(folder, 'claude-two')])
+  // Its temporary files in a folder of the task's own, in the data folder of the engine, not in /tmp/claude-<uid> (#207b).
+  const scratch = join(folder, 'data/claude-tmp', createHash('sha256').update(`task\0${workspace.path}`).digest('hex').slice(0, 16))
+  expect(writable).toEqual([workspace.path, join(project.path, '.git'), notes, history, join(folder, 'claude-two'), scratch])
+  expect(lstatSync(scratch).isDirectory()).toBe(true)
 })
 
 test.each([
@@ -640,7 +645,7 @@ test('claude: a sign-in that the user skips ends at once, also when it comes whi
   const folder = temporaryFolder()
   const claude = new ClaudeAdapter({
     ...{ guard: (command: string[]) => command, historyDir: join(folder, 'history'), linkDir: join(folder, 'links') },
-    ...{ checkDir: join(folder, 'cli'), command: fake('claude') },
+    ...{ checkDir: join(folder, 'cli'), tmpDir: join(folder, 'claude-tmp'), command: fake('claude') },
   })
   const home = join(folder, 'claude-one')
   mkdirSync(home)
@@ -1842,6 +1847,7 @@ test('claude: when Vecdo cannot check a command, Claude hears a refusal with why
     historyDir: join(folder, 'history'),
     linkDir: join(folder, 'links'),
     checkDir: join(folder, 'cli'),
+    tmpDir: join(folder, 'claude-tmp'),
   })
   const echo = echoAdapter({ delayMs: 0 })
   const engine = await startEngine(
