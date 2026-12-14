@@ -2569,10 +2569,94 @@ const NOT_SCRIPTS =
 /** In a name of a file that a file that sets up a shell runs, a part that Vecdo cannot tell: any text, or one without /. */
 const TOLD_NOT = { any: '\uE000', part: '\uE001' }
 
-/** What a file that sets up a shell runs by source or ., and the variables that it sets, by its text. */
+/** Whether a name of `setupNames` has a part that Vecdo cannot tell. */
+const untold = (name: string) => name.includes(TOLD_NOT.any) || name.includes(TOLD_NOT.part)
+
+/**
+ * What a file that sets up a shell runs by source or ., and the variables that it sets, by its text. `opaque`: it runs
+ * code otherwise, which Vecdo does not follow, see `runsOtherwise`. `dumps`: the files that its compinit -d names.
+ */
 interface SetupText {
   sourced: string[]
   values: Map<string, string[]>
+  opaque: boolean
+  dumps: string[]
+}
+
+/**
+ * The managers of plugins of zsh, which source what they keep in their own places, and the commands that run code later
+ * or in another way, as the review of c8796fd found (B3): `zsh-defer source ~/.x`, `antidote load` or `sched`.
+ */
+const RUNS_LATER =
+  /^(antidote|antigen|zinit|zplugin|zplug|zgenom|zgen|sheldon|znap|zcomet|zimfw|zsh-defer|_?evalcache|smartcache|sched)$/
+
+/**
+ * Whether the text of a file that sets up a shell, without its comments, runs code other than by source or . at the
+ * start of a command, which `setupChain` follows, as the review of c8796fd found (B3): eval, but of what a tool prints to
+ * set up a shell, like eval "$(brew shellenv)"; source <(…), but of that, like source <(fzf --zsh); a manager of
+ * plugins, zsh-defer, emulate … -c, or source elsewhere in a command, like trap 'source ~/.x' EXIT. Not alias
+ * reload='source ~/.zshrc', which runs only where it is used.
+ */
+function runsOtherwise(lines: string, start: string): boolean {
+  const text = lines.replace(new RegExp(`(${start})alias[ \\t][^\\n]*`, 'gm'), '$1')
+  const setup = (printed: string) => {
+    const words = printed.trim().replace(/(\s+(?:[12]?>\s*\/dev\/null|2>&1))+$/, '')
+    return SETS_UP_SHELL.test(words) && !/\b(direnv|mise|rtx)\b/.test(words)
+  }
+  for (const [, rest = ''] of text.matchAll(
+    new RegExp(`${start}(?:builtin[ \\t]+|command[ \\t]+)?eval\\b([^;&|\\n]*)`, 'gm'),
+  )) {
+    const printed = /^\s*"?\$\(([^()]*)\)"?\s*$/.exec(rest.replace(/(\s+(?:[12]?>\s*\/dev\/null|2>&1))+\s*$/, ''))?.[1]
+    if (printed === undefined || !setup(printed)) return true
+  }
+  const prefix = `${start}(?:builtin[ \\t]+|command[ \\t]+)?(?:source|\\\\?\\.)[ \\t]+(?:--[ \\t]+)?`
+  for (const [, printed = ''] of text.matchAll(new RegExp(`${prefix}[<=]\\(([^)\\n]*)\\)`, 'gm')))
+    if (!setup(printed)) return true
+  for (const [, program = ''] of text.matchAll(new RegExp(`${start}([\\w-]+)`, 'gm')))
+    if (RUNS_LATER.test(program)) return true
+  if (new RegExp(`${start}emulate\\b[^;&|\\n]*[ \\t]-c\\b`, 'm').test(text)) return true
+  const anywhere = text.match(/(?<![\w$./-])source(?=[ \t]+\S)/g)?.length ?? 0
+  const atStart =
+    text.match(new RegExp(`${start}(?:builtin[ \\t]+|command[ \\t]+)?source(?=[ \\t]+\\S)`, 'gm'))?.length ?? 0
+  return anywhere > atStart
+}
+
+/** The dumps of compinit in a folder, like ~/.zcompdump or ~/.zcompdump-host-5.9 of oh-my-zsh, with their .zwc. */
+function dumpsIn(folder: string): string[] {
+  try {
+    return readdirSync(folder)
+      .filter((name) => name.startsWith('.zcompdump'))
+      .map((name) => join(folder, name))
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Whether a dump of compinit, like ~/.zcompdump, which compinit sources, holds only what compinit writes there: its
+ * lists of quoted words, autoload -Uz, zle -C and bindkey of names, and comments, like the lines that oh-my-zsh adds.
+ */
+function plainDump(text: string): boolean {
+  let list = false
+  for (const raw of text.replace(/\\\n/g, ' ').split('\n')) {
+    const line = raw.trim()
+    if (list) {
+      if (line === ')') list = false
+      else if (!/^('[^']*'\s*)+$/.test(line)) return false
+      continue
+    }
+    if (line === '' || line.startsWith('#')) continue
+    if (/^[A-Za-z_]\w*=\($/.test(line)) list = true
+    else if (
+      !/^[A-Za-z_]\w*=\(\s*('[^']*'\s*)*\)$/.test(line) &&
+      !/^autoload\s+-Uz(\s+[\w.+:@-]+)*$/.test(line) &&
+      !/^zle\s+-[CN](\s+[\w.+:@-]+){1,3}$/.test(line) &&
+      !/^bindkey(\s+-M\s+[\w-]+)?\s+'[^']*'\s+[\w.+:@-]+$/.test(line) &&
+      !/^typeset\s+-gUa\s+\w+$/.test(line)
+    )
+      return false
+  }
+  return !list
 }
 
 /** What `setupTextOf` found in each file lately, by its place and its time of change. */
@@ -2628,7 +2712,10 @@ function setupTextOf(path: string): SetupText | null {
       'gm',
     )
     for (const [, name = '', list, zsh] of lines.matchAll(loops)) listed(name, list ?? zsh ?? '')
-    found = { sourced, values }
+    const dumps = [
+      ...lines.matchAll(new RegExp(`${start}compinit\\b[^;&|\\n]*?[ \\t]-\\w*d[ \\t]+(${word})`, 'gm')),
+    ].map((match) => match[1] ?? '')
+    found = { sourced, values, opaque: runsOtherwise(lines, start), dumps }
   }
   if (setupTexts.size > 500) setupTexts.clear()
   setupTexts.set(path, { changed, found })
@@ -2878,6 +2965,12 @@ function setupChain(paths: readonly string[], at: Place): { changed: string[]; u
   const seen = new Set<string>()
   // Every file that the chain sources, whose variables the line may set.
   const sourced = new Set<string>()
+  // Those that it sources other than as a file of a tool, beside which zsh runs a .zwc.
+  const single = new Set<string>()
+  // The values that the files on the way set, of all branches.
+  const all = new Map<string, string[]>()
+  // The dumps of compinit that they name, `null` for one that Vecdo cannot tell.
+  const dumps: (readonly string[] | null)[] = []
   let unknown = false
   const own = (path: string) =>
     writtenText(path) === undefined && !at.workspace.some((folder) => isInside(path, folder)) && !isTemporary(path)
@@ -2885,6 +2978,11 @@ function setupChain(paths: readonly string[], at: Place): { changed: string[]; u
   const tool = (folder: string, deep: number) => {
     if (seen.has(`${folder}/`)) return
     seen.add(`${folder}/`)
+    // Not the home folder, nor a place that Vecdo cannot tell, like ZSH_CUSTOM=~ or one with $1.
+    if (!isAbsolute(folder) || untold(folder) || /[*?[]/.test(folder) || resolve(folder) === homedir()) {
+      unknown = true
+      return
+    }
     // What the line writes there, like git clone … ~/.oh-my-zsh/custom/plugins/x, may be any script.
     if (namedFiles(folder).length > 0) unknown = true
     const found = toolFiles(folder, deep)
@@ -2897,13 +2995,16 @@ function setupChain(paths: readonly string[], at: Place): { changed: string[]; u
     for (const file of found.files) {
       sourced.add(file)
       const fresh = moved.some((path) => isInside(file, path)) || !trusted(file)
-      if (fresh && !isBinary(file)) changed.add(file)
+      // What zsh compiled, which it runs instead of the file beside it, cannot be read (B3).
+      if (fresh && file.endsWith('.zwc')) unknown = true
+      else if (fresh && !isBinary(file)) changed.add(file)
     }
   }
   const follow = (path: string, inherited: Map<string, string[]>, depth: number) => {
     const kind = setupKind(path)
     if (kind.kind === 'tool') return tool(kind.folder, kind.deep)
     sourced.add(path)
+    single.add(path)
     if (kind.kind === 'self' || seen.has(path)) return
     seen.add(path)
     if (depth > 8 || seen.size > 200) {
@@ -2911,12 +3012,14 @@ function setupChain(paths: readonly string[], at: Place): { changed: string[]; u
       return
     }
     const found = setupTextOf(path)
-    if (found === null) {
+    if (found === null || found.opaque) {
       unknown = true
       return
     }
     const values = new Map(inherited)
     for (const [name, set] of found.values) values.set(name, [...set, ...(inherited.get(name) ?? [])])
+    for (const [name, set] of found.values) all.set(name, [...(all.get(name) ?? []), ...set])
+    for (const word of found.dumps) dumps.push(setupNames(word, values, path, at))
     for (const word of found.sourced) {
       for (const name of setupNames(word, values, path, at) ?? [null]) {
         const files = name === null ? null : setupMatches(name)
@@ -2939,6 +3042,36 @@ function setupChain(paths: readonly string[], at: Place): { changed: string[]; u
     sourced.add(path)
     follow(path, new Map(), 0)
   }
+  // What zsh runs beside a file that it sources, its .zwc, when that is newer, and what compinit sources, its dump, as
+  // the review of c8796fd found (B3): only as it was, or a dump with only what compinit writes.
+  for (const path of single) {
+    const compiled = `${path}.zwc`
+    if (!path.endsWith('.zwc') && (exists(compiled) || writtenText(compiled) !== undefined) && !trusted(compiled))
+      unknown = true
+  }
+  const valued = (name: string) =>
+    all.has(name) || process.env[name] !== undefined ? setupNames(`$${name}`, all, '', at) : []
+  if ([...sourced].some((path) => /zsh|^\.z(profile|login|logout)$/.test(basename(path)))) {
+    for (const folder of valued('ZDOTDIR') ?? [null]) dumps.push(folder === null ? null : dumpsIn(folder))
+    dumps.push(valued('ZSH_COMPDUMP'), dumpsIn(homedir()))
+  }
+  for (const dump of dumps.flatMap((names): (string | null)[] => (names === null ? [null] : [...names]))) {
+    if (dump === null || !isAbsolute(dump) || untold(dump) || /[*?[]/.test(dump)) {
+      unknown = true
+      continue
+    }
+    for (const file of dump.endsWith('.zwc') ? [dump] : [dump, `${dump}.zwc`]) {
+      if (writtenText(file) !== undefined) unknown = true
+      else if (exists(file) && !trusted(file) && (file.endsWith('.zwc') || !plainDump(diskText(file) ?? '\0')))
+        unknown = true
+    }
+  }
+  // The folder of the own plugins of oh-my-zsh, which it sources, where a file on the way puts it (B3).
+  if (all.has('ZSH_CUSTOM') || process.env.ZSH_CUSTOM !== undefined)
+    for (const folder of valued('ZSH_CUSTOM') ?? [null]) {
+      if (folder === null) unknown = true
+      else tool(folder, 6)
+    }
   // A variable that the line sets and that one of them reads may change what it runs, like ZSH_CUSTOM of oh-my-zsh,
   // whose files Vecdo does not follow, or a branch of ~/.zshrc; not export NODE_ENV=… that none of them reads, nor the
   // place of a tool at its usual value, like export NVM_DIR="$HOME/.nvm" of nvm's own lines.
