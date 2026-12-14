@@ -318,6 +318,8 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
     if (program === 'osascript') return true
     // What options of a program and other tools run, like tar -I …, find -exec …, watchexec … or su -c …, as the review
     // of c8796fd found (B9).
+    // A reviewer schedules nothing, like crontab or launchctl load (S5).
+    if (scheduled(program, rest, call, at, dialect) !== null) return true
     const code = codeLines(program, rest, fedByInput(call))
     const lines = [...commandsOfOptions(program, rest), ...findCommands(program, rest), ...toolLines(program, rest)]
     if (code.unread || [...lines, ...code.lines].some((line) => inner(line))) return true
@@ -1114,6 +1116,15 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
     ...(isGit ? gitCommands(args, at, withoutWrappers(words).env) : []),
   ].flatMap((line) => script(line, 'sh'))
   if (isGit && changesWhatGitRuns(call, at)) ofCommands.push({ ...data(CHANGED_GIT), rule: wordsShown(words) })
+  // What a job runs later, outside the data guard, so judged like with Full access at least (S5).
+  const jobs = scheduled(program, args, call, at, dialect)
+  if (jobs !== null) {
+    const later: Outside = at.computer === false ? 'full' : at.computer
+    for (const { line, dialect: language, folder } of jobs.lines)
+      ofCommands.push(...concernsOf(line, at.workspace, folder, depth + 1, later, language, at.doubtful))
+    if (jobs.unread) ofCommands.push({ ...data(UNREADABLE), rule: wordsShown(words) })
+    if (jobs.deletes) ofCommands.push({ ...data('Delete the jobs that cron runs?'), rule: wordsShown(words) })
+  }
 
   const here = {
     ...at,
@@ -3998,6 +4009,365 @@ function codeLines(program: string, args: string[], fed: boolean): { lines: stri
     return { lines: lines.length > 0 ? lines : ['$CODE'], unread: unread || !literal }
   }
   return { lines, unread: false }
+}
+
+/**
+ * What a job that runs later runs, as the review of c8796fd found crontab, at and launchctl free with Full access (S5):
+ * each line in the folder where it runs, by the decision of the owner judged like a line that runs now, as it runs
+ * outside the data guard. `unread`: what it runs cannot be read, like a binary plist or crontab -e. `deletes`: it
+ * deletes the jobs of cron, like crontab -r.
+ */
+interface Jobs {
+  lines: { line: string; dialect: Dialect; folder: string }[]
+  unread: boolean
+  deletes: boolean
+}
+
+/** Variables by whose values a shell or program that starts later runs other code, see `hiddenLines`, `LOADS_CODE`. */
+const RUNS_BY_VALUE =
+  /^(BASH_ENV|ENV|ZDOTDIR|PROMPT_COMMAND|PS[0-4]|SHELL|PATH|NODE_OPTIONS|LD_\w+|DYLD_\w+|PERL5OPT|PERL5LIB|RUBYOPT|RUBYLIB|PYTHONSTARTUP|PYTHONPATH|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS)$/
+
+/**
+ * What a call schedules to run later, by cron, at, launchd, systemd or the Task Scheduler of Windows. `null` when it
+ * schedules nothing, like crontab -l or launchctl list.
+ */
+function scheduled(program: string, args: string[], call: Call, at: Place, dialect: Dialect): Jobs | null {
+  const none: Jobs = { lines: [], unread: false, deletes: false }
+  const unread: Jobs = { ...none, unread: true }
+  const home = homedir()
+  const sh = (lines: string[], folder: string): Jobs => ({
+    ...none,
+    lines: lines.filter((line) => line.trim() !== '').map((line) => ({ line, dialect: 'sh' as const, folder })),
+  })
+  if (program === 'crontab') {
+    let file: string | undefined
+    let flags = ''
+    for (let n = 0; n < args.length; n++) {
+      const arg = args[n] ?? ''
+      if (arg === '-u') n++
+      else if (/^-[a-zA-Z]+$/.test(arg)) flags += arg.slice(1)
+      else file ??= arg
+    }
+    if (/[lTV]/.test(flags)) return null
+    if (flags.includes('r')) return { ...none, deletes: true }
+    if (flags.includes('e')) return unread
+    const text = file === undefined || file === '-' ? crontabInput(call, at, dialect) : scriptFile(file, at)
+    if (text === null) return unread
+    // cron runs the jobs with sh in the home folder.
+    const jobs = cronLines(text)
+    return jobs === null ? unread : sh(jobs, home)
+  }
+  if (program === 'at' || program === 'batch') {
+    let file: string | undefined
+    for (let n = 0; n < args.length; n++) {
+      const arg = args[n] ?? ''
+      if (arg === '-f') file = args[++n]
+      else if (/^-f./.test(arg)) file = arg.slice(2)
+      else if (/^-[qt]$/.test(arg)) n++
+      else if (program === 'at' && /^-[a-zA-Z]*[lrdcV]/.test(arg)) return null
+    }
+    const text = file === undefined ? inputOf(call, dialect, at) : scriptFile(file, at)
+    // at runs the job with sh in the folder where it was given.
+    return text === null ? unread : sh([text], at.folder)
+  }
+  if (program === 'launchctl') {
+    const [verb = '', ...rest] = args
+    if (verb === 'load' || verb === 'bootstrap') {
+      const paths: string[] = []
+      for (let n = 0; n < rest.length; n++) {
+        const arg = rest[n] ?? ''
+        if (arg === '-S' || arg === '-D') n++
+        else if (!arg.startsWith('-')) paths.push(arg)
+      }
+      const jobs: Jobs = { ...none, lines: [] }
+      for (const file of verb === 'bootstrap' ? paths.slice(1) : paths) {
+        const job = /[$`*?[]/.test(file) ? null : launchdJob(scriptText(placeOf(file, at)))
+        if (job === null) return unread
+        jobs.lines.push(...sh([job.line], job.folder ?? '/').lines)
+      }
+      return jobs
+    }
+    if (verb === 'submit') {
+      const dash = rest.indexOf('--')
+      const program = rest[rest.indexOf('-p') + 1]
+      if (dash < 0) return unread
+      const words = rest.slice(dash + 1)
+      return sh([wordsShown(rest.includes('-p') && program !== undefined ? [program, ...words.slice(1)] : words)], '/')
+    }
+    if (verb === 'asuser' || verb === 'bsexec') return sh([wordsShown(rest.slice(1))], at.folder)
+    // What all the programs that launchd starts from now on get, like DYLD_INSERT_LIBRARIES or the PATH of launchctl
+    // config user path.
+    if (verb === 'setenv') return rest.some((name, n) => n % 2 === 0 && RUNS_BY_VALUE.test(name)) ? unread : null
+    if (verb === 'config') return unread
+    return null
+  }
+  if (program === 'systemctl') {
+    const user = args.includes('--user')
+    const [verb = '', ...units] = args.filter((arg) => !arg.startsWith('-'))
+    if (verb === 'edit') return unread
+    if (verb === 'set-environment')
+      return units.some((unit) => RUNS_BY_VALUE.test(unit.split('=')[0] ?? '')) ? unread : null
+    const files =
+      verb === 'link'
+        ? units.map((unit) => placeOf(unit, at))
+        : /^(start|restart|try-restart|reload|reload-or-restart|try-reload-or-restart|condrestart|force-reload|enable|reenable)$/.test(
+              verb,
+            )
+          ? units.flatMap((unit) => unitFiles(unit, user) ?? [null])
+          : null
+    if (files === null) return null
+    const jobs: Jobs = { ...none, lines: [] }
+    for (const file of files) {
+      const unit = file === null ? null : unitLines(scriptText(file))
+      if (unit === null) return unread
+      jobs.lines.push(...sh(unit, user ? home : '/').lines)
+    }
+    return jobs
+  }
+  if (program === 'schtasks') {
+    const option = (name: string) => args.findIndex((arg) => new RegExp(`^[/-]${name}$`, 'i').test(arg))
+    if (option('create') < 0 && option('change') < 0) return null
+    if (option('xml') >= 0) return unread
+    const line = args[option('tr') + 1]
+    return option('tr') < 0 || line === undefined ? none : { ...none, lines: [{ line, dialect: 'cmd', folder: home }] }
+  }
+  // The actions of a task of PowerShell are objects that Vecdo does not follow.
+  if (program === 'register-scheduledtask' || program === 'set-scheduledtask') return unread
+  return autostartWrites(call, at, program)
+}
+
+/** Where a job that is written there starts by itself, at the next login or start, of launchd and systemd (S5). */
+function autostartFolders(): { folder: string; kind: 'launchd' | 'systemd' }[] {
+  const home = homedir()
+  return [
+    { folder: join(home, 'Library/LaunchAgents'), kind: 'launchd' },
+    { folder: '/Library/LaunchAgents', kind: 'launchd' },
+    { folder: '/Library/LaunchDaemons', kind: 'launchd' },
+    { folder: join(process.env.XDG_CONFIG_HOME ?? join(home, '.config'), 'systemd/user'), kind: 'systemd' },
+    { folder: '/etc/systemd/system', kind: 'systemd' },
+  ]
+}
+
+/**
+ * What a call writes where launchd or systemd start it by themselves, like cat > ~/Library/LaunchAgents/x.plist: the
+ * job of its text, or `unread` when Vecdo cannot tell it, like cp x.plist ~/Library/LaunchAgents/. `null` when it
+ * writes none there.
+ */
+function autostartWrites(call: Call, at: Place, program: string): Jobs | null {
+  const args = call.words.slice(1)
+  // What only reads or deletes them, like plutil -p, defaults read or rm.
+  const reads =
+    (program === 'plutil' && !args.some((arg) => /^-(convert|insert|replace|remove|create|o)$/.test(arg))) ||
+    (program === 'defaults' && /^(read|read-type|export|domains|find)$/.test(args[0] ?? '')) ||
+    /^(rm|unlink|rmdir|trash|srm)$/.test(program)
+  if ((KEEPS_FILES.has(program) || reads) && !(call.outputs?.length ?? 0)) return null
+  const words = [...args, ...(call.outputs ?? [])].filter((word) => !word.startsWith('-'))
+  const copies = /^(cp|mv|ln|install|rsync|ditto|gcp|gmv|scp)$/.test(program)
+  // What a copy of one file writes: the text of that file.
+  const sources = args.filter((word) => !word.startsWith('-'))
+  const copied = copies && sources.length === 2 && !/[$`*?[{]/.test(sources[0] ?? '') ? sources[0] : undefined
+  let jobs: Jobs | null = null
+  const add = (job: Jobs['lines'][number] | null) => {
+    jobs ??= { lines: [], unread: false, deletes: false }
+    if (job === null) jobs.unread = true
+    else jobs.lines.push(job)
+  }
+  for (const { folder, kind } of autostartFolders()) {
+    // The files that the call may write there, also by a copy into the folder, like cp x.plist ~/Library/LaunchAgents/.
+    const paths = new Set<string>()
+    for (const word of words) {
+      const path = placeOf(word, at)
+      if (path === folder && copies)
+        for (const other of words.filter((one) => one !== word)) {
+          if (/[$`*?[{]/.test(other)) add(null)
+          else paths.add(join(folder, basename(other)))
+        }
+      else if (isInside(path, folder) && path !== folder) {
+        if (/[$`*?[{]/.test(word) && !KEEPS_FILES.has(program)) add(null)
+        else paths.add(path)
+      }
+    }
+    for (const path of paths) {
+      const write = writeOf({ call, at }, path)
+      if (write === undefined) continue
+      const text = write.append
+        ? null
+        : write.text === null && copied !== undefined
+          ? scriptText(placeOf(copied, at))
+          : write.text
+      if (kind === 'launchd') {
+        const job = launchdJob(text)
+        add(job === null ? null : { line: job.line, dialect: 'sh', folder: job.folder ?? '/' })
+      } else {
+        const lines = unitLines(text)
+        if (lines === null) add(null)
+        for (const line of lines ?? []) add({ line, dialect: 'sh', folder: homedir() })
+      }
+    }
+  }
+  return jobs
+}
+
+/**
+ * What crontab gets as its input: also of a group that keeps the jobs that are there, like (crontab -l; echo '…') |
+ * crontab - or { crontab -l | grep -v x; echo '…'; } | crontab -, by what the group adds. `null` when Vecdo cannot read
+ * it, like a variable or a file.
+ */
+function crontabInput(call: Call, at: Place, dialect: Dialect): string | null {
+  const input = inputOf(call, dialect, at)
+  if (input !== null || dialect !== 'sh' || (call.producer !== undefined && call.producer.words[0] !== '}'))
+    return input
+  const found =
+    /(crontab\s+-l(?:\s+2>\s*\/dev\/null)?\s*\|\s*)?[({]([^(){}]*)[)}]\s*\|\s*(?:[\w./-]*\/)?crontab(?:\s+-)?\s*(?:$|[;&|)])/.exec(
+      at.line ?? '',
+    )
+  const group = found?.[2]
+  const fed = found?.[1] !== undefined
+  if (group === undefined) return null
+  const added: string[] = []
+  for (const each of callsIn(group, 'sh')) {
+    const [name = '', ...rest] = each.words
+    const program = programOf(name)
+    // The jobs that are there, as they are or with fewer lines.
+    if (program === 'crontab' && rest.some((arg) => /^-[a-zA-Z]*l/.test(arg))) continue
+    // What filters them: piped in the group, or fed by crontab -l before it.
+    const filters = /^(grep|egrep|fgrep|sort|uniq|head|tail)$/.test(program) || (program === 'cat' && rest.length === 0)
+    if (filters && (each.piped || fed)) continue
+    if (program === 'true' || program === ':') continue
+    const text = /^(echo|printf|cat)$/.test(program) ? literalOf(each, 'sh') : null
+    if (text === null) return null
+    added.push(text)
+  }
+  return added.join('\n')
+}
+
+/**
+ * The commands of a crontab, each a line of sh with the variables that the crontab sets before it, and what comes after
+ * a % that is not escaped, which cron gives the command as its input. `null` for a line that is no job, or a SHELL that
+ * is not a shell of the system.
+ */
+function cronLines(text: string): string[] | null {
+  const lines: string[] = []
+  const env: string[] = []
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    if (line === '' || line.startsWith('#')) continue
+    const variable = /^([A-Za-z_]\w*)\s*=\s*(.*)$/.exec(line)
+    if (variable) {
+      const [, name = '', given = ''] = variable
+      const value = given.replace(/^"(.*)"$|^'(.*)'$/, '$1$2')
+      if (name === 'SHELL' && !/^\/(usr\/)?bin\/(sh|bash|zsh|dash)$/.test(value)) return null
+      env.push(`export ${name}=${quoted(value)};`)
+      continue
+    }
+    const job = /^(@\w+|\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(.+)$/.exec(line)
+    if (!job) return null
+    let command = job[2] ?? ''
+    const percent = command.search(/(?<!\\)%/)
+    let input: string | undefined
+    if (percent >= 0) {
+      input = command
+        .slice(percent + 1)
+        .replace(/(?<!\\)%/g, '\n')
+        .replaceAll('\\%', '%')
+      command = command.slice(0, percent)
+    }
+    command = command.replaceAll('\\%', '%')
+    lines.push(`${env.join(' ')} ${command}${input === undefined ? '' : ` <<'VECDO_CRON'\n${input}\nVECDO_CRON`}`)
+  }
+  return lines
+}
+
+/**
+ * The program of a job of launchd by its plist, a line of sh of ProgramArguments, or Program, with the variables of
+ * EnvironmentVariables, and the folder of WorkingDirectory. `null` when Vecdo cannot read it, like a binary plist.
+ */
+function launchdJob(text: string | null): { line: string; folder?: string } | null {
+  if (text === null || text.startsWith('bplist') || text.includes('\0')) return null
+  const decode = (value: string) =>
+    value
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&#(x?)([\da-f]+);/gi, (_, hex: string, code: string) =>
+        String.fromCodePoint(parseInt(code, hex ? 16 : 10)),
+      )
+      .replace(/&amp;/g, '&')
+  const value = (key: string) =>
+    new RegExp(
+      `<key>\\s*${key}\\s*</key>\\s*(?:<string>([\\s\\S]*?)</string>|<array>([\\s\\S]*?)</array>|<dict>([\\s\\S]*?)</dict>)`,
+    ).exec(text)
+  const strings = (list: string) =>
+    [...list.matchAll(/<string>([\s\S]*?)<\/string>/g)].map((match) => decode(match[1] ?? ''))
+  const words = strings(value('ProgramArguments')?.[2] ?? '')
+  const program = value('Program')?.[1]
+  if (program !== undefined) words[0] = decode(program)
+  if (words.length === 0) return null
+  const env = [
+    ...(value('EnvironmentVariables')?.[3] ?? '').matchAll(/<key>([\s\S]*?)<\/key>\s*<string>([\s\S]*?)<\/string>/g),
+  ]
+    .map(([, name = '', given = '']) => `export ${decode(name).trim()}=${quoted(decode(given))};`)
+    .join(' ')
+  const folder = value('WorkingDirectory')?.[1]
+  return { line: `${env} ${wordsShown(words)}`, folder: folder === undefined ? undefined : decode(folder) }
+}
+
+/**
+ * The files of a unit of systemd that the user or the line made, with their drop-ins, and of the service that a timer,
+ * socket or path starts: not those of the packages of the system, in /usr/lib. `null` for units by a glob.
+ */
+function unitFiles(name: string, user: boolean): string[] | null {
+  if (/[*?[$`]/.test(name)) return null
+  const home = homedir()
+  const folders = user
+    ? [join(process.env.XDG_CONFIG_HOME ?? join(home, '.config'), 'systemd/user'), '/etc/systemd/user']
+    : ['/etc/systemd/system', '/run/systemd/system']
+  if (user) folders.push(join(process.env.XDG_DATA_HOME ?? join(home, '.local/share'), 'systemd/user'))
+  const unit = /\.(service|timer|socket|path|target|mount|automount|swap|slice|scope|device)$/.test(name)
+    ? name
+    : `${name}.service`
+  const kind = /\.(\w+)$/.exec(unit)?.[1] ?? 'service'
+  if (!['service', 'timer', 'socket', 'path'].includes(kind)) return []
+  const names = [unit, unit.replace(/@[^.]+\./, '@.')]
+  if (kind !== 'service') names.push(...names.map((one) => one.replace(/\.\w+$/, '.service')))
+  const files: string[] = []
+  for (const folder of folders) {
+    for (const one of new Set(names)) {
+      const file = join(folder, one)
+      if (existsSync(file) || writtenText(file) !== undefined) files.push(file)
+      try {
+        for (const entry of readdirSync(`${file}.d`)) if (entry.endsWith('.conf')) files.push(join(`${file}.d`, entry))
+      } catch {}
+    }
+  }
+  return files
+}
+
+/**
+ * What a unit of systemd runs, its Exec lines, each a line of sh with the variables of Environment. `null` when Vecdo
+ * cannot read it, or it takes variables from a file, EnvironmentFile.
+ */
+function unitLines(text: string | null): string[] | null {
+  if (text === null) return null
+  const env: string[] = []
+  const lines: string[] = []
+  for (const raw of text.replace(/\\\n/g, ' ').split('\n')) {
+    const set = /^\s*([A-Za-z]+)\s*=\s*(.*?)\s*$/.exec(raw)
+    if (!set) continue
+    const [, key = '', value = ''] = set
+    if (key === 'EnvironmentFile') return null
+    if (key === 'Environment' && value !== '') env.push(`export ${value};`)
+    if (/^Exec(Start|StartPre|StartPost|Stop|StopPost|Reload|Condition)$/.test(key) && value !== '')
+      lines.push(
+        value
+          .replace(/^[-@:+!|]+/, '')
+          .replace(/%h/g, '$HOME')
+          .replace(/%u/g, '$USER')
+          .replace(/%%/g, '%'),
+      )
+  }
+  return lines.map((line) => `${env.join(' ')} ${line}`)
 }
 
 /** Words split at each word that is `by`, like the ; of tmux. */

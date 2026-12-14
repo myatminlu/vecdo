@@ -379,3 +379,79 @@ test('B2: a name that the line builds, which its text does not spell, like HO""M
   )
   free(['cd scripts; ./test.sh', 'read -r name; echo "$name"', 'export FOO=1; npm test'], work)
 })
+
+test('S5: what crontab, at, launchd, systemd and schtasks run later is judged, and asked when it cannot be read', () => {
+  const work = temporaryFolder()
+  const plist = (words: string[]) =>
+    `<?xml version="1.0"?>\n<plist version="1.0"><dict><key>Label</key><string>x</string><key>ProgramArguments</key><array>${words.map((word) => `<string>${word}</string>`).join('')}</array></dict></plist>\n`
+  write(work, {
+    'job.sh': `${PUSHING}\n`,
+    'ok.sh': 'npm test\n',
+    'x.cron': `0 * * * * ${PUSHING}\n`,
+    'ok.cron':
+      'MAILTO=""\nPATH=/usr/local/bin:/usr/bin:/bin\n*/5 * * * * cd ~/proj && npm test >> /tmp/t.log 2>&1\n0 3 * * * date +\\%Y\n',
+    'x.plist': plist(['/bin/sh', '-c', PUSHING]),
+    'ok.plist': plist(['/usr/local/bin/node', 'server.js']),
+    'x.service': `[Service]\nExecStart=/bin/sh -c '${PUSHING}'\n`,
+    'ok.service': '[Service]\nExecStart=/usr/bin/node %h/proj/server.js\n',
+  })
+  asks(
+    [
+      `echo '* * * * * ${PUSHING}' | crontab -`,
+      'crontab x.cron',
+      `(crontab -l; echo '0 * * * * ${PUSHING}') | crontab -`,
+      `crontab - <<'EOF'\n0 * * * * ${PUSHING}\nEOF`,
+      `echo '${PUSHING}' | at now + 1 hour`,
+      'at -f job.sh now + 1 hour',
+      'batch < job.sh',
+      'launchctl load x.plist',
+      'launchctl bootstrap gui/501 x.plist',
+      `launchctl submit -l x -- sh -c '${PUSHING}'`,
+      'cp x.plist ~/Library/LaunchAgents/',
+      `echo '${plist(PUSHING.split(' ')).trim()}' > ~/Library/LaunchAgents/com.y.plist`,
+      'systemctl --user link ./x.service',
+      'mkdir -p ~/.config/systemd/user && cp x.service ~/.config/systemd/user/',
+      `schtasks /create /tn x /tr "${PUSHING}" /sc hourly`,
+    ],
+    work,
+    PUSH,
+  )
+  asks(
+    [
+      'crontab -e',
+      'echo "$JOB" | crontab -',
+      "printf 'SHELL=/tmp/x\\n* * * * * true\\n' | crontab -",
+      'cp *.plist ~/Library/LaunchAgents/',
+      'launchctl setenv DYLD_INSERT_LIBRARIES /tmp/x.dylib',
+    ],
+    work,
+    UNREADABLE,
+  )
+  asks(['crontab -r'], work, 'Delete the jobs that cron runs?')
+  // What only schedules what does nothing that is asked, or only looks.
+  free(
+    [
+      'crontab ok.cron',
+      "(crontab -l 2>/dev/null; echo '*/5 * * * * cd ~/proj && npm test') | crontab -",
+      "crontab -l | { cat; echo '0 * * * * npm test'; } | crontab -",
+      'crontab -l',
+      'at -f ok.sh now + 1 hour',
+      'atq',
+      'launchctl load ok.plist',
+      'launchctl list',
+      'launchctl kickstart -k gui/501/com.x',
+      'cp ok.plist ~/Library/LaunchAgents/com.ok.plist',
+      'systemctl --user link ./ok.service',
+      'systemctl --user status x',
+      'plutil -p ~/Library/LaunchAgents/com.x.plist',
+      'ls ~/Library/LaunchAgents',
+      'schtasks /query',
+    ],
+    work,
+  )
+  // A reviewer schedules nothing, but may look.
+  for (const line of ['crontab ok.cron', 'launchctl load ok.plist', 'systemctl --user start x'])
+    expect(forReadOnlyTurns(line, work), line).toBe(false)
+  for (const line of ['crontab -l', 'launchctl list', 'systemctl --user status x', 'atq'])
+    expect(forReadOnlyTurns(line, work), line).toBe(true)
+})
