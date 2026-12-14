@@ -199,7 +199,13 @@ function readSh(text: string): Call[] {
       else {
         redirect = c === '<' ? 'in' : 'out'
         appending = c === '>' && next === '>'
-        if (c === '>' && (next === '>' || next === '|')) i++ // >>, and >| past noclobber
+        if (c === '>') {
+          // >>, >& and >>& of a file, which bash and zsh write both outputs to, and >|, >! and >>! past noclobber, as the
+          // review of c8796fd found echo … >& c.sh read as a call of c.sh (B4).
+          if (text.charAt(i + 1) === '>') i++
+          if (text.charAt(i + 1) === '&') i++
+          if (text.charAt(i + 1) === '|' || text.charAt(i + 1) === '!') i++
+        }
       }
     } else if (c === '&' && next === '>') {
       endWord()

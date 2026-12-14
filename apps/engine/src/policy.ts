@@ -1027,7 +1027,7 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
   // and what git runs besides itself, each as a line of its own, as the re-reviews of 65dbce5 (S-13) and ad28958 asked.
   const isGit = program === 'git'
   const ofCommands = [
-    ...commandsOfOptions(program, args),
+    ...commandsOfOptions(program, isTar(program) ? withTarOptions(args, withoutWrappers(words).env, at) : args),
     ...findCommands(program, args),
     ...(isGit ? gitCommands(args, at, withoutWrappers(words).env) : []),
   ].flatMap((line) => script(line, 'sh'))
@@ -3280,16 +3280,91 @@ function changesFiles(program: string, args: string[]): boolean {
       verb,
     )
   }
-  if (program === 'tar' || program === 'bsdtar') {
+  if (isTar(program)) {
     return args.some((arg) => /^(-[a-zA-Z]*x|--extract|--get)/.test(arg)) || /^[a-zA-Z]*x/.test(args[0] ?? '')
   }
   if (/^(7z|7za|7zz|7zr)$/.test(program)) return /^[xe]$/.test(verb)
+  // pax -r and jar x, which may write anywhere, like names with / or ../, as the review of c8796fd found (B4).
+  if (program === 'pax') return args.some((arg) => /^-[a-zA-Z]*r/.test(arg))
+  if (program === 'jar') return args.some((arg) => /^-?[a-zA-Z]*x/.test(arg) || arg === '--extract')
   if (/^(gzip|xz|zstd|bzip2|lz4|brotli)$/.test(program))
     return args.some((arg) => /^(-[a-zA-Z]*d|--decompress)/.test(arg))
   if (program === 'hg' || program === 'svn') return /^(update|up|pull|checkout|co|export|revert|import)$/.test(verb)
   return /^(unzip|unar|unrar|gunzip|bunzip2|unxz|unzstd|uncompress|cpio|patch|expand-archive|degit|tiged)$/.test(
     program,
   )
+}
+
+/**
+ * The folder where a download writes files whose names the server chooses: any below it for wget -r, -m, -i,
+ * --content-disposition or --trust-server-names, and right in it (`direct`) for curl -J; `null` where Vecdo cannot
+ * tell it, like wget -e or curl -K, whose settings may choose any, and `undefined` for none.
+ */
+function namedByServer(
+  program: string,
+  args: string[],
+  at: Place,
+): { folder: string; direct: boolean } | null | undefined {
+  if (program !== 'wget' && program !== 'curl') return undefined
+  // The letters of short options, up to one that takes a value, which is the rest of the word or the next one.
+  const valued = program === 'wget' ? 'oOaPtTwQleUiBDARIX' : 'AbcCdDeEFHKmoPQrTtuUwxXyYz'
+  const letters = new Set<string>()
+  let into: string | undefined
+  for (let n = 0; n < args.length; n++) {
+    const arg = args[n] ?? ''
+    const long = /^--([^=]+)(?:=(.*))?$/s.exec(arg)
+    if (long) {
+      const [, name = '', value] = long
+      letters.add(`--${name}`)
+      if (name === 'directory-prefix' || name === 'output-dir') into = value ?? args[++n]
+      continue
+    }
+    // -nH, -nd and the like of wget are options of their own.
+    if (!/^-[^-]/.test(arg) || (program === 'wget' && arg.startsWith('-n'))) continue
+    for (let index = 1; index < arg.length; index++) {
+      const letter = arg[index] ?? ''
+      letters.add(letter)
+      if (!valued.includes(letter)) continue
+      const value = arg.length > index + 1 ? arg.slice(index + 1) : args[++n]
+      if (letter === 'P') into = value
+      break
+    }
+  }
+  const has = (...names: string[]) => names.some((name) => letters.has(name))
+  const folder =
+    into === undefined
+      ? at.unsure
+        ? null
+        : at.folder
+      : /[$`]/.test(into) || (at.unsure && !isAbsolute(into))
+        ? null
+        : placeOf(into, at)
+  if (program === 'wget') {
+    if (has('e', '--execute')) return null
+    const chooses = has('r', 'm', 'i', '--recursive', '--mirror', '--input-file', '--content-disposition')
+    if (!chooses && !has('--trust-server-names')) return undefined
+    return folder === null ? null : { folder, direct: false }
+  }
+  if (has('K', '--config')) return null
+  if (!has('J', '--remote-header-name')) return undefined
+  return folder === null ? null : { folder, direct: true }
+}
+
+/** Whether a program is tar: GNU tar by its own names too, like gtar of Homebrew, as the review of c8796fd found (B4). */
+function isTar(program: string): boolean {
+  return /^(tar|bsdtar|gtar|gnutar)$/.test(program)
+}
+
+/**
+ * The words of tar with those that GNU tar takes from TAR_OPTIONS, after them, as the line or the engine gives it,
+ * like --absolute-names of TAR_OPTIONS=--absolute-names tar -xf …, as the review of c8796fd found (B4): where Vecdo
+ * cannot tell them, a program to unpack with that it cannot read.
+ */
+function withTarOptions(args: string[], env: Record<string, string>, at: Place): string[] {
+  const values = Object.hasOwn(env, 'TAR_OPTIONS') ? [env.TAR_OPTIONS ?? ''] : valuesFor('TAR_OPTIONS', at)
+  if (values === null || values.some((value) => /[$`]/.test(value)))
+    return [...args, '--use-compress-program=$TAR_OPTIONS']
+  return [...args, ...values.flatMap((value) => callsIn(`tar ${value}`, 'sh')[0]?.words.slice(1) ?? [])]
 }
 
 /** Whether a command of a package manager changes a package.json itself: pkg set, delete or fix, or set-script. */
@@ -3365,7 +3440,7 @@ const TAR_RUNS = new Set(
  */
 function commandsOfOptions(program: string, args: string[]): string[] {
   const commands: string[] = []
-  if (program === 'tar' || program === 'bsdtar') {
+  if (isTar(program)) {
     for (let n = 0; n < args.length; n++) {
       const arg = args[n] ?? ''
       const old = n === 0 && /^[a-zA-Z]+$/.test(arg)
@@ -3446,7 +3521,7 @@ function unpacksInto(program: string, args: string[], at: Place): string | null 
     value === undefined || value === '' || /[$`%]/.test(value) || (at.unsure && !isAbsolute(value))
       ? null
       : placeOf(value, at)
-  if (program === 'tar' || program === 'bsdtar') {
+  if (isTar(program)) {
     if (!changesFiles(program, args)) return undefined
     // Letters that take a value, which then is the rest of the word or the next one, like -f x.tgz or -C out.
     const VALUED = 'bCfFgHIKLNTVX'
@@ -4833,7 +4908,7 @@ function writeOf(
       return { text: inputOf({ ...call, words: own }, at.dialect, at), append }
     }
   }
-  const into = unpacksInto(program, args, at)
+  const into = unpacksInto(program, isTar(program) ? withTarOptions(args, ran.env, at) : args, at)
   if (into === '') return undefined
   if (into !== undefined) {
     // An archive tool writes only into the folder that it unpacks into, when nothing else in the line changes files in a
@@ -4866,6 +4941,14 @@ function writeOf(
     if (target !== undefined && !unknown.test(target)) {
       const place = realOf(placeOf(target, at))
       if (place === realOf(path) || realOf(path).startsWith(`${place}${sep}`)) return { text: null, append: false }
+    }
+    // Names that the server chooses, like those of wget -r -nH … or curl -OJ …, as the review of c8796fd found (B4).
+    const chosen = namedByServer(program, args, at)
+    if (chosen === null) return { text: null, append: false }
+    if (chosen !== undefined) {
+      const there = realOf(chosen.folder)
+      if (chosen.direct ? realOf(dirname(path)) === there : isInside(realOf(path), there))
+        return { text: null, append: false }
     }
   }
   // A program that may write a file that it names, like python -c "open('x.sh', 'w')…", curl -o x.sh or go build -o.

