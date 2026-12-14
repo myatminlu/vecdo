@@ -191,8 +191,9 @@ test('what the tasks did comes into the main chat in the order it happened, with
     [...events, at(12, 200, { type: 'artifact', name: 'mockup', title: 'Mock-up 2', kind: 'html' })],
     new Map(),
   )
+  // With the project of the task that showed it, whose page it is: a task of a main chat may be of another project.
   expect(plansOf(own, ownEvents, again)).toEqual([
-    { name: 'mockup', title: 'Mock-up 2', kind: 'html', member: 3, version: 2, at: 200 },
+    { name: 'mockup', title: 'Mock-up 2', kind: 'html', member: 3, version: 2, at: 200, projectId: project.id },
   ])
 })
 

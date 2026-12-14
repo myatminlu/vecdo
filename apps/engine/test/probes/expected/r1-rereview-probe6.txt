@@ -1,0 +1,4 @@
+cd /var/root && git fetch origin main:main -> ["Change the main branch?"] reviewer=false
+cd /var/root/x && git merge --ff-only origin/main -> [] reviewer=true
+cd /var/root && git checkout -B main -> ["Delete or move a branch?"] reviewer=false
+git -C /var/root fetch origin main:main -> ["Change the main branch?"] reviewer=false

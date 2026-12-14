@@ -407,7 +407,7 @@ test('every kind of secret a log holds is hidden', () => {
     ],
     ['development:\n  secret_key_base: 3b7cd727ee24e844', 'development:\n  secret_key_base: [hidden key]'],
     ["{'access_token': 'opaque-AbCdEf0123456789xyz'}", "{'access_token': [hidden key]}"],
-    ['2→db_password=Sunshine2026', '2→db_password=[hidden key]'],
+    ['2→db_password=Sunshine2026', '2→db_password=[hidden password]'],
     [
       '{"otp": 482913, "pin": 1234, "max_tokens": 4096}',
       '{"otp": [hidden key], "pin": [hidden key], "max_tokens": 4096}',
@@ -931,7 +931,10 @@ test('what the check of 910402d found goes: a pair with fields between, what say
     ],
     ['GET /login?user=admin&pw=Hunter2Hunter2', 'GET /login?user=admin&pw=[hidden key]'],
     ['set DB_PASSWORD=pa,ss99word', 'set DB_PASSWORD=[hidden password]'],
-    ['db_password=pa,ss99word\nport=5432', 'db_password=[hidden key]\nport=5432'],
+    ['db_password=pa,ss99word\nport=5432', 'db_password=[hidden password]\nport=5432'],
+    // Also after its object or section, where the start of the value alone would leave the rest to be read.
+    ['config.db_password=pa,ss99word\nport=5432', 'config.db_password=[hidden password]\nport=5432'],
+    ['self.db_password = pa;ss99word', 'self.db_password = [hidden password]'],
   ]
   for (const [line, hidden] of shown) expect(redacted(line, [], FRIEND), line).toBe(hidden)
 
@@ -1465,4 +1468,30 @@ test('a pair in JSON within JSON takes no time, however many fields follow its n
   }
   // Nothing of it is a secret, so it stays.
   expect(hide(printed)).toBe(printed)
+})
+
+test('the diagnostics say which files of secrets of the CLIs the guard closes and what a CLI says of its login, never what is in them', async () => {
+  const folder = temporaryFolder()
+  const dataDir = join(folder, 'data')
+  const echo = echoAdapter()
+  const missing = join(homedir(), '.vecdo-test-not-there', 'plugin-secrets.json')
+  const there = join(folder, 'plugin-secrets.json')
+  writeFileSync(there, 'the-plugin-secret')
+  const antigravity: AgentAdapter = {
+    ...echo,
+    userSecrets: () => [missing, there],
+    diagnose: () => ['login file antigravity-oauth-token is there, 2 bytes'],
+  }
+  const adapters = { echo, claude: echo, codex: echo, antigravity }
+  const engine = await startEngine(dataDir, adapters, { secrets: memorySecrets(), guard: (command) => command })
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  await addAccount(client, 'antigravity')
+  const { text } = await client.request('diagnostics.collect', {})
+  // Paths in the home folder are shown from ~, also the temporary folder of Windows, which is in it.
+  const shown = (path: string) => (path.startsWith(homedir()) ? `~${path.slice(homedir().length)}` : path)
+  expect(text).toContain(`closed to every agent: ${shown(missing)}, not there`)
+  expect(text).toContain(`closed to every agent: ${shown(there)}, there`)
+  expect(text).toContain('== Logins\naccount 1: login file antigravity-oauth-token is there, 2 bytes')
+  expect(text).not.toContain('the-plugin-secret')
 })

@@ -395,7 +395,7 @@ export function TaskView({
   }, [task.workspace.id, version])
   // Where the files of the tasks of a main chat are, each in its own workspace, for Show in Finder of what they showed.
   // Like that of this task, each looks again for what was not there once its task may have changed its files.
-  const memberLocators = useRef(new Map<string, { version: number; locator: Locator }>())
+  const [memberLocators] = useState(() => new Map<string, { version: number; locator: Locator }>())
   const memberVersions = useMemo(
     () =>
       new Map(
@@ -407,15 +407,15 @@ export function TaskView({
     (workspaceId: string) => {
       if (workspaceId === task.workspace.id) return locator
       const version = memberVersions.get(workspaceId) ?? 0
-      const known = memberLocators.current.get(workspaceId)
+      const known = memberLocators.get(workspaceId)
       if (known?.version === version) return known.locator
       const made =
         known?.locator.next() ??
         new Locator((paths) => asking.current.request('workspace.locate', { id: workspaceId, paths }))
-      memberLocators.current.set(workspaceId, { version, locator: made })
+      memberLocators.set(workspaceId, { version, locator: made })
       return made
     },
-    [locator, task.workspace.id, memberVersions],
+    [locator, task.workspace.id, memberVersions, memberLocators],
   )
   // What the turn of the shown question showed before it asked, from the chat that asked it: this one or a task's.
   const askedIn = decision ? (decision.chatId === chat.id ? events : (memberEvents.get(decision.chatId) ?? null)) : null
@@ -514,8 +514,10 @@ export function TaskView({
    * Opens a page that an agent showed beside the chat, as a tab of the panel, which slides in with it when it was closed.
    * The chat stays where it is.
    */
-  const openBeside = ({ name, title, kind }: PageTab) => {
-    onPages((now) => openPage(now, { name, title, kind }))
+  const openBeside = ({ name, title, kind, projectId }: PageTab) => {
+    // A page of a task of another project, in a main chat, is read from that project.
+    const elsewhere = projectId && projectId !== task.workspace.projectId ? { projectId } : {}
+    onPages((now) => openPage(now, { name, title, kind, ...elsewhere }))
     if (!panel.open) onPanel({ ...panel, open: true })
   }
   /** The page shown in the open panel, whose card in the chat shows that it is open there. */

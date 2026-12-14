@@ -174,10 +174,17 @@ const methods = {
         const [, cwd = null, line] = /^run (?:in (\S+): )?(.*)$/s.exec(request)
         // "run <command> — <why>", like the reason that Codex gives sometimes.
         const [command, reason = null] = line.split(' — ')
-        askUs('item/commandExecution/requestApproval', { command, cwd, reason }, ({ decision }) =>
+        // Like the real one, it asks with the id of the item, which starts and ends once it is allowed.
+        const itemId = `command-${randomUUID()}`
+        askUs('item/commandExecution/requestApproval', { itemId, command, cwd, reason }, ({ decision }) => {
+          if (decision === 'accept') {
+            const item = { type: 'commandExecution', id: itemId, command }
+            say({ method: 'item/started', params: { item: { ...item, status: 'inProgress' } } })
+            say({ method: 'item/completed', params: { item: { ...item, status: 'completed' } } })
+          }
           // What is said about a refusal comes as another message.
-          setTimeout(() => answerWith(decision === 'accept' ? 'it ran' : `${decision}: ${steered.join()}`), 100),
-        )
+          setTimeout(() => answerWith(decision === 'accept' ? 'it ran' : `${decision}: ${steered.join()}`), 100)
+        })
       } else if (request.startsWith('write ')) {
         writeFileSync(join(process.cwd(), request.slice(6)), 'written\n')
         answerWith('wrote')

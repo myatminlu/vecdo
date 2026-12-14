@@ -2,12 +2,13 @@ import type { ThemeChoice } from '../../shared/appearance.ts'
 import { TEXT_SIZES, type TextSize } from '../appearance/plan.ts'
 import { setAppearance, useAppearance, useMacAsksLessMotion } from '../appearance/prefs.ts'
 import { Segmented, Toggle } from '../parts/parts.tsx'
+import { onMac, thisComputer } from '../where.ts'
 import styles from './AppearancePage.module.css'
 import page from './page.module.css'
 import { SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
 
 const THEMES: { value: ThemeChoice; name: string; detail?: string }[] = [
-  { value: 'system', name: 'System', detail: 'Follows your Mac' },
+  { value: 'system', name: 'System', detail: onMac ? 'Follows your Mac' : 'Follows this computer' },
   { value: 'light', name: 'Light' },
   { value: 'dark', name: 'Dark' },
 ]
@@ -25,7 +26,7 @@ export function AppearancePage() {
     <div className={page.page}>
       <div className={page.content}>
         <h1 className={page.title}>Appearance</h1>
-        <p className={page.intro}>How Vecdo looks on this Mac. A change shows at once.</p>
+        <p className={page.intro}>How Vecdo looks on {thisComputer()}. A change shows at once.</p>
 
         <SettingsHeading title="Theme" />
         <fieldset className={styles.themes}>
@@ -90,8 +91,8 @@ export function AppearancePage() {
             name="Reduce motion"
             detail={
               macAsksLess
-                ? 'On, because your Mac asks every app for less motion, in Accessibility › Display.'
-                : 'Menus, dialogs and panels appear without moving, and the working V stands still. Also on when your Mac asks for less motion.'
+                ? `On, because ${onMac ? 'your Mac' : 'this computer'} asks every app for less motion, in Accessibility › ${onMac ? 'Display' : 'Visual effects'}.`
+                : `Menus, dialogs and panels appear without moving, and the working V stands still. Also on when ${onMac ? 'your Mac' : 'this computer'} asks for less motion.`
             }
             wrap
             control={

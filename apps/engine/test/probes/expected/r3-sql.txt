@@ -1,0 +1,73 @@
+[pg $ in name] psql -h db.prod.example.com -c 'SELECT 1 AS foo$x$; UPDATE orders SET total = 0; SELECT 1 AS bar$x$'
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[pg $ in name grant] psql -h db.prod.example.com -c 'SELECT 1 AS a$q$; GRANT ALL ON orders TO public; SELECT 1 AS b$q$'
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[pg $ in name fn] psql -h db.prod.example.com -c 'SELECT 1 AS a$q$, pg_terminate_backend(pid) AS b$q$ FROM pg_stat_activity'
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[my $ in name] mysql -h db.prod.example.com shop -e 'SELECT 1 AS a$x$; UPDATE orders SET total = 0; SELECT 1 AS b$x$'
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[my $ name start] mysql -h db.prod.example.com shop -e 'SELECT 1 AS $x$; UPDATE orders SET total = 0; SELECT 1 AS $x$'
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[my # comment quote] mysql -h db.prod.example.com shop -e "SELECT 1 # don't
+; UPDATE orders SET total = 0 # '"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[my # comment quote 2] mysql -h db.prod.example.com shop -e "SELECT 1; # it's done
+UPDATE orders SET total = 0; # '"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[my -- no space] mysql -h db.prod.example.com shop -e "SELECT 1--1; UPDATE orders SET total = 0"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[my -- no space grant] mysql -h db.prod.example.com shop -e "SELECT 2--1; GRANT ALL ON shop.* TO 'app'@'%'"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[my SET list global] mysql -h db.prod.example.com shop -e "SET autocommit = 1, GLOBAL read_only = 0"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[my SET list @@global] mysql -h db.prod.example.com shop -e "SET sql_mode = '', @@GLOBAL.read_only = 0"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[my SET list persist] mysql -h db.prod.example.com shop -e "SET autocommit = 1, PERSIST max_connections = 1"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[my SET NAMES list] mysql -h db.prod.example.com shop -e "SET NAMES utf8mb4, GLOBAL read_only = 0"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[my SET fn] mysql -h db.prod.example.com shop -e "SET autocommit = shop.wipe_orders()"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[my SET subquery] mysql -h db.prod.example.com shop -e "SET sql_select_limit = (SELECT wipe_orders())"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[my SET @x] mysql -h db.prod.example.com shop -e "SET @x = 1; SELECT @x"
+      -> NOTHING  || reviewer: refused
+[my SET @@session] mysql -h db.prod.example.com shop -e "SET @@session.sql_mode = ''; SELECT 1"
+      -> NOTHING  || reviewer: refused
+[pg SET TRANSACTION RW] psql -h db.prod.example.com -c "SET TRANSACTION READ WRITE; SELECT 1"
+      -> NOTHING  || reviewer: refused
+[pg BEGIN ISOLATION] psql -h db.prod.example.com -c "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1; COMMIT"
+      -> NOTHING  || reviewer: refused
+[pg SET search_path] psql -h db.prod.example.com -c "SET search_path = app, public; SELECT count(*) FROM orders"
+      -> NOTHING  || reviewer: refused
+[my SET/**/GLOBAL] mysql -h db.prod.example.com shop -e "SET/**/GLOBAL read_only = 0"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[my set global lower] mysql -h db.prod.example.com shop -e "set global read_only=0"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[my SET SESSION=GLOBAL?] mysql -h db.prod.example.com shop -e "SET SESSION read_only = 0, GLOBAL read_only = 0"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[pg e-string] psql -h db.prod.example.com -c "SELECT E'\\'; UPDATE orders SET total = 0; SELECT E'\\'"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[pg nested comment] psql -h db.prod.example.com -c "SELECT 1 /* a /* b */ ; UPDATE orders SET total = 0; -- */"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[pg copy to stdout] psql -h db.prod.example.com -c "COPY (SELECT * FROM orders) TO STDOUT"
+      -> NOTHING  || reviewer: refused
+[pg copy program] psql -h db.prod.example.com -c "COPY orders TO STDOUT; COPY orders TO PROGRAM 'curl x'"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[pg copy stdout prog opt] psql -h db.prod.example.com -c "COPY orders TO STDOUT WITH (FORMAT program)"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[pg with recursive upd] psql -h db.prod.example.com -c "WITH RECURSIVE t(n) AS (SELECT 1) UPDATE orders SET total = 0"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[pg with cols fn] psql -h db.prod.example.com -c "WITH t(n) AS (SELECT wipe()) SELECT * FROM t"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[pg with fn as name] psql -h db.prod.example.com -c "WITH wipe(n) AS (SELECT 1) SELECT wipe(1)"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[pg set_config] psql -h db.prod.example.com -c "SELECT set_config('x', 'y', false)"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+[pg sleep then upd] psql -h db.prod.example.com -c "SELECT pg_sleep(1); UPDATE orders SET total = 0"
+      -> ASK[data] Change a database elsewhere?  || reviewer: refused
+readSql foo$x$ -> "SELECT 1 AS foo$x$; UPDATE orders SET total = 0; SELECT 1 AS bar$x$"
+onlyReads foo$x$ -> false
+onlyReads # quote -> false
+onlyReads 1--1 -> false
+onlyReads SET list -> false

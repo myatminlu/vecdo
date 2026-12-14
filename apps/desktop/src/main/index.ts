@@ -1,11 +1,11 @@
 // First: a build for the test of updates has a data folder of its own.
 import './test-home.ts'
-import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, normalize } from 'node:path'
 import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
+import { execFile, execFileSync } from '@vecdo/engine/processes'
 import { BrowserCommand } from '@vecdo/protocol'
 import {
   app,
@@ -29,6 +29,7 @@ import type { RestartWhen } from '../shared/updates.ts'
 import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
 import { canImport, importCookies, importedSites, importProfiles, importSites, removeImported } from './imports.ts'
+import { systemNoteId } from './note-ids.ts'
 import { setTrayWaiting, startTray, waitingDot } from './tray.ts'
 import {
   checkForUpdate,
@@ -94,6 +95,15 @@ const CAPTURE_FOLDER = process.env.VECDO_CAPTURE_FOLDER
 const CAPTURE_FILE = process.env.VECDO_CAPTURE_FILE
 /** How long a capture may take in all. */
 const CAPTURE_LIMIT_MS = 60_000
+
+/**
+ * Whether this is Vecdo opened again on Windows while it runs: the one that runs brings its window to the front
+ * (`second-instance` below), and this one leaves at once, before any of the app is set up. With app.exit, which says
+ * nothing to the app: app.quit says before-quit, whose handler needs the app to be ready, and a tester got "A JavaScript
+ * error occurred in the main process" from it on 2026-12-12. A capture runs beside the app of the user.
+ */
+const SECOND = process.platform === 'win32' && !CAPTURE && !app.requestSingleInstanceLock()
+if (SECOND) app.exit(0)
 
 /** The engine, started first when needed. One of another version that runs turns is only restarted with `restart`. */
 async function engine(restart = false): Promise<{ url: string; token: string } | { otherVersion: number | null }> {
@@ -340,17 +350,18 @@ ipcMain.handle('vecdo:file', (_, type: unknown, data: unknown) => {
   }
   return keepPage(Buffer.from(data, 'base64'), type)
 })
-void app.whenReady().then(() =>
-  protocol.handle(PAGE_SCHEME, (request) => {
-    const kept = pages.get(new URL(request.url).pathname.slice(1))
-    if (kept === undefined) return new Response('This page is no longer here.', { status: 404 })
-    const headers =
-      kept.type === 'text/html'
-        ? { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': PAGE_POLICY }
-        : { 'content-type': kept.type }
-    return new Response(kept.body, { headers })
-  }),
-)
+if (!SECOND)
+  void app.whenReady().then(() =>
+    protocol.handle(PAGE_SCHEME, (request) => {
+      const kept = pages.get(new URL(request.url).pathname.slice(1))
+      if (kept === undefined) return new Response('This page is no longer here.', { status: 404 })
+      const headers =
+        kept.type === 'text/html'
+          ? { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': PAGE_POLICY }
+          : { 'content-type': kept.type }
+      return new Response(kept.body, { headers })
+    }),
+  )
 
 /** The names of the apps that open each kind of file, by the end of the name, each asked once. */
 const openers = new Map<string, Promise<string | null>>()
@@ -478,12 +489,23 @@ nativeTheme.on('updated', () => {
 const notes = new Map<string, Notification>()
 
 ipcMain.on('vecdo:notify', (event, note: Note) => {
-  const window = BrowserWindow.fromWebContents(event.sender)
+  // A notification that cannot be shown is told in the log, and the app goes on: never a dialog of an error.
+  try {
+    notify(event.sender, note)
+  } catch (error) {
+    console.error(`The notification ${note?.id} could not be shown`, error)
+  }
+})
+
+/** Shows a notification for a window that is not in front, by the ids that this system takes (`systemNoteId`). */
+function notify(sender: Electron.WebContents, note: Note): void {
+  const window = BrowserWindow.fromWebContents(sender)
   // In front, the window shows it itself.
   if (!window || !Notification.isSupported() || (window.isVisible() && window.isFocused())) return
   notes.get(note.id)?.close()
+  const ids = { id: systemNoteId(note.id), groupId: systemNoteId(note.group) }
   const shown = new Notification({
-    ...{ id: note.id, title: note.title, body: note.body, silent: !note.sound, groupId: note.group },
+    ...{ ...ids, title: note.title, body: note.body, silent: !note.sound },
     actions: note.actions.map((text) => ({ type: 'button' as const, text })),
     hasReply: note.reply,
     replyPlaceholder: 'Your answer',
@@ -504,7 +526,7 @@ ipcMain.on('vecdo:notify', (event, note: Note) => {
   shown.on('close', () => notes.delete(note.id))
   notes.set(note.id, shown)
   shown.show()
-})
+}
 ipcMain.on('vecdo:unnotify', (_, id: string) => {
   notes.get(id)?.close()
   notes.delete(id)
@@ -552,9 +574,8 @@ function devIcon(): void {
 
 // Windows names the app of a notification by this, which the Start menu entry of its installer carries too. Opening
 // Vecdo again there brings the window of the one that runs, as the Dock does on a Mac.
-if (process.platform === 'win32') {
+if (process.platform === 'win32' && !SECOND) {
   app.setAppUserModelId(process.env.VECDO_BUNDLE_ID || 'org.vecdo.desktop')
-  if (!CAPTURE && !app.requestSingleInstanceLock()) app.quit()
   app.on('second-instance', () => showWindow())
 }
 
@@ -570,18 +591,19 @@ function showWindow(): void {
   window.focus()
 }
 
-void app.whenReady().then(() => {
-  devIcon()
-  if (process.platform === 'win32') {
-    // No menu bar of Electron over the design: the window has all of it, and its keys work without one on Windows.
-    Menu.setApplicationMenu(null)
-    startTray(showWindow)
-  }
-  setUpBrowserSession(`${app.getName()}/${app.getVersion()}`)
-  createWindow()
-  // Not while a screen is captured, which ends at once.
-  if (!CAPTURE) startUpdates()
-})
+if (!SECOND)
+  void app.whenReady().then(() => {
+    devIcon()
+    if (process.platform === 'win32') {
+      // No menu bar of Electron over the design: the window has all of it, and its keys work without one on Windows.
+      Menu.setApplicationMenu(null)
+      startTray(showWindow)
+    }
+    setUpBrowserSession(`${app.getName()}/${app.getVersion()}`)
+    createWindow()
+    // Not while a screen is captured, which ends at once.
+    if (!CAPTURE) startUpdates()
+  })
 app.on('activate', () => {
   const [window] = BrowserWindow.getAllWindows()
   if (window) window.show()

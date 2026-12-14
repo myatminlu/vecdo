@@ -3,7 +3,8 @@
 //! engine names, and reaches the network and the servers of this computer. What it starts stays in it, and all of it
 //! ends with this helper.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 
 use mxc_sdk::v1::{
     self, ContainerRequest, Containment, FilesystemPolicy, NetworkAction, NetworkEgressPolicy, NetworkIngressPolicy,
@@ -73,13 +74,38 @@ fn request(command: String, policy: &Policy) -> ContainerRequest {
     request.ui = Some(UiPolicy { disable: false, ..Default::default() });
     request.containment = Containment::ProcessContainer(container);
     request.working_directory = std::env::current_dir().ok().map(|dir| dir.to_string_lossy().into_owned());
-    request.environment = Some(std::env::vars_os().map(|(key, value)| (lossy(key), lossy(value))).collect());
+    let apps = std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("Microsoft").join("WindowsApps"));
+    let environment = std::env::vars_os().map(|(key, value)| {
+        let value = if key.eq_ignore_ascii_case("PATH") { without_store_aliases(&value, apps.as_deref()) } else { value };
+        (lossy(key), lossy(value))
+    });
+    request.environment = Some(environment.collect());
     request.inherit_default_environment = Some(false);
     request
 }
 
 fn lossy(text: OsString) -> String {
     text.to_string_lossy().into_owned()
+}
+
+/// The PATH of a program in the guard without the folders of the App Execution Aliases of the Microsoft Store: the
+/// WindowsApps folder of the user, and any folder whose pwsh.exe is such an alias. Nothing in them starts in a container,
+/// where Windows fails with error 1920, so that an agent that looks for PowerShell on its PATH, like Codex, finds a real
+/// one, or Windows PowerShell. `apps`: the WindowsApps folder of the user.
+pub fn without_store_aliases(path: &OsStr, apps: Option<&Path>) -> OsString {
+    let kept: Vec<PathBuf> = std::env::split_paths(path)
+        .filter(|folder| !(apps.is_some_and(|apps| same_folder(folder, apps)) || has_store_shell(folder)))
+        .collect();
+    std::env::join_paths(kept).unwrap_or_else(|_| path.to_owned())
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let plain = |path: &Path| path.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+    plain(a) == plain(b)
+}
+
+fn has_store_shell(folder: &Path) -> bool {
+    matches!(crate::reparse::tag(&folder.join("pwsh.exe")), Ok(Some(tag)) if tag == crate::reparse::APPEXECLINK)
 }
 
 /// Runs `command` in the guard with the pipes of the engine, and gives its exit code.
@@ -117,5 +143,24 @@ pub fn check() -> Result<(), String> {
     match run(format!("\"{system}\\System32\\cmd.exe\" /d /c exit 0"), &policy)? {
         0 => Ok(()),
         code => Err(format!("A program in the container ended with {code}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_path_in_the_guard_leaves_out_the_aliases_of_the_store() {
+        let apps = Path::new("C:\\Users\\friend\\AppData\\Local\\Microsoft\\WindowsApps");
+        let path = OsStr::new(
+            "C:\\Windows\\System32;c:\\users\\Friend\\AppData\\Local\\Microsoft\\WindowsApps\\;C:\\Program Files\\Git\\cmd",
+        );
+        assert_eq!(
+            without_store_aliases(path, Some(apps)),
+            OsString::from("C:\\Windows\\System32;C:\\Program Files\\Git\\cmd")
+        );
+        // Without a folder of the user's own, nothing else goes.
+        assert_eq!(without_store_aliases(OsStr::new("C:\\a;C:\\b"), None), OsString::from("C:\\a;C:\\b"));
     }
 }

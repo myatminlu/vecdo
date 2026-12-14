@@ -1,10 +1,10 @@
-import { execFile } from 'node:child_process'
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, normalize, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { TrashItem } from '@vecdo/protocol'
 import { systemProgram } from './platform.ts'
+import { execFile } from './processes.ts'
 
 const exec = promisify(execFile)
 
