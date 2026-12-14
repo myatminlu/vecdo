@@ -351,3 +351,31 @@ test('B7: values split at the letters of IFS, programs and commands by a glob, a
   asks(['touch push; git pu?h --force origin main', 'IFS="$(cat sep)"; X=push; git $X'], work, UNREADABLE)
   free(['[ -f x ] && echo ok', '[[ -f x ]] && echo ok', 'X=README.md; cat $X', 'N=3; git log -n $N'], work)
 })
+
+test('B2: a name that the line builds, which its text does not spell, like HO""ME or one from another variable, is not one Vecdo knows', () => {
+  const work = temporaryFolder()
+  write(work, { 'scripts/test.sh': 'echo ok\n', 'x.sh': 'ls\n' })
+  asks(
+    [
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a variable of the shell, which stays
+      'h=HO; export "${h}ME=/tmp/x"; source ~/.zshrc',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a variable of the shell, which stays
+      'h=HO; printf -v "${h}ME" /tmp/x; . ~/.zshrc',
+      'export HO""ME=/tmp/x; source ~/.zshrc',
+      'export HO\\ME=/tmp/x; source ~/.zshrc',
+      "printf -v HO''ME %s /tmp/x; source ~/.zshrc",
+      "read -r HO''ME <<< /tmp/x; source ~/.zshrc",
+      'export HO""ME=/tmp/x; source $HOME/.zshrc',
+      "for HO''ME in /tmp/x; do . ~/.zshrc; done",
+      'export NVM\'\'_DIR=/tmp/x; . "$NVM_DIR/nvm.sh"',
+      'export PA\'\'TH=/tmp/x:$PATH; eval "$(pyenv init -)"',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a variable of the shell, which stays
+      'c=CD; export "${c}PATH=/tmp/x"; cd scripts; ./test.sh',
+      "export CDP''ATH=/tmp/x; cd scripts; ./test.sh",
+      `export GIT_SSH''_COMMAND='sh -c "${PUSHING}"'; git fetch`,
+    ],
+    work,
+    UNREADABLE,
+  )
+  free(['cd scripts; ./test.sh', 'read -r name; echo "$name"', 'export FOO=1; npm test'], work)
+})

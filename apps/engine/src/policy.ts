@@ -760,6 +760,9 @@ const CHANGES_FOLDER = new Set(['cd', 'pushd', 'chdir', 'set-location', 'sl', 'p
 
 /** Where a command is after `cd target`. An unknown target, like a variable, changes nothing. */
 function inFolder(at: Place, target: string): Place {
+  // Where the line sets HOME, also in a way that its text hides, ~ is not the home folder that Vecdo knows (B2).
+  if (/^(~|\$HOME|\$\{HOME\})(?=\/|$)/.test(target) && at.dialect === 'sh' && setsHome(at))
+    return { ...at, unsure: true }
   const path = target.replace(/^(~|\$HOME|\$\{HOME\}|\$env:(USERPROFILE|HOME)|%USERPROFILE%)(?=[\\/]|$)/i, homedir())
   // A folder that Vecdo cannot tell, like cd "$X": a relative name after it counts by itself.
   if (/\$|%|`/.test(path)) return { ...at, unsure: true }
@@ -2447,6 +2450,14 @@ function setsHome(at: Place): boolean {
  * is not known from outside it, as for HOME in /tmp/x; do . ~/.zshrc; done showed.
  */
 function touches(name: string, line: string): boolean {
+  return buildsNames(line) || touchesByName(name, line)
+}
+
+/**
+ * The same, by the name as the line spells it. A line that names variables in a way that the text does not show, like
+ * export HO""ME=/tmp/x or "${h}ME=…" (`buildsNames`), touches every one, as the review of c8796fd found (B2).
+ */
+function touchesByName(name: string, line: string): boolean {
   const reads = new RegExp(`\\$(?:${name}|\\{${name}(?!:?=))(?!\\w)`, 'g')
   return new RegExp(`(?:^|[^\\w$])${name}(?!\\w)`).test(line.replace(reads, ''))
 }
@@ -2468,7 +2479,7 @@ function valuesOf(name: string, line: string): readonly string[] {
 
 /** Whether a line sets a variable otherwise than `valuesOf` reads, like X+=…, read X or for X in …, see `touches`. */
 function setsOtherwise(name: string, line: string): boolean {
-  return touches(name, line.replace(assignmentsOf(name), ' '))
+  return buildsNames(line) || touchesByName(name, line.replace(assignmentsOf(name), ' '))
 }
 
 /**
@@ -5242,12 +5253,20 @@ function buildsNames(line: string): boolean {
     calls = []
   }
   const literal = /^[A-Za-z_]\w*(\[[^\]$`]*\])?\+?$/
+  // A name that the line sets, which its text spells as it is: not HO""ME, HO\ME or HO''ME (B2).
+  const unspelled = (name: string) =>
+    /^[A-Za-z_]\w*$/.test(name) && !new RegExp(`(?:^|[^\\w$\\{])${name}(?!\\w)`).test(line)
+  const named = (word: string) => unspelled(/^[A-Za-z_]\w*/.exec(word)?.[0] ?? '')
   const builds =
     /(?:^|[\s;&|({])(functions|aliases|galiases|saliases|commands|builtins|nameddirs|userdirs|parameters)\[[^\]]*\]\+?=/.test(
       line,
     ) ||
     calls.some(({ words }) => {
-      const [first = '', ...args] = words
+      // Variables set before the program, like HO""ME=/tmp/x zsh, and the name of for and select.
+      const set = words.findIndex((word) => !ASSIGNMENT.test(word))
+      if (words.slice(0, set < 0 ? undefined : set).some(named)) return true
+      if (/^(for|select)$/.test(words[0] ?? '') && named(words[1] ?? '')) return true
+      const [first = '', ...args] = set > 0 ? words.slice(set) : words
       const program = programOf(first)
       if (program === 'eval') return !args.every((arg) => /^\$\(.*\)$/s.test(arg) && printedSetup(arg, line))
       if (program === 'enable') return args.some((arg) => /^-\w*f/.test(arg))
@@ -5257,14 +5276,14 @@ function buildsNames(line: string): boolean {
         return args.some((arg) => arg.includes('=') && !literalAlias.test(arg.split('=')[0] ?? ''))
       if (/^(export|declare|typeset|local|readonly|integer|float|unset)$/.test(program)) {
         if (args.some((arg) => /^[-+]\w*n/.test(arg))) return true // a nameref
-        return args.some((arg) => !/^[-+]/.test(arg) && !literal.test(arg.split('=')[0] ?? ''))
+        return args.some((arg) => !/^[-+]/.test(arg) && (!literal.test(arg.split('=')[0] ?? '') || named(arg)))
       }
       if (program === 'read' || program === 'getopts' || program === 'mapfile' || program === 'readarray') {
-        return args.some((arg) => /[$`]/.test(arg))
+        return args.some((arg) => /[$`]/.test(arg) || (!arg.startsWith('-') && named(arg)))
       }
       if (program === 'printf' || program === 'print') {
         const option = args.findIndex((arg) => /^-\w*v$/.test(arg))
-        return option >= 0 && !literal.test(args[option + 1] ?? '')
+        return option >= 0 && (!literal.test(args[option + 1] ?? '') || named(args[option + 1] ?? ''))
       }
       if (program === 'let') return args.some((arg) => /[$`]/.test(arg))
       return false
@@ -5735,8 +5754,10 @@ function gitCommands(args: string[], at: Place, env: Record<string, string>): (s
     }
     if (/^--exec-path=/.test(option)) lines.push(null)
   })
-  // Variables of the call, and those that the line exports before it, like export GIT_SSH_COMMAND=….
+  // Variables of the call, and those that the line exports before it, like export GIT_SSH_COMMAND=…; any, where the
+  // line names variables in a way that its text hides, like export GIT_SSH''_COMMAND=… (B2).
   const line = at.line ?? ''
+  if (buildsNames(line)) lines.push(null)
   for (const name of [...GIT_COMMAND_VARIABLES, 'PAGER']) {
     const values = new Set([...(env[name] !== undefined ? [env[name] ?? ''] : []), ...valuesOf(name, line)])
     for (const value of values) {
