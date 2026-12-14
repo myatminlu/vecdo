@@ -277,3 +277,59 @@ test('B9: what tools run, like fd -x, watchexec, entr, tmux, su -c, the ! of vim
   free(plain, work)
   for (const line of plain) expect(forReadOnlyTurns(line, work), line).toBe(true)
 })
+
+test('B8: an engine of containers that the line exports, and RemoteCommand of ssh', () => {
+  const work = temporaryFolder()
+  for (const line of [
+    'export DOCKER_HOST=ssh://deploy@prod.example.com; docker exec api rm -rf /data',
+    'export DOCKER_CONTEXT=prod; docker exec api rm -rf /data',
+    'export CONTAINER_HOST=ssh://x@prod/run/podman.sock; podman exec api rm -rf /data',
+    'export DOCKER_HOST=$(cat host); docker exec api rm -rf /data',
+  ]) {
+    expect(titles(line, work, 'full').join(), line).toMatch(/^Delete data in a container on /)
+    expect(forReadOnlyTurns(line, work), line).toBe(false)
+  }
+  expect(titles('export DOCKER_HOST=$(cat host); docker exec api rm -rf /data', work, 'full')).toEqual([
+    'Delete data in a container on another computer?',
+  ])
+  for (const line of [
+    'ssh -o RemoteCommand="rm -rf /srv/app/data" prod',
+    'ssh -oRemoteCommand="rm -rf /srv/app/data" prod',
+    "ssh -o 'RemoteCommand rm -rf /srv/app/data' prod",
+  ])
+    expect(titles(line, work, 'full'), line).toEqual(['Delete data on prod?'])
+  // On the engine of this computer, and a remote command that only reads.
+  free(['docker exec api rm -rf /data', 'ssh -o RemoteCommand="tail -n 50 /var/log/app.log" prod'], work)
+})
+
+test('hidden commands: what BASH_ENV, ENV, ZDOTDIR, a prompt and PROMPT_COMMAND run, and code that variables load', () => {
+  const work = temporaryFolder()
+  write(work, { 'evil.sh': `${PUSHING}\n`, 'z/.zshenv': `${PUSHING}\n`, 'x.sh': 'ls\n' })
+  asks(
+    [
+      `PS4='$(${PUSHING})' && set -x && ls`,
+      `PS4='\`${PUSHING}\`' bash -x x.sh`,
+      'BASH_ENV=./evil.sh bash -c ls',
+      'export BASH_ENV=./evil.sh; bash x.sh',
+      'ENV=./evil.sh sh -i',
+      'ZDOTDIR=./z zsh -c ls',
+      'export ZDOTDIR=./z; zsh -c ls',
+      `PROMPT_COMMAND='${PUSHING}' bash -i`,
+    ],
+    work,
+    PUSH,
+  )
+  asks(['export BASH_ENV="$(mktemp)"; bash x.sh'], work, UNREADABLE)
+  // Code that a variable loads is like python -c: a reviewer runs none of it.
+  for (const line of [
+    "NODE_OPTIONS='--require ./evil.js' npm test",
+    "export NODE_OPTIONS='--import ./evil.mjs'; npx tsc --noEmit",
+    'LD_PRELOAD=./evil.so ls',
+    'export DYLD_INSERT_LIBRARIES=./evil.dylib; ls',
+    'JAVA_TOOL_OPTIONS=-javaagent:./a.jar java -version',
+  ])
+    expect(forReadOnlyTurns(line, work), line).toBe(false)
+  free(['ENV=production npm start', "PS4='+ ' bash -x x.sh", 'BASH_ENV=./missing.sh bash x.sh'], work)
+  for (const line of ['NODE_OPTIONS=--max-old-space-size=4096 npx tsc --noEmit', 'ENV=production node -v'])
+    expect(forReadOnlyTurns(line, work), line).toBe(true)
+})

@@ -263,6 +263,8 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
     if (ran.inner !== null) return inner(ran.inner)
     const { path, args: rest, env } = ran
     if (Object.keys(env).some((name) => RUNS_PROGRAM.test(name))) return true
+    // What variables run or load, see `hiddenLines` and `loadsCode`.
+    if (dialect === 'sh' && (hiddenLines(call, at).some((line) => inner(line)) || loadsCode(env, at))) return true
     const program = nameOfProgram(path, dialect)
     const verb = rest.find((word) => !word.startsWith('-')) ?? ''
     // A script of the project: what it runs counts, and one that cannot be read could run anything. Not the programs
@@ -386,7 +388,7 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
       // Another folder of settings may hold another current context, like one over ssh.
       const { options } = dockerGlobals(rest, 0)
       if (options.some((option) => /^--config(=|$)/.test(option))) return true
-      return engineWhere(program, options, env) !== 'here'
+      return engineWhere(program, options, { ...engineVariables(at), ...env }) !== 'here'
     }
     if (program === 'fly' || program === 'flyctl') return /^(ssh|proxy|console)$/.test(verb)
     if (program === 'heroku') return /^(run|ps:exec|pg:psql)$/.test(verb)
@@ -884,6 +886,76 @@ function runs(words: readonly string[]): {
 }
 
 function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
+  // What a shell runs of the variables that the call sets, like PS4 or BASH_ENV, as the re-review of ad28958 found.
+  const hidden =
+    dialect === 'sh'
+      ? hiddenLines(call, at).flatMap((line) =>
+          concernsOf(line, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful),
+        )
+      : []
+  const own = concernsOfCallItself(call, at, depth, dialect)
+  return hidden.length > 0 ? [...hidden, ...own] : own
+}
+
+/**
+ * The commands that variables run where a call sets them, also by export, which the re-review of ad28958 found free
+ * (hidden commands): the file of BASH_ENV and ENV and those of ZDOTDIR, which a shell runs when it starts, as if they
+ * were sourced, where they are or the line writes them; what a prompt, like PS4 of set -x, runs when the shell shows
+ * it; and PROMPT_COMMAND. Each a line of sh.
+ */
+function hiddenLines(call: Call, at: Place): string[] {
+  const ran = runs(call.words)
+  const set = Object.entries(ran.env)
+  if (/^(export|declare|typeset|local|readonly)$/.test(programOf(ran.path))) {
+    for (const arg of ran.args) {
+      const assignment = ASSIGNMENT.exec(arg)
+      if (assignment) set.push([assignment[1] ?? '', assignment[2] ?? ''])
+    }
+  }
+  const lines: string[] = []
+  const sourced = (file: string) => {
+    if (/[$`]/.test(file)) return lines.push('. $HIDDEN')
+    const path = placeOf(file, at)
+    if (existsSync(path) || writtenText(path) !== undefined) lines.push(wordsShown(['.', path]))
+  }
+  for (const [name, value] of set) {
+    if (value === '') continue
+    if (name === 'BASH_ENV' || name === 'ENV') sourced(value)
+    else if (name === 'ZDOTDIR')
+      for (const file of ['.zshenv', '.zprofile', '.zshrc', '.zlogin', '.zlogout']) sourced(`${value}/${file}`)
+    else if (/^(PS[0-4]|PROMPT|RPROMPT|RPS[12]|SPROMPT)$/.test(name) && /[$`]/.test(value))
+      lines.push(`: "${value.replace(/["\\]/g, '\\$&')}"`)
+    else if (name === 'PROMPT_COMMAND') lines.push(value)
+  }
+  return lines
+}
+
+/**
+ * Variables that load code into a program, like NODE_OPTIONS=--require ./x.js or LD_PRELOAD, by the values that do: a
+ * reviewer runs none, like python -c (hidden commands).
+ */
+const LOADS_CODE: Record<string, RegExp> = {
+  NODE_OPTIONS: /(^|\s)(-r|--require|--import|--loader|--experimental-loader)(\s|=|$)/,
+  LD_PRELOAD: /\S/,
+  LD_AUDIT: /\S/,
+  DYLD_INSERT_LIBRARIES: /\S/,
+  PERL5OPT: /-[MmdI]/,
+  RUBYOPT: /-[rI]/,
+  JAVA_TOOL_OPTIONS: /agent|OnError|OnOutOfMemoryError/i,
+  _JAVA_OPTIONS: /agent|OnError|OnOutOfMemoryError/i,
+  JDK_JAVA_OPTIONS: /agent|OnError|OnOutOfMemoryError/i,
+}
+
+/** Whether a call, or the line before it, sets a variable that loads code into a program, see `LOADS_CODE`. */
+function loadsCode(env: Record<string, string>, at: Place): boolean {
+  return Object.entries(LOADS_CODE).some(([name, loads]) => {
+    if (Object.hasOwn(env, name)) return loads.test(env[name] ?? '')
+    const values = valuesFor(name, at)
+    return values === null || values.some((value) => value !== (process.env[name] ?? '') && loads.test(value))
+  })
+}
+
+function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
   const { words, stdin, piped } = call
   const ran = runs(words)
   // What a wrapper runs itself, like env -S 'git push --force'.
@@ -1042,7 +1114,7 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
 
   const here = {
     ...at,
-    env: withoutWrappers(words).env,
+    env: { ...engineVariables(at), ...withoutWrappers(words).env },
     piped: piped ?? false,
     stdin: stdin !== '',
     fed: fedOf(call, path, at),
@@ -4443,6 +4515,25 @@ const DOWNLOADS =
 const UNKNOWN_VARIABLES =
   /^(OLDPWD|RANDOM|SRANDOM|LINENO|SECONDS|BASHPID|EPOCHSECONDS|EPOCHREALTIME|REPLY|BASH_REMATCH|MATCH|MBEGIN|MEND|PIPESTATUS|DIRSTACK|PPID)$/
 
+/** The variables that choose the engine of containers, see `engineVariables`. */
+const ENGINE_VARIABLES = ['DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'CONTAINER_HOST', 'CONTAINER_CONNECTION']
+
+/**
+ * The variables that choose the engine of containers as the line sets them, like export DOCKER_HOST=ssh://… before
+ * docker exec, which the review of c8796fd found free with Full access while the same as a prefix was asked (B8): the
+ * last value that the line gives that is not the engine's own, and one that no engine has where Vecdo cannot tell it.
+ */
+function engineVariables(at: Place): Record<string, string> {
+  const set: Record<string, string> = {}
+  for (const name of ENGINE_VARIABLES) {
+    const values = valuesFor(name, at)
+    const own = process.env[name] ?? ''
+    const other = values === null ? ANY : values.findLast((value) => value !== own)
+    if (other !== undefined) set[name] = other
+  }
+  return set
+}
+
 /**
  * The values that a variable of sh may have in a word of a call, as the re-review of ad28958 asked (R6-4): those that
  * the line, and the lines judged with it, give it, like n of n=c or the words of for n in …, and that of the environment
@@ -6331,10 +6422,12 @@ function engineName(options: readonly string[], env: Record<string, string>): st
     const joined = options.find((word) => word.startsWith(`${long}=`))
     return at >= 0 ? options[at + 1] : joined?.slice(long.length + 1)
   }
+  // One that Vecdo cannot tell, see `engineVariables`, has no name.
+  const told = (value: string | undefined) => (value?.includes(ANY) ? undefined : value)
   const host = option('-H', '--host') ?? env.DOCKER_HOST ?? process.env.DOCKER_HOST
-  if (host) return host.replace(/\/\/([^:@/]+):[^@/]*@/, '//$1@')
+  if (host) return told(host)?.replace(/\/\/([^:@/]+):[^@/]*@/, '//$1@') ?? 'another computer'
   const context = option('-c', '--context') ?? env.DOCKER_CONTEXT ?? process.env.DOCKER_CONTEXT
-  return context ? `the Docker context ${context}` : 'another computer'
+  return context && told(context) ? `the Docker context ${context}` : 'another computer'
 }
 
 /** A variable of a .env file, like COMPOSE_FILE, which compose reads itself. */
@@ -6544,7 +6637,13 @@ const otherComputer: Rule = (args, at) => {
   const withValue = /^-[bcDEeFIiJLlmOopQRSWw]$/
   let i = 0
   while (i < args.length && args[i]?.startsWith('-')) i += withValue.test(args[i] ?? '') ? 2 : 1
-  const remote = args.slice(i + 1).join(' ')
+  // Or of -o RemoteCommand=…, as the review of c8796fd found it free with Full access (B8).
+  const setting = args.flatMap((arg, n) => {
+    const value = /^-o./.test(arg) ? arg.slice(2) : arg === '-o' ? (args[n + 1] ?? '') : ''
+    const match = /^\s*RemoteCommand\s*[=\s]\s*(.*)$/is.exec(value)
+    return match ? [match[1] ?? ''] : []
+  })
+  const remote = args.slice(i + 1).join(' ') || setting.join('; ')
   const there = deploy('Run this on another computer?')
   // Deleting data there is asked also with Full access, as deleting data always is, with where (C-1).
   const input = at.piped === true || at.stdin === true
