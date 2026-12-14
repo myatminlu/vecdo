@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   type Dirent,
@@ -13,14 +12,20 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { readItself, wayIsClear } from './own-files.ts'
-import { cliFolders, isInside, realPath } from './platform.ts'
+import { cliFolders, gitProgram, isInside, realPath, systemProgram } from './platform.ts'
+import { execFile, execFileSync } from './processes.ts'
+import { sealClosed } from './windows-helper.ts'
 
 /**
  * Wraps a command so that it cannot destroy files outside the `writable` folders, nor change or make anything in the
  * `closed` ones, also inside `writable`. In an entry, `*` stands for any part of a name, and at the end for every path
  * that starts like it.
  */
-export type Guard = (command: string[], writable: string[], closed?: string[]) => string[]
+/**
+ * `logins`: the files of the agent's own default login of `keepLogins`, which it may read, like ~/.codex/auth.json for
+ * the first login of Codex. All others stay closed.
+ */
+export type Guard = (command: string[], writable: string[], closed?: string[], logins?: string[]) => string[]
 
 /**
  * What the engine adds to every git command that it runs itself, outside the guard, so that nothing an agent has put in
@@ -140,6 +145,50 @@ function aboveAutorun(home: string): string {
 }
 
 /**
+ * The same for the folders above the places that the guard keeps closed for the CLIs, up to the home folder, like
+ * ~/.codex of the settings of Codex and ~/.claude/projects of the memories of Claude Code (B2, the review of 2026-12-11).
+ * Outside the open folders none may be made, as a link to a folder of the agent either, or as a folder of the agent moved
+ * there with the settings already in it, and none moved away. In an open folder, like the folder of the first login of
+ * Claude Code in a turn of its own, the CLI makes some itself, like the folder of a new project, so there one may still
+ * be made, but never as a link. A folder with `*`, like that of each project above its memory, by its pattern.
+ */
+function aboveClosed(places: string[], open: string[], home: string): string {
+  const outside = new Set<string>()
+  const inside = new Set<string>()
+  const isOpen = (path: string) => {
+    const star = path.indexOf('*')
+    const fixed = star === -1 ? path : dirname(path.slice(0, star + 1))
+    return open.some((folder) => isInside(folder, fixed))
+  }
+  for (const place of places) {
+    for (let up = dirname(place); up !== home && up !== dirname(up); up = dirname(up)) {
+      const forms = [up, real(up)]
+      // And the folders above where the system finds it, like those of a folder of the user that is a link.
+      if (!up.includes('*'))
+        for (let found = dirname(real(up)); found !== dirname(found); found = dirname(found)) forms.push(found)
+      for (const form of forms) (isOpen(form) ? inside : outside).add(form)
+    }
+  }
+  const entries = (paths: string[]) =>
+    paths
+      .map((path) =>
+        path.includes('*')
+          ? `(regex ${JSON.stringify(`^${path.split('*').map(escaped).join('[^/]*')}$`)})`
+          : `(literal ${JSON.stringify(path)})`,
+      )
+      .join(' ')
+  const kept = [...inside].filter((path) => !path.includes('*'))
+  return [
+    ...(outside.size > 0 ? [`(deny file-write-unlink file-write-create ${entries([...outside])})`] : []),
+    ...(kept.length > 0 ? [`(deny file-write-unlink ${entries(kept)})`] : []),
+    // Only together: links elsewhere, like those of node_modules, are made all the time.
+    ...(inside.size > 0
+      ? [`(deny file-write-create (require-all (vnode-type SYMLINK) (require-any ${entries([...inside])})))`]
+      : []),
+  ].join('\n')
+}
+
+/**
  * The same outside the home folder: the jobs of cron and at, and the settings of Homebrew's programs, which are the
  * user's and so open to new files: the system settings and attributes of its git, with which the git of the engine and
  * of the user would run a filter of an agent (C6, the review of 2026-12-11), and those of its npm and shells.
@@ -177,6 +226,22 @@ const SYSTEM_CONTAINER_SOCKETS = [
 ]
 
 /**
+ * Whether a socket is one of a container engine of this computer, by where those keep theirs, as the re-review of the
+ * freedom fixes asked: not one that DOCKER_HOST names elsewhere, which ssh may forward from another computer.
+ */
+export function isEngineSocket(path: string, home = homedir()): boolean {
+  const folders = [
+    ...CONTAINER_SOCKETS.map((folder) => join(home, folder)),
+    ...SYSTEM_CONTAINER_SOCKETS,
+    join(tmpdir(), 'podman'),
+  ]
+  const paths = new Set([path, real(path)])
+  return [...paths].some((candidate) =>
+    folders.some((folder) => candidate === folder || isInside(folder, candidate) || isInside(real(folder), candidate)),
+  )
+}
+
+/**
  * Files that nothing in the guard may read, like the address and the key of the engine in engine.json: with them, a
  * process of a task could talk to the engine as the user, and give its project Full access or answer its own questions.
  * The engine names them when it starts (`keepUnreadable`).
@@ -201,6 +266,44 @@ export function keepPrivate(...folders: string[]): void {
 }
 
 /**
+ * The default logins of the CLIs outside the data of Vecdo, like ~/.codex/auth.json of the first login of Codex or the
+ * token of Antigravity: nothing in the guard reads them but an agent of that login, whose adapter names them as its own,
+ * so that agents of other accounts and families cannot. The engine names them when it starts (`keepLogins`), from the
+ * adapters. A path may have `*` as in `Guard`.
+ */
+const LOGINS = new Set<string>()
+
+/** Keeps these files and folders from everything in the guard but the agents of their login, from now on. */
+export function keepLogins(...paths: string[]): void {
+  for (const path of paths) LOGINS.add(path)
+}
+
+/** The logins of `keepLogins` that a command may not read: all but its own. */
+function otherLogins(own: string[]): string[] {
+  const mine = new Set(own.flatMap((path) => [path, real(path)]))
+  return [...LOGINS].filter((path) => !mine.has(path) && !mine.has(real(path)))
+}
+
+/** The rule of a profile that keeps the logins of others from being read. */
+function closedLogins(own: string[]): string {
+  const paths = [...new Set(otherLogins(own).flatMap((path) => [path, real(path)]))]
+  return paths.length === 0 ? '' : `(deny file-read-data ${paths.map(filter).join(' ')})`
+}
+
+/**
+ * Places in which nothing in the guard may change or make anything, like the settings of the user's own CLIs, which
+ * would start programs or give instructions later, outside the guard, also when a turn of another account made them
+ * (H2, the review of 2026-12-11), and on macOS the folders above them too (`aboveClosed`). The engine names them when it
+ * starts (`keepClosed`).
+ */
+const CLOSED = new Set<string>()
+
+/** Keeps everything in the guard from changing or making these places, from now on. */
+export function keepClosed(...places: string[]): void {
+  for (const place of places) CLOSED.add(place)
+}
+
+/**
  * The rules of a profile that keep the folders of `keepPrivate` from being read, but those inside them that are `open`.
  * Their names and sizes stay visible, so that a path through them still resolves.
  */
@@ -213,6 +316,231 @@ function privateFolders(open: string[]): string {
     ...(folders.length > 0 ? [`(deny file-read-data ${paths(folders)})`] : []),
     ...(folders.length > 0 && own.length > 0 ? [`(allow file-read-data ${paths(own)})`] : []),
   ].join('\n')
+}
+
+/**
+ * Files in the home folder with passwords, keys and tokens that nothing in the guard may read, as the review of #167
+ * asked: the agents' own tools use what they need through the keychain, like git, gh and their own logins.
+ */
+const SECRET_READS = [
+  '.aws/credentials',
+  '.aws/sso/cache',
+  '.config/gcloud/credentials.db',
+  '.config/gcloud/access_tokens.db',
+  '.config/gcloud/application_default_credentials.json',
+  '.config/gcloud/legacy_credentials',
+  '.azure/accessTokens.json',
+  '.azure/msal_token_cache.json',
+  '.azure/msal_token_cache.bin',
+  '.netrc',
+  '.git-credentials',
+  '.pypirc',
+  '.vault-token',
+  '.cargo/credentials',
+  '.cargo/credentials.toml',
+  '.gem/credentials',
+  '.terraform.d/credentials.tfrc.json',
+  '.password-store',
+  '.gnupg/private-keys-v1.d',
+  // Not the keychains: the Security framework reads their files in the process that asks, like Claude Code, gh and git
+  // over https do, as the re-review of the freedom fixes found. Reading them is asked in commands instead.
+  'Library/Cookies',
+  'Library/Containers/com.apple.Safari/Data/Library/Cookies',
+]
+
+/** The passwords and cookies of browsers, also of Vecdo's own, by a pattern in the home folder. */
+const SECRET_READ_PATTERNS = [
+  '^Library/Application Support/(Google/Chrome[^/]*|Chromium|BraveSoftware/[^/]+|Microsoft Edge[^/]*|Arc/User Data|Vivaldi|com\\.operasoftware\\.Opera[^/]*|Vecdo)/(.*/)?(Login Data|Cookies|Web Data)(-journal)?$',
+  '^Library/Application Support/Firefox/Profiles/[^/]+/(logins\\.json|key4\\.db|cookies\\.sqlite)(-wal|-shm)?$',
+]
+
+/** The ssh-add of the system, on Windows the one of its OpenSSH, which talks to the ssh-agent of Windows. */
+const SSH_ADD = process.platform === 'win32' ? 'OpenSSH/ssh-add.exe' : 'ssh-add'
+
+/**
+ * The public halves of the keys that ssh-agent holds, like "ssh-ed25519 AAAA…", asked again after a minute. Replaceable
+ * in tests.
+ */
+export const sshAgent = {
+  keys(): string[] {
+    try {
+      // By its whole path, never one that an agent put first on PATH (platform.ts).
+      const listed = execFileSync(systemProgram(SSH_ADD), ['-L'], {
+        encoding: 'utf8',
+        timeout: 3_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+      return listed.split('\n').flatMap((line) => {
+        const [kind, key] = line.trim().split(/\s+/)
+        return kind && key ? [`${kind} ${key}`] : []
+      })
+    } catch {
+      return [] // no agent, or no keys in it
+    }
+  },
+}
+let held: { at: number; keys: Set<string>; from: () => string[] } | null = null
+
+/**
+ * The files of the keys of ssh in the home folder that ssh-agent holds, found by their public halves next to them: git
+ * and ssh sign with the agent and never read them. Any other key stays open, or git over ssh would break with it.
+ */
+function keysInAgent(home: string): string[] {
+  if (!held || held.from !== sshAgent.keys || Date.now() - held.at > 60_000) {
+    held = { at: Date.now(), keys: new Set(sshAgent.keys()), from: sshAgent.keys }
+  }
+  const { keys } = held
+  if (keys.size === 0) return []
+  const folder = join(home, '.ssh')
+  let names: string[]
+  try {
+    names = readdirSync(folder)
+  } catch {
+    return []
+  }
+  return names.flatMap((name) => {
+    if (!name.endsWith('.pub')) return []
+    const key = join(folder, name.slice(0, -'.pub'.length))
+    try {
+      // Opened once, so that a pipe put in its place never keeps the engine waiting.
+      const text = readItself(join(folder, name), { limit: 64 * 1024, follow: true })?.toString('utf8') ?? ''
+      const [kind, half] = text.trim().split(/\s+/)
+      return keys.has(`${kind} ${half}`) && existsSync(key) ? [key] : []
+    } catch {
+      return []
+    }
+  })
+}
+
+/**
+ * The rules of a profile that keep files with secrets from being read. The keys of ssh only those that ssh-agent holds,
+ * since git and ssh would read the others; their public halves stay open.
+ */
+function closedSecrets(home = homedir()): string {
+  // Not the real path of what lies in the container of another app, like Safari's: looking there may ask the user.
+  const paths = [
+    ...new Set(
+      SECRET_READS.flatMap((path) =>
+        path.startsWith('Library/Containers/') ? [join(home, path)] : [join(home, path), real(join(home, path))],
+      ),
+    ),
+  ]
+  const patterns = [home, real(home)].flatMap((base) =>
+    SECRET_READ_PATTERNS.map((pattern) => `^${literally(base)}/${pattern.slice(1)}`),
+  )
+  const rules = [
+    `(deny file-read* ${[
+      ...paths.map((path) => `(subpath ${JSON.stringify(path)})`),
+      ...patterns.map((pattern) => `(regex ${JSON.stringify(pattern)})`),
+    ].join(' ')})`,
+  ]
+  const keys = [...new Set(keysInAgent(home).flatMap((key) => [key, real(key)]))]
+  if (keys.length > 0)
+    rules.push(`(deny file-read* ${keys.map((key) => `(literal ${JSON.stringify(key)})`).join(' ')})`)
+  return rules.join('\n')
+}
+
+/**
+ * Where browsers of Chromium keep their profiles on Windows, in the home folder: Chrome and its other channels, Chromium,
+ * Edge, Brave, Vivaldi, Opera, Arc and the browser of Vecdo itself. The profiles lie in them, like Default or Profile 1,
+ * but Opera keeps its one profile in the folder itself, and Vecdo in Partitions.
+ */
+const WINDOWS_CHROMIUM = [
+  'AppData/Local/Google/Chrome*/User Data',
+  'AppData/Local/Chromium/User Data',
+  'AppData/Local/Microsoft/Edge*/User Data',
+  'AppData/Local/BraveSoftware/Brave-Browser*/User Data',
+  'AppData/Local/Vivaldi/User Data',
+  'AppData/Roaming/Opera Software/Opera*',
+  'AppData/Local/Packages/TheBrowserCompany.Arc_*/LocalCache/Local/Arc/User Data',
+  'AppData/Roaming/Vecdo',
+]
+
+/**
+ * The files of SECRET_READS where the tools keep them on Windows, and the stores of the browsers, in the home folder.
+ * Not the Credential Manager, the keychain of Windows, which the CLIs and git sign in with, as the keychain stays open
+ * on macOS. MXC knows no patterns: a name with * stands for what is there, like the profiles of a browser, each time
+ * the guard starts a command.
+ */
+const WINDOWS_SECRET_READS = [
+  ...SECRET_READS.filter((path) => !path.startsWith('Library/')),
+  // gcloud, Terraform and GnuPG keep them in the roaming folder of the user; curl and git also read _netrc.
+  'AppData/Roaming/gcloud/credentials.db',
+  'AppData/Roaming/gcloud/access_tokens.db',
+  'AppData/Roaming/gcloud/application_default_credentials.json',
+  'AppData/Roaming/gcloud/legacy_credentials',
+  'AppData/Roaming/terraform.d/credentials.tfrc.json',
+  'AppData/Roaming/gnupg/private-keys-v1.d',
+  '_netrc',
+  // The passwords and cookies of the browsers, and Local State with the key of their cookies.
+  ...WINDOWS_CHROMIUM.flatMap((data) => [
+    `${data}/Local State`,
+    ...['Login Data*', 'Web Data*', 'Cookies*', 'Network/Cookies*'].flatMap((file) => [
+      `${data}/${file}`,
+      `${data}/*/${file}`,
+      `${data}/Partitions/*/${file}`,
+    ]),
+  ]),
+  ...['logins.json', 'logins-backup.json', 'key4.db', 'cookies.sqlite*'].map(
+    (file) => `AppData/Roaming/Mozilla/Firefox/Profiles/*/${file}`,
+  ),
+]
+
+/**
+ * Whether git and ssh in the guard of Windows sign with ssh-agent instead of reading the keys: only the OpenSSH of
+ * Windows talks to its agent, and git uses it only when its settings say so, as Git for Windows brings its own ssh. The
+ * engine asks the agent from within the guard when it starts (`windowsSshAgentInGuard`).
+ */
+export const windowsSsh = {
+  /** Whether ssh-add reached the agent from within the guard, the last time the engine asked. */
+  agentInGuard: false,
+  /** Whether git uses the OpenSSH of Windows, by its variables and its global settings. Replaceable in tests. */
+  gitUsesIt(): boolean {
+    const named = (command: string | undefined) => /system32[\\/]openssh[\\/]ssh(\.exe)?/i.test(command ?? '')
+    if (named(process.env.GIT_SSH_COMMAND) || named(process.env.GIT_SSH)) return true
+    try {
+      // By its whole path, never one that an agent put first on PATH (platform.ts).
+      const setting = execFileSync(gitProgram(), ['config', '--global', 'core.sshCommand'], {
+        encoding: 'utf8',
+        timeout: 3_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      })
+      return named(setting)
+    } catch {
+      return false // not set, or no git
+    }
+  },
+}
+
+let gitSigns: { at: number; uses: boolean; from: () => boolean } | null = null
+
+/**
+ * The keys of ssh that nothing in the guard of Windows reads, as git signs with the agent there: else none, as git would
+ * read them. Asked again after a minute, like the keys of the agent.
+ */
+function windowsKeysInAgent(home: string): string[] {
+  if (!windowsSsh.agentInGuard) return []
+  if (!gitSigns || gitSigns.from !== windowsSsh.gitUsesIt || Date.now() - gitSigns.at > 60_000) {
+    gitSigns = { at: Date.now(), uses: windowsSsh.gitUsesIt(), from: windowsSsh.gitUsesIt }
+  }
+  return gitSigns.uses ? keysInAgent(home) : []
+}
+
+/** Whether ssh-add reaches ssh-agent from within the guard of Windows, which the engine asks when it starts. */
+export function windowsSshAgentInGuard(guard: Guard): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      const [file = '', ...args] = guard([systemProgram(SSH_ADD), '-l'], [])
+      // 0: it holds keys; 1: none; 2: it cannot be reached.
+      execFile(file, args, { timeout: 30_000, windowsHide: true }, (error) => {
+        windowsSsh.agentInGuard = error === null
+        resolve(windowsSsh.agentInGuard)
+      })
+    } catch {
+      resolve(false)
+    }
+  })
 }
 
 /** The rule of a profile that keeps the files of `keepUnreadable` from being read, by their path and their real path. */
@@ -290,7 +618,7 @@ function closedEngines(): string {
  * so do the container engines, through which a container could change every file, and the key of the engine. The system
  * enforces it for every process the command starts, also one that leaves it.
  */
-export const macGuard: Guard = (command, writable, more = []) => {
+export const macGuard: Guard = (command, writable, more = [], logins = []) => {
   const home = homedir()
   makeHomeFolders(home)
   // As the system finds them, but never through a link that something in the guard put there (`asFound`). A cache only
@@ -305,6 +633,7 @@ export const macGuard: Guard = (command, writable, more = []) => {
     ...SYSTEM_AUTORUN,
     ...opened.flatMap(worktreeFiles),
     ...gits.flatMap(settingsOf),
+    ...CLOSED,
     ...more,
   ]
   const profile = [
@@ -320,14 +649,19 @@ export const macGuard: Guard = (command, writable, more = []) => {
     pinned(open, gits),
     // Last, so that it wins in the open folders too.
     `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
-    // And the folders above those of the home folder, like ~/.config.
+    // And the folders above those of the home folder, like ~/.config, and above the closed places, like ~/.codex.
     aboveAutorun(home),
+    aboveClosed([...CLOSED, ...more], open, home),
     // The folders of the programs that the engine and the user run by their names.
     closedPrograms(),
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
     closedEngines(),
     // The key of the engine, with which a task could do what only the user may.
     unreadable(),
+    // Passwords, keys and tokens of tools, browsers and the keychain.
+    closedSecrets(),
+    // The default logins of the CLIs, but the agent's own.
+    closedLogins(logins),
     // The logins of the other accounts: last, so that the folder of the agent's own account stays open.
     privateFolders(open),
   ].join('\n')
@@ -615,9 +949,9 @@ const WINDOWS_CACHES = [
  * the settings and hooks of git and the places that start programs stay closed, also in the writable folders. Unlike on
  * macOS, new files cannot be made anywhere else. The policy goes to the helper in a file of `folder`, which it removes.
  */
-export function windowsGuard(helper: string, folder: string): Guard {
-  return (command, writable, more = []) => {
-    const home = homedir()
+export function windowsGuard(helper: string, folder: string, home = homedir()): Guard {
+  let sealed = false
+  return (command, writable, more = [], logins = []) => {
     // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
     // them. MXC knows no patterns, so a path with *, like ~\.claude.json* of the default login of Claude Code, opens the
     // files that are there.
@@ -630,18 +964,33 @@ export function windowsGuard(helper: string, folder: string): Guard {
       ...WINDOWS_AUTORUN.map((path) => join(home, path)),
       ...writable.flatMap(gitSettings),
       ...DATA,
+      ...CLOSED,
       ...more,
     ]
       .flatMap(expanded)
       .map(realPath)
       // Only what lies in an open folder: the rest of every drive can only be read anyway.
       .filter((path) => open.some((parent) => isInside(parent, path)))
-    // The key of the engine and the folders of the accounts, of which the open folder of its own account wins, as the
-    // more specific path does in MXC. A file that is not there yet is named in its folder that is.
-    const unreadable = [...UNREADABLE, ...PRIVATE]
+    // The key of the engine, the folders of the accounts, of which the open folder of its own account wins, as the more
+    // specific path does in MXC, the default logins of the CLIs but the agent's own, and the files with passwords, keys
+    // and tokens, as the files that are there of a path with *. A file that is not there yet is named in its folder
+    // that is.
+    const realEntry = (path: string) => {
+      try {
+        return realPath(path)
+      } catch {
+        return join(realPath(dirname(path)), basename(path))
+      }
+    }
+    const secrets = [...WINDOWS_SECRET_READS.map((path) => join(home, path)), ...otherLogins(logins)]
+    const unreadable = [...UNREADABLE, ...PRIVATE, ...secrets.flatMap(expanded), ...windowsKeysInAgent(home)]
       .filter((path) => existsSync(dirname(path)))
-      .map((path) => (existsSync(path) ? realPath(path) : join(realPath(dirname(path)), basename(path))))
+      .map((path) => (existsSync(path) ? realEntry(path) : join(realPath(dirname(path)), basename(path))))
     mkdirSync(folder, { recursive: true, mode: 0o700 })
+    if (!sealed) {
+      sealClosed([folder], helper)
+      sealed = true
+    }
     const file = join(folder, `${randomUUID()}.json`)
     writeFileSync(file, JSON.stringify({ writable: open, closed, unreadable }), { mode: 0o600 })
     return [helper, 'run', '--guard', file, '--', ...command]
@@ -658,8 +1007,10 @@ function expanded(path: string): string[] {
       continue
     }
     const pattern = new RegExp(`^${name.split('*').map(literally).join('.*')}$`)
+    // Only in folders: a * also names the files beside them, like Last Version of Edge beside the profiles of a browser,
+    // or the .git file of a worktree for the temporary files of pnpm in `*/_tmp_*`, which are no folder to look into.
     found = found.flatMap((parent) =>
-      (existsSync(parent) ? readdirSync(parent) : [])
+      (isFolder(parent) ? readdirSync(parent) : [])
         .filter((entry) => pattern.test(entry))
         .map((entry) => join(parent, entry)),
     )
@@ -668,6 +1019,14 @@ function expanded(path: string): string[] {
 }
 
 const literally = (part: string) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+function isFolder(path: string): boolean {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
 
 /** Whether this Windows has the guard, which vecdo-windows.exe tries with a program in a container. */
 export async function windowsHasGuard(helper: string): Promise<boolean> {

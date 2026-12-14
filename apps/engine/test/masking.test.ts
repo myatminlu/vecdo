@@ -81,7 +81,8 @@ test('a password after what names it is hidden, in English and Burmese', () => {
   expect(withoutSecrets('password က Abc12345 ပါ')).toBe('password က [hidden password] ပါ')
   expect(withoutSecrets('စကားဝှက်က Qwe!2345')).toBe('စကားဝှက်က [hidden password]')
   // Words with dots between them are a password too, after a colon and in quotes. Only after an = and without quotes
-  // they are a property of code, like in "const token = response.data.token".
+  // they are a property of code, like in "const token = response.data.token". Not after the key of a properties file,
+  // which has dots itself, starts its line and has no space at its =, nor after a name of two words, which no code has.
   const dotted: [string, string][] = [
     ['password: correct.horse.battery', 'password: [hidden password]'],
     ['    password = "correct.horse.battery"', '    password = [hidden password]'],
@@ -89,6 +90,20 @@ test('a password after what names it is hidden, in English and Burmese', () => {
     ['the password is Correct.Horse.Battery', 'the password is [hidden password]'],
     ['{"password":"correct.horse.battery"}', '{"password":[hidden password]}'],
     ['token: response.data.token', 'token: [hidden key]'],
+    ['spring.datasource.password=correct.horse.battery', 'spring.datasource.password=[hidden password]'],
+    [
+      'quarkus.http.port=8080\n  quarkus.datasource.password=correct.horse.battery\n',
+      'quarkus.http.port=8080\n  quarkus.datasource.password=[hidden password]\n',
+    ],
+    // As a file tool, cat -n and grep -n show the line, and in a text of JSON.
+    ['    12→db.password=correct.horse.battery', '    12→db.password=[hidden password]'],
+    ['12:mail.smtp.password=correct.horse.battery', '12:mail.smtp.password=[hidden password]'],
+    [
+      String.raw`"     3\tdb.port=5432\n     4\tdb.password=correct.horse.battery\n"`,
+      String.raw`"     3\tdb.port=5432\n     4\tdb.password=[hidden password]\n"`,
+    ],
+    ['client secret = correct.horse.battery', 'client secret = [hidden key]'],
+    ['The api key = correct.horse.battery', 'The api key = [hidden key]'],
   ]
   for (const [text, hidden] of dotted) expect(withoutSecrets(text), text).toBe(hidden)
   expect(withoutSecrets('token: 9f8e7d6c5b4a')).toBe('token: [hidden key]')
@@ -116,6 +131,11 @@ test('a password after what names it is hidden, in English and Burmese', () => {
     ['admin ရဲ့ password က Sunshine!ပါ', 'admin ရဲ့ password က [hidden password]ပါ'],
     ['စကားဝှက်က sunshineပါ', 'စကားဝှက်က [hidden password]ပါ'],
     ['password က 54321ပါ။', 'password က [hidden password]ပါ။'],
+    // The same before what ends a sentence in Thai, ครับ, ค่ะ and คะ, and in Japanese, です.
+    ['password is sunshineครับ', 'password is [hidden password]ครับ'],
+    ['the password is sunshineค่ะ', 'the password is [hidden password]ค่ะ'],
+    ['password is qwertคะ', 'password is [hidden password]คะ'],
+    ['password => Sunshine!です', 'password => [hidden password]です'],
     // After a : or an = all of it is the value, also in such a script, and so is a word with a digit after its letters.
     ['password=パスワード123', 'password=[hidden password]'],
     ['password: 密码abc123', 'password: [hidden password]'],
@@ -129,6 +149,8 @@ test('a password after what names it is hidden, in English and Burmese', () => {
   expect(hideSecrets('admin ရဲ့ password က hunter-two!ပါ').kinds).toEqual(['password'])
   expect(hideSecrets('staging ရဲ့ password က sunshineပါ').kinds).toEqual(['password'])
   expect(hideSecrets('password ကို qwertလို့ ပြောင်းထားတယ်').kinds).toEqual(['password'])
+  expect(hideSecrets('password is sunshineครับ').kinds).toEqual(['password'])
+  expect(hideSecrets('spring.datasource.password=correct.horse.battery').kinds).toEqual(['password'])
   expect(withoutSecrets('api key = abcd-efgh-ijkl')).toBe('api key = [hidden key]')
   expect(withoutSecrets('curl -H "Authorization: Bearer abcdefghijklmnop1234"')).toBe(
     'curl -H "Authorization: Bearer [hidden key]"',
@@ -151,7 +173,8 @@ test('a login in a link, in an .env file and after an email address is hidden', 
     'use root@10.0.0.5, [hidden password] to get in',
   )
   // A comma or a semicolon is a sign of a password like any other: in an .env file, after export, after ENV of a
-  // Dockerfile, in the list and the map of Compose, in quotes, and in the Env of docker inspect.
+  // Dockerfile, in the list and the map of Compose, in quotes, and in the Env of docker inspect. Also after the set of
+  // cmd.exe, and with spaces around the = as in an INI file.
   const lines: [string, string][] = [
     ['DB_PASSWORD=pa,ss;word99', 'DB_PASSWORD=[hidden password]'],
     ['DB_PASSWORD_PROD=pa,ss99word', 'DB_PASSWORD_PROD=[hidden password]'],
@@ -168,8 +191,133 @@ test('a login in a link, in an .env file and after an email address is hidden', 
       '"Env": ["DB_PASSWORD=[hidden password]", "PATH=/usr/bin"]',
     ],
     [String.raw`"a\nexport DB_PASSWORD=pa,ss99word\nb"`, String.raw`"a\nexport DB_PASSWORD=[hidden password]\nb"`],
+    ['set DB_PASSWORD=pa,ss99word', 'set DB_PASSWORD=[hidden password]'],
+    ['SET DB_PASSWORD=pa,ss99word', 'SET DB_PASSWORD=[hidden password]'],
+    ['C:\\app> echo on\r\nset SMTP_PASS=pa;ss99word\r\n', 'C:\\app> echo on\r\nset SMTP_PASS=[hidden password]\r\n'],
+    ['DB_PASSWORD = pa,ss99word', 'DB_PASSWORD = [hidden password]'],
+    ['[client]\nMYSQL_PWD= pa,ss99word\n', '[client]\nMYSQL_PWD= [hidden password]\n'],
+    [String.raw`"a\nset DB_PASSWORD = pa,ss99word\nb"`, String.raw`"a\nset DB_PASSWORD = [hidden password]\nb"`],
   ]
   for (const [text, hidden] of lines) expect(withoutSecrets(text), text).toBe(hidden)
+})
+
+test('a password under a name in small letters is hidden where a : or = follows the name', () => {
+  // db_password counts like password itself: in a file of settings, in YAML, in JSON, in an array of PHP, in a call and
+  // after a flag. At the start of a line all of it up to a space goes, also with a comma or a semicolon.
+  const hidden: [string, string][] = [
+    ['db_password=Hunter2Hunter2', 'db_password=[hidden password]'],
+    ['db_password: Hunter2Hunter2', 'db_password: [hidden password]'],
+    ['admin_password = Hunter2Hunter2', 'admin_password = [hidden password]'],
+    ['db_password=sunshine', 'db_password=[hidden password]'],
+    ['mysql_root_password: sunshine', 'mysql_root_password: [hidden password]'],
+    ['db_passwd=Hunter2Hunter2', 'db_passwd=[hidden password]'],
+    ['export db_password=pa,ss99word', 'export db_password=[hidden password]'],
+    ['set db_password=pa;ss99word\r\nport=5432', 'set db_password=[hidden password]\r\nport=5432'],
+    ['    - db_password=pa,ss99word', '    - db_password=[hidden password]'],
+    ['  redis_password: "s3cr3t Value9" # staging', '  redis_password: [hidden password] # staging'],
+    ['{"db_password":"Hunter2Hunter2","port":5432}', '{"db_password":[hidden password],"port":5432}'],
+    ["  'db_password' => 'Hunter2Hunter2',", "  'db_password' => [hidden password],"],
+    ['connect(host, db_password="Hunter2Hunter2")', 'connect(host, db_password=[hidden password])'],
+    ['run it with --db_password=Hunter2Hunter2 once', 'run it with --db_password=[hidden password] once'],
+    ['    12→db_password=Sunshine2026', '    12→db_password=[hidden password]'],
+    [String.raw`"a\ndb_password=Hunter2Hunter2\nb"`, String.raw`"a\ndb_password=[hidden password]\nb"`],
+    // After its object or section, and the _password of an object.
+    ['config.db_password=pa,ss99word', 'config.db_password=[hidden password]'],
+    ['app-db_password = pa;ss99word', 'app-db_password = [hidden password]'],
+    ['self._password = "Hunter2Hunter2"', 'self._password = [hidden password]'],
+    ['_password: Hunter2Hunter2', '_password: [hidden password]'],
+    // As a flag with a space, and in a sentence: a word with a letter and a digit.
+    ['run it with --db_password Hunter2Hunter2 once', 'run it with --db_password [hidden password] once'],
+    ['the db_password is Hunter2Hunter2', 'the db_password is [hidden password]'],
+    ['db_password က Hunter2Hunter2ပါ', 'db_password က [hidden password]ပါ'],
+    ['staging ရဲ့ db_password ကို Xy12345z လို့ ပြောင်းထားတယ်', 'staging ရဲ့ db_password ကို [hidden password] လို့ ပြောင်းထားတယ်'],
+    // A shorter name, which code has too: a text in quotes, or a word with a letter and a digit.
+    ['{"smtp_pass":"Hunter2Hunter2","port":587}', '{"smtp_pass":[hidden password],"port":587}'],
+    ['smtp_pass=Hunter2Hunter2', 'smtp_pass=[hidden password]'],
+    ['smtp_pass: Hunter2Hunter2', 'smtp_pass: [hidden password]'],
+    ['db_pwd=Hunter2Hunter2', 'db_pwd=[hidden password]'],
+    ['$db_pass = "sunshine";', '$db_pass = [hidden password];'],
+    // A text in quotes is a value, also where it reads like the name of one.
+    ["tls_password = 'somepass'", 'tls_password = [hidden password]'],
+    ['db_password: "password"', 'db_password: [hidden password]'],
+  ]
+  for (const [text, masked] of hidden) expect(hideSecrets(text), text).toEqual({ text: masked, kinds: ['password'] })
+
+  // Code and what only stands for a value stay: a call, a comparison, a column, a type, a property, a variable of the
+  // environment, a name that goes on, and the shorter names with a plain word, a number, a folder or code.
+  const plain = [
+    'def reset_password(user):',
+    'validate_password(value, strict=True)',
+    'if user_password == other_password:',
+    'user_password==other_value',
+    'user_password VARCHAR(255) NOT NULL,',
+    'SELECT id FROM users WHERE user_password = ?',
+    'user_password: str',
+    'user_password: string;',
+    'confirm_password: required',
+    'old_password: <your old password>',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a placeholder of code or CI, which stays
+    'db_password=${DB_PASSWORD}',
+    'db_password: "{{ vault_db_password }}"',
+    'db_password = config.db.password',
+    'db_password = os.environ["DB_PASSWORD"]',
+    'user_password = request.form.get("password")',
+    'let user_password = read_line()?;',
+    'db_password = null',
+    'db_password=',
+    'require_password: true',
+    'min_password_length: 12',
+    'password_hash = digest(password)',
+    'forgot_password_url = "/forgot"',
+    'validates :user_password, presence: true',
+    'the reset_password field is required',
+    'first_pass = result',
+    'second_pass = self.transform(tree)',
+    'last_pass = tokens[-1]',
+    'is_pass = score >= 50',
+    'test_pass: 12 of 12',
+    'by_pass=false',
+    'smtp_pass=sunshine',
+    'cur_pwd = os.getcwd()',
+    'old_pwd=/home/me/project2',
+    // Code that hands a password on: a variable named like one, an element of a map, the None of a default, a type.
+    'self.key_password = key_password',
+    'self._password = password',
+    'self._password = hash_password(password)',
+    '    key_password=key_password,',
+    'tls_cert=tls_cert, tls_key=tls_key, tls_password=tls_password,',
+    "'tls_password': self.tls_password,",
+    'def wrap(tls_cert=None, tls_key=None, tls_password=None):',
+    'new_password = old_password',
+    'username, secret_password = user_pass',
+    'new_password = params[:password]',
+    'db_password = settings.DATABASES["default"]["PASSWORD"]',
+    '    proxy_password=self._socks_options["password"],',
+    '    strip_user_password: bool = True,',
+    'user_password: Optional[str] = None',
+    // The command of a shell, the tag of YAML before where the value is, and the word that begins a description.
+    'db_password=`pass show db`',
+    'mqtt_password: !secret mqtt_password',
+    ':param db_password: Password of the database',
+    // A flag and a sentence without a word that looks like a password.
+    'app --db_password secret',
+    'app --db_password --verbose',
+    'if new_password is None:',
+    'the new_password is too_short',
+    'the db_password is wrong',
+    'db_password ကို ပြောင်းပေးပါ',
+    // The start of a value with a comma under a shorter name is left to the diagnostics, which take it whole.
+    'smtp_pass=pa55,word99',
+    // What stands on the next line is not its value: the map under a name of YAML, or the next setting after an empty one.
+    'secrets:\n  db_password:\n    file: ./db_password.txt',
+    'new_password:\n  type: string\n  minLength: 12',
+    'db_password:\n  secretKeyRef: database1',
+    'db_password=\nport=5432',
+    'db_password =   \nhost = db1.internal',
+    'smtp_pass=\nsmtp_port=587',
+    'smtp_pass:\n  from_secret: smtp1',
+  ]
+  for (const text of plain) expect(hideSecrets(text), text).toEqual({ text, kinds: [] })
 })
 
 test('a secret given to a command, in a header, a cookie or a link is hidden', () => {
@@ -285,6 +433,21 @@ test('words of a sentence and code stay as they are', () => {
     'ssh root@10.0.0.5 ls /srv/app2',
     'PASSWORD_HASH_ROUNDS=100000',
     'PASSWORD_MIN_LENGTH: 12',
+    // What the check of 910402d found that must stay: a property that code assigns, also to one with dots, a constant
+    // of code about passwords, a word that only stands for a password, and a word that goes on in Thai or Japanese.
+    'this.password=req.body.password',
+    '    self.token=response.data.token',
+    'user.password = req.body.password',
+    'if (user.password=req.body.password) {',
+    'return user.token = response.data.token',
+    'const next = { ...state, auth.token=response.data.token }',
+    'token = response.data.token',
+    'MAX_PASSWORD_AGE_DAYS = 365',
+    'set USE_PASSWORD=true',
+    'DB_PASSWORD = None',
+    'password is requiredです',
+    'password is resetしてください',
+    'password is resetแล้วนะ',
   ]
   for (const text of plain) expect(hideSecrets(text), text).toEqual({ text, kinds: [] })
 })
@@ -303,5 +466,24 @@ test('long words of the notes take no time, since no pattern starts again inside
     const started = performance.now()
     expect(withoutSecrets(text)).toBe(text)
     expect(performance.now() - started, text.slice(0, 5)).toBeLessThan(500)
+  }
+})
+
+test('names in small letters take no time either, however many stand in a row', () => {
+  const texts = [
+    'a_'.repeat(100_000),
+    'a_password '.repeat(18_000),
+    'db_password=\n'.repeat(15_000),
+    `db_password = ${' '.repeat(40)}\n`.repeat(3_600),
+    `${'a_'.repeat(40)}password=x `.repeat(2_200),
+    `db_password"'"'":`.repeat(11_000),
+    // Each name is followed by a value that goes on beyond what a value may be long: it is read once, not from every name again.
+    'a_pass=b_pass=c_pass='.repeat(9_500),
+    'a_password=b_password='.repeat(9_000),
+  ]
+  for (const text of texts) {
+    const started = performance.now()
+    withoutSecrets(text)
+    expect(performance.now() - started, text.slice(0, 24)).toBeLessThan(500)
   }
 })

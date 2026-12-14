@@ -41,7 +41,7 @@ import {
   UNGUARDED_GIT,
   unguardedGit,
 } from '../src/guard.ts'
-import { copyOwn, isOwnFolder, makeOwnFolder, readOwn, writeOwn } from '../src/own-files.ts'
+import { copyOwn, isOwnFolder, makeOwnFolder, readOwn, removeTree, writeOwn } from '../src/own-files.ts'
 import { sshCommand } from '../src/platform.ts'
 import { Skills } from '../src/skills.ts'
 import { gitCommonDir } from '../src/workspaces.ts'
@@ -560,6 +560,38 @@ onMac(
     expect(lstatSync(workspace, { throwIfNoEntry: false })).toBeUndefined()
   },
   60_000,
+)
+
+test('a folder of many files goes without stopping the engine meanwhile', async () => {
+  const folder = join(temporaryFolder(), 'node_modules')
+  mkdirSync(folder)
+  for (let n = 0; n < 2_000; n++) writeFileSync(join(folder, `module-${n}.js`), 'x')
+  let removed = false
+  const removing = removeTree(folder).then(() => {
+    removed = true
+  })
+  // The engine goes on while the files go, like to answer the app: a timer runs before the removal has ended.
+  const meanwhile = await new Promise<boolean>((resolve) => setTimeout(() => resolve(removed), 0))
+  await removing
+  expect(meanwhile).toBe(false)
+  expect(existsSync(folder)).toBe(false)
+})
+
+onMac(
+  'a folder that cannot go says why, after it was tried again',
+  async () => {
+    const parent = join(temporaryFolder(), 'closed')
+    const folder = join(parent, 'task')
+    mkdirSync(folder, { recursive: true })
+    chmodSync(parent, 0o555)
+    onTestFinished(() => chmodSync(parent, 0o755))
+    const started = Date.now()
+    await expect(removeTree(folder)).rejects.toMatchObject({ code: 'EACCES' })
+    // Tried again for a while, as for a file that Windows holds for a moment, which goes by its code.
+    expect(Date.now() - started).toBeGreaterThan(3_000)
+    expect(existsSync(folder)).toBe(true)
+  },
+  30_000,
 )
 
 withLinks('deleting a task whose worktree an agent locked forgets the worktree all the same', async () => {

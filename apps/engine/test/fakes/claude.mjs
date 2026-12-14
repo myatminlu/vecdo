@@ -161,11 +161,12 @@ async function authenticate(name) {
 }
 
 const asked = new Map()
-const askUs = (tool_name, input) =>
+const askUs = (tool_name, input, tool_use_id) =>
   new Promise((resolve) => {
     const request_id = `r${asked.size}`
     asked.set(request_id, resolve)
-    say({ type: 'control_request', request_id, request: { subtype: 'can_use_tool', tool_name, input } })
+    const request = { subtype: 'can_use_tool', tool_name, input, ...(tool_use_id ? { tool_use_id } : {}) }
+    say({ type: 'control_request', request_id, request })
   })
 
 /** Every step is one answer of the model, and all but the last one use a tool. */
@@ -296,7 +297,21 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (request.startsWith('run ')) {
     // "run <command> — <what it does>", like the description that Claude Code gives its commands.
     const [command, description] = request.slice(4).split(' — ')
-    askUs('Bash', { command, ...(description ? { description } : {}) }).then(({ behavior, message: reason }) => {
+    // Like the real one: the tool use first, then the question with its id, then its result.
+    const id = `run-${asked.size}`
+    const input = { command, ...(description ? { description } : {}) }
+    say({
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: { content: [{ type: 'tool_use', id, name: 'Bash', input }] },
+    })
+    askUs('Bash', input, id).then(({ behavior, message: reason }) => {
+      const is_error = behavior !== 'allow'
+      say({
+        type: 'user',
+        parent_tool_use_id: null,
+        message: { content: [{ type: 'tool_result', tool_use_id: id, is_error }] },
+      })
       text(behavior === 'allow' ? 'it ran' : reason)
       end('ok')
     })

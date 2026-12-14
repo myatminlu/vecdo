@@ -1,0 +1,327 @@
+import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import type { Dialect } from './shell.ts'
+
+/**
+ * Files with passwords, keys and tokens, which agents never read, as the owner decided on 2026-12-10: of ssh, of cloud
+ * tools and CLIs, of the logins of agents and browsers, of the keychain, and Vecdo's own. Matched anywhere in a path,
+ * also on a server over ssh, and without telling capitals from small letters, like macOS and Windows do not.
+ */
+const SECRET_PATTERNS: RegExp[] = [
+  /(^|\/)\.ssh\/?$/,
+  /(^|\/)\.ssh\/(?!.*\.pub$|config$|known_hosts(\.old)?$|authorized_keys2?$|environment$|rc$)[^/]+$/,
+  /(^|\/)\.aws(\/(credentials|sso(\/cache)?(\/.*)?))?\/?$/,
+  /(^|\/)\.config\/gcloud(\/(credentials\.db|access_tokens\.db|application_default_credentials\.json|legacy_credentials(\/.*)?))?\/?$/,
+  /(^|\/)\.azure\/(msal_token_cache|accesstokens\.json)/,
+  /(^|\/)\.(netrc|git-credentials|pypirc|vault-token|pgpass)$/,
+  /(^|\/)\.config\/(gh(\/hosts\.yml)?|hub)\/?$/,
+  /(^|\/)\.(kube|docker|azure)\/?$/,
+  /(^|\/)\.docker\/config\.json$/,
+  /(^|\/)\.kube\/config$/,
+  /(^|\/)\.cargo\/credentials(\.toml)?$/,
+  /(^|\/)\.gem\/credentials$/,
+  /(^|\/)\.terraform\.d\/credentials\.tfrc\.json$/,
+  /(^|\/)\.(gnupg|password-store)(\/|$)/,
+  /(^|\/)\.claude\/\.credentials\.json$/,
+  /(^|\/)\.codex\/auth\.json$/,
+  /(^|\/)\.gemini\/oauth_creds\.json$/,
+  /(^|\/)library\/(keychains|cookies)(\/|$)/,
+  /\/(cookies|cookies\.binarycookies|login data|login data for account|web data|logins\.json|key4\.db|cookies\.sqlite)(-journal)?$/,
+  // Tokens of more CLIs, as the re-review of the freedom fixes found.
+  /(^|\/)\.aws\/cli\/cache(\/|$)/,
+  /(^|\/)\.fly\/config\.yml$/,
+  /(^|\/)\.config\/(stripe\/config\.toml|github-copilot\/(apps|hosts)\.json|doctl\/config\.yaml|netlify\/config\.json)$/,
+  /(^|\/)com\.vercel\.cli\/(data\/)?auth\.json$/,
+  /(^|\/)\.(supabase\/access-token|pulumi\/credentials\.json|railway\/config\.json)$/,
+  /(^|\/)\.config\/configstore\/firebase-tools\.json$/,
+  /(^|\/)privkey[^/]*\.pem$/,
+  /\/serviceaccount\/token$/,
+  /^\/etc\/(shadow|gshadow|master\.passwd|sudoers)$/,
+  /^\/etc\/ssh\/ssh_host_[^/]*_key$/,
+  /(^|\/)vecdo\/(engine\.json|data\.db(-wal|-shm)?)$/,
+]
+
+/**
+ * Whether a path is a file with secrets: as written, as the whole path, and as the real path behind a link. `folder` is
+ * where a relative path starts.
+ */
+export function isSecretPath(path: string, folder = process.cwd()): boolean {
+  // Longer than any system opens, so it reads nothing, and walking up its folders would take long, as the re-review of
+  // ead0d89 found.
+  if (path === '' || /[\n]/.test(path) || path.length > 4096) return false
+  const whole = wholePath(path, folder)
+  const candidates = new Set([path, whole])
+  try {
+    let existing = whole
+    while (!existsSync(existing) && dirname(existing) !== existing) existing = dirname(existing)
+    candidates.add(realpathSync(existing) + whole.slice(existing.length))
+  } catch {
+    // Not there.
+  }
+  // A link, also one to a file that is not there yet, counts by where it leads.
+  try {
+    if (lstatSync(whole).isSymbolicLink()) candidates.add(resolve(dirname(whole), readlinkSync(whole)))
+  } catch {
+    // No link.
+  }
+  const home = homedir().replaceAll('\\', '/').toLowerCase()
+  for (const candidate of candidates) {
+    const normal = candidate.replaceAll('\\', '/').toLowerCase()
+    if (SECRET_PATTERNS.some((pattern) => pattern.test(normal))) return true
+    // Files of tools with tokens and passwords that are secrets only in the home folder: a project's own .npmrc is not.
+    if (HOME_SECRETS.some((name) => normal === `${home}/${name}`)) return true
+  }
+  return false
+}
+
+/** Files in the home folder with tokens or passwords that the tools read themselves, like npm and mysql. */
+const HOME_SECRETS = ['.npmrc', '.yarnrc.yml', '.my.cnf', '.mylogin.cnf']
+
+/** A path with ~ or $HOME for the home folder, or relative to `folder`, as a whole path. */
+function wholePath(path: string, folder: string): string {
+  const expanded = expandHome(path)
+  return isAbsolute(expanded) ? expanded : resolve(folder, expanded)
+}
+
+/**
+ * A path with the home folder written in any of the ways of sh, PowerShell and cmd, as the re-review of the freedom
+ * fixes asked: ~, ~name, $HOME, ${HOME}, $env:USERPROFILE, $env:HOME, %USERPROFILE% and %HOMEDRIVE%%HOMEPATH%.
+ */
+function expandHome(path: string): string {
+  const home = homedir()
+  return path
+    .replace(/^~(?=[\\/]|$)/, home)
+    .replace(/^~([\w.-]+)(?=[\\/]|$)/, (_, name: string) => join(dirname(home), name))
+    .replace(
+      /^(\$HOME|\$\{HOME\}|\$USERPROFILE|\$\{USERPROFILE\}|\$env:(USERPROFILE|HOME)|\$\{env:(USERPROFILE|HOME)\}|%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%)(?=[\\/]|$)/i,
+      home,
+    )
+}
+
+/**
+ * Names of files with secrets wherever they are, for a word whose folder Vecdo cannot tell, like after cd "$X", as the
+ * re-review of cc88d93 asked: keys of ssh, .netrc, .pgpass and the like, and the files of tools by names that no project
+ * takes. Not names that projects have of their own, like hosts.yml of Ansible, credentials.json, auth.json, cookies or
+ * .npmrc, which count only in their folders.
+ */
+const ANYWHERE_NAMES =
+  /^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.netrc|\.git-credentials|\.pgpass|\.pypirc|\.vault-token|access_tokens\.db|application_default_credentials\.json|oauth_creds\.json|login\.keychain(-db)?|cookies\.binarycookies|key4\.db)$/i
+
+/** Names of files that hold secrets in some folder, which code is checked for, like 'Login Data' in that of a browser. */
+const SECRET_NAMES =
+  /^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.netrc|\.git-credentials|\.pgpass|\.pypirc|\.npmrc|\.yarnrc\.yml|\.my\.cnf|\.mylogin\.cnf|\.vault-token|credentials(\.json|\.toml|\.db)?|access_tokens\.db|application_default_credentials\.json|hosts\.yml|auth\.json|config\.(json|yml|yaml|toml)|config|token|\.credentials\.json|oauth_creds\.json|login\.keychain(-db)?|cookies(\.sqlite|\.binarycookies)?|login data( for account)?|web data|key4\.db|logins\.json|engine\.json|data\.db)$/i
+
+/** Programs that never read the files that their words name. */
+const NEVER_READS = new Set([
+  'echo',
+  'printf',
+  'print',
+  'true',
+  'false',
+  'which',
+  'type',
+  'alias',
+  'export',
+  'unset',
+  'declare',
+  'local',
+  'readonly',
+  'write-host',
+  'write-output',
+])
+
+/** What `secretPath` said of a word in a folder lately, for long lines and repeated words. */
+const judged = new Map<string, { at: number; secret: boolean }>()
+
+/**
+ * Whether one path, as a word names it, is a file with secrets that a command could show: one that is there, or a
+ * pattern of such files. A path that Vecdo cannot expand, like $SOMETHING/.ssh/id_ed25519, counts by its name and the
+ * folders in it alone. `unsure`: the folder of the command is unknown, so a relative name counts by itself.
+ */
+function secretPath(value: string, folder: string, unsure: boolean): boolean {
+  const key = `${folder}\0${unsure}\0${value}`
+  const kept = judged.get(key)
+  if (kept && Date.now() - kept.at < 10_000) return kept.secret
+  const expanded = expandHome(value)
+  let secret: boolean
+  if (/[$%`]/.test(expanded)) {
+    // Not expanded: by what it names, without the disk. A name alone, like $OUT/credentials.json, only when it is a
+    // secret wherever it is; one with its folders, like $X/.ssh/id_ed25519, by them, as the re-review of cc88d93 asked.
+    const tail = expanded.replace(/^.*?(?=[\\/]\.?\w)/, '')
+    secret = ANYWHERE_NAMES.test(basename(expanded)) || (/[\\/].*[\\/]/.test(tail) && isSecretPath(tail, '/'))
+  } else if (unsure && !isAbsolute(expanded)) {
+    // After cd to a folder that Vecdo cannot tell, the same.
+    const relative = `/${expanded.replace(/^(\.?[\\/])+/, '')}`
+    secret = ANYWHERE_NAMES.test(basename(expanded)) || (/[\\/].*[\\/]/.test(relative) && isSecretPath(relative, '/'))
+  } else {
+    // PowerShell takes \\ between folders also on macOS and Linux.
+    const whole = wholePath(value, folder)
+    const onThisDisk = process.platform === 'win32' ? whole : whole.replaceAll('\\', '/')
+    secret =
+      (isSecretPath(value, folder) || isSecretPath(onThisDisk, folder)) &&
+      (/[*?[]/.test(value) || existsSync(onThisDisk))
+  }
+  if (judged.size > 5_000) judged.clear()
+  judged.set(key, { at: Date.now(), secret })
+  return secret
+}
+
+/**
+ * The paths in a word that is more than one path, like the code of python3 -c "open('/Users/me/.ssh/id_ed25519')": whole
+ * ones, relative ones with a folder, like .ssh/id_ed25519, names that start with a dot, like .npmrc, and names in quotes,
+ * like 'id_ed25519' after cd ~/.ssh or 'Login Data' in the folder of a browser.
+ */
+const PATHS_IN =
+  /(?:~[\w.-]*|\$HOME|\$\{HOME\}|\$env:\w+|%\w+%(?:%\w+%)?|[A-Za-z]:)?[\\/][^\s'"()<>|;,`]+|(?<![\w.\\/-])\.?[\w-][\w.-]*(?:[\\/][\w.-]+)+|(?<![\w.\\/-])\.[\w-][\w.-]*|(?<=['"`])[\w .-]+(?=['"`])/g
+
+/** Ways of code to name the home folder, of sh, Python, Node, Ruby, Go, Rust, Java, .NET and PowerShell. */
+const NAMES_HOME =
+  /~|\bHOME(PATH)?\b|homedir|home_dir|expanduser|Path\.home|Dir\.home|user\.home|USERPROFILE|UserHomeDir|GetFolderPath|getpwuid/i
+
+/** Whether a path names a file with secrets by its words alone, without the disk, like .ssh/id_ed25519 or .npmrc. */
+function namesSecret(path: string): boolean {
+  const normal = path.replaceAll('\\', '/').toLowerCase()
+  return (
+    SECRET_PATTERNS.some((pattern) => pattern.test(normal)) ||
+    HOME_SECRETS.includes(normal) ||
+    SECRET_NAMES.test(basename(normal))
+  )
+}
+
+/** Programs whose first word that is not an option is a pattern or a script, unless -e or -f gives it. */
+const PATTERN_FIRST = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'sed', 'gsed', 'awk', 'gawk'])
+
+/**
+ * The paths with secrets in the words of a command, the values of options like --file=… too, as the re-review of the
+ * freedom fixes asked: every word, also one that is relative after cd, but only a file or a folder that is there, or a
+ * pattern of them. A word that only names such a path shows nothing, like the pattern of grep, the script of sed or a
+ * commit message. `onDisk: false` for the paths of another computer, which are not on this disk.
+ */
+export function secretWords(
+  words: readonly string[],
+  folder: string,
+  {
+    program = '',
+    onDisk = true,
+    unsure = false,
+    dialect = 'sh',
+  }: { program?: string; onDisk?: boolean; unsure?: boolean; dialect?: Dialect } = {},
+): string[] {
+  const name = program.toLowerCase()
+  // type of cmd and PowerShell shows a file, like cat; only that of sh tells what a command is.
+  if (NEVER_READS.has(name) && !(name === 'type' && dialect !== 'sh')) return []
+  const skip = new Set<number>()
+  const given = words.some((word) => /^(-e|--regexp|--expression|-f|--file)(=|$)/.test(word) || /^-e./.test(word))
+  if (PATTERN_FIRST.has(name) && !given) {
+    const first = words.findIndex((word) => !word.startsWith('-'))
+    if (first >= 0) skip.add(first)
+  }
+  words.forEach((word, at) => {
+    // Only for these: -e of node, perl, ruby or docker is code or a variable, which counts.
+    if (PATTERN_FIRST.has(name) && /^(-e|--regexp|--expression)$/.test(word)) skip.add(at + 1)
+    if ((name === 'git' || name === 'gh') && /^(-m|--message|-b|--body|-t|--title|--notes)$/.test(word))
+      skip.add(at + 1)
+  })
+  return words.filter((word, at) => {
+    if (skip.has(at)) return false
+    const value = word.startsWith('-') ? (word.includes('=') ? word.slice(word.indexOf('=') + 1) : '') : word
+    if (value === '') return false
+    if (!onDisk) return /[\\/~.]/.test(value) && isSecretPath(value, folder)
+    if (/^(-m|--message|--body|--title)=/.test(word) && (name === 'git' || name === 'gh')) return false
+    if (secretPath(value, folder, unsure)) return true
+    // A word that is more than one path, with spaces, quotes or parentheses, like code: each path in it counts too, also
+    // in the home folder, which code joins it to as often, like Path.home() / '.ssh/id_ed25519' or homedir() + '/.npmrc'.
+    if (!/[\s'"()]/.test(value)) return false
+    const home = homedir()
+    // Code that names the home folder may join a name to it, like Path.home() / '.npmrc'; other code reads the project's
+    // own .npmrc, as the re-review of cc88d93 asked.
+    const namesHome = NAMES_HOME.test(value)
+    return [...new Set(value.match(PATHS_IN))].some((path) => {
+      // A whole path counts as a word does. A relative one or a name, which code has many of that are no paths, like
+      // .read or 'utf8', counts only when it names a secret, so that long code stays fast.
+      const whole = /^(~|\$|%|[A-Za-z]:|[\\/])/.test(path)
+      if ((whole || namesSecret(path)) && secretPath(path, folder, unsure)) return true
+      const inHome = path.replace(/^[\\/]+/, '')
+      return namesHome && namesSecret(inHome) && secretPath(inHome, home, false)
+    })
+  })
+}
+
+/**
+ * Whether a file tool of an agent, like Read, Grep or Glob of Claude Code, would read a file with secrets, or search a
+ * folder that holds them: they never reach a command, so Vecdo checks what they are given, as the review of #167 asked.
+ */
+export function secretInToolInput(tool: string, input: Record<string, unknown>, cwd: string): boolean {
+  const text = (key: string) => (typeof input[key] === 'string' ? (input[key] as string) : undefined)
+  const base = text('path')
+  // A search through a folder that holds them, like the home folder or ~/.config, reads them too.
+  if ((tool === 'Grep' || tool === 'Glob') && holdsSecrets(base ?? cwd, cwd)) return true
+  const paths = [text('file_path'), text('notebook_path'), base].filter((path): path is string => path !== undefined)
+  if (tool === 'Glob' || tool === 'Grep') {
+    const pattern = text('pattern')
+    if (tool === 'Glob' && pattern) paths.push(isAbsolute(pattern) ? pattern : join(base ?? cwd, pattern))
+    const glob = text('glob')
+    if (glob) paths.push(join(base ?? cwd, glob))
+  }
+  return paths.some((path) => isSecretPath(path.replace(/\*\*?\/?/g, ''), cwd) || isSecretPath(path, cwd))
+}
+
+/**
+ * Whether a folder holds files with secrets among its folders, like the home folder, ~/.config or ~/Library, so that
+ * reading all of it, with grep -r, rg, tar or a search of an agent, reads them too, as the re-review of the freedom fixes
+ * asked. Not the folders of projects in it.
+ */
+export function holdsSecrets(path: string, folder: string): boolean {
+  if (path === '' || /[\n]/.test(path)) return false
+  const home = homedir()
+  const whole = wholePath(path.replace(/[\\/]+\**$/, '') || '/', folder)
+  const normal = (candidate: string) => candidate.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase() || '/'
+  const target = normal(whole)
+  const holders = [
+    '',
+    '.config',
+    '.local',
+    '.local/share',
+    'Library',
+    'Library/Application Support',
+    '.aws',
+    '.kube',
+    '.docker',
+    '.gnupg',
+    '.ssh',
+    '.codex',
+    '.claude',
+    '.gemini',
+    '.fly',
+    '.supabase',
+    '.azure',
+  ].map((name) => normal(name === '' ? home : join(home, name)))
+  // Also every folder above the home folder, like /Users or /.
+  const above = normal(home)
+    .split('/')
+    .map((_, at, parts) => parts.slice(0, at).join('/') || '/')
+  // The folders of browsers, with their passwords and cookies, and all in them.
+  const browsers = [
+    'Library/Application Support/Google/Chrome',
+    'Library/Application Support/Chromium',
+    'Library/Application Support/BraveSoftware',
+    'Library/Application Support/Microsoft Edge',
+    'Library/Application Support/Arc',
+    'Library/Application Support/Vivaldi',
+    'Library/Application Support/Firefox',
+    'Library/Safari',
+    '.mozilla',
+    '.config/google-chrome',
+    '.config/chromium',
+    'AppData/Local/Google/Chrome',
+    'AppData/Roaming/Mozilla',
+  ].map((name) => normal(join(home, name)))
+  const inBrowser = browsers.some((root) => target === root || target.startsWith(`${root}/`))
+  return (
+    holders.includes(target) ||
+    above.includes(target) ||
+    inBrowser ||
+    (existsSync(whole) && isSecretPath(whole, folder))
+  )
+}

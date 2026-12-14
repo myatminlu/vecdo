@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { homedir } from 'node:os'
@@ -17,6 +16,7 @@ import {
   type TuiStopOptions,
 } from '@earendil-works/pi-tui'
 import type { EngineClient } from '@vecdo/client'
+import { spawn } from '@vecdo/engine/processes'
 import {
   type About,
   type Account,

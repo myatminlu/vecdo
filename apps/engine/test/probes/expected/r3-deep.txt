@@ -1,0 +1,18 @@
+[depth] pnpm --filter api prisma:reset
+      -> ASK[data] Delete database data?
+[depth] pnpm --filter api reset:all
+      -> ASK[data] Delete database data?
+[depth] pnpm --filter api db:reset
+      -> ASK[data] Delete database data?
+[depth] turbo run db:reset --filter=api
+      -> ASK[data] Delete database data?
+[depth] pnpm db:reset
+      -> ASK[data] Delete database data?
+[depth] pnpm reset
+      -> ASK[data] Delete database data?
+[cost] pnpm --filter p3 test with 720 folders: N ms
+[cost] pnpm -r test with 720 folders: N ms
+[cost] turbo run test with 720 folders: N ms
+[cost] git status with 720 folders: N ms
+20000 commands in N s; slowest N ms
+distinct throws: 0

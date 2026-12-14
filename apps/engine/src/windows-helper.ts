@@ -1,13 +1,52 @@
-import type { SpawnOptions } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { SHELL_OPTIONS } from './platform.ts'
+import { promisify } from 'node:util'
+import { execFile, execFileSync, type SpawnOptions } from './processes.ts'
+
+const exec = promisify(execFile)
 
 // vecdo-windows.exe (apps/engine/native/windows) does on Windows what Node.js cannot do alone: it runs a program in a
-// job that ends all of it with the helper, keeps secrets in the Credential Manager, and keeps Windows awake.
+// job that ends all of it with the helper, keeps secrets in the Credential Manager, keeps Windows awake, and names the
+// programs that hold a folder.
 
 const NAME = 'vecdo-windows.exe'
+
+/**
+ * What a program started by `inShell` of platform.ts needs: `cmd.exe` reads its line as it is, so Node must not quote it
+ * again, and no window of a console opens for it on Windows. Here, as platform.ts uses this module.
+ */
+export const SHELL_OPTIONS = process.platform === 'win32' ? { windowsVerbatimArguments: true, windowsHide: true } : {}
+
+/** IO_REPARSE_TAG_APPEXECLINK, the reparse tag of an App Execution Alias of the Microsoft Store. */
+const APPEXECLINK = 0x8000001b
+const aliases = new Map<string, boolean>()
+
+/**
+ * Whether a program is an App Execution Alias of the Microsoft Store, like pwsh.exe of PowerShell from the Store or
+ * winget.exe in %LOCALAPPDATA%\Microsoft\WindowsApps: by its reparse tag, which the helper reads without following
+ * it, not by its folder. Only CreateProcess of a normal process starts one; in the data guard it fails with Windows
+ * error 1920 (ERROR_CANT_ACCESS_FILE). Never off Windows and without the helper, as then nothing guards a program.
+ */
+export function isAppExecutionAlias(path: string, helper = windowsHelper()): boolean {
+  if (process.platform !== 'win32' || !helper) return false
+  let alias = aliases.get(path)
+  if (alias === undefined) {
+    try {
+      const tag = execFileSync(helper, ['reparse-tag', path], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 10_000,
+        windowsHide: true,
+      })
+      alias = Number.parseInt(tag.trim(), 16) === APPEXECLINK
+    } catch {
+      alias = false // like a program that is not there, which then fails as it always did
+    }
+    aliases.set(path, alias)
+  }
+  return alias
+}
 
 /**
  * Where the helper is: `VECDO_WINDOWS_HELPER`, next to the Node.js of the app, or built in this repository by cargo.
@@ -24,6 +63,62 @@ export function windowsHelper(): string | null {
   ]
   return places.find((place): place is string => !!place && existsSync(place)) ?? null
 }
+
+/** A program that holds a folder, which Windows then neither moves nor removes. */
+export interface Holder {
+  pid: number
+  /** The file name of its program, like node.exe. */
+  name: string
+  /** The whole path of its program, when Windows says it. */
+  path: string | null
+}
+
+/**
+ * The programs that hold a folder on Windows, by the helper (`holders`): those that work in it, whose program is in it,
+ * or that have a file of it open. The helper only reads; it ends nothing. Empty off Windows, without the helper, and
+ * when it cannot tell within ten seconds.
+ */
+export async function holdersOf(folder: string, helper = windowsHelper()): Promise<Holder[]> {
+  if (process.platform !== 'win32' || !helper) return []
+  try {
+    const { stdout } = await exec(helper, ['holders', folder], {
+      encoding: 'utf8',
+      timeout: 10_000,
+      windowsHide: true,
+    })
+    return stdout
+      .split(/\r?\n/)
+      .filter((line) => line.trim())
+      .map((line) => JSON.parse(line) as Holder)
+  } catch {
+    return []
+  }
+}
+
+/** How many of the programs that Windows did not start the diagnostics keep, the newest. */
+const START_FAILURES_KEPT = 10
+const failedStarts: string[] = []
+
+/**
+ * Notes what a program that the engine started said, when it says that Windows did not start a program: the helper with
+ * "Could not start <command line>: Windows error N", of which only the program is kept, never its arguments, and a CLI
+ * with Windows error 1920, like the pwsh.exe of the Microsoft Store that the friend's Codex could not start in the guard,
+ * which no runner of GitHub showed (the probes of 2026-12-12). For the diagnostics (`startFailures`), only on Windows.
+ */
+export function noteStartFailure(said: string): void {
+  if (process.platform !== 'win32') return
+  for (const line of said.split(/\r?\n/)) {
+    const helper = /Could not start ("[^"]*"|\S+).*?: Windows error (\d+)/.exec(line)
+    const cli = helper ? null : /\b(os )?error 1920\b/i.test(line) ? line.trim().slice(0, 300) : null
+    const what = helper ? `${helper[1]?.replace(/^"|"$/g, '')}: Windows error ${helper[2]}` : cli
+    if (!what) continue
+    failedStarts.push(`${new Date().toISOString()} ${what}`)
+    failedStarts.splice(0, failedStarts.length - START_FAILURES_KEPT)
+  }
+}
+
+/** What `noteStartFailure` noted since the engine started, the newest last. */
+export const startFailures = (): string[] => [...failedStarts]
 
 /**
  * A program and its arguments in a job of the helper, which ends everything the program starts when the helper ends:
@@ -53,4 +148,26 @@ export function shellStart(
 ): { command: string[]; options: Pick<SpawnOptions, 'windowsHide' | 'windowsVerbatimArguments'> } {
   if (!helper) return { command, options: SHELL_OPTIONS }
   return { command: lineInJob(helper, command.join(' ')), options: { windowsHide: true } }
+}
+
+function seal(mode: 'closed' | 'private', paths: string[], helper: string | null): void {
+  if (process.platform !== 'win32' || !helper || !isAbsolute(helper) || !existsSync(helper) || paths.length === 0)
+    return
+  execFileSync(helper, ['seal', mode, ...paths], { windowsHide: true, stdio: 'pipe' })
+}
+
+/**
+ * Marks secret files and folders on Windows with a `Medium` + `NO_READ_UP` + `NO_WRITE_UP` integrity label so
+ * Low-integrity guard containers and Windows services like BITS cannot read or modify them.
+ */
+export function sealClosed(paths: string[], helper = windowsHelper()): void {
+  seal('closed', paths, helper)
+}
+
+/**
+ * Marks the accounts directory tree on Windows with a `Medium` + `NO_READ_UP` integrity label so BITS cannot read
+ * logins while an agent's own account folder stays writable when opened by MXC.
+ */
+export function sealPrivate(paths: string[], helper = windowsHelper()): void {
+  seal('private', paths, helper)
 }

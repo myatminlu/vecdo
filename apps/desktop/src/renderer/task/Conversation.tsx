@@ -16,6 +16,7 @@ import {
   memo,
   type ReactNode,
   type RefObject,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -40,6 +41,7 @@ import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
 import type { TaskFile } from '../panel/files.ts'
+import type { PageTab } from '../panel/pages.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { useOptionKey } from '../parts/optionKey.ts'
 import { PixelV, StillV } from '../parts/PixelV.tsx'
@@ -61,6 +63,8 @@ import {
   statusBlocks,
   statusIn,
 } from './copying.ts'
+import { DeliveredList } from './Delivered.tsx'
+import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
 import { LeftCard } from './LeftCard.tsx'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
@@ -158,7 +162,7 @@ export function Conversation({
   /** What the Decider thought in this chat, and how the user rates it. */
   decider?: { chatId: string; runs: DeciderRun[]; onRate: Rate }
   /** Opens a page that the agent showed beside the chat, as a tab of the tool panel. */
-  onArtifact?: (artifact: { name: string; title: string; kind: ArtifactKind }) => void
+  onArtifact?: (artifact: PageTab) => void
   /** The name of the page that the open panel shows beside the chat, whose card here says so. */
   beside?: string | null
   /** In a main chat: opens one of its tasks by itself. */
@@ -194,10 +198,14 @@ export function Conversation({
     blocks.flatMap((block) => (block.type === 'artifact' ? [[block.name, block.key] as const] : [])),
   )
 
+  // What opens a page keeps its identity, whatever the chat was given this time.
+  const artifactNow = useRef(onArtifact)
+  artifactNow.current = onArtifact
+  const openArtifact = useCallback<NonNullable<typeof onArtifact>>((page) => artifactNow.current?.(page), [])
   // The same while nothing of it changes, so that the answers are not read again.
   const links = useMemo<ChatLinks | null>(
-    () => (locator ? { locator, onOpenFile, onShowFolder } : null),
-    [locator, onOpenFile, onShowFolder],
+    () => (locator ? { locator, onOpenFile, onShowFolder, read: readAttachment, onArtifact: openArtifact } : null),
+    [locator, onOpenFile, onShowFolder, readAttachment, openArtifact],
   )
   const root = useRef<HTMLDivElement>(null)
   /** What the agent said in each turn, for Copy on the line that ends it. */
@@ -252,10 +260,31 @@ export function Conversation({
                       onRun={onRun}
                       onReply={onReply}
                       links={links}
+                      handedOver={block.handedOver ?? null}
                     />
                   ) : (
-                    <Markdown text={block.text} onRun={onRun} onReply={onReply} links={links} />
+                    <Markdown
+                      text={block.text}
+                      onRun={onRun}
+                      onReply={onReply}
+                      links={links}
+                      handedOver={block.handedOver ?? null}
+                    />
                   )}
+                </div>
+              )
+            case 'delivered':
+              // After an answer without a status, what it handed over is a card of its own, and still part of what the
+              // agent said, for Copy at the end of the turn.
+              return (
+                <div key={block.key} data-said={block.key}>
+                  <DeliveredList
+                    handedOver={block.handedOver}
+                    read={readAttachment}
+                    locator={locator}
+                    onArtifact={onArtifact}
+                    onShowFolder={onShowFolder}
+                  />
                 </div>
               )
             case 'activity': {
@@ -598,9 +627,9 @@ const CHIP_PLACES: ChipPlaces = {
 
 /**
  * What the agent said in a turn: the keys and Markdown of its text blocks, with the card of an answer whose status
- * leaves things to the user.
+ * leaves things to the user, and what an answer handed over, also when that is a card of its own, without words.
  */
-type Said = { key: string; text: string; card: TextCard | null }[]
+type Said = { key: string; text: string; card: TextCard | null; handedOver: HandedOver | null }[]
 
 /** The card of an answer that leaves things to the user, see `Report`. */
 type TextCard = NonNullable<Extract<Block, { type: 'text' }>['card']>
@@ -610,8 +639,11 @@ function saidByEnd(blocks: Block[]): Map<string, Said> {
   const ends = new Map<string, Said>()
   let said: Said = []
   for (const block of blocks) {
-    if (block.type === 'text') said.push({ key: block.key, text: block.text, card: block.card ?? null })
-    else if (block.type === 'user' && !block.added) said = []
+    if (block.type === 'text') {
+      said.push({ key: block.key, text: block.text, card: block.card ?? null, handedOver: block.handedOver ?? null })
+    } else if (block.type === 'delivered') {
+      said.push({ key: block.key, text: '', card: null, handedOver: block.handedOver })
+    } else if (block.type === 'user' && !block.added) said = []
     else if (block.type === 'worked' || (block.type === 'note' && /^(failed|stopped)$/.test(block.note.kind))) {
       ends.set(block.key, said)
       said = []
@@ -639,7 +671,12 @@ function CopySaid({ said, root }: { said: Said | undefined; root: RefObject<HTML
       setTimeout(() => setCopied(false), 1500)
     }
     if (markdown) {
-      void navigator.clipboard.writeText(said.map(({ text }) => markdownOf(text)).join('\n\n')).then(done)
+      // What an answer handed over comes after it, as the last group of its status or the card after it shows it.
+      const written = said.flatMap(({ text, handedOver }) => [
+        ...(text ? [markdownOf(text)] : []),
+        ...(handedOver ? [markdownOfHandedOver(handedOver)] : []),
+      ])
+      void navigator.clipboard.writeText(written.join('\n\n')).then(done)
       return
     }
     const blocks = said.flatMap(({ key, text, card }) => {
@@ -897,6 +934,7 @@ function Report({
   onRun,
   onReply,
   links,
+  handedOver,
 }: {
   text: string
   card: string
@@ -906,6 +944,8 @@ function Report({
   onRun?: ((command: string) => void) | undefined
   onReply?: ((point: string) => void) | undefined
   links: ChatLinks | null
+  /** What the agent handed over with this answer, which stays in the report. */
+  handedOver: HandedOver | null
 }) {
   const kept = useKept(card)
   return (
@@ -914,6 +954,7 @@ function Report({
       onRun={onRun}
       onReply={onReply}
       links={links}
+      handedOver={handedOver}
       decideApart={decidesApart(apart, replyId, kept)}
     />
   )
@@ -1444,7 +1485,7 @@ function MemberLine({
   locatorOf,
 }: {
   line: FamilyLine
-  onArtifact?: (artifact: { name: string; title: string; kind: ArtifactKind }) => void
+  onArtifact?: (artifact: PageTab) => void
   onQuestion?: (order: number) => void
   read?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
   locatorOf?: ((workspaceId: string) => Locator) | undefined
@@ -1456,6 +1497,14 @@ function MemberLine({
         {timeOfDay(line.at)}
       </span>
     </span>
+  )
+  // A page of the task is a page of its project, which may be another one than that of the main chat.
+  const projectId = line.kind === 'delivered' ? line.projectId : null
+  const pageNow = useRef(onArtifact)
+  pageNow.current = onArtifact
+  const openPage = useCallback(
+    (page: PageTab) => pageNow.current?.(projectId ? { ...page, projectId } : page),
+    [projectId],
   )
   switch (line.kind) {
     case 'to':
@@ -1512,7 +1561,12 @@ function MemberLine({
               type="button"
               className={styles.artifact}
               title="Open it beside the chat"
-              onClick={() => onArtifact?.({ name: line.name, title: line.artifact, kind: line.artifactKind })}
+              onClick={() =>
+                onArtifact?.({
+                  ...{ name: line.name, title: line.artifact },
+                  ...{ kind: line.artifactKind, projectId: line.projectId },
+                })
+              }
             >
               <span className={styles.artifactIcon}>
                 <Icon src={iconFile} size={14} />
@@ -1527,6 +1581,21 @@ function MemberLine({
                 Open
               </span>
             </button>
+          </div>
+        </div>
+      )
+    case 'delivered':
+      // What the task handed over with its answer, so that it opens from here, without opening the task.
+      return (
+        <div className={styles.memberLine}>
+          <TaskNumber member={line.member} tone="quiet" />
+          <div className={styles.memberBody}>
+            <DeliveredList
+              handedOver={line.handedOver}
+              read={read}
+              locator={locatorOf?.(line.workspaceId) ?? null}
+              onArtifact={openPage}
+            />
           </div>
         </div>
       )

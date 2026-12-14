@@ -15,6 +15,7 @@ import {
   writeSync,
 } from 'node:fs'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { Worker } from 'node:worker_threads'
 
 // The engine runs outside the data guard, as the user. Where something in the guard can write or make new files, a link
 // in the place of a file or of a folder would lead the engine to read or write any file of the computer, also one that
@@ -124,7 +125,7 @@ function ownPath(file: string, root: string): string | null {
 const READ_LIMIT = 16 * 1024 * 1024
 
 /** What `readItself` takes: see there. */
-type ReadOptions = { limit?: number; flags?: number; follow?: boolean; most?: number }
+type ReadOptions = { limit?: number; flags?: number; follow?: boolean; most?: number; last?: number }
 
 /**
  * `file` opened for reading as `readItself` reads it, with its size when it was opened: `null` when it is no such file,
@@ -159,17 +160,18 @@ function openItself(
  * The bytes of `file`: only of a regular file itself, never of what a link in its place leads to, and without waiting
  * for a writer, as a pipe in its place would make it. `null` when it is no such file, or bigger than `limit`. `follow`:
  * also of the file that a link in its place leads to, like settings of the user that are kept elsewhere. `most`: only
- * that many bytes of it, however big it is.
+ * that many bytes of it, however big it is. `last`: only that many of its end, like of a log.
  */
 export function readItself(file: string, options: ReadOptions = {}): Buffer | null {
   const open = openItself(file, options)
   if (!open) return null
   try {
     // As much as it had when it was opened, also when something keeps writing to it.
-    const bytes = Buffer.alloc(Math.min(open.size, options.most ?? open.size))
+    const bytes = Buffer.alloc(Math.min(open.size, options.most ?? options.last ?? open.size))
+    const from = options.last === undefined ? 0 : open.size - bytes.length
     let at = 0
     while (at < bytes.length) {
-      const read = readSync(open.fd, bytes, at, bytes.length - at, null)
+      const read = readSync(open.fd, bytes, at, bytes.length - at, from + at)
       if (read === 0) break
       at += read
     }
@@ -270,9 +272,18 @@ export function renameOver(from: string, to: string): void {
  * Makes `file` as a new file with `text`, only where nothing is: never through a link or into a file that is there.
  * `mode` is set on the file itself, not through its name. `flags` are more for the open, like NO_LINK_ON_THE_WAY.
  */
-export function createOwn(file: string, text: string | Buffer, mode = 0o600, flags = 0): void {
+export function createOwn(
+  file: string,
+  text: string | Buffer,
+  mode = 0o600,
+  flags = 0,
+  beforeWrite?: () => void,
+): void {
   const bytes = typeof text === 'string' ? Buffer.from(text) : text
-  createOwnWith(file, mode, flags, (fd) => writeAll(fd, bytes))
+  createOwnWith(file, mode, flags, (fd) => {
+    beforeWrite?.()
+    return writeAll(fd, bytes)
+  })
 }
 
 /** `createOwn` with what `write` writes into the new file. `false` when `write` says so; the file is there all the same. */
@@ -330,12 +341,13 @@ export function copyOwn(
  * it while it removes, as the rm of fs/promises would, which goes by the paths (the review of 2026-12-11: 20,000 files,
  * 3,000 races). A file can be held for a moment, like on Windows by the watch of a folder that is closing or by a virus
  * scanner, and a process that outlived its turn can still make one in it meanwhile, so it tries again for about five
- * seconds, waiting without stopping the engine.
+ * seconds, waiting without stopping the engine. The rmSync runs in a thread of its own, so that the engine goes on
+ * meanwhile, also while a task with a hundred thousand files of node_modules goes.
  */
 export async function removeTree(folder: string): Promise<void> {
   for (let tries = 1; ; tries++) {
     try {
-      rmSync(folder, { recursive: true, force: true })
+      await removeInThread(folder)
       return
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code ?? ''
@@ -343,4 +355,27 @@ export async function removeTree(folder: string): Promise<void> {
       await new Promise((resolve) => setTimeout(resolve, 100 * tries))
     }
   }
+}
+
+/** The rmSync of `removeTree`, in a worker thread, with the code of its error when it fails. */
+const REMOVE_IN_THREAD = `
+const { rmSync } = require('node:fs')
+const { parentPort, workerData } = require('node:worker_threads')
+try {
+  rmSync(workerData, { recursive: true, force: true })
+  parentPort.postMessage(null)
+} catch (error) {
+  parentPort.postMessage({ message: error.message, code: error.code })
+}`
+
+function removeInThread(folder: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(REMOVE_IN_THREAD, { eval: true, workerData: folder })
+    worker.once('message', (failed: { message: string; code?: string } | null) =>
+      failed ? reject(Object.assign(new Error(failed.message), { code: failed.code })) : resolve(),
+    )
+    worker.once('error', reject)
+    // Only when it ended without saying how, like when it ran out of memory.
+    worker.once('exit', (code) => reject(new Error(`Removing ${folder} ended with ${code}`)))
+  })
 }

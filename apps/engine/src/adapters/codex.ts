@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { globSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -31,7 +30,8 @@ import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { builtinSkills } from '../instructions.ts'
 import { copyOwn, makeOwnFolder, readItself } from '../own-files.ts'
-import { inPowerShell, isInside } from '../platform.ts'
+import { isInside } from '../platform.ts'
+import { execFile } from '../processes.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
 import { skillsOf } from '../skills.ts'
@@ -85,6 +85,10 @@ export class CodexAdapter implements AgentAdapter {
     this.#options = options
   }
 
+  loginFiles(): string[] {
+    return defaultLogins()
+  }
+
   run(input: TurnInput): AgentRun {
     let server: AppServer | undefined
     let thread: Thread | undefined
@@ -100,6 +104,8 @@ export class CodexAdapter implements AgentAdapter {
         this.#command(settings),
         writable,
         codexSettings(input.account),
+        // Another account has its login in its own folder of Vecdo.
+        input.account.home ? [] : defaultLogins(),
       )
       const hub: Record<string, string> = input.hub ? { [TOKEN_VARIABLE]: input.hub.token } : {}
       server = new AppServer(command, input.cwd, input.account, hub)
@@ -154,8 +160,8 @@ export class CodexAdapter implements AgentAdapter {
     }
   }
 
-  async login(account: Account): Promise<void> {
-    await runLogin([...this.#cli(), 'login'], env(account))
+  async login(account: Account, signal?: AbortSignal): Promise<void> {
+    await runLogin([...this.#cli(), 'login'], env(account), signal)
   }
 
   /** The skills of the login. Those that Codex brings itself, in `.system`, every login has. */
@@ -201,8 +207,10 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   /** The installer of OpenAI, which puts codex.exe in %LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin, on Windows. Elsewhere its page says how. */
-  installer() {
-    return process.platform === 'win32' ? inPowerShell('irm https://chatgpt.com/codex/install.ps1 | iex') : null
+  installScript() {
+    if (process.platform !== 'win32') return null
+    // Its address leads to releases.openai.com.
+    return { address: 'https://chatgpt.com/codex/install.ps1', hosts: ['chatgpt.com', 'releases.openai.com'] }
   }
 
   detect() {
@@ -211,6 +219,11 @@ export class CodexAdapter implements AgentAdapter {
 
   useCli(path: string | null): void {
     this.#chosen = path
+  }
+
+  /** What would start programs later in the user's own Codex, in the folder of its first login (`CODEX_SETTINGS`). */
+  userSettings(): string[] {
+    return codexSettings({ home: null })
   }
 
   moveSessions(from: Account, to: Account, sessionIds: string[]): void {
@@ -673,7 +686,8 @@ async function answerRequest(
       const about = typeof params.reason === 'string' ? params.reason : null
       // Codex runs its commands in PowerShell on Windows.
       const shell = process.platform === 'win32' ? 'powershell' : 'sh'
-      const permission = await permit(params.command ?? '', params.cwd ?? undefined, about, shell)
+      const tool = typeof params.itemId === 'string' ? params.itemId : undefined
+      const permission = await permit(params.command ?? '', params.cwd ?? undefined, about, shell, tool)
       if (permission.allowed) return { decision: 'accept' }
       steer(permission.message) // the answer itself has no place for the reason
       return { decision: 'decline' }
@@ -834,15 +848,19 @@ function env(account: Account): Record<string, string | undefined> {
   return cleanEnv(account.home ? { CODEX_HOME: account.home } : {})
 }
 
-function codexHome(account: Account): string {
+function codexHome(account: Pick<Account, 'home'>): string {
   return account.home ?? join(homedir(), '.codex')
 }
 
+/** The files of the first login of Codex, in its own folder: its tokens, and those of MCP servers when not in a keyring. */
+const defaultLogins = () => ['auth.json', '.credentials.json'].map((name) => join(homedir(), '.codex', name))
+
 /**
  * What would make Codex start programs or follow instructions later, outside the guard: its settings with their
- * servers, hooks and rules, its instructions, memories, skills and plugins, the parts of its app that start programs,
- * and the program itself, which it installs in this folder. The first login of a computer shares the folder with the
- * user's own Codex. Codex itself writes none of it during a turn.
+ * servers, hooks and rules, the variables of its `.env`, which Codex sets for itself and for every program it starts,
+ * like `PATH` or `NODE_OPTIONS`, its instructions, memories, skills and plugins, the parts of its app that start
+ * programs, and the program itself, which it installs in this folder. The first login of a computer shares the folder
+ * with the user's own Codex. Codex itself writes none of it during a turn.
  */
 const CODEX_SETTINGS = [
   ...[
@@ -850,6 +868,7 @@ const CODEX_SETTINGS = [
     'managed_config.toml',
     'requirements.toml',
     'hooks.json',
+    '.env',
     'rules',
     'AGENTS.md',
     'AGENTS.override.md',
@@ -858,7 +877,7 @@ const CODEX_SETTINGS = [
   ...['browser', 'chrome-native-hosts*', 'app-server-daemon', 'code-review-plugin', 'vendor_imports'],
 ]
 
-const codexSettings = (account: Account) => CODEX_SETTINGS.map((name) => join(codexHome(account), name))
+const codexSettings = (account: Pick<Account, 'home'>) => CODEX_SETTINGS.map((name) => join(codexHome(account), name))
 
 /**
  * Codex keeps a conversation in one file below the folder of the account. When another account continues it, that

@@ -93,6 +93,12 @@ test('an account says if it is connected, and its email or the end of its key', 
   expect(secondLine(account({}))).toBe('work@example.com')
   expect(secondLine(account({ kind: 'key', keyHint: '7Qx2' }))).toBe('Claude API, ends in 7Qx2')
   expect(secondLine(account({ kind: 'key' }))).toBe('Claude API')
+  const signedOut = { ...INFO, signedIn: false, email: null }
+  expect(secondLine(account({ info: signedOut }))).toBe('Sign in again to use it')
+  // Antigravity with a folder of its own, as on Windows: a sign-in of Vecdo's own, apart from the user's agy.
+  const antigravity = { family: 'antigravity', home: 'C:\\Users\\me\\vecdo\\accounts\\a', info: signedOut } as const
+  expect(secondLine(account(antigravity))).toBe('Sign in once in Vecdo, which keeps its own Antigravity sign-in here')
+  expect(secondLine(account({ ...antigravity, home: null }))).toBe('Sign in again to use it')
 })
 
 test('the details of an account: how it signs in, its folder, its models and its tasks', () => {

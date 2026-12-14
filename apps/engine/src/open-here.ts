@@ -393,7 +393,7 @@ export class OpenHere {
       if (!target || !('file' in target)) continue
       const guessed = target.relative && at === undefined
       // Whatever goes wrong with the copy, like a disk that is full, is no reason to hold up the command.
-      const file = await this.#attachments.tryKeepFile(target.file).catch((error: unknown) => {
+      const file = await this.#attachments.copyOf(target.file).catch((error: unknown) => {
         console.error(`What ${program} names could not be kept for the chat`, error)
         return 'failed' as const
       })

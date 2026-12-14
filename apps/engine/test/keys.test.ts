@@ -30,6 +30,7 @@ async function setup() {
     guard,
     historyDir: join(dataDir, 'history'),
     linkDir: join(dataDir, 'links'),
+    checkDir: join(dataDir, 'cli'),
     command,
   })
   const echo = echoAdapter({ delayMs: 0 })
@@ -102,7 +103,7 @@ test('a key is only in the keychain, and the agent gets a command that reads it'
     // Commits and pull requests are the user's, without the name of Claude Code.
     attribution: { commit: '', pr: '', sessionUrl: false },
     includeCoAuthoredBy: false,
-    permissions: { ask: ['Bash', 'PowerShell'] },
+    permissions: { ask: ['Bash', 'PowerShell', 'Read', 'Grep', 'Glob', 'NotebookRead'] },
     apiKeyHelper: `echo ${GOOD}`,
   })
   expect(words[words.indexOf('--max-budget-usd') + 1]).toBe('20')

@@ -20,7 +20,7 @@ import {
   RequestError,
   type TextChip,
 } from '@vecdo/protocol'
-import { type Copied, copyAsAgent, readFileItself } from './as-agent.ts'
+import { type Copied, copyAsAgent, lookAsAgent, readFileItself, type Seen } from './as-agent.ts'
 import type { Guard } from './guard.ts'
 import { concernsOf } from './policy.ts'
 
@@ -72,40 +72,50 @@ export class Attachments {
    * window reads many of at once, like the pictures of a question.
    */
   async keepFile(path: string, most: number = SHOWN_BYTES): Promise<Kept> {
-    const kept = await this.tryKeepFile(path, most)
+    const kept = await this.copyOf(path, most)
     if (typeof kept !== 'string') return kept
     throw new RequestError(kept === 'missing' ? 'not_found' : 'invalid', notKept(kept, path, most))
   }
 
   /**
-   * Like `keepFile`, for a caller that goes another way when a file is not kept, like a command that then runs as the
-   * agent wrote it: it says why instead of failing.
+   * The same, for a caller that goes on without the file, like a command that then runs as the agent wrote it, or the
+   * list of what an answer hands over: it says why a file is not kept instead of failing.
    */
-  async tryKeepFile(path: string, most: number = SHOWN_BYTES): Promise<Kept | NotKept> {
-    // By its path alone, before anything of it is looked at or copied.
-    if (holdsSecrets(path)) return 'secret'
+  async copyOf(path: string, most: number = SHOWN_BYTES): Promise<Kept | NotKept> {
+    // By its path, before anything of it is read or copied.
+    if (isSecretFile(path)) return 'secret'
     const id = randomUUID()
     const name = safeName(basename(path))
     const mediaType = mediaTypeOf(name)
     const folder = join(this.#root, id)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const copy = join(folder, name)
+    let kept: Kept | NotKept = 'failed'
     try {
       // In the same step as its folder, and only as a new file: while the file is copied, nothing can put a link in
       // its place, through which the engine would write into another file.
       writeFileSync(join(folder, TYPE_FILE), mediaType, { flag: 'wx', mode: 0o600 })
       const how = await copyAsAgent(this.#guard, 'file', path, copy, folder, { bytes: most })
-      // What was copied counts, and only a file itself: the file of the agent may have become another one meanwhile.
-      const kept = how === 'copied' ? lstatSync(copy, { throwIfNoEntry: false }) : undefined
-      const why: NotKept | null =
-        how !== 'copied' ? how : !kept?.isFile() ? 'failed' : kept.size > most ? 'large' : null
-      if (why === null && kept) return { id, name, mediaType, size: kept.size, path: copy }
-      rmSync(folder, { recursive: true, force: true })
-      return why ?? 'failed'
-    } catch (error) {
-      rmSync(folder, { recursive: true, force: true })
-      throw error
+      if (how !== 'copied') kept = how
+      else {
+        // What was copied counts, and only a file itself: the file of the agent may have become another one meanwhile.
+        const made = lstatSync(copy, { throwIfNoEntry: false })
+        if (made?.isFile()) kept = made.size > most ? 'large' : { id, name, mediaType, size: made.size, path: copy }
+      }
+    } finally {
+      if (typeof kept === 'string') rmSync(folder, { recursive: true, force: true })
     }
+    return kept
+  }
+
+  /**
+   * What is at whole paths that an agent named, seen as the agent could see it itself (see `lookAsAgent`): a file, with
+   * its size, or a folder, or nothing that agents may read. `like`: a kept file, to say whether the file still has its
+   * bytes, so that the same file is not kept twice when an agent shows it and hands it over at the end.
+   */
+  look(asked: { path: string; like?: Pick<Attachment, 'id' | 'name'> | null }[]): Promise<Seen[]> {
+    const paths = asked.map(({ path, like }) => ({ path, like: like ? this.pathOf(like) : null }))
+    return lookAsAgent(this.#guard, paths, SHOWN_BYTES)
   }
 
   /** Where a kept file is, for a message whose agent did not get it before. */
@@ -168,19 +178,19 @@ function bytesItself(path: string, most: number): Buffer | null {
 }
 
 /** At most this big is a file that an agent shows, like a short video of the app. */
-const SHOWN_BYTES = 50 * 1024 * 1024
+export const SHOWN_BYTES = 50 * 1024 * 1024
 
-/** Why a file that an agent named is not kept. `secret`: it holds passwords, keys or tokens, see `holdsSecrets`. */
+/** Why a file that an agent named is not kept. `secret`: it holds passwords, keys or tokens, see `isSecretFile`. */
 export type NotKept = Exclude<Copied, 'copied'> | 'secret'
 
 /**
  * Whether a file, by its whole path, holds passwords, keys or tokens, like `~/.ssh/id_ed25519` or the login of a CLI:
- * what the user is asked about before an agent reads it with `cat`. Asked of the rules for the commands of agents
- * (policy.ts), so that a file is never free to show that is asked to read. From the path alone: nothing is looked at.
- * So it goes by the name, like the question about `cat` does: a link to a key under another name, or its name written
- * with other capitals, is not found here, as it is not found there.
+ * what agents never read with `cat` either. Asked of the rules for the commands of agents (policy.ts), so that a file is
+ * never free to show that is never read: like there, by its name in any capitals and by where a link leads (see
+ * secret-paths.ts), and nothing of the file itself is read. What those rules cannot know from a path, like a hard link
+ * to a key under another name, is not found here either.
  */
-export function holdsSecrets(path: string): boolean {
+export function isSecretFile(path: string): boolean {
   // The same file under the name that macOS also has for it, on the volume with the data.
   const names = [path, path.replace(/^\/System\/Volumes\/Data(?=\/)/, '')]
   // In single quotes of sh, in which only the quote itself has to be written another way. Asked as of the top folder,

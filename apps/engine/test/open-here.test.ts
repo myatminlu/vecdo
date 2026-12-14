@@ -10,14 +10,14 @@ import {
   truncateSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { BrowserMessage } from '@vecdo/client'
 import type { BrowserCommand, BrowserReply, ChatEvent } from '@vecdo/protocol'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
-import { Attachments, holdsSecrets } from '../src/attachments.ts'
+import { Attachments, isSecretFile } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
 import { type Guard, macGuard } from '../src/guard.ts'
 import { notThere, openAlone, shownInstead } from '../src/instructions.ts'
@@ -410,36 +410,47 @@ test('a file with passwords, keys or tokens is never kept for the chat, by show_
     writeFileSync(file, 'a secret')
   }
   writeFileSync(join(home, '.ssh', 'id_ed25519.pub'), 'a public key')
-  expect([key, login, hosts].map(holdsSecrets)).toEqual([true, true, true])
-  expect(holdsSecrets(join(home, '.ssh', "it's a key"))).toBe(true)
-  expect(holdsSecrets(join(home, '.ssh', 'id_ed25519.pub'))).toBe(false)
-  expect(holdsSecrets(join(home, 'shop', 'auth.json'))).toBe(false)
+  expect([key, login, hosts].map(isSecretFile)).toEqual([true, true, true])
+  // A quote in its name is no end of the name.
+  writeFileSync(join(home, '.ssh', "it's a key"), 'a secret')
+  expect(isSecretFile(join(home, '.ssh', "it's a key"))).toBe(true)
+  expect(isSecretFile(join(home, '.ssh', 'id_ed25519.pub'))).toBe(false)
+  expect(isSecretFile(join(home, 'shop', 'auth.json'))).toBe(false)
   // The other name that macOS has for the same file.
-  if (process.platform === 'darwin') expect(holdsSecrets(`/System/Volumes/Data${key}`)).toBe(true)
+  if (process.platform === 'darwin') expect(isSecretFile(`/System/Volumes/Data${key}`)).toBe(true)
   // A name that reads like a command asks nothing else, and looks into no folder.
-  expect(holdsSecrets(join(home, 'delete from users', 'sqlite3'))).toBe(false)
-  expect(holdsSecrets(join(home, '.ssh', '$(rm -rf x); `id` "key"\nid_rsa'))).toBe(true)
+  expect(isSecretFile(join(home, 'delete from users', 'sqlite3'))).toBe(false)
+  expect(isSecretFile(join(home, '.ssh', '$(rm -rf x); `id` key'))).toBe(true)
+  // Like for `cat`: also with other capitals, and behind a link under another name.
+  expect(isSecretFile(join(home, '.SSH', 'ID_ED25519'))).toBe(true)
+  const link = join(home, 'shop', 'notes.txt')
+  mkdirSync(dirname(link), { recursive: true })
+  symlinkSync(key, link, 'file')
+  expect(isSecretFile(link)).toBe(true)
 
   // By the tool that shows a file: refused, with why. An agent reads the kept files without a question, so a key in
   // them would be free to read, which `cat` of the key itself is not.
-  for (const file of [key, login, hosts]) {
-    const name = file === key ? 'id_ed25519' : file === login ? 'auth.json' : 'hosts.yml'
+  for (const file of [key, login, hosts, link]) {
     expect(await say(tool('show_file', { path: file }))).toBe(
-      `Failed: Vecdo does not show ${name}: it holds passwords, keys or logins, which agents never read and the chat never keeps`,
+      `Failed: Vecdo does not show ${basename(file)}: it holds passwords, keys or logins, which agents never read and the chat never keeps`,
     )
   }
-  // By a command that would open it in another app: Vecdo does not show it, and the command goes its usual way.
-  for (const file of [login, hosts]) {
-    expect(await say(`run ${opening(file)}`)).toBe(asWritten(opening(file)))
+  // By a command that would open it in another app: Vecdo does not show it, and the command goes its usual way, which
+  // asks the user, like `cat` of it does.
+  for (const file of [login, hosts, link]) {
+    expect(await say(`run ${opening(file)}`, PERMISSION.once)).toBe(asWritten(opening(file)))
   }
   expect(shown()).toEqual([])
   expect(kept()).toEqual([])
   expect(commands).toEqual([])
-  expect(await client.request('decision.list', {})).toEqual([])
-  // Not even its folder is made, and the file is not looked at: the name alone says it.
+  const asked = await client.request('decision.list', {})
+  expect(asked.map(({ category, title }) => ({ category, title }))).toEqual(
+    Array(3).fill({ category: 'secret', title: 'Read a password or key?' }),
+  )
+  // Not even its folder is made: its path says it.
   const root = join(temporaryFolder(), 'attachments')
-  expect(await new Attachments(root).tryKeepFile(join(home, '.ssh', 'no-such-key'))).toBe('secret')
-  expect(await new Attachments(root).tryKeepFile(key)).toBe('secret')
+  expect(await new Attachments(root).copyOf(key)).toBe('secret')
+  expect(await new Attachments(root).copyOf(link)).toBe('secret')
   expect(() => readdirSync(root)).toThrow('ENOENT')
   // What is no secret is shown as before, also from the home folder.
   expect(await say(tool('show_file', { path: join(home, '.ssh', 'id_ed25519.pub') }))).toContain('id_ed25519.pub')

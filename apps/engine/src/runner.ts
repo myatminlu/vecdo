@@ -38,6 +38,7 @@ import {
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import { type Decisions, onlyLooking } from './decisions.ts'
+import { Delivery } from './delivered.ts'
 import type { Guard } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import {
@@ -84,9 +85,10 @@ import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { OpenHere } from './open-here.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
-import type { Dialect } from './shell.ts'
+import { type Dialect, withoutShell } from './shell.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
+import { sealPrivate } from './windows-helper.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
 
 export type Adapters = Record<Family, AgentAdapter>
@@ -234,12 +236,21 @@ export class Runner {
   readonly #hub: Hub
   readonly #guard: Guard
   readonly #attachments: Attachments
+  /** What agents hand over at the end of their answers. */
+  readonly #delivery: Delivery
   readonly #logDir: string
   readonly #dataDir: string
   readonly #silenceMs: number
   readonly #running = new Map<string, Running>()
+  /**
+   * The logs of turns until they are written whole, by the id of the turn. A turn ends its log after its last event, and
+   * its last lines can still be on their way to the disk when the user sees that it failed.
+   */
+  readonly #writingLogs = new Map<string, Promise<void>>()
   /** Checks that run now, so that an account is asked only once at a time. */
   readonly #checking = new Map<string, Promise<Account>>()
+  /** The sign-ins that run now, which end with the engine: none of them may keep waiting for the browser. */
+  readonly #signingIn = new Map<AbortController, Promise<unknown>>()
   readonly #titles: boolean
   #decider: Decider | null = null
   #openHere: OpenHere | null = null
@@ -283,6 +294,7 @@ export class Runner {
     this.#hub = parts.hub
     this.#guard = parts.guard
     this.#attachments = parts.attachments
+    this.#delivery = new Delivery(parts)
     this.#logDir = parts.logDir
     this.#dataDir = parts.dataDir
     this.#silenceMs = parts.silenceMs ?? SILENCE_MS
@@ -324,7 +336,19 @@ export class Runner {
     const account = this.#store.usableAccount(id)
     if (account.kind === 'key')
       throw new RequestError('invalid', `"${account.label}" uses an API key, it has no sign-in`)
-    await this.#adapters[account.family].login(account)
+    if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
+    const stop = new AbortController()
+    const signingIn = this.#adapters[account.family].login(account, stop.signal)
+    this.#signingIn.set(
+      stop,
+      signingIn.catch(() => {}),
+    )
+    try {
+      await signingIn
+    } finally {
+      this.#signingIn.delete(stop)
+      if (account.home) sealPrivate([account.home])
+    }
     const checked = await this.check(id)
     if (!checked.info?.signedIn) throw new RequestError('unauthorized', `${account.label} is still not signed in`)
     // Signed in through Vecdo on purpose: this is who the account is now.
@@ -432,6 +456,11 @@ export class Runner {
     if (by === 'user') this.#store.noteUse(account, params.model, params.effort ?? null)
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
+    // Also after an error, which closes it.
+    const written = new Promise<void>((resolve) => log.once('close', resolve)).then(() => {
+      this.#writingLogs.delete(turn.id)
+    })
+    this.#writingLogs.set(turn.id, written)
     const token = this.#hub.open(turn, run ? { id: run.id, onlyReads: readOnly } : null)
     // Full access, which the user gave the project: its agent works without the data guard, as in their own terminal.
     const unguarded = this.#store.getProject(task.projectId).access === 'full'
@@ -615,11 +644,28 @@ export class Runner {
     })
   }
 
+  /**
+   * Until the log of a turn that has ended is written whole, like for the diagnostics that the user saves right after it
+   * failed, and at most `ms`. Of a turn that still runs, what it has written so far is all there is.
+   */
+  async logWritten(turnId: string, ms = 5_000): Promise<void> {
+    const writing = this.#writingLogs.get(turnId)
+    if (!writing || this.#store.findTurn(turnId)?.status === 'running') return
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([writing, new Promise((resolve) => (timer = setTimeout(resolve, ms)))])
+    clearTimeout(timer)
+  }
+
   async close(): Promise<void> {
     this.#closing = true
+    for (const signIn of this.#signingIn.keys()) signIn.abort()
     for (const title of this.#titling) title.run?.stop()
     await Promise.all([...this.#running.keys()].map((id) => this.stop(id, 'engine')))
-    await Promise.allSettled([...this.#checking.values(), ...[...this.#titling].map(({ done }) => done)])
+    await Promise.allSettled([
+      ...this.#checking.values(),
+      ...[...this.#titling].map(({ done }) => done),
+      ...this.#signingIn.values(),
+    ])
   }
 
   /**
@@ -725,7 +771,7 @@ export class Runner {
         // Like a reviewer: none of the task's servers, tools or permissions. It reads what the agent answered.
         ...{ writable: [], readOnly: true, hub: null, direct: [], log: () => {} },
         ...{ instructions: TITLE_INSTRUCTIONS, withoutConversation: '' },
-        text: titleRequest(this.#asked(now), answer),
+        text: titleRequest(this.#asked(now), answer, this.#context.style()),
         attachments: [],
         ask: async () => NO_QUESTIONS,
         useTool: async () => ({ allowed: false, message: 'Only answer with the title.' }),
@@ -1121,7 +1167,7 @@ export class Runner {
       ...{ readOnly: true, writable: [], unguarded: false, hub: null, direct: [] },
       ask: async () => NO_QUESTIONS,
       useTool: async () => REPORT_ONLY,
-      permit: onlyLooking(input.cwd, REPORT_ONLY.message),
+      permit: onlyLooking(input.cwd, REPORT_ONLY.message, this.#store.getChat(turn.chatId).createdAt),
     }
     const end = await this.#agents(turn, running, tell, { takesMessages: false })
     if (running.stoppedBy) return running.stoppedBy
@@ -1207,7 +1253,7 @@ export class Runner {
         ...{ hub: null, direct: [] },
         ask: async () => NO_QUESTIONS,
         useTool: async () => REVIEWER_LOOKS,
-        permit: onlyLooking(input.cwd, REVIEWER_LOOKS.message),
+        permit: onlyLooking(input.cwd, REVIEWER_LOOKS.message, this.#store.getChat(turn.chatId).createdAt),
       },
       ms,
     )
@@ -1435,7 +1481,7 @@ export class Runner {
       ...{ unguarded: false, skills: this.#skills.folders(cwd), hub: null, direct: [] },
       useTool: async () => REVIEWER_LOOKS,
       ask: async () => NO_QUESTIONS,
-      permit: onlyLooking(cwd, REVIEWER_LOOKS.message),
+      permit: onlyLooking(cwd, REVIEWER_LOOKS.message, this.#store.getChat(turn.chatId).createdAt),
       log: () => {},
     })
     if (folder) await this.#removeNew(turn, workspaceId, [folder], before)
@@ -1780,6 +1826,14 @@ export class Runner {
         continue
       }
 
+      // A CLI that keeps the login in the account's own folder, which its turns may write, like Antigravity on Windows:
+      // renewing it outside cannot help, so the turn ends at once with what the user does about it.
+      const signIn =
+        end.type === 'turn.failed' && end.reason === 'auth' && account.kind === 'login'
+          ? this.#adapters[account.family].notSignedInHere?.(account)
+          : null
+      if (signIn) return { type: 'turn.failed', reason: 'auth', message: signIn }
+
       // A CLI cannot save a renewed login in the data guard, which keeps the keychain closed. Asking the CLI about the
       // account outside of it renews the login, once per account and turn.
       if (end.type === 'turn.failed' && end.reason === 'auth' && account.kind === 'login' && !renewed.has(account.id)) {
@@ -1832,11 +1886,16 @@ export class Runner {
     const monthLeft = (budget ?? 0) - spent
     const key = kind === 'key' ? { command: this.#secrets.command(id), left: Math.min(monthLeft, taskLeft) } : null
     const busy = new Set<string>()
+    /** How many events of the turn the answers before this one account for: each answer hands over its own. */
+    let handedUntil = this.#store.readTurn(turn.id).length
     const timer = setTimeout(() => {
       if (busy.size > 0) return void timer.refresh()
       hung = true
       running.run?.stop()
     }, this.#silenceMs)
+    // What the chat says once a command has run well, like data of a database here that it deletes without a question:
+    // never before, as the review of #167 asked, so that a command that fails, or that the guard blocks, claims nothing.
+    const told = new Told((text) => this.#store.append(turn, { type: 'notice', text }))
     /** Commands take as long as they take, and so do answers of the user. */
     const wait = async <T>(work: Promise<T>): Promise<T> => {
       const id = randomUUID()
@@ -1855,7 +1914,12 @@ export class Runner {
           input.log(line)
         },
         ask: (question) => wait(input.ask(question)),
-        permit: (command, folder, about, shell) => wait<Permission>(input.permit(command, folder, about, shell)),
+        permit: async (command, folder, about, shell, tool) => {
+          const permission = await wait<Permission>(input.permit(command, folder, about, shell))
+          if (!permission.allowed || !permission.told) return permission
+          told.after(command, permission.told, tool)
+          return { allowed: true }
+        },
       })
       if (takesMessages) running.worker = running.run
       for await (const event of running.run.events) {
@@ -1878,6 +1942,7 @@ export class Runner {
         }
         if (event.type === 'tool.started' && (event.kind === 'command' || event.kind === 'other')) busy.add(event.id)
         if (event.type === 'tool.finished') busy.delete(event.id)
+        if (event.type === 'tool.started' && event.kind === 'command') told.started(event.id, event.title)
         // An agent that waits for its jobs in the background is quiet until one ends, which may take hours.
         if (event.type === 'jobs') {
           if (event.waiting && event.jobs.length > 0) busy.add(JOBS)
@@ -1886,6 +1951,10 @@ export class Runner {
         if (!['session.started', 'notice', 'cost', 'context.updated', 'message.read'].includes(event.type))
           worked = true
         this.#store.append(turn, event)
+        if (event.type === 'tool.finished') told.finished(event.id, event.ok)
+        // An answer that ended while its jobs still run hands over now, not when they end, which may be hours later.
+        if (event.type === 'jobs' && event.waiting && event.jobs.length > 0)
+          handedUntil = await this.#delivery.note(turn, handedUntil)
         // Other tasks spend from the same budget, and this task only what the user has allowed.
         if (
           event.type === 'cost' &&
@@ -1897,10 +1966,14 @@ export class Runner {
       end = { type: 'turn.failed', reason: 'crashed', message: error instanceof Error ? error.message : String(error) }
     }
     clearTimeout(timer)
+    // What the CLI never said the end of may have run: told rather than kept from the user.
+    told.rest()
     running.run = null
     running.worker = null
     // The next run gets what this one did not take in.
     for (const message of running.messages) message.given &&= message.read
+    // What the answer hands over shows with it, before the checks and the review, which may take long.
+    if (end.type === 'turn.finished' && !running.stoppedBy) await this.#delivery.note(turn, handedUntil)
     if (end.type === 'turn.failed') end = this.#overBudget(id) ?? end
     // At the cap of the task the CLI stops itself, because it was its budget, or the engine has stopped it, and only
     // what Vecdo counts itself says so. A CLI also reports a rate limit or a billing error as a limit: that goes the way
@@ -1955,4 +2028,90 @@ export class Runner {
     const own = from.info ? from : ((await this.#join(account.id).catch(() => null)) ?? from)
     return nextAccount(this.#store.listAccounts(), own, model, tried)
   }
+}
+
+/**
+ * The notices of commands that go without a question, like deleting data of a database on this computer, said once the
+ * command has run well. A command is found by its words among those that have started, else it is the next to start.
+ */
+export class Told {
+  readonly #say: (text: string) => void
+  readonly #open: { id: string; title: string }[] = []
+  readonly #waiting: {
+    command: string
+    tool: string | null
+    started: boolean
+    texts: string[]
+    /** Without an id and a title of its words: the tools that may be its command, and whether one of them ran well. */
+    maybe: Set<string>
+    ran: boolean
+  }[] = []
+
+  constructor(say: (text: string) => void) {
+    this.#say = say
+  }
+
+  /**
+   * What to say once `command` has run well, as the re-reviews of the freedom fixes asked: with the tool of `tool`, the
+   * id that the CLI gave with its request, or else with the tool whose title is the command; never with another one.
+   */
+  after(command: string, texts: string[], tool?: string): void {
+    if (tool !== undefined) {
+      const started = this.#open.some(({ id }) => id === tool)
+      this.#waiting.push({ command, tool, started, texts, maybe: new Set(), ran: false })
+      return
+    }
+    const taken = new Set(this.#waiting.map(({ tool }) => tool))
+    const open = this.#open.find(({ id, title }) => !taken.has(id) && sameCommand(title, command))
+    // Tools that are open and of no other notice may be its command, with a title that says what it does.
+    const maybe = new Set(this.#open.filter(({ id }) => !taken.has(id) && id !== open?.id).map(({ id }) => id))
+    this.#waiting.push({ command, tool: open?.id ?? null, started: open !== undefined, texts, maybe, ran: false })
+  }
+
+  started(id: string, title: string): void {
+    this.#open.push({ id, title })
+    // Allowed before the CLI said that it starts it: by its id, or else the notice of the same words.
+    const waiting =
+      this.#waiting.find(({ tool }) => tool === id) ??
+      this.#waiting.find(({ tool, command }) => tool === null && sameCommand(title, command))
+    if (waiting) {
+      waiting.tool = id
+      waiting.started = true
+      return
+    }
+    for (const unpaired of this.#waiting) if (unpaired.tool === null) unpaired.maybe.add(id)
+  }
+
+  finished(id: string, ok: boolean): void {
+    const at = this.#open.findIndex((tool) => tool.id === id)
+    if (at >= 0) this.#open.splice(at, 1)
+    for (const waiting of this.#waiting.filter(({ tool, started }) => tool === id && started)) {
+      this.#waiting.splice(this.#waiting.indexOf(waiting), 1)
+      if (ok) for (const text of waiting.texts) this.#say(text)
+    }
+    if (ok)
+      for (const unpaired of this.#waiting) if (unpaired.tool === null && unpaired.maybe.has(id)) unpaired.ran = true
+  }
+
+  /**
+   * At the end of a run: what started and never said its end may have run, so it is told. A notice that Vecdo could not
+   * pair with a tool is told when a tool that may be its command ran well, like one whose title says what it does, so
+   * that none is lost, as the re-review of cc88d93 asked; never when nothing ran, like after a Stop, as the re-review of
+   * bdd047f asked.
+   */
+  rest(): void {
+    for (const { texts, tool, started, ran } of this.#waiting.splice(0)) {
+      if (started || (tool === null && ran)) for (const text of texts) this.#say(text)
+    }
+  }
+}
+
+/**
+ * Whether the title of a tool that a CLI shows is the command that was allowed, also shortened or without its shell,
+ * like Codex shows `psql -c "…'u1'…"` for the `/bin/zsh -lc '…'"'"'u1'"'"'…'` that it asks about.
+ */
+function sameCommand(title: string, command: string): boolean {
+  const a = withoutShell(title).trim()
+  const b = withoutShell(command).trim()
+  return a !== '' && b !== '' && (a === b || (a.length >= 3 && b.includes(a)) || (b.length >= 3 && a.includes(b)))
 }

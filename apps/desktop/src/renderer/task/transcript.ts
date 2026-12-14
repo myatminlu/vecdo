@@ -8,10 +8,12 @@ import {
   forUser,
   goesOnAt,
   type Job,
+  lastStatusJson,
   type News,
   OLD_LEFT,
   problemsIn,
   type ReviewOutcome,
+  readStatus,
   type SharedFolder,
   type TextChip,
   type ToolKind,
@@ -19,6 +21,7 @@ import {
   WorkClock,
 } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
+import { type HandedOver, handedOverOf } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
 import { agentLeft, asksAll, type CardLeft, type CardSource, type Carried } from './left.ts'
 
@@ -88,8 +91,15 @@ export type Block =
   /**
    * What the agent said. It grows while the agent writes. `card`: the card under the answer that shows what its status
    * leaves to the user, with whether that card is `open` or the Decider took them on, when the points go there.
+   * `handedOver`: what it handed over with this answer, which the card of its status ends with.
    */
-  | { type: 'text'; key: string; text: string; card?: { id: string; apart: boolean; replyId?: string } }
+  | {
+      type: 'text'
+      key: string
+      text: string
+      card?: { id: string; apart: boolean; replyId?: string }
+      handedOver?: HandedOver
+    }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
   | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
   /**
@@ -117,6 +127,11 @@ export type Block =
    * original, `null` in chats from before Vecdo kept it.
    */
   | { type: 'file'; key: string; file: Attachment; title: string | null; from: string | null }
+  /**
+   * What the agent handed over with an answer that has no status to show it in: the files it made, the addresses to
+   * open and the pages it showed, as the engine found them.
+   */
+  | { type: 'delivered'; key: string; handedOver: HandedOver }
   /** In a main chat: a line of one of its tasks, in the order it happened. */
   | { type: 'member'; key: string; line: FamilyLine }
   /** In a main chat: the tasks it split off at one time, with how each one is now. */
@@ -200,6 +215,8 @@ export function transcript(events: ChatEvent[]): Block[] {
   let waiting: Added[] = []
   /** What the agent of the running turn said last, whose status ends its answer. */
   let said: Extract<Block, { type: 'text' }> | null = null
+  /** Where the list of what this turn handed over shows now: with an answer, or as a card of its own. */
+  let handed: Extract<Block, { type: 'text' | 'delivered' }> | null = null
   /** The skills that the answer of the turn has used, by their names. */
   let skills = new Map<string, Extract<Block, { type: 'skill' }>>()
   /**
@@ -232,6 +249,7 @@ export function transcript(events: ChatEvent[]): Block[] {
     switch (event.type) {
       case 'turn.started':
         said = null
+        handed = null
         skills = new Map()
         unanswered('turn')
         blocks.push({
@@ -379,6 +397,25 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'file.shown':
         blocks.push({ type: 'file', key, file: event.file, title: event.title, from: event.from ?? null })
         break
+      case 'delivered': {
+        // A turn has one list, which the engine carries from answer to answer: the one of an answer before it, like
+        // before a check that failed, is in this one, so only this one shows, at the end.
+        if (handed?.type === 'text') delete handed.handedOver
+        else if (handed && blocks.includes(handed)) blocks.splice(blocks.indexOf(handed), 1)
+        // With the answer it came with, also when a note of Vecdo came between: as the last group of the card of its
+        // status, or a card of its own after an answer without one.
+        const handedOver = handedOverOf(event.title, event.items)
+        const answer = blocks.findLast((block) => block.type !== 'note')
+        const json = answer?.type === 'text' ? lastStatusJson(answer.text) : null
+        if (answer?.type === 'text' && json !== null && readStatus(json) !== null) {
+          answer.handedOver = handedOver
+          handed = answer
+        } else {
+          handed = { type: 'delivered', key, handedOver }
+          blocks.push(handed)
+        }
+        break
+      }
       case 'turn.waits':
         note(key, { kind: 'notice', text: goesOnAt(event.until) })
         break

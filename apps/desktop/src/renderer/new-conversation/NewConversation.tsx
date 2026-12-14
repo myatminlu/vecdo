@@ -25,6 +25,7 @@ import { CleanUp } from '../shell/CleanUp.tsx'
 import { CloneDialog } from '../shell/CloneDialog.tsx'
 import { recentProjects, repositoryName } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { thisComputer } from '../where.ts'
 import styles from './NewConversation.module.css'
 import {
   alsoChosen,
@@ -395,7 +396,7 @@ export function NewConversation({
     },
     {
       key: 'mac',
-      heading: 'Add from this Mac',
+      heading: `Add from ${thisComputer()}`,
       searched: true,
       rows: onMac.map((other) => ({
         key: `mac:${other.id}`,

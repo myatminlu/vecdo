@@ -3,5 +3,16 @@
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
   "files": { "includes": ["**", "!apps/engine/drizzle", "!**/*.md", "!**/*.svg"] },
   "formatter": { "indentStyle": "space", "lineWidth": 120 },
-  "javascript": { "formatter": { "quoteStyle": "single", "semicolons": "asNeeded" } }
+  "javascript": { "formatter": { "quoteStyle": "single", "semicolons": "asNeeded" } },
+  "overrides": [
+    {
+      "includes": ["apps/engine/test/probes/**"],
+      "linter": {
+        "rules": {
+          "suspicious": { "noExplicitAny": "off", "noTemplateCurlyInString": "off" },
+          "style": { "useTemplate": "off" }
+        }
+      }
+    }
+  ]
 }
