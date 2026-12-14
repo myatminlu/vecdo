@@ -333,3 +333,21 @@ test('hidden commands: what BASH_ENV, ENV, ZDOTDIR, a prompt and PROMPT_COMMAND 
   for (const line of ['NODE_OPTIONS=--max-old-space-size=4096 npx tsc --noEmit', 'ENV=production node -v'])
     expect(forReadOnlyTurns(line, work), line).toBe(true)
 })
+
+test('B7: values split at the letters of IFS, programs and commands by a glob, and words from variables', () => {
+  const work = temporaryFolder()
+  asks(
+    [
+      'IFS=,; X=push,--force,origin,main; git $X',
+      "bash -c 'IFS=,; X=push,--force,origin,main; git $X'",
+      '/usr/bin/gi? push --force origin main',
+      '/usr/bin/g[i]t push --force origin main',
+      'X=--force; git push $X origin main',
+      'O="--force"; git push "$O" origin main',
+    ],
+    work,
+    PUSH,
+  )
+  asks(['touch push; git pu?h --force origin main', 'IFS="$(cat sep)"; X=push; git $X'], work, UNREADABLE)
+  free(['[ -f x ] && echo ok', '[[ -f x ]] && echo ok', 'X=README.md; cat $X', 'N=3; git log -n $N'], work)
+})

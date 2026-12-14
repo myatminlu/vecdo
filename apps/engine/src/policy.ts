@@ -3139,27 +3139,69 @@ function verbOf(program: string, args: string[]): string | undefined {
  */
 function namedByVariable(call: Call, line: string): string | null | undefined {
   const variable = /[$`]/
+  // A glob, like /usr/bin/gi? or g[i]t, which the shell makes the name of a file, as the review of c8796fd found (B7).
+  const glob = /[*?]|\[[^\]]+\]/
   const ran = runs(call.words)
   if (ran.inner !== null) return undefined
   const program = nameOfProgram(ran.path, 'sh')
-  const verb = variable.test(ran.path) ? undefined : verbOf(program, ran.args)
-  const named = variable.test(ran.path) ? ran.path : verb !== undefined && variable.test(verb) ? verb : undefined
-  if (named === undefined) return undefined
+  const special = (word: string) => variable.test(word) || glob.test(word)
+  const verb = special(ran.path) ? undefined : verbOf(program, ran.args)
+  const named = special(ran.path) ? ran.path : verb !== undefined && special(verb) ? verb : undefined
   const home = !touches('HOME', line)
+  // A line that sets IFS splits values at its letters, like IFS=,; X=push,--force,…; git $X (B7).
+  const ifs = touches('IFS', line) ? (setsOtherwise('IFS', line) ? null : valuesOf('IFS', line).at(-1)) : ' \t\n'
+  const splits = ifs === undefined || ifs === null || variable.test(ifs) ? null : ifs
   let unknown = false
-  const value = (word: string) =>
+  let changed = false
+  const value = (word: string, all: boolean) =>
     word.replace(/\$(\w+)|\$\{(\w+)\}|\$\{[^}]*\}|\$\(|`/g, (whole, bare?: string, braced?: string) => {
       const name = bare ?? braced
-      if (name === 'HOME' && home) return homedir()
+      if (name === 'HOME' && home) return all ? homedir() : whole
       const given = name === undefined || setsOtherwise(name, line) ? undefined : valuesOf(name, line).at(-1)
-      if (given === undefined || variable.test(given)) {
-        unknown = true
+      if (given === undefined || variable.test(given) || splits === null) {
+        if (all) unknown = true
         return whole
       }
-      return given
+      changed = true
+      // Split as the shell splits it, at the letters of IFS.
+      return [...splits].reduce((text, letter) => text.replaceAll(letter, ' '), given)
     })
-  const words = call.words.map((word) => (word === named ? value(word) : wordsShown([word])))
+  // The program or its command, whose value Vecdo must know; or its words from variables that the line sets, like
+  // X=--force; git push $X origin main, which was free with Full access (B7). Words of other letters stay one word.
+  const safe = /^[\w@%+=:,./\s-]*$/
+  const words = call.words.map((word) => {
+    if (word === named) {
+      const found = value(word, true)
+      if (glob.test(found)) {
+        // A program by a glob is one of the files that it names, which Vecdo finds where it can.
+        const matches = word === ran.path ? programsOf(found) : null
+        if (matches === null || matches.length !== 1) unknown = true
+        else return matches[0] ?? ''
+      }
+      return found
+    }
+    if (!variable.test(word)) return wordsShown([word])
+    const found = value(word, false)
+    return found !== word && safe.test(found) ? found : wordsShown([word])
+  })
+  if (named === undefined && !changed) return undefined
   return unknown ? null : words.join(' ')
+}
+
+/** The programs that a glob of a path names, like /usr/bin/git of /usr/bin/gi?: `null` where Vecdo cannot list them. */
+function programsOf(pattern: string): string[] | null {
+  if (!pattern.startsWith('/') || glob(dirname(pattern))) return null
+  try {
+    const folder = dirname(pattern)
+    return readdirSync(folder)
+      .filter((name) => globMatches([{ glob: basename(pattern) }], name, CASELESS))
+      .map((name) => join(folder, name))
+  } catch {
+    return null
+  }
+  function glob(text: string): boolean {
+    return /[*?]|\[[^\]]+\]/.test(text)
+  }
 }
 
 /** Whether the whole of a script is a variable or what a command prints. */
