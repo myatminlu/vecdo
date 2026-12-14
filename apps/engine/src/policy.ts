@@ -359,6 +359,9 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
           !['-c', '-C', '--config-env', '--git-dir', '--work-tree', '--namespace'].includes(rest[at - 1] ?? ''),
       )
       if (named && shellAlias(cwd, named)) return true
+      // What the settings of the repository and its hooks run (S6).
+      if (repositoryCommands(gitParts(rest, at).at.folder).some((line) => line === null || inner(line))) return true
+      if (gitHookScripts(rest, at).some((text) => text === null || inner(text))) return true
     }
     const client = clientIn(call)
     if (client) {
@@ -1116,6 +1119,8 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
     ...(isGit ? gitCommands(args, at, withoutWrappers(words).env) : []),
   ].flatMap((line) => script(line, 'sh'))
   if (isGit && changesWhatGitRuns(call, at)) ofCommands.push({ ...data(CHANGED_GIT), rule: wordsShown(words) })
+  // The hooks that it runs, like a script of its own (S6).
+  if (isGit) for (const text of gitHookScripts(args, at)) ofCommands.push(...script(text, 'sh', true))
   // What a job runs later, outside the data guard, so judged like with Full access at least (S5).
   const jobs = scheduled(program, args, call, at, dialect)
   if (jobs !== null) {
@@ -1284,6 +1289,46 @@ function readsAllOf(program: string, args: readonly string[], folder: string): b
  * package that it works in, the script, the program of exec, or the command of the package manager itself.
  */
 function concernsOfPackage(program: string, args: string[], at: Place, depth: number): Concern[] {
+  const own = concernsOfPackageItself(program, args, at, depth)
+  // A shell of the settings that runs every script, like script-shell=./x.sh of .npmrc, which a turn before may have
+  // written, as the review of c8796fd found (S6).
+  if (!/^(npm|pnpm|yarn)$/.test(program) || args.includes('--help') || !runsScripts(program, args, at)) return own
+  if (!otherScriptShell(at)) return own
+  const concern = { ...data(UNREADABLE), rule: [program, ...args].join(' ') }
+  return own.some((one) => sameConcern(one, concern)) ? own : [concern, ...own]
+}
+
+/**
+ * Whether npm, pnpm or yarn run scripts with a shell that is not one of the system, by script-shell of a .npmrc or
+ * .yarnrc of the folder, one above it or the home folder, or npm_config_script_shell: also one that Vecdo cannot tell.
+ */
+function otherScriptShell(at: Place): boolean {
+  const system = (value: string) =>
+    /^(\/(usr\/)?(local\/)?bin\/|\/opt\/homebrew\/bin\/)?(sh|bash|zsh|dash|ksh)$/.test(value) ||
+    /^([a-z]:\\[^"$%]*\\)?(cmd|pwsh|powershell|bash|sh)(\.exe)?$/i.test(value)
+  for (const name of ['npm_config_script_shell', 'NPM_CONFIG_SCRIPT_SHELL', 'YARN_SCRIPT_SHELL']) {
+    const given = at.env?.[name]
+    if (given !== undefined && !system(given)) return true
+    const values = valuesFor(name, at)
+    if (values === null || values.some((value) => value !== (process.env[name] ?? '') && !system(value))) return true
+  }
+  const files: string[] = []
+  for (let folder = at.folder; ; folder = dirname(folder)) {
+    files.push(join(folder, '.npmrc'), join(folder, '.yarnrc'))
+    if (dirname(folder) === folder) break
+  }
+  files.push(join(homedir(), '.npmrc'), join(homedir(), '.yarnrc'))
+  for (const file of new Set(files)) {
+    if (!present(file)) continue
+    const text = settingsText(file)
+    if (text === null) return true
+    for (const [, raw = ''] of text.matchAll(/^[ \t]*script[-_]shell[ \t]*[= \t][ \t]*(.*?)[ \t]*$/gm))
+      if (!system(raw.replace(/^"(.*)"$|^'(.*)'$/, '$1$2'))) return true
+  }
+  return false
+}
+
+function concernsOfPackageItself(program: string, args: string[], at: Place, depth: number): Concern[] {
   if (args.includes('--help')) return []
   if (depth > MAX_DEPTH) return [tooDeep(program, args)]
   // The packages of a workspace that it works in, like --filter api, -r or yarn workspaces foreach: the same command
@@ -6225,23 +6270,7 @@ function transportCommands(value: string): string[] {
 function gitCommands(args: string[], at: Place, env: Record<string, string>): (string | null)[] {
   const lines: (string | null)[] = []
   const { options } = gitParts(args, at)
-  const setting = (key: string, value: string) => {
-    const name = key.toLowerCase()
-    if (name.startsWith('alias.')) return
-    if (/^include(if\..*)?\.path$/.test(name) || /^init\.templatedir$/.test(name)) lines.push(null)
-    else if (name === 'core.hookspath') {
-      if (!/^(\/dev\/null|)$/.test(value)) lines.push(null) // the hooks of a folder that Vecdo does not read first
-    } else if (name === 'protocol.ext.allow' || name === 'protocol.allow') {
-      if (/^(always|user)$/i.test(value)) lines.push(null) // ext:: URLs, which run a command
-    } else if (/sshcommand$/.test(name)) lines.push(...transportCommands(value))
-    else if (name === 'core.fsmonitor') {
-      if (!/^(true|false|yes|no|on|off|1|0|)$/i.test(value)) lines.push(value)
-    } else if (/\.helper$/.test(name)) {
-      if (value.startsWith('!')) lines.push(value.slice(1))
-      else if (value && !/^(cache|store|osxkeychain|manager|manager-core|libsecret|wincred)( |$)/.test(value))
-        lines.push(isAbsolute(value) ? value : null)
-    } else if (GIT_RUNS_COMMAND.test(name)) lines.push(value.replace(/^!/, ''))
-  }
+  const setting = (key: string, value: string) => lines.push(...settingCommands(key, value))
   options.forEach((option, n) => {
     const given = option === '-c' ? (options[n + 1] ?? '') : /^-c./.test(option) ? option.slice(2) : undefined
     if (given !== undefined) {
@@ -6319,7 +6348,327 @@ function gitCommands(args: string[], at: Place, env: Record<string, string>): (s
   if ((command === 'clone' || command === 'init') && rest.some((arg) => /^--template(=|$)/.test(arg))) lines.push(null)
   if (command === 'send-email')
     lines.push(...valuesOfOption(null, '--to-cmd', '--cc-cmd', '--header-cmd', '--sendmail-cmd'))
+  // What the settings of the repository itself run, which a turn before may have set, like core.fsmonitor of a
+  // repository in /tmp or one inside the task, as the review of c8796fd found (S6).
+  lines.push(...repositoryCommands(gitParts(args, at).at.folder))
   return [...new Set(lines)]
+}
+
+/**
+ * What a setting of git runs, each a line of sh: `null` for one that Vecdo cannot read first, like include.path,
+ * core.hooksPath of another folder or a helper by its name.
+ */
+function settingCommands(key: string, value: string): (string | null)[] {
+  const name = key.toLowerCase()
+  if (name.startsWith('alias.')) return []
+  if (/^include(if\..*)?\.path$/.test(name) || /^init\.templatedir$/.test(name)) return [null]
+  // The hooks of a folder that Vecdo does not read first.
+  if (name === 'core.hookspath') return /^(\/dev\/null|)$/.test(value) ? [] : [null]
+  // ext:: URLs, which run a command.
+  if (name === 'protocol.ext.allow' || name === 'protocol.allow') return /^(always|user)$/i.test(value) ? [null] : []
+  if (/sshcommand$/.test(name)) return transportCommands(value)
+  if (name === 'core.fsmonitor') return /^(true|false|yes|no|on|off|1|0|)$/i.test(value) ? [] : [value]
+  if (/\.helper$/.test(name)) {
+    if (value.startsWith('!')) return [value.slice(1)]
+    if (value && !/^(cache|store|osxkeychain|manager|manager-core|libsecret|wincred)( |$)/.test(value))
+      return [isAbsolute(value) ? value : null]
+    return []
+  }
+  return GIT_RUNS_COMMAND.test(name) ? [value.replace(/^!/, '')] : []
+}
+
+/**
+ * Every setting of the text of a settings file of git, by its whole name, like filter.lfs.clean, with its value as git
+ * reads it.
+ */
+function gitSettings(text: string): [string, string][] {
+  const found: [string, string][] = []
+  let section = ''
+  for (const raw of text.replace(/\\\r?\n/g, '').split(/\r?\n/)) {
+    let line = raw.trim()
+    const header = /^\[\s*([^\]\s"]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\](.*)$/.exec(line)
+    if (header) {
+      const [, name = '', sub] = header
+      section = sub === undefined ? name.toLowerCase() : `${name.toLowerCase()}.${sub.replace(/\\(.)/g, '$1')}`
+      line = (header[3] ?? '').trim()
+    }
+    if (!section || !line || /^[#;]/.test(line)) continue
+    const pair = /^([A-Za-z][\w-]*)\s*(?:=\s*(.*))?$/.exec(line)
+    if (pair) found.push([`${section}.${(pair[1] ?? '').toLowerCase()}`, gitValue(pair[2] ?? 'true')])
+  }
+  return found
+}
+
+/**
+ * What the settings files of a repository itself run, with those that they include: not those of the user or the
+ * system, which no turn of a task changes in the data guard, and which the user set up like their own terminal.
+ */
+function repositoryCommands(folder: string): (string | null)[] {
+  const repository = gitFolders(folder)
+  if (!repository) return []
+  return once('repository commands', repository.gitDir, () => {
+    const lines: (string | null)[] = []
+    const seen = new Set<string>()
+    const visit = (file: string, depth: number) => {
+      if (depth > 10 || seen.has(file)) return
+      seen.add(file)
+      const text = readSmall(file)
+      if (text === null) return
+      for (const [key, value] of gitSettings(text)) {
+        const name = key.toLowerCase()
+        // The hooks are read by `gitHookScripts`, and what includes name is read here.
+        if (name === 'core.hookspath') continue
+        if (/^include(if\..*)?\.path$/.test(name)) {
+          if (value) visit(resolve(dirname(file), value.replace(/^~(?=\/|$)/, homedir())), depth + 1)
+          continue
+        }
+        lines.push(...settingCommands(key, value))
+      }
+    }
+    visit(join(repository.common, 'config'), 0)
+    visit(join(repository.gitDir, 'config.worktree'), 0)
+    return [...new Set(lines)]
+  })
+}
+
+/** The hooks that a command of git runs. */
+const HOOKS_OF: Record<string, string[]> = (() => {
+  const commit = ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit']
+  const refs = ['reference-transaction', 'post-index-change']
+  return {
+    commit: [...commit, ...refs],
+    merge: ['pre-merge-commit', 'prepare-commit-msg', 'commit-msg', 'post-merge', ...refs],
+    pull: [
+      'pre-merge-commit',
+      'prepare-commit-msg',
+      'commit-msg',
+      'post-merge',
+      'pre-rebase',
+      'post-rewrite',
+      'post-checkout',
+      ...refs,
+    ],
+    push: ['pre-push', 'reference-transaction'],
+    checkout: ['post-checkout', ...refs],
+    switch: ['post-checkout', ...refs],
+    worktree: ['post-checkout', ...refs],
+    clone: [],
+    rebase: ['pre-rebase', 'post-rewrite', 'post-checkout', 'prepare-commit-msg', 'commit-msg', ...refs],
+    am: ['applypatch-msg', 'pre-applypatch', 'post-applypatch', 'post-rewrite', ...refs],
+    'cherry-pick': [...commit, 'post-rewrite', ...refs],
+    revert: [...commit, ...refs],
+    reset: refs,
+    restore: refs,
+    add: refs,
+    rm: refs,
+    mv: refs,
+    stash: refs,
+    fetch: ['reference-transaction'],
+    branch: ['reference-transaction'],
+    tag: ['reference-transaction'],
+    'update-ref': ['reference-transaction'],
+    gc: ['pre-auto-gc'],
+    'send-email': ['sendemail-validate'],
+  }
+})()
+
+/**
+ * The hooks that a command of git runs where they are, also those that a turn before wrote, as the review of c8796fd
+ * found (S6): their text, like a script; for husky, lefthook and pre-commit, what they run of the project, like
+ * .husky/pre-commit, the run of lefthook.yml or the entry of .pre-commit-config.yaml. `null` for one that Vecdo cannot
+ * read. Not those that --no-verify skips.
+ */
+function gitHookScripts(args: string[], at: Place): (string | null)[] {
+  const { at: place, command, rest } = gitIn(args, at)
+  const names = HOOKS_OF[command]
+  if (!names || names.length === 0) return []
+  const repository = gitFolders(place.folder)
+  if (!repository) return []
+  const skipped = rest.some(
+    (arg) => arg === '--no-verify' || (command === 'commit' && /^-[a-zA-Z]*n[a-zA-Z]*$/.test(arg)),
+  )
+  const home = homedir()
+  // The folder of the hooks: core.hooksPath of -c or of the settings, else hooks of the repository.
+  const given = gitParts(args, at)
+    .options.flatMap((option, n, all) => {
+      const value = option === '-c' ? (all[n + 1] ?? '') : /^-c./.test(option) ? option.slice(2) : ''
+      return /^core\.hookspath=/i.test(value) ? [value.slice('core.hooksPath='.length)] : []
+    })
+    .at(-1)
+  const hooksPath =
+    given ??
+    once('hooks path', place.folder, () =>
+      gitConfigFiles(place.folder).reduce<string | undefined>(
+        (found, file) => gitSetting(readSmall(file) ?? '', 'core', 'hooksPath') ?? found,
+        undefined,
+      ),
+    )
+  if (hooksPath === '/dev/null') return []
+  const folder = hooksPath
+    ? resolve(repository.top, hooksPath.replace(/^~(?=\/|$)/, home))
+    : join(repository.common, 'hooks')
+  const scripts: (string | null)[] = []
+  for (const name of names) {
+    if (skipped && /^(pre-commit|commit-msg|pre-merge-commit|pre-push|pre-applypatch|applypatch-msg)$/.test(name))
+      continue
+    const path = join(folder, name)
+    if (!present(path)) continue
+    scripts.push(...hookScripts(path, name, repository.top))
+  }
+  return scripts
+}
+
+/**
+ * The text of a file of settings or hooks when they run: what the line writes to it, or what is on the disk, also where
+ * only git writes it in a way that Vecdo cannot tell, like git stash or git pull, which bring what a commit holds.
+ * `null` when another program writes it so, like curl … > .husky/pre-commit, or Vecdo cannot read it.
+ */
+function settingsText(path: string): string | null {
+  const written = writtenText(path)
+  if (written === undefined || written.text !== null) return written?.text ?? diskText(path)
+  return writtenByOthers(path) ? null : diskText(path)
+}
+
+/** Whether a program other than git writes a file in the line, see `settingsText`. */
+function writtenByOthers(path: string): boolean {
+  const context = judging
+  return (context?.calls ?? []).some(
+    (placed) =>
+      !context?.running.includes(placed.call) &&
+      nameOfProgram(runs(placed.call.words).path, placed.at.dialect) !== 'git' &&
+      writeOf(placed, path) !== undefined,
+  )
+}
+
+/** Whether a file of settings or hooks is there when they run: on the disk, or written by the line, see `settingsText`. */
+function present(path: string): boolean {
+  if (exists(path)) return true
+  const written = writtenText(path)
+  return written !== undefined && (written.text !== null || writtenByOthers(path))
+}
+
+/** What a hook runs: see `gitHookScripts`. */
+function hookScripts(path: string, name: string, top: string, depth = 0): (string | null)[] {
+  const text = settingsText(path)
+  if (text === null || depth > 2) return [null]
+  // husky 9: .husky/_/<hook> runs .husky/_/h, which runs .husky/<hook> with sh.
+  if (/^\s*(#!.*\n\s*)?\.\s+"?(\$\(dirname\s+(--\s+)?"?\$0"?\)|\$\{0%\/\*\})\/h"?\s*$/.test(text)) {
+    const own = join(dirname(dirname(path)), name)
+    return present(own) ? hookScripts(own, name, top, depth + 1) : []
+  }
+  if (/\blefthook\b/.test(text) && /call_lefthook|lefthook"? run|LEFTHOOK/.test(text)) return lefthookLines(top, name)
+  if (/pre-commit\.com|-m ?pre_commit|hook-impl/.test(text)) return preCommitLines(top, name)
+  // husky 4 to 8: the line that sources husky.sh of its own folder, which only sets up.
+  const body = text.replace(/^\s*\.\s+"?\$\(dirname\s+(--\s+)?"?\$0"?\)\/_\/husky\.sh"?\s*$/m, '')
+  const shebang = /^#!\s*(\S+)(?:[ \t]+(\S+))?/.exec(body)
+  const interpreter = shebang ? programOf(shebang[1] === undefined ? '' : shebang[1]) : 'sh'
+  const program = interpreter === 'env' ? (shebang?.[2] ?? '') : interpreter
+  if (/^(sh|bash|zsh|dash|ksh)$/.test(program)) return [body]
+  // A hook of another language runs like its program with the file.
+  return program ? [wordsShown([program, path])] : [null]
+}
+
+/** The places of the settings of lefthook in a project. */
+const LEFTHOOK_FILES = ['lefthook', '.lefthook', 'lefthook-local', '.lefthook-local', '.config/lefthook'].flatMap(
+  (name) => [`${name}.yml`, `${name}.yaml`],
+)
+
+/**
+ * What lefthook runs for a hook, by its settings files: each run of its commands or jobs, with $FILES for the files that
+ * it gives them, and each script of .lefthook/<hook>/ with its runner. `null` where Vecdo cannot read them, like
+ * settings from another place, extends or remotes, or an anchor of YAML.
+ */
+function lefthookLines(top: string, hook: string): (string | null)[] {
+  const lines: (string | null)[] = []
+  for (const file of LEFTHOOK_FILES.map((name) => join(top, name))) {
+    if (!present(file)) continue
+    const text = settingsText(file)
+    if (
+      text === null ||
+      /^\s*(extends|remotes?|source_dir|source_dir_local)\s*:/m.test(text) ||
+      /[&*]\w|<<:|!\w/.test(text.replace(/"[^"\n]*"|'[^'\n]*'/g, ''))
+    ) {
+      lines.push(null)
+      continue
+    }
+    const all = text.split(/\r?\n/)
+    const start = all.findIndex((line) => new RegExp(`^["']?${hook}["']?\\s*:`).test(line))
+    if (start < 0) continue
+    const end = all.findIndex((line, n) => n > start && /^\S/.test(line) && !line.startsWith('#'))
+    const block = all.slice(start + 1, end < 0 ? undefined : end)
+    const indent = (line: string) => line.length - line.trimStart().length
+    let runner: string | undefined
+    for (let n = 0; n < block.length; n++) {
+      const line = block[n] ?? ''
+      const pair = /^\s*(?:-\s+)?["']?([\w.-]+)["']?\s*:\s*(.*?)\s*$/.exec(line)
+      if (!pair) continue
+      const [, key = '', raw = ''] = pair
+      let value = raw.replace(/^"(.*)"$|^'(.*)'$/, '$1$2')
+      if (/^[|>][+-]?\d*$/.test(raw)) {
+        const more: string[] = []
+        while (n + 1 < block.length && (indent(block[n + 1] ?? '') > indent(line) || !(block[n + 1] ?? '').trim()))
+          more.push((block[++n] ?? '').trim())
+        value = more.join('\n')
+      }
+      const files = (line: string) => line.replace(/\{(staged_files|all_files|files|push_files|cmd|\d+)\}/g, '$FILES')
+      if (key === 'run') lines.push(files(value))
+      else if (key === 'runner') runner = value
+      else if (key === 'script') lines.push(wordsShown([runner ?? 'sh', join(top, '.lefthook', hook, value)]))
+      else if (/\.\w+$/.test(key) && raw === '') {
+        // A script of scripts:, by its name, with the runner of its next lines.
+        const own = block.slice(n + 1).find((next) => /^\s*runner\s*:/.test(next))
+        const by = own ? own.replace(/^\s*runner\s*:\s*/, '').replace(/^"(.*)"$|^'(.*)'$/, '$1$2') : 'sh'
+        lines.push(wordsShown([by, join(top, '.lefthook', hook, key)]))
+      }
+    }
+  }
+  return lines
+}
+
+/**
+ * What pre-commit runs of its settings, .pre-commit-config.yaml: the entry of each hook with its args. Those of other
+ * repositories by their rev, which pre-commit gets like a package, count like one. `null` where Vecdo cannot read them.
+ */
+function preCommitLines(top: string, hook: string): (string | null)[] {
+  const file = join(top, '.pre-commit-config.yaml')
+  if (!present(file)) return []
+  const text = settingsText(file)
+  if (text === null || /[&*]\w|<<:|!\w/.test(text.replace(/"[^"\n]*"|'[^'\n]*'/g, ''))) return [null]
+  const lines: (string | null)[] = []
+  // Each hook from its - id: to the next item.
+  const items = text.split(/^(?=\s*-\s+(?:id|repo)\s*:)/m)
+  for (const item of items) {
+    const entry = /^\s*entry\s*:\s*(.*?)\s*$/m.exec(item)?.[1]
+    if (entry === undefined) continue
+    const stages = /^\s*stages\s*:\s*\[([^\]]*)\]/m.exec(item)?.[1]
+    if (
+      stages !== undefined &&
+      !stages
+        .split(',')
+        .some((stage) => [hook, hook.replace(/^pre-/, '')].includes(stage.trim().replace(/^["']|["']$/g, '')))
+    )
+      continue
+    const unquoted = (value: string) => value.replace(/^"(.*)"$|^'(.*)'$/, '$1$2')
+    if (/^[|>]/.test(entry)) {
+      lines.push(null)
+      continue
+    }
+    const flow = /^\s*args\s*:\s*\[([^\]]*)\]/m.exec(item)?.[1]
+    const block = /^(\s*)args\s*:\s*$/m.exec(item)
+    const args =
+      flow !== undefined
+        ? flow
+            .split(',')
+            .map((arg) => unquoted(arg.trim()))
+            .filter(Boolean)
+        : []
+    if (block) {
+      lines.push(null)
+      continue
+    }
+    lines.push(`${unquoted(entry)}${args.length > 0 ? ` ${wordsShown(args)}` : ''}`)
+  }
+  return lines
 }
 
 /**
@@ -6514,6 +6863,23 @@ function gitConfigWords(rest: string[]): string[] | null {
   return words
 }
 
+/** Whether each place of Homebrew is there, by the time when Vecdo looked. */
+const brewThere = new Map<string, { at: number; there: boolean }>()
+
+/**
+ * The places of Homebrew of `setupFiles.brew` that are there, looked at again after a minute: /home of a Mac is one of
+ * the automounter, where a stat of /home/linuxbrew takes some ms, which each git of a line paid.
+ */
+function brewPrefixes(): string[] {
+  return setupFiles.brew.filter((prefix) => {
+    const kept = brewThere.get(prefix)
+    if (kept && Date.now() - kept.at < 60_000) return kept.there
+    const there = existsSync(prefix)
+    brewThere.set(prefix, { at: Date.now(), there })
+    return there
+  })
+}
+
 /**
  * The settings files of git for a folder, in the order that git reads them, with every file that they include, also
  * one of a condition, like [includeIf "gitdir:~/work/"]: the system's, the user's, and those of the repository.
@@ -6537,7 +6903,7 @@ function gitConfigFiles(folder: string): string[] {
   }
   const start = [
     '/etc/gitconfig',
-    ...setupFiles.brew.map((prefix) => join(prefix, 'etc', 'gitconfig')),
+    ...brewPrefixes().map((prefix) => join(prefix, 'etc', 'gitconfig')),
     join(config, 'git', 'config'),
     join(home, '.gitconfig'),
     ...(repository ? [join(repository.common, 'config'), join(repository.gitDir, 'config.worktree')] : []),
