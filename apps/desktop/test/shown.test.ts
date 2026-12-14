@@ -47,7 +47,7 @@ const decision = (fields: Partial<Decision>): Decision => ({
   ...{ id: crypto.randomUUID(), chatId: 'c6', turnId: 't1', accountId: 'a', category: 'question' },
   ...{ title: 'Which form should take the payments?', detail: null, about: null, options: [], multiple: false },
   ...{ status: 'waiting', answer: null, createdAt: 1_000, answeredAt: null, byVecdo: false, byDecider: false },
-  ...{ deciding: false, trash: null, also: [] },
+  ...{ deciding: false, trash: null, also: [], consequence: null },
   ...fields,
 })
 

@@ -115,7 +115,8 @@ export function DecisionCard({
   // What the agent says the command does comes first; the command opens under it. A sign-in says what it is for.
   const about = permission || look === 'signIn' ? decision.about : null
   const [open, setOpen] = useState(about === null)
-  const consequence = permission ? CONSEQUENCES[decision.category] : undefined
+  // The exact words of the engine where those of the category would be wrong, like what deleting a worktree loses.
+  const consequence = permission ? (decision.consequence ?? CONSEQUENCES[decision.category]) : undefined
   const note =
     look === 'question'
       ? decision.options.length > 0

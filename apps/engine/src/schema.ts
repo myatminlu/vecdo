@@ -305,6 +305,8 @@ export const decisions = sqliteTable(
     trash: text({ mode: 'json' }).$type<TrashItem[]>(),
     /** What else the same command line does, which the answer allows too, the most severe first. */
     also: text({ mode: 'json' }).$type<Decision['also']>().notNull().default([]),
+    /** What its answer brings about, in exact words, where those of its category would be wrong. */
+    consequence: text(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )

@@ -494,6 +494,11 @@ export const Decision = z.object({
    * nothing hides behind what was allowed before it. Older engines do not say it.
    */
   also: z.array(z.object({ category: DecisionCategory, title: z.string() })).default([]),
+  /**
+   * A permission: what its answer brings about, in exact words, where the words of its category would be wrong, like
+   * the folder and the files that deleting a worktree loses. `null`: those of its category. Older engines do not say it.
+   */
+  consequence: z.string().nullable().default(null),
 })
 export type Decision = z.infer<typeof Decision>
 

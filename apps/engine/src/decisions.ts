@@ -18,6 +18,7 @@ import { onlyReports } from './instructions.ts'
 import { type Concern, concernsOf, forReadOnlyTurns, sinceChat } from './policy.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 import { bytesInWords, totalOf, trashLines } from './trash.ts'
+import { worktreeRemoval } from './worktree-removal.ts'
 
 /** The answers that bypass all permissions of a task, also the one of older versions. */
 const BYPASS_ANSWERS = new Set<string>([PERMISSION.everything, 'Allow everything in this task'])
@@ -186,7 +187,8 @@ export class Decisions {
     run: 'report' | 'code' | null = null,
     shell: Dialect = 'sh',
   ): Promise<Permission> {
-    const line = this.#judge(turn, command, workspace, folder, run, shell)
+    const concerns = await this.#concernsOf(turn, command, workspace, folder, shell)
+    const line = this.#judge(turn, command, concerns, run)
     const { worst, open, detail } = line
     if (run === 'report' && worst) {
       return { allowed: false, message: onlyReports(worst.title.replace(/\?$/, '').toLowerCase()) }
@@ -205,7 +207,8 @@ export class Decisions {
         ? ' Nothing of this command has run. Run its other parts without it.'
         : ''
     const asked = distinct([first, ...rest].map(({ category, title, rule = detail }) => ({ category, title, rule })))
-    const decision = { category: first.category, title: first.title, detail, about: aboutOf(about), also: line.also }
+    const { category, title, consequence = null } = first
+    const decision = { category, title, detail, about: aboutOf(about), also: line.also, consequence }
     const permission = await this.#ask(turn, decision, asked, others)
     return permission.allowed ? allowedWith(line.ran()) : permission
   }
@@ -218,11 +221,8 @@ export class Decisions {
   #judge(
     turn: Turn,
     command: string,
-    workspace: string | readonly string[],
-    folder: string | undefined,
+    concerns: readonly Concern[],
     run: 'report' | 'code' | null,
-    shell: Dialect,
-    unguarded = false,
   ): {
     worst: Concern | undefined
     open: Concern[]
@@ -231,13 +231,6 @@ export class Decisions {
     detail: string
     ran: () => string[]
   } {
-    // In a chat of This computer, deleting outside the agent's own folder is asked too, and so it is with Full access or
-    // outside the data guard, where nothing guards the folders outside the task, as the re-review of cc88d93 asked.
-    const { computer, access } = this.#store.getProject(this.#store.projectOf(turn.chatId))
-    const outside = computer ? true : access === 'full' || unguarded ? 'full' : false
-    // The files that set up a shell count without reading them only as they were before the chat began (R5-1).
-    const began = this.#store.getChat(turn.chatId).createdAt
-    const concerns = bySeverity(sinceChat(began, () => concernsOf(command, workspace, folder, 0, outside, shell)))
     const detail = withoutShell(command)
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     const given: { concern: Concern; given: Given }[] = []
@@ -271,6 +264,37 @@ export class Decisions {
     }
     const own = run === 'code' && concerns.some((concern) => concern.own && this.#asks(concern))
     return { worst: concerns[0], open, also, own, detail, ran }
+  }
+
+  /**
+   * What a command line does, the most severe first: as the policy reads it, and with what Vecdo looks at itself, like
+   * what deleting a worktree would lose (`worktreeRemoval`).
+   */
+  async #concernsOf(
+    turn: Turn,
+    command: string,
+    workspace: string | readonly string[],
+    folder: string | undefined,
+    shell: Dialect,
+    unguarded = false,
+  ): Promise<Concern[]> {
+    // In a chat of This computer, deleting outside the agent's own folder is asked too, and so it is with Full access or
+    // outside the data guard, where nothing guards the folders outside the task, as the re-review of cc88d93 asked.
+    const { computer, access } = this.#store.getProject(this.#store.projectOf(turn.chatId))
+    const outside = computer ? true : access === 'full' || unguarded ? 'full' : false
+    // The files that set up a shell count without reading them only as they were before the chat began (R5-1).
+    const began = this.#store.getChat(turn.chatId).createdAt
+    const concerns = sinceChat(began, () => concernsOf(command, workspace, folder, 0, outside, shell))
+    if (!concerns.some((concern) => concern.worktree)) return bySeverity(concerns)
+    // The folders of tasks and projects are always asked about, also when they would lose nothing.
+    const kept = [
+      ...(typeof workspace === 'string' ? [workspace] : workspace),
+      ...this.#store.workspacePaths(),
+      ...this.#store.listWorkspaces().flatMap(({ repositories }) => repositories.map(({ path }) => path)),
+      ...this.#store.listProjects().flatMap(({ path, repositories }) => [path, ...repositories]),
+    ]
+    const found = await Promise.all(concerns.map((concern) => worktreeRemoval(concern, kept)))
+    return bySeverity(found.filter((concern) => concern !== null))
   }
 
   /**
@@ -314,7 +338,12 @@ export class Decisions {
   ): Promise<{ ran: 'once' | 'full'; told: string[] } | { refused: string }> {
     const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
     // What else the line does that is asked comes into the same question: one for the line, and nothing hides behind it.
-    const line = this.#judge(turn, command, workspace, undefined, null, 'sh', true)
+    const line = this.#judge(
+      turn,
+      command,
+      await this.#concernsOf(turn, command, workspace, undefined, 'sh', true),
+      null,
+    )
     const also = distinct(line.open.map(({ category, title }) => ({ category, title })))
     const options: DecisionOption[] = [
       { label: PERMISSION.once, description: 'Only this command runs outside the guard, as you.' },
@@ -454,7 +483,8 @@ export class Decisions {
    */
   async #ask(
     turn: Turn,
-    decision: Pick<Decision, 'category' | 'title' | 'detail' | 'about' | 'also'>,
+    decision: Pick<Decision, 'category' | 'title' | 'detail' | 'about' | 'also'> &
+      Partial<Pick<Decision, 'consequence'>>,
     asked: readonly { category: Decision['category']; title: string; rule: string | null }[],
     afterRefusal: string,
     extra: { label: string; description: string; chosen: () => void } | null = null,
@@ -539,7 +569,9 @@ export class Decisions {
 
   #wait(
     turn: Turn,
-    decision: Pick<Decision, 'category'> & Question & Partial<Pick<Decision, 'about' | 'trash' | 'also'>>,
+    decision: Pick<Decision, 'category'> &
+      Question &
+      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'consequence'>>,
     id: string = randomUUID(),
   ): Promise<string> {
     // Only the running turn can wait, as the store keeps it: what a turn waits for is dropped when it ends. A turn that

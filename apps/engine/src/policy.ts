@@ -45,6 +45,16 @@ export interface Concern {
    * asked, as the owner decided on 2026-12-10, but told in the chat with this text, what goes and how to make it again.
    */
   told?: string
+  /**
+   * What the answer brings about, in exact words, where those of its category would be wrong, like what deleting
+   * stashed changes or a worktree loses.
+   */
+  consequence?: string
+  /**
+   * `git worktree remove` of the worktree `target`, from `folder`, which Vecdo looks at before it asks
+   * (`worktree-removal.ts`): one that loses nothing is only told.
+   */
+  worktree?: { folder: string; target: string; force: boolean }
 }
 
 /** Scripts call scripts. Deeper than this is not followed. */
@@ -1273,7 +1283,9 @@ function sameConcern(one: Concern, other: Concern): boolean {
     one.title === other.title &&
     one.rule === other.rule &&
     one.own === other.own &&
-    one.told === other.told
+    one.told === other.told &&
+    one.worktree?.target === other.worktree?.target &&
+    one.worktree?.folder === other.worktree?.folder
   )
 }
 
@@ -5513,9 +5525,21 @@ const git: Rule = (all, start) => {
         ? history('Delete the git history that is needed to undo?')
         : null
     case 'stash':
-      return has('drop', 'clear') ? history('Delete stashed changes?') : null
-    case 'worktree':
-      return has('remove', 'prune') ? history('Delete a worktree?') : null
+      return has('drop', 'clear')
+        ? {
+            ...history('Delete stashed changes?'),
+            consequence: 'The changes in the stash are deleted. Only git itself can find them again, for a while.',
+          }
+        : null
+    case 'worktree': {
+      // prune only forgets worktrees whose folder is gone, and leaves every folder that is there: no data, as the owner
+      // decided on 2026-12-10. A worktree that remove deletes is looked at before the question (`worktree-removal.ts`).
+      const [verb, ...words] = rest
+      if (verb !== 'remove') return null
+      const force = words.some((word) => /^(-f+|--force)$/.test(word))
+      const target = words.find((word) => !word.startsWith('-')) ?? ''
+      return { ...data('Delete a worktree?'), worktree: { folder: at.folder, target, force } }
+    }
   }
   return null
 }
