@@ -1191,7 +1191,7 @@ function readsAllOf(program: string, args: readonly string[], folder: string): b
  * package that it works in, the script, the program of exec, or the command of the package manager itself.
  */
 function concernsOfPackage(program: string, args: string[], at: Place, depth: number): Concern[] {
-  if (args.includes('--dry-run') || args.includes('--help')) return []
+  if (args.includes('--help')) return []
   if (depth > MAX_DEPTH) return [tooDeep(program, args)]
   // The packages of a workspace that it works in, like --filter api, -r or yarn workspaces foreach: the same command
   // in the folder of each, as the re-review of cc88d93 asked, without doubt where Vecdo found the package by its name
@@ -1212,16 +1212,25 @@ function concernsOfPackage(program: string, args: string[], at: Place, depth: nu
     ]
     return all.filter((concern, at) => all.findIndex((other) => sameConcern(other, concern)) === at)
   }
-  const { place, words, name, script, extra, ran, unread } = packageRun(program, args, at)
+  const run = packageRun(program, args, at)
+  const { place, words, name, extra, ran, unread } = run
   const judge = (line: string) =>
     concernsOf(line, place.workspace, place.folder, depth + 1, place.computer, 'sh', place.doubtful === true)
+  // The scripts that it runs before and after, like pretest of npm test or prepare of npm install, as the review of
+  // c8796fd found npm t and npm rum free with a script that pushes (B5); each concern once.
+  const { script, others } = scriptsRun(program, run)
+  const distinct = (concerns: Concern[]) =>
+    concerns.filter((concern, at) => concerns.findIndex((other) => sameConcern(other, concern)) === at)
+  const around = () => others.flatMap(judge)
   // exec, x and dlx run a program, like pnpm exec prisma migrate reset --force or npx -c '…'; after run, a script of
-  // that name, as the re-review of 65dbce5 found npm run x free with rm -rf ~/Documents in it (S-9).
+  // that name, as the re-review of 65dbce5 found npm run x free with rm -rf ~/Documents in it (S-9). yarn and pnpm may
+  // take x or exec for a script of that name, as the review of c8796fd found (B5).
   if (!ran && EXEC_COMMANDS.has(name)) {
     const line = execLine(extra)
-    return line === null ? [] : judge(line)
+    return distinct([...(line === null ? [] : judge(line)), ...(program !== 'npm' && script ? judge(script) : [])])
   }
-  const own = registry(words, place) ?? byName([name], place)
+  // --dry-run publishes nothing, but its scripts still run, like prepack of npm publish --dry-run.
+  const own = args.includes('--dry-run') ? null : (registry(words, place) ?? byName([name], place))
   const owns = (own === null ? [] : Array.isArray(own) ? own : [own]).map((concern) => ({
     ...concern,
     rule: concern.rule ?? [program, ...args].join(' '),
@@ -1233,14 +1242,14 @@ function concernsOfPackage(program: string, args: string[], at: Place, depth: nu
     return [{ ...data(UNREADABLE), rule: [program, ...args].join(' ') }, ...owns]
   // A command of the package manager itself, like publish, whatever scripts its packages have, as the re-review of
   // cc88d93 asked; and the script of its name, which it runs as a hook, like publish after publishing.
-  if (!ran && PACKAGE_COMMANDS.has(name) && !SCRIPT_COMMANDS.has(name)) {
-    return [...owns, ...(script ? judge(script) : [])]
+  if (!ran && PACKAGE_COMMANDS.has(name) && !SCRIPT_COMMANDS.has(PACKAGE_ALIASES[name] ?? name)) {
+    return distinct([...owns, ...(script ? judge(script) : []), ...around()])
   }
   // A script with what comes after its name, as the review of #167 asked, like pnpm db migrate reset --force.
-  if (script) return judge(withExtra(script))
+  if (script) return distinct([...judge(withExtra(script)), ...around()])
   // Without a script of that name, pnpm, yarn and bun run the program of the project, like pnpm prisma migrate reset.
   const binary = program !== 'npm' && !ran && name !== '' ? judge(wordsShown([name, ...extra])) : []
-  return [...binary, ...owns]
+  return distinct([...binary, ...owns, ...around()])
 }
 
 /**
@@ -1257,10 +1266,14 @@ function packageReaches(program: string, args: string[], cwd: string, depth: num
     return (folders.length > 0 ? folders : [cwd]).some((folder) => packageReaches(program, plain, folder, depth + 1))
   }
   const at: Place = { workspace: [cwd], folder: cwd, computer: false, dialect: 'sh' }
-  const { place, script, name, extra, ran, unread } = packageRun(program, args, at)
+  const run = packageRun(program, args, at)
+  const { place, name, extra, ran, unread } = run
   const inner = (line: string | null) =>
     line !== null && line !== '' && reachesOtherComputers(line, place.folder, depth + 1)
-  if (!ran && EXEC_COMMANDS.has(name)) return inner(execLine(extra))
+  // Also the scripts that it runs before and after, see `scriptsRun`.
+  const { script, others } = scriptsRun(program, run)
+  if (others.some(inner)) return true
+  if (!ran && EXEC_COMMANDS.has(name)) return inner(execLine(extra)) || (program !== 'npm' && inner(script))
   if (unread && runsScripts(program, args, at)) return true
   if (script) return inner(extra.length > 0 ? `${script} ${wordsShown(extra)}` : script)
   return program !== 'npm' && !ran && name !== '' && !PACKAGE_COMMANDS.has(name) && inner(wordsShown([name, ...extra]))
@@ -1302,6 +1315,105 @@ function runsScripts(program: string, args: string[], at: Place): boolean {
 
 /** Commands of npm and pnpm that run the script of their name. */
 const SCRIPT_COMMANDS = new Set(['test', 't', 'tst', 'start', 'stop', 'restart'])
+
+/**
+ * Other names of the commands of npm, pnpm, yarn and bun, by the command that they stand for, as the review of c8796fd
+ * found npm t, npm rum deploy and npm it free with a script that pushes (B5).
+ */
+const PACKAGE_ALIASES: Record<string, string> = {
+  t: 'test',
+  tst: 'test',
+  i: 'install',
+  in: 'install',
+  ins: 'install',
+  inst: 'install',
+  insta: 'install',
+  instal: 'install',
+  isnt: 'install',
+  isnta: 'install',
+  isntal: 'install',
+  isntall: 'install',
+  add: 'install',
+  a: 'install',
+  'clean-install': 'ci',
+  ic: 'ci',
+  'install-clean': 'ci',
+  'isntall-clean': 'ci',
+  it: 'install-test',
+  cit: 'install-ci-test',
+  'clean-install-test': 'install-ci-test',
+  sit: 'install-ci-test',
+  rb: 'rebuild',
+  ln: 'link',
+  up: 'update',
+  upgrade: 'update',
+  udpate: 'update',
+  ddp: 'dedupe',
+  un: 'uninstall',
+  unlink: 'uninstall',
+  remove: 'uninstall',
+  rm: 'uninstall',
+  r: 'uninstall',
+}
+
+/** The words of npm that run a script by its name, like npm run-script build or npm rum build. */
+function runsByName(program: string, word: string): boolean {
+  return word === 'run' || word === 'run-script' || (program === 'npm' && (word === 'rum' || word === 'urn'))
+}
+
+/** The scripts of a project that npm, pnpm, yarn and bun run when they install it, or a package into it. */
+const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare']
+
+/**
+ * The scripts of package.json that a command runs besides the one of its name, as the package managers run them, like
+ * pretest and posttest of npm test, or prepare of npm install, which Vecdo read nowhere before: by the command that it
+ * stands for (`PACKAGE_ALIASES`). Each where any of the package managers runs it, as they differ.
+ */
+const LIFECYCLE: Record<string, string[]> = {
+  install: INSTALL_SCRIPTS,
+  ci: INSTALL_SCRIPTS,
+  update: INSTALL_SCRIPTS,
+  uninstall: INSTALL_SCRIPTS,
+  dedupe: INSTALL_SCRIPTS,
+  prune: INSTALL_SCRIPTS,
+  rebuild: INSTALL_SCRIPTS,
+  link: INSTALL_SCRIPTS,
+  deploy: INSTALL_SCRIPTS,
+  import: INSTALL_SCRIPTS,
+  'install-test': [...INSTALL_SCRIPTS, 'pretest', 'test', 'posttest'],
+  'install-ci-test': [...INSTALL_SCRIPTS, 'pretest', 'test', 'posttest'],
+  test: ['pretest', 'test', 'posttest'],
+  start: ['prestart', 'start', 'poststart'],
+  stop: ['prestop', 'stop', 'poststop'],
+  restart: ['prerestart', 'restart', 'postrestart', 'prestop', 'stop', 'poststop', 'prestart', 'start', 'poststart'],
+  pack: ['prepack', 'prepare', 'postpack'],
+  publish: ['prepublishOnly', 'prepack', 'prepare', 'postpack', 'prepublish', 'publish', 'postpublish'],
+  version: ['preversion', 'version', 'postversion'],
+}
+
+/**
+ * The scripts of package.json that a command of a package manager runs, by their names: `main`, whose words get what
+ * comes after its name, and the others before and after it (`LIFECYCLE`), like pretest of npm t, or prebuild and
+ * postbuild of npm run build and of pnpm build. A command of another name, like npm t, also by its own name, in case a
+ * package manager takes it for a script.
+ */
+function scriptsRun(
+  program: string,
+  { name, ran, extra, scripts }: { name: string; ran: boolean; extra: string[]; scripts: Record<string, unknown> },
+): { main: string; script: string | null; others: string[] } {
+  const scriptOf = (key: string) => {
+    const value = Object.hasOwn(scripts, key) ? scripts[key] : null
+    return typeof value === 'string' && value !== '' ? value : null
+  }
+  const command = ran ? '' : (PACKAGE_ALIASES[name] ?? (name === '' && program === 'yarn' ? 'install' : name))
+  const main = SCRIPT_COMMANDS.has(command) ? command : name
+  const script = scriptOf(main) ?? scriptOf(name)
+  // npm audit fix installs too.
+  const lifecycle = command === 'audit' && extra.includes('fix') ? INSTALL_SCRIPTS : LIFECYCLE[command]
+  const around = lifecycle ?? (script !== null ? [`pre${main}`, `post${main}`] : [])
+  const others = [...new Set([...(main !== name ? [name] : []), ...around])].filter((key) => key !== main)
+  return { main, script, others: others.flatMap((key) => scriptOf(key) ?? []) }
+}
 
 /**
  * The line that exec, x or dlx runs, after their own options: the program and its words, like prisma migrate reset of
@@ -1860,6 +1972,8 @@ function packageRun(
   ran: boolean
   /** Its package.json is one that Vecdo cannot read first, which may have any script. */
   unread: boolean
+  /** The scripts of its package.json. */
+  scripts: Record<string, unknown>
 } {
   const folders = FOLDER_OPTIONS
   const packages = ['-F', '--filter', '--workspace', ...(program === 'npm' ? ['-w'] : [])]
@@ -1874,7 +1988,7 @@ function packageRun(
     const arg = args[i] ?? ''
     if (!arg.startsWith('-')) {
       words.push(arg)
-      const before = words.length === 1 && (arg === 'run' || arg === 'run-script')
+      const before = words.length === 1 && runsByName(program, arg)
       const workspace = words[0] === 'workspace' && words.length <= 2
       if (workspace && words.length === 2) {
         filtered = true
@@ -1930,8 +2044,9 @@ function packageRun(
     extra,
     filtered,
     filters,
-    ran: words[0] === 'run' || words[0] === 'run-script',
+    ran: runsByName(program, words[0] ?? ''),
     unread: manifest === null,
+    scripts,
   }
 }
 
@@ -3175,6 +3290,16 @@ function changesFiles(program: string, args: string[]): boolean {
   return /^(unzip|unar|unrar|gunzip|bunzip2|unxz|unzstd|uncompress|cpio|patch|expand-archive|degit|tiged)$/.test(
     program,
   )
+}
+
+/** Whether a command of a package manager changes a package.json itself: pkg set, delete or fix, or set-script. */
+function writesManifest(program: string, args: string[]): boolean {
+  if (!['npm', 'pnpm', 'yarn', 'bun'].includes(program)) return false
+  const verbs = args.filter((arg) => !arg.startsWith('-'))
+  const [first = '', second = '', third = ''] = verbs
+  if (first === 'set-script') return true
+  const [pkg, verb] = program === 'bun' && first === 'pm' ? [second, third] : [first, second]
+  return pkg === 'pkg' && verb !== 'get'
 }
 
 /**
@@ -4727,6 +4852,9 @@ function writeOf(
     if (gitOnlyLooks(args, at)) return undefined
   }
   if (changesFiles(program, args)) return { text: null, append: false }
+  // npm pkg set scripts.test=… and npm set-script write a package.json without naming it, as the review of c8796fd
+  // found npm pkg set … && npm test free (B6): any, as -w and --workspaces choose others.
+  if (basename(path) === 'package.json' && writesManifest(program, args)) return { text: null, append: false }
   if (COPIES.has(program) || DOWNLOADS.test(program)) {
     // Into a folder that holds it, like cp -r /tmp/new/. ./scripts or aws s3 sync s3://… ./scripts.
     const option = args.findIndex((arg) => /^(-t|--target-directory|-destination|--output-dir)$/i.test(arg))
