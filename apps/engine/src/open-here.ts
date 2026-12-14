@@ -13,7 +13,9 @@ import type { Store } from './store.ts'
 // user's own browser, the page in another window. As the owner chose on 2026-12-11 (6a), Vecdo shows what such a command
 // names itself, while its app is open: a file in the chat and its viewer, a page in the browser of the task. The command
 // does not run then. Only what the viewer of the chat shows itself: `open -a Preview report.pdf`, a folder, a program, an
-// archive, a script, another kind of address and anything else run as the agent wrote them.
+// archive, a script, another kind of address and anything else run as the agent wrote them. In the data guard, an agent
+// starts the app that the user asked for by name with run_outside_guard, as `openAlone` in instructions.ts says, like the
+// data guard's own instructions: what another app does is outside the guard, so the user decides.
 //
 // The engine runs outside the data guard, so it never looks at the file that the agent named: the file is copied in the
 // guard, like for show_file, which keeps what is closed to agents out of the chat, also behind a link, a hard link or a

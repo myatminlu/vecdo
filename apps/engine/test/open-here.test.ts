@@ -275,7 +275,7 @@ notOnWindows('a command that opens a file among other things does not run, and s
   mkdirSync(join(workspace.path, 'dist'))
   writeFileSync(join(workspace.path, 'dist', 'report.pdf'), 'a report')
   expect(openAlone('open')).toBe(
-    'Nothing of this command has run: its open would open a file or a page in another app, outside Vecdo. Run it again without that part. Show the user a file with show_file of vecdo, and a page with browser_open, in the browser of this task. A command that is only open with the file or the address itself, written out, is shown in Vecdo too. When the user asked for another app by name, start that app itself, like open -a Preview on macOS.',
+    'Nothing of this command has run: its open would open a file or a page in another app, outside Vecdo. Run it again without that part. Show the user a file with show_file of vecdo, and a page with browser_open, in the browser of this task. A command that is only open with the file or the address itself, written out, is shown in Vecdo too. When the user asked for another app by name, start that app itself, like open -a Preview on macOS, in the data guard with run_outside_guard of vecdo.',
   )
   for (const command of [
     'npm run build && open dist/report.pdf',

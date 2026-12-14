@@ -77,7 +77,7 @@ export const notThere = (program: string, file: string, workspace: string) =>
  * that only the shell can fill in: Vecdo cannot show it then, and it must not open outside Vecdo either.
  */
 export const openAlone = (program: string) =>
-  `Nothing of this command has run: its ${program} would open a file or a page in another app, outside Vecdo. Run it again without that part. Show the user a file with show_file of ${HUB}, and a page with browser_open, in the browser of this task. A command that is only ${program} with the file or the address itself, written out, is shown in Vecdo too. When the user asked for another app by name, start that app itself, like open -a Preview on macOS.`
+  `Nothing of this command has run: its ${program} would open a file or a page in another app, outside Vecdo. Run it again without that part. Show the user a file with show_file of ${HUB}, and a page with browser_open, in the browser of this task. A command that is only ${program} with the file or the address itself, written out, is shown in Vecdo too. When the user asked for another app by name, start that app itself, like open -a Preview on macOS, in the data guard with run_outside_guard of ${HUB}.`
 
 /**
  * What an agent hears that still calls a tool of a server with a browser of its own, like chrome-devtools, while the app
