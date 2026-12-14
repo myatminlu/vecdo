@@ -314,6 +314,11 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
       return inner(scriptFile(rest[0], at) ?? 'unread', 'sh', at.folder)
     }
     if (program === 'osascript') return true
+    // What options of a program and other tools run, like tar -I …, find -exec …, watchexec … or su -c …, as the review
+    // of c8796fd found (B9).
+    const code = codeLines(program, rest, fedByInput(call))
+    const lines = [...commandsOfOptions(program, rest), ...findCommands(program, rest), ...toolLines(program, rest)]
+    if (code.unread || [...lines, ...code.lines].some((line) => inner(line))) return true
     // What comes through a pipe cannot be read here, like '…' | Invoke-Expression or … | powershell -Command -.
     if (program === 'invoke-expression' || program === 'iex') {
       return rest.length === 0 && call.piped === true ? true : inner(rest.join(' ') || call.stdin, 'powershell')
@@ -1029,6 +1034,8 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
   const ofCommands = [
     ...commandsOfOptions(program, isTar(program) ? withTarOptions(args, withoutWrappers(words).env, at) : args),
     ...findCommands(program, args),
+    ...toolLines(program, args),
+    ...codeLines(program, args, fedByInput(call)).lines,
     ...(isGit ? gitCommands(args, at, withoutWrappers(words).env) : []),
   ].flatMap((line) => script(line, 'sh'))
   if (isGit && changesWhatGitRuns(call, at)) ofCommands.push({ ...data(CHANGED_GIT), rule: wordsShown(words) })
@@ -3507,6 +3514,291 @@ function commandsOfOptions(program: string, args: string[]): string[] {
     })
   }
   return commands
+}
+
+/**
+ * Programs that run a program or a line of their words, as the review of c8796fd found watchexec, entr, tmux and more
+ * free with a push in them (B9): the options whose value is a line of sh, like -c of su or --exec of nodemon, and how the
+ * rest of their words runs. `program`: a program with its words from one of them on, like chroot /srv git push or
+ * taskset 1 git push; `line`: those words joined into a line of sh, like watch -n 1 'git push' or entr -s '…'; `each`:
+ * each a line of its own, like the commands of hyperfine.
+ */
+const RUNS_WORDS: Record<string, { lines?: string[]; rest?: 'program' | 'line' | 'each' }> = {
+  rg: { lines: ['--pre'] },
+  nodemon: { lines: ['-x', '--exec'] },
+  zip: { lines: ['-TT', '--unzip-command'] },
+  hyperfine: {
+    lines: ['-s', '--setup', '-p', '--prepare', '-c', '--cleanup', '--conclude', '--reference'],
+    rest: 'each',
+  },
+  watchexec: { lines: ['--shell'], rest: 'line' },
+  entr: { rest: 'line' },
+  watch: { rest: 'line' },
+  screen: { rest: 'line' },
+  script: { lines: ['-c', '--command'], rest: 'line' },
+  tmux: { lines: ['-c'], rest: 'line' },
+  parallel: { rest: 'line' },
+  sem: { rest: 'line' },
+  su: { lines: ['-c', '--command', '--session-command'] },
+  runuser: { lines: ['-c', '--command', '--session-command'], rest: 'program' },
+  sg: { lines: ['-c'], rest: 'line' },
+  expect: { lines: ['-c'] },
+  ...Object.fromEntries(
+    `xvfb-run pkexec firejail chroot nsenter unshare systemd-run taskset chrt numactl prlimit setpriv strace ltrace
+    valgrind rlwrap proxychains proxychains4 torsocks tsocks fakeroot faketime dbus-run-session ssh-agent catchsegv
+    gdb lldb perf trickle cpulimit chpst setsid-wrapper retry`
+      .split(/\s+/)
+      .map((program) => [program, { rest: 'program' as const }]),
+  ),
+}
+
+/** The keys that tmux send-keys types besides text, like Enter: no words of a line. */
+const TMUX_KEYS = /^(Enter|C-m|C-j|KPEnter|Escape|Tab|Space|BSpace|C-[a-z])$/
+
+/** At most so many words where what a program of `RUNS_WORDS` runs may start: past them, one that Vecdo cannot read. */
+const MAX_STARTS = 8
+
+/**
+ * The lines that a program of `RUNS_WORDS`, or fd -x and -X, runs, each a line of sh: '$TOOL', which Vecdo cannot read,
+ * for one that it cannot tell, like past `MAX_STARTS` words.
+ */
+function toolLines(program: string, args: string[]): string[] {
+  if (program === 'fd' || program === 'fdfind') return fdLines(args)
+  const tool = RUNS_WORDS[program]
+  if (!tool) return []
+  const lines: string[] = []
+  const valued = tool.lines ?? []
+  // The words, up to ::: of parallel, whose values are its arguments, and the values of the options of lines.
+  const words: string[] = []
+  for (let n = 0; n < args.length; n++) {
+    const arg = args[n] ?? ''
+    if (arg === ':::' || arg === '::::' || arg === ':::+' || arg === '::::+') break
+    const long = valued.find((option) => option.startsWith('--') && arg.startsWith(`${option}=`))
+    if (long) {
+      lines.push(arg.slice(long.length + 1))
+      continue
+    }
+    if (valued.includes(arg)) {
+      lines.push(args[++n] ?? '')
+      continue
+    }
+    // Like -cLINE of su, or -x'…' of nodemon.
+    const short = valued.find((option) => /^-[a-zA-Z]$/.test(option) && arg.startsWith(option) && arg.length > 2)
+    if (short && !arg.startsWith('--')) {
+      lines.push(arg.slice(2))
+      continue
+    }
+    words.push(arg)
+  }
+  // tmux runs commands one after the other, after ; words, and send-keys types its words.
+  const segments = program === 'tmux' ? splitWords(words, ';') : [words]
+  for (const segment of segments) {
+    const own = program === 'tmux' ? segment.filter((word) => !TMUX_KEYS.test(word)) : segment
+    if (tool.rest === 'each') {
+      lines.push(...own.filter((word) => !word.startsWith('-')))
+      continue
+    }
+    if (tool.rest === undefined) continue
+    // From each word that is no option on: the one where the program or line starts is among them.
+    const starts = own.flatMap((word, n) => (word.startsWith('-') ? [] : [n]))
+    for (const start of starts.slice(0, MAX_STARTS)) {
+      const rest = own.slice(start)
+      lines.push(tool.rest === 'line' ? rest.join(' ') : wordsShown(rest))
+    }
+    if (starts.length > MAX_STARTS) lines.push('$TOOL')
+  }
+  return lines.filter((line) => line.trim() !== '')
+}
+
+/** Whether a call gets input, through a pipe, from a file or as text, like the commands of ex < x.vim. */
+function fedByInput(call: Call): boolean {
+  return call.piped === true || call.stdin !== '' || (call.inputs?.length ?? 0) > 0
+}
+
+/** The editors of the vi family, which run what their ex commands say, like vim -c '!…'. */
+const VI = /^(vim|vi|nvim|ex|view|gvim|mvim|vimdiff|rvim|rview|evim|nvi|vile|elvis)$/
+const AWK = /^(awk|gawk|mawk|nawk|busybox-awk)$/
+
+/**
+ * The lines that code given to vi, sed and awk runs, as the review of c8796fd found vim -es -c '!…', sed '1e …' and
+ * awk 'BEGIN{system("…")}' free, also for reviewers (B9): the text after ! of an ex command, of e of sed or of a
+ * substitution with e, and the strings of awk where it runs commands, with $CODE for what Vecdo cannot tell. `unread`:
+ * the code may run commands that Vecdo cannot read, like a script of -S or -f, or input of ex: refused for reviewers,
+ * like python -c.
+ */
+function codeLines(program: string, args: string[], fed: boolean): { lines: string[]; unread: boolean } {
+  const lines: string[] = []
+  if (VI.test(program)) {
+    const commands: string[] = []
+    let unread = false
+    for (let n = 0; n < args.length; n++) {
+      const arg = args[n] ?? ''
+      if (arg === '-c' || arg === '--cmd') commands.push(args[++n] ?? '')
+      else if (/^\+./.test(arg)) commands.push(arg.slice(1))
+      else if (/^-[Ssu]$/.test(arg)) {
+        unread = true
+        n++
+      } else if (/^-[a-zA-Z]*[es]/.test(arg) && !arg.startsWith('--') && fed) unread = true
+    }
+    if (program === 'ex' && fed) unread = true
+    for (const command of commands) {
+      // !…, :!…, r !…, w !…, silent !… and a range with !, not :q! or :set nu!.
+      const bang = /(?:^|[|:\s%.,\d$]|\br(?:ead)?|\bw(?:rite)?)!(.+)$/s.exec(command)
+      if (bang?.[1]?.trim()) lines.push(bang[1])
+      if (
+        /\b(system|systemlist|job_start|jobstart|termopen|term_start|terminal|ter|py\w*|lua\w*|perl\w*|ruby\w*|tcl\w*|mz\w*|so|source|ru|runtime|exe|execute|call|norm|normal)\b/.test(
+          command,
+        )
+      ) {
+        unread = true
+        // Its strings, as for awk, like system("…").
+        for (const [, , text = ''] of command.matchAll(/(["'])((?:\\.|(?!\1).)*)\1/g)) if (text.trim()) lines.push(text)
+      }
+    }
+    return { lines, unread }
+  }
+  if (program === 'sed' || program === 'gsed') {
+    // The scripts of -e and -f, or else any word that is no option: the script is one of them, as -i of macOS takes a
+    // word of its own.
+    const given: string[] = []
+    const loose: string[] = []
+    let unread = false
+    for (let n = 0; n < args.length; n++) {
+      const arg = args[n] ?? ''
+      const [option = '', joined] = arg.split(/=(.*)/s, 2)
+      if (option === '--expression') given.push(joined ?? args[++n] ?? '')
+      else if (option === '--file') {
+        unread = true
+        if (joined === undefined) n++
+      } else if (option === '--line-length') {
+        if (joined === undefined) n++
+      } else if (/^-[a-zA-Z]/.test(arg) && !arg.startsWith('--')) {
+        for (let index = 1; index < arg.length; index++) {
+          const letter = arg[index] ?? ''
+          if (!'efl'.includes(letter)) continue
+          const value = arg.length > index + 1 ? arg.slice(index + 1) : args[++n]
+          if (letter === 'e') given.push(value ?? '')
+          if (letter === 'f') unread = true
+          break
+        }
+      } else if (!arg.startsWith('-')) loose.push(arg)
+    }
+    const scripts = given.length > 0 || unread ? given : loose
+    for (const script of scripts) {
+      // e of GNU sed, with a command or the text of the line, and the e flag of s, which runs the text after it.
+      const address = String.raw`(?:\d+|\$|\/(?:\\.|[^/])*\/)`
+      for (const [, command = ''] of script.matchAll(
+        new RegExp(
+          String.raw`(?:^|[;\n{}])\s*(?:${address}(?:\s*,\s*${address})?)?\s*!?\s*e(?:[ \t]+([^;\n}]*))?(?=$|[;\n}])`,
+          'g',
+        ),
+      )) {
+        lines.push(command.trim() === '' ? '$CODE' : command)
+      }
+      for (const [, , , replacement = '', flags = ''] of script.matchAll(
+        /(?:^|[;\n{}\s\d$/])s([^\s\\\n])((?:\\.|(?!\1)[^\n])*)\1((?:\\.|(?!\1)[^\n])*)\1([a-zA-Z0-9]*)/g,
+      )) {
+        if (flags.includes('e')) lines.push(replacement.replace(/&|\\\d/g, '$CODE'))
+      }
+    }
+    return { lines, unread: unread || lines.some((line) => line.includes('$CODE')) }
+  }
+  if (AWK.test(program)) {
+    let code: string | undefined
+    let unread = false
+    for (let n = 0; n < args.length; n++) {
+      const arg = args[n] ?? ''
+      const [option = '', joined] = arg.split(/=(.*)/s, 2)
+      if (/^(-f|-E|--file|--exec|-i|--include|-l|--load)$/.test(option)) {
+        unread = true
+        if (joined === undefined) n++
+      } else if (option === '-e' || option === '--source') {
+        code = `${code ?? ''}\n${joined ?? args[++n] ?? ''}`
+      } else if (/^(-F|-v|--field-separator|--assign)$/.test(option)) {
+        if (joined === undefined) n++
+      } else if (/^-[Fv]./.test(arg)) {
+        // -F, and -vname=value
+      } else if (!arg.startsWith('-') && code === undefined && !unread) code = arg
+      else if (arg === '--') continue
+    }
+    if (code === undefined) return { lines, unread }
+    // Without its strings and regular expressions, whether it runs commands: system(), or a pipe into or out of one.
+    const bare = code.replace(/"(?:\\.|[^"\\])*"/g, '""').replace(/\/(?:\\.|[^/\\\n])+\//g, '//')
+    if (!/\bsystem\s*\(|\|(?!\|)/.test(bare.replace(/\|\|/g, ''))) return { lines, unread }
+    // Its strings, as lines of their own: the commands are among them, with $CODE for what joins them.
+    // A string that ends in a space is joined to more, like "rm " $1.
+    for (const [, text = ''] of code.matchAll(/"((?:\\.|[^"\\])*)"/g)) {
+      const line = text.replace(/\\(.)/g, '$1')
+      if (line.trim() !== '') lines.push(line, ...(/\s$/.test(line) ? [`${line}$CODE`] : []))
+    }
+    // Only strings as commands, like print | "sort -n" or "date" | getline, which the lines judge; else what runs may be
+    // any, like system($0).
+    const pipes = [...bare.matchAll(/\|&?/g)].map(({ index = 0 }) => index)
+    const literal =
+      !/\bsystem\s*\((?!\s*""\s*\))/.test(bare) &&
+      pipes.every((at) => /""\s*$/.test(bare.slice(0, at)) || /^\|&?\s*""/.test(bare.slice(at)))
+    return { lines: lines.length > 0 ? lines : ['$CODE'], unread: unread || !literal }
+  }
+  return { lines, unread: false }
+}
+
+/** Words split at each word that is `by`, like the ; of tmux. */
+function splitWords(words: string[], by: string): string[][] {
+  const parts: string[][] = [[]]
+  for (const word of words) {
+    if (word === by) parts.push([])
+    else parts.at(-1)?.push(word)
+  }
+  return parts
+}
+
+/** The options of fd that take a value. */
+const FD_VALUED = new Set(
+  `-e --extension -t --type -E --exclude -d --max-depth --min-depth --exact-depth -S --size --changed-within
+  --changed-before --change-newer-than --change-older-than -o --owner --base-directory --search-path
+  --path-separator -j --threads --max-results --color -c --ignore-file --format --batch-size --and`.split(/\s+/),
+)
+
+/**
+ * What fd -x and -X run for the files that they find, with the folders that fd looks in for {} and the like, as for
+ * find -exec (`findCommands`), as the review of c8796fd found fd . ~/Documents -X rm -rf free with Full access (B9).
+ */
+function fdLines(args: string[]): string[] {
+  const exec = args.findIndex((arg) => /^(-x|--exec|-X|--exec-batch)(=|$)/.test(arg))
+  if (exec < 0) return []
+  const roots: string[] = []
+  const positional: string[] = []
+  for (let n = 0; n < exec; n++) {
+    const arg = args[n] ?? ''
+    const [option = '', joined] = arg.split(/=(.*)/s, 2)
+    if (option === '--search-path' || option === '--base-directory') {
+      roots.push(joined ?? args[++n] ?? '')
+      continue
+    }
+    if (FD_VALUED.has(option)) {
+      if (joined === undefined) n++
+      continue
+    }
+    if (!arg.startsWith('-')) positional.push(arg)
+  }
+  // The pattern first, then the folders.
+  roots.push(...positional.slice(1))
+  if (roots.length === 0) roots.push('.')
+  const first = args[exec] ?? ''
+  const joined = first.includes('=') ? [first.slice(first.indexOf('=') + 1)] : []
+  const rest = args.slice(exec + 1)
+  const end = rest.indexOf(';')
+  const words = [...joined, ...(end < 0 ? rest : rest.slice(0, end))]
+  if (words.length === 0) return []
+  const placeholder = /\{(\/\/|\/\.|\/|\.)?\}/
+  const named = words.some((word) => placeholder.test(word))
+    ? words.flatMap((word) =>
+        new RegExp(`^${placeholder.source}$`).test(word)
+          ? roots
+          : [word.replace(new RegExp(placeholder.source, 'g'), roots[0] ?? '.')],
+      )
+    : [...words, ...roots]
+  return [wordsShown(named)]
 }
 
 /**

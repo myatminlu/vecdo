@@ -193,3 +193,87 @@ test('B4: >&, >! and >>& write a file, and pax, jar, GNU tar by its names, TAR_O
     work,
   )
 })
+
+test('B9: what tools run, like fd -x, watchexec, entr, tmux, su -c, the ! of vim, e of sed and system() of awk', () => {
+  const work = temporaryFolder()
+  write(work, { 'evil.sh': `${PUSHING}\n`, 'x.txt': 'a\n' })
+  asks(
+    [
+      `fd . -x ${PUSHING}`,
+      'rg --pre ./evil.sh x .',
+      'rg --pre=./evil.sh x .',
+      `watchexec -- ${PUSHING}`,
+      `watchexec -e ts '${PUSHING}'`,
+      `nodemon --exec '${PUSHING}'`,
+      `nodemon -x '${PUSHING}' src/index.ts`,
+      `ls | entr -s '${PUSHING}'`,
+      `ls | entr ${PUSHING}`,
+      `zip -T -TT '${PUSHING}' x.zip x.txt`,
+      `tmux new -d '${PUSHING}'`,
+      `tmux new-session -d -s dev '${PUSHING}'`,
+      `tmux send-keys -t dev '${PUSHING}' Enter`,
+      `tmux -c '${PUSHING}'`,
+      `script -qc '${PUSHING}' /dev/null`,
+      `script -q /dev/null ${PUSHING}`,
+      `su -c '${PUSHING}'`,
+      `su root -c '${PUSHING}'`,
+      `runuser -u me -- ${PUSHING}`,
+      `watch -n 1 '${PUSHING}'`,
+      `watch -n 1 ${PUSHING}`,
+      "parallel 'git push --force origin {}' ::: main",
+      `xvfb-run ${PUSHING}`,
+      `hyperfine '${PUSHING}'`,
+      `hyperfine --runs 3 --prepare '${PUSHING}' 'npm test'`,
+      `chroot /srv ${PUSHING}`,
+      `taskset 1 ${PUSHING}`,
+      `screen -dmS x ${PUSHING}`,
+      `vim -es -c '!${PUSHING}' -c q`,
+      `vim -c ':!${PUSHING}'`,
+      `vim '+r !${PUSHING}' x.txt`,
+      `vim -c 'call system("${PUSHING}")' -c q`,
+      `sed -n '1e ${PUSHING}' x.txt`,
+      `sed 's/.*/${PUSHING}/e' x.txt`,
+      `sed -i '' '1e ${PUSHING}' x.txt`,
+      `awk 'BEGIN{system("${PUSHING}")}'`,
+      `awk '{ print | "${PUSHING}" }' x.txt`,
+      `awk 'BEGIN { "${PUSHING}" | getline x }'`,
+    ],
+    work,
+    PUSH,
+  )
+  // With Full access, what fd deletes in the folders that it looks in.
+  for (const line of ['fd . ~/Documents -X rm -rf', 'fd . ~/Documents -x rm', 'fd -e pdf . ~/Documents -x rm {}'])
+    expect(titles(line, work, 'full'), line).toContain('Delete files?')
+  // A reviewer runs no code that Vecdo cannot read, also where it reads the rest.
+  for (const line of [
+    'awk \'{ system("rm " $1) }\' x.txt',
+    'awk -f prog.awk x.txt',
+    'sed -f script.sed x.txt',
+    "echo '!ls' | ex",
+    'ex -s x.txt < cmds.vim',
+  ])
+    expect(forReadOnlyTurns(line, work), line).toBe(false)
+  const plain = [
+    'fd -e ts',
+    'fd -e ts -x wc -l',
+    'rg -n TODO src',
+    'nodemon src/index.ts',
+    'tmux new -s dev',
+    'tmux attach -t dev',
+    'watch -n 5 git status',
+    'strace -f -e trace=file ls',
+    "vim -c 'wq!' x.txt",
+    "vim -c ':set nu!' x.txt",
+    'vim +10 x.txt',
+    "sed -i 's/foo/bar/g' x.txt",
+    "sed -n '/start/,/end/p' x.txt",
+    "sed '1d;$d' x.txt",
+    "sed -E 's/(a|b)/x/g' x.txt",
+    "awk '{print $1}' x.txt",
+    "awk -F, '/a|b/ {print $2}' x.txt",
+    "awk '$1 > 3 || $2 < 1 {print}' x.txt",
+    'awk \'{print | "sort -n"}\' x.txt',
+  ]
+  free(plain, work)
+  for (const line of plain) expect(forReadOnlyTurns(line, work), line).toBe(true)
+})
