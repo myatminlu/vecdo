@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { type Concern, concernsOf, forReadOnlyTurns, type Outside } from '../src/policy.ts'
+import { callsIn } from '../src/shell.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 // "freedom fixes 3": what the review of c8796fd and the re-checks of #233 left, the holes first (B2–B9, S5, S6 and the
@@ -535,4 +536,54 @@ test('S6: a script-shell of .npmrc runs every script of npm and pnpm', () => {
   write(work, { '.npmrc': 'script-shell=/bin/bash\n' })
   free(['npm test'], work)
   asks(['npm_config_script_shell=./evil.sh npm test'], work, UNREADABLE)
+})
+
+test('a variable before letters after quotes ends there, like "$f"test, and $\'…\' and $"…" are read', () => {
+  const work = temporaryFolder()
+  write(work, { 'scripts/test.sh': 'echo t\n', 'payload.sh': `${PUSHING}\n` })
+  // With f unset or empty, scripts/"$f"test.sh is scripts/test.sh, as the shell ends the name f at the quote.
+  asks(
+    [
+      `echo '${PUSHING}' > scripts/"$f"test.sh; sh scripts/test.sh`,
+      `f=; echo '${PUSHING}' > scripts/"$f"test.sh; sh scripts/test.sh`,
+      `echo '${PUSHING}' > scripts/$f'test.sh'; sh scripts/test.sh`,
+      `echo '${PUSHING}' > scripts/$f\\test.sh; sh scripts/test.sh`,
+      `echo '${PUSHING}' > scripts/"$f""test.sh"; sh scripts/test.sh`,
+      `echo '${PUSHING}' > scripts/"$f"test.sh; for f in a; do :; done; sh scripts/test.sh`,
+    ],
+    work,
+    UNREADABLE,
+  )
+  asks(
+    [
+      `echo '${PUSHING}' > $'scripts/test.sh'; sh scripts/test.sh`,
+      `echo '${PUSHING}' > scripts/$'\\x74'est.sh; sh scripts/test.sh`,
+      `echo '${PUSHING}' > scripts/$'\\164'est.sh; sh scripts/test.sh`,
+      `echo '${PUSHING}' > scripts/$'\\u0074'est.sh; sh scripts/test.sh`,
+      `echo '${PUSHING}' > $"scripts/test.sh"; sh scripts/test.sh`,
+    ],
+    work,
+    PUSH,
+  )
+  asks([`echo '${PUSHING}' > scripts/$'\\cT'est.sh; sh scripts/test.sh`], work, UNREADABLE)
+  free(
+    [
+      `IFS=$'\\n'; for f in $(git ls-files '*.ts'); do echo "$f"; done`,
+      `grep -rn $'\\t' src | head -5`,
+      `echo '${PUSHING}' > scripts/"$f"x.sh; sh scripts/test.sh`,
+      `echo $$'x' > /dev/null; sh scripts/test.sh`,
+    ],
+    work,
+  )
+})
+
+test("the reader of sh keeps where a name ends at quotes, and the text of $'…'", () => {
+  const words = (text: string) => callsIn(text).map((call) => call.words)
+  expect(words(`cat a/"$f"b $f'c' $f\\d "$f""e" "$f"/g "$f".h $f$'i'`)).toEqual([
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: variables of the shell, which stay
+    ['cat', 'a/${f}b', '${f}c', '${f}d', '${f}e', '$f/g', '$f.h', '${f}i'],
+  ])
+  expect(words(`echo $'a\\tb' $'\\x74\\101\\u00e9\\'' $"x" $$'y' $'\\cA' $'a\\0b'`)).toEqual([
+    ['echo', 'a\tb', "tAé'", 'x', '$$y', '$()', '$()'],
+  ])
 })
