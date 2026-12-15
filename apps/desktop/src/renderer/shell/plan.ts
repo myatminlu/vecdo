@@ -34,6 +34,7 @@ export type Route =
 
 /** A new conversation in a tab, not sent yet, so only the app knows it. Its id stands among the ids of the tasks. */
 export interface DraftTab {
+  storageKey?: string
   id: string
   projectId: string
 }

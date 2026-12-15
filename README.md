@@ -92,6 +92,12 @@ A task that works or waits for you is not archived or deleted: stop it first.
 
 ## Updates
 
+On first launch, Vecdo checks this computer and installs missing Claude Code, Codex and Antigravity CLIs with their
+official installers. Sign in to the agents you want to use. **Accounts** and **Settings › Accounts** show each CLI's
+version with **Install** or **Update** where Vecdo can manage it. Vecdo updates supported native installs while idle
+and refreshes the accounts' model lists afterwards. Turn this off under **Settings › Accounts › Automatic CLI
+updates**. For Homebrew, npm and custom paths, use the installer or package manager that owns the binary.
+
 The app updates itself from the releases of Vecdo on GitHub. It looks for a new version when it starts and every four hours, downloads it in the background, mostly only what changed since your version, and installs it only when it is the file of the release and signed by the same developer. Then "Vecdo 0.2.0 is ready" with **Restart** shows above Settings in the sidebar. Restart stops the engine and starts the new version; when tasks work, it asks first, and can wait until they are done. Tasks that a restart stopped go on by themselves, unless "Go on after a restart" is off. Quitting Vecdo installs the update too. **Settings › General › Updates** shows the version, looks at once with **Check now**, and turns **Update by itself** off: then Vecdo asks GitHub nothing until you check. It updates itself only from the Applications folder, and offers to move itself there.
 
 ## Checks
@@ -213,11 +219,20 @@ vecdo mcp                                                    # all servers and t
 
 The engine connects to them and is itself the only MCP server the agents get, called `vecdo`. So every account uses the same login, which is kept in the keychain. The servers in the settings of a CLI are left out. Every tool asks you first, because a server could say of any tool that it only reads. After `vecdo mcp trust`, the switch in Settings, or the answer "Trust" to the first such question, the tools that the server marks as only reading or not destroying anything run without asking. "Allow for this task" stops asking for that tool. A program runs in the data guard, like the agents: it may change files only in a folder of its own, in caches and temporary folders, and in the folders you give it. chrome-devtools-mcp gets `--isolated`, a profile of Chrome of its own that goes when its Chrome ends, so that it never meets another copy of it on this computer; give it `--user-data-dir`, `--no-isolated`, a running Chrome with `--browser-url`, or `"isolated": false` in its own config file to keep sign-ins there instead. The engine adds a tool of its own: `search_history` finds what was asked, answered and decided in all tasks of the project.
 
+## Drafts and file previews
+
+Vecdo remembers the account, model and effort of each unsent draft on this computer. The first account can use the
+existing CLI login. Additional accounts sign in separately. You can rename a login later in Accounts.
+
+Open a file in a chat or in Files to preview it beside the chat. HTML runs in an isolated frame with embedded assets
+only. Markdown, CSV, TSV and JSON have a formatted view and a Code button. The panel also shows images, PDF, audio
+and video. Workspace previews are limited to 20 MB. Changes still opens the diff.
+
 ## The browser
 
-The panel of a task has a browser (⇧⌘B) for its app or any page of the web. Each task has its own page, and all of them share one store of sign-ins, apart from your own browsers and kept when Vecdo quits. **Clear browsing data** in its ··· menu forgets them.
+The panel of a task has a browser (⇧⌘B) for its app or any page of the web. Use + inside Browser to open more tabs. The first tab stays with the agent. Extra tabs stay open when you switch tasks and close with the Browser tool. All tabs share one store of sign-ins, apart from your own browsers and kept when Vecdo quits. **Clear browsing data** in its ··· menu forgets them.
 
-Agents use the same page through tools of `vecdo`: they open an address, read the page with its buttons, links and fields, click, type, press keys, scroll, read the console and the requests that failed, run JavaScript and take screenshots, which they can show you in the chat. It is the browser for checking their work, also where a skill says another. They work in it also while the panel shows something else, at the size of a laptop screen: the panel stays as you left it, and its tab Browser gets a dot until you look at it there, when the page takes the size of the panel. Pages on this computer, like `localhost:3000`, need no permission. Any other site is asked once: for this message, for the task, or always in the project. Agents never type a password, a code or the number of a card: they ask you to do that yourself in the browser. The browser lives in the app, so with only the terminal open the tools say so, and agents use a browser of their own.
+Agents use the first tab through tools of `vecdo`: they open an address, read the page with its buttons, links and fields, click, type, press keys, scroll, read the console and the requests that failed, run JavaScript and take screenshots, which they can show you in the chat. It is the browser for checking their work, also where a skill says another. They work in it also while the panel shows something else, at the size of a laptop screen: the panel stays as you left it, and its tab Browser gets a dot until you look at it there, when the page takes the size of the panel. Pages on this computer, like `localhost:3000`, need no permission. Any other site is asked once: for this message, for the task, or always in the project. Agents never type a password, a code or the number of a card: they ask you to do that yourself in the browser. The browser lives in the app, so with only the terminal open the tools say so, and agents use a browser of their own.
 
 On a Mac, **Bring in sign-ins from your browser** in the ··· menu opens the sites you are signed in to in Chrome, Brave, Edge, Arc, Vivaldi or Chromium in the browser of Vecdo too, so that you and the agents do not sign in again. The browser offers it as **Stay signed in to your sites** until you choose **Not now** or bring sign-ins in. You choose the profile and the sites: all are ticked but email, passwords, sign-in and money, which you tick yourself or with **Select all**, and Claude, ChatGPT and Google never come along, because Vecdo never reads or stores their sign-ins. macOS then asks whether Vecdo may use the key of that browser's cookies; choose Allow. The cookies go straight into the browser of Vecdo and last a month at most. Vecdo keeps only which sites came in, and **Sign-ins brought in** takes a site out again. Windows and Linux come later.
 

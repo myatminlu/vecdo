@@ -1,16 +1,24 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, rmSync } from 'node:fs'
-import { delimiter, dirname, join } from 'node:path'
-import { AGENT_NAMES, type Params, RequestError, type Result } from '@vecdo/protocol'
+import { homedir } from 'node:os'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { AGENT_NAMES, FAMILY_NAMES, type Family, type Params, RequestError, type Result } from '@vecdo/protocol'
+import { cleanEnv } from './agent-process.ts'
 import { findPrograms } from './guard.ts'
 import { createOwn, makeOwnFolder } from './own-files.ts'
-import { findOnPath, foundProgram, isWindows, killTree, windowsPowerShell } from './platform.ts'
+import {
+  findOnPath,
+  foundProgram,
+  isWindows,
+  killTree,
+  realPath,
+  systemProgram,
+  windowsPowerShell,
+} from './platform.ts'
 import { spawn } from './processes.ts'
 import type { Adapters } from './runner.ts'
 
-// Installing what Vecdo needs, when the user clicks Install on the first launch, as the owner chose on 2026-12-10: the
-// CLIs with the installers of their makers, and on Windows, which has no git of its own, Git for Windows with winget.
-// Signing in stays in each CLI.
+// The native CLIs come from their makers. Git for Windows still uses winget and may need an interactive prompt.
 
 /** What an installer printed last, enough to see why it failed. */
 const OUTPUT_LENGTH = 4_000
@@ -34,17 +42,24 @@ const SCRIPTS = 'installers'
 const NO_SCRIPTS = /about_Execution_Policies/i
 
 type What = Params<'agent.install'>['what']
+export type CliFamily = Exclude<What, 'git'>
+export const CLI_FAMILIES = ['claude', 'codex', 'antigravity'] as const satisfies CliFamily[]
 
 export interface Installing {
   adapters: Adapters
   /** Vecdo's data folder, where the scripts of the installers are kept to run. */
   dataDir: string
   /** The command line that runs a script: Windows PowerShell by default. Tests give their own. */
-  shell?: (file: string) => string[]
+  scriptCommand?: (file: string) => string[]
   /** How a script is got: `fetch` by default. Tests give their own. */
   get?: typeof fetch
   /** How long getting a script may take, in all. */
   fetchMs?: number
+  signal?: AbortSignal
+  /** Recheck that the engine and the chosen CLI are still idle just before starting a maintenance command. */
+  beforeChange?: () => void
+  /** Refresh the program and its accounts before allowing new turns to use it. */
+  afterChange?: (family: CliFamily) => Promise<Result<'agent.install'> | undefined>
 }
 
 /** Where Git for Windows puts git.exe for everybody, or for this user. */
@@ -71,25 +86,62 @@ export function findGit(): Result<'git.find'> {
 }
 
 /** The installers that run, so that a second click or a repeated request waits for the same one. */
-const running = new Map<What, Promise<Result<'agent.install'>>>()
+const running = new Map<string, { update: boolean; work: Promise<Result<'agent.install'>> }>()
+const slot = (dataDir: string, what: What) => join(realPath(dataDir), what)
 
 /** Runs the installer, and says whether it worked, with the end of what it printed. */
-export function install({ what }: Params<'agent.install'>, installing: Installing): Promise<Result<'agent.install'>> {
-  const already = running.get(what)
-  if (already) return already
-  const started = (what === 'git' ? installGit() : installCli(what, installing)).finally(() => running.delete(what))
-  running.set(what, started)
-  return started
+export function install(
+  { what, update = false }: Params<'agent.install'>,
+  installing: Installing,
+): Promise<Result<'agent.install'>> {
+  const key = slot(installing.dataDir, what)
+  const already = running.get(key)
+  if (already) return already.work
+  const work = (what === 'git' ? installGit(installing.signal) : installCli(what, update, installing))
+    .then(async (result) => {
+      if (!result.ok || what === 'git' || installing.signal?.aborted) return result
+      return (await installing.afterChange?.(what)) ?? result
+    })
+    .finally(() => running.delete(key))
+  running.set(key, { update, work })
+  return work
 }
 
-async function installGit(): Promise<Result<'agent.install'>> {
+export function cliMaintenance(dataDir: string, family: CliFamily): 'install' | 'update' | undefined {
+  const work = running.get(slot(dataDir, family))
+  return work && (work.update ? 'update' : 'install')
+}
+
+export function ensureCliReady(dataDir: string, family: Family): void {
+  if (family === 'echo') return
+  const maintenance = cliMaintenance(dataDir, family)
+  if (maintenance) {
+    const doing = maintenance === 'update' ? 'updating' : 'installing'
+    throw new RequestError('busy', `Vecdo is ${doing} ${FAMILY_NAMES[family]}. Try again in a moment.`)
+  }
+}
+
+export function canUpdateCli(adapters: Adapters, family: CliFamily, path: string): boolean {
+  try {
+    return adapters[family].canUpdateCli?.(path) === true
+  } catch {
+    return false // the binary was moved between detection and resolving its native path
+  }
+}
+
+async function installGit(signal?: AbortSignal): Promise<Result<'agent.install'>> {
   // winget as it was found when the engine started, never by its name (`findPrograms`).
   const winget = isWindows ? foundProgram('winget') : null
   if (!winget) throw new RequestError('invalid', 'Vecdo cannot install git on this computer. Its own page says how.')
-  const result = await run([
-    ...[winget, 'install', '--id', 'Git.Git', '--exact', '--source', 'winget'],
-    ...['--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'],
-  ])
+  const result = await run(
+    [
+      ...[winget, 'install', '--id', 'Git.Git', '--exact', '--source', 'winget'],
+      ...['--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'],
+    ],
+    homedir(),
+    installerEnv(),
+    signal,
+  )
   findGit()
   return result
 }
@@ -101,18 +153,35 @@ async function installGit(): Promise<Result<'agent.install'>> {
  * antivirus programs stop that as software that hijacks an app, like McAfee on the computer of a tester on 2026-12-12.
  */
 async function installCli(
-  what: Exclude<What, 'git'>,
-  { adapters, dataDir, shell = inWindowsPowerShell, get = fetch, fetchMs = FETCH_MS }: Installing,
+  what: CliFamily,
+  update: boolean,
+  { adapters, dataDir, scriptCommand, get = fetch, fetchMs = FETCH_MS, signal, beforeChange }: Installing,
 ): Promise<Result<'agent.install'>> {
-  const script = adapters[what].installScript?.() ?? null
+  const adapter = adapters[what]
+  const script = adapter.installScript?.() ?? null
   if (!script) {
     throw new RequestError('invalid', `Vecdo cannot install ${what} on this computer. Its own page says how.`)
   }
   const name = AGENT_NAMES[what]
-  const yourself = `You can install ${name} yourself: run  irm ${script.address} | iex  in PowerShell.`
+  const before = await adapter.detect?.()
+  if (!update && before) return { ok: true, output: `${name} is already installed.` }
+  if (update && (!before || !canUpdateCli(adapters, what, before.path))) {
+    throw new RequestError('invalid', `Update ${name} using the installer or package manager that installed it.`)
+  }
+  const command = update && before && adapter.updateCli?.(before.path)
+  if (command) {
+    beforeChange?.()
+    return run(command, dataDir, installerEnv(true), signal)
+  }
+  const terminal = script.interpreter
+    ? `curl -fsSL ${script.address} | ${script.interpreter}`
+    : `irm ${script.address} | iex`
+  const yourself = script.interpreter
+    ? `You can install ${name} yourself: run  ${terminal}  in a terminal.`
+    : `You can install ${name} yourself: run  ${terminal}  in PowerShell.`
   let text: Buffer
   try {
-    text = await fetchScript(script, get, fetchMs)
+    text = await fetchScript(script, get, fetchMs, signal)
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error)
     return {
@@ -124,16 +193,24 @@ async function installCli(
   // A new file of its own for each run, never one that is there already.
   const folder = join(dataDir, SCRIPTS)
   if (!makeOwnFolder(folder, dataDir)) throw new Error(`${folder} could not be made`)
-  const file = join(folder, `${what}-${randomUUID()}.ps1`)
-  createOwn(file, readableByPowerShell(text))
-  const result = await run(shell(file)).finally(() => {
-    try {
-      rmSync(file, { force: true })
-    } catch {
-      // Held by something, like an antivirus that looks at it: a file of another run is never run again.
-    }
-  })
-  if (result.ok) return result
+  const file = join(folder, `${what}-${randomUUID()}.${script.interpreter ? 'sh' : 'ps1'}`)
+  createOwn(file, script.interpreter ? text : readableByPowerShell(text))
+  const result = await Promise.resolve()
+    .then(() => {
+      beforeChange?.()
+      const command =
+        scriptCommand?.(file) ??
+        (script.interpreter ? [systemProgram(script.interpreter), file] : inWindowsPowerShell(file))
+      return run(command, folder, installerEnv(!!script.interpreter), signal)
+    })
+    .finally(() => {
+      try {
+        rmSync(file, { force: true })
+      } catch {
+        // Held by something, like an antivirus that looks at it: a file of another run is never run again.
+      }
+    })
+  if (result.ok || script.interpreter) return result.ok ? result : { ...result, help: yourself }
   const why = NO_SCRIPTS.test(result.output)
     ? 'A policy of this computer lets PowerShell run no installer as a file.'
     : 'The antivirus of this computer may have stopped it.'
@@ -156,8 +233,10 @@ async function fetchScript(
   { address, hosts }: { address: string; hosts: string[] },
   get: typeof fetch,
   ms: number,
+  stop?: AbortSignal,
 ): Promise<Buffer> {
-  const signal = AbortSignal.timeout(ms)
+  const timeout = AbortSignal.timeout(ms)
+  const signal = stop ? AbortSignal.any([stop, timeout]) : timeout
   let url = new URL(address)
   try {
     for (let hop = 0; ; hop++) {
@@ -178,7 +257,8 @@ async function fetchScript(
       return text
     }
   } catch (error) {
-    if (signal.aborted) throw new Error(`it took longer than ${ms / 1000} seconds`)
+    if (timeout.aborted) throw new Error(`it took longer than ${ms / 1000} seconds`)
+    if (stop?.aborted) throw new Error('Vecdo is shutting down')
     // What fetch says is only "fetch failed"; why is in its cause, like a name that was not found.
     const cause = error instanceof Error && error.cause instanceof Error ? error.cause.message : null
     throw cause ? new Error(cause) : error
@@ -219,12 +299,34 @@ function readableByPowerShell(script: Buffer): Buffer {
  * no Get-FileHash, with which Claude Code's installer checks what it downloaded, and fails (the probe of 2026-12-12 on
  * windows-latest). Without it, Windows PowerShell takes its own modules.
  */
-function installerEnv(): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== 'psmodulepath'))
+function installerEnv(posix = false): NodeJS.ProcessEnv {
+  const inherited = posix ? cleanEnv({}) : process.env
+  const env = Object.fromEntries(
+    Object.entries(inherited).filter(([name]) => !/^(psmodulepath|bash_env|env|cdpath)$/i.test(name)),
+  )
+  if (posix && !isWindows) {
+    // The installers find system utilities first. Including their own bin directory tells them PATH is already set.
+    env.PATH = [
+      '/usr/bin',
+      '/bin',
+      '/usr/sbin',
+      '/sbin',
+      '/run/current-system/sw/bin',
+      join(homedir(), '.local', 'bin'),
+    ].join(delimiter)
+  }
+  return env
 }
 
 /** Runs an installer, and says whether it worked, with the end of what it printed. */
-function run([file = '', ...args]: string[]): Promise<Result<'agent.install'>> {
+function run(
+  [file = '', ...args]: string[],
+  cwd = homedir(),
+  env = installerEnv(),
+  signal?: AbortSignal,
+): Promise<Result<'agent.install'>> {
+  if (signal?.aborted) return Promise.resolve({ ok: false, output: 'Vecdo is shutting down.' })
+  if (!isAbsolute(file)) return Promise.resolve({ ok: false, output: 'The installer did not provide a program path.' })
   return new Promise((resolve) => {
     let output = ''
     const keep = (data: Buffer) => {
@@ -233,19 +335,26 @@ function run([file = '', ...args]: string[]): Promise<Result<'agent.install'>> {
     // In a group of its own, so that a stop ends what the installer started too.
     const child = spawn(file, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: installerEnv(),
+      env,
+      cwd,
       detached: !isWindows,
       windowsHide: true,
     })
-    const timer = setTimeout(() => killTree(child), TIMEOUT_MS)
+    const stop = () => killTree(child)
+    const timer = setTimeout(stop, TIMEOUT_MS)
+    signal?.addEventListener('abort', stop, { once: true })
+    const done = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', stop)
+    }
     child.stdout.on('data', keep)
     child.stderr.on('data', keep)
     child.on('error', (error) => {
-      clearTimeout(timer)
+      done()
       resolve({ ok: false, output: error.message })
     })
     child.on('close', (code) => {
-      clearTimeout(timer)
+      done()
       resolve({ ok: code === 0, output: output.trim() })
     })
   })

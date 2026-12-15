@@ -18,19 +18,19 @@ import iconFile from '../assets/icon-file-14.svg'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
 import { type Outgoing, outgoing, shifted, wordsOnly } from '../composer/chips.ts'
-import { type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
+import { activeChoice, type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
-import { useDraft } from '../composer/drafts.ts'
+import { useDraft, useDraftPick } from '../composer/drafts.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
 import { useMentions } from '../composer/useMentions.ts'
-import { runOfDecision } from '../decider/plan.ts'
+import { adviceForDecision } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
 import { modelName, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
 import { fileKey, foldersOf, isSameFile, lastName, type TaskFile } from '../panel/files.ts'
 import { PanelEdge } from '../panel/PanelEdge.tsx'
-import { openPage, type PageTab, showPage, type TaskPages } from '../panel/pages.ts'
+import { type FileTab, openPage, type PageTab, showPage, type TaskPages } from '../panel/pages.ts'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
 import {
   keepPanelWidth,
@@ -54,6 +54,7 @@ import { type EngineData, type EngineState, useChatEvents, useChatsEvents } from
 import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
 import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
+import { type ChatPreview, OpenPreview } from './file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fold.ts'
 import { signInProblem } from './left.ts'
 import { Locator } from './paths.ts'
@@ -71,12 +72,46 @@ const FOLLOW_PX = 48
 /** Further up than this, a tab above the composer leads back to the latest message. */
 const LATEST_PX = 160
 
+function TaskFiles({
+  places,
+  preview,
+  children,
+}: {
+  places: TaskPlace[]
+  preview: ((value: ChatPreview) => void) | null
+  children: ReactNode
+}) {
+  return (
+    <TaskPlaces.Provider value={places}>
+      <OpenPreview.Provider value={preview}>{children}</OpenPreview.Provider>
+    </TaskPlaces.Provider>
+  )
+}
+
 /** The account, model and effort of the next message of a task: those of its last turn, else what a new task starts with. */
 export function nextTurnOf(task: Task, data: EngineData): Choice | null {
   const last = task.chat.lastTurn
-  const account = last && data.accounts.find((a) => a.id === last.accountId)
-  if (last && account) return { account, model: last.model, effort: last.effort }
+  const running = task.chat.status === 'running' || last?.status === 'running'
+  const account =
+    last &&
+    (data.accounts.find((a) => a.id === last.accountId) ??
+      (running ? data.allAccounts.find((a) => a.id === last.accountId) : undefined))
+  if (last && account) {
+    // A running turn keeps its actual model. For the next one check the refreshed CLI catalog.
+    if (running) return { account, model: last.model, effort: last.effort }
+    return resolvePicked(last, [account]) ?? startChoice([account], data.settings)
+  }
   return startChoice(data.accounts, data.settings)
+}
+
+/**
+ * The composer choice of a task. While a turn is running, steering messages go to the active turn without starting a
+ * new one, so an unavailable draft pick falls back to the running turn rather than blocking steering.
+ */
+export function taskChoice(task: Task, data: EngineData, picked: Picked | null): Choice | null {
+  const fallback = () => nextTurnOf(task, data)
+  const running = task.chat.status === 'running' || task.chat.lastTurn?.status === 'running'
+  return activeChoice(picked, data.accounts, fallback) ?? (running ? fallback() : null)
 }
 
 /** Screen 1: the open tasks as tabs, the chat of one, and its decision and composer at the bottom. */
@@ -133,7 +168,8 @@ export function TaskView({
   const worked = useMemo(() => workOf(events), [events])
   const version = useMemo(() => filesVersion(events), [events])
   // What is typed and not sent yet stays with the chat, also when another one is shown or its tab is closed.
-  const [text, setText] = useDraft(`chat:${chat.id}`)
+  const draftKey = `chat:${chat.id}`
+  const [text, setText] = useDraft(draftKey)
   const [problem, setProblem] = useState<string | null>(null)
   const windowWidth = useWindowWidth()
   /** The row of the chat and the panel, and how wide it is, for how wide the panel may be. */
@@ -212,8 +248,8 @@ export function TaskView({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the decisions that wait are in their key
   useEffect(() => setFolds(settled(foldsNow(), chat.id, waitingIds)), [chat.id, waitingKey])
   // What the user picked in the menu of the composer for this task, else what its last turn used.
-  const [picked, setPicked] = useState<Picked | null>(null)
-  const next = resolvePicked(picked, data.accounts) ?? nextTurnOf(task, data)
+  const [picked, setPicked] = useDraftPick(draftKey)
+  const next = taskChoice(task, data, picked)
   const left = next ? usageLeft(next.account, next.model) : null
   const running = chat.status === 'running'
   // Pixel V of a running turn takes the colour of the agent of its account, the colour of running when it is gone.
@@ -229,7 +265,6 @@ export function TaskView({
     setFiles([])
     setShownFile(null)
     setAbout(null)
-    setPicked(null)
     setProblem(null)
     setShown(0)
   }, [chat.id])
@@ -260,7 +295,13 @@ export function TaskView({
   })
 
   const say = async (message: Outgoing, account: Account | null = next?.account ?? null) => {
-    if (!next || !account) return setProblem('Sign in to an account first.')
+    if (!next || !account) {
+      throw new Error(
+        picked
+          ? 'The chosen account or model is no longer available. Choose another account or model.'
+          : 'Choose an available account and model first.',
+      )
+    }
     turnId.current ??= crypto.randomUUID()
     await client.request('turn.start', {
       ...{ id: turnId.current, chatId: chat.id, accountId: account.id },
@@ -275,7 +316,7 @@ export function TaskView({
     const last = member.task.chat.lastTurn
     const account = data.accounts.find(({ id }) => id === last?.accountId) ?? next?.account
     const model = last?.model ?? next?.model
-    if (!account || !model) return setProblem('Sign in to an account first.')
+    if (!account || !model) throw new Error('Choose an available account and model first.')
     await client.request('turn.start', {
       ...{ id: crypto.randomUUID(), chatId: member.task.chat.id, accountId: account.id, model },
       ...{ effort: last?.effort ?? null, text: message.words, ...withChips(message) },
@@ -310,6 +351,7 @@ export function TaskView({
         if (!running && !other && left !== null && left <= 0) return setBounces(bounces + 1)
         if (other && next) setPicked(pickedOf({ ...next, account: other }))
         await say(message, other)
+        if (!running) setPicked(null)
       }
       setText('')
       following.current = true
@@ -497,7 +539,7 @@ export function TaskView({
     ...{ whole, leaveWhole: () => onWhole(false) },
   }
 
-  const openFile = useSteady((file: TaskFile) => {
+  const openDiff = useSteady((file: TaskFile) => {
     // A file opened from the panel over the whole window shows beside the chat, so the panel goes back there first.
     if (whole) onWhole(false)
     setFiles((open) => (open.some((other) => isSameFile(other, file)) ? open : [...open, file]))
@@ -514,12 +556,24 @@ export function TaskView({
    * Opens a page that an agent showed beside the chat, as a tab of the panel, which slides in with it when it was closed.
    * The chat stays where it is.
    */
-  const openBeside = ({ name, title, kind, projectId }: PageTab) => {
-    // A page of a task of another project, in a main chat, is read from that project.
-    const elsewhere = projectId && projectId !== task.workspace.projectId ? { projectId } : {}
-    onPages((now) => openPage(now, { name, title, kind, ...elsewhere }))
+  const openBeside = useSteady((page: PageTab | FileTab) => {
+    onPages((now) => openPage(now, page))
     if (!panel.open) onPanel({ ...panel, open: true })
-  }
+  })
+  const previewAttachment = useSteady((preview: ChatPreview) => {
+    const file = preview.files[preview.start]?.file
+    if (file) openBeside({ name: `attachment:${file.id}`, title: file.name, kind: 'attachment', preview })
+  })
+  const openFile = useSteady((file: TaskFile) => {
+    if (
+      task.workspace.archivedAt !== null ||
+      !/\.(html?|md|markdown|csv|tsv|json|txt|pdf|png|jpe?g|gif|webp|avif|bmp|ico|svg|mp4|m4v|mov|webm|mp3|m4a|wav|ogg|aac|flac)$/i.test(
+        file.path,
+      )
+    )
+      return openDiff(file)
+    openBeside({ name: `workspace:${fileKey(file)}`, title: lastName(file.path), kind: 'workspace', file })
+  })
   /** The page shown in the open panel, whose card in the chat shows that it is open there. */
   const pageBeside = pages.list.find(({ name }) => name === pages.shown) ?? null
 
@@ -590,7 +644,7 @@ export function TaskView({
       row.current?.querySelector<HTMLElement>('[data-whole-toggle]')?.focus()
   }, [wholeNow])
   return (
-    <TaskPlaces.Provider value={places}>
+    <TaskFiles places={places} preview={task.workspace.archivedAt === null ? previewAttachment : null}>
       <div
         ref={row}
         className={styles.beside}
@@ -726,7 +780,7 @@ export function TaskView({
                     onMove={(step) => setShown((at + step + decisions.length) % decisions.length)}
                     onAnswer={answer}
                     folder={task.workspace.path}
-                    decider={runOfDecision(data.deciderRuns, decision.id)}
+                    decider={adviceForDecision(data.deciderRuns, shownBlocks, decision.id)}
                     folded={folded}
                     onFold={fold}
                     // The Stop of the bar under the open card, which the folded line stands in for.
@@ -813,7 +867,10 @@ export function TaskView({
                             accounts: data.accounts,
                             settings: data.settings,
                             choice: next,
-                            onChoose: (choice) => setPicked(pickedOf(choice)),
+                            onChoose: (choice) => {
+                              setPicked(pickedOf(choice))
+                              setProblem(null)
+                            },
                             onAddAccount,
                             onOrder: (order, chosen) =>
                               void client
@@ -885,7 +942,8 @@ export function TaskView({
             revealed={revealed}
             checks={lastChecks(blocks)}
             opened={shownFile}
-            onOpen={openFile}
+            onOpen={openDiff}
+            onPreview={openFile}
             onAlso={also}
             busy={running || decision !== null}
             onAskAgent={(words) => say(wordsOnly(words))}
@@ -925,7 +983,7 @@ export function TaskView({
           />
         </Slide>
       </div>
-    </TaskPlaces.Provider>
+    </TaskFiles>
   )
 }
 

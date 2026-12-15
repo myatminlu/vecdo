@@ -20,16 +20,17 @@ import {
   shell,
 } from 'electron'
 import { BUTTON_COLOURS, isThemeChoice, WINDOW_COLOURS } from '../shared/appearance.ts'
-import { boundsOf, isAppKey, isBrowserAction, isBrowserTab } from '../shared/browser.ts'
+import { boundsOf, isAppKey, isBrowserAction, isBrowserTab, isEscapeKey } from '../shared/browser.ts'
 import { appName, extensionOf, fileNameOf, OPENER_SCRIPT, opensSafely, shownPath } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
-import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES } from '../shared/page.ts'
+import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES, withEscapeScript } from '../shared/page.ts'
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
 import type { RestartWhen } from '../shared/updates.ts'
 import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
 import { canImport, importCookies, importedSites, importProfiles, importSites, removeImported } from './imports.ts'
 import { systemNoteId } from './note-ids.ts'
+import { artifactEscapeScript } from './page-scripts.ts'
 import { setTrayWaiting, startTray, waitingDot } from './tray.ts'
 import {
   checkForUpdate,
@@ -174,8 +175,24 @@ function createWindow(): void {
     })
   }
   // The keys of Vecdo also while a page of an agent has them, in the chat or the panel, like in the browser: ⌘K, or ⇧⌘↩
-  // for the panel over the whole window. Esc stays with the page, like with a field. A key held down does it once. Keys
-  // of the window itself reach it as they are.
+  // for the panel over the whole window. Embedded HTML pages monitor Escape inside their own `<head>` closure and
+  // verify against a per-keypress token before forwarding unused Escape back to the window.
+  let pendingSubframeEscape: { token: string; at: number } | null = null
+  window.webContents.ipc.on('vecdo:focus-window', (event) => {
+    if (event.senderFrame === window.webContents.mainFrame && !window.isDestroyed()) window.webContents.focus()
+  })
+  window.webContents.ipc.on('vecdo:page-escape', (event, token: unknown) => {
+    if (event.senderFrame !== window.webContents.mainFrame || typeof token !== 'string') return
+    const pending = pendingSubframeEscape
+    if (!pending || pending.token !== token || Date.now() - pending.at > 500) return
+    pendingSubframeEscape = null
+    if (!window.isDestroyed()) {
+      window.webContents.send('vecdo:browser-key', {
+        ...{ key: 'Escape', code: 'Escape', meta: false, control: false },
+        ...{ shift: false, alt: false },
+      })
+    }
+  })
   window.webContents.on('before-input-event', (event, input) => {
     const contents = window.webContents
     const frame = contents.focusedFrame
@@ -184,9 +201,22 @@ function createWindow(): void {
       ...{ key: input.key, code: input.code, meta: input.meta, control: input.control },
       ...{ shift: input.shift, alt: input.alt },
     }
-    if (!isAppKey(press, process.platform === 'darwin')) return
-    event.preventDefault()
-    if (!input.isAutoRepeat) contents.send('vecdo:browser-key', press)
+    if (isAppKey(press, process.platform === 'darwin')) {
+      event.preventDefault()
+      if (!input.isAutoRepeat) contents.send('vecdo:browser-key', press)
+      return
+    }
+    if (!isEscapeKey(press) || input.isAutoRepeat) return
+    let root = frame
+    while (root.parent && root.parent !== contents.mainFrame) root = root.parent
+    const prefix = `${PAGE_SCHEME}://page/`
+    const pageId = root.url.startsWith(prefix) ? root.url.slice(prefix.length).split(/[/?#]/)[0] : undefined
+    const kept = pageId ? pages.get(pageId) : undefined
+    if (kept?.type === 'application/pdf' || frame.url.startsWith('chrome-extension://')) {
+      contents.send('vecdo:browser-key', press)
+      return
+    }
+    if (kept?.escapeToken) pendingSubframeEscape = { token: kept.escapeToken, at: Date.now() }
   })
   // Whether the window is in front, for what the user has seen. A page of the browser that takes the keys keeps it there.
   const front = () => {
@@ -329,10 +359,10 @@ ipcMain.handle('vecdo:browser-run', (_, tab: unknown, command: unknown) => {
 
 // The pages that agents showed, each at its own address with the policy of a page, the newest kept.
 protocol.registerSchemesAsPrivileged([{ scheme: PAGE_SCHEME, privileges: { standard: true, secure: true } }])
-const pages = new Map<string, { body: string | Buffer; type: string }>()
+const pages = new Map<string, { body: string | Buffer; type: string; escapeToken?: string }>()
 const keepPage = (body: string | Buffer, type: string) => {
   const id = randomUUID()
-  pages.set(id, { body, type })
+  pages.set(id, { body, type, ...(type === 'text/html' ? { escapeToken: randomUUID() } : {}) })
   for (const old of pages.keys()) {
     if (pages.size <= PAGES_KEPT) break
     pages.delete(old)
@@ -359,7 +389,11 @@ if (!SECOND)
         kept.type === 'text/html'
           ? { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': PAGE_POLICY }
           : { 'content-type': kept.type }
-      return new Response(kept.body, { headers })
+      const body =
+        kept.type === 'text/html' && typeof kept.body === 'string' && kept.escapeToken
+          ? withEscapeScript(kept.body, artifactEscapeScript(kept.escapeToken))
+          : kept.body
+      return new Response(body, { headers })
     }),
   )
 

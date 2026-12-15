@@ -1,0 +1,198 @@
+/* Project memory card: summary editor, pinned constraints, and unlimited daily logs. */
+.card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+}
+
+.card:focus-within {
+  border-color: var(--line-focus);
+}
+
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--bg-raised);
+}
+
+.tab,
+.tabActive {
+  composes: uiMedium from "../type.module.css";
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-quiet);
+  white-space: nowrap;
+}
+
+.tab:hover {
+  color: var(--text-main);
+}
+
+.tabActive {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+.tab:focus-visible,
+.tabActive:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.summaryMeta {
+  composes: meta quiet from "../type.module.css";
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.text,
+.dayText {
+  composes: reading main from "../type.module.css";
+  min-height: 168px;
+  padding: 12px 16px;
+  border: none;
+  outline: none;
+  resize: vertical;
+  background: transparent;
+}
+
+.dayText {
+  composes: code main from "../type.module.css";
+  min-height: 160px;
+}
+
+.text::placeholder,
+.dayText::placeholder,
+.pinInput::placeholder {
+  color: var(--text-quiet);
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 0 10px 0 16px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.status {
+  composes: meta quiet from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
+.problem {
+  composes: status;
+  color: var(--status-danger);
+}
+
+.pinForm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 10px 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.pinInput {
+  composes: ui main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+}
+
+.pinList {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pinRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px 10px 16px;
+}
+
+.pinRow + .pinRow {
+  border-top: 1px solid var(--line-soft);
+}
+
+.pinFact {
+  composes: reading main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.pinActions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.empty {
+  composes: meta quiet from "../type.module.css";
+  padding: 18px 16px;
+}
+
+.days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--bg-panel);
+}
+
+.dayButton,
+.dayButtonActive {
+  composes: meta from "../type.module.css";
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.dayButton:hover {
+  color: var(--text-main);
+}
+
+.dayButtonActive {
+  background: var(--bg-control);
+  border-color: var(--line-focus);
+  color: var(--text-main);
+}
+
+.dayButton:focus-visible,
+.dayButtonActive:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.dayMeta {
+  color: var(--text-quiet);
+}

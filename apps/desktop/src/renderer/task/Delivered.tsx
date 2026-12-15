@@ -9,9 +9,10 @@ import iconProblem from '../assets/icon-problem-12.svg'
 import { bridge } from '../engine.ts'
 import { Icon } from '../parts/parts.tsx'
 import { type Origin, type ViewedFile, Viewer } from '../parts/Viewer.tsx'
-import { kindOfFile } from '../parts/viewer.ts'
+import { kindOfFile, pictureType } from '../parts/viewer.ts'
 import styles from './Delivered.module.css'
 import { factsOf, type HandedOver, keptFiles, keyOf, nameOf, pathsOf, titleOf } from './delivered.ts'
+import { useFileViewer } from './file-preview.ts'
 import type { Locator } from './paths.ts'
 import { REVEAL_LABEL, useWhereOf } from './places.tsx'
 import type { PlaceInTask } from './steps.ts'
@@ -46,7 +47,10 @@ export function DeliveredList({
   onShowFolder,
 }: { handedOver: HandedOver; inCard?: boolean } & Opens) {
   const { items } = handedOver
-  const [viewing, setViewing] = useState<number | null>(null)
+  const [viewing, setViewing] = useFileViewer(
+    items.flatMap((item) => (item.kind === 'file' ? [{ file: item.file, from: item.from ?? null, title: null }] : [])),
+    locator,
+  )
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set())
   const [, heard] = useReducer((count: number) => count + 1, 0)
   const whereOf = useWhereOf()
@@ -231,13 +235,13 @@ function Thumb({ file, read }: { file: Attachment; read?: Read | undefined }) {
     if (!near || !read) return
     let gone = false
     read(file.id).then(
-      ({ mediaType, data }) => !gone && setPicture(`data:${mediaType};base64,${data}`),
+      ({ mediaType, data }) => !gone && setPicture(`data:${pictureType(mediaType, file.name)};base64,${data}`),
       () => {}, // its icon then
     )
     return () => {
       gone = true
     }
-  }, [near, read, file.id])
+  }, [near, read, file.id, file.name])
   return (
     <span ref={box} className={styles.badge}>
       {picture ? (

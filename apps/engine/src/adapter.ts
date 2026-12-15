@@ -152,7 +152,11 @@ export interface AgentAdapter {
    * the address may lead to. `null` where there is none that runs without the user, like on Linux, where each system
    * installs in its own way.
    */
-  installScript?(): { address: string; hosts: string[] } | null
+  installScript?(): { address: string; hosts: string[]; interpreter?: 'sh' | 'bash' } | null
+  /** Whether the native installer owns this particular binary. Custom and package-manager paths are left alone. */
+  canUpdateCli?(path: string): boolean
+  /** The native updater when it is a CLI command. Otherwise use the native installation script again. */
+  updateCli?(path: string): string[]
   /** Uses this program as the CLI from now on. `null` looks for it again. */
   useCli?(path: string | null): void
   /**

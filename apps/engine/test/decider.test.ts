@@ -733,3 +733,11 @@ test('a question that takes more than one option says so, with each option of th
     deciderAdvises({ ...question, multiple: false }, { text: 'Lint', options: ['Lint'] }, '', 75, 'x'),
   ).not.toHaveProperty('multiple')
 })
+
+test('found verifies daily memory log sources in .context/project/memory', () => {
+  const dir = temporaryFolder()
+  expect(found(dir, 'memory/2026-12-15.md')).toBe(false)
+  mkdirSync(join(dir, '.context', 'project', 'memory'), { recursive: true })
+  writeFileSync(join(dir, '.context', 'project', 'memory', '2026-12-15.md'), '# Memory — 2026-12-15\n')
+  expect(found(dir, 'memory/2026-12-15.md')).toBe(true)
+})

@@ -1678,11 +1678,7 @@ export class Workspaces {
    * The text of one file of the task now, from the same tree as `files`. So nothing that .gitignore leaves out, like
    * `.env`, nothing in `.git` and nothing outside of the task can be read. `null` for a file that is not text.
    */
-  async read(
-    id: string,
-    file: string,
-    repository?: string,
-  ): Promise<{ text: string | null; isCut: boolean; picture: { mediaType: string; data: string } | null }> {
+  async read(id: string, file: string, repository?: string, preview = false): Promise<Result<'workspace.read'>> {
     const inside = inTask(file)
     const part = this.#readable(id, repository)
     const folder = posix.dirname(inside)
@@ -1696,10 +1692,12 @@ export class Workspaces {
     if (entry.mode === LINK) return { text: null, isCut: false, picture: null }
     // A picture, like a render an agent made, is shown as it is, up to a size.
     const mediaType = mediaTypeOf(inside)
-    if (mediaType.startsWith('image/') && mediaType !== 'image/svg+xml') {
+    if (preview || (mediaType.startsWith('image/') && mediaType !== 'image/svg+xml')) {
       const size = Number(await git(part.path, 'cat-file', '-s', entry.sha).catch(() => Number.POSITIVE_INFINITY))
+      if (preview && size > MAX_PICTURE) throw new RequestError('invalid', 'Preview is limited to 20 MB.')
       if (size > MAX_PICTURE) return { text: null, isCut: false, picture: null }
       const data = (await blob(part.path, entry.sha)).toString('base64')
+      if (preview) return { text: null, isCut: false, picture: null, preview: { mediaType, data, size } }
       return { text: null, isCut: false, picture: { mediaType, data } }
     }
     const { bytes, isCut } = await blobStart(part.path, entry.sha, MAX_READ)

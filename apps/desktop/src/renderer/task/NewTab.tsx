@@ -12,17 +12,21 @@ export function NewTab({
   state,
   data,
   projectId,
+  storageKey,
   tabBar,
   onSent,
   onAddAccount,
+  onOpenAccounts,
   onCommand,
 }: {
   state: EngineState
   data: EngineData
   projectId: string
+  storageKey: string
   tabBar: ReactNode
   onSent: (workspaceId: string) => void
   onAddAccount: () => void
+  onOpenAccounts: () => void
   onCommand: (command: Command) => void
 }) {
   return (
@@ -36,9 +40,11 @@ export function NewTab({
               state={state}
               data={data}
               projectId={projectId}
+              storageKey={storageKey}
               inTab
               onOpen={onSent}
               onAddAccount={onAddAccount}
+              onOpenAccounts={onOpenAccounts}
               onCommand={onCommand}
             />
           </div>

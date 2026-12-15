@@ -1,4 +1,5 @@
 import { type Decision, PERMISSION } from '@vecdo/protocol'
+import type { DeciderAdviceInfo } from '../decider/plan.ts'
 import { onMac, thisComputer } from '../where.ts'
 import { withoutFolder } from './transcript.ts'
 
@@ -87,4 +88,35 @@ export function lookOf(decision: Decision): 'question' | 'spend' | 'signIn' | 's
   // A sign-in in the browser, like to Figma, which only the user can do: its button opens the browser.
   if (decision.category === 'signIn') return 'signIn'
   return decision.options.some((option) => option.label === PERMISSION.always) ? 'scoped' : 'once'
+}
+
+/** Normalizes an option label for Decider recommendation matching (strips "(Recommended)", spaces, case). */
+const normalizeOptionLabel = (label: string) =>
+  label
+    .replace(/\(recommended\)/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+
+/**
+ * Finds the exact option labels in `decision.options` that match the Decider's advised answer or leaning options.
+ */
+export function deciderOptions(
+  decision: Pick<Decision, 'options' | 'multiple'>,
+  advice: DeciderAdviceInfo | null,
+): Set<string> {
+  if (advice?.status !== 'advised' || decision.options.length === 0) return new Set()
+  const candidates =
+    advice.leaningOptions && advice.leaningOptions.length > 0
+      ? advice.leaningOptions
+      : advice.answer
+        ? decision.multiple
+          ? advice.answer.split(',')
+          : [advice.answer]
+        : []
+  const wanted = new Set(candidates.map(normalizeOptionLabel).filter(Boolean))
+  if (wanted.size === 0) return new Set()
+  return new Set(
+    decision.options.filter(({ label }) => wanted.has(normalizeOptionLabel(label))).map(({ label }) => label),
+  )
 }

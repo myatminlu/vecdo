@@ -76,6 +76,13 @@
   background: var(--bg-panel);
 }
 
+.adviceTop {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .adviceTitle {
   composes: uiMedium from "../type.module.css";
   color: var(--status-running);

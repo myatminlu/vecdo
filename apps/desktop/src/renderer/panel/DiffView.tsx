@@ -3,6 +3,7 @@ import { useContext, useEffect, useState } from 'react'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import { Button, Icon } from '../parts/parts.tsx'
+import { pictureType } from '../parts/viewer.ts'
 import type { EngineState } from '../state/engine-state.ts'
 import { diskPathOf, REVEAL_LABEL, TaskPlaces, useOnDisk, useWhereOf } from '../task/places.tsx'
 import { ChangedLines } from './ChangesTool.tsx'
@@ -119,7 +120,7 @@ export function DiffView({
         {shown?.picture && (
           <img
             className={styles.picture}
-            src={`data:${shown.picture.mediaType};base64,${shown.picture.data}`}
+            src={`data:${pictureType(shown.picture.mediaType, lastName(path))};base64,${shown.picture.data}`}
             alt={lastName(path)}
           />
         )}

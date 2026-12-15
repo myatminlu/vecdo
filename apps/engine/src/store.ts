@@ -213,6 +213,8 @@ export class Store {
       skillsOff: [],
       reviewer: null,
       cliPaths: {},
+      cliAutoUpdate: true,
+      cliSetupDone: false,
       askBefore: ASK_BEFORE,
       answerAfter: null,
       lastUsed: {},

@@ -9,6 +9,7 @@ import iconPrevious from '../assets/icon-previous.svg'
 import iconShield from '../assets/icon-shield.svg'
 import { composing } from '../composer/MessageEditor.tsx'
 import { DeciderAdvice } from '../decider/DeciderAnswer.tsx'
+import { adviceOfRun, type DeciderAdviceInfo } from '../decider/plan.ts'
 import { bridge } from '../engine.ts'
 import { Button, CheckBox, Icon } from '../parts/parts.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
@@ -19,6 +20,7 @@ import styles from './DecisionCard.module.css'
 import {
   CONSEQUENCES,
   commandOf,
+  deciderOptions,
   firstLineOf,
   lookOf,
   otherAnswers,
@@ -27,6 +29,7 @@ import {
   scopeNote,
   startingScope,
 } from './decisions.ts'
+import { useFileViewer } from './file-preview.ts'
 import { cardDraft, escapeFolds, focusAfter, forgetCardDraft, keepCardDraft, keptNote } from './fold.ts'
 import type { Locator } from './paths.ts'
 import { LazyPicture, type Read, ShownFiles, useOrigins } from './ShownFiles.tsx'
@@ -64,7 +67,7 @@ export function DecisionCard({
 }: {
   decision: Decision
   /** What the Decider thinks of it, when it is turned on: that it thinks, or its advice. */
-  decider?: DeciderRun | null
+  decider?: DeciderRun | DeciderAdviceInfo | null
   /** The folder of the task, which the command shows without. */
   folder?: string | null
   /** The name of the account that asks. */
@@ -135,6 +138,8 @@ export function DecisionCard({
 
   // Choices with pictures, which the agent gave with ask_user: each picture on its choice, the rest beside them.
   const withPictures = look === 'question' && decision.options.some(({ picture }) => picture)
+  const advice = decider ? ('mode' in decider ? adviceOfRun(decider) : decider) : null
+  const leaning = deciderOptions(decision, advice)
 
   const choose = (label: string) => {
     if (!decision.multiple) return onAnswer(label)
@@ -230,6 +235,7 @@ export function DecisionCard({
           <PictureChoices
             decision={decision}
             picked={picked}
+            leaning={leaning}
             read={read}
             locator={locator}
             onChoose={(label) => choose(label)}
@@ -246,10 +252,17 @@ export function DecisionCard({
               key={option.label}
               look={picked.includes(option.label) ? 'primary' : 'secondary'}
               wrap
+              data-leaning={leaning.has(option.label) ? 'true' : undefined}
               title={option.description ?? undefined}
               onClick={() => choose(option.label)}
             >
               {option.label}
+              {leaning.has(option.label) && (
+                <span className={styles.deciderTag} data-copy="skip">
+                  {' '}
+                  · ◆ Decider
+                </span>
+              )}
             </Button>
           ))}
         </div>
@@ -328,18 +341,20 @@ export function DecisionCard({
 function PictureChoices({
   decision,
   picked,
+  leaning,
   read,
   locator,
   onChoose,
 }: {
   decision: Decision
   picked: readonly string[]
+  leaning: Set<string>
   read?: Read | undefined
   locator: Locator | null
   onChoose: (label: string) => void
 }) {
   const pictures = choicePictures(decision.options)
-  const [viewing, setViewing] = useState<number | null>(null)
+  const [viewing, setViewing] = useFileViewer(pictures, locator)
   const originOf = useOrigins(viewing === null ? null : locator, pictures)
   return (
     // Copied, its options are points with their words, like the options without pictures.
@@ -354,6 +369,7 @@ function PictureChoices({
               type="button"
               className={on ? styles.pictureChosen : styles.pictureChoose}
               aria-pressed={decision.multiple ? on : undefined}
+              data-leaning={leaning.has(option.label) ? 'true' : undefined}
               title={option.description ?? undefined}
               onClick={() => onChoose(option.label)}
             >
@@ -363,6 +379,11 @@ function PictureChoices({
                 <span className={styles.pictureNone} />
               )}
               <span className={styles.pictureLabel}>{option.label}</span>
+              {leaning.has(option.label) && (
+                <span className={styles.pictureDecider} data-copy="skip">
+                  ◆ Decider
+                </span>
+              )}
             </button>
             {picture && read && (
               <button

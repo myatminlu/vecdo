@@ -19,6 +19,7 @@ import {
   type BrowserState,
   hiddenSize,
   isAppKey,
+  isEscapeKey,
   opensInBrowser,
   pageKey,
   pictureWithTries,
@@ -27,6 +28,7 @@ import {
   UNSHOWN_SIZE,
   withinTime,
 } from '../shared/browser.ts'
+import { AGENT_WORLD, escapeCheckScript, escapeWatchScript } from './page-scripts.ts'
 
 const mac = process.platform === 'darwin'
 
@@ -136,7 +138,7 @@ export async function keepBrowsingData(): Promise<void> {
 }
 
 /**
- * The pages of the browser of the panel in a window: one for each task, which goes on in the background while another
+ * The pages of the browser of the panel in a window: one for each tab, which goes on in the background while another
  * task or tool is shown, and ends when its tab is closed or the task is gone. A page is a view of its own over the
  * window, so the window says where it is, and hides it while a menu or dialog would be under it.
  */
@@ -476,7 +478,7 @@ export class Browsers {
     view.setVisible(false)
     this.#window.contentView.addChildView(view)
     const contents = view.webContents
-    // A link that opens a new window opens in the same page: the panel has one page for each task.
+    // Keep popups in the originating tab, including the page controlled by the agent.
     contents.setWindowOpenHandler(({ url }) => {
       if (opensInBrowser(url)) void contents.loadURL(url).catch(() => {})
       return { action: 'deny' }
@@ -524,7 +526,13 @@ export class Browsers {
       this.#unsure.add(tab)
       tell()
     })
-    // The keys of Vecdo, like ⌘K, belong to the window also while the page has the keys.
+    // The keys of Vecdo, like ⌘K, belong to the window also while the page has the keys. Plain Esc stays with fields,
+    // modals or page listeners inside the page when used, and otherwise notifies the window without stealing focus unless
+    // the window consumes it. Only inject the watcher into the isolated world of the top frame, never untrusted subframes.
+    contents.on('did-frame-finish-load', (_event, isMainFrame) => {
+      if (!isMainFrame) return
+      void contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code: escapeWatchScript() }]).catch(() => {})
+    })
     contents.on('before-input-event', (event, input) => {
       const press = {
         ...{ key: input.key, code: input.code, meta: input.meta, control: input.control },
@@ -537,6 +545,18 @@ export class Browsers {
       if (action) {
         event.preventDefault()
         this.act(tab, action)
+        return
+      }
+      if (isEscapeKey(press)) {
+        if (input.isAutoRepeat) return
+        const frame = contents.focusedFrame
+        if (frame && frame !== contents.mainFrame) return
+        const forward = () => {
+          if (!this.#window.isDestroyed()) this.#window.webContents.send('vecdo:browser-key', press)
+        }
+        void contents
+          .executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code: escapeCheckScript() }])
+          .then((kept) => !kept && forward(), forward)
         return
       }
       if (!isAppKey(press, mac)) return

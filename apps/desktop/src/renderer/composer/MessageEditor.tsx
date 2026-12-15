@@ -295,7 +295,7 @@ export function MessageEditor({
       onBeforeInput={(event) => {
         // Plain words only: no bold and the like, and no paragraphs of the editing.
         const type = (event.nativeEvent as InputEvent).inputType
-        if (type.startsWith('format') || type === 'insertParagraph') event.preventDefault()
+        if (type?.startsWith('format') || type === 'insertParagraph') event.preventDefault()
       }}
       onCopy={(event) => {
         const parts = selected()

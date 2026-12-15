@@ -7,13 +7,19 @@ import headingCodex from '../assets/heading-codex.svg'
 import iconKey from '../assets/icon-key-18.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconSwitch from '../assets/icon-switch.svg'
+import { bridge } from '../engine.ts'
 import { Button, Icon, logoColour, Tile, Toggle } from '../parts/parts.tsx'
 import { usePlacement } from '../parts/placement.ts'
 import { RenameField } from '../parts/RenameField.tsx'
+import { shortPath } from '../settings/plan.ts'
+import { SettingsHeading, SettingsList, SettingsRow } from '../settings/rows.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AccountsPage.module.css'
 import { AddAccount } from './AddAccount.tsx'
-import { BARS, type Group, groupsOf, isShared, lineOf, planAndEmail } from './plan.ts'
+import { CliProgramAction } from './CliProgramAction.tsx'
+import { useCliPrograms } from './cli-programs.ts'
+import { KeepAccounts } from './KeepAccounts.tsx'
+import { BARS, type Group, groupsOf, isShared, lineOf, planAndEmail, sharedLogins } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -38,7 +44,9 @@ export function AccountsPage({
 }) {
   const { client } = state
   const [problem, setProblem] = useState<string | null>(null)
+  const [keeping, setKeeping] = useState(false)
   const groups = groupsOf(data.accounts)
+  const programs = useCliPrograms(client, data.settings?.cliPaths)
   const fail = (error: unknown) => setProblem(messageOf(error))
 
   return (
@@ -49,6 +57,11 @@ export function AccountsPage({
             <h1 className={styles.title}>Accounts</h1>
             <p className={styles.subtitle}>Every account stays signed in. Any task can use any of them.</p>
           </div>
+          {sharedLogins(data.accounts).length > 1 && (
+            <Button look="secondary" onClick={() => setKeeping(true)}>
+              Separate logins
+            </Button>
+          )}
           <Button onClick={() => onAdding(true)}>Add account</Button>
         </div>
         <div className={styles.rule}>
@@ -67,7 +80,39 @@ export function AccountsPage({
         {groups.map((group, index) => (
           <GroupRows key={group.key} group={group} first={index === 0} state={state} data={data} onProblem={fail} />
         ))}
+        <SettingsHeading title="Agents on this computer" />
+        {programs.problem && programs.agents !== null && <p className={styles.problem}>{programs.problem}</p>}
+        <SettingsList label="Agents on this computer">
+          {programs.agents === null && (
+            <SettingsRow name="Agent CLIs" detail={programs.problem ?? 'Checking this computer…'} control={null} />
+          )}
+          {programs.agents?.map((agent) => {
+            const { family, path, version } = agent
+            const error = programs.cliProblems[family]
+            return (
+              <SettingsRow
+                key={family}
+                name={AGENT_NAMES[family]}
+                detail={
+                  error ??
+                  (path
+                    ? `${shortPath(path, bridge?.home ?? null)}${version ? `, version ${version}` : ''}`
+                    : 'Not installed')
+                }
+                wrap={!!error}
+                control={
+                  <CliProgramAction
+                    agent={agent}
+                    maintenance={programs.maintenance[family]}
+                    onMaintain={(action) => family !== 'echo' && void programs.maintain(family, action)}
+                  />
+                }
+              />
+            )
+          })}
+        </SettingsList>
       </div>
+      {keeping && <KeepAccounts client={client} accounts={data.accounts} onClose={() => setKeeping(false)} />}
       {adding && <AddAccount state={state} onClose={() => onAdding(false)} />}
     </div>
   )
@@ -265,9 +310,8 @@ function AccountLine({
       {!changed && isShared(account) && (
         <div className={styles.shared}>
           <p className={styles.sharedText}>
-            It uses the login of {AGENT_NAMES[account.family]} in your terminal
-            {account.info?.email ? `, ${account.info.email} now,` : ','} so a sign-in there changes it. Give it a folder
-            of its own and sign in once more as the account it should be.
+            This account shares your {AGENT_NAMES[account.family]} login with the terminal. Only separate it if you want
+            to use a different login there. Separating it opens a new sign-in.
           </p>
           <Button
             look="secondary"
@@ -275,7 +319,7 @@ function AccountLine({
               void run('Signing in in its own folder…', () => client.request('account.separate', { id: account.id }))
             }
           >
-            Keep it as it is
+            Separate login
           </Button>
         </div>
       )}

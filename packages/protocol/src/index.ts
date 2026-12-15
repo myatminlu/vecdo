@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { MOST_DELIVERED } from './delivered.ts'
 import { LeftOption, LeftToYou } from './left.ts'
+import { DAILY_DAY_RE, MemoryDay } from './memory.ts'
 import { TIME_OF_DAY } from './schedule.ts'
 
 export const APP = { name: 'Vecdo', id: 'vecdo' } as const
@@ -791,6 +792,9 @@ export function loginChanged(account: Account): string | null {
   return account.kind === 'login' && account.email && now && now !== account.email ? now : null
 }
 
+const usableLogin = (account: Account) =>
+  account.kind === 'login' && account.removedAt === null && account.info?.signedIn === true && !loginChanged(account)
+
 /**
  * The logins of a family that are signed in and can be used, the one with the most left for the model first. Those with
  * as much left keep their order, which is the order of the accounts page. Never an API key, because it costs money, and
@@ -798,9 +802,7 @@ export function loginChanged(account: Account): string | null {
  */
 export function loginsByLeft(accounts: Account[], family: Family, model: string | null, now = Date.now()): Account[] {
   return accounts
-    .filter(
-      (a) => a.kind === 'login' && a.family === family && a.removedAt === null && a.info?.signedIn && !loginChanged(a),
-    )
+    .filter((a) => a.family === family && usableLogin(a))
     .map((account) => ({ account, left: percentLeft(account.info?.limits ?? [], model, now) }))
     .sort((a, b) => b.left - a.left)
     .map(({ account }) => account)
@@ -879,21 +881,21 @@ export function startWith(accounts: Account[], settings: Pick<Settings, 'lastUse
 }
 
 function startingLogin(accounts: Account[], lastUsed: Settings['lastUsed']): Start | null {
-  const logins = accounts.filter((a) => a.kind === 'login')
+  const logins = accounts.filter(usableLogin)
   const [last] = Object.values(lastUsed)
-    .flatMap((use) => (use && logins.some((a) => a.id === use.accountId) ? [use] : []))
+    .flatMap((use) => (use && accounts.some((a) => a.kind === 'login' && a.id === use.accountId) ? [use] : []))
     .sort((a, b) => b.at - a.at)
-  const before = last && logins.find((a) => a.id === last.accountId)
+  const before = last && accounts.find((a) => a.id === last.accountId)
   if (last && before) {
-    const left = (account: Account) => (account.info?.signedIn ? leftOf(account, last.model) : 0)
-    if (left(before) > 0) return { account: before, model: last.model, effort: last.effort }
+    const left = (account: Account) => leftOf(account, last.model)
+    if (usableLogin(before) && left(before) > 0) return { account: before, model: last.model, effort: last.effort }
     const [best] = logins.filter((a) => a.family === before.family).sort((a, b) => left(b) - left(a))
     if (best && left(best) > 0) {
       const has = best.info?.models.some((m) => m.id === last.model) ?? false
       return { account: best, model: has ? last.model : null, effort: has ? last.effort : null }
     }
   }
-  const account = mostLeft(usualAccounts(accounts))
+  const account = mostLeft(logins)
   return account ? { account, model: null, effort: null } : null
 }
 
@@ -1167,6 +1169,10 @@ export const Settings = z.object({
   reviewer: z.object({ accountId: Id, model: z.string().min(1) }).nullable(),
   /** The program of an agent that the user has chosen, instead of the one Vecdo finds. */
   cliPaths: z.partialRecord(Family, z.string().min(1)),
+  /** Whether Vecdo updates supported native CLIs while they are idle. */
+  cliAutoUpdate: z.boolean().optional(),
+  /** The desktop setup was completed, even when the user continued without an account. */
+  cliSetupDone: z.boolean().optional(),
   /**
    * Whether agents ask before `push`ing to other branches, merging or deploying, before they `publish` something, and
    * before they push their own `branch` or open a pull request for it, which can be undone and is not asked at first.
@@ -1816,6 +1822,9 @@ export const Agent = z.object({
   version: z.string().nullable(),
   /** The login in the CLI's own folder. `null` when it is not installed or could not be asked. */
   defaultLogin: AccountInfo.pick({ signedIn: true, email: true, plan: true }).nullable(),
+  installable: z.boolean().optional(),
+  updateable: z.boolean().optional(),
+  maintenance: z.enum(['install', 'update']).optional(),
 })
 export type Agent = z.infer<typeof Agent>
 
@@ -2486,8 +2495,10 @@ export const methods = {
    * `workspace.files` lists can be read.
    */
   'workspace.read': {
-    params: z.object({ id: Id, path: TaskPath, repository: z.string().optional() }),
+    params: z.object({ id: Id, path: TaskPath, repository: z.string().optional(), preview: z.boolean().optional() }),
     result: z.object({
+      /** A bounded, complete file for the panel viewer, only on a preview request. */
+      preview: z.object({ mediaType: z.string(), data: z.string(), size: z.int().min(0) }).optional(),
       text: z.string().nullable(),
       isCut: z.boolean(),
       /** A picture, like a render or a screenshot an agent made, as base64: `null` for anything else. */
@@ -2606,11 +2617,21 @@ export const methods = {
   },
   /** Changes a file of a project, or one that counts for all projects. */
   'context.write': {
-    params: z.object({ projectId: Id.optional(), name: z.string(), text: z.string().max(50_000) }),
+    params: z.object({ projectId: Id.optional(), name: z.string(), text: z.string().max(500_000) }),
     result: ContextFile,
   },
+  /** The daily memory logs of a project, newest first. */
+  'context.memoryDays': {
+    params: z.object({ projectId: Id }),
+    result: z.array(MemoryDay),
+  },
+  /** Reads one daily memory log of a project (`YYYY-MM-DD`). */
+  'context.readMemoryDay': {
+    params: z.object({ projectId: Id, day: z.string().regex(DAILY_DAY_RE) }),
+    result: z.object({ day: z.string(), text: z.string() }),
+  },
   /** The CLIs on this computer, with the login each one has in its own folder. Asks each CLI, so it takes a moment. */
-  'agent.list': { params: z.object({}), result: z.array(Agent) },
+  'agent.list': { params: z.object({ programsOnly: z.boolean().optional() }), result: z.array(Agent) },
   /**
    * Installs a CLI, or git on Windows, which has none of its own, with the installer of its maker, as the owner chose on
    * 2026-12-10 for the first launch: the user clicked Install. Signing in stays in the CLI. `ok: false` with the end of
@@ -2618,7 +2639,7 @@ export const methods = {
    * to run in PowerShell themselves.
    */
   'agent.install': {
-    params: z.object({ what: z.enum(['git', 'claude', 'codex', 'antigravity']) }),
+    params: z.object({ what: z.enum(['git', 'claude', 'codex', 'antigravity']), update: z.boolean().optional() }),
     result: z.object({ ok: z.boolean(), output: z.string(), help: z.string().optional() }),
   },
   /** Where git is. `null` when this computer has none, like a new Windows. */
@@ -2885,6 +2906,7 @@ export class RequestError extends Error {
 
 export * from './delivered.ts'
 export * from './left.ts'
+export * from './memory.ts'
 export * from './review.ts'
 export * from './schedule.ts'
 export * from './status.ts'

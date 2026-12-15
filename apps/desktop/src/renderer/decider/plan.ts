@@ -10,6 +10,7 @@ import {
   FAMILY_NAMES,
   type MergeStep,
 } from '@vecdo/protocol'
+import type { Block } from '../task/transcript.ts'
 
 // What the screens show of the Decider, without React, so that tests can check it.
 
@@ -205,3 +206,58 @@ export function ciStoodIn({ steps, sha }: DeciderMerge): string | null {
 /** How sure the Decider was of the merge: of its item at the end of a turn, or of its answer to the question. */
 export const mergeSure = (run: DeciderRun | null) =>
   sureOf(run?.items?.find(({ topic }) => topic === 'merge')?.confidence ?? run?.confidence ?? null)
+
+/** Advice from the Decider displayed inside a waiting Question Box. */
+export interface DeciderAdviceInfo {
+  status: 'thinking' | 'advised'
+  answer: string | null
+  confidence: number | null
+  reason: string | null
+  leftToUser: string | null
+  council?: boolean
+  leaningOptions?: readonly string[]
+}
+
+/** Extracts active Question Box advice from a `DeciderRun` when Decider mode is `'on'`. */
+export function adviceOfRun(run: DeciderRun | null | undefined): DeciderAdviceInfo | null {
+  if (run?.mode !== 'on') return null
+  if (run.status === 'thinking') {
+    return { status: 'thinking', answer: null, confidence: null, reason: null, leftToUser: null }
+  }
+  if (run.status === 'advised') {
+    return {
+      status: 'advised',
+      answer: run.answer,
+      confidence: run.confidence,
+      reason: run.reason,
+      leftToUser: run.leftToUser,
+      council: Boolean(run.council),
+    }
+  }
+  return null
+}
+
+/**
+ * Resolves Decider advice for a waiting decision, preferring the matching `DeciderRun` and falling back to the
+ * transcript's `LeftToYou` notice if newer runs pushed the old run past the `deciderRuns` window.
+ */
+export function adviceForDecision(
+  runs: DeciderRun[],
+  blocks: readonly Block[],
+  decisionId: string,
+): DeciderAdviceInfo | null {
+  const run = runOfDecision(runs, decisionId)
+  if (run) return adviceOfRun(run)
+  const block = blocks.findLast((other) => other.type === 'left' && other.left?.decisionId === decisionId)
+  if (block?.type !== 'left') return null
+  const item = block.left?.items[0]
+  if (!item) return null
+  return {
+    status: 'advised',
+    answer: item.leaning,
+    confidence: item.sure,
+    reason: item.reason || null,
+    leftToUser: item.why || null,
+    leaningOptions: item.options.filter(({ leaning }) => Boolean(leaning)).map(({ label }) => label),
+  }
+}

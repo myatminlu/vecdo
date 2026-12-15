@@ -30,7 +30,7 @@ import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { builtinSkills } from '../instructions.ts'
 import { copyOwn, makeOwnFolder, readItself } from '../own-files.ts'
-import { isInside } from '../platform.ts'
+import { isInside, realPath, samePath } from '../platform.ts'
 import { execFile } from '../processes.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
@@ -206,11 +206,22 @@ export class CodexAdapter implements AgentAdapter {
     return said
   }
 
-  /** The installer of OpenAI, which puts codex.exe in %LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin, on Windows. Elsewhere its page says how. */
   installScript() {
-    if (process.platform !== 'win32') return null
-    // Its address leads to releases.openai.com.
-    return { address: 'https://chatgpt.com/codex/install.ps1', hosts: ['chatgpt.com', 'releases.openai.com'] }
+    const hosts = ['chatgpt.com', 'releases.openai.com']
+    return process.platform === 'win32'
+      ? { address: 'https://chatgpt.com/codex/install.ps1', hosts }
+      : { address: 'https://chatgpt.com/codex/install.sh', hosts, interpreter: 'sh' as const }
+  }
+
+  canUpdateCli(path: string): boolean {
+    if (process.platform === 'win32') {
+      const native = WINDOWS_PLACES[0]
+      return !!process.env.LOCALAPPDATA && !!native && samePath(path, join(native, 'codex.exe'))
+    }
+    return (
+      samePath(path, join(homedir(), '.local', 'bin', 'codex')) &&
+      isInside(join(realPath(homedir()), '.codex', 'packages', 'standalone'), realPath(path))
+    )
   }
 
   detect() {

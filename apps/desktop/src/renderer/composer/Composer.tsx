@@ -39,7 +39,7 @@ import {
   textOf,
   thumbOf,
 } from './chips.ts'
-import { type Choice, pickModel, shownModels } from './choice.ts'
+import { type Choice, hasSelectableChoice, pickModel, shownModels } from './choice.ts'
 import type { ChipLook, ChipShown } from './editor.ts'
 import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
@@ -155,6 +155,8 @@ export interface ComposerProps {
   placeholder: string
   /** The account of the next message, `null` while none can be chosen. */
   account: Account | null
+  /** Opens Accounts when there is no usable account for a new conversation. */
+  onOpenAccounts?: () => void
   /** Like "Opus 5.5, high". */
   model: string | null
   /** The effort the model is used with, like "Max". Nothing when the CLI decides. */
@@ -207,6 +209,7 @@ export function Composer({
   onText,
   placeholder,
   account,
+  onOpenAccounts,
   model,
   effort = null,
   left,
@@ -473,6 +476,7 @@ export function Composer({
   }
 
   const viewed = viewing ? keptFile(viewing) : null
+  const canPick = Boolean(picker && (!onOpenAccounts || hasSelectableChoice(picker.accounts)))
 
   return (
     <section
@@ -680,7 +684,7 @@ export function Composer({
             event.target.value = '' // the same file again
           }}
         />
-        {account ? (
+        {account || canPick ? (
           <button
             ref={accountButton}
             type="button"
@@ -689,11 +693,15 @@ export function Composer({
             aria-expanded={menuOpen}
             onClick={() => picker && setMenuOpen(!menuOpen)}
           >
-            <Tile name={account.label} family={account.family} />
-            <span className={styles.accountName}>{account.label}</span>
+            {account && <Tile name={account.label} family={account.family} />}
+            <span className={styles.accountName}>{account?.label ?? 'Choose account'}</span>
             {model && <span className={styles.model}>{model}</span>}
             {effort && <span className={styles.effort}>{effort}</span>}
             <Icon src={iconChevronDown} size={12} />
+          </button>
+        ) : onOpenAccounts ? (
+          <button className={styles.account} type="button" onClick={onOpenAccounts}>
+            Open Accounts
           </button>
         ) : (
           <span className={styles.noAccount}>No account is signed in</span>

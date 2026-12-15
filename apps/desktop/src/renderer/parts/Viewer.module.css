@@ -121,8 +121,12 @@
   flex: 1;
   min-height: 0;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
-  padding: 8px 72px 40px;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px clamp(12px, 6vw, 72px) 40px;
 }
 
 /* Bigger than the window, the picture scrolls. */
@@ -141,6 +145,8 @@
 }
 
 .zoomed {
+  display: block;
+  margin: 0 auto;
   max-width: none;
   border-radius: 4px;
 }
@@ -173,6 +179,7 @@
   composes: code from "../type.module.css";
   align-self: stretch;
   justify-self: stretch;
+  max-height: 100%;
   max-width: 980px;
   width: 100%;
   margin: 0 auto;
@@ -296,4 +303,78 @@
 .next:focus-visible {
   outline: 2px solid #fff;
   outline-offset: 2px;
+}
+
+.inline {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+
+.inline .top {
+  height: auto;
+  flex-wrap: wrap;
+  padding: 8px;
+  gap: 6px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.inline .tools {
+  flex-wrap: wrap;
+  max-width: 100%;
+  justify-content: flex-end;
+}
+
+.inline .stage {
+  padding: 8px;
+}
+
+.inline .stage[data-group] {
+  padding: 8px 8px 50px;
+}
+
+.inline .previous,
+.inline .next {
+  top: auto;
+  bottom: 6px;
+  transform: none;
+  width: 32px;
+  height: 32px;
+}
+
+.documentFrame,
+.document {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: white;
+  border-radius: 6px;
+}
+
+.document {
+  overflow: auto;
+  background: var(--bg-raised);
+  color: var(--text-main);
+  padding: 16px;
+  user-select: text;
+}
+.document table {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.document td {
+  border: 1px solid var(--line-card);
+  padding: 6px 10px;
+  white-space: pre;
+}
+.document tr:first-child {
+  position: sticky;
+  top: 0;
+  background: var(--bg-control);
+  font-weight: 600;
 }

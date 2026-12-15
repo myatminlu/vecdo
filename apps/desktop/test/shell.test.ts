@@ -312,6 +312,31 @@ test('a new task never starts with an API key, or with a login that is not signe
   expect(startWith([key, work], none)).toEqual({ account: work, model: null, effort: null })
 })
 
+test('a saved but unusable login does not hide a connected agent in a new task', () => {
+  const codex = account({ family: 'codex', label: 'Codex' })
+  const settings = {
+    defaults: {},
+    lastUsed: {},
+  }
+  const claude = account({})
+  if (!claude.info) throw new Error('Account info expected')
+  for (const unavailable of [
+    account({ info: null }),
+    { ...claude, info: { ...claude.info, signedIn: false } },
+    { ...claude, removedAt: 1 },
+    { ...claude, email: 'before@example.test', info: { ...claude.info, email: 'after@example.test' } },
+  ]) {
+    expect(startWith([unavailable, codex], settings)?.account).toEqual(codex)
+    expect(
+      startWith([unavailable, codex], {
+        ...settings,
+        lastUsed: { claude: { accountId: unavailable.id, model: 'opus', effort: null, at: 1 } },
+      })?.account,
+    ).toEqual(codex)
+  }
+  expect(startWith([claude, codex], settings)?.account).toEqual(claude)
+})
+
 async function engine() {
   const echo = echoAdapter({ delayMs: 0 })
   const running = await startEngine(

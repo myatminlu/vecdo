@@ -41,6 +41,7 @@ import { type Decisions, onlyLooking } from './decisions.ts'
 import { Delivery } from './delivered.ts'
 import type { Guard } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
+import { cliMaintenance, ensureCliReady } from './install.ts'
 import {
   andList,
   askedAbout,
@@ -256,6 +257,8 @@ export class Runner {
   readonly #goOnAfter = new Map<string, string>()
   /** Agents that write the title of a chat now. */
   readonly #titling = new Set<Titling>()
+  /** Merge/turn reviews that currently execute an adapter process. */
+  readonly #reviewing = new Set<object>()
   /**
    * What is known to be green of the own folder of each task, so that a merge that the Decider decides right after a turn
    * runs nothing again. Lost when the engine stops, which only makes it check once more.
@@ -303,24 +306,27 @@ export class Runner {
    * Asks the CLI about the account and keeps the answer. The answer is from a check that starts after this call, because
    * the account may have just changed, like by a sign-in. So a check that runs already is waited for first.
    */
-  check(id: string): Promise<Account> {
+  async check(id: string, { duringMaintenance = false }: { duringMaintenance?: boolean } = {}): Promise<Account> {
+    if (!duringMaintenance) this.#ensureCliReady(this.#store.usableAccount(id).family)
     const running = this.#checking.get(id)
     // The one that runs is gone from the list when it has ended, so a check in the list then started after this call.
-    return running ? running.catch(() => {}).then(() => this.#join(id)) : this.#join(id)
+    if (running) await running.catch(() => {})
+    return this.#join(id, duringMaintenance)
   }
 
   /** A check that runs already, else a new one. Enough to show what is left. Calls at the same time share one check. */
-  #join(id: string): Promise<Account> {
+  #join(id: string, duringMaintenance = false): Promise<Account> {
     const running = this.#checking.get(id)
     if (running) return running
     if (this.#closing) return Promise.reject(new RequestError('busy', 'The engine is shutting down'))
-    const work = this.#checkNow(id).finally(() => this.#checking.delete(id))
+    const work = this.#checkNow(id, duringMaintenance).finally(() => this.#checking.delete(id))
     this.#checking.set(id, work)
     return work
   }
 
-  async #checkNow(id: string): Promise<Account> {
+  async #checkNow(id: string, duringMaintenance = false): Promise<Account> {
     const account = this.#store.usableAccount(id)
+    if (!duringMaintenance) this.#ensureCliReady(account.family)
     try {
       const keyCommand = account.kind === 'key' ? this.#secrets.command(id) : null
       return this.#store.saveAccountInfo(id, await this.#adapters[account.family].check(account, keyCommand))
@@ -330,8 +336,24 @@ export class Runner {
     }
   }
 
+  get agentsIdle(): boolean {
+    return (
+      this.#running.size === 0 &&
+      this.#signingIn.size === 0 &&
+      this.#checking.size === 0 &&
+      this.#titling.size === 0 &&
+      this.#reviewing.size === 0 &&
+      (this.#decider?.idle ?? true)
+    )
+  }
+
+  #ensureCliReady(family: Family): void {
+    ensureCliReady(this.#dataDir, family)
+  }
+
   async login(id: string): Promise<Account> {
     const account = this.#store.usableAccount(id)
+    this.#ensureCliReady(account.family)
     if (account.kind === 'key')
       throw new RequestError('invalid', `"${account.label}" uses an API key, it has no sign-in`)
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
@@ -404,6 +426,7 @@ export class Runner {
     const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips) : null
     if (added) return added
     const account = this.#store.usableAccount(params.accountId)
+    this.#ensureCliReady(account.family)
     const changed = loginChanged(account)
     if (changed) {
       throw new RequestError(
@@ -749,6 +772,7 @@ export class Runner {
     if (!now || (when === 'ended' && now.status !== 'finished')) return
     const account = this.#store.getAccount(now.accountId)
     if (account.kind === 'key' || account.removedAt) return
+    if (account.family !== 'echo' && cliMaintenance(this.#dataDir, account.family)) return
     const low = account.info?.models.find((m) => m.id === now.model)?.efforts.includes('low')
     const title: Titling = { chatId: turn.chatId, run: null, done: Promise.resolve() }
     const answer = when === 'ended' && now.result ? withoutSecrets(now.result) : null
@@ -785,6 +809,7 @@ export class Runner {
     used: { turnId: string; accountId: string; model: string; kind: 'title' },
     input: TurnInput,
   ): Promise<string | null> {
+    if (input.account.family !== 'echo' && cliMaintenance(this.#dataDir, input.account.family)) return null
     let text = ''
     const timer = setTimeout(() => job.run?.stop(), TITLE_MS)
     try {
@@ -851,14 +876,20 @@ export class Runner {
     const { computer } = this.#store.getProject(projectId)
     const place = computer ? 'This computer' : 'this project'
     try {
-      const { facts, isFull } = this.#context.learn(workspaceId)
+      const { facts, isFull, hadInput } = this.#context.learn(workspaceId)
       const things = facts.length === 1 ? 'one thing' : `${facts.length} things`
       if (facts.length) this.#notice(turn, `Remembered ${things} for ${place}:\n- ${facts.join('\n- ')}`)
       // Said once, when it becomes full, not after every turn while it stays full.
-      if (!isFull) this.#full.delete(projectId)
-      else if (!this.#full.has(projectId)) {
-        this.#full.add(projectId)
-        this.#notice(turn, `The memory of ${place} is full. Shorten it, so that more can be remembered.`, true)
+      if (hadInput) {
+        if (!isFull) this.#full.delete(projectId)
+        else if (!this.#full.has(projectId)) {
+          this.#full.add(projectId)
+          this.#notice(
+            turn,
+            `The pinned or custom notes in memory.md of ${place} are full, so new facts were saved to daily memory logs only. Shorten memory.md in project settings if you want new facts in the main summary.`,
+            true,
+          )
+        }
       }
     } catch (error) {
       this.#notice(turn, `Nothing could be added to the memory of ${place}: ${(error as Error).message}`)
@@ -1450,6 +1481,16 @@ export class Runner {
       step({ kind: 'review', state: 'failed', text: 'would cost money' })
       return { ok: false, fix: false, why: 'The review would run with an API key, which costs money.' }
     }
+    const maintenance = account.family !== 'echo' ? cliMaintenance(this.#dataDir, account.family) : undefined
+    if (maintenance) {
+      const doing = maintenance === 'update' ? 'updating' : 'installing'
+      step({ kind: 'review', state: 'failed', text: 'could not run' })
+      return {
+        ok: false,
+        fix: false,
+        why: `The review could not run: Vecdo is ${doing} ${FAMILY_NAMES[account.family]}. Try again in a moment.`,
+      }
+    }
     const who = `${FAMILY_NAMES[account.family]} ${account.label}`
     step({ kind: 'review', state: 'running', text: `${who} reviews all that it brings into ${base}` })
     // Of the pull request, not of the turn: what the turn's reviews found is not changed by it.
@@ -1648,9 +1689,22 @@ export class Runner {
     if (taskLeft === 0) return { text: '', failed: 'The task has spent what the user allowed', capped: true, session }
     const monthLeft = (budget ?? 0) - spent
     const key = kind === 'key' ? { command: this.#secrets.command(id), left: Math.min(monthLeft, taskLeft) } : null
+    const maintenance =
+      input.account.family !== 'echo' ? cliMaintenance(this.#dataDir, input.account.family) : undefined
+    if (maintenance) {
+      const doing = maintenance === 'update' ? 'updating' : 'installing'
+      return {
+        text: '',
+        failed: `Vecdo is ${doing} ${FAMILY_NAMES[input.account.family]}. Try again in a moment.`,
+        capped: false,
+        session,
+      }
+    }
     let text = ''
     let failed: string | null = 'The reviewer ended without a result'
     let started = session
+    const active = {}
+    this.#reviewing.add(active)
     const timer = setTimeout(() => running.run?.stop(), ms)
     try {
       running.run = this.#adapters[input.account.family].run({ ...input, key })
@@ -1672,9 +1726,11 @@ export class Runner {
       }
     } catch (error) {
       failed = error instanceof Error ? error.message : String(error)
+    } finally {
+      this.#reviewing.delete(active)
+      clearTimeout(timer)
+      running.run = null
     }
-    clearTimeout(timer)
-    running.run = null
     if (failed === null) return { text, failed, capped: false, session: started }
     const over = this.#overBudget(id)
     // At the cap of the task by what Vecdo counts itself, see `#attempt`.

@@ -64,6 +64,8 @@ const bridge: Bridge = {
       ipcRenderer.on('vecdo:browser-key', heard)
       return () => ipcRenderer.off('vecdo:browser-key', heard)
     },
+    focusWindow: () => ipcRenderer.send('vecdo:focus-window'),
+    pageEscape: (token) => ipcRenderer.send('vecdo:page-escape', token),
   },
   updates: {
     status: () => ipcRenderer.invoke('vecdo:update-status'),

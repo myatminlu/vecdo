@@ -4,7 +4,8 @@ import { sizeOf } from '../composer/attachments.ts'
 import { bridge } from '../engine.ts'
 import { Icon } from '../parts/parts.tsx'
 import { type Origin, type ViewedFile, Viewer } from '../parts/Viewer.tsx'
-import { kindOfFile } from '../parts/viewer.ts'
+import { kindOfFile, pictureType } from '../parts/viewer.ts'
+import { useFileViewer } from './file-preview.ts'
 import type { Locator } from './paths.ts'
 import { REVEAL_LABEL, useWhereOf } from './places.tsx'
 import styles from './ShownFiles.module.css'
@@ -31,7 +32,7 @@ export function ShownFiles({
   /** Words before them, like "Shown before it asked". */
   label?: string
 }) {
-  const [viewing, setViewing] = useState<number | null>(null)
+  const [viewing, setViewing] = useFileViewer(files, locator)
   const originOf = useOrigins(viewing === null ? null : locator, files)
   if (files.length === 0) return null
   const view = read ? (shown: Shown) => setViewing(files.indexOf(shown)) : undefined
@@ -145,14 +146,14 @@ export function LazyPicture({
   useEffect(() => {
     if (!near || picture || !read) return
     let gone = false
-    pictureOf(file.id, read).then(
+    pictureOf(file.id, read, undefined, file.name).then(
       (url) => !gone && setPicture(url),
       () => {}, // it stays empty, its name says what it is
     )
     return () => {
       gone = true
     }
-  }, [near, picture, read, file.id])
+  }, [near, picture, read, file.id, file.name])
   return (
     <span ref={box} className={className}>
       {picture && <img src={picture} alt="" draggable={false} />}
@@ -197,7 +198,7 @@ function inTurn<T>(read: () => Promise<T>): Promise<T> {
 }
 
 /** Reads a picture once, or gives the one that was read already. `most`: how much may be kept, for tests. */
-export function pictureOf(id: string, read: Read, most = MOST_LETTERS): Promise<string> {
+export function pictureOf(id: string, read: Read, most = MOST_LETTERS, name = ''): Promise<string> {
   const known = pictures.get(id)
   if (known) {
     // Used again: the last to go.
@@ -207,7 +208,7 @@ export function pictureOf(id: string, read: Read, most = MOST_LETTERS): Promise<
   }
   const entry: { promise: Promise<string>; ready: string | null; letters: number } = {
     promise: inTurn(() => read(id)).then(({ mediaType, data }) => {
-      entry.ready = `data:${mediaType};base64,${data}`
+      entry.ready = `data:${pictureType(mediaType, name)};base64,${data}`
       // Only while it is still kept: a picture that went in the meantime counts no more.
       if (pictures.get(id) === entry) {
         entry.letters = entry.ready.length

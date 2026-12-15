@@ -36,12 +36,15 @@ const agent = (family: Agent['family'], installed: boolean): Agent => ({
 })
 
 /** An engine whose installs end when the test ends them, and with the CLIs that are installed by then. */
-function engine() {
+function engine(automatic = false) {
   const installed = new Set<Agent['family']>()
   const installs = new Map<string, (result: Result<'agent.install'>) => void>()
   const started: string[] = []
   const answers = () => ({
-    'agent.list': (['claude', 'codex'] as const).map((family) => agent(family, installed.has(family))),
+    'agent.list': (['claude', 'codex'] as const).map((family) => ({
+      ...agent(family, installed.has(family)),
+      ...(automatic ? { installable: !installed.has(family) } : {}),
+    })),
     'settings.get': { askBefore: { push: true, publish: true, branch: false } },
     'git.find': { path: 'C:\\Program Files\\Git\\cmd\\git.exe' },
     'import.scan': [],
@@ -73,7 +76,7 @@ async function firstLaunch(client: EngineClient) {
     const title = [...holder.querySelectorAll(`.${styles.agentName}`)].find((p) => p.textContent === name)
     const row = title?.closest(`.${styles.agentContent}`)
     const found = [...(row?.querySelectorAll('button') ?? [])].find((one) =>
-      /^(Install|Installing…|Sign in|Signing in…)$/.test(one.textContent ?? ''),
+      /^(Install|Installing…|Retry|Sign in|Signing in…)$/.test(one.textContent ?? ''),
     )
     if (!found) throw new Error(`${name} has no button`)
     return { text: found.textContent, disabled: found.disabled, click: () => act(async () => found.click()) }
@@ -109,11 +112,28 @@ test('two installs run at once, each row shows its own, and one that ends leaves
     output: 'Downloading Codex\nChecksum verification failed',
     help: 'The antivirus of this computer may have stopped it. You can install Codex yourself: run  irm https://chatgpt.com/codex/install.ps1 | iex  in PowerShell.',
   })
-  expect(button('Codex')).toMatchObject({ text: 'Install', disabled: false })
+  expect(button('Codex')).toMatchObject({ text: 'Retry', disabled: false })
   expect(button('Claude Code')).toMatchObject({ text: 'Sign in', disabled: false })
   expect(holder.textContent).toContain(
     'Codex did not install. Checksum verification failed The antivirus of this computer may have stopped it. You can install Codex yourself: run  irm https://chatgpt.com/codex/install.ps1 | iex  in PowerShell.',
   )
+})
+
+test('first launch installs all missing supported agents and offers sign-in as each finishes', async () => {
+  const { client, started, end } = engine(true)
+  const { holder, button } = await firstLaunch(client)
+  expect(started).toEqual(['claude', 'codex'])
+  expect(button('Claude Code')).toMatchObject({ text: 'Installing…', disabled: true })
+  expect(button('Codex')).toMatchObject({ text: 'Installing…', disabled: true })
+  expect(
+    [...holder.querySelectorAll('button')].find((button) => button.textContent === 'Start using Vecdo')?.disabled,
+  ).toBe(false)
+  await end('codex', { ok: true, output: 'Installed' })
+  expect(button('Codex')).toMatchObject({ text: 'Sign in', disabled: false })
+  expect(button('Claude Code')).toMatchObject({ text: 'Installing…', disabled: true })
+  await end('claude', { ok: false, output: 'Download failed' })
+  expect(button('Claude Code')).toMatchObject({ text: 'Retry', disabled: false })
+  expect(holder.textContent).toContain('Claude Code did not install. Download failed')
 })
 
 test('what went wrong with a row stays under it while another row installs, until that row is started again', async () => {
@@ -150,4 +170,111 @@ test('what went wrong with a row stays under it while another row installs, unti
   await button('Claude Code').click()
   expect(problemOf('Claude Code')).toBeNull()
   expect(problemOf('Codex')).toBe(codex)
+})
+
+test('AddAccount on FirstLaunch reserves ready local logins as separate and uses local login when none is staged yet', async () => {
+  const calls: { method: string; params: unknown }[] = []
+  const accounts: Array<Record<string, unknown>> = []
+  const client = {
+    request: (method: string, params: Record<string, unknown>) => {
+      calls.push({ method, params })
+      if (method === 'agent.list') {
+        return Promise.resolve([
+          {
+            family: 'claude',
+            path: 'C:\\Users\\me\\.local\\bin\\claude.exe',
+            version: '1.0.0',
+            defaultLogin: { signedIn: true, email: 'claude@example.com', plan: 'Max' },
+          },
+          {
+            family: 'codex',
+            path: 'C:\\Users\\me\\.local\\bin\\codex.exe',
+            version: '1.0.0',
+            defaultLogin: { signedIn: false, email: null, plan: null },
+          },
+        ])
+      }
+      if (method === 'settings.get') {
+        return Promise.resolve({ askBefore: { push: true, publish: true, branch: false } })
+      }
+      if (method === 'git.find') return Promise.resolve({ path: 'C:\\Program Files\\Git\\cmd\\git.exe' })
+      if (method === 'import.scan') return Promise.resolve([])
+      if (method === 'account.list') return Promise.resolve(accounts)
+      if (method === 'account.add') {
+        const created = {
+          ...params,
+          home: 'home' in params ? params.home : `C:\\data\\accounts\\${params.id}`,
+          kind: 'login',
+          budget: null,
+          spent: 0,
+          keyHint: null,
+          createdAt: 0,
+          checkedAt: 0,
+          removedAt: null,
+          email: null,
+          info: null,
+        }
+        accounts.push(created)
+        return Promise.resolve(created)
+      }
+      if (method === 'account.check') {
+        const acc = accounts.find((a) => a.id === params.id)
+        if (acc) {
+          acc.info = { signedIn: acc.family === 'codex', email: 'me@example.com', plan: 'Plus', models: [], limits: [] }
+          acc.email = 'me@example.com'
+        }
+        return Promise.resolve(acc)
+      }
+      if (method === 'account.login') {
+        const acc = accounts.find((a) => a.id === params.id)
+        if (acc) {
+          acc.info = { signedIn: true, email: 'extra@example.com', plan: 'Max', models: [], limits: [] }
+          acc.email = 'extra@example.com'
+        }
+        return Promise.resolve(acc)
+      }
+      return Promise.resolve({})
+    },
+  } as unknown as EngineClient
+
+  const { holder, button } = await firstLaunch(client)
+  const addMore = [...holder.querySelectorAll('button')].find((b) =>
+    b.textContent?.includes('Add another account or an API key'),
+  )
+  expect(addMore).toBeTruthy()
+
+  // Claude is already ready & ticked on FirstLaunch, so Connect account adds a separate login without home: null.
+  await act(async () => addMore?.click())
+  const dialog = () => document.body.querySelector('[data-dialog]')
+  const connectBtn = () =>
+    [...(dialog()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === 'Connect account')
+  await act(async () => connectBtn()?.click())
+  const claudeAdd = calls.find(
+    (c) => c.method === 'account.add' && (c.params as { family?: string }).family === 'claude',
+  )
+  expect(claudeAdd?.params).not.toHaveProperty('home', null)
+
+  // Reopen for Codex (not staged yet): Connect account uses home: null (local CLI login) and updates the Codex row.
+  await act(async () => addMore?.click())
+  const codexChoice = [...(dialog()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === 'Codex')
+  await act(async () => codexChoice?.click())
+  await act(async () => connectBtn()?.click())
+  const codexAdd = calls.find((c) => c.method === 'account.add' && (c.params as { family?: string }).family === 'codex')
+  expect(codexAdd?.params).toMatchObject({ family: 'codex', home: null })
+  expect(() => button('Codex')).toThrow('Codex has no button')
+  expect(holder.querySelector<HTMLInputElement>('input[aria-label="Use Codex"]')?.checked).toBe(true)
+  expect(holder.textContent).toContain('Signed in, Plus plan')
+
+  // Start using Vecdo adds local Claude and renames Codex without colliding on account.add.
+  const addsBeforeStart = calls.filter((c) => c.method === 'account.add').length
+  const startBtn = [...holder.querySelectorAll('button')].find((b) => b.textContent === 'Start using Vecdo')
+  await act(async () => startBtn?.click())
+  const addedAfterStart = calls
+    .filter((c) => c.method === 'account.add')
+    .slice(addsBeforeStart)
+    .map((c) => (c.params as { family?: string; home?: unknown }).family)
+  expect(addedAfterStart).toEqual(['claude'])
+  expect(calls.some((c) => c.method === 'account.rename' && (c.params as { label?: string }).label === 'Codex')).toBe(
+    true,
+  )
 })
