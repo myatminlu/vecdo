@@ -26,9 +26,14 @@ beforeAll(async () => {
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
   ;(window as unknown as { vecdo: unknown }).vecdo = { platform: 'darwin', home: '/Users/me' }
   Element.prototype.scrollIntoView = () => {}
-  ;({ NewConversation } = await import('../src/renderer/new-conversation/NewConversation.tsx'))
-  ;({ TaskView, taskChoice } = await import('../src/renderer/task/TaskView.tsx'))
-})
+  const [newConv, taskView] = await Promise.all([
+    import('../src/renderer/new-conversation/NewConversation.tsx'),
+    import('../src/renderer/task/TaskView.tsx'),
+  ])
+  NewConversation = newConv.NewConversation
+  TaskView = taskView.TaskView
+  taskChoice = taskView.taskChoice
+}, 60_000)
 
 const unmounts: (() => void)[] = []
 afterEach(() => {

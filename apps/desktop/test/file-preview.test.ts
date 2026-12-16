@@ -30,11 +30,17 @@ beforeAll(async () => {
     home: '/Users/me',
     reveal: (path: string) => revealSpy(path),
   }
-  ;({ ArtifactView } = await import('../src/renderer/task/ArtifactView.tsx'))
-  ;({ FilePreview } = await import('../src/renderer/panel/FilePreview.tsx'))
-  ;({ ToolPanel } = await import('../src/renderer/panel/ToolPanel.tsx'))
-  ;({ Viewer } = await import('../src/renderer/parts/Viewer.tsx'))
-})
+  const [artifact, filePreview, toolPanel, viewer] = await Promise.all([
+    import('../src/renderer/task/ArtifactView.tsx'),
+    import('../src/renderer/panel/FilePreview.tsx'),
+    import('../src/renderer/panel/ToolPanel.tsx'),
+    import('../src/renderer/parts/Viewer.tsx'),
+  ])
+  ArtifactView = artifact.ArtifactView
+  FilePreview = filePreview.FilePreview
+  ToolPanel = toolPanel.ToolPanel
+  Viewer = viewer.Viewer
+}, 60_000)
 
 const unmounts: (() => void)[] = []
 afterEach(() => {

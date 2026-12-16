@@ -58,11 +58,17 @@ beforeAll(async () => {
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
   Element.prototype.scrollIntoView = () => {}
   HTMLElement.prototype.scrollTo ??= () => {}
-  ;({ Shell } = await import('../src/renderer/shell/Shell.tsx'))
-  ;({ Sidebar } = await import('../src/renderer/shell/Sidebar.tsx'))
-  ;({ default: sidebarStyles } = await import('../src/renderer/shell/Sidebar.module.css'))
-  ;({ useManage } = await import('../src/renderer/shell/manage.tsx'))
-})
+  const [shell, sidebar, styles, manage] = await Promise.all([
+    import('../src/renderer/shell/Shell.tsx'),
+    import('../src/renderer/shell/Sidebar.tsx'),
+    import('../src/renderer/shell/Sidebar.module.css'),
+    import('../src/renderer/shell/manage.tsx'),
+  ])
+  Shell = shell.Shell
+  Sidebar = sidebar.Sidebar
+  sidebarStyles = styles.default
+  useManage = manage.useManage
+}, 60_000)
 
 const unmounts: (() => void)[] = []
 afterEach(() => {

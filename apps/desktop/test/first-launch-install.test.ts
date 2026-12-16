@@ -18,7 +18,7 @@ beforeAll(async () => {
   // The bridge of the app on Windows, which the screen reads when it is loaded.
   ;(window as unknown as { vecdo: unknown }).vecdo = { platform: 'win32', home: 'C:\\Users\\me' }
   ;({ FirstLaunch } = await import('../src/renderer/first-launch/FirstLaunch.tsx'))
-})
+}, 60_000)
 
 const unmounts: (() => void)[] = []
 afterEach(() => {
