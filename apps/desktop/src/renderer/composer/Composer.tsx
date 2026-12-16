@@ -6,7 +6,7 @@ import {
   type Settings,
   type SharedFolder,
 } from '@vecdo/protocol'
-import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, useContext, useEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconRemove from '../assets/icon-close-12.svg'
@@ -21,6 +21,7 @@ import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Icon, Tile } from '../parts/parts.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
+import { OpenPreview } from '../task/file-preview.ts'
 import { REVEAL_LABEL } from '../task/places.tsx'
 import { draftsOf, folderSummary, sizeOf } from './attachments.ts'
 import chipStyles from './Chip.module.css'
@@ -39,13 +40,14 @@ import {
   textOf,
   thumbOf,
 } from './chips.ts'
-import { type Choice, pickModel, shownModels } from './choice.ts'
+import { type Choice, hasSelectableChoice, pickModel, shownModels } from './choice.ts'
 import type { ChipLook, ChipShown } from './editor.ts'
 import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
 import { type Added, composing, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
 import { ModelMenu } from './ModelMenu.tsx'
 import { inserted, type Suggestion, typedAt } from './mentions.ts'
+import { pastedTextFile, shouldAttachPastedText } from './paste.ts'
 import type { Mentions } from './useMentions.ts'
 
 /** The classes of a chip in the words. */
@@ -155,6 +157,8 @@ export interface ComposerProps {
   placeholder: string
   /** The account of the next message, `null` while none can be chosen. */
   account: Account | null
+  /** Opens Accounts when there is no usable account for a new conversation. */
+  onOpenAccounts?: () => void
   /** Like "Opus 5.5, high". */
   model: string | null
   /** The effort the model is used with, like "Max". Nothing when the CLI decides. */
@@ -207,6 +211,7 @@ export function Composer({
   onText,
   placeholder,
   account,
+  onOpenAccounts,
   model,
   effort = null,
   left,
@@ -225,6 +230,7 @@ export function Composer({
 }: ComposerProps) {
   const editor = useRef<EditorHandle>(null)
   const filePicker = useRef<HTMLInputElement>(null)
+  const openPreview = useContext(OpenPreview)
   /** The chip whose menu is open, and the file of the message that the viewer shows. */
   const [chipMenu, setChipMenu] = useState<{ chip: Chip; element: HTMLElement } | null>(null)
   const chipAnchor = useRef<HTMLElement | null>(null)
@@ -323,6 +329,14 @@ export function Composer({
     editor.current?.insert(spaced, at)
   }
 
+  const pathOfFile = (file: File) => {
+    try {
+      return bridge ? bridge.pathOf(file) : ''
+    } catch {
+      return ''
+    }
+  }
+
   /** Adds files and folders as chips where they were dropped or pasted, or where the cursor is. */
   const add = async ({ files, folders }: Added, range: Range | null) => {
     if (!chips) return
@@ -334,7 +348,7 @@ export function Composer({
       if (problem || files.length <= room) chips.onProblem(problem)
       drafts.forEach((draft, index) => {
         const file = files[index]
-        const from = file && bridge ? bridge.pathOf(file) : ''
+        const from = file ? pathOfFile(file) : ''
         keepFile({ ...draft, from: from || null, thumb: thumbOf(draft) })
         parts.push(...(parts.length > 0 ? [' '] : []), { k: 'file', id: draft.id, name: draft.name })
       })
@@ -414,8 +428,27 @@ export function Composer({
   const chipRows = (chip: Chip, element: HTMLElement): MenuRow[] => {
     const file = chip.k === 'file' ? keptFile(chip.id) : null
     const where = chip.k === 'folder' ? chip.path : (file?.from ?? null)
+    const openFile = (picked: KeptFile) => {
+      if (!openPreview) return setViewing(picked.id)
+      openPreview({
+        files: [
+          {
+            file: { id: picked.id, name: picked.name, mediaType: picked.mediaType, size: picked.size },
+            from: null,
+            title: null,
+          },
+        ],
+        start: 0,
+        locator: null,
+        read: async () => ({
+          mediaType: picked.mediaType,
+          data: picked.data,
+          ...(picked.from ? { path: picked.from } : {}),
+        }),
+      })
+    }
     return [
-      ...(file ? [{ key: 'open', icon: iconFile, name: 'Open', onPick: () => setViewing(file.id) }] : []),
+      ...(file ? [{ key: 'open', icon: iconFile, name: 'Open', onPick: () => openFile(file) }] : []),
       ...(where && bridge?.reveal
         ? [{ key: 'reveal', icon: iconFolderOpen, name: REVEAL_LABEL, onPick: () => void bridge?.reveal(where) }]
         : []),
@@ -473,6 +506,7 @@ export function Composer({
   }
 
   const viewed = viewing ? keptFile(viewing) : null
+  const canPick = Boolean(picker && (!onOpenAccounts || hasSelectableChoice(picker.accounts)))
 
   return (
     <section
@@ -564,6 +598,19 @@ export function Composer({
           shownOf={shownOf}
           shortcut="⌘L"
           onKeyDown={keys}
+          onTextPaste={
+            chips
+              ? (words, range) => {
+                  if (!shouldAttachPastedText(words)) return false
+                  const file = pastedTextFile(
+                    words,
+                    filesNow().map(({ name }) => name),
+                  )
+                  void add({ files: [file], folders: [] }, range)
+                  return true
+                }
+              : undefined
+          }
           onAdd={(added, range) => void add(added, range)}
           onParts={(parts, range) => void paste(parts, range)}
           onChip={(chip, element) => {
@@ -680,7 +727,7 @@ export function Composer({
             event.target.value = '' // the same file again
           }}
         />
-        {account ? (
+        {account || canPick ? (
           <button
             ref={accountButton}
             type="button"
@@ -689,11 +736,15 @@ export function Composer({
             aria-expanded={menuOpen}
             onClick={() => picker && setMenuOpen(!menuOpen)}
           >
-            <Tile name={account.label} family={account.family} />
-            <span className={styles.accountName}>{account.label}</span>
+            {account && <Tile name={account.label} family={account.family} />}
+            <span className={styles.accountName}>{account?.label ?? 'Choose account'}</span>
             {model && <span className={styles.model}>{model}</span>}
             {effort && <span className={styles.effort}>{effort}</span>}
             <Icon src={iconChevronDown} size={12} />
+          </button>
+        ) : onOpenAccounts ? (
+          <button className={styles.account} type="button" onClick={onOpenAccounts}>
+            Open Accounts
           </button>
         ) : (
           <span className={styles.noAccount}>No account is signed in</span>

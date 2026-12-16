@@ -1,6 +1,18 @@
 import { expect, test } from 'vitest'
-import { kindOfFile, playedType, textOf, ZOOMS, zoomed } from '../src/renderer/parts/viewer.ts'
-import { fileNameOf, opensSafely } from '../src/shared/files.ts'
+import {
+  fullTextOf,
+  isPreviewableFile,
+  kindOfFile,
+  pictureType,
+  playedType,
+  previewFormat,
+  tableOf,
+  textBadge,
+  textOf,
+  ZOOMS,
+  zoomed,
+} from '../src/renderer/parts/viewer.ts'
+import { fileNameOf, opensSafely, revealLabel } from '../src/shared/files.ts'
 
 test('the viewer shows pictures, recordings, PDFs and texts itself, and leaves other files to their apps', () => {
   expect(kindOfFile('image/png', 'Screenshot.png')).toBe('picture')
@@ -17,6 +29,14 @@ test('the viewer shows pictures, recordings, PDFs and texts itself, and leaves o
   // A recording that did not say its type plays with the type of its name.
   expect(playedType('application/octet-stream', 'Screen Recording.mov')).toBe('video/quicktime')
   expect(playedType('audio/mpeg', 'x.mp3')).toBe('audio/mpeg')
+  // An image that arrived as octet-stream uses the MIME type inferred from its name.
+  expect(pictureType('application/octet-stream', 'logo.svg')).toBe('image/svg+xml')
+  expect(pictureType('application/octet-stream', 'LOGO.SVG')).toBe('image/svg+xml')
+  expect(pictureType('application/octet-stream', 'photo.avif')).toBe('image/avif')
+  expect(pictureType('application/octet-stream', 'favicon.ico')).toBe('image/x-icon')
+  expect(pictureType('application/octet-stream', 'icon.bmp')).toBe('image/bmp')
+  expect(pictureType('application/octet-stream', 'pic.jpg')).toBe('image/jpeg')
+  expect(pictureType('image/png', 'pic.png')).toBe('image/png')
   expect(textOf(btoa(String.fromCharCode(...new TextEncoder().encode('ဆရာ, hello'))))).toBe('ဆရာ, hello')
 })
 
@@ -40,4 +60,42 @@ test('a file opens in its app only when it cannot run anything, from a name with
   expect(fileNameOf('C:\\Users\\me\\report.pdf')).toBe('report.pdf')
   expect(fileNameOf('..')).toBe('file')
   expect(fileNameOf('a\u0000b:c.txt')).toBe('abc.txt')
+})
+
+test('document previews recognize file types and parse quoted cells without unbounded tables', () => {
+  expect(previewFormat('application/octet-stream', 'Report.HTML')).toBe('html')
+  expect(previewFormat('text/html', 'page')).toBe('html')
+  expect(previewFormat('text/plain', 'notes.md')).toBe('markdown')
+  expect(previewFormat('text/plain', 'index.js')).toBeNull()
+  expect(tableOf('a,b\r\n"c,d","e""f\ng"\n', ',')).toEqual({
+    rows: [
+      ['a', 'b'],
+      ['c,d', 'e"f\ng'],
+    ],
+    cut: false,
+  })
+  expect(tableOf('a\tb\t', '\t').rows).toEqual([['a', 'b', '']])
+  expect(tableOf('a,b\n'.repeat(501), ',').cut).toBe(true)
+})
+
+test('text and markdown preview helpers identify previewable files, badges, full UTF-8 copy, and reveal labels', () => {
+  for (const name of ['README.md', 'docs/notes.markdown', 'pasted-log.txt', 'server.log', 'data.json', 'chart.svg'])
+    expect(isPreviewableFile(name)).toBe(true)
+  for (const name of ['src/index.ts', 'Makefile', 'archive.zip']) expect(isPreviewableFile(name)).toBe(false)
+
+  expect(textBadge('text/markdown', 'README.md')).toBe('MD')
+  expect(textBadge('application/octet-stream', 'guide.markdown')).toBe('MD')
+  expect(textBadge('text/plain', 'pasted-log.txt')).toBe('TXT')
+  expect(textBadge('application/octet-stream', 'server.log')).toBe('TXT')
+  expect(textBadge('text/html', 'report.html')).toBe('HTML')
+  expect(textBadge('application/zip', 'kit.zip')).toBeNull()
+
+  expect(revealLabel('darwin')).toBe('Show in Finder')
+  expect(revealLabel('win32')).toBe('Show in Explorer')
+  expect(revealLabel('linux')).toBe('Show in folder')
+
+  const largeText = 'က'.repeat(210_000)
+  const b64 = Buffer.from(largeText, 'utf8').toString('base64')
+  expect(textOf(b64).length).toBe(200_000)
+  expect(fullTextOf(b64)).toBe(largeText)
 })

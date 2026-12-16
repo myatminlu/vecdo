@@ -1,7 +1,8 @@
 import type { EngineClient } from '@vecdo/client'
-import type { Project } from '@vecdo/protocol'
+import type { Chat, Project } from '@vecdo/protocol'
 import { type ReactNode, useState } from 'react'
 import iconArchive from '../assets/icon-archive.svg'
+import iconCheck from '../assets/icon-check-16.svg'
 import iconHide from '../assets/icon-hide.svg'
 import iconRestore from '../assets/icon-restore.svg'
 import iconShow from '../assets/icon-show.svg'
@@ -9,8 +10,9 @@ import iconTrash from '../assets/icon-trash.svg'
 import { bridge } from '../engine.ts'
 import { Confirm } from '../parts/Confirm.tsx'
 import type { MenuRow } from '../parts/Menu.tsx'
+import { Dot } from '../parts/parts.tsx'
 import { shortPath } from '../settings/plan.ts'
-import { keptNote, type Task } from './plan.ts'
+import { canToggleRead, isUnreadChat, keptNote, type Task } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -19,12 +21,18 @@ type Asking = { kind: 'delete'; task: Task } | { kind: 'remove'; project: Projec
 
 /**
  * What the user does to have a task or a project out of the way, from the sidebar, the ··· menu of a task and the page
- * of a project: archive a task and restore it, delete it, hide a project from the sidebar or have Vecdo forget it. What
- * cannot be undone is asked first, with what happens to the folder and the branch.
+ * of a project: mark a chat as read/unread or mark all read, archive a task and restore it, delete it, hide a project
+ * from the sidebar or have Vecdo forget it. What cannot be undone is asked first, with what happens to the folder and
+ * the branch.
  */
 export function useManage({
   client,
   projects,
+  unreadTasks,
+  seeingChatId,
+  onMarkRead,
+  onMarkUnread,
+  onMarkAllRead,
   onProblem,
   onNote,
   onTaskGone,
@@ -33,6 +41,13 @@ export function useManage({
   client: EngineClient
   /** The projects of the tasks, for what deleting one of them takes with it. */
   projects: readonly Project[]
+  /** Unread completed tasks across listed sidebar projects. */
+  unreadTasks: readonly Task[]
+  /** The chat currently visible in front (exempted from appearing unread). */
+  seeingChatId: string | null
+  onMarkRead: (chat: Chat) => void
+  onMarkUnread: (chat: Chat) => void
+  onMarkAllRead: (tasks: readonly Task[]) => void
   onProblem: (problem: string) => void
   /** Something to know that is no problem, like a branch that stays. */
   onNote: (note: string) => void
@@ -46,6 +61,8 @@ export function useManage({
 } {
   const [asking, setAsking] = useState<Asking | null>(null)
   const run = (request: Promise<unknown>) => void request.catch((error: unknown) => onProblem(messageOf(error)))
+  const hiddenProjects = new Set(projects.filter(({ hiddenAt }) => hiddenAt !== null).map(({ id }) => id))
+  const visibleUnread = unreadTasks.filter(({ workspace }) => !hiddenProjects.has(workspace.projectId))
 
   const taskRows = (task: Task): MenuRow[] => {
     const { id } = task.workspace
@@ -60,13 +77,59 @@ export function useManage({
       const restore = () => run(client.request('workspace.restore', { id }))
       return [{ key: 'restore', icon: iconRestore, name: 'Restore', onPick: restore }, remove]
     }
+    const readRows: MenuRow[] = []
+    if (canToggleRead(task.chat)) {
+      if (isUnreadChat(task.chat, task.chat.id === seeingChatId)) {
+        readRows.push({
+          key: 'mark-read',
+          icon: iconCheck,
+          name: 'Mark as read',
+          onPick: () => onMarkRead(task.chat),
+        })
+      } else {
+        readRows.push({
+          key: 'mark-unread',
+          lead: (
+            <span style={{ display: 'grid', placeItems: 'center', width: 16, height: 16 }}>
+              <Dot colour="var(--status-running)" size={7} />
+            </span>
+          ),
+          name: 'Mark as unread',
+          onPick: () => onMarkUnread(task.chat),
+        })
+      }
+    }
+    const markAllTargets = hiddenProjects.has(task.workspace.projectId)
+      ? unreadTasks.filter(({ workspace }) => workspace.projectId === task.workspace.projectId)
+      : visibleUnread
+    if (markAllTargets.length > 0) {
+      readRows.push({
+        key: 'mark-all-read',
+        icon: iconCheck,
+        name: 'Mark all read',
+        detail: `${markAllTargets.length}`,
+        onPick: () => onMarkAllRead(markAllTargets),
+      })
+    }
     const archive = () => run(client.request('workspace.archive', { id }).then(() => onTaskGone(id)))
-    return [{ key: 'archive', icon: iconArchive, name: 'Archive', onPick: archive }, remove]
+    return [...readRows, { key: 'archive', icon: iconArchive, name: 'Archive', onPick: archive }, remove]
   }
 
   const projectRows = (project: Project, tasks: number): MenuRow[] => {
     const hide = (hidden: boolean) => run(client.request('project.hide', { id: project.id, hidden }))
+    const projectUnread = unreadTasks.filter(({ workspace }) => workspace.projectId === project.id)
     return [
+      ...(projectUnread.length > 0
+        ? [
+            {
+              key: 'mark-project-read',
+              icon: iconCheck,
+              name: 'Mark all read',
+              detail: `${projectUnread.length}`,
+              onPick: () => onMarkAllRead(projectUnread),
+            },
+          ]
+        : []),
       project.hiddenAt === null
         ? { key: 'hide', icon: iconHide, name: 'Hide from the sidebar', onPick: () => hide(true) }
         : { key: 'show', icon: iconShow, name: 'Show in the sidebar', onPick: () => hide(false) },

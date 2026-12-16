@@ -450,7 +450,8 @@ const aboutNotes = ({ project, task, automation }: Notes) => `# Notes
 Vecdo keeps notes, so that work goes on after an interruption, on another account or with another agent. They are not part of the repository, so never commit them.
 
 Read these before you change or decide something in a new task:
-- ${project}/memory.md: what earlier tasks learned about this project.
+- ${project}/memory.md: what earlier tasks learned about this project (\`## Pinned\` for critical never-forget facts, \`## Key Facts\` for active facts, and \`## Daily Notes\` indexing older daily logs).
+- ${project}/memory/YYYY-MM-DD.md: unlimited daily memory logs (read today's and yesterday's logs for recent details, and grep older files in \`${project}/memory/\` when needed).
 - ${project}/decisions.md: what the user has decided. It counts for you as well, so do not ask again.
 - ${project}/tasks.md: all tasks with their branches and results. Do not build what exists already.
 - The tool search_history of the MCP server "${HUB}" finds what was asked, answered and decided in any task.
@@ -463,7 +464,7 @@ Read these when the beginning of the conversation is missing or only summarised,
 
 Write these yourself:
 - ${task}/plan.md and ${task}/todo.md, for work with more than a few steps. The plan says how and why. The list has one line per step, "- [ ] step" or "- [x] step". Check a step off as soon as it is done and checked, not at the end, and add what you find on the way.
-- ${task}/learned.md, for what later tasks have to know and cannot see in the repository, like a trap or how to run something. One fact per line, starting with "- ", no secrets. Vecdo moves it to memory.md.${automation ? aboutAutomationNotes(automation) : ''}`
+- ${task}/learned.md, only for durable project facts future tasks need and cannot read directly from the repo (such as non-obvious setup steps, environment quirks, build traps, or irreversible constraints). One complete sentence per line starting with "- ", no workspace/date tags and no secrets; do NOT write \`/tmp\` scratch paths, one-off ports, temporary status snapshots, or obvious file/code trivia. Prefix \`- [pin] \` only for critical constraints that must never be pruned from \`memory.md\`. Vecdo saves everything to \`${project}/memory/YYYY-MM-DD.md\` and keeps \`${project}/memory.md\` updated.${automation ? aboutAutomationNotes(automation) : ''}`
 
 /** In a run of an automation: the notes that its runs keep for each other, as the owner decided on 2026-12-09 (5A). */
 const aboutAutomationNotes = (folder: string) => `
@@ -1092,7 +1093,7 @@ export function deciderRequest(
     taught(lessons),
     merges && MERGE_ALLOWED,
     style && `How the user wants to be talked to, also in your JSON block:\n${style}`,
-    'The notes are in .context: task/brief.md, task/progress.md and task/conversation.md for this task, project/decisions.md, project/tasks.md, project/memory.md and project/rules.md for the project.',
+    'The notes are in .context: task/brief.md, task/progress.md and task/conversation.md for this task, project/decisions.md, project/tasks.md, project/memory.md (plus project/memory/YYYY-MM-DD.md daily logs) and project/rules.md for the project.',
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -1268,7 +1269,7 @@ export function deciderNextRequest(
     taught(lessons),
     merges && MERGE_ALLOWED,
     style && `How the user wants to be talked to, also in your JSON block:\n${style}`,
-    'The notes are in .context: task/brief.md, task/progress.md and task/conversation.md for this task, project/decisions.md, project/tasks.md, project/memory.md and project/rules.md for the project.',
+    'The notes are in .context: task/brief.md, task/progress.md and task/conversation.md for this task, project/decisions.md, project/tasks.md, project/memory.md (plus project/memory/YYYY-MM-DD.md daily logs) and project/rules.md for the project.',
   ]
     .filter(Boolean)
     .join('\n\n')

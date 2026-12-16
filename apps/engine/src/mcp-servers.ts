@@ -17,6 +17,7 @@ import {
 } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import {
+  type Account,
   AGENT_NAMES,
   type Change,
   type Family,
@@ -30,6 +31,7 @@ import type { AgentAdapter, CliServer, DirectServer } from './adapter.ts'
 import { onlyReads } from './adapters/servers.ts'
 import { cleanEnv } from './agent-process.ts'
 import type { Guard } from './guard.ts'
+import { cliMaintenance, ensureCliReady } from './install.ts'
 import type { Secrets } from './secrets.ts'
 import type { Store, StoredMcpServer } from './store.ts'
 
@@ -171,6 +173,8 @@ interface Options {
   guard: Guard
   /** The folders of the programs, one each. */
   folder: string
+  /** Vecdo's data folder, to check whether a CLI is currently being updated. */
+  dataDir?: string
   /** Where the browser comes back to after a sign-in. */
   callbackUrl(): string
   openBrowser(url: string): Promise<void>
@@ -191,11 +195,17 @@ export class McpServers {
   readonly #signIns = new Map<string, SignIn>()
   /** Sign-ins of logins that run now, by server. */
   readonly #signing = new Map<string, Signing>()
+  /** CLI status or list checks currently running. */
+  #checkingCli = 0
   /** Goes up when a server is added or removed. */
   version = 0
 
   constructor(options: Options) {
     this.#options = options
+  }
+
+  get idle(): boolean {
+    return this.#signing.size === 0 && this.#checkingCli === 0
   }
 
   /** A server was added or removed, or what the engine knows about it has changed: its status, error or tools. */
@@ -328,8 +338,15 @@ export class McpServers {
     })
     const lists = await Promise.all(
       logins.map(async (account) => {
-        const servers = (await adapters[account.family].mcpServers?.(account, projects).catch(() => null)) ?? []
-        return servers.map((server) => ({ server: takeOver(server), from: AGENT_NAMES[account.family] }))
+        if (this.#options.dataDir && account.family !== 'echo' && cliMaintenance(this.#options.dataDir, account.family))
+          return []
+        this.#checkingCli++
+        try {
+          const servers = (await adapters[account.family].mcpServers?.(account, projects).catch(() => null)) ?? []
+          return servers.map((server) => ({ server: takeOver(server), from: AGENT_NAMES[account.family] }))
+        } finally {
+          this.#checkingCli--
+        }
       }),
     )
     const known = store.listMcpServers()
@@ -455,6 +472,7 @@ export class McpServers {
         throw new RequestError('invalid', `This login cannot sign in to ${server.name}`)
       for (const account of logins) {
         if (run.stopped) break
+        if (this.#options.dataDir) ensureCliReady(this.#options.dataDir, account.family)
         const direct = { name: server.name, url: server.url ?? '' }
         const adapter = this.#options.adapters[account.family]
         const current = new AbortController()
@@ -468,7 +486,7 @@ export class McpServers {
             if (!current.signal.aborted) error = short(failed)
           })
         run.current = null
-        const said = await adapter.mcpSignedIn?.(account, [direct]).catch(() => null)
+        const said = await this.#checkSignedIn(account, direct)
         const signIn = signInFrom(said?.[server.name] ?? null)
         this.#noteSignIn(server, account.id, { ...signIn, error: signIn.state === 'signedIn' ? null : error })
       }
@@ -476,6 +494,18 @@ export class McpServers {
       this.#signing.delete(server.id)
     }
     return this.#describe(server)
+  }
+
+  async #checkSignedIn(account: Account, direct: DirectServer) {
+    if (this.#options.dataDir && account.family !== 'echo' && cliMaintenance(this.#options.dataDir, account.family)) {
+      return null
+    }
+    this.#checkingCli++
+    try {
+      return await this.#options.adapters[account.family].mcpSignedIn?.(account, [direct]).catch(() => null)
+    } finally {
+      this.#checkingCli--
+    }
   }
 
   /**
@@ -487,7 +517,7 @@ export class McpServers {
     if (!server) return null
     const account = this.#options.store.getAccount(accountId)
     const direct = { name: server.name, url: server.url ?? '' }
-    const said = await this.#options.adapters[account.family].mcpSignedIn?.(account, [direct]).catch(() => null)
+    const said = await this.#checkSignedIn(account, direct)
     const signedIn = said?.[server.name] ?? null
     if (this.#signInOf(server.id, account.id).state !== 'signingIn')
       this.#noteSignIn(server, account.id, signInFrom(signedIn))
@@ -526,7 +556,7 @@ export class McpServers {
     const direct = { name: server.name, url: server.url ?? '' }
     await Promise.all(
       this.#capable().map(async (account) => {
-        const said = await this.#options.adapters[account.family].mcpSignedIn?.(account, [direct]).catch(() => null)
+        const said = await this.#checkSignedIn(account, direct)
         // A sign-in that is open in the browser now says more than an answer from before it.
         if (this.#signInOf(server.id, account.id).state === 'signingIn') return
         this.#noteSignIn(server, account.id, signInFrom(said?.[server.name] ?? null))

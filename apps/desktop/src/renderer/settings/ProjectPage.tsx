@@ -9,6 +9,7 @@ import { RenameField } from '../parts/RenameField.tsx'
 import { ConnectGit } from '../project/ConnectGit.tsx'
 import { BranchMenu } from '../shell/BranchMenu.tsx'
 import { type EngineState, useEngineData } from '../state/engine-state.ts'
+import { MemoryEditor } from './MemoryEditor.tsx'
 import { NoteEditor } from './NoteEditor.tsx'
 import own from './ProjectPage.module.css'
 import page from './page.module.css'
@@ -236,6 +237,18 @@ export function ProjectPage({
               ? 'For example: Never touch ~/Pictures. Keep the Docker volume of shop-db. Ask before you install anything.'
               : 'For example: The API is in backend/ and the app in mobile/. Ask before you change the database.'
           }
+        />
+
+        <SettingsHeading
+          title={computer ? 'Memory of this computer' : 'Memory of this project'}
+          note="Active memory.md + unlimited daily logs"
+        />
+        <MemoryEditor
+          key={`memory:${project.id}`}
+          client={client}
+          projectId={project.id}
+          projectName={project.name}
+          computer={computer}
         />
 
         <SettingsHeading

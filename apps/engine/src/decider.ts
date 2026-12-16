@@ -25,6 +25,7 @@ import {
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, TurnInput } from './adapter.ts'
 import { onlyLooking } from './decisions.ts'
+import { cliMaintenance } from './install.ts'
 import {
   askedAbout,
   DECIDER_CHALLENGE_INSTRUCTIONS,
@@ -117,6 +118,8 @@ export class Decider {
   #goOn: (after: Turn, text: string) => void = () => {}
   #tellAgent: (after: Turn, text: string) => void = () => {}
   readonly #thinking = new Map<string, Thinking>()
+  /** Running adapter calls, including council and comparison runs. */
+  readonly #activeRuns = new Set<Thinking>()
   /** All it does now, which the engine waits for before it closes the database. */
   readonly #jobs = new Set<Promise<void>>()
   /**
@@ -140,12 +143,21 @@ export class Decider {
     {
       style = () => '',
       pictureAt = null,
-    }: { style?: () => string; pictureAt?: ((picture: { id: string; name: string }) => string) | null } = {},
+      dataDir = null,
+    }: {
+      style?: () => string
+      pictureAt?: ((picture: { id: string; name: string }) => string) | null
+      dataDir?: string | null
+    } = {},
   ) {
     this.#store = store
     this.#pictureAt = pictureAt
-    this.#runAgent = (input, job) =>
-      run(adapters[input.account.family], input, job, (used) =>
+    this.#runAgent = (input, job) => {
+      if (input.account.family !== 'echo' && dataDir && cliMaintenance(dataDir, input.account.family)) {
+        return Promise.resolve(null)
+      }
+      this.#activeRuns.add(job)
+      return run(adapters[input.account.family], input, job, (used) =>
         store.recordUsage({
           turnId: job.about,
           accountId: input.account.id,
@@ -153,8 +165,13 @@ export class Decider {
           kind: 'decider',
           ...used,
         }),
-      )
+      ).finally(() => this.#activeRuns.delete(job))
+    }
     this.#style = style
+  }
+
+  get idle(): boolean {
+    return this.#jobs.size === 0 && this.#thinking.size === 0 && this.#merges.size === 0 && this.#activeRuns.size === 0
   }
 
   /** How it answers a question. The decisions own the waiting agents, and they call `answered` back. */
@@ -292,6 +309,7 @@ export class Decider {
   async close(): Promise<void> {
     this.#closed = true
     for (const job of this.#thinking.values()) job.run?.stop()
+    for (const job of this.#activeRuns) job.run?.stop()
     for (const merge of this.#merges.values()) merge.stop.abort('Vecdo stopped before it merged.')
     await Promise.allSettled([...this.#jobs])
   }
@@ -923,12 +941,15 @@ function traceOf(read: DeciderAnswer, cwd: string): DeciderTrace {
 }
 
 const NOTES = /\b(brief|progress|conversation|decisions|tasks|memory|rules)\.md\b/
+const DAILY_MEMORY = /\bmemory\/(\d{4}-\d{2}-\d{2}\.md)\b/
 
 /**
  * Whether the file and line that a source names exist in the workspace, like "src/app.ts:12". A note counts when it is
  * there. `null` for anything else, like what the user said, which Vecdo cannot look up.
  */
 export function found(cwd: string, source: string): boolean | null {
+  const daily = DAILY_MEMORY.exec(source)
+  if (daily?.[1]) return existsSync(join(cwd, '.context', 'project', 'memory', daily[1]))
   const note = NOTES.exec(source)?.[0]
   if (note && !/[/\\]/.test(source.split(/\s/)[0] ?? '')) {
     const folder = ['decisions.md', 'tasks.md', 'memory.md', 'rules.md'].includes(note) ? 'project' : 'task'

@@ -369,6 +369,15 @@ test('a file of a task is read as it is now, and nothing that git leaves out', a
     isCut: false,
     picture: null,
   })
+  const preview = (path: string) => client.request('workspace.read', { id, path, preview: true })
+  writeFileSync(join(path, 'page.html'), '<h1>Hello</h1>')
+  expect((await preview('page.html')).preview).toEqual({
+    mediaType: 'text/html',
+    size: 14,
+    data: Buffer.from('<h1>Hello</h1>').toString('base64'),
+  })
+  expect((await preview('link')).preview).toBeUndefined()
+  await expect(preview('.env')).rejects.toThrow()
   // A picture, like a render the agent made, comes as it is, to be shown.
   expect(await client.request('workspace.read', { id, path: 'picture.png' })).toEqual({
     text: null,

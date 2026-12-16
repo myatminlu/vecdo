@@ -35,7 +35,7 @@ import {
 } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
-import { install } from './install.ts'
+import { type CliFamily, ensureCliReady, install } from './install.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
@@ -95,6 +95,8 @@ interface Options {
    * look at the servers that were found.
    */
   importTools?: boolean
+  /** Let the production engine maintain installed CLIs. Tests use their own installer fixtures. */
+  maintainClis?: boolean | { idleCheckMs: number }
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
   githubCommand?: string[]
   /** How often automations look whether a time has come, and their clock. Shorter and pretended in tests. */
@@ -115,6 +117,8 @@ interface Options {
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
 const IMPORT_EVERY_MS = 15 * 60_000
+const CLI_IDLE_CHECK_MS = 60_000
+const CLI_UPDATE_EVERY_MS = 24 * 60 * 60_000
 
 /** The last 4 letters of an API key, which the screens show. Never more of it leaves the keychain. */
 const hintOf = (secret: string) => secret.slice(-4)
@@ -224,6 +228,7 @@ export async function startEngine(
     style: () => context.style(),
     // Made below, and only asked once the engine runs.
     pictureAt: (picture) => attachments.pathOf(picture),
+    dataDir,
   })
   decisions.useDecider(decider)
   decider.useAnswer((id, answer) => void decisions.answer(id, answer, 'decider'))
@@ -256,7 +261,7 @@ export async function startEngine(
     origin: (path, scope) => installer.originOf(path, scope),
   })
   const mcp = new McpServers({
-    ...{ store, secrets, adapters, openBrowser, guard, folder: join(dataDir, 'mcp') },
+    ...{ store, secrets, adapters, openBrowser, guard, folder: join(dataDir, 'mcp'), dataDir },
     callbackUrl: () => hub.callbackUrl,
     figmaApp,
   })
@@ -375,6 +380,7 @@ export async function startEngine(
    * A first login of the computer shares the folder of the user's own CLI. With a sign-in of its own in a folder of its
    * own, its agents never reach the user's settings. Its conversations come along.
    */
+  let separating = 0
   const separateAccount = async ({ id }: Params<'account.separate'>): Promise<Account> => {
     const account = store.usableAccount(id)
     if (account.home) return account // a repeated request
@@ -386,15 +392,22 @@ export async function startEngine(
       .listChats()
       .some(({ status, lastTurn }) => (status === 'running' || status === 'waiting') && lastTurn?.accountId === id)
     if (working) throw new RequestError('busy', `${account.label} works on a task now. Stop it first.`)
+    ensureCliReady(dataDir, account.family)
     const folder = join(dataDir, 'accounts', id)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const moved = { ...account, home: folder }
+    separating++
+    let info: Awaited<ReturnType<typeof adapter.check>>
     try {
-      await adapter.login(moved)
+      try {
+        await adapter.login(moved)
+      } finally {
+        sealPrivate([folder])
+      }
+      info = await adapter.check(moved, null)
     } finally {
-      sealPrivate([folder])
+      separating--
     }
-    const info = await adapter.check(moved, null)
     if (!info.signedIn) throw new RequestError('unauthorized', `${account.label} is not signed in in its own folder`)
     // Whoever signs in is who it is from now on: the email Vecdo had for a login of the terminal may be the terminal's
     // other login, and the user sees in the list who it is now.
@@ -405,6 +418,50 @@ export async function startEngine(
   }
   const token = randomBytes(32).toString('base64url')
   const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
+  const cliIdle = () => runner.agentsIdle && separating === 0 && mcp.idle && importer.idle
+  const stopInstalls = new AbortController()
+  const installing = new Map<Params<'agent.install'>['what'], Promise<Result<'agent.install'>>>()
+  const manageCli = (params: Params<'agent.install'>, automatic = false): Promise<Result<'agent.install'>> => {
+    const { what, update } = params
+    const existing = installing.get(what)
+    if (existing) return existing
+    const beforeChange = () => {
+      stopInstalls.signal.throwIfAborted()
+      const settings = store.getSettings()
+      if (what !== 'git' && settings.cliPaths[what]) {
+        throw new RequestError('invalid', 'This CLI uses a custom path. Use automatic detection to manage it here.')
+      }
+      if (update && (!cliIdle() || (automatic && settings.cliAutoUpdate === false))) {
+        throw new RequestError('busy', 'Vecdo will update the CLI when it is idle and updates are enabled.')
+      }
+    }
+    const work = Promise.resolve()
+      .then(() => {
+        beforeChange()
+        return install(params, {
+          adapters,
+          dataDir,
+          signal: stopInstalls.signal,
+          beforeChange,
+          async afterChange(family) {
+            const adapter = adapters[family]
+            if (adapter.detect && !(await adapter.detect())) {
+              return { ok: false, output: `${FAMILY_NAMES[family]} could not be found after the installer finished.` }
+            }
+            await Promise.allSettled(
+              store
+                .listAccounts()
+                .filter((a) => a.family === family && a.kind === 'login')
+                .map(({ id }) => runner.check(id, { duringMaintenance: true })),
+            )
+            return undefined
+          },
+        })
+      })
+      .finally(() => installing.delete(what))
+    installing.set(what, work)
+    return work
+  }
   const terminals = new Terminals(store, options.terminals)
   // The shells of a task end before its folders go. A deleted task takes its notes and the files of its chats along,
   // once its folders have gone.
@@ -440,7 +497,7 @@ export async function startEngine(
       browser,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
-    install: (params: Params<'agent.install'>) => install(params, { adapters, dataDir }),
+    install: manageCli,
     service: options.service ?? noService,
     github,
     finder: new FileFinder(store, workspaces),
@@ -472,6 +529,41 @@ export async function startEngine(
   // Tasks that start by themselves at the times the user set. After going on, which may need the same folders.
   automations.begin()
 
+  // Busy engines try again at the next idle check. A failed download can be retried immediately from Accounts.
+  let nextCliUpdate = 0
+  const updateClis = async () => {
+    if (Date.now() < nextCliUpdate || !cliIdle() || stopInstalls.signal.aborted) return
+    const settings = store.getSettings()
+    const hasAccount = store.listAccounts().some(({ family }) => family !== 'echo')
+    if (settings.cliAutoUpdate === false || (!settings.cliSetupDone && !hasAccount)) return
+    nextCliUpdate = Date.now() + CLI_UPDATE_EVERY_MS
+    const agents = await importer.agents({ programsOnly: true })
+    if (!cliIdle()) {
+      nextCliUpdate = 0
+      return
+    }
+    for (const { family } of agents.filter((agent) => agent.updateable && !agent.maintenance)) {
+      if (stopInstalls.signal.aborted) break
+      try {
+        const result = await manageCli({ what: family as CliFamily, update: true }, true)
+        if (!result.ok && !stopInstalls.signal.aborted) console.warn(`${FAMILY_NAMES[family]} could not be updated.`)
+      } catch (error) {
+        if (error instanceof RequestError && error.code === 'busy') {
+          nextCliUpdate = 0
+          break
+        }
+        if (!stopInstalls.signal.aborted) console.warn(`${FAMILY_NAMES[family]} could not be updated.`)
+      }
+    }
+  }
+  const cliUpdates = options.maintainClis
+    ? setInterval(
+        () => void updateClis().catch(() => console.warn('CLI updates could not be checked.')),
+        options.maintainClis === true ? CLI_IDLE_CHECK_MS : options.maintainClis.idleCheckMs,
+      )
+    : null
+  cliUpdates?.unref()
+
   // Every agent gets the MCP servers that the user has set up in their CLIs, without a step of the user.
   const importTools = () =>
     void mcp.importFound().catch((error) => console.error('The MCP servers of the CLIs could not be brought in', error))
@@ -500,11 +592,14 @@ export async function startEngine(
     ...info,
     async close() {
       if (importing) clearInterval(importing)
+      if (cliUpdates) clearInterval(cliUpdates)
+      stopInstalls.abort()
       rmSync(file, { force: true })
       const shells = terminals.closeAll()
       automations.close()
       await decider.close()
       await runner.close()
+      await Promise.allSettled(installing.values())
       goingOn.close()
       await server.close()
       await mcp.close()

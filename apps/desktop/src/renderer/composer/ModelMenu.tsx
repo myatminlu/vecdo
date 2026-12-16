@@ -144,6 +144,8 @@ export function ModelMenu({
     onChoose(next)
     onClose()
   }
+  const canChooseAccount = (account: Account) =>
+    choiceForAccount(account, models, current, choice, settings, rememberedEffort) !== null
 
   const pickEffort = (effort: Effort) => {
     if (!current || !choice) return
@@ -253,6 +255,7 @@ export function ModelMenu({
                     type="button"
                     role="menuitem"
                     className={styles.account}
+                    disabled={!canChooseAccount(account)}
                     onClick={() => chooseAccount(account)}
                   >
                     <Tile name={account.label} family={account.family} />
@@ -334,6 +337,7 @@ export function ModelMenu({
               accounts={accounts}
               model={current?.model.id ?? null}
               selected={choice?.account.id ?? null}
+              canChoose={canChooseAccount}
               onPick={chooseAccount}
               onAdd={() => {
                 onClose()
@@ -515,6 +519,7 @@ function AccountList({
   accounts,
   model,
   selected,
+  canChoose,
   onPick,
   onAdd,
 }: {
@@ -522,6 +527,7 @@ function AccountList({
   /** The model in use, for what is left of each account. */
   model: string | null
   selected: string | null
+  canChoose: (account: Account) => boolean
   onPick: (account: Account) => void
   onAdd: () => void
 }) {
@@ -529,7 +535,14 @@ function AccountList({
     const left = leftLabel(account, model)
     const resets = resetOf(account, model)
     return (
-      <button key={account.id} type="button" role="menuitem" className={styles.account} onClick={() => onPick(account)}>
+      <button
+        key={account.id}
+        type="button"
+        role="menuitem"
+        className={styles.account}
+        disabled={!canChoose(account)}
+        onClick={() => onPick(account)}
+      >
         <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} />
         <span className={styles.name}>{account.label}</span>
         <span className={styles.space} />

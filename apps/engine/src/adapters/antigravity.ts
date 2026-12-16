@@ -26,7 +26,7 @@ import { type Guard, NoGuard } from '../guard.ts'
 import { HUB_NAME } from '../hub.ts'
 import { withoutSecrets } from '../masking.ts'
 import { isOwnFolder, makeOwnFolder, readItself, writeOwn } from '../own-files.ts'
-import { isWindows, killTree } from '../platform.ts'
+import { isWindows, killTree, realPath, samePath } from '../platform.ts'
 import { execFile, spawn } from '../processes.ts'
 import { type Json, RpcError, RpcProcess } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
@@ -314,8 +314,21 @@ export class AntigravityAdapter implements AgentAdapter {
 
   /** The installer of Google, which puts agy.exe in %LOCALAPPDATA%\\agy\\bin, on Windows. Elsewhere its page says how. */
   installScript() {
-    if (process.platform !== 'win32') return null
-    return { address: 'https://antigravity.google/cli/install.ps1', hosts: ['antigravity.google'] }
+    const hosts = ['antigravity.google']
+    return isWindows
+      ? { address: 'https://antigravity.google/cli/install.ps1', hosts }
+      : { address: 'https://antigravity.google/cli/install.sh', hosts, interpreter: 'bash' as const }
+  }
+
+  canUpdateCli(path: string): boolean {
+    const folder = isWindows ? WINDOWS_PLACES[0] : join(homedir(), '.local', 'bin')
+    if (!folder) return false
+    const name = isWindows ? 'agy.exe' : 'agy'
+    return samePath(path, join(folder, name)) && samePath(realPath(path), join(realPath(folder), name))
+  }
+
+  updateCli(path: string): string[] {
+    return [path, 'update']
   }
 
   detect() {

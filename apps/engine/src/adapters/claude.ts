@@ -44,7 +44,7 @@ import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
 import { copyOwn, makeOwnFolder } from '../own-files.ts'
-import { linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
+import { isInside, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { secretInToolInput } from '../secret-paths.ts'
 import { withoutWay } from '../shell.ts'
@@ -401,8 +401,22 @@ export class ClaudeAdapter implements AgentAdapter {
    * page says how. Its address leads to downloads.claude.ai.
    */
   installScript() {
-    if (process.platform !== 'win32') return null
-    return { address: 'https://claude.ai/install.ps1', hosts: ['claude.ai', 'downloads.claude.ai'] }
+    const hosts = ['claude.ai', 'downloads.claude.ai']
+    return process.platform === 'win32'
+      ? { address: 'https://claude.ai/install.ps1', hosts }
+      : { address: 'https://claude.ai/install.sh', hosts, interpreter: 'bash' as const }
+  }
+
+  canUpdateCli(path: string): boolean {
+    if (process.platform === 'win32') return samePath(path, join(homedir(), '.local', 'bin', 'claude.exe'))
+    return (
+      samePath(path, join(homedir(), '.local', 'bin', 'claude')) &&
+      isInside(join(realPath(homedir()), '.local', 'share', 'claude', 'versions'), realPath(path))
+    )
+  }
+
+  updateCli(path: string): string[] {
+    return [path, 'update']
   }
 
   detect() {

@@ -189,19 +189,41 @@ withLinks(
 )
 
 withLinks('what an agent learned and the index of the artifacts are written never through a link', async () => {
-  const { task } = await setup()
+  const { task, client } = await setup()
   const here = await task('Login')
   const memoryVictim = victim()
   const indexVictim = victim()
+  const dailyDirVictim = temporaryFolder()
+  writeFileSync(join(dailyDirVictim, '2026-12-01.md'), 'ORIGINAL DAILY VICTIM\n')
   symlinkSync(memoryVictim, join(here.projectNotes, 'memory.md.new'))
+  symlinkSync(dailyDirVictim, join(here.projectNotes, 'memory'))
+  expect(await client.request('context.memoryDays', { projectId: here.workspace.projectId })).toEqual([])
+  expect(
+    await client.request('context.readMemoryDay', { projectId: here.workspace.projectId, day: '2026-12-01' }),
+  ).toEqual({
+    day: '2026-12-01',
+    text: '',
+  })
   mkdirSync(join(here.projectNotes, 'artifacts'), { recursive: true })
   symlinkSync(indexVictim, join(here.projectNotes, 'artifacts', 'index.json'))
   writeFileSync(join(here.taskNotes, 'learned.md'), '- $(touch /tmp/never-run)\n')
   await here.say(tool('show_artifact', { title: '$(touch /tmp/never-run)', name: 'page', markdown: '# Hi' }))
   expect(readFileSync(memoryVictim, 'utf8')).toBe('ORIGINAL CONTENT OF A FILE OF THE USER\n')
   expect(readFileSync(indexVictim, 'utf8')).toBe('ORIGINAL CONTENT OF A FILE OF THE USER\n')
+  expect(readFileSync(join(dailyDirVictim, '2026-12-01.md'), 'utf8')).toBe('ORIGINAL DAILY VICTIM\n')
+  expect(lstatSync(join(here.projectNotes, 'memory')).isDirectory()).toBe(true)
   expect(readFileSync(join(here.projectNotes, 'memory.md'), 'utf8')).toContain('$(touch /tmp/never-run)')
   expect(lstatSync(join(here.projectNotes, 'artifacts', 'index.json')).isFile()).toBe(true)
+
+  // A symlink at memory/YYYY-MM-DD.md itself is never followed when archiving or updating daily logs.
+  const today = new Date().toISOString().slice(0, 10)
+  const dayVictim = victim()
+  rmSync(join(here.projectNotes, 'memory', `${today}.md`), { force: true })
+  symlinkSync(dayVictim, join(here.projectNotes, 'memory', `${today}.md`))
+  writeFileSync(join(here.taskNotes, 'learned.md'), '- Another safe fact\n')
+  await here.say('next')
+  expect(readFileSync(dayVictim, 'utf8')).toBe('ORIGINAL CONTENT OF A FILE OF THE USER\n')
+  expect(lstatSync(join(here.projectNotes, 'memory', `${today}.md`)).isFile()).toBe(true)
 })
 
 withLinks('a pipe in the place of what an agent learned never keeps the engine waiting', async () => {

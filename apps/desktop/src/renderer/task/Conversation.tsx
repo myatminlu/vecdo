@@ -48,7 +48,7 @@ import { PixelV, StillV } from '../parts/PixelV.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { type Origin, Viewer } from '../parts/Viewer.tsx'
-import { kindOfFile } from '../parts/viewer.ts'
+import { kindOfFile, pictureType } from '../parts/viewer.ts'
 import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
 import { keysOf } from '../shell/shortcuts.ts'
@@ -66,6 +66,7 @@ import {
 import { DeliveredList } from './Delivered.tsx'
 import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
+import { useFileViewer } from './file-preview.ts'
 import { LeftCard } from './LeftCard.tsx'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
@@ -404,8 +405,8 @@ export function Conversation({
             case 'split':
               return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
             case 'left':
-              // The agent's points give way to what the Decider leaves to the user, which it took from them.
-              if (block.superseded) return null
+              // Waiting questions are answered in the bottom DecisionCard with DeciderAdvice; avoid duplicating a giant LeftCard in chat.
+              if (block.superseded || block.left?.decisionId) return null
               return (
                 <LeftCard
                   key={block.id}
@@ -761,7 +762,7 @@ const UserMessage = memo(function UserMessage({
   news?: News[] | undefined
 }) {
   const [copied, setCopied] = useState(false)
-  const [viewing, setViewing] = useState<number | null>(null)
+  const [viewing, setViewing] = useFileViewer(attachments)
   useLaterThanJustNow(at)
   const copy = () => {
     void navigator.clipboard.writeText(text).then(() => {
@@ -1295,13 +1296,13 @@ function FileOfMessage({
     if (!isPicture || !read) return
     let gone = false
     read(file.id).then(
-      ({ mediaType, data }) => !gone && setPicture(`data:${mediaType};base64,${data}`),
+      ({ mediaType, data }) => !gone && setPicture(`data:${pictureType(mediaType, file.name)};base64,${data}`),
       () => {}, // it shows its name then
     )
     return () => {
       gone = true
     }
-  }, [file.id, isPicture, read])
+  }, [file.id, file.name, isPicture, read])
   return picture ? (
     <button
       type="button"
@@ -1368,10 +1369,10 @@ function AgentFile({
   from: string | null
   read?: (id: string) => Promise<{ mediaType: string; data: string }>
 }) {
-  const [viewing, setViewing] = useState(false)
   const { locator } = useContext(StepPlaces)
+  const [viewing, setViewing] = useFileViewer([{ file, title, from }], locator)
   // Only once it is opened, so that a long chat does not look for every file it showed.
-  const original = useLocated(viewing ? locator : null, from)
+  const original = useLocated(viewing !== null ? locator : null, from)
   const whereOf = useWhereOf()
   const origin: Origin | null =
     original?.kind === 'file' && bridge?.reveal
@@ -1380,9 +1381,9 @@ function AgentFile({
   return (
     <div className={styles.agentFile}>
       {title && <p className={styles.agentFileTitle}>{title}</p>}
-      <FileOfMessage file={file} read={read} onView={read ? () => setViewing(true) : undefined} />
-      {viewing && read && (
-        <Viewer files={[file]} start={0} read={read} originOf={() => origin} onClose={() => setViewing(false)} />
+      <FileOfMessage file={file} read={read} onView={read ? () => setViewing(0) : undefined} />
+      {viewing !== null && read && (
+        <Viewer files={[file]} start={0} read={read} originOf={() => origin} onClose={() => setViewing(null)} />
       )}
     </div>
   )

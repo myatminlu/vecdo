@@ -108,6 +108,10 @@ export function isAppKey(press: PressedKey, mac: boolean): boolean {
   return /^Digit[1-9]$/.test(press.code)
 }
 
+/** Plain Escape without modifiers, which leaves the whole-window panel unless the page uses it. */
+export const isEscapeKey = (press: PressedKey): boolean =>
+  press.key === 'Escape' && !press.meta && !press.control && !press.alt && !press.shift
+
 /**
  * The keys of a browser in a page, like in Chrome: ⌘R reloads it, ⌘[ and ⌘] go back and forward, and Ctrl+R, F5 and
  * Alt with the arrows elsewhere. Otherwise the menu of the app would reload the window of Vecdo instead.

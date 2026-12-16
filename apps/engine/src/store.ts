@@ -213,6 +213,8 @@ export class Store {
       skillsOff: [],
       reviewer: null,
       cliPaths: {},
+      cliAutoUpdate: true,
+      cliSetupDone: false,
       askBefore: ASK_BEFORE,
       answerAfter: null,
       lastUsed: {},
@@ -963,6 +965,19 @@ export class Store {
     return this.#chatChanged(id)
   }
 
+  /**
+   * Marks a chat as unread again by moving `readSeq` just behind `lastSeq`. An empty chat (`lastSeq === 0`) or one
+   * that is already unread changes nothing and notifies nobody.
+   */
+  unreadChat(id: string): Chat {
+    const chat = this.getChat(id)
+    if (chat.lastSeq === 0) return chat
+    const target = chat.lastSeq - 1
+    if ((chat.readSeq ?? 0) <= target) return chat
+    this.#db.update(chats).set({ readSeq: target }).where(eq(chats.id, id)).run()
+    return this.#chatChanged(id)
+  }
+
   /** Whether nobody has given the chat a title yet, besides the one it was made with. */
   untitled(id: string): boolean {
     return this.#db.select({ titledAt: chats.titledAt }).from(chats).where(eq(chats.id, id)).get()?.titledAt === null
@@ -1226,7 +1241,10 @@ export class Store {
   append(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, event: TurnEvent): void {
     const dropped: string[] = []
     let charged: string | null = null
+    let afterEnd = false
     const record = this.#db.transaction((tx) => {
+      const prior = tx.select({ status: turns.status }).from(turns).where(eq(turns.id, turn.id)).get()?.status
+      afterEnd = prior !== undefined && prior !== 'running'
       const status = endStatus(event)
       if (status) {
         const result = lastWords(this.readTurn(turn.id))
@@ -1271,7 +1289,7 @@ export class Store {
     this.#publish(record)
     for (const id of dropped) this.#publishDecision(id)
     if (charged) this.#accountChanged(charged)
-    if (CHANGES_CHAT.has(event.type)) this.#chatChanged(turn.chatId)
+    if (CHANGES_CHAT.has(event.type) || afterEnd) this.#chatChanged(turn.chatId)
   }
 
   /** Clients hear about the decision before anything that names it. */

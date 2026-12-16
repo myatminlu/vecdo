@@ -14,9 +14,9 @@ import iconRepository from '../assets/icon-repository.svg'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
 import { outgoing } from '../composer/chips.ts'
-import { type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
+import { activeChoice, pickedOf, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
-import { useDraft } from '../composer/drafts.ts'
+import { useDraft, useDraftPick } from '../composer/drafts.ts'
 import { useMentions } from '../composer/useMentions.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
@@ -64,8 +64,10 @@ export function NewConversation({
   data,
   projectId,
   inTab = false,
+  storageKey = 'new',
   onOpen,
   onAddAccount,
+  onOpenAccounts,
   onCommand,
 }: {
   state: EngineState
@@ -73,8 +75,10 @@ export function NewConversation({
   /** The project of the "+" that opened the screen, else the one used last. */
   projectId: string | null
   inTab?: boolean
+  storageKey?: string
   onOpen: (workspaceId: string) => void
   onAddAccount: () => void
+  onOpenAccounts: () => void
   /** What the composer does itself, like "/mcp". */
   onCommand: (command: Command) => void
 }) {
@@ -82,7 +86,7 @@ export function NewConversation({
   const [chosen, setChosen] = useState(projectId)
   const [place, setPlace] = useState<Place>(FROM_CURRENT)
   // What is typed and not sent yet stays: on this screen, and in a new tab of each project.
-  const [text, setText] = useDraft(inTab ? `new:${projectId ?? 'none'}` : 'new')
+  const [text, setText] = useDraft(storageKey)
   const [menu, setMenu] = useState<'folders' | 'branches' | 'also' | null>(null)
   /** The other repositories of the project that the task may change too. */
   const [also, setAlso] = useState<readonly string[]>([])
@@ -123,8 +127,8 @@ export function NewConversation({
   }, [project?.id, place, also])
 
   // What the user picked in the menu of the composer, else what a new task starts with.
-  const [picked, setPicked] = useState<Picked | null>(null)
-  const choice = resolvePicked(picked, data.accounts) ?? startChoice(data.accounts, data.settings)
+  const [picked, setPicked] = useDraftPick(storageKey)
+  const choice = activeChoice(picked, data.accounts, () => startChoice(data.accounts, data.settings))
   const account = choice?.account ?? null
   const left = choice ? usageLeft(choice.account, choice.model) : null
 
@@ -228,7 +232,15 @@ export function NewConversation({
     }
     if (!project) return setProblem('Choose a folder for the task first.')
     const sendWith = other && choice ? { ...choice, account: other } : choice
-    if (!sendWith) return setProblem('Sign in to an account first.')
+    if (!sendWith) {
+      return setProblem(
+        picked
+          ? 'The chosen account or model is no longer available. Choose another account or model.'
+          : data.accounts.some((account) => account.info?.signedIn)
+            ? 'No connected account has an available model. Check Accounts.'
+            : 'Connect an account to send a message.',
+      )
+    }
     if (!other && left !== null && left <= 0) return setBounces(bounces + 1)
     if (other) setPicked(pickedOf(sendWith))
     const these = ids.current ?? {
@@ -253,6 +265,7 @@ export function NewConversation({
         ...(message.chips.length > 0 ? { chips: message.chips } : {}),
       })
       ids.current = null
+      setPicked(null)
       setText('')
       onOpen(workspace.id)
     } catch (error) {
@@ -446,6 +459,7 @@ export function NewConversation({
       placeholder={project?.computer ? 'Ask anything, also about this computer' : 'Describe a task'}
       mentions={mentions}
       account={account}
+      onOpenAccounts={onOpenAccounts}
       model={account && choice ? modelName(account, choice.model) : null}
       effort={choice?.effort ? EFFORT_NAMES[choice.effort] : null}
       left={left}
@@ -470,7 +484,10 @@ export function NewConversation({
               accounts: data.accounts,
               settings: data.settings,
               choice,
-              onChoose: (next) => setPicked(pickedOf(next)),
+              onChoose: (next) => {
+                setPicked(pickedOf(next))
+                setProblem(null)
+              },
               onAddAccount,
               onOrder: (order, chosen) =>
                 void client

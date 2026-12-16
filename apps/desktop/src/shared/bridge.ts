@@ -52,6 +52,10 @@ export interface BrowserBridge {
   onState(listener: (tab: string, state: BrowserState) => void): () => void
   /** A key of the app, like ⌘K, that was pressed while a page had the keys. */
   onKey(listener: (press: PressedKey) => void): () => void
+  /** Returns focus to the main window when an Escape key pressed inside a browser page or artifact closed a Vecdo panel. */
+  focusWindow(): void
+  /** Reports an unused plain Escape from an embedded `vecdo-page://` artifact iframe after token verification. */
+  pageEscape(token: string): void
 }
 
 /** What the window may ask the app for. Everything else goes to the engine, through packages/client. */

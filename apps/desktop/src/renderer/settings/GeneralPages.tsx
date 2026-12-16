@@ -336,6 +336,14 @@ function HelpSection({ state }: { state: EngineState }) {
 /** Updates: the version of Vecdo, a new one that is ready, and whether Vecdo looks for them by itself. Only in the app. */
 function UpdatesSection({ goOnAfterRestart }: { goOnAfterRestart: boolean }) {
   const { status, restart, dialog, problem } = useUpdateRestart(goOnAfterRestart)
+  const refreshed = useRef(false)
+  useEffect(() => {
+    if (refreshed.current) return
+    if (status?.state.kind === 'ready' && status.waitingFor === null && status.auto) {
+      refreshed.current = true
+      bridge?.updates.check()
+    }
+  }, [status?.state.kind, status?.waitingFor, status?.auto])
   // "Checked 12 minutes ago" goes on counting.
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -364,15 +372,22 @@ function UpdatesSection({ goOnAfterRestart }: { goOnAfterRestart: boolean }) {
           }
           control={
             button && (
-              <Button
-                look="secondary"
-                disabled={button.disabled}
-                onClick={() =>
-                  button.does === 'check' ? bridge?.updates.check() : restart(status.waitingFor ? 'now' : 'ask')
-                }
-              >
-                {button.label}
-              </Button>
+              <span className={page.rowActions}>
+                {status.state.kind === 'ready' && status.waitingFor === null && (
+                  <Button look="ghost" onClick={() => bridge?.updates.check()}>
+                    Check again
+                  </Button>
+                )}
+                <Button
+                  look="secondary"
+                  disabled={button.disabled}
+                  onClick={() =>
+                    button.does === 'check' ? bridge?.updates.check() : restart(status.waitingFor ? 'now' : 'ask')
+                  }
+                >
+                  {button.label}
+                </Button>
+              </span>
             )
           }
         />

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { Picked } from './choice.ts'
 
 // The words in a composer that are not sent yet, kept for each chat on this computer, so that going to another chat,
 // closing its tab or quitting the app loses nothing. Sending takes them away.
@@ -9,7 +10,7 @@ const MOST = 100
 /** A draft longer than this is not kept whole. */
 const LONGEST = 100_000
 
-type Kept = Record<string, { text: string; at: number }>
+type Kept = Record<string, { text: string; picked?: Picked | null; at: number }>
 
 function readAll(): Kept {
   try {
@@ -28,7 +29,22 @@ export const readDraft = (key: string): string => {
 
 export function saveDraft(key: string, text: string, now = Date.now()): void {
   const kept = readAll()
-  if (text.trim()) kept[key] = { text: text.slice(0, LONGEST), at: now }
+  writeDraft(kept, key, text, kept[key]?.picked ?? null, now)
+}
+
+export function readPick(key: string): Picked | null {
+  const picked = readAll()[key]?.picked
+  return picked && typeof picked.accountId === 'string' && typeof picked.model === 'string' ? picked : null
+}
+
+export function savePick(key: string, picked: Picked | null): void {
+  const kept = readAll()
+  const text = kept[key]?.text
+  writeDraft(kept, key, typeof text === 'string' ? text : '', picked, Date.now())
+}
+
+function writeDraft(kept: Kept, key: string, text: string, picked: Picked | null, now: number): void {
+  if (text.trim() || picked) kept[key] = { text: text.slice(0, LONGEST), picked, at: now }
   else delete kept[key]
   const newest = Object.entries(kept)
     .sort(([, a], [, b]) => b.at - a.at)
@@ -50,4 +66,17 @@ export function useDraft(key: string): [string, (text: string) => void] {
     saveDraft(key, next)
   }
   return [text, update]
+}
+
+/** A choice belongs to the draft even before its first word. */
+export function useDraftPick(key: string): [Picked | null, (picked: Picked | null) => void] {
+  const [state, setState] = useState(() => ({ key, picked: readPick(key) }))
+  if (state.key !== key) setState({ key, picked: readPick(key) })
+  return [
+    state.key === key ? state.picked : readPick(key),
+    (picked) => {
+      setState({ key, picked })
+      savePick(key, picked)
+    },
+  ]
 }

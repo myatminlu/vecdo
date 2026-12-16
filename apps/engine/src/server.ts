@@ -255,7 +255,7 @@ class Connection implements Viewer {
       'workspace.files': ({ id, path, repository }) => workspaces.files(id, path, repository),
       'files.find': ({ projectId, workspaceId, query }) => finder.find(projectId, workspaceId, query),
       'artifact.read': ({ projectId, name }) => context.readArtifact(projectId, name),
-      'workspace.read': ({ id, path, repository }) => workspaces.read(id, path, repository),
+      'workspace.read': ({ id, path, repository, preview }) => workspaces.read(id, path, repository, preview),
       'workspace.locate': ({ id, paths }) => workspaces.locate(id, paths),
       'workspace.apply': ({ id, keep }) => workspaces.apply(id, keep),
       'workspace.unapply': ({ id, keep }) => workspaces.unapply(id, keep),
@@ -285,6 +285,7 @@ class Connection implements Viewer {
       'chat.list': ({ workspaceId }) => store.listChats(workspaceId),
       'chat.rename': ({ id, title }) => store.renameChat(id, title),
       'chat.read': ({ id, seq }) => store.readChat(id, seq),
+      'chat.unread': ({ id }) => store.unreadChat(id),
       'chat.search': ({ query, projectId }) =>
         store
           .searchHistory(projectId ?? null, query, SEARCH_LIMIT, null)
@@ -300,7 +301,9 @@ class Connection implements Viewer {
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),
       'context.write': (params) => context.write(params),
-      'agent.list': () => importer.agents(),
+      'context.memoryDays': ({ projectId }) => context.memoryDays(projectId),
+      'context.readMemoryDay': ({ projectId, day }) => context.readMemoryDay(projectId, day),
+      'agent.list': (params) => importer.agents(params),
       'agent.install': (params) => engine.install(params),
       'git.find': () => findGit(),
       'import.scan': () => importer.scan(),

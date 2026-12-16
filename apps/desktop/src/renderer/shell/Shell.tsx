@@ -1,8 +1,7 @@
 import type { EngineClient } from '@vecdo/client'
+import type { Chat } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
-import { KeepAccounts, keepAccountsDue } from '../accounts/KeepAccounts.tsx'
-import { sharedLogins } from '../accounts/plan.ts'
 import iconBranch from '../assets/icon-branch-14.svg'
 import iconClock from '../assets/icon-clock.svg'
 import iconClose from '../assets/icon-close-12.svg'
@@ -65,8 +64,10 @@ import {
   projectTabs,
   type Route,
   sentTab,
+  type Task,
   tabMark,
   tasksOf,
+  unreadTasksOf,
   withoutTab,
   withoutTabs,
   withTab,
@@ -125,8 +126,6 @@ export function Shell({ client }: { client: EngineClient }) {
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== 'hidden')
   /** The panel lies over the whole window, the chat and the sidebar under it, as the owner chose on 2026-12-10 (1A). */
   const [whole, setWhole] = useState(false)
-  /** Once a start, when accounts share the login of the terminal: Vecdo gives them folders of their own. */
-  const [keeping, setKeeping] = useState<boolean | null>(null)
   /** The branch of the title bar while its menu is open. */
   const branchAnchor = useRef<HTMLElement | null>(null)
   const [branchMenu, setBranchMenu] = useState<string | null>(null)
@@ -167,22 +166,28 @@ export function Shell({ client }: { client: EngineClient }) {
     return () => window.removeEventListener('keydown', keys, true)
   }, [inTask, mac])
 
-  useEffect(() => {
-    if (keeping !== null || !data.loaded || data.accounts.length === 0) return
-    setKeeping(sharedLogins(data.accounts).length > 0 && keepAccountsDue())
-  }, [data.loaded, data.accounts, keeping])
-
   // A key of the app pressed while a page had the keys, of the browser or of an agent in the chat or the panel, comes
-  // here, as if it was pressed in the window.
-  useEffect(
-    () =>
-      bridge?.browser.onKey((press) => {
-        const keys = { key: press.key, code: press.code, metaKey: press.meta, ctrlKey: press.control }
-        const init = { ...keys, shiftKey: press.shift, altKey: press.alt, bubbles: true, cancelable: true }
-        document.body.dispatchEvent(new KeyboardEvent('keydown', init))
-      }),
-    [],
-  )
+  // here, as if it was pressed in the window. Unused Escape only focuses the window if something here consumed it.
+  useEffect(() => {
+    if (!bridge) return
+    const stopKeys = bridge.browser.onKey((press) => {
+      const keys = { key: press.key, code: press.code, metaKey: press.meta, ctrlKey: press.control }
+      const init = { ...keys, shiftKey: press.shift, altKey: press.alt, bubbles: true, cancelable: true }
+      const handled = !document.body.dispatchEvent(new KeyboardEvent('keydown', init))
+      if (handled && press.key === 'Escape') bridge?.browser.focusWindow()
+    })
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: unknown; token?: unknown } | null
+      if (data && typeof data === 'object' && data.type === 'vecdo:page-escape' && typeof data.token === 'string') {
+        bridge?.browser.pageEscape(data.token)
+      }
+    }
+    window.addEventListener('message', onMessage)
+    return () => {
+      stopKeys()
+      window.removeEventListener('message', onMessage)
+    }
+  }, [])
 
   /** The task on the screen, whose browser the user may see in its panel. */
   const shownTask = route.kind === 'task' ? route.workspaceId : null
@@ -195,8 +200,8 @@ export function Shell({ client }: { client: EngineClient }) {
   useEffect(() => {
     if (!data.loaded) return
     const kept = browsing === '' ? [] : browsing.split(' ')
-    bridge?.browser.keep(kept)
-    state.browsed.keep(kept)
+    const pages = state.browsed.keep(kept)
+    bridge?.browser.keep(pages)
   }, [state, data.loaded, browsing])
 
   const tasks = tasksOf(data.workspaces, data.chats)
@@ -222,22 +227,51 @@ export function Shell({ client }: { client: EngineClient }) {
   useEffect(() => {
     if (!wholeNow) return
     const OVER = '[role="menu"], [role="dialog"], [role="alertdialog"], [data-dim]'
+    const isHidden = (element: Element): boolean => {
+      const selfVis = getComputedStyle(element).visibility
+      if (selfVis === 'hidden' || selfVis === 'collapse') return true
+      for (let cur: Element | null = element; cur; cur = cur.parentElement) {
+        if (
+          cur.hasAttribute('hidden') ||
+          cur.getAttribute('aria-hidden') === 'true' ||
+          cur.hasAttribute('inert') ||
+          getComputedStyle(cur).display === 'none'
+        ) {
+          return true
+        }
+      }
+      return false
+    }
+    const isField = (target: Element | null): boolean => {
+      for (let cur = target; cur; cur = cur.parentElement) {
+        if (cur.tagName === 'INPUT' || cur.tagName === 'TEXTAREA' || cur.tagName === 'SELECT') return true
+        if (cur.hasAttribute('contenteditable')) {
+          const ce = (cur.getAttribute('contenteditable') ?? '').toLowerCase()
+          if (ce === 'false') return false
+          if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true
+        }
+        if (cur instanceof HTMLElement && cur.isContentEditable) return true
+      }
+      return false
+    }
+    const hasOver = () => [...document.querySelectorAll(OVER)].some((element) => !isHidden(element))
     let overAtPress = false
     const onPress = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') overAtPress = document.querySelector(OVER) !== null
+      if (event.key === 'Escape') overAtPress = hasOver()
     }
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
       const target = event.target instanceof Element ? event.target : null
       const at = {
         terminal: target?.closest('.xterm') != null,
-        field: target?.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]') != null,
-        over: overAtPress || document.querySelector(OVER) !== null,
+        field: isField(target),
+        over: overAtPress || hasOver(),
         taken: event.defaultPrevented,
       }
       overAtPress = false
       if (!escapeLeavesWhole(at)) return
       event.preventDefault()
+      if (document.activeElement instanceof HTMLIFrameElement) document.activeElement.blur()
       setWhole(false)
     }
     window.addEventListener('keydown', onPress, true)
@@ -269,9 +303,20 @@ export function Shell({ client }: { client: EngineClient }) {
   /** The tabs above the chat: the open tasks of the project of the one shown. Those of other projects are in the sidebar. */
   const shownTabs = shown && project ? projectTabs(tabs, project.id, tasks, drafts) : []
   // What comes into the chat shown while the window is in front is seen. The engine keeps that, for every app, and the
-  // tab of a chat shows a dot for what the user has not seen yet.
+  // tab of a chat shows a dot for what the user has not seen yet. When the user manually marks the open chat unread,
+  // hold auto-read until they navigate, explicitly re-open it, or new activity arrives.
+  const [keptUnread, setKeptUnread] = useState<{ chatId: string; seq: number } | null>(null)
+  const currentChatRef = useRef<{ id: string; lastSeq: number } | null>(null)
+  currentChatRef.current = task ? { id: task.chat.id, lastSeq: task.chat.lastSeq } : null
+  useEffect(() => {
+    if (!keptUnread) return
+    if (task?.chat.id !== keptUnread.chatId || task.chat.lastSeq !== keptUnread.seq) setKeptUnread(null)
+  }, [keptUnread, task?.chat.id, task?.chat.lastSeq])
+  const keptOpenUnread =
+    keptUnread !== null && task?.chat.id === keptUnread.chatId && task.chat.lastSeq === keptUnread.seq
+
   const front = useInFront()
-  const seeing = front && task && !wholeNow ? task.chat : null
+  const seeing = front && task && !wholeNow && !keptOpenUnread ? task.chat : null
   const seeingId = seeing?.id ?? null
   const seeingLast = seeing?.lastSeq ?? 0
   const seeingRead = seeing?.readSeq
@@ -280,6 +325,44 @@ export function Shell({ client }: { client: EngineClient }) {
     // An engine of an older version does not know it, and the next change tries again.
     client.request('chat.read', { id: seeingId, seq: seeingLast }).catch(() => {})
   }, [client, seeingId, seeingLast, seeingRead])
+
+  const markRead = (target: Chat) => {
+    setKeptUnread((now) => (now?.chatId === target.id ? null : now))
+    void client
+      .request('chat.read', { id: target.id, seq: Number.MAX_SAFE_INTEGER })
+      .catch((error: unknown) => setProblem(messageOf(error)))
+  }
+  const markUnread = (target: Chat) => {
+    const live = currentChatRef.current
+    const onCurrent = live?.id === target.id
+    if (onCurrent) setKeptUnread({ chatId: target.id, seq: live.lastSeq })
+    void client
+      .request('chat.unread', { id: target.id })
+      .then((updated) => {
+        if (currentChatRef.current?.id === updated.id) {
+          setKeptUnread((now) => (now?.chatId === updated.id ? { chatId: updated.id, seq: updated.lastSeq } : now))
+        }
+      })
+      .catch((error: unknown) => {
+        if (onCurrent) setKeptUnread((now) => (now?.chatId === target.id ? null : now))
+        setProblem(messageOf(error))
+      })
+  }
+  const markAllRead = (targets: readonly Task[]) => {
+    if (targets.length === 0) return
+    const ids = new Set(targets.map(({ chat }) => chat.id))
+    setKeptUnread((now) => (now && ids.has(now.chatId) ? null : now))
+    void Promise.allSettled(
+      targets.map(({ chat }) => client.request('chat.read', { id: chat.id, seq: Number.MAX_SAFE_INTEGER })),
+    ).then((results) => {
+      const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+      if (failed) setProblem(messageOf(failed.reason))
+    })
+  }
+  const activeUnread = unreadTasksOf(
+    tasks.filter(({ workspace }) => workspace.archivedAt === null),
+    seeingId,
+  )
   // A task that leaves the sidebar leaves the tabs. Shown, its project's page shows where it went. The route is read
   // when the engine has answered, which may be a while after the menu was used.
   const taskGone = (workspaceId: string) => {
@@ -318,6 +401,11 @@ export function Shell({ client }: { client: EngineClient }) {
   const manage = useManage({
     client,
     projects: data.projects,
+    unreadTasks: activeUnread,
+    seeingChatId: seeingId,
+    onMarkRead: markRead,
+    onMarkUnread: markUnread,
+    onMarkAllRead: markAllRead,
     onProblem: setProblem,
     onNote: setNote,
     onTaskGone: taskGone,
@@ -416,7 +504,10 @@ export function Shell({ client }: { client: EngineClient }) {
   const go = (next: Route) => {
     if (next.kind === 'settings' && route.kind !== 'settings') setBeforeSettings(route)
     setRoute(next)
-    if (next.kind === 'task') setTabs((open) => withTab(open, next.workspaceId))
+    if (next.kind === 'task') {
+      if (next.workspaceId === task?.workspace.id && keptUnread?.chatId === task.chat.id) setKeptUnread(null)
+      setTabs((open) => withTab(open, next.workspaceId))
+    }
   }
 
   /** Shows a tab: a task, or a new conversation. */
@@ -432,7 +523,10 @@ export function Shell({ client }: { client: EngineClient }) {
     const id = draftId()
     const next = withTab(tabs, id, shown)
     setTabs(next)
-    setDrafts([...drafts.filter((other) => next.includes(other.id)), { id, projectId: project.id }])
+    // One draft restores the project's previous words. Other open tabs have independent drafts.
+    const primary = `new:${project.id}`
+    const storageKey = drafts.some((draft) => draft.storageKey === primary) ? id : primary
+    setDrafts([...drafts.filter((other) => next.includes(other.id)), { id, projectId: project.id, storageKey }])
     setRoute({ kind: 'draft', id })
   }
 
@@ -519,7 +613,7 @@ export function Shell({ client }: { client: EngineClient }) {
     const account = turn ? data.allAccounts.find(({ id: other }) => other === turn.accountId) : undefined
     // Pixel V in the colour of the agent of the last turn, like in the sidebar.
     const colour = account ? accountColour(account) : 'var(--status-running)'
-    const mark = tabMark(open.chat, colour, front && id === shown && !wholeNow)
+    const mark = tabMark(open.chat, colour, seeing?.id === open.chat.id)
     return [{ id, title: open.chat.title, account: account ?? null, mark }]
   })
   /** What the chat under the panel has that the user has not seen, on Back to the chat, while the panel is over it. */
@@ -558,7 +652,6 @@ export function Shell({ client }: { client: EngineClient }) {
   return (
     <div className={styles.shell}>
       <ShortcutHints mac={mac} />
-      {keeping && <KeepAccounts client={client} accounts={data.accounts} onClose={() => setKeeping(false)} />}
       {route.kind === 'settings' ? (
         <SettingsSidebar
           page={route.page}
@@ -574,6 +667,8 @@ export function Shell({ client }: { client: EngineClient }) {
             tasks={tasks}
             route={route}
             macOS={mac}
+            seeingChatId={seeingId}
+            onMarkAllRead={markAllRead}
             onRoute={go}
             onAddProject={addProject}
             onSearch={() => setSearching(true)}
@@ -636,6 +731,7 @@ export function Shell({ client }: { client: EngineClient }) {
               projectId={route.kind === 'new' ? route.projectId : null}
               onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
               onAddAccount={() => go({ kind: 'accounts', adding: true })}
+              onOpenAccounts={() => go({ kind: 'accounts', adding: false })}
               onCommand={command}
             />
           )}
@@ -698,12 +794,14 @@ export function Shell({ client }: { client: EngineClient }) {
           {route.kind === 'draft' && draft && project && data.loaded && (
             <NewTab
               key={draft.id}
+              storageKey={draft.storageKey ?? draft.id}
               state={state}
               data={data}
               projectId={project.id}
               tabBar={tabBar}
               onSent={(workspaceId) => sent(draft.id, workspaceId)}
               onAddAccount={() => go({ kind: 'accounts', adding: true })}
+              onOpenAccounts={() => go({ kind: 'accounts', adding: false })}
               onCommand={command}
             />
           )}

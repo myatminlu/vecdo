@@ -1,7 +1,6 @@
 import type { BrowserMessage, EngineClient, TerminalMessage } from '@vecdo/client'
 import type {
   Account,
-  Agent,
   Automation,
   Change,
   Chat,
@@ -144,7 +143,6 @@ export class EngineState {
   /** The terminal of each task in this window, so that a task gets its shell back after another task was shown. */
   readonly #terminals = new Map<string, string>()
   readonly #terminalListeners = new Map<string, Set<(message: TerminalMessage) => void>>()
-  #agents: { paths: string; list: Promise<Agent[]> } | null = null
   /** The tasks whose browser an agent used while the user did not see it, for a dot on the tab Browser of their panel. */
   readonly browsed = new Browsed()
 
@@ -275,19 +273,6 @@ export class EngineState {
         for (const listener of feed.listeners) listener()
       })
     return feed
-  }
-
-  /** Where each CLI is and its version. Asking takes a while, so it is asked once for each choice of programs. */
-  agents(): Promise<Agent[]> {
-    const paths = JSON.stringify(this.#data.settings?.cliPaths ?? {})
-    if (this.#agents?.paths !== paths) {
-      const list = this.client.request('agent.list', {}).catch((error: unknown) => {
-        this.#agents = null
-        throw error
-      })
-      this.#agents = { paths, list }
-    }
-    return this.#agents.list
   }
 
   /** The id of the terminal of a task in this window. A task gets a new one after its shell has ended or was closed. */

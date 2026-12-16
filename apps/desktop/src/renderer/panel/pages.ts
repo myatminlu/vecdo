@@ -1,5 +1,13 @@
 import type { ArtifactKind } from '@vecdo/protocol'
 
+import type { ChatPreview } from '../task/file-preview.ts'
+import type { TaskFile } from './files.ts'
+
+export type FileTab = { name: string; title: string } & (
+  | { kind: 'attachment'; preview: ChatPreview }
+  | { kind: 'workspace'; file: TaskFile }
+)
+
 // The pages opened beside the chat, as tabs of the tool panel, without React, so that tests can check them.
 
 /** A page that an agent showed, opened beside the chat as a tab of the tool panel of its task. */
@@ -19,7 +27,7 @@ export interface PageTab {
  * just opened, and slides in.
  */
 export interface TaskPages {
-  list: PageTab[]
+  list: (PageTab | FileTab)[]
   shown: string | null
   arriving: string | null
 }
@@ -27,7 +35,7 @@ export interface TaskPages {
 export const NO_PAGES: TaskPages = { list: [], shown: null, arriving: null }
 
 /** Opens a page beside the chat as the tab shown, or shows it where it is, with what it is called now. */
-export function openPage(pages: TaskPages, page: PageTab): TaskPages {
+export function openPage(pages: TaskPages, page: PageTab | FileTab): TaskPages {
   const at = pages.list.findIndex(({ name }) => name === page.name)
   const list = at === -1 ? [...pages.list, page] : pages.list.with(at, page)
   // One that is shown already stays where it is.

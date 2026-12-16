@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { opensSafely } from '../../shared/files.ts'
+import { opensSafely, revealLabel } from '../../shared/files.ts'
 import iconClose from '../assets/icon-close.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
@@ -8,9 +8,10 @@ import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import { sizeOf } from '../composer/attachments.ts'
 import { bridge } from '../engine.ts'
+import { DocumentPreview } from './DocumentPreview.tsx'
 import { Icon } from './parts.tsx'
 import styles from './Viewer.module.css'
-import { bytesOf, kindOfFile, playedType, textOf, zoomed } from './viewer.ts'
+import { bytesOf, fullTextOf, kindOfFile, pictureType, playedType, previewFormat, zoomed } from './viewer.ts'
 
 /** A file of a message, as the engine keeps it. */
 export interface ViewedFile {
@@ -31,7 +32,19 @@ export interface Origin {
   label: string
 }
 
-type Loaded = { mediaType: string; data: string } | 'failed'
+type Loaded = { mediaType: string; data: string; path?: string | undefined } | 'failed'
+
+function shortParentOf(filePath: string, home: string | null): string {
+  const normalized = filePath.replace(/[/\\]+$/, '')
+  const match = /^(.+)[/\\][^/\\]+$/.exec(normalized)
+  const folder = match?.[1] ?? normalized
+  const own = home?.replace(/[/\\]$/, '')
+  const short =
+    own && (folder === own || folder.startsWith(`${own}/`) || folder.startsWith(`${own}\\`))
+      ? `~${folder.slice(own.length)}`
+      : folder
+  return short.split(/[/\\]/).filter(Boolean).join(' › ')
+}
 
 /**
  * The viewer of the files of a message, over the whole window, as the owner chose on 2026-12-08: a picture with its
@@ -41,34 +54,53 @@ type Loaded = { mediaType: string; data: string } | 'failed'
  */
 export function Viewer({
   files,
+  inline = false,
+  onNavigate,
   start,
   read,
   originOf,
   onClose,
 }: {
+  inline?: boolean
+  onNavigate?: (index: number) => void
   files: ViewedFile[]
   start: number
-  read: (id: string) => Promise<{ mediaType: string; data: string }>
+  read: (id: string) => Promise<{ mediaType: string; data: string; path?: string | undefined }>
   /** Where the original of a file is, `null` when Vecdo does not know it, like for a file the user attached. */
   originOf?: (file: ViewedFile) => Origin | null
   onClose: () => void
 }) {
+  const [code, setCode] = useState(false)
   const [at, setAt] = useState(start)
   const [zoom, setZoom] = useState<number | 'fit'>('fit')
   const [loaded, setLoaded] = useState<ReadonlyMap<string, Loaded>>(new Map())
   const [said, setSaid] = useState<string | null>(null)
   const picture = useRef<HTMLImageElement>(null)
   const file = files[at] ?? files[0]
+  const fileId = file?.id ?? null
   const content = file ? loaded.get(file.id) : undefined
   const kind = file ? kindOfFile(file.mediaType, file.name) : 'other'
   const ready0 = content !== undefined && content !== 'failed' ? content : null
   const played = usePlayed(kind === 'video' || kind === 'audio' ? ready0 : null, file?.name ?? '')
   const pdf = usePdf(kind === 'pdf' ? ready0 : null)
   const opener = useOpener(file?.name ?? null)
-  const origin = file ? (originOf?.(file) ?? null) : null
+
+  useEffect(() => {
+    setAt(start)
+  }, [start])
+
+  // Reset Raw/Code toggle and status banner when switching files.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset whenever the active file changes
+  useEffect(() => {
+    setCode(false)
+    setSaid(null)
+  }, [fileId])
 
   const go = (step: 1 | -1) => {
-    setAt((now) => (now + step + files.length) % files.length)
+    const next = (at + step + files.length) % files.length
+    if (onNavigate) return onNavigate(next)
+    setCode(false)
+    setAt(next)
     setZoom('fit')
     setSaid(null)
   }
@@ -84,7 +116,8 @@ export function Viewer({
     if (!file || loaded.has(file.id)) return
     let gone = false
     read(file.id).then(
-      ({ mediaType, data }) => !gone && setLoaded((now) => new Map(now).set(file.id, { mediaType, data })),
+      ({ mediaType, data, path }) =>
+        !gone && setLoaded((now) => new Map(now).set(file.id, { mediaType, data, ...(path ? { path } : {}) })),
       () => !gone && setLoaded((now) => new Map(now).set(file.id, 'failed')),
     )
     return () => {
@@ -95,6 +128,7 @@ export function Viewer({
   const keys = useRef({ onClose, go, zoomBy, setZoom })
   keys.current = { onClose, go, zoomBy, setZoom }
   useEffect(() => {
+    if (inline) return
     const press = (event: KeyboardEvent) => {
       const { onClose: close, go: move, zoomBy: by, setZoom: set } = keys.current
       const action =
@@ -119,17 +153,31 @@ export function Viewer({
     }
     document.addEventListener('keydown', press, true)
     return () => document.removeEventListener('keydown', press, true)
-  }, [files.length])
+  }, [files.length, inline])
 
   if (!file) return null
   const ready = content !== undefined && content !== 'failed' ? content : null
+  const readyPath = ready?.path
+  const origin: Origin | null =
+    originOf?.(file) ??
+    (readyPath && bridge?.reveal
+      ? {
+          where: shortParentOf(readyPath, bridge.home),
+          label: revealLabel(bridge.platform),
+          reveal: () => void bridge?.reveal(readyPath),
+        }
+      : null)
+  const format = kind === 'text' ? previewFormat(file.mediaType, file.name) : null
   const run = (work: Promise<unknown>) => work.catch((error: unknown) => setSaid(String(error)))
   const copy = () => {
     if (!ready) return
-    if (kind === 'text') return run(navigator.clipboard.writeText(textOf(ready.data)).then(() => setSaid('Copied.')))
-    run(pictureBlob(ready).then((blob) => navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]))).then(
-      () => setSaid('Copied.'),
-    )
+    if (kind === 'text')
+      return run(navigator.clipboard.writeText(fullTextOf(ready.data)).then(() => setSaid('Copied.')))
+    run(
+      pictureBlob(ready, file.name).then((blob) =>
+        navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]),
+      ),
+    ).then(() => setSaid('Copied.'))
   }
   const openInApp = () =>
     ready && bridge && run(bridge.openFile(file.name, ready.data).then((problem) => setSaid(problem)))
@@ -145,7 +193,7 @@ export function Viewer({
         ref={picture}
         className={zoom === 'fit' ? styles.fit : styles.zoomed}
         style={zoom === 'fit' ? undefined : { width: `${((picture.current?.naturalWidth ?? 0) * zoom) / 100}px` }}
-        src={`data:${content.mediaType};base64,${content.data}`}
+        src={`data:${pictureType(content.mediaType, file.name)};base64,${content.data}`}
         alt={file.name}
       />
     )
@@ -171,7 +219,8 @@ export function Viewer({
     ) : (
       <p className={styles.quiet}>Opening the PDF…</p>
     )
-  else if (kind === 'text') shown = <pre className={styles.text}>{textOf(content.data)}</pre>
+  else if (kind === 'text')
+    shown = <DocumentPreview format={code ? null : format} data={content.data} name={file.name} />
   else {
     // One main action, as the design draws it: open it in its app, else show the original, else save a copy. One more
     // beside it: the original after its app, else a copy. The bar at the top has Show in Finder as well.
@@ -205,19 +254,19 @@ export function Viewer({
     )
   }
 
-  return createPortal(
+  const viewer = (
     // biome-ignore lint/a11y: a click beside the file closes it, and so does Esc
     <div
-      className={styles.viewer}
-      // Dark in both themes, like a viewer of photos.
-      data-theme="dark"
-      role="dialog"
-      aria-modal="true"
+      className={inline ? styles.inline : styles.viewer}
+      // Inline preview follows the window theme; modal lightbox stays dark like a photo viewer.
+      data-theme={inline ? undefined : 'dark'}
+      role={inline ? 'region' : 'dialog'}
+      aria-modal={inline ? undefined : true}
       aria-label={file.name}
-      onClick={(event) => event.target === event.currentTarget && onClose()}
+      onClick={inline ? undefined : (event) => event.target === event.currentTarget && onClose()}
     >
       <div className={styles.top}>
-        {(bridge?.platform ?? 'darwin') === 'darwin' && <span className={styles.windowButtons} />}
+        {!inline && (bridge?.platform ?? 'darwin') === 'darwin' && <span className={styles.windowButtons} />}
         <span className={styles.name}>{file.name}</span>
         <span className={styles.facts}>
           {files.length > 1 ? `${at + 1} of ${files.length} · ` : ''}
@@ -225,6 +274,26 @@ export function Viewer({
         </span>
         {said && <span className={styles.said}>{said}</span>}
         <span className={styles.tools}>
+          {format && (
+            <fieldset className={styles.modeToggle} aria-label="View mode">
+              <button
+                type="button"
+                className={!code ? styles.modeActive : styles.modeButton}
+                aria-pressed={!code}
+                onClick={() => setCode(false)}
+              >
+                Preview
+              </button>
+              <button
+                type="button"
+                className={code ? styles.modeActive : styles.modeButton}
+                aria-pressed={code}
+                onClick={() => setCode(true)}
+              >
+                {format === 'markdown' ? 'Raw' : 'Code'}
+              </button>
+            </fieldset>
+          )}
           {kind === 'picture' && ready && (
             <span className={styles.zoom}>
               <button type="button" className={styles.zoomButton} aria-label="Smaller" onClick={() => zoomBy(-1)}>
@@ -264,8 +333,10 @@ export function Viewer({
       </div>
       {/* biome-ignore lint/a11y: a click beside the file closes it, and so does Esc */}
       <div
+        key={file.id}
+        data-group={files.length > 1 || undefined}
         className={zoom === 'fit' ? styles.stage : styles.stageScrolls}
-        onClick={(event) => event.target === event.currentTarget && onClose()}
+        onClick={inline ? undefined : (event) => event.target === event.currentTarget && onClose()}
       >
         {shown}
       </div>
@@ -284,9 +355,9 @@ export function Viewer({
           </span>
         </>
       )}
-    </div>,
-    document.body,
+    </div>
   )
+  return inline ? viewer : createPortal(viewer, document.body)
 }
 
 /**
@@ -342,9 +413,9 @@ function usePdf(content: { mediaType: string; data: string } | null): string | n
 }
 
 /** A picture as PNG, which the clipboard takes from every kind. */
-async function pictureBlob({ mediaType, data }: { mediaType: string; data: string }): Promise<Blob> {
+async function pictureBlob({ mediaType, data }: { mediaType: string; data: string }, name: string): Promise<Blob> {
   const image = new Image()
-  image.src = `data:${mediaType};base64,${data}`
+  image.src = `data:${pictureType(mediaType, name)};base64,${data}`
   await image.decode()
   const canvas = document.createElement('canvas')
   canvas.width = image.naturalWidth

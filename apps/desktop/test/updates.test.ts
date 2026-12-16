@@ -1,5 +1,6 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { agoText, restartQuestion, updateCard, updateRow } from '../src/renderer/shell/update-plan.ts'
+import { canScheduleAuto, createUpdateMachine, type Updater } from '../src/shared/update-machine.ts'
 import {
   deltaName,
   feedName,
@@ -10,6 +11,7 @@ import {
   isReleaseVersion,
   releasePage,
   type UpdateStatus,
+  versionInFeed,
   versionInName,
   zipName,
 } from '../src/shared/updates.ts'
@@ -161,4 +163,202 @@ test('Settings › General says where the updates are, with the button that fits
   expect(agoText(minutes(1), now)).toBe('1 minute ago')
   expect(agoText(minutes(60 * 5), now)).toBe('5 hours ago')
   expect(agoText(minutes(60 * 24 * 2), now)).toBe('2 days ago')
+})
+
+test('versionInFeed reads Squirrel.Mac JSON and electron-updater latest.yml feeds', () => {
+  expect(versionInFeed(JSON.stringify({ currentRelease: '0.1.3', releases: [] }), 'darwin')).toBe('0.1.3')
+  expect(versionInFeed(JSON.stringify({ currentRelease: 'bad' }), 'darwin')).toBeNull()
+  expect(versionInFeed('{not json', 'darwin')).toBeNull()
+  expect(versionInFeed("version: '0.1.3'\nfiles:\n  - url: Vecdo-Setup-0.1.3.exe\n", 'win32')).toBe('0.1.3')
+  expect(versionInFeed('version: 0.1.2\n', 'win32')).toBe('0.1.2')
+  expect(versionInFeed('version: 0.1.2-beta.1\n', 'win32')).toBeNull()
+})
+
+function setupMachine({
+  platform = 'darwin',
+  initial = status({ kind: 'idle' }),
+  feedBody = JSON.stringify({ currentRelease: '0.1.2' }),
+  feedStatus = 200,
+}: {
+  platform?: 'darwin' | 'win32'
+  initial?: UpdateStatus
+  feedBody?: string
+  feedStatus?: number
+} = {}) {
+  let current: UpdateStatus = initial
+  let nowTick = 1_000
+  const handlers: Record<'available' | 'none' | 'downloaded' | 'error', ((arg?: unknown) => void)[]> = {
+    available: [],
+    none: [],
+    downloaded: [],
+    error: [],
+  }
+  const updater: Updater & {
+    checkCalls: number
+    emit: (event: 'available' | 'none' | 'downloaded' | 'error', arg?: unknown) => void
+  } = {
+    checkCalls: 0,
+    check() {
+      this.checkCalls += 1
+    },
+    install: vi.fn(),
+    on(event, listener) {
+      handlers[event].push(listener as (arg?: unknown) => void)
+    },
+    emit(event, arg) {
+      for (const listener of handlers[event]) listener(arg)
+    },
+  }
+  let currentBody = feedBody
+  let currentFeedStatus = feedStatus
+  let restartingFlag = false
+  let customFetchFeed:
+    | ((url: string, method?: 'GET' | 'HEAD') => Promise<{ status: number; body: string } | null>)
+    | null = null
+  const fetched: { url: string; method: string }[] = []
+  const onStopAuto = vi.fn()
+  const machine = createUpdateMachine({
+    platform,
+    url: 'https://example.com/feed',
+    updater,
+    fetchFeed: async (url, method = 'GET') => {
+      fetched.push({ url, method })
+      if (customFetchFeed) return customFetchFeed(url, method)
+      return currentFeedStatus === 0 ? null : { status: currentFeedStatus, body: currentBody }
+    },
+    getStatus: () => current,
+    onStatus: (next) => {
+      current = { ...current, ...next }
+    },
+    onStopAuto,
+    isRestarting: () => restartingFlag,
+    now: () => ++nowTick,
+  })
+  return {
+    machine,
+    updater,
+    fetched,
+    onStopAuto,
+    state: () => current,
+    setFeed(status: number, body: string) {
+      currentFeedStatus = status
+      currentBody = body
+    },
+    setRestarting(value: boolean) {
+      restartingFlag = value
+    },
+    setFetchFeed(
+      fn: ((url: string, method?: 'GET' | 'HEAD') => Promise<{ status: number; body: string } | null>) | null,
+    ) {
+      customFetchFeed = fn
+    },
+  }
+}
+
+test('update machine keeps auto-checks alive when ready and jumps straight to newer releases', async () => {
+  const ctx = setupMachine({ initial: status({ kind: 'idle' }, { version: '0.1.1' }) })
+  await ctx.machine.check()
+  expect(ctx.state().state).toEqual({ kind: 'checking' })
+  expect(ctx.updater.checkCalls).toBe(1)
+
+  ctx.updater.emit('available')
+  expect(ctx.state().state).toEqual({ kind: 'downloading' })
+
+  ctx.updater.emit('downloaded', '0.1.2')
+  expect(ctx.state().state).toEqual({ kind: 'ready', version: '0.1.2' })
+  expect(ctx.onStopAuto).not.toHaveBeenCalled()
+
+  // Feed still serves 0.1.2: peeking refreshes checkedAt without calling updater.check() (so Squirrel stays intact).
+  await ctx.machine.check()
+  expect(ctx.fetched.at(-1)).toEqual({ url: 'https://example.com/feed', method: 'GET' })
+  expect(ctx.updater.checkCalls).toBe(1)
+  expect(ctx.state().state).toEqual({ kind: 'ready', version: '0.1.2' })
+  expect(ctx.state().checkedAt).toBe(1002)
+
+  // A newer release 0.1.3 arrives while 0.1.2 is still staged: downloads 0.1.3 directly without restarting into 0.1.2 first.
+  ctx.setFeed(200, JSON.stringify({ currentRelease: '0.1.3' }))
+  await ctx.machine.check()
+  expect(ctx.updater.checkCalls).toBe(2)
+  expect(ctx.state().state).toEqual({ kind: 'checking' })
+  ctx.updater.emit('available')
+  ctx.updater.emit('downloaded', '0.1.3')
+  expect(ctx.state().state).toEqual({ kind: 'ready', version: '0.1.3' })
+})
+
+test('update machine guards ready restarts, preserves macOS staged build on error, and handles offline peeks', async () => {
+  const waiting = setupMachine({
+    initial: status({ kind: 'ready', version: '0.1.2' }, { version: '0.1.1', waitingFor: 1 }),
+  })
+  await waiting.machine.check()
+  expect(waiting.fetched).toEqual([])
+  expect(waiting.updater.checkCalls).toBe(0)
+
+  const mac = setupMachine({
+    platform: 'darwin',
+    initial: status({ kind: 'ready', version: '0.1.2' }, { version: '0.1.1' }),
+    feedBody: JSON.stringify({ currentRelease: '0.1.3' }),
+  })
+  // Network offline while peeking keeps 0.1.2 ready silently.
+  mac.setFeed(0, '')
+  await mac.machine.check()
+  expect(mac.state().state).toEqual({ kind: 'ready', version: '0.1.2' })
+  expect(mac.updater.checkCalls).toBe(0)
+
+  // Feed has 0.1.3, download fails: macOS restores 0.1.2 ready so the user can still restart into 0.1.2.
+  mac.setFeed(200, JSON.stringify({ currentRelease: '0.1.3' }))
+  await mac.machine.check()
+  expect(mac.state().state).toEqual({ kind: 'checking' })
+  mac.updater.emit('error', new Error('network dropped'))
+  expect(mac.state().state).toEqual({ kind: 'ready', version: '0.1.2' })
+
+  // On Windows, a failed upgrade clears pending cache and surfaces failed so the user can retry.
+  const win = setupMachine({
+    platform: 'win32',
+    initial: status({ kind: 'ready', version: '0.1.2' }, { version: '0.1.1' }),
+    feedBody: "version: '0.1.3'\n",
+  })
+  await win.machine.check()
+  expect(win.updater.checkCalls).toBe(1)
+  win.updater.emit('error', new Error('timeout'))
+  await vi.waitFor(() => expect(win.state().state).toEqual({ kind: 'failed', message: 'timeout' }))
+})
+
+test('canScheduleAuto allows toggling auto-checks during checking and downloading and update machine respects restart in progress', async () => {
+  for (const kind of ['idle', 'checking', 'downloading', 'ready', 'failed'] as const) {
+    expect(canScheduleAuto(kind, false)).toBe(true)
+    expect(canScheduleAuto(kind, true)).toBe(false)
+  }
+  for (const kind of ['unsupported', 'elsewhere'] as const) {
+    expect(canScheduleAuto(kind, false)).toBe(false)
+    expect(canScheduleAuto(kind, true)).toBe(false)
+  }
+
+  // When already restarting, check() exits without fetching or invoking updater.check().
+  const already = setupMachine({
+    initial: status({ kind: 'ready', version: '0.1.2' }, { version: '0.1.1' }),
+    feedBody: JSON.stringify({ currentRelease: '0.1.3' }),
+  })
+  already.setRestarting(true)
+  await already.machine.check()
+  expect(already.fetched).toEqual([])
+  expect(already.updater.checkCalls).toBe(0)
+
+  // If restart begins while fetchFeed is in-flight, resolving with 0.1.3 does not start updater.check().
+  const race = setupMachine({
+    initial: status({ kind: 'ready', version: '0.1.2' }, { version: '0.1.1' }),
+  })
+  let releaseFeed: (value: { status: number; body: string } | null) => void = () => {}
+  race.setFetchFeed(
+    () =>
+      new Promise((resolve) => {
+        releaseFeed = resolve
+      }),
+  )
+  const pendingCheck = race.machine.check()
+  expect(race.fetched).toHaveLength(1)
+  race.setRestarting(true)
+  releaseFeed({ status: 200, body: JSON.stringify({ currentRelease: '0.1.3' }) })
+  await pendingCheck
+  expect(race.updater.checkCalls).toBe(0)
+  expect(race.state().state).toEqual({ kind: 'ready', version: '0.1.2' })
 })

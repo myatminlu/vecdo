@@ -79,7 +79,7 @@ const REVIEWED: Record<string, Record<string, string>> = {
     file: 'what the guard of Windows starts: its helper by its whole path, with ssh-add of systemProgram in it',
   },
   'install.ts': {
-    file: "winget by foundProgram('winget'), or Windows PowerShell by windowsPowerShell() with the script of a maker as a file, or the line of a test",
+    file: "run checks the whole path: winget from foundProgram, the maker's script with a system interpreter, a detected native CLI, or a test fixture",
   },
   'launch.ts': { node: 'process.execPath, or the Node.js of a test' },
   'processes.ts': { program: 'what its caller gives, which this test looks at where that calls it' },
