@@ -718,17 +718,16 @@ export function Shell({ client }: { client: EngineClient }) {
   /**
    * Puts the words of a task closed before it was created where a composer shows them again, so that closing its tab
    * loses nothing: the composer they were written in, else the project's next new tab, else New conversation, the
-   * first that holds no other words. A task whose chat exists keeps them in that chat.
+   * first that holds no other words. When all hold some, they go after the words of New conversation. A composer that
+   * shows the key now shows them at once (`saveDraft`), so its next letter does not write over them.
+   * A task whose chat exists keeps them in that chat.
    */
   const keepPendingWords = (pending: PendingTask) => {
     if (pending.createdChatId) return keepCreatedPendingDraft(pending)
-    const shownNew = route.kind === 'new'
     const free = [pending.storageKey, `new:${pending.projectId}`, 'new'].find(
       (key) =>
         // A draft tab's own key is read by nothing once its tab is gone.
-        (key === 'new' || key === `new:${pending.projectId}`) &&
-        !(key === 'new' && shownNew) &&
-        !keyTaken(key, pending),
+        (key === 'new' || key === `new:${pending.projectId}`) && !keyTaken(key, pending),
     )
     const key = free ?? 'new'
     const before = readDraft(key).trim()

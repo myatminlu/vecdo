@@ -858,3 +858,34 @@ test('Back to edit from a + tab never takes the draft of another new tab opened 
   const tabs = holder.querySelector('[role="tablist"]')?.textContent ?? ''
   expect(tabs.match(/New conversation/g)).toHaveLength(2)
 })
+
+test('words put back while New conversation is open show in its composer and are not written over by the next letter', async () => {
+  const project = makeProject('Shop', true)
+  const { client } = mockEngine([project], [], [], {})
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  act(() => {
+    root.render(createElement(Shell, { client }))
+  })
+  await flush()
+
+  typeOnly(holder, 'Being typed')
+  await flush()
+  expect(readDraft('new')).toBe('Being typed')
+
+  // Like the words of a failed task put back into New conversation while it is shown.
+  act(() => {
+    saveDraft('new', 'Being typed\n\nPut back')
+  })
+  await flush()
+  const editor = holder.querySelector<HTMLElement>('[contenteditable="true"]')
+  expect(editor?.textContent).toContain('Put back')
+
+  // The next letter keeps them.
+  typeOnly(holder, `${editor?.textContent ?? ''}!`)
+  await flush()
+  expect(readDraft('new')).toContain('Put back')
+  expect(readDraft('new')).toContain('Being typed')
+})
