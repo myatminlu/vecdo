@@ -216,7 +216,7 @@ test('an agent shows a page in the chat without asking, kept where every agent o
 })
 
 test('an agent shows a file it made in the chat, like a screenshot of the app it tested, which the chat keeps', async () => {
-  const { client, task } = await setup()
+  const { client, task, data } = await setup()
   const here = await task('Login page')
   const folder = temporaryFolder()
   // A tiny PNG, like a screenshot.
@@ -250,6 +250,7 @@ test('an agent shows a file it made in the chat, like a screenshot of the app it
     name: 'login.png',
     mediaType: 'image/png',
     data: png.toString('base64'),
+    path: join(data, 'attachments', id, 'login.png'),
   })
   expect(await here.say(tool('show_file', { path: 'gone.mp4' }))).toContain('No file')
 })
@@ -354,11 +355,21 @@ test('a kept file is read only itself, never through a link put in its place', a
   const data = PNG.toString('base64')
   // What the system adds, like the .DS_Store of Finder, is not what was kept.
   writeFileSync(join(root, id, '.DS_Store'), 'finder')
-  expect(attachments.read(id)).toEqual({ name: 'shot.png', mediaType: 'image/png', data })
+  expect(attachments.read(id)).toEqual({
+    name: 'shot.png',
+    mediaType: 'image/png',
+    data,
+    path: join(root, id, 'shot.png'),
+  })
   // A link in the place of the media type: what it leads to is not read.
   rmSync(join(root, id, '.media-type'))
   symlinkSync(victim, join(root, id, '.media-type'))
-  expect(attachments.read(id)).toEqual({ name: 'shot.png', mediaType: 'application/octet-stream', data })
+  expect(attachments.read(id)).toEqual({
+    name: 'shot.png',
+    mediaType: 'application/octet-stream',
+    data,
+    path: join(root, id, 'shot.png'),
+  })
   // A link in the place of the copy, or another file beside it, and the kept file is not read at all.
   writeFileSync(join(root, id, 'another.png'), 'another')
   expect(() => attachments.read(id)).toThrow(`No attachment ${id}`)

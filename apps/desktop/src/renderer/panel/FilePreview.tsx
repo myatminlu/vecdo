@@ -55,12 +55,13 @@ export function FilePreview({
   if (chat)
     return (
       <Viewer
+        key={chat.read ? 'draft' : 'sent'}
         inline
         files={chat.files.map(({ file }) => file)}
         start={chat.start}
         onNavigate={(start) => open?.({ ...chat, start })}
-        read={(id) => state.client.request('attachment.read', { id })}
-        originOf={originOf}
+        read={chat.read ?? ((id) => state.client.request('attachment.read', { id }))}
+        originOf={chat.originOf ?? originOf}
         onClose={onClose}
       />
     )

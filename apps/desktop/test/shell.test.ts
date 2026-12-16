@@ -27,8 +27,10 @@ import { stateOf, tasksByDay } from '../src/renderer/project/plan.ts'
 import { branchRows, since, syncLine } from '../src/renderer/shell/branches.ts'
 import { decisionBoxOf } from '../src/renderer/shell/lead.ts'
 import {
+  canToggleRead,
   DEFAULT_VIEW,
   isDefaultView,
+  isUnreadChat,
   keptNote,
   keptView,
   orderedProjects,
@@ -39,6 +41,7 @@ import {
   sidebarProjects,
   taskGroups,
   tasksOf,
+  unreadTasksOf,
   viewOf,
 } from '../src/renderer/shell/plan.ts'
 import { EngineState } from '../src/renderer/state/engine-state.ts'
@@ -496,14 +499,107 @@ test('the sidebar keeps how it was set up, also the order of before, and a proje
   expect(keptView('nonsense')).toEqual(DEFAULT_VIEW)
   expect(keptView({ group: 'cards', sort: 'size', reversed: 'yes', project: 3 })).toEqual(DEFAULT_VIEW)
   const kept = keptView({ group: 'date', sort: 'created', reversed: true, manual: [], project: 'gone' })
-  expect(kept).toEqual({ group: 'date', sort: 'created', reversed: true, manual: [], project: 'gone' })
+  expect(kept).toEqual({
+    group: 'date',
+    sort: 'created',
+    reversed: true,
+    manual: [],
+    project: 'gone',
+    unreadOnly: false,
+  })
+  expect(keptView({ unreadOnly: true })).toEqual({ ...DEFAULT_VIEW, unreadOnly: true })
   const shop = project('shop', 1)
   expect(viewOf(kept, [shop]).project).toBeNull()
   expect(viewOf({ ...kept, project: shop.id }, [shop]).project).toBe(shop.id)
   // Reset to defaults keeps the own order of the projects.
   expect(isDefaultView(DEFAULT_VIEW)).toBe(true)
   expect(isDefaultView({ ...DEFAULT_VIEW, manual: [shop.id] })).toBe(true)
+  expect(isDefaultView({ ...DEFAULT_VIEW, unreadOnly: true })).toBe(false)
   expect(isDefaultView(kept)).toBe(false)
+})
+
+test('unread completed chats are detected, counted per project including sub-tasks, and excluded while seen', () => {
+  const shop = project('shop', 20)
+  const docs = project('docs', 10)
+  const make = (
+    of: Project,
+    title: string,
+    status: Chat['status'],
+    updatedAt: number,
+    extra: Partial<Chat> = {},
+    createdAt = updatedAt,
+  ) => {
+    const w = { ...workspace(of), createdAt }
+    return { workspace: w, chat: { ...chat(w, title, status, updatedAt), lastSeq: 5, readSeq: 5, ...extra } }
+  }
+  const doneUnread = make(shop, 'Done unread', 'finished', 30, { readSeq: 3 }, 100)
+  const failedUnread = make(docs, 'Failed unread', 'failed', 50, { readSeq: 2 }, 5)
+  const running = make(shop, 'Working', 'running', 60, { readSeq: 1 })
+  const waiting = make(shop, 'Waiting', 'waiting', 55, { readSeq: 1 })
+  const fresh = make(shop, 'Fresh', 'new', 5, { lastSeq: 0, readSeq: 0 })
+  const doneRead = make(shop, 'Done read', 'finished', 20, { readSeq: 5 })
+  const lead = make(shop, 'Lead', 'running', 40, { readSeq: 2 })
+  const subUnread = {
+    workspace: { ...workspace(shop), createdAt: 50, leadChatId: lead.chat.id },
+    chat: {
+      ...chat(workspace(shop), 'Sub unread', 'finished', 45),
+      lastSeq: 4,
+      readSeq: 2,
+    },
+  }
+  subUnread.chat.workspaceId = subUnread.workspace.id
+
+  expect(isUnreadChat(doneUnread.chat)).toBe(true)
+  expect(isUnreadChat(doneUnread.chat, true)).toBe(false)
+  expect(isUnreadChat(failedUnread.chat)).toBe(true)
+  expect(isUnreadChat(running.chat)).toBe(false)
+  expect(isUnreadChat(waiting.chat)).toBe(false)
+  expect(isUnreadChat(fresh.chat)).toBe(false)
+  expect(isUnreadChat(doneRead.chat)).toBe(false)
+
+  expect(canToggleRead(doneUnread.chat)).toBe(true)
+  expect(canToggleRead(doneRead.chat)).toBe(true)
+  expect(canToggleRead(running.chat)).toBe(false)
+  expect(canToggleRead(waiting.chat)).toBe(false)
+  expect(canToggleRead(fresh.chat)).toBe(false)
+
+  const all = [doneUnread, failedUnread, running, waiting, fresh, doneRead, lead, subUnread]
+  expect(unreadTasksOf(all).map(({ chat: c }) => c.title)).toEqual(['Failed unread', 'Sub unread', 'Done unread'])
+  expect(unreadTasksOf(all, failedUnread.chat.id).map(({ chat: c }) => c.title)).toEqual(['Sub unread', 'Done unread'])
+  expect(unreadTasksOf(all, null, shop.id).map(({ chat: c }) => c.title)).toEqual(['Sub unread', 'Done unread'])
+  expect(unreadTasksOf(all, null, null, { sort: 'name', reversed: false }).map(({ chat: c }) => c.title)).toEqual([
+    'Done unread',
+    'Failed unread',
+    'Sub unread',
+  ])
+  expect(unreadTasksOf(all, null, null, { sort: 'name', reversed: true }).map(({ chat: c }) => c.title)).toEqual([
+    'Sub unread',
+    'Failed unread',
+    'Done unread',
+  ])
+  expect(unreadTasksOf(all, null, null, { sort: 'created', reversed: false }).map(({ chat: c }) => c.title)).toEqual([
+    'Done unread',
+    'Sub unread',
+    'Failed unread',
+  ])
+  // `manual` project order falls back to newest-first activity without reversing.
+  expect(unreadTasksOf(all, null, null, { sort: 'manual', reversed: true }).map(({ chat: c }) => c.title)).toEqual([
+    'Failed unread',
+    'Sub unread',
+    'Done unread',
+  ])
+
+  const counts = sidebarProjects(
+    [shop, docs],
+    all,
+    DEFAULT_VIEW,
+    all.map((t) => t.chat),
+    doneUnread.chat.id,
+  )
+  expect(counts.map(({ project: p, unread }) => [p.name, unread])).toEqual([
+    ['shop', 1], // subUnread counts; doneUnread is excluded because it is being seen
+    ['docs', 1],
+  ])
 })
 
 test('the tasks of the sidebar can go by day, by what they do, or in one list, of one project or of all', () => {

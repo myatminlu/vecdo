@@ -46,6 +46,7 @@ import { PixelV } from '../parts/PixelV.tsx'
 import { accountColour, Button, Icon } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { ViewTab } from '../parts/ViewTab.tsx'
+import { isPreviewableFile } from '../parts/viewer.ts'
 import { stateOf } from '../project/plan.ts'
 import { familyQuestions, leadOf, type Member, membersOf } from '../shell/lead.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
@@ -565,13 +566,7 @@ export function TaskView({
     if (file) openBeside({ name: `attachment:${file.id}`, title: file.name, kind: 'attachment', preview })
   })
   const openFile = useSteady((file: TaskFile) => {
-    if (
-      task.workspace.archivedAt !== null ||
-      !/\.(html?|md|markdown|csv|tsv|json|txt|pdf|png|jpe?g|gif|webp|avif|bmp|ico|svg|mp4|m4v|mov|webm|mp3|m4a|wav|ogg|aac|flac)$/i.test(
-        file.path,
-      )
-    )
-      return openDiff(file)
+    if (task.workspace.archivedAt !== null || !isPreviewableFile(file.path)) return openDiff(file)
     openBeside({ name: `workspace:${fileKey(file)}`, title: lastName(file.path), kind: 'workspace', file })
   })
   /** The page shown in the open panel, whose card in the chat shows that it is open there. */
@@ -685,6 +680,7 @@ export function TaskView({
                   path={shownFile.path}
                   version={version}
                   onAsk={(lines) => setAbout(lines)}
+                  onPreview={task.workspace.archivedAt === null ? openFile : undefined}
                 />
               )}
               {lead && shownFile === null && (

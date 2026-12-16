@@ -9,7 +9,7 @@ import iconProblem from '../assets/icon-problem-12.svg'
 import { bridge } from '../engine.ts'
 import { Icon } from '../parts/parts.tsx'
 import { type Origin, type ViewedFile, Viewer } from '../parts/Viewer.tsx'
-import { kindOfFile, pictureType } from '../parts/viewer.ts'
+import { kindOfFile, pictureType, textBadge } from '../parts/viewer.ts'
 import styles from './Delivered.module.css'
 import { factsOf, type HandedOver, keptFiles, keyOf, nameOf, pathsOf, titleOf } from './delivered.ts'
 import { useFileViewer } from './file-preview.ts'
@@ -206,7 +206,8 @@ function Badge({ item, read }: { item: Delivered; read?: Read | undefined }) {
   if (item.kind === 'file') {
     const kind = kindOfFile(item.file.mediaType, item.file.name)
     if (kind === 'picture') return <Thumb file={item.file} read={read} />
-    const letters = { pdf: 'PDF', audio: '♪', video: '▶' }[kind as string]
+    const badge = textBadge(item.file.mediaType, item.file.name)
+    const letters = badge === 'MD' || badge === 'TXT' ? badge : { pdf: 'PDF', audio: '♪', video: '▶' }[kind as string]
     if (letters) return <span className={styles.badge}>{letters}</span>
   }
   const icon = { folder: iconFolder, link: iconLink, missing: iconProblem }[item.kind as string] ?? iconFile

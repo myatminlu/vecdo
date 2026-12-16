@@ -96,6 +96,7 @@ export function MessageEditor({
   look,
   shownOf,
   onKeyDown,
+  onTextPaste,
   onAdd,
   onParts,
   onChip,
@@ -113,6 +114,8 @@ export function MessageEditor({
   shownOf: (chip: Chip) => ChipShown
   /** Keys for the composer first, like Enter to send. What it prevents goes no further. */
   onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void
+  /** Plain text pasted or dropped; returning `true` means the caller handled it (e.g. turned long text into a file). */
+  onTextPaste?: ((text: string, range: Range | null) => boolean) | undefined
   /** Files or folders that were pasted or dropped, to add as chips at `range`. */
   onAdd: (added: Added, range: Range | null) => void
   /** Parts that come from a composer of Vecdo, whose files are copied and folders looked at before they go in. */
@@ -264,7 +267,9 @@ export function MessageEditor({
     }
     if (files.length > 0 || folders.length > 0) return onAdd({ files, folders }, range)
     const words = withoutSigns(data.getData('text/plain'))
-    if (words) insert([words], range)
+    if (!words) return
+    if (onTextPaste?.(words, range)) return
+    insert([words], range)
   }
 
   return (

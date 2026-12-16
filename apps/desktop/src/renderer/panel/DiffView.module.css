@@ -149,8 +149,9 @@
   background: repeating-conic-gradient(var(--checker-a) 0% 25%, var(--checker-b) 0% 50%) 50% / 16px 16px;
 }
 
-/* Show in Finder, at the end of the header of a file. */
-.reveal {
+/* Show in Finder and Preview, at the end of the header of a file. */
+.reveal,
+.preview {
   composes: meta soft from "../type.module.css";
   flex: none;
   display: flex;
@@ -164,7 +165,8 @@
   background: transparent;
 }
 
-.reveal:hover {
+.reveal:hover,
+.preview:hover {
   border-color: var(--line-card);
   background: var(--bg-control);
   color: var(--text-main);

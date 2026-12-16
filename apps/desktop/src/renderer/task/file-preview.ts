@@ -1,5 +1,6 @@
 import type { Attachment } from '@vecdo/protocol'
 import { createContext, useContext, useState } from 'react'
+import type { Origin, ViewedFile } from '../parts/Viewer.tsx'
 import type { Locator } from './paths.ts'
 import type { Shown } from './shown.ts'
 
@@ -7,6 +8,8 @@ export interface ChatPreview {
   files: readonly Shown[]
   start: number
   locator: Locator | null
+  read?: ((id: string) => Promise<{ mediaType: string; data: string; path?: string | undefined }>) | undefined
+  originOf?: ((file: ViewedFile) => Origin | null) | undefined
 }
 
 export const OpenPreview = createContext<((preview: ChatPreview) => void) | null>(null)

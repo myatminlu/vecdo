@@ -6,7 +6,7 @@ import {
   type Settings,
   type SharedFolder,
 } from '@vecdo/protocol'
-import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, useContext, useEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconRemove from '../assets/icon-close-12.svg'
@@ -21,6 +21,7 @@ import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Icon, Tile } from '../parts/parts.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
+import { OpenPreview } from '../task/file-preview.ts'
 import { REVEAL_LABEL } from '../task/places.tsx'
 import { draftsOf, folderSummary, sizeOf } from './attachments.ts'
 import chipStyles from './Chip.module.css'
@@ -46,6 +47,7 @@ import { LimitsMenu } from './LimitsMenu.tsx'
 import { type Added, composing, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
 import { ModelMenu } from './ModelMenu.tsx'
 import { inserted, type Suggestion, typedAt } from './mentions.ts'
+import { pastedTextFile, shouldAttachPastedText } from './paste.ts'
 import type { Mentions } from './useMentions.ts'
 
 /** The classes of a chip in the words. */
@@ -228,6 +230,7 @@ export function Composer({
 }: ComposerProps) {
   const editor = useRef<EditorHandle>(null)
   const filePicker = useRef<HTMLInputElement>(null)
+  const openPreview = useContext(OpenPreview)
   /** The chip whose menu is open, and the file of the message that the viewer shows. */
   const [chipMenu, setChipMenu] = useState<{ chip: Chip; element: HTMLElement } | null>(null)
   const chipAnchor = useRef<HTMLElement | null>(null)
@@ -326,6 +329,14 @@ export function Composer({
     editor.current?.insert(spaced, at)
   }
 
+  const pathOfFile = (file: File) => {
+    try {
+      return bridge ? bridge.pathOf(file) : ''
+    } catch {
+      return ''
+    }
+  }
+
   /** Adds files and folders as chips where they were dropped or pasted, or where the cursor is. */
   const add = async ({ files, folders }: Added, range: Range | null) => {
     if (!chips) return
@@ -337,7 +348,7 @@ export function Composer({
       if (problem || files.length <= room) chips.onProblem(problem)
       drafts.forEach((draft, index) => {
         const file = files[index]
-        const from = file && bridge ? bridge.pathOf(file) : ''
+        const from = file ? pathOfFile(file) : ''
         keepFile({ ...draft, from: from || null, thumb: thumbOf(draft) })
         parts.push(...(parts.length > 0 ? [' '] : []), { k: 'file', id: draft.id, name: draft.name })
       })
@@ -417,8 +428,27 @@ export function Composer({
   const chipRows = (chip: Chip, element: HTMLElement): MenuRow[] => {
     const file = chip.k === 'file' ? keptFile(chip.id) : null
     const where = chip.k === 'folder' ? chip.path : (file?.from ?? null)
+    const openFile = (picked: KeptFile) => {
+      if (!openPreview) return setViewing(picked.id)
+      openPreview({
+        files: [
+          {
+            file: { id: picked.id, name: picked.name, mediaType: picked.mediaType, size: picked.size },
+            from: null,
+            title: null,
+          },
+        ],
+        start: 0,
+        locator: null,
+        read: async () => ({
+          mediaType: picked.mediaType,
+          data: picked.data,
+          ...(picked.from ? { path: picked.from } : {}),
+        }),
+      })
+    }
     return [
-      ...(file ? [{ key: 'open', icon: iconFile, name: 'Open', onPick: () => setViewing(file.id) }] : []),
+      ...(file ? [{ key: 'open', icon: iconFile, name: 'Open', onPick: () => openFile(file) }] : []),
       ...(where && bridge?.reveal
         ? [{ key: 'reveal', icon: iconFolderOpen, name: REVEAL_LABEL, onPick: () => void bridge?.reveal(where) }]
         : []),
@@ -568,6 +598,19 @@ export function Composer({
           shownOf={shownOf}
           shortcut="⌘L"
           onKeyDown={keys}
+          onTextPaste={
+            chips
+              ? (words, range) => {
+                  if (!shouldAttachPastedText(words)) return false
+                  const file = pastedTextFile(
+                    words,
+                    filesNow().map(({ name }) => name),
+                  )
+                  void add({ files: [file], folders: [] }, range)
+                  return true
+                }
+              : undefined
+          }
           onAdd={(added, range) => void add(added, range)}
           onParts={(parts, range) => void paste(parts, range)}
           onChip={(chip, element) => {

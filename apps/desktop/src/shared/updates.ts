@@ -132,6 +132,22 @@ export type RestartWhen = 'ask' | 'now' | 'idle'
 /** The version in the name of a release, like "Vecdo 0.2.0", which Squirrel.Mac gives when the update is ready. */
 export const versionInName = (name: string) => name.match(/\d+\.\d+\.\d+/)?.[0] ?? null
 
+/** What version a release feed offers, from Squirrel.Mac JSON or electron-updater `latest.yml`. */
+export function versionInFeed(body: string, platform: 'darwin' | 'win32'): string | null {
+  if (platform === 'darwin') {
+    try {
+      const parsed = JSON.parse(body) as { currentRelease?: unknown }
+      return typeof parsed?.currentRelease === 'string' && isReleaseVersion(parsed.currentRelease)
+        ? parsed.currentRelease
+        : null
+    } catch {
+      return null
+    }
+  }
+  const match = /^version:\s*['"]?(\d+\.\d+\.\d+)['"]?\s*$/m.exec(body)
+  return match?.[1] && isReleaseVersion(match[1]) ? match[1] : null
+}
+
 /** Whether `version` comes after `than`, number by number, like 0.10.0 after 0.9.0. */
 export function isNewer(version: string, than: string): boolean {
   const a = version.split('.').map(Number)

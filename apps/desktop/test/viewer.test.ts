@@ -1,15 +1,18 @@
 import { expect, test } from 'vitest'
 import {
+  fullTextOf,
+  isPreviewableFile,
   kindOfFile,
   pictureType,
   playedType,
   previewFormat,
   tableOf,
+  textBadge,
   textOf,
   ZOOMS,
   zoomed,
 } from '../src/renderer/parts/viewer.ts'
-import { fileNameOf, opensSafely } from '../src/shared/files.ts'
+import { fileNameOf, opensSafely, revealLabel } from '../src/shared/files.ts'
 
 test('the viewer shows pictures, recordings, PDFs and texts itself, and leaves other files to their apps', () => {
   expect(kindOfFile('image/png', 'Screenshot.png')).toBe('picture')
@@ -73,4 +76,26 @@ test('document previews recognize file types and parse quoted cells without unbo
   })
   expect(tableOf('a\tb\t', '\t').rows).toEqual([['a', 'b', '']])
   expect(tableOf('a,b\n'.repeat(501), ',').cut).toBe(true)
+})
+
+test('text and markdown preview helpers identify previewable files, badges, full UTF-8 copy, and reveal labels', () => {
+  for (const name of ['README.md', 'docs/notes.markdown', 'pasted-log.txt', 'server.log', 'data.json', 'chart.svg'])
+    expect(isPreviewableFile(name)).toBe(true)
+  for (const name of ['src/index.ts', 'Makefile', 'archive.zip']) expect(isPreviewableFile(name)).toBe(false)
+
+  expect(textBadge('text/markdown', 'README.md')).toBe('MD')
+  expect(textBadge('application/octet-stream', 'guide.markdown')).toBe('MD')
+  expect(textBadge('text/plain', 'pasted-log.txt')).toBe('TXT')
+  expect(textBadge('application/octet-stream', 'server.log')).toBe('TXT')
+  expect(textBadge('text/html', 'report.html')).toBe('HTML')
+  expect(textBadge('application/zip', 'kit.zip')).toBeNull()
+
+  expect(revealLabel('darwin')).toBe('Show in Finder')
+  expect(revealLabel('win32')).toBe('Show in Explorer')
+  expect(revealLabel('linux')).toBe('Show in folder')
+
+  const largeText = 'က'.repeat(210_000)
+  const b64 = Buffer.from(largeText, 'utf8').toString('base64')
+  expect(textOf(b64).length).toBe(200_000)
+  expect(fullTextOf(b64)).toBe(largeText)
 })

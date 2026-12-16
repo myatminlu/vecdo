@@ -72,3 +72,10 @@
   gap: 8px;
   padding-top: 10px;
 }
+
+.rowActions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

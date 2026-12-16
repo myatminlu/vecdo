@@ -3,13 +3,13 @@ import { useContext, useEffect, useState } from 'react'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import { Button, Icon } from '../parts/parts.tsx'
-import { pictureType } from '../parts/viewer.ts'
+import { isPreviewableFile, pictureType } from '../parts/viewer.ts'
 import type { EngineState } from '../state/engine-state.ts'
 import { diskPathOf, REVEAL_LABEL, TaskPlaces, useOnDisk, useWhereOf } from '../task/places.tsx'
 import { ChangedLines } from './ChangesTool.tsx'
 import styles from './DiffView.module.css'
 import { aboutLines, type DiffLine, diffLines, fileLines } from './diff.ts'
-import { lastName } from './files.ts'
+import { lastName, type TaskFile } from './files.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -39,6 +39,7 @@ export function DiffView({
   path,
   version,
   onAsk,
+  onPreview,
 }: {
   state: EngineState
   workspaceId: string
@@ -48,6 +49,7 @@ export function DiffView({
   /** Goes up when the task may have changed the file, so that its diff is read again. */
   version: number
   onAsk: (about: About) => void
+  onPreview?: ((file: TaskFile) => void) | undefined
 }) {
   const [shown, setShown] = useState<Shown | null>(null)
   const onDisk = useOnDisk()
@@ -104,6 +106,11 @@ export function DiffView({
         <div className={styles.header}>
           <span className={styles.path}>{repository ? `${lastName(repository)} · ${path}` : path}</span>
           {shown && !plain && <ChangedLines added={added} removed={removed} />}
+          {onPreview && isPreviewableFile(path) && (
+            <button type="button" className={styles.preview} onClick={() => onPreview({ repository, path })}>
+              Preview
+            </button>
+          )}
           {onDisk && (
             <button type="button" className={styles.reveal} onClick={() => onDisk.reveal(repository, path)}>
               <Icon src={iconFolderOpen} size={14} />

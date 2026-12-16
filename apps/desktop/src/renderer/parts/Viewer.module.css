@@ -313,15 +313,61 @@
   min-height: 0;
   min-width: 0;
   background: var(--bg-panel);
+  color: var(--text-main);
   overflow: hidden;
+}
+
+.modeToggle {
+  display: inline-flex;
+  align-items: center;
+  min-inline-size: 0;
+  height: 28px;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  border-radius: 7px;
+  background: rgb(255 255 255 / 0.06);
+}
+
+.modeButton,
+.modeActive {
+  composes: ui from "../type.module.css";
+  height: 22px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #aaa;
+  white-space: nowrap;
+}
+
+.modeButton:hover {
+  color: #eee;
+}
+
+.modeActive {
+  background: rgb(255 255 255 / 0.18);
+  color: #fff;
 }
 
 .inline .top {
   height: auto;
   flex-wrap: wrap;
-  padding: 8px;
+  padding: 8px 12px;
   gap: 6px;
   border-bottom: 1px solid var(--line-soft);
+  color: var(--text-soft);
+}
+
+.inline .name {
+  color: var(--text-main);
+}
+
+.inline .facts,
+.inline .said,
+.inline .quiet,
+.inline .percent {
+  color: var(--text-quiet);
 }
 
 .inline .tools {
@@ -330,12 +376,54 @@
   justify-content: flex-end;
 }
 
+.inline .tool,
+.inline .zoomButton,
+.inline .close {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+.inline .tool:hover,
+.inline .zoomButton:hover,
+.inline .close:hover {
+  background: color-mix(in srgb, var(--bg-control) 75%, var(--text-main) 10%);
+}
+
+.inline .primary {
+  background: var(--action-fill);
+  color: var(--action-text);
+}
+
+.inline .primary:hover {
+  background: color-mix(in srgb, var(--action-fill) 88%, var(--bg-panel));
+  color: var(--action-text);
+}
+
+.inline .modeToggle {
+  border-color: var(--line-card);
+  background: var(--bg-control);
+}
+
+.inline .modeButton {
+  color: var(--text-quiet);
+}
+
+.inline .modeButton:hover {
+  color: var(--text-main);
+}
+
+.inline .modeActive {
+  background: var(--bg-raised);
+  color: var(--text-main);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}
+
 .inline .stage {
-  padding: 8px;
+  padding: 12px;
 }
 
 .inline .stage[data-group] {
-  padding: 8px 8px 50px;
+  padding: 12px 12px 50px;
 }
 
 .inline .previous,
@@ -345,6 +433,27 @@
   transform: none;
   width: 32px;
   height: 32px;
+  border: 1px solid var(--line-card);
+  background: var(--bg-control);
+}
+
+.inline .dot {
+  background: var(--line-focus);
+}
+
+.inline .dotOn {
+  background: var(--text-main);
+}
+
+.inline .tool:focus-visible,
+.inline .zoomButton:focus-visible,
+.inline .close:focus-visible,
+.inline .modeButton:focus-visible,
+.inline .modeActive:focus-visible,
+.inline .previous:focus-visible,
+.inline .next:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
 }
 
 .documentFrame,
@@ -363,6 +472,28 @@
   padding: 16px;
   user-select: text;
 }
+
+.inline .document {
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  padding: 20px 24px 32px;
+}
+
+.inline .document > * {
+  max-width: 760px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.inline .text {
+  border: 1px solid var(--line-soft);
+  line-height: 1.55;
+}
+
+.inline .other {
+  border: 1px solid var(--line-card);
+}
+
 .document table {
   border-collapse: collapse;
   font-variant-numeric: tabular-nums;

@@ -2562,6 +2562,8 @@ export const methods = {
    * goes back and never past the newest event, so asking again changes nothing. Watching clients hear the chat change.
    */
   'chat.read': { params: z.object({ id: Id, seq: z.int().min(0) }), result: Chat },
+  /** Marks a chat as unread again so it stands out until seen again (moves readSeq behind lastSeq). */
+  'chat.unread': { params: z.object({ id: Id }), result: Chat },
   /**
    * What was asked, answered or decided in the tasks, with all the words of `query`, the newest first. In one project, or
    * in all without `projectId`.
@@ -2605,7 +2607,7 @@ export const methods = {
   /** The content of a file that came with a message, like for a picture in the chat. */
   'attachment.read': {
     params: z.object({ id: Id }),
-    result: z.object({ name: z.string(), mediaType: z.string(), data: z.string() }),
+    result: z.object({ name: z.string(), mediaType: z.string(), data: z.string(), path: z.string().optional() }),
   },
   'turn.stop': { params: z.object({ id: Id }), result: Turn },
   /** Puts the branch and the files of the workspace back to what they were before the turn. */

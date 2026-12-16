@@ -2,15 +2,17 @@
 import type { EngineClient } from '@vecdo/client'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeAll, expect, test } from 'vitest'
+import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { Browsed } from '../src/renderer/panel/browsed.ts'
 import type { FileTab } from '../src/renderer/panel/pages.ts'
 import { PANEL_START } from '../src/renderer/panel/tools.ts'
 import type { EngineState } from '../src/renderer/state/engine-state.ts'
 
+let ArtifactView: typeof import('../src/renderer/task/ArtifactView.tsx').ArtifactView
 let FilePreview: typeof import('../src/renderer/panel/FilePreview.tsx').FilePreview
 let ToolPanel: typeof import('../src/renderer/panel/ToolPanel.tsx').ToolPanel
 let Viewer: typeof import('../src/renderer/parts/Viewer.tsx').Viewer
+const revealSpy = vi.fn<(path: string) => Promise<void>>(async () => {})
 
 beforeAll(async () => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -23,7 +25,12 @@ beforeAll(async () => {
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
   Element.prototype.scrollIntoView = () => {}
   HTMLElement.prototype.scrollTo ??= () => {}
-  ;(window as unknown as { vecdo: unknown }).vecdo = { platform: 'darwin', home: '/Users/me' }
+  ;(window as unknown as { vecdo: unknown }).vecdo = {
+    platform: 'darwin',
+    home: '/Users/me',
+    reveal: (path: string) => revealSpy(path),
+  }
+  ;({ ArtifactView } = await import('../src/renderer/task/ArtifactView.tsx'))
   ;({ FilePreview } = await import('../src/renderer/panel/FilePreview.tsx'))
   ;({ ToolPanel } = await import('../src/renderer/panel/ToolPanel.tsx'))
   ;({ Viewer } = await import('../src/renderer/parts/Viewer.tsx'))
@@ -34,6 +41,7 @@ afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   document.body.replaceChildren()
   localStorage.clear()
+  revealSpy.mockClear()
 })
 
 const readmeTab: FileTab = {
@@ -210,4 +218,110 @@ test('Viewer infers image MIME type for octet-stream SVG images', async () => {
 
   const img = holder.querySelector<HTMLImageElement>('img')
   expect(img?.getAttribute('src')).toBe(`data:image/svg+xml;base64,${btoa(svg)}`)
+})
+
+const utf8Base64 = (text: string) => Buffer.from(text, 'utf8').toString('base64')
+
+test('inline Viewer toggles Markdown between Preview and Raw, renders txt, and reveals attachment paths', async () => {
+  const md = '# Title မြန်မာ\n\nSome **bold** text.\n'
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+
+  const diskPath = '/Users/me/vecdo/attachments/m1/README.md'
+  act(() => {
+    root.render(
+      createElement(Viewer, {
+        inline: true,
+        files: [{ id: 'm1', name: 'README.md', mediaType: 'text/markdown', size: Buffer.byteLength(md) }],
+        start: 0,
+        read: async () => ({ mediaType: 'text/markdown', data: utf8Base64(md), path: diskPath }),
+        onClose: () => {},
+      }),
+    )
+  })
+  await flush()
+
+  expect(holder.querySelector('[data-level="1"]')?.textContent).toBe('Title မြန်မာ')
+  const previewBtn = [...holder.querySelectorAll('button')].find((b) => b.textContent === 'Preview')
+  const rawBtn = [...holder.querySelectorAll('button')].find((b) => b.textContent === 'Raw')
+  expect(previewBtn?.getAttribute('aria-pressed')).toBe('true')
+  expect(rawBtn?.getAttribute('aria-pressed')).toBe('false')
+
+  await act(async () => rawBtn?.click())
+  expect(holder.querySelector('pre')?.textContent).toBe(md)
+  expect(holder.querySelector('[data-level="1"]')).toBeNull()
+  expect(rawBtn?.getAttribute('aria-pressed')).toBe('true')
+
+  await act(async () => previewBtn?.click())
+  expect(holder.querySelector('[data-level="1"]')?.textContent).toBe('Title မြန်မာ')
+
+  // Attachment without originOf uses path returned by read() for Show in Finder.
+  const revealBtn = [...holder.querySelectorAll('button')].find((b) => b.textContent?.includes('Show in Finder'))
+  expect(revealBtn).toBeTruthy()
+  expect(revealBtn?.getAttribute('title')).toBe('~ › vecdo › attachments › m1')
+  await act(async () => revealBtn?.click())
+  expect(revealSpy).toHaveBeenCalledWith(diskPath)
+
+  // Explicit originOf takes precedence over attachment storage path.
+  revealSpy.mockClear()
+  const originalReveal = vi.fn()
+  const txt = '2026-12-14 ERROR sample line\n'
+  act(() => {
+    root.render(
+      createElement(Viewer, {
+        inline: true,
+        files: [{ id: 't1', name: 'pasted-log.txt', mediaType: 'text/plain', size: txt.length }],
+        start: 0,
+        read: async () => ({
+          mediaType: 'text/plain',
+          data: utf8Base64(txt),
+          path: '/Users/me/vecdo/attachments/t1/pasted-log.txt',
+        }),
+        originOf: () => ({ where: 'repo › logs', label: 'Show in Finder', reveal: originalReveal }),
+        onClose: () => {},
+      }),
+    )
+  })
+  await flush()
+  expect([...holder.querySelectorAll('button')].some((b) => b.textContent === 'Raw')).toBe(false)
+  expect(holder.querySelector('pre')?.textContent).toBe(txt)
+  const revealOrig = [...holder.querySelectorAll('button')].find((b) => b.textContent?.includes('Show in Finder'))
+  await act(async () => revealOrig?.click())
+  expect(originalReveal).toHaveBeenCalledTimes(1)
+  expect(revealSpy).not.toHaveBeenCalled()
+})
+
+test('Markdown ArtifactView supports Preview and Raw toggle', async () => {
+  const md = '# Plan\n\n- item 1\n'
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+
+  const state = {
+    client: {
+      request: async (method: string) => (method === 'artifact.read' ? { kind: 'markdown', text: md } : null),
+    },
+  } as unknown as EngineState
+
+  act(() => {
+    root.render(
+      createElement(ArtifactView, {
+        state,
+        projectId: 'p1',
+        name: 'plan',
+        title: 'Plan',
+        kind: 'markdown',
+      }),
+    )
+  })
+  await flush()
+
+  expect(holder.querySelector('[data-level="1"]')?.textContent).toBe('Plan')
+  const rawBtn = [...holder.querySelectorAll('button')].find((b) => b.textContent === 'Raw')
+  await act(async () => rawBtn?.click())
+  expect(holder.querySelector('pre')?.textContent).toBe(md)
+  expect(holder.querySelector('[data-level="1"]')).toBeNull()
 })

@@ -125,7 +125,7 @@ export class Attachments {
    * only the one file that was kept, whose name never starts with a dot, and only itself. A link in its place would lead
    * the engine to what agents may not read, like the login of another account, and a pipe would hold it up.
    */
-  read(id: string): { name: string; mediaType: string; data: string } {
+  read(id: string): { name: string; mediaType: string; data: string; path: string } {
     const folder = join(this.#root, basename(id))
     let files: string[] = []
     try {
@@ -133,10 +133,11 @@ export class Attachments {
       files = readdirSync(folder).filter((name) => !name.startsWith('.'))
     } catch {}
     const [name] = files
-    const bytes = name && files.length === 1 ? bytesItself(join(folder, name), SHOWN_BYTES) : null
+    const path = name ? join(folder, name) : ''
+    const bytes = name && files.length === 1 ? bytesItself(path, SHOWN_BYTES) : null
     if (!name || !bytes) throw new RequestError('not_found', `No attachment ${id}`)
     const mediaType = readFileItself(join(folder, TYPE_FILE), { most: 200 }) || 'application/octet-stream'
-    return { name, mediaType, data: bytes.toString('base64') }
+    return { name, mediaType, data: bytes.toString('base64'), path }
   }
 }
 
@@ -207,7 +208,9 @@ const MEDIA_TYPES: Record<string, string> = {
   aac: 'audio/aac',
   pdf: 'application/pdf',
   md: 'text/markdown',
+  markdown: 'text/markdown',
   txt: 'text/plain',
+  log: 'text/plain',
   csv: 'text/csv',
   json: 'application/json',
   html: 'text/html',

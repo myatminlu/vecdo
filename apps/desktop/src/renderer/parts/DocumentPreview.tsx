@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { copySelection } from '../task/copying.ts'
 import { Markdown } from '../task/Markdown.tsx'
 import { usePageFrame } from '../task/PagePreview.tsx'
 import styles from './Viewer.module.css'
@@ -26,7 +27,11 @@ export function DocumentPreview({
   const cut = source.length > text.length
   if (format === 'markdown')
     return (
-      <div className={styles.document}>
+      <div
+        className={styles.document}
+        data-copy-area
+        onCopy={(event) => copySelection(event.nativeEvent, event.currentTarget)}
+      >
         <Markdown text={text} />
         {cut && <p>Preview truncated.</p>}
       </div>

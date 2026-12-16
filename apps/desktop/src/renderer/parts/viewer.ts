@@ -11,6 +11,13 @@ const TEXT_NAMES =
 
 const VIDEO_NAMES = /\.(mp4|m4v|mov|webm)$/i
 const AUDIO_NAMES = /\.(mp3|m4a|wav|ogg|aac|flac)$/i
+const PREVIEWABLE =
+  /\.(html?|md|markdown|csv|tsv|json|txt|log|pdf|png|jpe?g|gif|webp|avif|bmp|ico|svg|mp4|m4v|mov|webm|mp3|m4a|wav|ogg|aac|flac)$/i
+
+/** Whether a workspace file opens in the side-panel preview instead of DiffView when clicked. */
+export function isPreviewableFile(path: string): boolean {
+  return PREVIEWABLE.test(path)
+}
 
 export function kindOfFile(mediaType: string, name: string): FileKind {
   if (/\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i.test(name) && mediaType === 'application/octet-stream')
@@ -39,6 +46,11 @@ export const TEXT_SHOWN = 200_000
 export function textOf(data: string): string {
   const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0))
   return new TextDecoder().decode(bytes.subarray(0, TEXT_SHOWN * 4)).slice(0, TEXT_SHOWN)
+}
+
+/** The full UTF-8 text of a file given as base64, for copying without preview truncation. */
+export function fullTextOf(data: string): string {
+  return new TextDecoder().decode(bytesOf(data))
 }
 
 /** The type to play a recording with, also when the file did not say it, like a .mov dropped as octet-stream. */
@@ -89,6 +101,15 @@ export function previewFormat(mediaType: string, name: string) {
   if (mediaType === 'application/json' || /\.json$/i.test(name)) return 'json'
   if (/\.tsv$/i.test(name)) return 'tsv'
   if (mediaType === 'text/csv' || /\.csv$/i.test(name)) return 'csv'
+  return null
+}
+
+/** Short label badge for document/text files shown as chat cards. */
+export function textBadge(mediaType: string, name: string): 'HTML' | 'MD' | 'TXT' | null {
+  const format = previewFormat(mediaType, name)
+  if (format === 'html') return 'HTML'
+  if (format === 'markdown') return 'MD'
+  if (mediaType === 'text/plain' || /\.(txt|log)$/i.test(name)) return 'TXT'
   return null
 }
 

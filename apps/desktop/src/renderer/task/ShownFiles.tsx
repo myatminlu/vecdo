@@ -4,7 +4,7 @@ import { sizeOf } from '../composer/attachments.ts'
 import { bridge } from '../engine.ts'
 import { Icon } from '../parts/parts.tsx'
 import { type Origin, type ViewedFile, Viewer } from '../parts/Viewer.tsx'
-import { kindOfFile, pictureType } from '../parts/viewer.ts'
+import { kindOfFile, pictureType, textBadge } from '../parts/viewer.ts'
 import { useFileViewer } from './file-preview.ts'
 import type { Locator } from './paths.ts'
 import { REVEAL_LABEL, useWhereOf } from './places.tsx'
@@ -95,12 +95,7 @@ function Thumb({ shown, read, onView }: { shown: Shown; read?: Read | undefined;
 function FileCard({ shown, onView }: { shown: Shown; onView?: (() => void) | undefined }) {
   const { file } = shown
   const kind = kindOfFile(file.mediaType, file.name)
-  const badge =
-    kind === 'pdf'
-      ? 'PDF'
-      : /^text\/html$|\.html?$/i.test(file.mediaType) || /\.html?$/i.test(file.name)
-        ? 'HTML'
-        : null
+  const badge = kind === 'pdf' ? 'PDF' : textBadge(file.mediaType, file.name)
   return (
     <button
       type="button"

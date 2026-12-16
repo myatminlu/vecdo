@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { opensSafely } from '../../shared/files.ts'
+import { opensSafely, revealLabel } from '../../shared/files.ts'
 import iconClose from '../assets/icon-close.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
@@ -11,7 +11,7 @@ import { bridge } from '../engine.ts'
 import { DocumentPreview } from './DocumentPreview.tsx'
 import { Icon } from './parts.tsx'
 import styles from './Viewer.module.css'
-import { bytesOf, kindOfFile, pictureType, playedType, previewFormat, textOf, zoomed } from './viewer.ts'
+import { bytesOf, fullTextOf, kindOfFile, pictureType, playedType, previewFormat, zoomed } from './viewer.ts'
 
 /** A file of a message, as the engine keeps it. */
 export interface ViewedFile {
@@ -32,7 +32,19 @@ export interface Origin {
   label: string
 }
 
-type Loaded = { mediaType: string; data: string } | 'failed'
+type Loaded = { mediaType: string; data: string; path?: string | undefined } | 'failed'
+
+function shortParentOf(filePath: string, home: string | null): string {
+  const normalized = filePath.replace(/[/\\]+$/, '')
+  const match = /^(.+)[/\\][^/\\]+$/.exec(normalized)
+  const folder = match?.[1] ?? normalized
+  const own = home?.replace(/[/\\]$/, '')
+  const short =
+    own && (folder === own || folder.startsWith(`${own}/`) || folder.startsWith(`${own}\\`))
+      ? `~${folder.slice(own.length)}`
+      : folder
+  return short.split(/[/\\]/).filter(Boolean).join(' › ')
+}
 
 /**
  * The viewer of the files of a message, over the whole window, as the owner chose on 2026-12-08: a picture with its
@@ -53,7 +65,7 @@ export function Viewer({
   onNavigate?: (index: number) => void
   files: ViewedFile[]
   start: number
-  read: (id: string) => Promise<{ mediaType: string; data: string }>
+  read: (id: string) => Promise<{ mediaType: string; data: string; path?: string | undefined }>
   /** Where the original of a file is, `null` when Vecdo does not know it, like for a file the user attached. */
   originOf?: (file: ViewedFile) => Origin | null
   onClose: () => void
@@ -65,13 +77,24 @@ export function Viewer({
   const [said, setSaid] = useState<string | null>(null)
   const picture = useRef<HTMLImageElement>(null)
   const file = files[at] ?? files[0]
+  const fileId = file?.id ?? null
   const content = file ? loaded.get(file.id) : undefined
   const kind = file ? kindOfFile(file.mediaType, file.name) : 'other'
   const ready0 = content !== undefined && content !== 'failed' ? content : null
   const played = usePlayed(kind === 'video' || kind === 'audio' ? ready0 : null, file?.name ?? '')
   const pdf = usePdf(kind === 'pdf' ? ready0 : null)
   const opener = useOpener(file?.name ?? null)
-  const origin = file ? (originOf?.(file) ?? null) : null
+
+  useEffect(() => {
+    setAt(start)
+  }, [start])
+
+  // Reset Raw/Code toggle and status banner when switching files.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset whenever the active file changes
+  useEffect(() => {
+    setCode(false)
+    setSaid(null)
+  }, [fileId])
 
   const go = (step: 1 | -1) => {
     const next = (at + step + files.length) % files.length
@@ -93,7 +116,8 @@ export function Viewer({
     if (!file || loaded.has(file.id)) return
     let gone = false
     read(file.id).then(
-      ({ mediaType, data }) => !gone && setLoaded((now) => new Map(now).set(file.id, { mediaType, data })),
+      ({ mediaType, data, path }) =>
+        !gone && setLoaded((now) => new Map(now).set(file.id, { mediaType, data, ...(path ? { path } : {}) })),
       () => !gone && setLoaded((now) => new Map(now).set(file.id, 'failed')),
     )
     return () => {
@@ -133,11 +157,22 @@ export function Viewer({
 
   if (!file) return null
   const ready = content !== undefined && content !== 'failed' ? content : null
+  const readyPath = ready?.path
+  const origin: Origin | null =
+    originOf?.(file) ??
+    (readyPath && bridge?.reveal
+      ? {
+          where: shortParentOf(readyPath, bridge.home),
+          label: revealLabel(bridge.platform),
+          reveal: () => void bridge?.reveal(readyPath),
+        }
+      : null)
   const format = kind === 'text' ? previewFormat(file.mediaType, file.name) : null
   const run = (work: Promise<unknown>) => work.catch((error: unknown) => setSaid(String(error)))
   const copy = () => {
     if (!ready) return
-    if (kind === 'text') return run(navigator.clipboard.writeText(textOf(ready.data)).then(() => setSaid('Copied.')))
+    if (kind === 'text')
+      return run(navigator.clipboard.writeText(fullTextOf(ready.data)).then(() => setSaid('Copied.')))
     run(
       pictureBlob(ready, file.name).then((blob) =>
         navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]),
@@ -223,8 +258,8 @@ export function Viewer({
     // biome-ignore lint/a11y: a click beside the file closes it, and so does Esc
     <div
       className={inline ? styles.inline : styles.viewer}
-      // Dark in both themes, like a viewer of photos.
-      data-theme="dark"
+      // Inline preview follows the window theme; modal lightbox stays dark like a photo viewer.
+      data-theme={inline ? undefined : 'dark'}
       role={inline ? 'region' : 'dialog'}
       aria-modal={inline ? undefined : true}
       aria-label={file.name}
@@ -240,9 +275,24 @@ export function Viewer({
         {said && <span className={styles.said}>{said}</span>}
         <span className={styles.tools}>
           {format && (
-            <button type="button" className={styles.tool} onClick={() => setCode(!code)}>
-              {code ? 'Preview' : 'Code'}
-            </button>
+            <fieldset className={styles.modeToggle} aria-label="View mode">
+              <button
+                type="button"
+                className={!code ? styles.modeActive : styles.modeButton}
+                aria-pressed={!code}
+                onClick={() => setCode(false)}
+              >
+                Preview
+              </button>
+              <button
+                type="button"
+                className={code ? styles.modeActive : styles.modeButton}
+                aria-pressed={code}
+                onClick={() => setCode(true)}
+              >
+                {format === 'markdown' ? 'Raw' : 'Code'}
+              </button>
+            </fieldset>
           )}
           {kind === 'picture' && ready && (
             <span className={styles.zoom}>

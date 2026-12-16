@@ -521,6 +521,105 @@
   color: var(--text-main);
 }
 
+/* Unread completed task: bold bright title, subtle calm check on already-read finished ones, blue 7px dot beside time. */
+.unreadTask .taskTitle {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.unreadTask .time {
+  color: var(--text-soft);
+  font-weight: 500;
+}
+
+.readDone > :first-child {
+  opacity: 0.56;
+}
+
+.unreadDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-running);
+}
+
+/* Collapsed project unread count pill. */
+.projectUnread {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-running) 14%, transparent);
+  color: var(--status-running);
+  font: 600 11px / 17px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.projectUnreadDot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* Header Unread filter pill and active filter action bar. */
+.sidebar .unreadFilter {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--status-running) 35%, var(--line-card));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-running) 12%, transparent);
+  color: var(--status-running);
+  font: 600 11px / 16px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar .unreadFilter:hover {
+  background: color-mix(in srgb, var(--status-running) 20%, transparent);
+}
+
+.sidebar .unreadFilterOn,
+.sidebar .unreadFilterOn:hover {
+  border-color: var(--status-running);
+  background: var(--status-running);
+  color: var(--action-text);
+}
+
+.unreadFilterDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.unreadBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 4px 10px;
+}
+
+.sidebar .unreadAction {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--text-quiet);
+  font: 500 11px / 16px var(--font-ui);
+}
+
+.sidebar .unreadAction:hover {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
 .running {
   composes: meta from "../type.module.css";
   flex: none;
