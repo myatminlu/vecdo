@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react'
 import type { Command } from '../composer/commands.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
+import type { Place } from '../new-conversation/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import type { PendingTask } from './StartingTaskView.tsx'
 import styles from './TaskView.module.css'
 
 /**
@@ -12,8 +14,12 @@ export function NewTab({
   state,
   data,
   projectId,
+  draftId,
   storageKey,
+  initialPlace,
+  initialAlso,
   tabBar,
+  onStart,
   onSent,
   onAddAccount,
   onOpenAccounts,
@@ -22,9 +28,13 @@ export function NewTab({
   state: EngineState
   data: EngineData
   projectId: string
+  draftId?: string | null
   storageKey: string
+  initialPlace?: Place
+  initialAlso?: readonly string[]
   tabBar: ReactNode
-  onSent: (workspaceId: string) => void
+  onStart?: (pending: PendingTask) => void
+  onSent?: (workspaceId: string) => void
   onAddAccount: () => void
   onOpenAccounts: () => void
   onCommand: (command: Command) => void
@@ -41,8 +51,12 @@ export function NewTab({
               data={data}
               projectId={projectId}
               storageKey={storageKey}
+              fromDraftId={draftId ?? null}
+              initialPlace={initialPlace}
+              initialAlso={initialAlso}
               inTab
-              onOpen={onSent}
+              onStart={onStart}
+              onOpen={onSent ?? (() => {})}
               onAddAccount={onAddAccount}
               onOpenAccounts={onOpenAccounts}
               onCommand={onCommand}

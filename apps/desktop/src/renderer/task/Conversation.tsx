@@ -133,7 +133,7 @@ export function Conversation({
    * The turn that runs now, how long it has really worked, whether it waits for the user, and the colour of the agent
    * that runs it. `null` when none runs.
    */
-  turn: { worked: Worked; waiting: boolean; colour: string } | null
+  turn: { worked: Worked; waiting: boolean; colour: string; label?: string } | null
   /** What the agent of the running turn runs in the background, and whether the turn waits for it. */
   jobs?: { jobs: Job[]; waiting: boolean } | null
   /** Stops the turn that runs, with what it runs in the background. */
@@ -519,7 +519,7 @@ function Working({
   nameOf,
 }: {
   blocks: Block[]
-  turn: { worked: Worked; waiting: boolean; colour: string }
+  turn: { worked: Worked; waiting: boolean; colour: string; label?: string }
   jobs: { jobs: Job[]; waiting: boolean } | null
   onStop: (() => void) | undefined
   folder: string | null
@@ -600,7 +600,9 @@ function Working({
       : last?.type === 'skill' && last.uses.some(({ ok }) => ok === null)
         ? `Activating the skill ${last.name}`
         : null
-  const label = turn.waiting ? 'Waiting for you' : doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
+  const label = turn.waiting
+    ? 'Waiting for you'
+    : turn.label || doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0
   return (
     <div className={styles.working} aria-live="polite" data-copy="skip">

@@ -132,6 +132,7 @@ export function Sidebar({
   const [rowMenu, setRowMenu] = useState<{ key: string; rows: MenuRow[] } | null>(null)
   const rowAnchor = useRef<HTMLElement | null>(null)
   const openMenu = (key: string, rows: MenuRow[], anchor: HTMLElement) => {
+    if (rows.length === 0) return
     rowAnchor.current = anchor
     setRowMenu(rowMenu?.key === key ? null : { key, rows })
   }

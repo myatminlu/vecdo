@@ -1,4 +1,4 @@
-import { createTask } from '@vecdo/client'
+import { createTask, taskTitle } from '@vecdo/client'
 import { type Account, ago, EFFORT_NAMES, type GithubRepo, type Project, type ProjectBranch } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
@@ -25,6 +25,7 @@ import { CleanUp } from '../shell/CleanUp.tsx'
 import { CloneDialog } from '../shell/CloneDialog.tsx'
 import { recentProjects, repositoryName } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import type { PendingTask } from '../task/StartingTaskView.tsx'
 import { thisComputer } from '../where.ts'
 import styles from './NewConversation.module.css'
 import {
@@ -65,6 +66,10 @@ export function NewConversation({
   projectId,
   inTab = false,
   storageKey = 'new',
+  fromDraftId = null,
+  initialPlace,
+  initialAlso,
+  onStart,
   onOpen,
   onAddAccount,
   onOpenAccounts,
@@ -76,6 +81,10 @@ export function NewConversation({
   projectId: string | null
   inTab?: boolean
   storageKey?: string
+  fromDraftId?: string | null
+  initialPlace?: Place
+  initialAlso?: readonly string[]
+  onStart?: (pending: PendingTask) => void
   onOpen: (workspaceId: string) => void
   onAddAccount: () => void
   onOpenAccounts: () => void
@@ -84,12 +93,12 @@ export function NewConversation({
 }) {
   const { client } = state
   const [chosen, setChosen] = useState(projectId)
-  const [place, setPlace] = useState<Place>(FROM_CURRENT)
+  const [place, setPlace] = useState<Place>(initialPlace ?? FROM_CURRENT)
   // What is typed and not sent yet stays: on this screen, and in a new tab of each project.
   const [text, setText] = useDraft(storageKey)
   const [menu, setMenu] = useState<'folders' | 'branches' | 'also' | null>(null)
   /** The other repositories of the project that the task may change too. */
-  const [also, setAlso] = useState<readonly string[]>([])
+  const [also, setAlso] = useState<readonly string[]>(initialAlso ?? [])
   const [branches, setBranches] = useState<ProjectBranch[] | null>(null)
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -112,6 +121,7 @@ export function NewConversation({
   const [cloningNow, setCloningNow] = useState<string[]>([])
   const [bounces, setBounces] = useState(0)
   const ids = useRef<Ids | null>(null)
+  const sendingRef = useRef(false)
   const folderButton = useRef<HTMLButtonElement>(null)
   const branchButton = useRef<HTMLButtonElement>(null)
   const alsoButton = useRef<HTMLButtonElement>(null)
@@ -119,6 +129,17 @@ export function NewConversation({
   useEffect(() => setChosen(projectId), [projectId])
   const project = defaultProject(data.projects, chosen)
   const mentions = useMentions(client, project?.id ?? null, null, data.settings?.skillsOff)
+
+  // Warm origin ref in the background while the user writes so Send can create the worktree without waiting on fetch.
+  const prefetchFrom = project?.git && place.kind === 'from' ? place.branch : undefined
+  useEffect(() => {
+    if (!project?.id || prefetchFrom === undefined) return
+    const warm = () =>
+      void client.request('project.prefetch', { projectId: project.id, from: prefetchFrom }).catch(() => {})
+    warm()
+    window.addEventListener('focus', warm)
+    return () => window.removeEventListener('focus', warm)
+  }, [client, project?.id, prefetchFrom])
 
   // Another folder, branch or repository to change is another task.
   // biome-ignore lint/correctness/useExhaustiveDependencies: these are what make it another task
@@ -224,7 +245,7 @@ export function NewConversation({
   const send = async (other?: Account) => {
     const message = outgoing(text)
     const { words } = message
-    if (!words || sending) return
+    if (!words || sending || sendingRef.current) return
     const command = ownCommand(words)
     if (command) {
       setText('')
@@ -249,10 +270,33 @@ export function NewConversation({
       turnId: crypto.randomUUID(),
     }
     ids.current = these
+    const repositories = alsoChosen(also, project)
+    if (onStart) {
+      ids.current = null
+      setPicked(null)
+      setText('')
+      onStart({
+        ...these,
+        projectId: project.id,
+        title: taskTitle(words),
+        fromDraftId,
+        storageKey,
+        rawText: text,
+        outgoing: message,
+        place,
+        repositories,
+        choice: sendWith,
+        createdAt: Date.now(),
+        stage: 'creating',
+        error: null,
+        createdChatId: null,
+      })
+      return
+    }
+    sendingRef.current = true
     setSending(true)
     setProblem(null)
     try {
-      const repositories = alsoChosen(also, project)
       const { chat, workspace } = await createTask(client, project, words, {
         ...placeParams(place),
         repositories,
@@ -271,6 +315,7 @@ export function NewConversation({
     } catch (error) {
       setProblem(messageOf(error))
     } finally {
+      sendingRef.current = false
       setSending(false)
     }
   }
@@ -464,6 +509,7 @@ export function NewConversation({
       effort={choice?.effort ? EFFORT_NAMES[choice.effort] : null}
       left={left}
       low={choice ? isLow(choice.account, choice.model) : false}
+      sending={sending}
       onSend={() => void send()}
       chips={chips}
       bounces={bounces}
