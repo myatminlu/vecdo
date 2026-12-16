@@ -98,6 +98,8 @@ async function installing(pages: Record<string, Page>, more: Partial<Installing>
 const yourself = (name: string, address: string) =>
   `You can install ${name} yourself: run  irm ${address} | iex  in PowerShell.`
 const ANTIVIRUS = 'The antivirus of this computer may have stopped it.'
+/** Windows CI runners under heavy load can need several seconds for git/worktree setup and spawned Node helpers. */
+const WAIT = { timeout: 20_000, interval: 25 } as const
 
 test("a CLI is installed with its maker's script, which Vecdo gets itself and runs as a file, once when asked twice", async () => {
   const runs = join(temporaryFolder(), 'runs')
@@ -372,7 +374,7 @@ test('the idle updater honors the setting and publishes the models from the upda
   expect(existsSync(marker)).toBe(false)
   try {
     await client.request('settings.set', { cliAutoUpdate: true })
-    await vi.waitFor(() => expect(existsSync(updating)).toBe(true))
+    await vi.waitFor(() => expect(existsSync(updating)).toBe(true), WAIT)
     await expect(client.request('turn.start', turn)).rejects.toThrow('Vecdo is updating Codex')
     writeFileSync(finishUpdate, '')
     await refreshing.promise
@@ -384,10 +386,10 @@ test('the idle updater honors the setting and publishes the models from the upda
   await vi.waitFor(async () => {
     const [account] = await client.request('account.list', {})
     expect(account?.info?.models[0]?.id).toBe('new-model')
-  })
+  }, WAIT)
   const programs = await client.request('agent.list', { programsOnly: true })
   expect(programs.find((program) => program.family === 'codex')).toMatchObject({ version: '2.0.0', updateable: true })
-  await vi.waitFor(async () => expect(await client.request('turn.start', turn)).toMatchObject({ id: turn.id }))
+  await vi.waitFor(async () => expect(await client.request('turn.start', turn)).toMatchObject({ id: turn.id }), WAIT)
 })
 
 test.runIf(process.platform === 'win32')(
@@ -652,7 +654,7 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
   await vi.waitFor(async () => {
     const found = (await client.request('chat.list', {})).find((c) => c.id === titleChat.id)
     expect(found?.title).toBe('Short title')
-  })
+  }, WAIT)
 
   // 4. Active Decider run blocks CLI update with busy.
   const thirdId = await addAccount(client, 'codex', 'Third', null)
@@ -688,7 +690,7 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
   await vi.waitFor(async () => {
     const runs = await client.request('decider.list', { chatId: decideChat.id })
     expect(runs.every((r) => r.status !== 'thinking')).toBe(true)
-  })
+  }, WAIT)
 
   // 5. Active merge review (greenForMerge) blocks CLI update with busy.
   const mergeProject = await client.request('project.add', { id: crypto.randomUUID(), path: repository })
@@ -764,7 +766,7 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
     expect(runs.every((r) => r.status !== 'thinking')).toBe(true)
     const chats = await client.request('chat.list', {})
     expect(chats.every((c) => c.status !== 'running')).toBe(true)
-  })
+  }, WAIT)
   // 6. While Codex maintenance is active, external check/separate reject and Decider + merge review skip running Codex CLI.
   rmSync(updating, { force: true })
   rmSync(finishUpdate, { force: true })
@@ -802,7 +804,7 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
         ])
         if (!rejected) {
           await vi.waitFor(() => expect(existsSync(updating) || rejected !== null).toBe(true), {
-            timeout: 5_000,
+            timeout: 15_000,
             interval: 10,
           })
         }
@@ -814,7 +816,7 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
         }
         maint = attempt
       },
-      { timeout: 10_000, interval: 25 },
+      { timeout: 25_000, interval: 25 },
     )
     if (settledError) throw settledError
     if (!maint) throw new Error('Maintenance install did not start')
@@ -838,7 +840,7 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
     await vi.waitFor(async () => {
       const runs = await client.request('decider.list', { chatId: claudeChat.id })
       expect(runs[0]?.status).toBe('failed')
-    })
+    }, WAIT)
     const claudeWaiting = (await client.request('decision.list', { status: 'waiting' })).find(
       (d) => d.chatId === claudeChat.id,
     )
@@ -905,7 +907,7 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
       const runs = await client.request('decider.list', { chatId: mergeChat2.id })
       expect(runs[0]?.status).toBe('advised')
       expect(runs[0]?.items?.[0]?.leftToUser).toContain('Vecdo is updating Codex')
-    })
+    }, WAIT)
 
     expect(deciderCalls).toBe(deciderBefore)
     expect(reviewCalls).toBe(reviewBefore)
@@ -989,25 +991,30 @@ test('agent.list tracks detect in cliIdle and reuses cached version without spaw
   const detectsBefore = detects
   const checksBefore = checks
   const maint = client.request('agent.install', { what: 'codex', update: true })
-  await vi.waitFor(() => expect(existsSync(updating)).toBe(true))
-  const detectsAfterStart = detects
+  let finished = false
+  try {
+    await vi.waitFor(() => expect(existsSync(updating)).toBe(true), WAIT)
+    const detectsAfterStart = detects
 
-  const duringPrograms = await client.request('agent.list', { programsOnly: true })
-  const duringFull = await client.request('agent.list', {})
-  expect(detects).toBe(detectsAfterStart)
-  expect(detectsAfterStart).toBeGreaterThanOrEqual(detectsBefore)
-  expect(checks).toBe(checksBefore)
-  expect(duringPrograms.find((a) => a.family === 'codex')).toMatchObject({
-    path: program,
-    version: '1.0.0',
-    maintenance: 'update',
-  })
-  expect(duringFull.find((a) => a.family === 'codex')).toMatchObject({
-    path: program,
-    version: '1.0.0',
-    maintenance: 'update',
-  })
-
-  writeFileSync(finishUpdate, '')
-  await maint
+    const duringPrograms = await client.request('agent.list', { programsOnly: true })
+    const duringFull = await client.request('agent.list', {})
+    expect(detects).toBe(detectsAfterStart)
+    expect(detectsAfterStart).toBeGreaterThanOrEqual(detectsBefore)
+    expect(checks).toBe(checksBefore)
+    expect(duringPrograms.find((a) => a.family === 'codex')).toMatchObject({
+      path: program,
+      version: '1.0.0',
+      maintenance: 'update',
+    })
+    expect(duringFull.find((a) => a.family === 'codex')).toMatchObject({
+      path: program,
+      version: '1.0.0',
+      maintenance: 'update',
+    })
+    finished = true
+  } finally {
+    writeFileSync(finishUpdate, '')
+    if (finished) await maint
+    else await maint.catch(() => {})
+  }
 })
