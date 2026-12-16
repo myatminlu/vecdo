@@ -2314,6 +2314,14 @@ export const methods = {
   },
   /** The local branches of a repository, newest first. None for a folder without git. */
   'project.branches': { params: z.object({ projectId: Id }), result: z.array(ProjectBranch) },
+  /**
+   * Warms the newest commit of `from` (or the branch the project is on) from `origin` in the background, before a new
+   * task is sent. Joins an in-flight fetch for the same branch and returns at once; failures are ignored.
+   */
+  'project.prefetch': {
+    params: z.object({ projectId: Id, from: BranchName.nullable().optional() }),
+    result: z.object({}),
+  },
   /** The same, with what Vecdo knows about the server. Asks no server, so it answers at once. */
   'branch.list': { params: z.object({ projectId: Id }), result: BranchList },
   /**

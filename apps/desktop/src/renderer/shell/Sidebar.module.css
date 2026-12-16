@@ -120,14 +120,17 @@
   background: var(--bg-control);
 }
 
-/* The part between the main menu and the footer scrolls when the projects do not fit. */
+/*
+ * Only the list of projects scrolls when it does not fit. The Decision Box and the heading of the projects stay above
+ * it, as the owner asked on 2026-12-16, so that both are always in reach.
+ */
 .scroll {
   composes: scrollFade from "../fade.module.css";
-  --fade-size: 72px;
+  --fade-size: 40px;
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: none;
@@ -142,6 +145,18 @@
   padding: 6px 4px;
   border-radius: 12px;
   background: var(--bg-raised);
+}
+
+/* Its questions scroll inside it when there are many, so that the projects keep room below it. */
+.boxList {
+  composes: scrollFade from "../fade.module.css";
+  --fade-size: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(34vh, 232px);
+  overflow-y: auto;
+  scrollbar-width: none;
 }
 
 .boxHeader {
@@ -225,15 +240,17 @@
   color: var(--status-waiting);
 }
 
-/* Projects */
+/* Projects: the heading stays, the list under it scrolls. */
 .projects {
-  flex: none;
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-height: 0;
 }
 
 .projectsHeader {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -601,6 +618,7 @@
 }
 
 .unreadBar {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 6px;

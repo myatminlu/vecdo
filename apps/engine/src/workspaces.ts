@@ -84,6 +84,10 @@ const PNPM_TEMPORARY = ['_tmp_*', '*/_tmp_*', '*/*/_tmp_*', '*/*/*/_tmp_*']
 const FETCH_EVERY_MS = 2 * 60_000
 /** How long a new task waits for the server for the newest commit of its branch, before it starts from what is here. */
 const START_FETCH_MS = 10_000
+/** A background prefetch of a branch stays fresh this long for the next `workspace.create` before it is consumed. */
+const PREFETCH_FRESH_MS = 15_000
+/** Minimum gap between repeated explicit prefetches of the same branch (e.g. mount + immediate window focus). */
+const PREFETCH_COOLDOWN_MS = 1_500
 /** Git talks to a server without asking for anything, so that it never waits for a password or a host key. */
 const serverEnv = () => ({ GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand() })
 /** How long a fetch of all branches may take, like the first one of a large repository over a slow connection. */
@@ -243,6 +247,14 @@ export class Workspaces {
   readonly #fetched = new Map<string, Fetched>()
   /** The fetch of all branches that runs now, by the git folder of the repository, which another request joins. */
   readonly #fetching = new Map<string, Promise<void>>()
+  /** In-flight single-branch fetches (`git fetch origin <branch>`), keyed by `<gitDir>\0<branch>`. */
+  readonly #fetchingBranch = new Map<string, Promise<boolean>>()
+  /** When `prefetchBranch` last fetched `<gitDir>\0<branch>` successfully; consumed by `workspace.create`. */
+  readonly #prefetchedAt = new Map<string, number>()
+  /** When `workspace.create` last consumed a prefetch for `<gitDir>\0<branch>`, preventing stale re-marking. */
+  readonly #prefetchedConsumed = new Map<string, number>()
+  /** Monotonic counter ordering `prefetchBranch` starts against `#fetchNewest` consumptions without wall-clock races. */
+  #prefetchTick = 0
   readonly #store: Store
   readonly #root: string
   readonly #backups: Backups
@@ -504,6 +516,65 @@ export class Workspaces {
   }
 
   /**
+   * Warms the newest commit of `from` (or the project's current branch) from `origin` in the background before the user
+   * presses Send in New conversation. Returns immediately; concurrent fetches for the same branch coalesce.
+   */
+  prefetchBranch(projectId: string, from: string | null = null): Record<string, never> {
+    const project = this.#store.listProjects().find(({ id }) => id === projectId)
+    if (!project?.git) return {}
+    void (async () => {
+      const name = from ?? (await currentBranch(project.path))
+      if (!name || name.startsWith('-')) return
+      if (from) await localBranch(project, from)
+      const repository = gitFolderOf(project.path)
+      const key = `${repository}\0${name}`
+      if (this.#fetchingBranch.has(key)) return
+      if (Date.now() - (this.#prefetchedAt.get(key) ?? 0) < PREFETCH_COOLDOWN_MS) return
+      const tick = ++this.#prefetchTick
+      this.#prefetchedAt.delete(key)
+      const ok = await this.#runBranchFetch(project, repository, name, key)
+      if (ok && (this.#prefetchedConsumed.get(key) ?? 0) < tick) {
+        this.#prefetchedAt.set(key, Date.now())
+      }
+    })().catch(() => {})
+    return {}
+  }
+
+  /**
+   * Fetches one branch from `origin`, joining an in-flight single-branch fetch or full `git fetch` on the same
+   * repository so `workspace.create` never holds `#alone(project.id)` while talking to the remote.
+   */
+  #runBranchFetch(project: Project, repository: string, name: string, key: string): Promise<boolean> {
+    const existing = this.#fetchingBranch.get(key)
+    if (existing) return existing
+    const run = async (): Promise<boolean> => {
+      const all = this.#fetching.get(repository)
+      if (all) {
+        const waited = await waitUpTo(all, START_FETCH_MS)
+        if (waited === 'timeout') return false
+        if (this.#fetched.get(repository)?.problem === null) return true
+      }
+      const fetch = [...UNGUARDED_GIT, '-C', project.path, 'fetch', '--quiet', '--no-tags', 'origin', name]
+      const env = { ...process.env, ...serverEnv(), LC_ALL: 'C' }
+      const once = () => exec(gitProgram(), fetch, { env, timeout: START_FETCH_MS })
+      try {
+        await once().catch(async (error: { stderr?: string }) => {
+          if (!LOCKED.test(error.stderr ?? '')) throw error
+          await sleep(1_000)
+          return once()
+        })
+        this.#fetchedAt.set(project.id, Date.now())
+        return true
+      } catch {
+        return false
+      }
+    }
+    const done = run().finally(() => this.#fetchingBranch.delete(key))
+    this.#fetchingBranch.set(key, done)
+    return done
+  }
+
+  /**
    * Gets what is new on origin, as the menu of branches does when it opens. Joins a fetch that runs, and asks nothing
    * just after one that worked. Changes no branch.
    */
@@ -720,11 +791,31 @@ export class Workspaces {
    * repeated request adds what the first one could not.
    */
   async create(params: Params<'workspace.create'>): Promise<Workspace> {
-    const project = this.#store.getProject(params.projectId)
-    const others = (params.repositories ?? []).map((path) => this.#another(project, path))
-    for (const repository of others) await changeable(repository)
+    const project = await this.#noticeGit(this.#store.getProject(params.projectId))
+    const others = [...new Set((params.repositories ?? []).map((path) => this.#another(project, path)))]
+    await Promise.all(others.map((repository) => changeable(repository)))
+    // Fetch outside `#alone(params.projectId)` so existing tasks in the same project never block on remote network I/O.
+    if (!this.#store.findWorkspace(params.id) && project.git && !params.branch) {
+      if (params.from) await localBranch(project, params.from)
+      await this.#fetchNewest(project, params.from ?? null, { reusePrefetch: true })
+    }
     let workspace = await this.#alone(params.projectId, () => this.#create(params))
-    for (const repository of others) workspace = await this.#addRepository(workspace.id, repository)
+    if (others.length > 0) {
+      // Group by worktree parent folder slug so two repos with the same basename never pick the same `path` concurrently.
+      const groups = new Map<string, string[]>()
+      for (const repository of others) {
+        const groupKey = slug(basename(repository), 'repository')
+        const list = groups.get(groupKey)
+        if (list) list.push(repository)
+        else groups.set(groupKey, [repository])
+      }
+      await Promise.all(
+        [...groups.values()].map(async (group) => {
+          for (const repository of group) await this.#addRepository(workspace.id, repository)
+        }),
+      )
+      workspace = this.#store.getWorkspace(workspace.id)
+    }
     return workspace
   }
 
@@ -1368,11 +1459,15 @@ export class Workspaces {
     from: string | null,
     pullRequest: (path: string) => Promise<{ state: 'open' | 'merged' | 'closed'; head: string } | null>,
   ): Promise<'fresh' | 'open'> {
+    const initial = await this.#noticeGit(this.#store.getProject(projectId))
+    if (!initial.git) throw new RequestError('invalid', `${initial.name} has no git, so it has no branches`)
+    if (from) await localBranch(initial, from)
+    await this.#fetchNewest(initial, from)
     return this.#alone(projectId, async () => {
       const project = await this.#noticeGit(this.#store.getProject(projectId))
       if (!project.git) throw new RequestError('invalid', `${project.name} has no git, so it has no branches`)
       if (from) await localBranch(project, from)
-      const start = await git(project.path, 'rev-parse', `${await this.#newest(project, from)}^{commit}`)
+      const start = await git(project.path, 'rev-parse', `${await this.#newestRef(project, from)}^{commit}`)
       const ref = `refs/heads/${branch}`
       const head = await git(project.path, 'rev-parse', '--verify', '--quiet', ref).catch(() => null)
       if (head === null) {
@@ -1842,7 +1937,11 @@ export class Workspaces {
     // A folder without git starts as it is now.
     const history = project.git ? null : await this.#history(project)
     const source = history ?? project.path
-    const start = history ? await this.#snapshot(project, history, `Before ${name}`) : await this.#newest(project, from)
+    const start = branch
+      ? ''
+      : history
+        ? await this.#snapshot(project, history, `Before ${name}`)
+        : await this.#newestRef(project, from)
     const folder = join(this.#root, slug(project.name, 'project'))
     await mkdir(folder, { recursive: true })
     const taken = new Set((await git(source, 'branch', '--format=%(refname:short)')).split('\n'))
@@ -1866,20 +1965,42 @@ export class Workspaces {
   }
 
   /**
+   * Ensures `origin/<name>` is up to date when starting a new branch, outside `#alone(project.id)`. When `reusePrefetch`
+   * is true, joins an in-flight `project.prefetch` or consumes a fresh prefetch once without waiting on the network.
+   */
+  async #fetchNewest(project: Project, from: string | null, { reusePrefetch = false } = {}): Promise<void> {
+    const name = from ?? (await currentBranch(project.path))
+    if (!name || name.startsWith('-')) return
+    const repository = gitFolderOf(project.path)
+    const key = `${repository}\0${name}`
+    if (reusePrefetch) {
+      const running = this.#fetchingBranch.get(key)
+      if (running) {
+        await waitUpTo(running, START_FETCH_MS)
+        this.#prefetchedConsumed.set(key, ++this.#prefetchTick)
+        this.#prefetchedAt.delete(key)
+        return
+      }
+      const at = this.#prefetchedAt.get(key)
+      if (at !== undefined && Date.now() - at < PREFETCH_FRESH_MS) {
+        this.#prefetchedConsumed.set(key, ++this.#prefetchTick)
+        this.#prefetchedAt.delete(key)
+        return
+      }
+    }
+    await this.#runBranchFetch(project, repository, name, key)
+  }
+
+  /**
    * Where the new branch of a task starts: the newest commit of `from`, or of the branch the folder of the project is on,
    * here or on the server, as the owner decided on 2026-12-09. A branch that is behind its copy on origin starts from
    * origin, like main after pull requests were merged on GitHub. One with commits that are not pushed yet starts from
    * here, so that none of the user's work is left out. Offline, without origin or on no branch, it starts from here.
    */
-  async #newest(project: Project, from: string | null): Promise<string> {
+  async #newestRef(project: Project, from: string | null): Promise<string> {
     const here = from ? `refs/heads/${from}` : 'HEAD'
     const name = from ?? (await currentBranch(project.path))
     if (!name) return here
-    const fetch = [...UNGUARDED_GIT, '-C', project.path, 'fetch', '--quiet', '--no-tags', 'origin', name]
-    await exec(gitProgram(), fetch, { env: { ...process.env, ...serverEnv() }, timeout: START_FETCH_MS }).catch(
-      () => {},
-    )
-    this.#fetchedAt.set(project.id, Date.now())
     const remote = `refs/remotes/origin/${name}`
     const known = await git(project.path, 'rev-parse', '--verify', '--quiet', `${remote}^{commit}`).catch(() => '')
     if (!known) return here
@@ -2584,6 +2705,22 @@ export function gitCommonDir(worktree: string): string {
     return realPath(resolve(gitDir, read(join(gitDir, 'commondir'))))
   } catch (error) {
     throw new RequestError('not_found', `The project of ${worktree} was moved or deleted (${(error as Error).message})`)
+  }
+}
+
+/** Awaits `promise` for up to `ms` and cancels the fallback timer immediately when `promise` settles first. */
+async function waitUpTo<T>(promise: Promise<T>, ms: number): Promise<'done' | 'timeout'> {
+  const ac = new AbortController()
+  try {
+    return await Promise.race([
+      promise.then(
+        () => 'done' as const,
+        () => 'done' as const,
+      ),
+      sleep(ms, 'timeout' as const, { signal: ac.signal }).catch(() => 'done' as const),
+    ])
+  } finally {
+    ac.abort()
   }
 }
 

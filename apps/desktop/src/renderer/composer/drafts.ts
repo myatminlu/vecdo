@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { Picked } from './choice.ts'
 
 // The words in a composer that are not sent yet, kept for each chat on this computer, so that going to another chat,
@@ -27,7 +27,34 @@ export const readDraft = (key: string): string => {
   return typeof text === 'string' ? text : ''
 }
 
+/**
+ * The composers that show a key now. Words written there by something else, like those of a task that never started put
+ * back, show at once in the composer instead of being written over by its next letter.
+ */
+const watchers = new Map<string, Set<() => void>>()
+
+function watchDraft(key: string, watch: () => void): () => void {
+  const all = watchers.get(key) ?? new Set()
+  all.add(watch)
+  watchers.set(key, all)
+  return () => {
+    all.delete(watch)
+    if (all.size === 0) watchers.delete(key)
+  }
+}
+
+const tell = (key: string) => {
+  for (const watch of [...(watchers.get(key) ?? [])]) watch()
+}
+
+/** Writes the draft of `key` from outside its composer, which shows it at once if it is open. */
 export function saveDraft(key: string, text: string, now = Date.now()): void {
+  keepText(key, text, now)
+  tell(key)
+}
+
+/** What a composer writes itself as it is typed: it shows these words already. */
+function keepText(key: string, text: string, now = Date.now()): void {
   const kept = readAll()
   writeDraft(kept, key, text, kept[key]?.picked ?? null, now)
 }
@@ -37,11 +64,19 @@ export function readPick(key: string): Picked | null {
   return picked && typeof picked.accountId === 'string' && typeof picked.model === 'string' ? picked : null
 }
 
+/** Writes the choice of `key` from outside its composer, which shows it at once if it is open. */
 export function savePick(key: string, picked: Picked | null): void {
+  keepPick(key, picked)
+  tell(key)
+}
+
+function keepPick(key: string, picked: Picked | null): void {
   const kept = readAll()
   const text = kept[key]?.text
   writeDraft(kept, key, typeof text === 'string' ? text : '', picked, Date.now())
 }
+
+const samePick = (a: Picked | null, b: Picked | null) => JSON.stringify(a) === JSON.stringify(b)
 
 function writeDraft(kept: Kept, key: string, text: string, picked: Picked | null, now: number): void {
   if (text.trim() || picked) kept[key] = { text: text.slice(0, LONGEST), picked, at: now }
@@ -61,9 +96,17 @@ export function useDraft(key: string): [string, (text: string) => void] {
   const [state, setState] = useState(() => ({ key, text: readDraft(key) }))
   if (state.key !== key) setState({ key, text: readDraft(key) })
   const text = state.key === key ? state.text : readDraft(key)
+  useEffect(
+    () =>
+      watchDraft(key, () => {
+        const now = readDraft(key)
+        setState((shown) => (shown.key === key && shown.text === now ? shown : { key, text: now }))
+      }),
+    [key],
+  )
   const update = (next: string) => {
     setState({ key, text: next })
-    saveDraft(key, next)
+    keepText(key, next)
   }
   return [text, update]
 }
@@ -72,11 +115,19 @@ export function useDraft(key: string): [string, (text: string) => void] {
 export function useDraftPick(key: string): [Picked | null, (picked: Picked | null) => void] {
   const [state, setState] = useState(() => ({ key, picked: readPick(key) }))
   if (state.key !== key) setState({ key, picked: readPick(key) })
+  useEffect(
+    () =>
+      watchDraft(key, () => {
+        const now = readPick(key)
+        setState((shown) => (shown.key === key && samePick(shown.picked, now) ? shown : { key, picked: now }))
+      }),
+    [key],
+  )
   return [
     state.key === key ? state.picked : readPick(key),
     (picked) => {
       setState({ key, picked })
-      savePick(key, picked)
+      keepPick(key, picked)
     },
   ]
 }

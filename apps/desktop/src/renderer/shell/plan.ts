@@ -1,5 +1,6 @@
 import { ago, type Chat, type GithubRepo, type Project, searchWords, type Workspace } from '@vecdo/protocol'
 import { dayLabel } from '../decisions/plan.ts'
+import type { Place } from '../new-conversation/plan.ts'
 import { shownAfter } from '../parts/closing.ts'
 import { leadOf, type Member, membersByLead } from './lead.ts'
 
@@ -37,6 +38,8 @@ export interface DraftTab {
   storageKey?: string
   id: string
   projectId: string
+  initialPlace?: Place
+  initialAlso?: readonly string[]
 }
 
 export const isDraft = (id: string) => id.startsWith('new:')
