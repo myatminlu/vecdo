@@ -127,6 +127,7 @@ interface Feed {
   listeners: Set<() => void>
   timer: ReturnType<typeof setTimeout> | undefined
   problem: string | null
+  ready: Promise<void>
 }
 
 const NO_EVENTS: ChatEvent[] = []
@@ -242,6 +243,9 @@ export class EngineState {
   /** Why the events of a chat could not be read, `null` while nothing went wrong. */
   eventsProblem = (chatId: string): string | null => this.#feeds.get(chatId)?.problem ?? null
 
+  /** Starts watching `chatId` early and resolves once its existing events are flushed into `events(chatId)`. */
+  preload = (chatId: string): Promise<void> => this.#feed(chatId).ready
+
   subscribeEvents = (chatId: string, listener: () => void): (() => void) => {
     const feed = this.#feed(chatId)
     feed.listeners.add(listener)
@@ -251,7 +255,14 @@ export class EngineState {
   #feed(chatId: string): Feed {
     const known = this.#feeds.get(chatId)
     if (known) return known
-    const feed: Feed = { events: NO_EVENTS, waiting: [], listeners: new Set(), timer: undefined, problem: null }
+    const feed: Feed = {
+      events: NO_EVENTS,
+      waiting: [],
+      listeners: new Set(),
+      timer: undefined,
+      problem: null,
+      ready: Promise.resolve(),
+    }
     this.#feeds.set(chatId, feed)
     const draw = () => {
       feed.timer = undefined
@@ -263,10 +274,14 @@ export class EngineState {
       feed.events = [...feed.events, ...fresh]
       for (const listener of feed.listeners) listener()
     }
-    this.client
+    feed.ready = this.client
       .watch(chatId, 0, (event) => {
         feed.waiting.push(event)
         feed.timer ??= setTimeout(draw, DRAW_EVERY_MS)
+      })
+      .then(() => {
+        clearTimeout(feed.timer)
+        draw()
       })
       .catch((error: unknown) => {
         feed.problem = error instanceof Error ? error.message : String(error)

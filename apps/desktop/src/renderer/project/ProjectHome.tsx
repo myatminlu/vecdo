@@ -56,6 +56,7 @@ export function ProjectHome({
   const [menu, setMenu] = useState<{ key: string; rows: MenuRow[] } | null>(null)
   const anchor = useRef<HTMLElement | null>(null)
   const open = (key: string, rows: MenuRow[], at: HTMLElement) => {
+    if (rows.length === 0) return
     anchor.current = at
     setMenu(menu?.key === key ? null : { key, rows })
   }

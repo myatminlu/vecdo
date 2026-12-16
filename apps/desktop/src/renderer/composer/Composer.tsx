@@ -169,6 +169,8 @@ export interface ComposerProps {
   low?: boolean
   /** An agent works: Stop, and Send for a message that it takes in at its next step. */
   running?: boolean
+  /** A message is being submitted now: disable repeated sends while keeping layout steady. */
+  sending?: boolean
   onSend: () => void
   /** Words that are kept, not sent, like those of an automation: no send button, and Enter does what `onSend` does. */
   sendless?: boolean
@@ -217,6 +219,7 @@ export function Composer({
   left,
   low: lowProp,
   running = false,
+  sending = false,
   onSend,
   sendless = false,
   onStop,
@@ -502,6 +505,7 @@ export function Composer({
     }
     if (event.key !== 'Enter' || event.shiftKey || composing(event)) return
     event.preventDefault()
+    if (sending) return
     onSend()
   }
 
@@ -815,7 +819,11 @@ export function Composer({
             type="button"
             className={styles.sendMain}
             aria-label="Send"
-            title={running ? 'Send. It takes this in at its next step, without stopping.' : 'Send'}
+            aria-busy={sending || undefined}
+            disabled={sending}
+            title={
+              sending ? 'Starting…' : running ? 'Send. It takes this in at its next step, without stopping.' : 'Send'
+            }
             onClick={onSend}
           >
             <Icon src={iconArrowUp} colour="var(--on-ember)" />

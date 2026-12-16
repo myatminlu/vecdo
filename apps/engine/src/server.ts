@@ -229,6 +229,7 @@ class Connection implements Viewer {
       'project.repositories': ({ projectId, paths }) => workspaces.setRepositories(projectId, paths),
       'project.rename': ({ id, name }) => store.renameProject(id, name),
       'project.branches': ({ projectId }) => workspaces.branches(projectId),
+      'project.prefetch': ({ projectId, from }) => workspaces.prefetchBranch(projectId, from ?? null),
       'branch.list': ({ projectId }) => workspaces.listBranches(projectId),
       'branch.fetch': ({ projectId }) => workspaces.fetchBranches(projectId),
       'branch.sync': ({ projectId }) => workspaces.syncBranches(projectId),

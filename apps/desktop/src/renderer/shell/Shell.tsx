@@ -1,4 +1,4 @@
-import type { EngineClient } from '@vecdo/client'
+import { createTask, type EngineClient } from '@vecdo/client'
 import type { Chat } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
@@ -14,11 +14,14 @@ import iconSquarePen from '../assets/icon-square-pen.svg'
 import iconUsers from '../assets/icon-users.svg'
 import { AutomationEditor } from '../automations/AutomationEditor.tsx'
 import { AutomationsPage } from '../automations/AutomationsPage.tsx'
+import { uploadsOf } from '../composer/attachments.ts'
+import { pickedOf } from '../composer/choice.ts'
 import type { Command } from '../composer/commands.ts'
-import { saveDraft } from '../composer/drafts.ts'
+import { readDraft, readPick, saveDraft, savePick } from '../composer/drafts.ts'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
+import { type Place, placeParams } from '../new-conversation/plan.ts'
 import { useNotifications } from '../notify/useNotifications.ts'
 import { changePages, NO_PAGES, showPage, type TaskPages } from '../panel/pages.ts'
 import {
@@ -51,6 +54,7 @@ import { StoragePage } from '../settings/StoragePage.tsx'
 import { UsagePage } from '../settings/UsagePage.tsx'
 import { EngineState, useEngineData } from '../state/engine-state.ts'
 import { NewTab } from '../task/NewTab.tsx'
+import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
 import { TaskView } from '../task/TaskView.tsx'
 import { BranchMenu } from './BranchMenu.tsx'
 import { CloneDialog } from './CloneDialog.tsx'
@@ -81,6 +85,54 @@ import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 import { UpdateCard } from './UpdateCard.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** Synthetic Task record for an optimistic new task while workspace creation / turn start runs in the background. */
+function pendingAsTask(pending: PendingTask): Task {
+  return {
+    workspace: {
+      id: pending.workspaceId,
+      projectId: pending.projectId,
+      name: pending.title,
+      branch: pending.place.kind === 'on' ? pending.place.branch : '',
+      path: '',
+      base: null,
+      copy: false,
+      repositories: [],
+      leadChatId: null,
+      automationId: null,
+      createdAt: pending.createdAt,
+      archivedAt: null,
+    },
+    chat: {
+      id: pending.chatId,
+      workspaceId: pending.workspaceId,
+      title: pending.title,
+      createdAt: pending.createdAt,
+      lastTurn: {
+        id: pending.turnId,
+        chatId: pending.chatId,
+        accountId: pending.choice.account.id,
+        model: pending.choice.model,
+        effort: pending.choice.effort,
+        text: pending.outgoing.words,
+        about: null,
+        status: pending.stage === 'failed' ? 'failed' : 'running',
+        createdAt: pending.createdAt,
+        endedAt: null,
+        head: null,
+        result: null,
+        failure: null,
+        byDecider: false,
+      },
+      lastSeq: 1,
+      status: pending.stage === 'failed' ? 'failed' : 'running',
+      waitingFor: null,
+      updatedAt: pending.createdAt,
+      context: null,
+      continues: null,
+    },
+  }
+}
 
 /** Puts a text on the clipboard, like a branch name or a path. */
 const copy = (text: string | null) => void (text && navigator.clipboard.writeText(text))
@@ -116,6 +168,15 @@ export function Shell({ client }: { client: EngineClient }) {
   /** The open tabs of all projects: ids of tasks, and of new conversations in `drafts`. */
   const [tabs, setTabs] = useState<string[]>([])
   const [drafts, setDrafts] = useState<DraftTab[]>([])
+  const [pendingTasks, setPendingTasks] = useState<PendingTask[]>([])
+  const [restoredNew, setRestoredNew] = useState<{
+    projectId: string
+    place: Place
+    also: readonly string[]
+  } | null>(null)
+  const inFlightPendingRef = useRef(new Set<string>())
+  const dataRef = useRef(data)
+  dataRef.current = data
   const [panel, setPanel] = useState<PanelState>(PANEL_START)
   /** The pages of each task opened beside its chat, as tabs of the panel, by its workspace. */
   const [pages, setPages] = useState<ReadonlyMap<string, TaskPages>>(new Map())
@@ -204,16 +265,35 @@ export function Shell({ client }: { client: EngineClient }) {
     bridge?.browser.keep(pages)
   }, [state, data.loaded, browsing])
 
-  const tasks = tasksOf(data.workspaces, data.chats)
+  const realTasks = tasksOf(data.workspaces, data.chats)
+  const pendingIds = new Set(pendingTasks.map((p) => p.workspaceId))
+  const tasks = [
+    ...realTasks.filter(({ workspace }) => !pendingIds.has(workspace.id)),
+    ...pendingTasks.map(pendingAsTask),
+  ]
+  const activePending =
+    route.kind === 'task' ? pendingTasks.find((p) => p.workspaceId === route.workspaceId) : undefined
+  const task =
+    route.kind === 'task' && !activePending
+      ? realTasks.find(({ workspace }) => workspace.id === route.workspaceId)
+      : undefined
   // The browser that the user sees in the panel now. What an agent does in a browser that the user does not see leaves a
   // quiet dot on the tab Browser of its panel, and the panel, the tab shown and the focus stay as the user left them, as
   // the owner decided on 2026-12-10: the agent works in the page while it is hidden.
-  const watchedBrowser = watchedBrowserOf(shownTask, panel, {
-    pageShown: shownTask !== null && Boolean(pages.get(shownTask)?.shown),
-    hasTasks: shownTask !== null && membersOf(shownTask, tasks, data.chats).length > 0,
+  const watchedBrowser = watchedBrowserOf(task?.workspace.id ?? null, panel, {
+    pageShown: task !== undefined && Boolean(pages.get(task.workspace.id)?.shown),
+    hasTasks: task !== undefined && membersOf(task.workspace.id, realTasks, data.chats).length > 0,
   })
   useEffect(() => state.browsed.watch(watchedBrowser), [state, watchedBrowser])
-  const task = route.kind === 'task' ? tasks.find(({ workspace }) => workspace.id === route.workspaceId) : undefined
+  // Seamless handoff from optimistic StartingTaskView to real TaskView once workspace, chat, turn.start, and events are ready.
+  useEffect(() => {
+    const readyIds = new Set(
+      pendingTasks
+        .filter((p) => p.stage === 'ready' && realTasks.some(({ workspace }) => workspace.id === p.workspaceId))
+        .map((p) => p.workspaceId),
+    )
+    if (readyIds.size > 0) setPendingTasks((all) => all.filter((p) => !readyIds.has(p.workspaceId)))
+  }, [pendingTasks, realTasks])
   /** Only for a task on the screen with its panel open; an archived task has none. */
   const wholeNow = whole && panel.open && task !== undefined && task.workspace.archivedAt === null
   // Another task, another page or a closed panel ends it.
@@ -296,10 +376,10 @@ export function Shell({ client }: { client: EngineClient }) {
     setWhole(!wholeNow)
   }
   const draft = route.kind === 'draft' ? drafts.find(({ id }) => id === route.id) : undefined
-  const projectId = task?.workspace.projectId ?? draft?.projectId
+  const projectId = task?.workspace.projectId ?? activePending?.projectId ?? draft?.projectId
   const project = projectId ? data.projects.find(({ id }) => id === projectId) : undefined
   /** The tab shown: a task, or a new conversation of a project that is still there. */
-  const shown = project ? (task?.workspace.id ?? draft?.id ?? null) : null
+  const shown = project ? (task?.workspace.id ?? activePending?.workspaceId ?? draft?.id ?? null) : null
   /** The tabs above the chat: the open tasks of the project of the one shown. Those of other projects are in the sidebar. */
   const shownTabs = shown && project ? projectTabs(tabs, project.id, tasks, drafts) : []
   // What comes into the chat shown while the window is in front is seen. The engine keeps that, for every app, and the
@@ -360,7 +440,7 @@ export function Shell({ client }: { client: EngineClient }) {
     })
   }
   const activeUnread = unreadTasksOf(
-    tasks.filter(({ workspace }) => workspace.archivedAt === null),
+    realTasks.filter(({ workspace }) => workspace.archivedAt === null),
     seeingId,
   )
   // A task that leaves the sidebar leaves the tabs. Shown, its project's page shows where it went. The route is read
@@ -386,6 +466,7 @@ export function Shell({ client }: { client: EngineClient }) {
       tasks.filter(({ workspace }) => workspace.projectId === projectId).map(({ workspace }) => workspace.id),
     )
     const drafted = new Set(drafts.filter((draft) => draft.projectId === projectId).map(({ id }) => id))
+    setPendingTasks((all) => all.filter((p) => p.projectId !== projectId))
     setTabs((open) => open.filter((id) => !ofProject.has(id) && !drafted.has(id)))
     setDrafts((open) => open.filter((draft) => draft.projectId !== projectId))
     setRoute((now) =>
@@ -411,6 +492,7 @@ export function Shell({ client }: { client: EngineClient }) {
     onTaskGone: taskGone,
     onProjectGone: projectGone,
   })
+  const taskRows = (item: Task) => (pendingIds.has(item.workspace.id) ? [] : manage.taskRows(item))
 
   const title: TitleBarProps =
     task && project
@@ -461,44 +543,61 @@ export function Shell({ client }: { client: EngineClient }) {
               ? { open: panel.open, onToggle: () => setPanel({ ...panel, open: !panel.open }) }
               : undefined,
         }
-      : draft && project
+      : activePending && project
         ? {
             kind: 'task',
             projectIcon: projectIcon(project),
             project: project.name,
-            title: 'New conversation',
-            branch: null,
+            title: activePending.title,
+            branch: activePending.place.kind === 'on' ? activePending.place.branch : null,
             onProject: () => go({ kind: 'project', projectId: project.id }),
-            more: [{ key: 'close', icon: iconClose, name: 'Close the tab', onPick: () => close(draft.id) }],
+            more: [
+              {
+                key: 'close',
+                icon: iconClose,
+                name: 'Close the tab',
+                onPick: () => close(activePending.workspaceId),
+              },
+            ],
           }
-        : route.kind === 'project'
-          ? (() => {
-              const home = data.projects.find(({ id }) => id === route.projectId)
-              return { kind: 'page', icon: home ? projectIcon(home) : iconFolder, title: home?.name ?? 'Project' }
-            })()
-          : route.kind === 'automations'
-            ? { kind: 'page', icon: iconClock, title: 'Automations' }
-            : route.kind === 'automation'
-              ? {
-                  kind: 'page',
-                  icon: iconClock,
-                  parent: 'Automations',
-                  title: data.automations.find(({ id }) => id === route.id)?.name ?? 'New automation',
-                }
-              : route.kind === 'accounts'
-                ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
-                : route.kind === 'decisions'
-                  ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
-                  : route.kind === 'settings'
-                    ? {
-                        kind: 'page',
-                        icon: iconSettings,
-                        parent: 'Settings',
-                        title: route.page.startsWith('project:')
-                          ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
-                          : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
-                      }
-                    : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
+        : draft && project
+          ? {
+              kind: 'task',
+              projectIcon: projectIcon(project),
+              project: project.name,
+              title: 'New conversation',
+              branch: null,
+              onProject: () => go({ kind: 'project', projectId: project.id }),
+              more: [{ key: 'close', icon: iconClose, name: 'Close the tab', onPick: () => close(draft.id) }],
+            }
+          : route.kind === 'project'
+            ? (() => {
+                const home = data.projects.find(({ id }) => id === route.projectId)
+                return { kind: 'page', icon: home ? projectIcon(home) : iconFolder, title: home?.name ?? 'Project' }
+              })()
+            : route.kind === 'automations'
+              ? { kind: 'page', icon: iconClock, title: 'Automations' }
+              : route.kind === 'automation'
+                ? {
+                    kind: 'page',
+                    icon: iconClock,
+                    parent: 'Automations',
+                    title: data.automations.find(({ id }) => id === route.id)?.name ?? 'New automation',
+                  }
+                : route.kind === 'accounts'
+                  ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
+                  : route.kind === 'decisions'
+                    ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
+                    : route.kind === 'settings'
+                      ? {
+                          kind: 'page',
+                          icon: iconSettings,
+                          parent: 'Settings',
+                          title: route.page.startsWith('project:')
+                            ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
+                            : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
+                        }
+                      : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
   /** Goes to a place. A task that is opened becomes a tab above the chat. */
   const go = (next: Route) => {
@@ -530,11 +629,151 @@ export function Shell({ client }: { client: EngineClient }) {
     setRoute({ kind: 'draft', id })
   }
 
-  /** A new conversation was sent: its task takes the place of its tab. */
-  const sent = (id: string, workspaceId: string) => {
-    setTabs((open) => sentTab(open, id, workspaceId))
-    setDrafts((open) => open.filter((other) => other.id !== id))
-    setRoute({ kind: 'task', workspaceId })
+  /** Creates workspace, chat, and starts the first turn in the background for an optimistic task. */
+  const runPending = async (pending: PendingTask) => {
+    if (inFlightPendingRef.current.has(pending.workspaceId)) return
+    inFlightPendingRef.current.add(pending.workspaceId)
+    setPendingTasks((all) =>
+      all.map((p) => (p.workspaceId === pending.workspaceId ? { ...p, stage: 'creating', error: null } : p)),
+    )
+    try {
+      const target = dataRef.current.projects.find(({ id }) => id === pending.projectId)
+      if (!target) throw new Error('This folder is gone.')
+      const { chat } = await createTask(client, target, pending.outgoing.words, {
+        ...placeParams(pending.place),
+        repositories: [...pending.repositories],
+        ids: { workspaceId: pending.workspaceId, chatId: pending.chatId },
+      })
+      setPendingTasks((all) =>
+        all.map((p) => (p.workspaceId === pending.workspaceId ? { ...p, createdChatId: chat.id } : p)),
+      )
+      await client.request('turn.start', {
+        id: pending.turnId,
+        chatId: chat.id,
+        accountId: pending.choice.account.id,
+        model: pending.choice.model,
+        effort: pending.choice.effort,
+        text: pending.outgoing.words,
+        attachments: uploadsOf(pending.outgoing.files),
+        ...(pending.outgoing.folders.length > 0 ? { folders: pending.outgoing.folders } : {}),
+        ...(pending.outgoing.chips.length > 0 ? { chips: pending.outgoing.chips } : {}),
+      })
+      await state.preload(chat.id)
+      setPendingTasks((all) =>
+        all.map((p) => (p.workspaceId === pending.workspaceId ? { ...p, stage: 'ready', createdChatId: chat.id } : p)),
+      )
+    } catch (error) {
+      setPendingTasks((all) =>
+        all.map((p) =>
+          p.workspaceId === pending.workspaceId ? { ...p, stage: 'failed', error: messageOf(error) } : p,
+        ),
+      )
+    } finally {
+      inFlightPendingRef.current.delete(pending.workspaceId)
+    }
+  }
+
+  useEffect(() => {
+    if (restoredNew && (route.kind !== 'new' || route.projectId !== restoredNew.projectId)) {
+      setRestoredNew(null)
+    }
+  }, [route, restoredNew])
+
+  const startTask = (pending: PendingTask) => {
+    setRestoredNew(null)
+    setPendingTasks((all) => [...all, pending])
+    if (pending.fromDraftId) {
+      const fromDraft = pending.fromDraftId
+      setTabs((open) => sentTab(open, fromDraft, pending.workspaceId))
+      setDrafts((open) => open.filter((other) => other.id !== fromDraft))
+    } else {
+      setTabs((open) => withTab(open, pending.workspaceId))
+    }
+    setRoute({ kind: 'task', workspaceId: pending.workspaceId })
+    void runPending(pending)
+  }
+
+  const retryPending = (workspaceId: string) => {
+    const found = pendingTasks.find((p) => p.workspaceId === workspaceId)
+    if (!found || inFlightPendingRef.current.has(workspaceId)) return
+    void runPending(found)
+  }
+
+  const keepCreatedPendingDraft = (pending: PendingTask) => {
+    if (!pending.createdChatId) return
+    saveDraft(`chat:${pending.createdChatId}`, pending.rawText)
+    savePick(`chat:${pending.createdChatId}`, pickedOf(pending.choice))
+  }
+
+  /**
+   * Whether the composer of `key` is taken by something else than the words of `pending`: another open tab of a new
+   * conversation reads it, or other words were written there since it was sent. Its words never go over them.
+   */
+  const keyTaken = (key: string, pending: PendingTask) => {
+    if (drafts.some((draft) => draft.id !== pending.fromDraftId && (draft.storageKey ?? draft.id) === key)) return true
+    const words = readDraft(key).trim()
+    return words !== '' && words !== pending.rawText.trim()
+  }
+
+  /**
+   * Puts the words of a task closed before it was created where a composer shows them again, so that closing its tab
+   * loses nothing: the composer they were written in, else the project's next new tab, else New conversation, the
+   * first that holds no other words. When all hold some, they go after the words of New conversation. A composer that
+   * shows the key now shows them at once (`saveDraft`), so its next letter does not write over them.
+   * A task whose chat exists keeps them in that chat.
+   */
+  const keepPendingWords = (pending: PendingTask) => {
+    if (pending.createdChatId) return keepCreatedPendingDraft(pending)
+    const free = [pending.storageKey, `new:${pending.projectId}`, 'new'].find(
+      (key) =>
+        // A draft tab's own key is read by nothing once its tab is gone.
+        (key === 'new' || key === `new:${pending.projectId}`) && !keyTaken(key, pending),
+    )
+    const key = free ?? 'new'
+    const before = readDraft(key).trim()
+    saveDraft(key, before && before !== pending.rawText.trim() ? `${before}\n\n${pending.rawText}` : pending.rawText)
+    if (!readPick(key)) savePick(key, pickedOf(pending.choice))
+  }
+
+  const editPending = (pending: PendingTask) => {
+    // Restored where they were written, unless another tab or other words took that place since: then in a tab of its own.
+    const taken = keyTaken(pending.storageKey, pending)
+    const restoredDraftId = pending.fromDraftId ?? (taken ? draftId() : null)
+    const storageKey = taken && restoredDraftId ? restoredDraftId : pending.storageKey
+    saveDraft(storageKey, pending.rawText)
+    savePick(storageKey, pickedOf(pending.choice))
+    setPendingTasks((all) => all.filter((p) => p.workspaceId !== pending.workspaceId))
+    if (restoredDraftId) {
+      setTabs((open) => sentTab(open, pending.workspaceId, restoredDraftId))
+      setDrafts((open) => [
+        ...open.filter((other) => other.id !== restoredDraftId),
+        {
+          id: restoredDraftId,
+          projectId: pending.projectId,
+          storageKey,
+          initialPlace: pending.place,
+          initialAlso: pending.repositories,
+        },
+      ])
+      setRoute({ kind: 'draft', id: restoredDraftId })
+    } else {
+      setRestoredNew({ projectId: pending.projectId, place: pending.place, also: pending.repositories })
+      setTabs((open) => open.filter((id) => id !== pending.workspaceId))
+      setRoute({ kind: 'new', projectId: pending.projectId })
+    }
+  }
+
+  const openCreatedPending = (pending: PendingTask) => {
+    if (!pending.createdChatId) return
+    keepCreatedPendingDraft(pending)
+    setPendingTasks((all) => all.filter((p) => p.workspaceId !== pending.workspaceId))
+  }
+
+  const dismissPending = (workspaceId: string) => {
+    const found = pendingTasks.find((p) => p.workspaceId === workspaceId)
+    if (found) keepPendingWords(found)
+    setPendingTasks((all) => all.filter((p) => p.workspaceId !== workspaceId))
+    close(workspaceId, false)
   }
 
   useNotifications(state, data, go)
@@ -585,10 +824,13 @@ export function Shell({ client }: { client: EngineClient }) {
     return () => window.removeEventListener('keydown', keys, true)
   }, [mac])
 
-  const close = (id: string) => {
+  const close = (id: string, keepWords = true) => {
     const after = withoutTab(shownTabs, id)
-    setTabs(tabs.filter((other) => other !== id))
-    setDrafts(drafts.filter((other) => other.id !== id))
+    const closingPending = pendingTasks.find((p) => p.workspaceId === id)
+    if (keepWords && closingPending && !inFlightPendingRef.current.has(id)) keepPendingWords(closingPending)
+    setPendingTasks((all) => all.filter((p) => p.workspaceId !== id || inFlightPendingRef.current.has(id)))
+    setTabs((open) => open.filter((other) => other !== id))
+    setDrafts((open) => open.filter((other) => other.id !== id))
     if (shown !== id) return
     if (after.next) openTab(after.next)
     else setRoute({ kind: 'new', projectId: project?.id ?? null })
@@ -598,6 +840,14 @@ export function Shell({ client }: { client: EngineClient }) {
   const closeTabs = (ids: string[], at: string | null) => {
     const gone = new Set(ids)
     const { next } = withoutTabs(shownTabs, ids, shown, at)
+    for (const pending of pendingTasks) {
+      if (gone.has(pending.workspaceId) && !inFlightPendingRef.current.has(pending.workspaceId)) {
+        keepPendingWords(pending)
+      }
+    }
+    setPendingTasks((all) =>
+      all.filter((p) => !gone.has(p.workspaceId) || inFlightPendingRef.current.has(p.workspaceId)),
+    )
     setTabs((open) => open.filter((id) => !gone.has(id)))
     setDrafts((open) => open.filter((draft) => !gone.has(draft.id)))
     if (shown === null || !gone.has(shown)) return
@@ -624,7 +874,7 @@ export function Shell({ client }: { client: EngineClient }) {
       tabs={tabItems}
       selected={shown}
       onOpen={openTab}
-      onClose={close}
+      onClose={(id) => close(id)}
       onCloseTabs={closeTabs}
       onMove={(order) => setTabs((open) => movedTabs(open, order))}
       onNew={newTab}
@@ -673,7 +923,7 @@ export function Shell({ client }: { client: EngineClient }) {
             onAddProject={addProject}
             onSearch={() => setSearching(true)}
             onHide={toggleSidebar}
-            taskActions={manage.taskRows}
+            taskActions={taskRows}
             projectActions={manage.projectRows}
             onShowProject={(id) =>
               void client
@@ -729,6 +979,13 @@ export function Shell({ client }: { client: EngineClient }) {
               state={state}
               data={data}
               projectId={route.kind === 'new' ? route.projectId : null}
+              initialPlace={
+                route.kind === 'new' && restoredNew?.projectId === route.projectId ? restoredNew.place : undefined
+              }
+              initialAlso={
+                route.kind === 'new' && restoredNew?.projectId === route.projectId ? restoredNew.also : undefined
+              }
+              onStart={startTask}
               onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
               onAddAccount={() => go({ kind: 'accounts', adding: true })}
               onOpenAccounts={() => go({ kind: 'accounts', adding: false })}
@@ -794,15 +1051,30 @@ export function Shell({ client }: { client: EngineClient }) {
           {route.kind === 'draft' && draft && project && data.loaded && (
             <NewTab
               key={draft.id}
+              draftId={draft.id}
               storageKey={draft.storageKey ?? draft.id}
+              initialPlace={draft.initialPlace}
+              initialAlso={draft.initialAlso}
               state={state}
               data={data}
               projectId={project.id}
               tabBar={tabBar}
-              onSent={(workspaceId) => sent(draft.id, workspaceId)}
+              onStart={startTask}
               onAddAccount={() => go({ kind: 'accounts', adding: true })}
               onOpenAccounts={() => go({ kind: 'accounts', adding: false })}
               onCommand={command}
+            />
+          )}
+          {route.kind === 'task' && activePending && project && (
+            <StartingTaskView
+              pending={activePending}
+              project={project}
+              allAccounts={data.allAccounts}
+              tabBar={tabBar}
+              onRetry={() => retryPending(activePending.workspaceId)}
+              onEdit={() => editPending(activePending)}
+              onOpenCreated={() => openCreatedPending(activePending)}
+              onDismiss={() => dismissPending(activePending.workspaceId)}
             />
           )}
           {route.kind === 'task' && task && (
@@ -825,7 +1097,9 @@ export function Shell({ client }: { client: EngineClient }) {
               onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
             />
           )}
-          {route.kind === 'task' && !task && data.loaded && <p className={styles.gone}>This task is gone.</p>}
+          {route.kind === 'task' && !task && !activePending && data.loaded && (
+            <p className={styles.gone}>This task is gone.</p>
+          )}
           {route.kind === 'project' &&
             data.loaded &&
             (() => {
@@ -838,7 +1112,7 @@ export function Shell({ client }: { client: EngineClient }) {
                   project={home}
                   tasks={tasks.filter(({ workspace }) => workspace.projectId === home.id)}
                   accounts={data.allAccounts}
-                  taskActions={manage.taskRows}
+                  taskActions={taskRows}
                   projectActions={manage.projectRows}
                   onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
                   onNew={() => go({ kind: 'new', projectId: home.id })}
