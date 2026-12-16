@@ -17,7 +17,7 @@ import { AutomationsPage } from '../automations/AutomationsPage.tsx'
 import { uploadsOf } from '../composer/attachments.ts'
 import { pickedOf } from '../composer/choice.ts'
 import type { Command } from '../composer/commands.ts'
-import { saveDraft, savePick } from '../composer/drafts.ts'
+import { readDraft, readPick, saveDraft, savePick } from '../composer/drafts.ts'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
@@ -705,19 +705,53 @@ export function Shell({ client }: { client: EngineClient }) {
     savePick(`chat:${pending.createdChatId}`, pickedOf(pending.choice))
   }
 
+  /**
+   * Whether the composer of `key` is taken by something else than the words of `pending`: another open tab of a new
+   * conversation reads it, or other words were written there since it was sent. Its words never go over them.
+   */
+  const keyTaken = (key: string, pending: PendingTask) => {
+    if (drafts.some((draft) => draft.id !== pending.fromDraftId && (draft.storageKey ?? draft.id) === key)) return true
+    const words = readDraft(key).trim()
+    return words !== '' && words !== pending.rawText.trim()
+  }
+
+  /**
+   * Puts the words of a task closed before it was created where a composer shows them again, so that closing its tab
+   * loses nothing: the composer they were written in, else the project's next new tab, else New conversation, the
+   * first that holds no other words. A task whose chat exists keeps them in that chat.
+   */
+  const keepPendingWords = (pending: PendingTask) => {
+    if (pending.createdChatId) return keepCreatedPendingDraft(pending)
+    const shownNew = route.kind === 'new'
+    const free = [pending.storageKey, `new:${pending.projectId}`, 'new'].find(
+      (key) =>
+        // A draft tab's own key is read by nothing once its tab is gone.
+        (key === 'new' || key === `new:${pending.projectId}`) &&
+        !(key === 'new' && shownNew) &&
+        !keyTaken(key, pending),
+    )
+    const key = free ?? 'new'
+    const before = readDraft(key).trim()
+    saveDraft(key, before && before !== pending.rawText.trim() ? `${before}\n\n${pending.rawText}` : pending.rawText)
+    if (!readPick(key)) savePick(key, pickedOf(pending.choice))
+  }
+
   const editPending = (pending: PendingTask) => {
-    saveDraft(pending.storageKey, pending.rawText)
-    savePick(pending.storageKey, pickedOf(pending.choice))
+    // Restored where they were written, unless another tab or other words took that place since: then in a tab of its own.
+    const taken = keyTaken(pending.storageKey, pending)
+    const restoredDraftId = pending.fromDraftId ?? (taken ? draftId() : null)
+    const storageKey = taken && restoredDraftId ? restoredDraftId : pending.storageKey
+    saveDraft(storageKey, pending.rawText)
+    savePick(storageKey, pickedOf(pending.choice))
     setPendingTasks((all) => all.filter((p) => p.workspaceId !== pending.workspaceId))
-    if (pending.fromDraftId) {
-      const restoredDraftId = pending.fromDraftId
+    if (restoredDraftId) {
       setTabs((open) => sentTab(open, pending.workspaceId, restoredDraftId))
       setDrafts((open) => [
         ...open.filter((other) => other.id !== restoredDraftId),
         {
           id: restoredDraftId,
           projectId: pending.projectId,
-          storageKey: pending.storageKey,
+          storageKey,
           initialPlace: pending.place,
           initialAlso: pending.repositories,
         },
@@ -738,9 +772,9 @@ export function Shell({ client }: { client: EngineClient }) {
 
   const dismissPending = (workspaceId: string) => {
     const found = pendingTasks.find((p) => p.workspaceId === workspaceId)
-    if (found) keepCreatedPendingDraft(found)
+    if (found) keepPendingWords(found)
     setPendingTasks((all) => all.filter((p) => p.workspaceId !== workspaceId))
-    close(workspaceId)
+    close(workspaceId, false)
   }
 
   useNotifications(state, data, go)
@@ -791,10 +825,10 @@ export function Shell({ client }: { client: EngineClient }) {
     return () => window.removeEventListener('keydown', keys, true)
   }, [mac])
 
-  const close = (id: string) => {
+  const close = (id: string, keepWords = true) => {
     const after = withoutTab(shownTabs, id)
     const closingPending = pendingTasks.find((p) => p.workspaceId === id)
-    if (closingPending && !inFlightPendingRef.current.has(id)) keepCreatedPendingDraft(closingPending)
+    if (keepWords && closingPending && !inFlightPendingRef.current.has(id)) keepPendingWords(closingPending)
     setPendingTasks((all) => all.filter((p) => p.workspaceId !== id || inFlightPendingRef.current.has(id)))
     setTabs((open) => open.filter((other) => other !== id))
     setDrafts((open) => open.filter((other) => other.id !== id))
@@ -809,7 +843,7 @@ export function Shell({ client }: { client: EngineClient }) {
     const { next } = withoutTabs(shownTabs, ids, shown, at)
     for (const pending of pendingTasks) {
       if (gone.has(pending.workspaceId) && !inFlightPendingRef.current.has(pending.workspaceId)) {
-        keepCreatedPendingDraft(pending)
+        keepPendingWords(pending)
       }
     }
     setPendingTasks((all) =>
@@ -841,7 +875,7 @@ export function Shell({ client }: { client: EngineClient }) {
       tabs={tabItems}
       selected={shown}
       onOpen={openTab}
-      onClose={close}
+      onClose={(id) => close(id)}
       onCloseTabs={closeTabs}
       onMove={(order) => setTabs((open) => movedTabs(open, order))}
       onNew={newTab}

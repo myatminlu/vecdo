@@ -236,173 +236,174 @@ export function Sidebar({
         </button>
       </div>
 
-      <div className={styles.scroll}>
-        <section className={styles.decisionBox} aria-label="Decision Box">
-          <div className={styles.boxHeader}>
-            <Icon src={iconInbox} size={14} />
-            <span className={styles.boxTitle}>Decision Box</span>
-            <span className={styles.boxCount}>{waiting.length}</span>
-            <button
-              type="button"
-              className={styles.open}
-              data-shortcut="⌘I"
-              onClick={() => onRoute({ kind: 'decisions' })}
-            >
-              Open
-            </button>
-          </div>
-          {waiting.map(({ task: { workspace, chat }, need, updatedAt }) => (
-            <button
-              key={workspace.id}
-              type="button"
-              className={`${styles.boxItem} ${selected === workspace.id ? styles.selected : ''}`}
-              onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
-            >
-              <span className={styles.dot}>
-                <Dot colour="var(--status-waiting)" size={7} />
-              </span>
-              <span className={styles.boxText}>
-                <span className={styles.boxTop}>
-                  <span className={styles.boxTask}>{chat.title}</span>
-                  <span className={styles.time}>
-                    {workspace.automationId && <RunMark />}
-                    {ago(updatedAt)}
+      {/* The Decision Box and the heading of the projects stay in place; only the list of projects scrolls under them. */}
+      <section className={styles.decisionBox} aria-label="Decision Box">
+        <div className={styles.boxHeader}>
+          <Icon src={iconInbox} size={14} />
+          <span className={styles.boxTitle}>Decision Box</span>
+          <span className={styles.boxCount}>{waiting.length}</span>
+          <button
+            type="button"
+            className={styles.open}
+            data-shortcut="⌘I"
+            onClick={() => onRoute({ kind: 'decisions' })}
+          >
+            Open
+          </button>
+        </div>
+        {waiting.length > 0 && (
+          <div className={styles.boxList}>
+            {waiting.map(({ task: { workspace, chat }, need, updatedAt }) => (
+              <button
+                key={workspace.id}
+                type="button"
+                className={`${styles.boxItem} ${selected === workspace.id ? styles.selected : ''}`}
+                onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
+              >
+                <span className={styles.dot}>
+                  <Dot colour="var(--status-waiting)" size={7} />
+                </span>
+                <span className={styles.boxText}>
+                  <span className={styles.boxTop}>
+                    <span className={styles.boxTask}>{chat.title}</span>
+                    <span className={styles.time}>
+                      {workspace.automationId && <RunMark />}
+                      {ago(updatedAt)}
+                    </span>
                   </span>
+                  <span className={styles.need}>{need}</span>
                 </span>
-                <span className={styles.need}>{need}</span>
-              </span>
-            </button>
-          ))}
-        </section>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
 
-        <section className={styles.projects} aria-label={byProject ? 'Projects' : 'Tasks'}>
-          <div className={styles.projectsHeader}>
+      <section className={styles.projects} aria-label={byProject ? 'Projects' : 'Tasks'}>
+        <div className={styles.projectsHeader}>
+          <button
+            type="button"
+            className={`${styles.disclosure} ${projectsOpen ? '' : styles.folded}`}
+            aria-expanded={projectsOpen}
+            aria-label={byProject && !view.unreadOnly ? 'Projects' : 'Tasks'}
+            onClick={() => setProjectsOpen(!projectsOpen)}
+          >
+            <Icon src={iconDisclosure} size={12} />
+          </button>
+          <span className={styles.quiet}>{byProject && !view.unreadOnly ? 'Projects' : 'Tasks'}</span>
+          <span className={styles.quiet}>
+            {view.unreadOnly
+              ? scopedUnread.length
+              : byProject
+                ? projects.length
+                : groups.reduce((sum, group) => sum + group.tasks.length, 0)}
+          </span>
+          {filtered && (
             <button
               type="button"
-              className={`${styles.disclosure} ${projectsOpen ? '' : styles.folded}`}
-              aria-expanded={projectsOpen}
-              aria-label={byProject && !view.unreadOnly ? 'Projects' : 'Tasks'}
-              onClick={() => setProjectsOpen(!projectsOpen)}
+              className={styles.filter}
+              title="Show all projects again"
+              onClick={() => keepView({ ...view, project: null })}
             >
-              <Icon src={iconDisclosure} size={12} />
+              <span className={styles.filterName}>{filtered.name}</span>
+              <Icon src={iconClose} size={12} />
             </button>
-            <span className={styles.quiet}>{byProject && !view.unreadOnly ? 'Projects' : 'Tasks'}</span>
+          )}
+          {(scopedUnread.length > 0 || view.unreadOnly) && (
+            <button
+              type="button"
+              className={`${styles.unreadFilter} ${view.unreadOnly ? styles.unreadFilterOn : ''}`}
+              aria-pressed={view.unreadOnly}
+              aria-label={view.unreadOnly ? 'Show all tasks' : `Show ${scopedUnread.length} unread tasks`}
+              title={view.unreadOnly ? 'Show all tasks' : 'Show unread tasks only'}
+              onClick={() => keepView({ ...view, unreadOnly: !view.unreadOnly })}
+            >
+              <span className={styles.unreadFilterDot} />
+              <span>{filtered ? scopedUnread.length : `Unread ${scopedUnread.length}`}</span>
+            </button>
+          )}
+          <span className={styles.space} />
+          <button
+            ref={viewButton}
+            type="button"
+            className={styles.iconButton}
+            aria-label="Group, sort and filter"
+            aria-haspopup="menu"
+            aria-expanded={viewing}
+            title="Group, sort and filter"
+            onClick={() => setViewing(!viewing)}
+          >
+            <Icon src={iconFilter} size={14} />
+          </button>
+          <button
+            type="button"
+            className={styles.iconButton}
+            aria-label="Add a project"
+            title="Open a folder or clone a repository"
+            onClick={(event) => onAddProject(event.currentTarget)}
+          >
+            <Icon src={iconFolderPlus} />
+          </button>
+        </div>
+        {viewing && (
+          <Menu
+            anchor={viewButton}
+            align="right"
+            width={248}
+            sections={viewMenu(
+              view,
+              listed,
+              keepView,
+              () => {
+                if (viewButton.current) onAddProject(viewButton.current)
+              },
+              hidden,
+              onShowProject,
+              scopedUnread.length,
+              onMarkAllRead ? () => onMarkAllRead(scopedUnread) : undefined,
+            )}
+            onClose={() => setViewing(false)}
+          />
+        )}
+        {projectsOpen && view.unreadOnly && (
+          <div className={styles.unreadBar}>
             <span className={styles.quiet}>
-              {view.unreadOnly
-                ? scopedUnread.length
-                : byProject
-                  ? projects.length
-                  : groups.reduce((sum, group) => sum + group.tasks.length, 0)}
+              {scopedUnread.length === 0 ? 'No unread tasks' : `${scopedUnread.length} unread`}
             </span>
-            {filtered && (
-              <button
-                type="button"
-                className={styles.filter}
-                title="Show all projects again"
-                onClick={() => keepView({ ...view, project: null })}
-              >
-                <span className={styles.filterName}>{filtered.name}</span>
-                <Icon src={iconClose} size={12} />
-              </button>
-            )}
-            {(scopedUnread.length > 0 || view.unreadOnly) && (
-              <button
-                type="button"
-                className={`${styles.unreadFilter} ${view.unreadOnly ? styles.unreadFilterOn : ''}`}
-                aria-pressed={view.unreadOnly}
-                aria-label={view.unreadOnly ? 'Show all tasks' : `Show ${scopedUnread.length} unread tasks`}
-                title={view.unreadOnly ? 'Show all tasks' : 'Show unread tasks only'}
-                onClick={() => keepView({ ...view, unreadOnly: !view.unreadOnly })}
-              >
-                <span className={styles.unreadFilterDot} />
-                <span>{filtered ? scopedUnread.length : `Unread ${scopedUnread.length}`}</span>
-              </button>
-            )}
             <span className={styles.space} />
-            <button
-              ref={viewButton}
-              type="button"
-              className={styles.iconButton}
-              aria-label="Group, sort and filter"
-              aria-haspopup="menu"
-              aria-expanded={viewing}
-              title="Group, sort and filter"
-              onClick={() => setViewing(!viewing)}
-            >
-              <Icon src={iconFilter} size={14} />
-            </button>
+            {scopedUnread.length > 0 && onMarkAllRead && (
+              <button type="button" className={styles.unreadAction} onClick={() => onMarkAllRead(scopedUnread)}>
+                Mark all read
+              </button>
+            )}
             <button
               type="button"
-              className={styles.iconButton}
-              aria-label="Add a project"
-              title="Open a folder or clone a repository"
-              onClick={(event) => onAddProject(event.currentTarget)}
+              className={styles.unreadAction}
+              onClick={() => keepView({ ...view, unreadOnly: false })}
             >
-              <Icon src={iconFolderPlus} />
+              Show all
             </button>
           </div>
-          {viewing && (
-            <Menu
-              anchor={viewButton}
-              align="right"
-              width={248}
-              sections={viewMenu(
-                view,
-                listed,
-                keepView,
-                () => {
-                  if (viewButton.current) onAddProject(viewButton.current)
-                },
-                hidden,
-                onShowProject,
-                scopedUnread.length,
-                onMarkAllRead ? () => onMarkAllRead(scopedUnread) : undefined,
-              )}
-              onClose={() => setViewing(false)}
-            />
-          )}
-          {projectsOpen && view.unreadOnly && (
-            <>
-              <div className={styles.unreadBar}>
-                <span className={styles.quiet}>
-                  {scopedUnread.length === 0 ? 'No unread tasks' : `${scopedUnread.length} unread`}
-                </span>
-                <span className={styles.space} />
-                {scopedUnread.length > 0 && onMarkAllRead && (
-                  <button type="button" className={styles.unreadAction} onClick={() => onMarkAllRead(scopedUnread)}>
-                    Mark all read
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={styles.unreadAction}
-                  onClick={() => keepView({ ...view, unreadOnly: false })}
-                >
-                  Show all
-                </button>
-              </div>
-              {scopedUnread.length > 0 && (
-                <div className={styles.group}>
-                  {scopedUnread.map((task) => (
-                    <TaskRow
-                      key={task.workspace.id}
-                      task={task}
-                      project={
-                        filtered
-                          ? null
-                          : (data.projects.find(({ id }) => id === task.workspace.projectId)?.name ?? null)
-                      }
-                      selected={selected === task.workspace.id}
-                      unread
-                      colour={colourOf(task.chat)}
-                      onRoute={onRoute}
-                      menuOpen={rowMenu?.key === task.workspace.id}
-                      onMenu={(anchor) => openMenu(task.workspace.id, taskActions(task), anchor)}
-                    />
-                  ))}
-                </div>
-              )}
-            </>
+        )}
+        <div className={styles.scroll}>
+          {projectsOpen && view.unreadOnly && scopedUnread.length > 0 && (
+            <div className={styles.group}>
+              {scopedUnread.map((task) => (
+                <TaskRow
+                  key={task.workspace.id}
+                  task={task}
+                  project={
+                    filtered ? null : (data.projects.find(({ id }) => id === task.workspace.projectId)?.name ?? null)
+                  }
+                  selected={selected === task.workspace.id}
+                  unread
+                  colour={colourOf(task.chat)}
+                  onRoute={onRoute}
+                  menuOpen={rowMenu?.key === task.workspace.id}
+                  onMenu={(anchor) => openMenu(task.workspace.id, taskActions(task), anchor)}
+                />
+              ))}
+            </div>
           )}
           {projectsOpen &&
             !view.unreadOnly &&
@@ -488,8 +489,8 @@ export function Sidebar({
           {projectsOpen && !view.unreadOnly && !byProject && groups.length === 0 && (
             <p className={styles.noTasks}>{filtered ? `No tasks in ${filtered.name} yet` : 'No tasks yet'}</p>
           )}
-        </section>
-      </div>
+        </div>
+      </section>
 
       {notice}
       <div className={styles.footer}>

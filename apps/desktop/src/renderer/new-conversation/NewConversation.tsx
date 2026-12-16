@@ -122,11 +122,20 @@ export function NewConversation({
   const [bounces, setBounces] = useState(0)
   const ids = useRef<Ids | null>(null)
   const sendingRef = useRef(false)
+  /**
+   * The words just handed over to start a task. A second press before the screen changes, like Enter and a click
+   * together, still sees them and would start the same task twice with new ids; it starts nothing until other words
+   * are written.
+   */
+  const handedOff = useRef<string | null>(null)
   const folderButton = useRef<HTMLButtonElement>(null)
   const branchButton = useRef<HTMLButtonElement>(null)
   const alsoButton = useRef<HTMLButtonElement>(null)
 
   useEffect(() => setChosen(projectId), [projectId])
+  useEffect(() => {
+    if (text.trim()) handedOff.current = null
+  }, [text])
   const project = defaultProject(data.projects, chosen)
   const mentions = useMentions(client, project?.id ?? null, null, data.settings?.skillsOff)
 
@@ -245,7 +254,7 @@ export function NewConversation({
   const send = async (other?: Account) => {
     const message = outgoing(text)
     const { words } = message
-    if (!words || sending || sendingRef.current) return
+    if (!words || sending || sendingRef.current || handedOff.current === text) return
     const command = ownCommand(words)
     if (command) {
       setText('')
@@ -272,6 +281,7 @@ export function NewConversation({
     ids.current = these
     const repositories = alsoChosen(also, project)
     if (onStart) {
+      handedOff.current = text
       ids.current = null
       setPicked(null)
       setText('')

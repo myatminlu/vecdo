@@ -708,3 +708,153 @@ test('Sending from a + NewTab replaces the draft tab immediately with the optimi
   await flush()
   expect(holder.querySelector('button[title="Switch to another branch"]')?.textContent).toBe('vecdo/second-tab')
 })
+
+function typeOnly(holder: HTMLElement, text: string) {
+  const editor = holder.querySelector<HTMLElement>('[contenteditable="true"]')
+  if (!editor) throw new Error('Composer editor not found')
+  act(() => {
+    editor.textContent = text
+    editor.dispatchEvent(new InputEvent('input', { bubbles: true }))
+  })
+}
+
+const failingCreate = () => {
+  throw new Error('git worktree failed: branch locked')
+}
+
+test('pressing Send twice before the screen changes starts the task once', async () => {
+  const project = makeProject('Shop', true)
+  const gate = Promise.withResolvers<void>()
+  const { client, requests } = mockEngine([project], [], [], {
+    onCreateWorkspace: async (params) => {
+      await gate.promise
+      return {
+        ...{ id: String(params.id), projectId: project.id, name: String(params.name), branch: 'vecdo/once' },
+        ...{ path: '/tmp/ws-once', base: 'abc', copy: false, repositories: [], leadChatId: null },
+        ...{ automationId: null, createdAt: Date.now(), archivedAt: null },
+      }
+    },
+  })
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  act(() => {
+    root.render(createElement(Shell, { client }))
+  })
+  await flush()
+
+  typeOnly(holder, 'Only once please')
+  const sendBtn = holder.querySelector<HTMLButtonElement>('button[aria-label="Send"]')
+  // Both presses land before React shows the started task, like Enter and a click together.
+  act(() => {
+    sendBtn?.click()
+    sendBtn?.click()
+  })
+  await act(async () => {
+    gate.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  await flush()
+  expect(requests.filter((r) => r.method === 'workspace.create')).toHaveLength(1)
+  expect(requests.filter((r) => r.method === 'turn.start')).toHaveLength(1)
+})
+
+test('closing the tab of a task that failed before it was created keeps its words in New conversation', async () => {
+  const project = makeProject('Shop', true)
+  const { client } = mockEngine([project], [], [], { onCreateWorkspace: failingCreate })
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  act(() => {
+    root.render(createElement(Shell, { client }))
+  })
+  await flush()
+
+  typeAndSend(holder, 'Words I must not lose')
+  await flush()
+  expect(holder.querySelector('[role="alert"]')?.textContent).toContain('branch locked')
+  expect(readDraft('new')).toBe('')
+
+  const closeBtn = [...holder.querySelectorAll<HTMLButtonElement>('button[aria-label^="Close "]')].find((b) =>
+    b.getAttribute('aria-label')?.includes('Words I must not lose'),
+  )
+  expect(closeBtn).toBeTruthy()
+  act(() => {
+    closeBtn?.click()
+  })
+  await flush()
+
+  expect(readDraft('new')).toBe('Words I must not lose')
+  expect(readPick('new')?.accountId).toBe(claude.id)
+  expect(holder.querySelector('[contenteditable="true"]')?.textContent).toBe('Words I must not lose')
+})
+
+test('Back to edit from a + tab never takes the draft of another new tab opened since', async () => {
+  const project = makeProject('Shop', true)
+  const existingWs: Workspace = {
+    ...{ id: 'ws-open', projectId: project.id, name: 'Open Task', branch: 'vecdo/open', path: '/tmp/ws-open' },
+    ...{ base: 'abc', copy: false, repositories: [], leadChatId: null, automationId: null, createdAt: 100 },
+    archivedAt: null,
+  }
+  const existingChat: Chat = {
+    ...{ id: 'chat-open', workspaceId: existingWs.id, title: 'Open Task', createdAt: 100, lastTurn: null },
+    ...{ lastSeq: 1, readSeq: 1, status: 'finished', waitingFor: null, updatedAt: 100, context: null },
+    continues: null,
+  }
+  const { client } = mockEngine([project], [existingWs], [existingChat], { onCreateWorkspace: failingCreate })
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  act(() => {
+    root.render(createElement(Shell, { client }))
+  })
+  await flush()
+
+  const openTask = [...holder.querySelectorAll('button')].find((b) => b.textContent?.includes('Open Task'))
+  act(() => {
+    openTask?.click()
+  })
+  await flush()
+  const newTabKey = () =>
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', metaKey: true, bubbles: true }))
+    })
+
+  // The first + tab takes the project's own draft, and its start fails.
+  newTabKey()
+  await flush()
+  typeAndSend(holder, 'Failed tab words')
+  await flush()
+  expect(holder.querySelector('[role="alert"]')?.textContent).toContain('branch locked')
+
+  // Another + tab now takes that draft and gets words of its own.
+  newTabKey()
+  await flush()
+  typeOnly(holder, 'Other tab words')
+  await flush()
+  expect(readDraft(`new:${project.id}`)).toBe('Other tab words')
+
+  const failedTab = [...holder.querySelectorAll<HTMLElement>('[role="tablist"] [role="tab"], [role="tablist"] > *')]
+    .flatMap((element) => [element, ...element.querySelectorAll<HTMLElement>('*')])
+    .find((element) => element.textContent === 'Failed tab words')
+  expect(failedTab).toBeTruthy()
+  act(() => {
+    failedTab?.click()
+  })
+  await flush()
+  const backBtn = [...holder.querySelectorAll('button')].find((b) => b.textContent === 'Back to edit')
+  expect(backBtn).toBeTruthy()
+  act(() => {
+    backBtn?.click()
+  })
+  await flush()
+
+  // Both drafts are whole, each in its own tab.
+  expect(readDraft(`new:${project.id}`)).toBe('Other tab words')
+  expect(holder.querySelector('[contenteditable="true"]')?.textContent).toBe('Failed tab words')
+  const tabs = holder.querySelector('[role="tablist"]')?.textContent ?? ''
+  expect(tabs.match(/New conversation/g)).toHaveLength(2)
+})

@@ -1279,21 +1279,21 @@ test('project.prefetch warms origin once for workspace.create, is consumed on us
     interval: 25,
   })
 
-  // Move origin away so workspace.create would still see an unreachable remote if it tried to fetch again.
-  const aside = `${origin}.aside`
-  renameSync(origin, aside)
-  const task1 = await create('Uses prefetch')
-  expect(task1.base).toBe(firstCommit)
-  expect(existsSync(join(task1.path, 'first.txt'))).toBe(true)
-
-  // Restore origin and push another commit: the previous prefetch was consumed, so the next task fetches fresh.
-  renameSync(aside, origin)
+  // A newer commit lands on origin after the prefetch read it. Whether the prefetch is still finishing or done, the
+  // next task uses what it brought instead of fetching again, so it starts from the first commit, not the second.
   writeFileSync(join(other, 'second.txt'), 'second\n')
   git(other, 'add', '-A')
   git(other, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'Second on GitHub')
   git(other, 'push', '--quiet', 'origin', 'main')
   const secondCommit = git(other, 'rev-parse', 'HEAD')
 
+  const task1 = await create('Uses prefetch')
+  expect(task1.base).toBe(firstCommit)
+  expect(existsSync(join(task1.path, 'first.txt'))).toBe(true)
+  expect(existsSync(join(task1.path, 'second.txt'))).toBe(false)
+  expect(git(repository, 'rev-parse', 'refs/remotes/origin/main')).toBe(firstCommit)
+
+  // The prefetch was used up, so the next task fetches fresh and starts from the second commit.
   const task2 = await create('Fetches fresh after consume')
   expect(task2.base).toBe(secondCommit)
   expect(existsSync(join(task2.path, 'second.txt'))).toBe(true)
