@@ -657,7 +657,8 @@ test('a card says what every kind of permission can bring about, the first line 
   }
   expect(firstLineOf('git commit -m "Price"\ngit push')).toBe('git commit -m "Price"')
   expect(firstLineOf('x'.repeat(200))).toHaveLength(120)
-  expect(ownAnswerHint(decision('question', []))).toBe('Or write your own answer…')
+  expect(ownAnswerHint(decision('question', []))).toBe('Write your answer…')
+  expect(ownAnswerHint(decision('question', ['Dark', 'Light']))).toBe('Add a note, or write your own answer…')
   expect(ownAnswerHint(decision('spend', []))).toBe('Or write another amount…')
   expect(ownAnswerHint(decision('push', [PERMISSION.once]))).toBe('Or tell it what to do instead…')
 })

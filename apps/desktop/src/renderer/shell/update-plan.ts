@@ -1,4 +1,5 @@
-import type { UpdateStatus } from '../../shared/updates.ts'
+import type { DownloadProgress, UpdateStatus } from '../../shared/updates.ts'
+import { formatBytes } from '../settings/storage.ts'
 
 // What the window says about the updates of Vecdo, without React, so that tests can check it.
 
@@ -93,12 +94,31 @@ export interface UpdateRowText {
   button: { label: string; disabled: boolean; does: 'check' | 'restart' | 'move' } | null
   /** The detail is long, like a message of an error, and wraps. */
   wrap: boolean
+  /** How much of a download is there, from 0 to 1, for the bar under the detail. */
+  done?: number
+}
+
+/** A download in words, like "12 MB of 211 MB", and how much of it is there. A delta is small, so it has its own size. */
+function downloadText({ version, received, total }: DownloadProgress) {
+  const done = total > 0 ? Math.min(received / total, 1) : 0
+  const name = version ? `Vecdo ${version}` : 'the new version'
+  // All there, it is still checked and unpacked, which takes a moment for the whole app.
+  if (done === 1)
+    return { done, label: 'Preparing…', detail: `Downloaded ${formatBytes(total)}. Checking and unpacking ${name}…` }
+  return {
+    done,
+    // Never 100% before it is.
+    label: `Downloading ${Math.floor(done * 100)}%`,
+    detail: `Downloading ${name} · ${formatBytes(received)} of ${formatBytes(total)}`,
+  }
 }
 
 export function updateRow(status: UpdateStatus, now: number): UpdateRowText {
   const { state, version, checkedAt, waitingFor } = status
   const plain = { name: `Vecdo ${version}`, whatsNew: false, wrap: false }
-  const check = (disabled = false) => ({ label: 'Check now', disabled, does: 'check' as const })
+  const check = () => ({ label: 'Check now', disabled: false, does: 'check' as const })
+  /** The button says itself what goes on, where the user just clicked. */
+  const busy = (label: string) => ({ label, disabled: true, does: 'check' as const })
   switch (state.kind) {
     case 'unsupported':
       return {
@@ -124,9 +144,12 @@ export function updateRow(status: UpdateStatus, now: number): UpdateRowText {
         button: check(),
       }
     case 'checking':
-      return { ...plain, detail: 'Looking for a new version…', button: check(true) }
-    case 'downloading':
-      return { ...plain, detail: 'Downloading the new version…', button: check(true) }
+      return { ...plain, detail: 'Looking for a new version…', button: busy('Checking…') }
+    case 'downloading': {
+      if (!state.progress) return { ...plain, detail: 'Downloading the new version…', button: busy('Downloading…') }
+      const { done, label, detail } = downloadText(state.progress)
+      return { ...plain, detail, button: busy(label), done }
+    }
     case 'failed':
       return { ...plain, detail: `Could not look for a new version: ${state.message}`, button: check(), wrap: true }
     case 'ready':

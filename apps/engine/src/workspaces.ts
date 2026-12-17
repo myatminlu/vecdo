@@ -1,5 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
@@ -78,6 +88,27 @@ export const BUILT = [
   'dist',
   'build',
 ]
+/**
+ * What git ignores in a folder besides `BUILT` and nobody misses: tools make it again, or it is Vecdo's own, like the
+ * notes in .context, which it writes from its database.
+ */
+const MADE_AGAIN = new Set([
+  ...BUILT,
+  ...LEFT_OUT.map((folder) => folder.replace(/\/$/, '')),
+  ...[
+    '.context',
+    '.DS_Store',
+    'Thumbs.db',
+    'next-env.d.ts',
+    'expo-env.d.ts',
+    '.react-router',
+    '.vite',
+    '.parcel-cache',
+  ],
+  ...['coverage', 'test-results', 'playwright-report', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.eslintcache'],
+])
+/** A file that a task has like the folder of its project is compared up to this size. A larger one counts as its own. */
+const COMPARED_BYTES = 1024 * 1024
 /** The temporary files that pnpm makes and removes in the folder it runs in, a few folders deep. */
 const PNPM_TEMPORARY = ['_tmp_*', '*/_tmp_*', '*/*/_tmp_*', '*/*/*/_tmp_*']
 /** How often the branch that tasks merge into is fetched, at most, so that the changes of a task leave out what is merged. */
@@ -1500,6 +1531,62 @@ export class Workspaces {
     return false
   }
 
+  /**
+   * What a task has that would be missed when its folders go, for cleaning up finished tasks, as the owner asked on
+   * 2026-12-17: read from git and the folders themselves, never from what an agent or a chat says. What cannot be read
+   * counts as not finished.
+   */
+  async leftIn(id: string): Promise<LeftInTask> {
+    const workspace = this.#store.getWorkspace(id)
+    const all: LeftInTask = { changed: false, commits: 0, files: 0, onlyHere: [], read: true }
+    for (const part of this.#parts(id)) {
+      const left = await (isPlain(part) ? this.#leftInCopy(part) : this.#leftInFolder(part)).catch(() => null)
+      if (!left) {
+        all.read = false
+        continue
+      }
+      all.changed ||= left.changed
+      all.commits += left.commits
+      all.files += left.files
+      const inFolder = (path: string) => (workspace.repositories.length > 0 ? `${part.name}/${path}` : path)
+      all.onlyHere.push(...left.onlyHere.map(inFolder))
+    }
+    return all
+  }
+
+  async #leftInFolder(part: Part): Promise<Omit<LeftInTask, 'read'>> {
+    const { path, branch, base } = part
+    const source = this.#sourceOf(part)
+    const head = await git(path, 'rev-parse', 'HEAD')
+    // An agent may have gone to another branch in the folder: what its own branch has counts too.
+    const own = await git(source, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`).catch(() => null)
+    const main = await mainOf(source)
+    const places = main ? [...new Set([main.ref, `refs/heads/${main.name}`])] : []
+    let commits = 0
+    for (const commit of new Set([head, own ?? head])) {
+      if (commit === base) continue
+      const inMain = await Promise.all(places.map((place) => workIn(source, commit, place)))
+      if (inMain.includes(true)) continue
+      const range = [commit, ...(main ? ['--not', main.ref] : base ? ['--not', base] : [])]
+      // Never 0: what is in no main branch is work, however git counts it.
+      commits += Math.max(1, Number(await git(source, 'rev-list', '--count', ...range)) || 0)
+    }
+    // Without the lock that git status may take to refresh the index, which the user's own git may need now.
+    const status = await git(path, '--no-optional-locks', 'status', '--porcelain', '--untracked-files=all')
+    const files = status.split('\n').filter(Boolean).length
+    return { changed: head !== base || files > 0, commits, files, onlyHere: await onlyHereOf(path, source) }
+  }
+
+  /** For a copy of a folder without git: the files that the folder does not have like the task. */
+  async #leftInCopy(part: Part): Promise<Omit<LeftInTask, 'read'>> {
+    const { workspace, project } = this.#copy(part.workspace.id)
+    const message = `Before ${workspace.name} was looked at`
+    const { changes } = await this.#alone(project.id, () => this.#plan(project, workspace, message))
+    const files = changes.filter(({ folder, sha }) => folder !== sha).length
+    const onlyHere = await onlyHereOf(part.path, project.path)
+    return { changed: changes.length > 0, commits: 0, files, onlyHere }
+  }
+
   /** Whether the repository of a project has this branch, here or on origin as far as it knows. */
   async hasBranch(projectId: string, name: string): Promise<boolean> {
     const project = this.#store.getProject(projectId)
@@ -2110,6 +2197,20 @@ export class Workspaces {
   }
 }
 
+/** What `leftIn` found in the folders of a task. */
+export interface LeftInTask {
+  /** It did something at all: a commit, or a change of a file. */
+  changed: boolean
+  /** Its commits whose work is not in the main branch. */
+  commits: number
+  /** The files it changed without a commit, or that the folder without git that it works on does not have like it. */
+  files: number
+  /** What only its folders have and no backup keeps, like `.env` or `data/`. */
+  onlyHere: string[]
+  /** All of its folders could be read. */
+  read: boolean
+}
+
 /** The mode of a symbolic link in git. */
 const LINK = '120000'
 
@@ -2581,6 +2682,27 @@ async function contentIn(cwd: string, commit: string, into: string): Promise<boo
       () => '', // lines that both changed, or histories without a common commit
     )
   return merged !== '' && merged === (await git(cwd, 'rev-parse', `${into}^{tree}`).catch(() => null))
+}
+
+/**
+ * What only a folder of a task has and no backup keeps: files that git ignores, like .env or a folder of data, and no
+ * install or build makes again. Not those that are the same in the folder the task came from, like a copied .env, nor
+ * links. Archiving a task keeps everything else.
+ */
+async function onlyHereOf(path: string, source: string): Promise<string[]> {
+  const args = ['--no-optional-locks', 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']
+  const listed = (await git(path, ...args)).split('\0').filter(Boolean)
+  return listed.filter((entry) => {
+    const name = entry.replace(/\/$/, '')
+    if (name.split('/').some((folder) => MADE_AGAIN.has(folder)) || name.endsWith('.tsbuildinfo')) return false
+    const here = lstatSync(join(path, name), { throwIfNoEntry: false })
+    if (!here || here.isSymbolicLink()) return false
+    if (here.isDirectory()) return readdirSync(join(path, name)).length > 0
+    if (!here.isFile()) return false // a socket or a pipe keeps nothing
+    const there = lstatSync(join(source, name), { throwIfNoEntry: false })
+    if (!there?.isFile() || there.size !== here.size || here.size > COMPARED_BYTES) return true
+    return !readFileSync(join(path, name)).equals(readFileSync(join(source, name)))
+  })
 }
 
 /** Whether `into` has all the work of a commit: in its history, or all that it changes, see `contentIn`. */

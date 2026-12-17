@@ -42,6 +42,7 @@ function ManageHarness({
     onNote: () => {},
     onTaskGone: () => {},
     onProjectGone: () => {},
+    onCleanUp: () => {},
   })
   onCapture(manage.taskRows, manage.projectRows)
   return null
@@ -341,13 +342,23 @@ test('Task context menu offers Mark as read, Mark as unread, Mark all read, and 
   expect(runningMenu.map((r) => r.name)).toEqual(['Mark all read', 'Archive', 'Delete…'])
 
   const projMenu = projectRowsFn(vecdo, 3)
-  expect(projMenu.map((r) => r.name)).toEqual(['Mark all read', 'Hide from the sidebar', 'Remove from Vecdo…'])
+  expect(projMenu.map((r) => r.name)).toEqual([
+    'Mark all read',
+    'Clean up finished tasks…',
+    'Hide from the sidebar',
+    'Remove from Vecdo…',
+  ])
   projMenu.find((r) => r.key === 'mark-project-read')?.onPick?.()
   expect(onMarkAllRead).toHaveBeenLastCalledWith([unread])
 
   // Hidden projects on ProjectHome get Mark all read for their own unread tasks.
   const hiddenProjMenu = projectRowsFn(hiddenProj, 1)
-  expect(hiddenProjMenu.map((r) => r.name)).toEqual(['Mark all read', 'Show in the sidebar', 'Remove from Vecdo…'])
+  expect(hiddenProjMenu.map((r) => r.name)).toEqual([
+    'Mark all read',
+    'Clean up finished tasks…',
+    'Show in the sidebar',
+    'Remove from Vecdo…',
+  ])
   expect(hiddenProjMenu.find((r) => r.key === 'mark-project-read')?.detail).toBe('1')
   hiddenProjMenu.find((r) => r.key === 'mark-project-read')?.onPick?.()
   expect(onMarkAllRead).toHaveBeenLastCalledWith([hiddenUnread])

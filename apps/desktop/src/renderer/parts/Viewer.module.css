@@ -117,8 +117,55 @@
   font-variant-numeric: tabular-nums;
 }
 
-.stage {
+/*
+ * The file shown, and for a moment the picture before it, which slides out on one side while the next comes in from the
+ * other, as the owner asked on 2026-12-17. `--way`: 1 from the right, -1 from the left.
+ */
+.slides {
+  position: relative;
   flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.slides > * {
+  grid-area: 1 / 1;
+}
+
+.slides > [data-slides] {
+  animation: vecdo-slide-in var(--motion) var(--ease-out);
+}
+
+.leaving {
+  pointer-events: none;
+  animation: vecdo-slide-out var(--motion) var(--ease-out) both;
+}
+
+@keyframes vecdo-slide-in {
+  from {
+    transform: translateX(calc(var(--way) * 100%));
+  }
+}
+
+@keyframes vecdo-slide-out {
+  to {
+    transform: translateX(calc(var(--way) * -100%));
+    visibility: hidden;
+  }
+}
+
+:root[data-motion="less"] .slides > [data-slides] {
+  animation: none;
+}
+
+:root[data-motion="less"] .leaving {
+  display: none;
+}
+
+.stage {
   min-height: 0;
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
@@ -277,23 +324,29 @@
 
 .dots {
   position: absolute;
-  bottom: 16px;
+  bottom: 11px;
   left: 50%;
   display: flex;
-  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: calc(100% - 120px);
   transform: translateX(-50%);
 }
 
+/* A dot goes to its file. Its button is larger than the dot that shows. */
 .dot,
 .dotOn {
   width: 6px;
   height: 6px;
-  border-radius: 3px;
-  background: rgb(255 255 255 / 0.3);
+  padding: 0;
+  border: 5px solid transparent;
+  border-radius: 8px;
+  box-sizing: content-box;
+  background: rgb(255 255 255 / 0.3) padding-box;
 }
 
 .dotOn {
-  background: #fff;
+  background: #fff padding-box;
 }
 
 .tool:focus-visible,
@@ -438,11 +491,11 @@
 }
 
 .inline .dot {
-  background: var(--line-focus);
+  background: var(--line-focus) padding-box;
 }
 
 .inline .dotOn {
-  background: var(--text-main);
+  background: var(--text-main) padding-box;
 }
 
 .inline .tool:focus-visible,

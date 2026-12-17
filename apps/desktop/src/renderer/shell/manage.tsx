@@ -37,6 +37,7 @@ export function useManage({
   onNote,
   onTaskGone,
   onProjectGone,
+  onCleanUp,
 }: {
   client: EngineClient
   /** The projects of the tasks, for what deleting one of them takes with it. */
@@ -54,6 +55,8 @@ export function useManage({
   /** A task left the sidebar: archived or deleted. Its tab closes. */
   onTaskGone: (workspaceId: string) => void
   onProjectGone: (projectId: string) => void
+  /** Shows the finished tasks of a project to clean them up. */
+  onCleanUp: (projectId: string) => void
 }): {
   taskRows: (task: Task) => MenuRow[]
   projectRows: (project: Project, tasks: number) => MenuRow[]
@@ -127,6 +130,16 @@ export function useManage({
               name: 'Mark all read',
               detail: `${projectUnread.length}`,
               onPick: () => onMarkAllRead(projectUnread),
+            },
+          ]
+        : []),
+      ...(tasks > 0 && !project.computer
+        ? [
+            {
+              key: 'clean-up',
+              icon: iconArchive,
+              name: 'Clean up finished tasks…',
+              onPick: () => onCleanUp(project.id),
             },
           ]
         : []),

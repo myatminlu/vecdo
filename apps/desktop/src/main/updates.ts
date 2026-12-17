@@ -4,9 +4,16 @@ import { EngineClient } from '@vecdo/client'
 import { readInfo, stopEngine } from '@vecdo/engine/launch'
 import { app, autoUpdater, net, powerMonitor } from 'electron'
 import electronUpdater from 'electron-updater'
-import { canScheduleAuto, createUpdateMachine, type Updater } from '../shared/update-machine.ts'
+import {
+  canScheduleAuto,
+  createUpdateMachine,
+  READ_ONLY,
+  type Updater,
+  type UpdaterEvent,
+} from '../shared/update-machine.ts'
 import {
   CHECK_EVERY_MS,
+  type DownloadProgress,
   feedUrl,
   isMacArch,
   isNewer,
@@ -16,6 +23,7 @@ import {
   versionInName,
   WINDOWS_FEED,
 } from '../shared/updates.ts'
+import { startRelay } from './update-relay.ts'
 
 // Vecdo updates itself with Squirrel.Mac of Electron. It looks at the feed of the newest release on GitHub when it starts
 // and every four hours, downloads the delta from this version or else the whole app in the background, and checks its
@@ -69,18 +77,36 @@ function feed(): string | null {
   return isMacArch(process.arch) ? feedUrl(process.arch) : null
 }
 
-function squirrelMac(url: string): Updater {
-  autoUpdater.setFeedURL({ url, serverType: 'json' })
+/**
+ * Squirrel.Mac, which reads the feed and the files through a server of Vecdo on this computer, to say how far a download
+ * is (update-relay.ts). Without that server, it reads them itself, like before, and only says that it downloads.
+ */
+async function squirrelMac(url: string): Promise<Updater> {
+  const heard = new Set<(progress: DownloadProgress) => void>()
+  const relay = await startRelay({
+    feed: url,
+    fetch: (from, init) => net.fetch(from, init),
+    onProgress: (progress) => {
+      for (const listener of heard) listener(progress)
+    },
+  }).catch(() => null)
+  autoUpdater.setFeedURL({ url: relay?.url ?? url, serverType: 'json' })
   return {
     check: () => autoUpdater.checkForUpdates(),
     install: () => autoUpdater.quitAndInstall(),
-    on: (event: 'available' | 'none' | 'downloaded' | 'error', listener: (value: never) => void) => {
+    on: (event: UpdaterEvent, listener: (value: never) => void) => {
+      if (event === 'progress') heard.add((progress) => listener(progress as never))
       if (event === 'available') autoUpdater.on('update-available', () => listener(undefined as never))
       if (event === 'none') autoUpdater.on('update-not-available', () => listener(undefined as never))
       if (event === 'downloaded') {
         autoUpdater.on('update-downloaded', (_event, _notes, name) => listener((versionInName(name) ?? '') as never))
       }
-      if (event === 'error') autoUpdater.on('error', (error) => listener(error as never))
+      if (event === 'error')
+        autoUpdater.on('error', (error) => {
+          // The server of Vecdo did not get it through: once more, without it, before anyone hears of a problem.
+          if (relay?.brokeOff() && !READ_ONLY.test(error.message)) setImmediate(() => autoUpdater.checkForUpdates())
+          else listener(error as never)
+        })
     },
   }
 }
@@ -92,11 +118,19 @@ function windowsUpdater(): Updater {
   // Not when the app quits: the engine, which goes on then, holds node.exe in the folder that the installer replaces.
   // Restart stops the engine first (go).
   updater.autoInstallOnAppQuit = false
+  let offered: string | null = null
+  updater.on('update-available', ({ version }) => {
+    offered = version
+  })
   return {
     check: () => void updater.checkForUpdates().catch(() => {}), // the error event says it
     // Without questions, and Vecdo starts again.
     install: () => updater.quitAndInstall(true, true),
-    on: (event: 'available' | 'none' | 'downloaded' | 'error', listener: (value: never) => void) => {
+    on: (event: UpdaterEvent, listener: (value: never) => void) => {
+      if (event === 'progress')
+        updater.on('download-progress', ({ transferred, total }) =>
+          listener({ version: offered, received: transferred, total } as never),
+        )
       if (event === 'available') updater.on('update-available', () => listener(undefined as never))
       if (event === 'none') updater.on('update-not-available', () => listener(undefined as never))
       if (event === 'downloaded') updater.on('update-downloaded', (info) => listener(info.version as never))
@@ -157,7 +191,7 @@ async function fetchFeed(
 }
 
 /** Starts the updates, when the app is ready. */
-export function startUpdates(): void {
+export async function startUpdates(): Promise<void> {
   restarting = false
   const saved = load()
   const version = app.getVersion()
@@ -178,7 +212,7 @@ export function startUpdates(): void {
 
   let started: Updater
   try {
-    started = process.platform === 'win32' ? windowsUpdater() : squirrelMac(url)
+    started = process.platform === 'win32' ? windowsUpdater() : await squirrelMac(url)
   } catch (error) {
     // Like an app without a signature, which Squirrel.Mac cannot compare an update with.
     settle({ kind: 'failed', message: messageOf(error) })
@@ -202,7 +236,8 @@ export function startUpdates(): void {
       if (status?.auto && !restarting) checkForUpdate()
     })
   }
-  lookByItself(saved.auto)
+  // What the user chose meanwhile counts.
+  lookByItself(status?.auto ?? saved.auto)
 }
 
 export const updateStatus = () => status

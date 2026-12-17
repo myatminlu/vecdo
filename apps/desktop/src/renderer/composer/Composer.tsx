@@ -25,6 +25,7 @@ import { OpenPreview } from '../task/file-preview.ts'
 import { REVEAL_LABEL } from '../task/places.tsx'
 import { draftsOf, folderSummary, sizeOf } from './attachments.ts'
 import chipStyles from './Chip.module.css'
+import { ChipPeek } from './ChipPeek.tsx'
 import styles from './Composer.module.css'
 import {
   type Chip,
@@ -60,6 +61,7 @@ export const CHIP_LOOK: ChipLook = {
   name: chipStyles.chipName ?? '',
   remove: chipStyles.chipRemove ?? '',
   removable: chipStyles.removable ?? '',
+  pictured: chipStyles.pictured ?? '',
 }
 
 /** What a chip says besides its name: the size of a file, what is in a folder. */
@@ -427,7 +429,7 @@ export function Composer({
     place(out, range)
   }
 
-  /** What the menu of a chip offers: open a file, show it or a folder in Finder, copy it, take it out. */
+  /** What the menu of a chip offers: preview a file, show it or a folder in Finder, copy it, take it out. */
   const chipRows = (chip: Chip, element: HTMLElement): MenuRow[] => {
     const file = chip.k === 'file' ? keptFile(chip.id) : null
     const where = chip.k === 'folder' ? chip.path : (file?.from ?? null)
@@ -451,7 +453,7 @@ export function Composer({
       })
     }
     return [
-      ...(file ? [{ key: 'open', icon: iconFile, name: 'Open', onPick: () => openFile(file) }] : []),
+      ...(file ? [{ key: 'open', icon: iconFile, name: 'Preview', onPick: () => openFile(file) }] : []),
       ...(where && bridge?.reveal
         ? [{ key: 'reveal', icon: iconFolderOpen, name: REVEAL_LABEL, onPick: () => void bridge?.reveal(where) }]
         : []),
@@ -568,7 +570,7 @@ export function Composer({
           ))}
         </div>
       )}
-      <div className={styles.input}>
+      <ChipPeek hidden={chipMenu !== null} className={styles.input}>
         {to && (
           <button
             type="button"
@@ -622,7 +624,7 @@ export function Composer({
             setChipMenu({ chip, element })
           }}
         />
-      </div>
+      </ChipPeek>
       {chipMenu && (
         <Menu
           anchor={chipAnchor}

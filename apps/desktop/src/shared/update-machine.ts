@@ -1,10 +1,14 @@
-import { isNewer, type UpdateState, type UpdateStatus, versionInFeed } from './updates.ts'
+import { type DownloadProgress, isNewer, type UpdateState, type UpdateStatus, versionInFeed } from './updates.ts'
+
+/** What an updater says. `progress` comes while it downloads, where it can tell. */
+export type UpdaterEvent = 'available' | 'none' | 'progress' | 'downloaded' | 'error'
 
 /** What finds, downloads and installs a new version: Squirrel.Mac of Electron, or electron-updater on Windows. */
 export interface Updater {
   check(): void
   install(): void
   on(event: 'available' | 'none', listener: () => void): void
+  on(event: 'progress', listener: (progress: DownloadProgress) => void): void
   on(event: 'downloaded', listener: (version: string) => void): void
   on(event: 'error', listener: (error: Error) => void): void
 }
@@ -55,7 +59,14 @@ export function createUpdateMachine({
 
   const settle = (state: UpdateState) => onStatus({ state, checkedAt: now() })
 
-  updater.on('available', () => onStatus({ state: { kind: 'downloading' } }))
+  updater.on('available', () => {
+    // Its first bytes may have come before it says so.
+    if (getStatus()?.state.kind !== 'downloading') onStatus({ state: { kind: 'downloading' } })
+  })
+  updater.on('progress', (progress) => {
+    const kind = getStatus()?.state.kind
+    if (kind === 'checking' || kind === 'downloading') onStatus({ state: { kind: 'downloading', progress } })
+  })
   updater.on('none', () => {
     stagedBackup = null
     settle({ kind: 'idle' })

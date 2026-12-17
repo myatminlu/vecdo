@@ -333,6 +333,9 @@ function HelpSection({ state }: { state: EngineState }) {
   )
 }
 
+/** How long "Checking…" shows at least after a click. */
+const CHECKING_MS = 700
+
 /** Updates: the version of Vecdo, a new one that is ready, and whether Vecdo looks for them by itself. Only in the app. */
 function UpdatesSection({ goOnAfterRestart }: { goOnAfterRestart: boolean }) {
   const { status, restart, dialog, problem } = useUpdateRestart(goOnAfterRestart)
@@ -344,6 +347,16 @@ function UpdatesSection({ goOnAfterRestart }: { goOnAfterRestart: boolean }) {
       bridge?.updates.check()
     }
   }, [status?.state.kind, status?.waitingFor, status?.auto])
+  const [asked, setAsked] = useState(false)
+  useEffect(() => {
+    if (!asked) return
+    const timer = setTimeout(() => setAsked(false), CHECKING_MS)
+    return () => clearTimeout(timer)
+  }, [asked])
+  const check = () => {
+    setAsked(true)
+    bridge?.updates.check()
+  }
   // "Checked 12 minutes ago" goes on counting.
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -351,7 +364,11 @@ function UpdatesSection({ goOnAfterRestart }: { goOnAfterRestart: boolean }) {
     return () => clearInterval(timer)
   }, [])
   if (!status) return null
-  const row = updateRow(status, now)
+  // A check is often done in an instant: the button says so long enough to be read, after a click on it.
+  const row = updateRow(
+    asked && status.state.kind === 'idle' ? { ...status, state: { kind: 'checking' } } : status,
+    now,
+  )
   const { button } = row
   const shown = status.state.kind === 'ready' ? status.state.version : status.version
   return (
@@ -366,6 +383,11 @@ function UpdatesSection({ goOnAfterRestart }: { goOnAfterRestart: boolean }) {
               <>
                 {row.detail} <WhatsNew version={shown}>What's new</WhatsNew>
               </>
+            ) : row.done !== undefined ? (
+              <>
+                {row.detail}
+                <progress className={page.download} value={row.done} max={1} aria-label="Download of the new version" />
+              </>
             ) : (
               row.detail
             )
@@ -374,16 +396,14 @@ function UpdatesSection({ goOnAfterRestart }: { goOnAfterRestart: boolean }) {
             button && (
               <span className={page.rowActions}>
                 {status.state.kind === 'ready' && status.waitingFor === null && (
-                  <Button look="ghost" onClick={() => bridge?.updates.check()}>
+                  <Button look="ghost" onClick={check}>
                     Check again
                   </Button>
                 )}
                 <Button
                   look="secondary"
                   disabled={button.disabled}
-                  onClick={() =>
-                    button.does === 'check' ? bridge?.updates.check() : restart(status.waitingFor ? 'now' : 'ask')
-                  }
+                  onClick={() => (button.does === 'check' ? check() : restart(status.waitingFor ? 'now' : 'ask'))}
                 >
                   {button.label}
                 </Button>
