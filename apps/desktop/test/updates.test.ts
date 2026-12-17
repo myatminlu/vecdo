@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest'
 import { agoText, restartQuestion, updateCard, updateRow } from '../src/renderer/shell/update-plan.ts'
-import { canScheduleAuto, createUpdateMachine, type Updater } from '../src/shared/update-machine.ts'
+import { canScheduleAuto, createUpdateMachine, type Updater, type UpdaterEvent } from '../src/shared/update-machine.ts'
 import {
   deltaName,
   feedName,
@@ -138,8 +138,27 @@ test('Settings › General says where the updates are, with the button that fits
     button: { label: 'Check now', disabled: false, does: 'check' },
   })
   expect(updateRow(status({ kind: 'idle' }), now).detail).toBe('Not checked yet.')
-  expect(updateRow(status({ kind: 'checking' }), now).button).toMatchObject({ disabled: true })
-  expect(updateRow(status({ kind: 'downloading' }), now).detail).toBe('Downloading the new version…')
+  // The button itself says what goes on, where the user just clicked.
+  expect(updateRow(status({ kind: 'checking' }), now).button).toMatchObject({ label: 'Checking…', disabled: true })
+  expect(updateRow(status({ kind: 'downloading' }), now)).toMatchObject({
+    ...{ detail: 'Downloading the new version…', button: { label: 'Downloading…', disabled: true } },
+  })
+  const progress = { version: '0.2.0', received: 12_400_000, total: 210_605_184 }
+  expect(updateRow(status({ kind: 'downloading', progress }), now)).toMatchObject({
+    detail: 'Downloading Vecdo 0.2.0 · 12 MB of 211 MB',
+    button: { label: 'Downloading 5%', disabled: true },
+    done: 12_400_000 / 210_605_184,
+  })
+  // Never 100% before all of it is there, and then it is still checked.
+  const almost = { ...progress, version: null, received: 210_605_183 }
+  expect(updateRow(status({ kind: 'downloading', progress: almost }), now)).toMatchObject({
+    ...{ detail: 'Downloading the new version · 211 MB of 211 MB', button: { label: 'Downloading 99%' } },
+  })
+  expect(
+    updateRow(status({ kind: 'downloading', progress: { ...progress, received: progress.total } }), now),
+  ).toMatchObject({
+    ...{ detail: 'Downloaded 211 MB. Checking and unpacking Vecdo 0.2.0…', button: { label: 'Preparing…' }, done: 1 },
+  })
   expect(updateRow(status({ kind: 'ready', version: '0.2.0' }), now)).toMatchObject({
     name: 'Vecdo 0.2.0 is ready',
     detail: 'You use 0.1.0.',
@@ -187,15 +206,16 @@ function setupMachine({
 } = {}) {
   let current: UpdateStatus = initial
   let nowTick = 1_000
-  const handlers: Record<'available' | 'none' | 'downloaded' | 'error', ((arg?: unknown) => void)[]> = {
+  const handlers: Record<UpdaterEvent, ((arg?: unknown) => void)[]> = {
     available: [],
+    progress: [],
     none: [],
     downloaded: [],
     error: [],
   }
   const updater: Updater & {
     checkCalls: number
-    emit: (event: 'available' | 'none' | 'downloaded' | 'error', arg?: unknown) => void
+    emit: (event: UpdaterEvent, arg?: unknown) => void
   } = {
     checkCalls: 0,
     check() {
@@ -263,8 +283,16 @@ test('update machine keeps auto-checks alive when ready and jumps straight to ne
 
   ctx.updater.emit('available')
   expect(ctx.state().state).toEqual({ kind: 'downloading' })
+  const progress = { version: '0.1.2', received: 1, total: 4 }
+  ctx.updater.emit('progress', progress)
+  // Said again after the first bytes came, it does not take them back.
+  ctx.updater.emit('available')
+  expect(ctx.state().state).toEqual({ kind: 'downloading', progress })
 
   ctx.updater.emit('downloaded', '0.1.2')
+  expect(ctx.state().state).toEqual({ kind: 'ready', version: '0.1.2' })
+  // A late word of the download changes nothing any more.
+  ctx.updater.emit('progress', { ...progress, received: 4 })
   expect(ctx.state().state).toEqual({ kind: 'ready', version: '0.1.2' })
   expect(ctx.onStopAuto).not.toHaveBeenCalled()
 
