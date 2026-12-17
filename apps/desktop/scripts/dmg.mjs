@@ -211,6 +211,12 @@ try {
     out: join(dist, 'app.noindex'),
     name: appName,
     icon: join(root, 'docs/brand/app-icon/macos/vecdo.icns'),
+    // Under its own name: macOS keeps the icons of apps by the file they name, and notifications went on showing the
+    // one of Electron, which the app has in electron.icns until the packager writes ours over it. That one is taken out.
+    extendInfo: { CFBundleIconFile: 'vecdo.icns' },
+    afterCopyExtraResources: [
+      ({ buildPath }) => rmSync(join(buildPath, `${appName}.app`, 'Contents', 'Resources', 'electron.icns')),
+    ],
     platform: 'darwin',
     arch,
     electronVersion: electron.version,
