@@ -81,7 +81,7 @@ function Thumb({ shown, read, onView }: { shown: Shown; read?: Read | undefined;
       className={styles.thumb}
       data-copy-text={caption}
       title={shown.file.name}
-      aria-label={`View ${caption}`}
+      aria-label={`Preview ${caption}`}
       disabled={!onView}
       onClick={onView}
     >
@@ -108,7 +108,7 @@ function FileCard({ shown, onView }: { shown: Shown; onView?: (() => void) | und
       <span className={styles.badge}>{badge ?? <Icon src={iconFile} size={14} />}</span>
       <span className={styles.name}>{file.name}</span>
       <span className={styles.size}>{sizeOf(file.size)}</span>
-      {onView && <span className={styles.open}>Open</span>}
+      {onView && <span className={styles.open}>Preview</span>}
     </button>
   )
 }

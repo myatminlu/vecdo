@@ -4,7 +4,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { Browsed } from '../src/renderer/panel/browsed.ts'
-import type { FileTab } from '../src/renderer/panel/pages.ts'
+import { attachmentTab, type FileTab, NO_PAGES, openPage } from '../src/renderer/panel/pages.ts'
 import { PANEL_START } from '../src/renderer/panel/tools.ts'
 import type { EngineState } from '../src/renderer/state/engine-state.ts'
 
@@ -164,7 +164,7 @@ test('inline Viewer ignores backdrop clicks on region and stage while explicit C
   await flush()
 
   const region = holder.querySelector<HTMLElement>('[role="region"]')
-  const stage = region?.children[1] as HTMLElement | undefined
+  const stage = region?.children[1]?.lastElementChild as HTMLElement | undefined
   expect(region).toBeTruthy()
   expect(stage).toBeTruthy()
 
@@ -196,10 +196,79 @@ test('inline Viewer ignores backdrop clicks on region and stage while explicit C
   await flush()
 
   const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')
-  const modalStage = dialog?.children[1] as HTMLElement | undefined
+  const modalStage = dialog?.children[1]?.lastElementChild as HTMLElement | undefined
   await act(async () => modalStage?.click())
   await act(async () => dialog?.click())
   expect(modalClosed).toBe(2)
+})
+
+test('going through pictures beside the chat: one tab that keeps its name, no Loading between, a slide to each side', async () => {
+  const pictures = ['a', 'b', 'c'].map((id) => ({
+    file: { id, name: `${id}.png`, mediaType: 'image/png', size: 4 },
+    ...{ title: null, from: null },
+  }))
+  const preview = { files: pictures, start: 0, locator: null }
+  const first = attachmentTab(preview)
+  expect(first?.title).toBe('3 pictures')
+  // Every step is the same tab, so the list of tabs does not grow and its title does not change.
+  let pages = openPage(NO_PAGES, first as FileTab)
+  for (const start of [1, 2, 0]) pages = openPage(pages, attachmentTab({ ...preview, start }) as FileTab)
+  expect(pages.list.map(({ name, title }) => [name, title])).toEqual([['attachments:a', '3 pictures']])
+  expect(attachmentTab({ ...preview, files: pictures.slice(1, 2) })).toMatchObject({
+    ...{ name: 'attachment:b', title: 'b.png' },
+  })
+  expect(attachmentTab({ ...preview, files: [] })).toBeNull()
+
+  const reads: string[] = []
+  const held = new Map<string, () => void>()
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  const render = (start: number) =>
+    act(() =>
+      root.render(
+        createElement(Viewer, {
+          inline: true,
+          files: pictures.map(({ file }) => file),
+          start,
+          onNavigate: render,
+          read: (id: string) => {
+            reads.push(id)
+            const content = { mediaType: 'image/png', data: btoa(id) }
+            // The third one is slow.
+            return id === 'c'
+              ? new Promise<typeof content>((go) => held.set(id, () => go(content)))
+              : Promise.resolve(content)
+          },
+          onClose: () => {},
+        }),
+      ),
+    )
+  render(0)
+  await flush()
+  // The neighbours are read ahead, each once.
+  expect(reads.toSorted()).toEqual(['a', 'b', 'c'])
+  const shown = () => holder.querySelector('[role="region"]')?.getAttribute('aria-label')
+  const slides = () => holder.querySelector('[role="region"]')?.children[1] as HTMLElement
+  const go = (label: string) =>
+    act(async () => holder.querySelector<HTMLElement>(`button[aria-label^="${label}"]`)?.click())
+  await go('The next file')
+  expect(shown()).toBe('b.png')
+  expect(holder.textContent).not.toContain('Loading')
+  expect(slides().style.getPropertyValue('--way')).toBe('1')
+  expect([...slides().querySelectorAll('img')].map(({ src }) => atob(src.split(',')[1] ?? ''))).toEqual(['a', 'b'])
+  // While the slow one is read, the one before it stays, without an empty moment.
+  await go('The next file')
+  expect(shown()).toBe('b.png')
+  expect(holder.textContent).not.toContain('Loading')
+  await act(async () => held.get('c')?.())
+  expect(shown()).toBe('c.png')
+  // A dot goes to its file, back to the left.
+  await go('1 of 3')
+  expect(shown()).toBe('a.png')
+  expect(slides().style.getPropertyValue('--way')).toBe('-1')
+  expect(reads).toHaveLength(3)
 })
 
 test('Viewer infers image MIME type for octet-stream SVG images', async () => {

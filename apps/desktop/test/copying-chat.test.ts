@@ -1191,7 +1191,7 @@ test('what the agent handed over is copied with a line for each thing, with its 
   )
   expect(whole.html).toContain('<li>Pull request #31: https://github.com/acme/shop/pull/31</li>')
   // Neither how many there are, nor a button, nor the short words of a row.
-  expect(whole.plain).not.toMatch(/Open|Show in|117 KB|github\.com\/acme\/shop\/pull\/31\n- github/)
+  expect(whole.plain).not.toMatch(/Open|Preview|Show in|117 KB|github\.com\/acme\/shop\/pull\/31\n- github/)
   // A drag that ends in the list has the rows that it reaches, each whole.
   expect(copiedOf(selected(chat, 'The guide is', 'shots'))?.plain).toBe(
     ['- The guide is written', 'ဖိုင်နဲ့ link များ', HANDED_LINES.slice(0, 2).join('\n')].join('\n\n'),

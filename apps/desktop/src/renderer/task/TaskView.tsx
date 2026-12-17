@@ -30,7 +30,7 @@ import { modelName, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
 import { fileKey, foldersOf, isSameFile, lastName, type TaskFile } from '../panel/files.ts'
 import { PanelEdge } from '../panel/PanelEdge.tsx'
-import { type FileTab, openPage, type PageTab, showPage, type TaskPages } from '../panel/pages.ts'
+import { attachmentTab, type FileTab, openPage, type PageTab, showPage, type TaskPages } from '../panel/pages.ts'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
 import {
   keepPanelWidth,
@@ -60,7 +60,7 @@ import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fol
 import { signInProblem } from './left.ts'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
-import { shownBefore } from './shown.ts'
+import { type ShownFor, shownFor } from './shown.ts'
 import type { TaskPlace } from './steps.ts'
 import { TasksTool } from './TasksTool.tsx'
 import styles from './TaskView.module.css'
@@ -460,9 +460,12 @@ export function TaskView({
     },
     [locator, task.workspace.id, memberVersions, memberLocators],
   )
-  // What the turn of the shown question showed before it asked, from the chat that asked it: this one or a task's.
+  // What was shown for the question, from the chat that asked it: this one or a task's.
   const askedIn = decision ? (decision.chatId === chat.id ? events : (memberEvents.get(decision.chatId) ?? null)) : null
-  const showedBefore = useMemo(() => (decision && askedIn ? shownBefore(askedIn, decision) : []), [decision, askedIn])
+  const showedFor = useMemo<ShownFor>(
+    () => (decision && askedIn ? shownFor(askedIn, decision) : { files: [], page: null }),
+    [decision, askedIn],
+  )
   const askedWhere = decision ? (askerOf(decision.id)?.task.workspace.id ?? task.workspace.id) : task.workspace.id
   const readArtifact = useCallback(
     (name: string) => client.request('artifact.read', { projectId: task.workspace.projectId, name }),
@@ -562,8 +565,8 @@ export function TaskView({
     if (!panel.open) onPanel({ ...panel, open: true })
   })
   const previewAttachment = useSteady((preview: ChatPreview) => {
-    const file = preview.files[preview.start]?.file
-    if (file) openBeside({ name: `attachment:${file.id}`, title: file.name, kind: 'attachment', preview })
+    const tab = attachmentTab(preview)
+    if (tab) openBeside(tab)
   })
   const openFile = useSteady((file: TaskFile) => {
     if (task.workspace.archivedAt !== null || !isPreviewableFile(file.path)) return openDiff(file)
@@ -781,7 +784,13 @@ export function TaskView({
                     onFold={fold}
                     // The Stop of the bar under the open card, which the folded line stands in for.
                     onStop={chat.lastTurn?.status === 'running' ? stop : null}
-                    shown={showedBefore}
+                    shown={showedFor.files}
+                    page={showedFor.page}
+                    onPage={(page) => {
+                      // A page of a task of a main chat is of the project of that task.
+                      const asker = askerOf(decision.id)
+                      openBeside({ ...page, ...(asker ? { projectId: asker.task.workspace.projectId } : {}) })
+                    }}
                     read={readAttachment}
                     locator={locatorOf(askedWhere)}
                   />

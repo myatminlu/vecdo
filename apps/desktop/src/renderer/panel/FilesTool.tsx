@@ -219,7 +219,7 @@ function FileTree({
                 event.preventDefault()
                 const rows: MenuRow[] =
                   row.kind === 'file'
-                    ? [{ key: 'open', icon: iconFile, name: 'Open', onPick: open }, ...diskRows]
+                    ? [{ key: 'open', icon: iconFile, name: 'Preview', onPick: open }, ...diskRows]
                     : diskRows
                 if (rows.length > 0) rowMenu.open(row.head, rows, event.currentTarget)
               }}

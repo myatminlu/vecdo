@@ -361,7 +361,7 @@ function ChangedFiles({
                 rowMenu.open(
                   file.path,
                   [
-                    { key: 'open', icon: iconFile, name: 'Open', onPick: open },
+                    { key: 'open', icon: iconFile, name: 'Preview', onPick: open },
                     ...(onDisk
                       ? [
                           {

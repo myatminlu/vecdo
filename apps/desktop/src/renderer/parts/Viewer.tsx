@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { opensSafely, revealLabel } from '../../shared/files.ts'
 import iconClose from '../assets/icon-close.svg'
@@ -76,7 +76,17 @@ export function Viewer({
   const [loaded, setLoaded] = useState<ReadonlyMap<string, Loaded>>(new Map())
   const [said, setSaid] = useState<string | null>(null)
   const picture = useRef<HTMLImageElement>(null)
-  const file = files[at] ?? files[0]
+  // While the next file is read, the one before it stays, so that nothing blinks or jumps on the way.
+  const wanted = files[at] ?? files[0]
+  const lastShown = useRef<string | null>(null)
+  if (wanted && loaded.has(wanted.id)) lastShown.current = wanted.id
+  const file = wanted && !loaded.has(wanted.id) ? (files.find(({ id }) => id === lastShown.current) ?? wanted) : wanted
+  /** What slides out while `id` slides in, and from which side: 1 from the right, -1 from the left, 0 not at all. */
+  const way = useRef<1 | -1>(1)
+  const [slide, setSlide] = useState<{ id: string | null; from: string | null; way: 1 | 0 | -1 }>({
+    ...{ id: file?.id ?? null, from: null, way: 0 },
+  })
+  if (file && slide.id !== file.id) setSlide({ id: file.id, from: slide.id, way: slide.id ? way.current : 0 })
   const fileId = file?.id ?? null
   const content = file ? loaded.get(file.id) : undefined
   const kind = file ? kindOfFile(file.mediaType, file.name) : 'other'
@@ -85,25 +95,28 @@ export function Viewer({
   const pdf = usePdf(kind === 'pdf' ? ready0 : null)
   const opener = useOpener(file?.name ?? null)
 
+  const atNow = useRef(at)
+  atNow.current = at
   useEffect(() => {
+    // Another one of the same files was opened, like with a click on its small picture in the chat.
+    if (start !== atNow.current) way.current = start > atNow.current ? 1 : -1
     setAt(start)
   }, [start])
 
-  // Reset Raw/Code toggle and status banner when switching files.
+  // Reset Raw/Code toggle, zoom and status banner when switching files.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset whenever the active file changes
   useEffect(() => {
     setCode(false)
+    setZoom('fit')
     setSaid(null)
   }, [fileId])
 
-  const go = (step: 1 | -1) => {
-    const next = (at + step + files.length) % files.length
-    if (onNavigate) return onNavigate(next)
-    setCode(false)
+  const goTo = (next: number, step: 1 | -1) => {
+    way.current = step
     setAt(next)
-    setZoom('fit')
-    setSaid(null)
+    onNavigate?.(next)
   }
+  const go = (step: 1 | -1) => goTo((at + step + files.length) % files.length, step)
   /** The zoom now, also while the picture fits the window. */
   const percent = () => {
     if (zoom !== 'fit') return zoom
@@ -112,18 +125,37 @@ export function Viewer({
   }
   const zoomBy = (step: 1 | -1) => setZoom(zoomed(percent(), step))
 
+  const alive = useRef(true)
   useEffect(() => {
-    if (!file || loaded.has(file.id)) return
-    let gone = false
-    read(file.id).then(
-      ({ mediaType, data, path }) =>
-        !gone && setLoaded((now) => new Map(now).set(file.id, { mediaType, data, ...(path ? { path } : {}) })),
-      () => !gone && setLoaded((now) => new Map(now).set(file.id, 'failed')),
-    )
+    alive.current = true
     return () => {
-      gone = true
+      alive.current = false
     }
-  }, [file, loaded, read])
+  }, [])
+  /** The files that are being read now, each once. */
+  const reading = useRef(new Set<string>())
+  useEffect(() => {
+    const load = ({ id }: ViewedFile) => {
+      if (loaded.has(id) || reading.current.has(id)) return
+      reading.current.add(id)
+      const done = (what: Loaded) => {
+        reading.current.delete(id)
+        if (alive.current) setLoaded((now) => new Map(now).set(id, what))
+      }
+      read(id).then(
+        ({ mediaType, data, path }) => done({ mediaType, data, ...(path ? { path } : {}) }),
+        () => done('failed'),
+      )
+    }
+    if (!wanted) return
+    load(wanted)
+    // Then the pictures on both sides, so that the next one is there when the user goes to it.
+    if (!loaded.has(wanted.id)) return
+    for (const step of [1, -1]) {
+      const beside = files[(at + step + files.length) % files.length]
+      if (beside && kindOfFile(beside.mediaType, beside.name) === 'picture') load(beside)
+    }
+  }, [wanted, loaded, read, files, at])
 
   const keys = useRef({ onClose, go, zoomBy, setZoom })
   keys.current = { onClose, go, zoomBy, setZoom }
@@ -195,6 +227,8 @@ export function Viewer({
         style={zoom === 'fit' ? undefined : { width: `${((picture.current?.naturalWidth ?? 0) * zoom) / 100}px` }}
         src={`data:${pictureType(content.mediaType, file.name)};base64,${content.data}`}
         alt={file.name}
+        // Drawn with the frame that shows it, so that it does not slide in empty.
+        decoding="sync"
       />
     )
   else if (kind === 'video')
@@ -254,6 +288,9 @@ export function Viewer({
     )
   }
 
+  const left = slide.from ? files.find(({ id }) => id === slide.from) : undefined
+  const leftContent = left && kindOfFile(left.mediaType, left.name) === 'picture' ? loaded.get(left.id) : undefined
+
   const viewer = (
     // biome-ignore lint/a11y: a click beside the file closes it, and so does Esc
     <div
@@ -264,6 +301,18 @@ export function Viewer({
       aria-modal={inline ? undefined : true}
       aria-label={file.name}
       onClick={inline ? undefined : (event) => event.target === event.currentTarget && onClose()}
+      // Beside the chat, the arrows go through the files while the keys are in it, like after a click on an arrow.
+      onKeyDown={
+        inline && files.length > 1
+          ? (event) => {
+              const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+              if (!step || event.metaKey || event.altKey || event.ctrlKey || event.defaultPrevented) return
+              if (!(event.target instanceof HTMLButtonElement)) return
+              event.preventDefault()
+              go(step)
+            }
+          : undefined
+      }
     >
       <div className={styles.top}>
         {!inline && (bridge?.platform ?? 'darwin') === 'darwin' && <span className={styles.windowButtons} />}
@@ -331,14 +380,33 @@ export function Viewer({
           </button>
         </span>
       </div>
-      {/* biome-ignore lint/a11y: a click beside the file closes it, and so does Esc */}
-      <div
-        key={file.id}
-        data-group={files.length > 1 || undefined}
-        className={zoom === 'fit' ? styles.stage : styles.stageScrolls}
-        onClick={inline ? undefined : (event) => event.target === event.currentTarget && onClose()}
-      >
-        {shown}
+      <div className={styles.slides} style={{ '--way': slide.way } as CSSProperties}>
+        {left && leftContent && leftContent !== 'failed' && (
+          <div
+            key={`left ${left.id}`}
+            className={`${styles.stage} ${styles.leaving}`}
+            data-group
+            aria-hidden
+            onAnimationEnd={() => setSlide((now) => ({ ...now, from: null }))}
+          >
+            <img
+              className={styles.fit}
+              src={`data:${pictureType(leftContent.mediaType, left.name)};base64,${leftContent.data}`}
+              alt=""
+              decoding="sync"
+            />
+          </div>
+        )}
+        {/* biome-ignore lint/a11y: a click beside the file closes it, and so does Esc */}
+        <div
+          key={file.id}
+          data-group={files.length > 1 || undefined}
+          data-slides={slide.way !== 0 || undefined}
+          className={zoom === 'fit' ? styles.stage : styles.stageScrolls}
+          onClick={inline ? undefined : (event) => event.target === event.currentTarget && onClose()}
+        >
+          {shown}
+        </div>
       </div>
       {files.length > 1 && (
         <>
@@ -348,9 +416,19 @@ export function Viewer({
           <button type="button" className={styles.next} aria-label="The next file" onClick={() => go(1)}>
             <Icon src={iconNext} size={18} colour="var(--text-main)" />
           </button>
-          <span className={styles.dots} aria-hidden>
+          <span className={styles.dots}>
             {files.map((each, index) => (
-              <span key={each.id} className={index === at ? styles.dotOn : styles.dot} />
+              <button
+                key={each.id}
+                type="button"
+                // The arrows and the keys go through them one by one.
+                tabIndex={-1}
+                className={index === at ? styles.dotOn : styles.dot}
+                title={each.name}
+                aria-label={`${index + 1} of ${files.length}, ${each.name}`}
+                aria-current={index === at ? 'true' : undefined}
+                onClick={() => index !== at && goTo(index, index > at ? 1 : -1)}
+              />
             ))}
           </span>
         </>
@@ -366,21 +444,27 @@ export function Viewer({
  * while it is asked.
  */
 function useOpener(name: string | null): string | null {
-  const [opener, setOpener] = useState<string | null>(null)
+  const [, heard] = useState(0)
+  const ending = name?.includes('.') ? name.slice(name.lastIndexOf('.')).toLowerCase() : null
   useEffect(() => {
-    setOpener(null)
     if (!name || !bridge?.opener || !opensSafely(name)) return
     let gone = false
     bridge.opener(name).then(
-      (found) => !gone && setOpener(found),
+      (found) => {
+        if (ending) openers.set(ending, found)
+        if (!gone) heard((count) => count + 1)
+      },
       () => {}, // no app is named then
     )
     return () => {
       gone = true
     }
-  }, [name])
-  return opener
+  }, [name, ending])
+  return name && ending && opensSafely(name) ? (openers.get(ending) ?? null) : null
 }
+
+/** The apps heard of, by the ending of a name, so that the button stays where it is from one picture to the next. */
+const openers = new Map<string, string | null>()
 
 /** A recording to play, as an address of the window that ends with the viewer. */
 function usePlayed(content: { mediaType: string; data: string } | null, name: string): string | null {

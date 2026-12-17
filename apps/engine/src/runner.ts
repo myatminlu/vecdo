@@ -14,6 +14,7 @@ import {
   type MergeStep,
   type News,
   nextAccount,
+  noteOn,
   type Params,
   type ProjectChecks,
   problemsIn,
@@ -1012,9 +1013,10 @@ export class Runner {
         const question = { title: checksStillFail(fixes, names), detail: null, options, multiple: false }
         const answer = await this.#decisions.ask(turn, question).catch(() => null)
         if (answer === null || running.stoppedBy) return running.stoppedBy ?? 'user'
-        if (answer === CHECKS_STOP)
+        // Either may come with a note of the user: a stop with a reason is still a stop.
+        if (noteOn(answer, CHECKS_STOP) !== null)
           return { type: 'turn.failed', reason: 'checks', message: `These checks fail: ${names}` }
-        words = answer === CHECKS_AGAIN ? '' : answer
+        words = noteOn(answer, CHECKS_AGAIN) ?? answer
       }
       const [some, them] = failed.length === 1 ? ['A check', 'it'] : ['Checks', 'them']
       this.#notice(turn, `${some} failed (${names}), so the agent fixes ${them}.`)

@@ -101,7 +101,7 @@ export function DeliveredList({
         const kind = kindOfFile(item.file.mediaType, item.file.name)
         if (!read) return null
         return {
-          label: kind === 'audio' || kind === 'video' ? 'Play' : 'Open',
+          label: kind === 'audio' || kind === 'video' ? 'Play' : 'Preview',
           act: () => setViewing(files.indexOf(item.file)),
         }
       }
@@ -112,7 +112,7 @@ export function DeliveredList({
         }
       case 'page':
         return onArtifact
-          ? { label: 'Open', act: () => onArtifact({ name: item.name, title: item.title, kind: item.artifactKind }) }
+          ? { label: 'Preview', act: () => onArtifact({ name: item.name, title: item.title, kind: item.artifactKind }) }
           : null
       case 'folder':
         // Among the files of the task when it is one of its folders, else in Finder.
