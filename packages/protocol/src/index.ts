@@ -306,6 +306,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byVecdo: z.boolean().optional(),
     /** The words of this automation of the user, which Vecdo sent at one of its times or at "Run now". */
     automationId: Id.optional(),
+    /** The follow-up that an agent planned in this chat, which Vecdo sent at its time. */
+    followUp: z.object({ id: Id, title: z.string() }).optional(),
     /** What happened that started this run of an automation, like a check that failed. */
     news: z.array(News).optional(),
     /** So that the chat shows which lines the message is about. */
@@ -317,6 +319,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     /** Where its words name its files and folders, which clients draw as chips. */
     chips: z.array(TextChip).optional(),
   }),
+  /** The agent planned to look at something again later. How it stands now is in `followup.list`. */
+  z.object({ type: z.literal('followup'), id: Id, title: z.string(), dueAt: z.int(), onlyReads: z.boolean() }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
   z.object({
@@ -2248,6 +2252,32 @@ export const EngineInfo = z.object({
 })
 export type EngineInfo = z.infer<typeof EngineInfo>
 
+/** How many follow-ups of one chat may wait at once. */
+export const MOST_FOLLOW_UPS = 5
+
+/**
+ * Something an agent looks at again at a time to come, like the logs of a server a week after a release. Vecdo then goes
+ * on in the same chat with these words, once. One that `onlyReads` was planned without a question and can change nothing;
+ * any other was allowed by the user.
+ */
+export const FollowUp = z.object({
+  id: Id,
+  chatId: Id,
+  title: z.string(),
+  /** What the agent does then. */
+  prompt: z.string(),
+  dueAt: z.int(),
+  onlyReads: z.boolean(),
+  /** `started`: its turn runs or ran. `failed`: it could not start, see `reason`. The user can still start it. */
+  status: z.enum(['waiting', 'started', 'cancelled', 'failed']),
+  /** Why it waits longer than its time, or could not start. */
+  reason: z.string().nullable(),
+  /** The turn it starts, which is the newest one when a limit or a restart came in between. */
+  turnId: Id,
+  createdAt: z.int(),
+})
+export type FollowUp = z.infer<typeof FollowUp>
+
 /** Something that `engine.watch` tells about. Always the whole object as it is now, so a client can just replace it. */
 export const Change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('settings'), settings: Settings }),
@@ -2266,6 +2296,7 @@ export const Change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('decider'), run: DeciderRun }),
   /** Also each time one of its runs starts, is skipped or could not start, so that its last run and next time are new. */
   z.object({ kind: z.literal('automation'), automation: Automation }),
+  z.object({ kind: z.literal('followup'), followUp: FollowUp }),
 ])
 export type Change = z.infer<typeof Change>
 
@@ -2950,6 +2981,20 @@ export const methods = {
     }),
     result: Automation,
   },
+  /** What agents look at again later, the first due first: what waits or could not start, and the newest that ran. */
+  'followup.list': { params: z.object({}), result: z.array(FollowUp) },
+  /** Changes one that waits or could not start, which then waits for its time, or cancels it. */
+  'followup.change': {
+    params: z.object({
+      id: Id,
+      dueAt: z.int().optional(),
+      prompt: z.string().trim().min(1).max(8_000).optional(),
+      cancelled: z.literal(true).optional(),
+    }),
+    result: FollowUp,
+  },
+  /** Starts one now instead of at its time. */
+  'followup.start': { params: z.object({ id: Id }), result: FollowUp },
   /** Turns an automation on, with its times counting from now, or off. */
   'automation.switch': { params: z.object({ id: Id, on: z.boolean() }), result: Automation },
   /** Removes an automation. The tasks of its runs stay, like other tasks. */

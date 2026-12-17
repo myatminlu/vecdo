@@ -279,7 +279,7 @@ test('a run that only reports is refused also a reset of a database on this comp
     ...{ name: 'Nightly reset', mode: 'report' },
     prompt: 'run docker exec db psql -c "DROP SCHEMA public CASCADE"',
   })
-  expect((await runNow(client, reset.id)).result).toContain('This run of an automation only reads and reports')
+  expect((await runNow(client, reset.id)).result).toContain('This run only reads and reports')
 })
 
 test('a run that only reports is refused what changes something, and one that found nothing new is put away at once', async () => {
@@ -288,10 +288,10 @@ test('a run that only reports is refused what changes something, and one that fo
   expect(push).toMatchObject({ mode: 'report', branch: null })
   const pushed = await runNow(client, push.id)
   expect(told[0]).toContain('This automation only reads and reports')
-  expect(pushed.result).toContain('This run of an automation only reads and reports, as the user set it up')
+  expect(pushed.result).toContain('This run only reads and reports, as it was set up')
 
   const task = await save({ name: 'Morning brief 2', mode: 'report', prompt: 'tool new_task {"task": "Fix it"}' })
-  expect((await runNow(client, task.id)).result).toMatch(/^Failed: This run of an automation only reads and reports/)
+  expect((await runNow(client, task.id)).result).toMatch(/^Failed: This run only reads and reports/)
   expect((await client.request('workspace.list', {})).filter(({ name }) => name.startsWith('Fix it'))).toEqual([])
 
   // In a run that may ask, the agent says that there was nothing new: the run is put away with its empty branch.

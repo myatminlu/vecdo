@@ -67,6 +67,7 @@ import {
 } from './copying.ts'
 import { DeliveredList } from './Delivered.tsx'
 import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
+import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
 import { useFileViewer } from './file-preview.ts'
 import { LeftCard } from './LeftCard.tsx'
@@ -247,6 +248,7 @@ export function Conversation({
                     readAttachment={readAttachment}
                     byDecider={block.byDecider ?? false}
                     byVecdo={block.byVecdo ?? false}
+                    followUp={block.followUp ?? null}
                     byAutomation={block.byAutomation ?? false}
                     news={block.news}
                   />
@@ -347,6 +349,8 @@ export function Conversation({
                 </button>
               )
             }
+            case 'followup':
+              return <FollowUpCard key={block.key} block={block} />
             case 'artifact':
               if (block.kind === 'html' && readArtifact && lastOfPage.get(block.name) === block.key)
                 return (
@@ -765,6 +769,7 @@ const UserMessage = memo(function UserMessage({
   readAttachment,
   byDecider = false,
   byVecdo = false,
+  followUp = null,
   byAutomation = false,
   news = [],
 }: {
@@ -782,6 +787,7 @@ const UserMessage = memo(function UserMessage({
   byDecider?: boolean
   /** Written by Vecdo, to go on while the user was away. */
   byVecdo?: boolean
+  followUp?: string | null
   /** The words of an automation, which Vecdo sent at one of its times. */
   byAutomation?: boolean
   /** What happened that started this run of an automation. */
@@ -848,6 +854,7 @@ const UserMessage = memo(function UserMessage({
         <div className={styles.metadata} data-copy="skip">
           {byDecider && <span className={styles.byDecider}>The Decider, in your place</span>}
           {byVecdo && <span className={styles.byDecider}>Vecdo, while you were away</span>}
+          {followUp && <span className={styles.byDecider}>Follow-up · {followUp}</span>}
           {byAutomation && (
             <span
               className={styles.byAutomation}

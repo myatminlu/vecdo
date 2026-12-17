@@ -92,6 +92,8 @@ export type Block =
       byDecider?: boolean
       /** Written by Vecdo, to go on after a limit or a shutdown while the user was away. */
       byVecdo?: boolean
+      /** Vecdo sent it, as an agent planned in this chat: the title of the follow-up. */
+      followUp?: string
       /** The words of an automation of the user, which Vecdo sent at one of its times. */
       byAutomation?: boolean
       /** The id of the message: of its turn, or of the message added to a turn, like the answers of a card. */
@@ -135,6 +137,7 @@ export type Block =
    */
   | ({ type: 'worked'; key: string; ms: number } & Partial<ReviewOutcome>)
   /** A page that the agent showed, which opens beside the chat. */
+  | { type: 'followup'; key: string; id: string; title: string; dueAt: number; onlyReads: boolean }
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /**
    * A merge that the Decider decided, where it began, with how it is now: the engine verifies it, and merges only when
@@ -286,6 +289,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...(event.byDecider ? { byDecider: true } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
+          ...(event.followUp ? { followUp: event.followUp.title } : {}),
           ...(event.news?.length ? { news: event.news } : {}),
           ...filesOf(event),
         })
@@ -423,6 +427,9 @@ export function transcript(events: ChatEvent[]): Block[] {
           })
         } else note(key, { kind: 'notice', text: event.text })
         break
+      case 'followup':
+        blocks.push({ ...event, key })
+        break
       case 'artifact':
         blocks.push({ type: 'artifact', key, name: event.name, title: event.title, kind: event.kind })
         break
@@ -494,7 +501,7 @@ export function transcript(events: ChatEvent[]): Block[] {
     if (block.type !== 'left') continue
     const after = blocks.slice(n + 1)
     const own = after.find(
-      (other) => other.type === 'user' && !other.byDecider && !other.byVecdo && !other.byAutomation,
+      (other) => other.type === 'user' && !other.byDecider && !other.byVecdo && !other.byAutomation && !other.followUp,
     )
     const reply = block.source === 'agent' ? after.find((other) => other.type === 'user') : own
     if (reply?.type === 'user' && reply.id) block.replyId = reply.id

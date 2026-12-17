@@ -10,6 +10,7 @@ import {
   type Effort,
   FAMILY_NAMES,
   type Family,
+  type FollowUp,
   isPaused,
   type LocalCi,
   loginChanged,
@@ -399,11 +400,11 @@ export class Runner {
   /**
    * `decider`: the Decider writes in the place of the user, to go on with what the agent asked. `vecdo`: Vecdo goes on
    * after a limit or a shutdown. `automation`: Vecdo sends the words of an automation at one of its times, after `note`,
-   * which tells the agent about the run.
+   * which tells the agent about the run. A follow-up: Vecdo sends what an agent planned for this time, after `note`.
    */
   start(
     params: Params<'turn.start'>,
-    by: 'user' | 'decider' | 'vecdo' | 'automation' = 'user',
+    by: 'user' | 'decider' | 'vecdo' | 'automation' | FollowUp = 'user',
     note = '',
     news: News[] = [],
   ): Turn {
@@ -441,7 +442,10 @@ export class Runner {
     // What a run of an automation may do counts for what Vecdo sends in its task, not for what the user writes there.
     const automation = by !== 'user' && task.automationId ? this.#store.findAutomation(task.automationId) : undefined
     const run = automation && this.#store.runOfChat(params.chatId)
-    const mode = run && automation.mode !== 'ask' ? automation.mode : null
+    // What Vecdo goes on with after a follow-up, like after a limit, may do no more than the follow-up.
+    const goesOn = by === 'vecdo' || by === 'decider' ? lastTurn && this.#store.followUpOf(lastTurn.id) : undefined
+    const followUp = typeof by === 'object' ? by : goesOn
+    const mode = followUp?.onlyReads ? 'report' : run && automation.mode !== 'ask' ? automation.mode : null
     // A run that only reports works in the data guard with its folders closed, also in a project with Full access.
     const readOnly = mode === 'report'
     // With the repositories that hold their commits. A broken folder of another repository stays closed.
@@ -456,13 +460,14 @@ export class Runner {
       null
     const text =
       this.#before(params.chatId, session) +
-      (by === 'automation' ? note : '') +
+      (by === 'automation' || typeof by === 'object' ? note : '') +
       askedAbout({ text: params.text, about: params.about ?? null }) +
       this.#mentions(params.text, cwd) +
       attachedFiles(files) +
       sharedFolders(shared)
 
     const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips)
+    if (goesOn) this.#store.changeFollowUp(goesOn.id, { turnId: turn.id })
     this.#warnOfSecrets(turn, params.text)
     if (by === 'user') this.#decider?.heard(turn)
     // Only what the user sends is what a new conversation starts with, not what the Decider or Vecdo goes on with.
@@ -474,7 +479,7 @@ export class Runner {
       this.#writingLogs.delete(turn.id)
     })
     this.#writingLogs.set(turn.id, written)
-    const token = this.#hub.open(turn, run ? { id: run.id, onlyReads: readOnly } : null)
+    const token = this.#hub.open(turn, { id: run?.id ?? null, onlyReads: readOnly })
     // Full access, which the user gave the project: its agent works without the data guard, as in their own terminal.
     const unguarded = this.#store.getProject(task.projectId).access === 'full'
     const input = {

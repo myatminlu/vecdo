@@ -635,6 +635,9 @@ export class Transcript {
       case 'decision.answered':
         this.#line(dim(`Answer: ${event.answer}\n`))
         break
+      case 'followup':
+        this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))
+        break
       case 'notice':
         this.#line(forUser(event) ? forUserWords(event, warn) : dim(event.text))
         break

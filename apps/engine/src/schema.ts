@@ -530,3 +530,24 @@ export const automationRuns = sqliteTable(
     index('automation_run_automation').on(t.automationId, t.createdAt),
   ],
 )
+
+/** What agents look at again later, once, in the chat where they planned it. */
+export const followUps = sqliteTable(
+  'follow_up',
+  {
+    id: text().primaryKey(),
+    chatId: text('chat_id')
+      .notNull()
+      .references(() => chats.id),
+    title: text().notNull(),
+    prompt: text().notNull(),
+    dueAt: integer('due_at').notNull(),
+    onlyReads: integer('only_reads', { mode: 'boolean' }).notNull(),
+    status: text({ enum: ['waiting', 'started', 'cancelled', 'failed'] }).notNull(),
+    reason: text(),
+    /** Made before the turn, so that one that an end of the engine cut off does not start twice. */
+    turnId: text('turn_id').notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [index('follow_up_chat').on(t.chatId), index('follow_up_due').on(t.status, t.dueAt)],
+)

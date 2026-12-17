@@ -1,6 +1,16 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { About, AutomationMode, Check, DeciderItem, LeftToYou, News, Turn, TurnEvent } from '@vecdo/protocol'
+import type {
+  About,
+  AutomationMode,
+  Check,
+  DeciderItem,
+  FollowUp,
+  LeftToYou,
+  News,
+  Turn,
+  TurnEvent,
+} from '@vecdo/protocol'
 import { type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
 import type { FigmaApp } from './mcp-servers.ts'
 
@@ -26,7 +36,7 @@ export const NOTHING_NEW =
 
 /** Why a run of an automation that only reports cannot do something. */
 export const onlyReports = (what: string) =>
-  `This run of an automation only reads and reports, as the user set it up, so it cannot ${what}. Nothing of it has run. Say in your answer what you would do, and the user decides.`
+  `This run only reads and reports, as it was set up, so it cannot ${what}. Nothing of it has run. Say in your answer what you would do, and the user decides.`
 
 /** The descriptions of the hub's tools for the tasks of Vecdo. Those that change something ask the user first. */
 export const TASK_TOOLS = {
@@ -57,6 +67,9 @@ export const TASK_TOOLS = {
   message_task:
     'Sends a message to another task, with the artifacts it should read. When its agent works, it takes the message in at its next step; otherwise it starts working on it. Use it when the user asks for it, or to tell a task that this one started what it needs. The user is asked first.',
   stop_task: 'Stops the agent of another task. Use it only when the user asks for it. The user is asked first.',
+  follow_up:
+    'Plans one look at something at a time to come, in this chat: at that time Vecdo goes on here by itself with the words you give, and the user gets your answer. Use it by yourself, without being asked, when what you did can only be judged later, like the logs of a server or the rows of a database some days after a release, or when you or the user put a decision off until there is data: then the user does not have to remember it. Not for what you can check now, and not for what comes again and again, which is an automation of the user. Write what to look at, where, what would be good or bad, and what the user decides with it, since you may have forgotten it by then. It only reads and reports, and starts without a question now; with changes true the user is asked first, and again before what cannot be undone. Say in your answer what you planned and for when.',
+  cancel_follow_up: 'Cancels a follow-up of this chat that still waits, when it is not needed any more.',
   add_project:
     'Adds a folder on this computer as a project of Vecdo, or clones a repository from its address into a new folder and adds that. Without a folder for the clone, it goes next to the folder of this project. Use it only when the user asks for it. The user is asked first.',
   change_repository:
@@ -264,7 +277,7 @@ End every final answer with where the task stands, as a block that Vecdo shows a
 \`\`\`
 Write the titles and the points in the language the user writes in; the titles above are only the English ones. Sort each point into the kind it is:
 - done: what is finished in this turn, and how it was checked.
-- running: what goes on after your answer, like a CI run or a deploy on a server. You stop when your answer ends, unless the part "Long work and watching" says otherwise: never promise to report later on something that does not wake you; say how the user can see it instead.
+- running: what goes on after your answer, like a CI run or a deploy on a server. You stop when your answer ends, unless the part "Long work and watching" says otherwise: never promise to report later on something that does not wake you; plan it with follow_up of ${HUB} when it is hours or days away, or say how the user can see it.
 - left: what is not done yet, and what you would do next.
 - decide: what only the user can decide or do, like merging, choosing between ways, or signing in. Vecdo shows these as a card that the user answers in, one at a time, and sends you their answers together. A point with choices can be an object instead of words: { "text": "Which runner for the tests?", "options": ["Vitest", "Jest"], "recommended": "Vitest" }, two to four short options, in the user's language. When the user only needs to sign in to an MCP server, add its name: { "text": "Sign in to Figma", "signIn": "Figma" }, and Vecdo offers the sign-in right there.
 - know: what the user should know, like a risk, a change of plan, or what failed and why.
@@ -465,6 +478,21 @@ Read these when the beginning of the conversation is missing or only summarised,
 Write these yourself:
 - ${task}/plan.md and ${task}/todo.md, for work with more than a few steps. The plan says how and why. The list has one line per step, "- [ ] step" or "- [x] step". Check a step off as soon as it is done and checked, not at the end, and add what you find on the way.
 - ${task}/learned.md, only for durable project facts future tasks need and cannot read directly from the repo (such as non-obvious setup steps, environment quirks, build traps, or irreversible constraints). One complete sentence per line starting with "- ", no workspace/date tags and no secrets; do NOT write \`/tmp\` scratch paths, one-off ports, temporary status snapshots, or obvious file/code trivia. Prefix \`- [pin] \` only for critical constraints that must never be pruned from \`memory.md\`. Vecdo saves everything to \`${project}/memory/YYYY-MM-DD.md\` and keeps \`${project}/memory.md\` updated.${automation ? aboutAutomationNotes(automation) : ''}`
+
+/** What the agent is told before the words of a follow-up, which it or an agent before it planned in this chat. */
+export const dueFollowUp = ({ title, createdAt, dueAt, onlyReads }: FollowUp, now: number) => {
+  const day = (at: number) => new Date(at).toLocaleString('en-US', { dateStyle: 'long', timeStyle: 'short' })
+  const late = now - dueAt > 60 * 60_000 ? `, due on ${day(dueAt)}, when Vecdo could not start it` : ''
+  return note(
+    [
+      `It is ${day(now)} now. Vecdo goes on here by itself with the follow-up "${title}", planned in this chat on ${day(createdAt)}${late}. The user is not watching.`,
+      onlyReads
+        ? 'It only reads and reports: change no file, and use no command or tool that changes something, here or anywhere else, since Vecdo refuses them.'
+        : 'It works like any message: Vecdo asks the user before what cannot be undone or leaves this computer.',
+      'Look at how things are now, not at what was said back then. Say first what you found and what it means, short, and then what the user should decide, if anything.',
+    ].join(' '),
+  )
+}
 
 /** In a run of an automation: the notes that its runs keep for each other, as the owner decided on 2026-12-09 (5A). */
 const aboutAutomationNotes = (folder: string) => `

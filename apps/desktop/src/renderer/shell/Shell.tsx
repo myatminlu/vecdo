@@ -1,5 +1,5 @@
 import { createTask, type EngineClient } from '@vecdo/client'
-import type { Chat } from '@vecdo/protocol'
+import type { Chat, Params } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import iconBranch from '../assets/icon-branch-14.svg'
@@ -54,6 +54,7 @@ import { SkillsPage } from '../settings/SkillsPage.tsx'
 import { StoragePage } from '../settings/StoragePage.tsx'
 import { UsagePage } from '../settings/UsagePage.tsx'
 import { EngineState, useEngineData } from '../state/engine-state.ts'
+import { FollowUps } from '../task/follow-ups.ts'
 import { NewTab } from '../task/NewTab.tsx'
 import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
 import { TaskView } from '../task/TaskView.tsx'
@@ -900,285 +901,292 @@ export function Shell({ client }: { client: EngineClient }) {
     setAdding('menu')
   }
 
+  const followUps = {
+    list: data.followUps,
+    change: (params: Params<'followup.change'>) => client.request('followup.change', params),
+    start: (id: string) => client.request('followup.start', { id }),
+  }
   const editModels = () => go({ kind: 'settings', page: 'models' })
 
   return (
     <EditModels value={editModels}>
-      <div className={styles.shell}>
-        <ShortcutHints mac={mac} />
-        {route.kind === 'settings' ? (
-          <SettingsSidebar
-            page={route.page}
-            projects={data.projects}
-            macOS={mac}
-            onPage={(page) => go({ kind: 'settings', page })}
-            onBack={() => go(beforeSettings)}
-          />
-        ) : (
-          <Slide open={sidebar && !wholeNow} side="left" width={SIDEBAR_WIDTH}>
-            <Sidebar
-              data={data}
-              tasks={tasks}
-              route={route}
+      <FollowUps value={followUps}>
+        <div className={styles.shell}>
+          <ShortcutHints mac={mac} />
+          {route.kind === 'settings' ? (
+            <SettingsSidebar
+              page={route.page}
+              projects={data.projects}
               macOS={mac}
-              seeingChatId={seeingId}
-              onMarkAllRead={markAllRead}
-              onRoute={go}
-              onAddProject={addProject}
-              onSearch={() => setSearching(true)}
-              onHide={toggleSidebar}
-              taskActions={taskRows}
-              projectActions={manage.projectRows}
-              onShowProject={(id) =>
-                void client
-                  .request('project.hide', { id, hidden: false })
-                  .catch((error: unknown) => setProblem(messageOf(error)))
-              }
-              notice={<UpdateCard goOnAfterRestart={data.settings?.goOnAfterRestart ?? true} />}
+              onPage={(page) => go({ kind: 'settings', page })}
+              onBack={() => go(beforeSettings)}
             />
-          </Slide>
-        )}
-        <div className={styles.main}>
-          <TitleBar
-            {...title}
-            sidebar={
-              (sidebar && !wholeNow) || route.kind === 'settings' ? undefined : { macOS: mac, onShow: showSidebar }
-            }
-          />
-          <main className={styles.panel}>
-            {problem && <p className={styles.problem}>{problem}</p>}
-            {note && (
-              <p className={styles.note}>
-                {note}{' '}
-                <button type="button" className={styles.noteClose} onClick={() => setNote(null)}>
-                  OK
-                </button>
-              </p>
-            )}
-            {manage.dialog}
-            {route.kind === 'automations' && data.loaded && (
-              <AutomationsPage
-                state={state}
-                data={data}
-                onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
-                onEdit={(id) => go({ kind: 'automation', id })}
-                onNew={(example) => go({ kind: 'automation', id: null, example })}
-              />
-            )}
-            {route.kind === 'automation' && data.loaded && (
-              <AutomationEditor
-                key={route.id ?? `new:${route.example ?? ''}`}
-                state={state}
-                data={data}
-                id={route.id}
-                example={route.example ?? null}
-                onSaved={(id) => go({ kind: 'automation', id })}
-                onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
-                onDeleted={() => go({ kind: 'automations' })}
-                onAddAccount={() => go({ kind: 'accounts', adding: true })}
-              />
-            )}
-            {(route.kind === 'new' || (route.kind === 'draft' && !shown)) && data.loaded && (
-              <NewConversation
-                state={state}
-                data={data}
-                projectId={route.kind === 'new' ? route.projectId : null}
-                initialPlace={
-                  route.kind === 'new' && restoredNew?.projectId === route.projectId ? restoredNew.place : undefined
-                }
-                initialAlso={
-                  route.kind === 'new' && restoredNew?.projectId === route.projectId ? restoredNew.also : undefined
-                }
-                onStart={startTask}
-                onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
-                onAddAccount={() => go({ kind: 'accounts', adding: true })}
-                onOpenAccounts={() => go({ kind: 'accounts', adding: false })}
-                onCommand={command}
-              />
-            )}
-            {route.kind === 'accounts' && data.loaded && (
-              <AccountsPage
-                state={state}
-                data={data}
-                adding={route.adding}
-                onAdding={(adding) => setRoute({ kind: 'accounts', adding })}
-              />
-            )}
-            {route.kind === 'decisions' && data.loaded && (
-              <DecisionsPage state={state} data={data} onOpen={(workspaceId) => go({ kind: 'task', workspaceId })} />
-            )}
-            {route.kind === 'settings' && data.settings && route.page === 'general' && (
-              <GeneralPage state={state} settings={data.settings} accounts={data.accounts} />
-            )}
-            {route.kind === 'settings' && data.loaded && route.page === 'agents' && (
-              <AgentsPage state={state} data={data} />
-            )}
-            {route.kind === 'settings' && data.loaded && data.settings && route.page === 'models' && (
-              <DefaultModelsPage state={state} data={data} />
-            )}
-            {route.kind === 'settings' && data.loaded && route.page === 'skills' && (
-              <SkillsPage
-                state={state}
-                data={data}
-                openSkill={route.skill ?? null}
-                onAskAgent={(text) => {
-                  saveDraft('new', text)
-                  go({ kind: 'new', projectId: null })
-                }}
-              />
-            )}
-            {route.kind === 'settings' && route.page === 'instructions' && <InstructionsPage state={state} />}
-            {route.kind === 'settings' && route.page === 'appearance' && <AppearancePage />}
-            {route.kind === 'settings' && route.page === 'notifications' && <NotificationsPage />}
-            {route.kind === 'settings' && route.page === 'shortcuts' && <ShortcutsPage />}
-            {route.kind === 'settings' &&
-              route.page.startsWith('project:') &&
-              (() => {
-                const shown = data.projects.find(({ id }) => route.page === `project:${id}`)
-                return shown ? (
-                  <ProjectPage
-                    state={state}
-                    project={shown}
-                    projects={data.projects}
-                    projectActions={manage.projectRows}
-                  />
-                ) : null
-              })()}
-            {route.kind === 'settings' && route.page === 'storage' && <StoragePage state={state} />}
-            {route.kind === 'settings' && route.page === 'usage' && <UsagePage state={state} />}
-            {route.kind === 'settings' && data.settings && route.page === 'when' && (
-              <WhenToAskPage state={state} settings={data.settings} />
-            )}
-            {route.kind === 'settings' && data.settings && route.page === 'decider' && (
-              <DeciderPage state={state} settings={data.settings} accounts={data.accounts} runs={data.deciderRuns} />
-            )}
-            {route.kind === 'draft' && draft && project && data.loaded && (
-              <NewTab
-                key={draft.id}
-                draftId={draft.id}
-                storageKey={draft.storageKey ?? draft.id}
-                initialPlace={draft.initialPlace}
-                initialAlso={draft.initialAlso}
-                state={state}
-                data={data}
-                projectId={project.id}
-                tabBar={tabBar}
-                onStart={startTask}
-                onAddAccount={() => go({ kind: 'accounts', adding: true })}
-                onOpenAccounts={() => go({ kind: 'accounts', adding: false })}
-                onCommand={command}
-              />
-            )}
-            {route.kind === 'task' && activePending && project && (
-              <StartingTaskView
-                pending={activePending}
-                project={project}
-                allAccounts={data.allAccounts}
-                tabBar={tabBar}
-                onRetry={() => retryPending(activePending.workspaceId)}
-                onEdit={() => editPending(activePending)}
-                onOpenCreated={() => openCreatedPending(activePending)}
-                onDismiss={() => dismissPending(activePending.workspaceId)}
-              />
-            )}
-            {route.kind === 'task' && task && (
-              <TaskView
-                state={state}
-                data={data}
-                task={task}
-                tabBar={tabBar}
-                onAddAccount={() => go({ kind: 'accounts', adding: true })}
-                onCommand={command}
-                panel={panel}
-                onPanel={setPanel}
-                whole={wholeNow}
-                onWhole={setWhole}
-                wholeNews={wholeNews}
-                pages={pages.get(task.workspace.id) ?? NO_PAGES}
-                onPages={(change) => setPages((all) => changePages(all, task.workspace.id, change))}
-                mac={mac}
-                onOpenTask={openTab}
-                onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
-              />
-            )}
-            {route.kind === 'task' && !task && !activePending && data.loaded && (
-              <p className={styles.gone}>This task is gone.</p>
-            )}
-            {route.kind === 'project' &&
-              data.loaded &&
-              (() => {
-                const home = data.projects.find(({ id }) => id === route.projectId)
-                if (!home) return <p className={styles.gone}>This project is gone.</p>
-                return (
-                  <ProjectHome
-                    key={home.id}
-                    client={state.client}
-                    project={home}
-                    tasks={tasks.filter(({ workspace }) => workspace.projectId === home.id)}
-                    accounts={data.allAccounts}
-                    taskActions={taskRows}
-                    projectActions={manage.projectRows}
-                    onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
-                    onNew={() => go({ kind: 'new', projectId: home.id })}
-                    onSettings={() => go({ kind: 'settings', page: `project:${home.id}` })}
-                  />
-                )
-              })()}
-            {adding === 'menu' && (
-              <Menu
-                anchor={addAnchor}
-                search="Add a project"
-                sections={[
-                  {
-                    key: 'add',
-                    searched: true,
-                    rows: [
-                      { key: 'open', icon: iconFolderOpen, name: 'Open a folder', onPick: () => void openFolder() },
-                      {
-                        key: 'clone',
-                        icon: iconRepository,
-                        name: 'Clone a repository',
-                        onPick: () => setAdding('clone'),
-                      },
-                    ],
-                  },
-                ]}
-                onClose={() => setAdding((now) => (now === 'menu' ? null : now))}
-              />
-            )}
-            {adding === 'clone' && (
-              <CloneDialog
-                client={client}
-                projects={data.projects}
-                onDone={(made) => {
-                  setAdding(null)
-                  go({ kind: 'new', projectId: made.id })
-                }}
-                onClose={() => setAdding(null)}
-              />
-            )}
-            {branchMenu && task && branchMenu === task.workspace.id && (
-              <BranchMenu
-                client={client}
-                projectId={task.workspace.projectId}
-                target={{ workspaceId: task.workspace.id }}
-                anchor={branchAnchor}
-                onClose={() => setBranchMenu(null)}
-              />
-            )}
-            {searching && (
-              <SearchBox
-                state={state}
+          ) : (
+            <Slide open={sidebar && !wholeNow} side="left" width={SIDEBAR_WIDTH}>
+              <Sidebar
                 data={data}
                 tasks={tasks}
-                onOpenTask={(workspaceId) => go({ kind: 'task', workspaceId })}
-                onNewTask={(projectId) => go({ kind: 'new', projectId })}
-                onClose={() => setSearching(false)}
+                route={route}
+                macOS={mac}
+                seeingChatId={seeingId}
+                onMarkAllRead={markAllRead}
+                onRoute={go}
+                onAddProject={addProject}
+                onSearch={() => setSearching(true)}
+                onHide={toggleSidebar}
+                taskActions={taskRows}
+                projectActions={manage.projectRows}
+                onShowProject={(id) =>
+                  void client
+                    .request('project.hide', { id, hidden: false })
+                    .catch((error: unknown) => setProblem(messageOf(error)))
+                }
+                notice={<UpdateCard goOnAfterRestart={data.settings?.goOnAfterRestart ?? true} />}
               />
-            )}
-          </main>
+            </Slide>
+          )}
+          <div className={styles.main}>
+            <TitleBar
+              {...title}
+              sidebar={
+                (sidebar && !wholeNow) || route.kind === 'settings' ? undefined : { macOS: mac, onShow: showSidebar }
+              }
+            />
+            <main className={styles.panel}>
+              {problem && <p className={styles.problem}>{problem}</p>}
+              {note && (
+                <p className={styles.note}>
+                  {note}{' '}
+                  <button type="button" className={styles.noteClose} onClick={() => setNote(null)}>
+                    OK
+                  </button>
+                </p>
+              )}
+              {manage.dialog}
+              {route.kind === 'automations' && data.loaded && (
+                <AutomationsPage
+                  state={state}
+                  data={data}
+                  onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
+                  onEdit={(id) => go({ kind: 'automation', id })}
+                  onNew={(example) => go({ kind: 'automation', id: null, example })}
+                />
+              )}
+              {route.kind === 'automation' && data.loaded && (
+                <AutomationEditor
+                  key={route.id ?? `new:${route.example ?? ''}`}
+                  state={state}
+                  data={data}
+                  id={route.id}
+                  example={route.example ?? null}
+                  onSaved={(id) => go({ kind: 'automation', id })}
+                  onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
+                  onDeleted={() => go({ kind: 'automations' })}
+                  onAddAccount={() => go({ kind: 'accounts', adding: true })}
+                />
+              )}
+              {(route.kind === 'new' || (route.kind === 'draft' && !shown)) && data.loaded && (
+                <NewConversation
+                  state={state}
+                  data={data}
+                  projectId={route.kind === 'new' ? route.projectId : null}
+                  initialPlace={
+                    route.kind === 'new' && restoredNew?.projectId === route.projectId ? restoredNew.place : undefined
+                  }
+                  initialAlso={
+                    route.kind === 'new' && restoredNew?.projectId === route.projectId ? restoredNew.also : undefined
+                  }
+                  onStart={startTask}
+                  onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
+                  onAddAccount={() => go({ kind: 'accounts', adding: true })}
+                  onOpenAccounts={() => go({ kind: 'accounts', adding: false })}
+                  onCommand={command}
+                />
+              )}
+              {route.kind === 'accounts' && data.loaded && (
+                <AccountsPage
+                  state={state}
+                  data={data}
+                  adding={route.adding}
+                  onAdding={(adding) => setRoute({ kind: 'accounts', adding })}
+                />
+              )}
+              {route.kind === 'decisions' && data.loaded && (
+                <DecisionsPage state={state} data={data} onOpen={(workspaceId) => go({ kind: 'task', workspaceId })} />
+              )}
+              {route.kind === 'settings' && data.settings && route.page === 'general' && (
+                <GeneralPage state={state} settings={data.settings} accounts={data.accounts} />
+              )}
+              {route.kind === 'settings' && data.loaded && route.page === 'agents' && (
+                <AgentsPage state={state} data={data} />
+              )}
+              {route.kind === 'settings' && data.loaded && data.settings && route.page === 'models' && (
+                <DefaultModelsPage state={state} data={data} />
+              )}
+              {route.kind === 'settings' && data.loaded && route.page === 'skills' && (
+                <SkillsPage
+                  state={state}
+                  data={data}
+                  openSkill={route.skill ?? null}
+                  onAskAgent={(text) => {
+                    saveDraft('new', text)
+                    go({ kind: 'new', projectId: null })
+                  }}
+                />
+              )}
+              {route.kind === 'settings' && route.page === 'instructions' && <InstructionsPage state={state} />}
+              {route.kind === 'settings' && route.page === 'appearance' && <AppearancePage />}
+              {route.kind === 'settings' && route.page === 'notifications' && <NotificationsPage />}
+              {route.kind === 'settings' && route.page === 'shortcuts' && <ShortcutsPage />}
+              {route.kind === 'settings' &&
+                route.page.startsWith('project:') &&
+                (() => {
+                  const shown = data.projects.find(({ id }) => route.page === `project:${id}`)
+                  return shown ? (
+                    <ProjectPage
+                      state={state}
+                      project={shown}
+                      projects={data.projects}
+                      projectActions={manage.projectRows}
+                    />
+                  ) : null
+                })()}
+              {route.kind === 'settings' && route.page === 'storage' && <StoragePage state={state} />}
+              {route.kind === 'settings' && route.page === 'usage' && <UsagePage state={state} />}
+              {route.kind === 'settings' && data.settings && route.page === 'when' && (
+                <WhenToAskPage state={state} settings={data.settings} />
+              )}
+              {route.kind === 'settings' && data.settings && route.page === 'decider' && (
+                <DeciderPage state={state} settings={data.settings} accounts={data.accounts} runs={data.deciderRuns} />
+              )}
+              {route.kind === 'draft' && draft && project && data.loaded && (
+                <NewTab
+                  key={draft.id}
+                  draftId={draft.id}
+                  storageKey={draft.storageKey ?? draft.id}
+                  initialPlace={draft.initialPlace}
+                  initialAlso={draft.initialAlso}
+                  state={state}
+                  data={data}
+                  projectId={project.id}
+                  tabBar={tabBar}
+                  onStart={startTask}
+                  onAddAccount={() => go({ kind: 'accounts', adding: true })}
+                  onOpenAccounts={() => go({ kind: 'accounts', adding: false })}
+                  onCommand={command}
+                />
+              )}
+              {route.kind === 'task' && activePending && project && (
+                <StartingTaskView
+                  pending={activePending}
+                  project={project}
+                  allAccounts={data.allAccounts}
+                  tabBar={tabBar}
+                  onRetry={() => retryPending(activePending.workspaceId)}
+                  onEdit={() => editPending(activePending)}
+                  onOpenCreated={() => openCreatedPending(activePending)}
+                  onDismiss={() => dismissPending(activePending.workspaceId)}
+                />
+              )}
+              {route.kind === 'task' && task && (
+                <TaskView
+                  state={state}
+                  data={data}
+                  task={task}
+                  tabBar={tabBar}
+                  onAddAccount={() => go({ kind: 'accounts', adding: true })}
+                  onCommand={command}
+                  panel={panel}
+                  onPanel={setPanel}
+                  whole={wholeNow}
+                  onWhole={setWhole}
+                  wholeNews={wholeNews}
+                  pages={pages.get(task.workspace.id) ?? NO_PAGES}
+                  onPages={(change) => setPages((all) => changePages(all, task.workspace.id, change))}
+                  mac={mac}
+                  onOpenTask={openTab}
+                  onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
+                />
+              )}
+              {route.kind === 'task' && !task && !activePending && data.loaded && (
+                <p className={styles.gone}>This task is gone.</p>
+              )}
+              {route.kind === 'project' &&
+                data.loaded &&
+                (() => {
+                  const home = data.projects.find(({ id }) => id === route.projectId)
+                  if (!home) return <p className={styles.gone}>This project is gone.</p>
+                  return (
+                    <ProjectHome
+                      key={home.id}
+                      client={state.client}
+                      project={home}
+                      tasks={tasks.filter(({ workspace }) => workspace.projectId === home.id)}
+                      accounts={data.allAccounts}
+                      taskActions={taskRows}
+                      projectActions={manage.projectRows}
+                      onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
+                      onNew={() => go({ kind: 'new', projectId: home.id })}
+                      onSettings={() => go({ kind: 'settings', page: `project:${home.id}` })}
+                    />
+                  )
+                })()}
+              {adding === 'menu' && (
+                <Menu
+                  anchor={addAnchor}
+                  search="Add a project"
+                  sections={[
+                    {
+                      key: 'add',
+                      searched: true,
+                      rows: [
+                        { key: 'open', icon: iconFolderOpen, name: 'Open a folder', onPick: () => void openFolder() },
+                        {
+                          key: 'clone',
+                          icon: iconRepository,
+                          name: 'Clone a repository',
+                          onPick: () => setAdding('clone'),
+                        },
+                      ],
+                    },
+                  ]}
+                  onClose={() => setAdding((now) => (now === 'menu' ? null : now))}
+                />
+              )}
+              {adding === 'clone' && (
+                <CloneDialog
+                  client={client}
+                  projects={data.projects}
+                  onDone={(made) => {
+                    setAdding(null)
+                    go({ kind: 'new', projectId: made.id })
+                  }}
+                  onClose={() => setAdding(null)}
+                />
+              )}
+              {branchMenu && task && branchMenu === task.workspace.id && (
+                <BranchMenu
+                  client={client}
+                  projectId={task.workspace.projectId}
+                  target={{ workspaceId: task.workspace.id }}
+                  anchor={branchAnchor}
+                  onClose={() => setBranchMenu(null)}
+                />
+              )}
+              {searching && (
+                <SearchBox
+                  state={state}
+                  data={data}
+                  tasks={tasks}
+                  onOpenTask={(workspaceId) => go({ kind: 'task', workspaceId })}
+                  onNewTask={(projectId) => go({ kind: 'new', projectId })}
+                  onClose={() => setSearching(false)}
+                />
+              )}
+            </main>
+          </div>
         </div>
-      </div>
+      </FollowUps>
     </EditModels>
   )
 }

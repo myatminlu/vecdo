@@ -22,6 +22,7 @@ import { isElsewhere } from './as-agent.ts'
 import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
 import { type Decisions, TurnEnded } from './decisions.ts'
+import type { FollowUps } from './follow-ups.ts'
 import { handedArtifacts, repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
 import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
 import { spawn } from './processes.ts'
@@ -228,6 +229,27 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     annotations: CHANGES,
   },
   {
+    name: 'follow_up',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        when: words(
+          'The time, of this computer, like 2026-12-23 or 2026-12-23T09:00. Without an hour, 9 in the morning',
+        ),
+        title: words('A short name of what it looks at, in the language of the user'),
+        task: words('What to do then, complete in itself: what to look at, where, and what to tell the user'),
+        changes: { type: 'boolean', description: 'true when it has to change something then. The user is asked first' },
+      },
+      required: ['when', 'title', 'task'],
+    },
+    annotations: CHANGES,
+  },
+  {
+    name: 'cancel_follow_up',
+    inputSchema: { type: 'object', properties: { title: words('Its title or id') }, required: ['title'] },
+    annotations: CHANGES,
+  },
+  {
     name: 'add_project',
     inputSchema: {
       type: 'object',
@@ -371,6 +393,7 @@ export class TaskTools {
   readonly #attachments: Attachments
   /** Vecdo's own data, which never goes to the Trash. */
   readonly #dataDir: string
+  readonly #followUps: FollowUps
   readonly #trashCan: Trash
 
   constructor(parts: {
@@ -382,6 +405,7 @@ export class TaskTools {
     attachments: Attachments
     dataDir: string
     trash?: Trash | undefined
+    followUps: FollowUps
   }) {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
@@ -390,6 +414,7 @@ export class TaskTools {
     this.#context = parts.context
     this.#attachments = parts.attachments
     this.#dataDir = parts.dataDir
+    this.#followUps = parts.followUps
     this.#trashCan = parts.trash ?? hostTrash()
   }
 
@@ -432,6 +457,10 @@ export class TaskTools {
         return this.#readArtifact(caller, text('name'), text('project'))
       case 'message_task':
         return this.#message(caller, this.#other(caller, text('task')), text('message'), names(args.artifacts))
+      case 'follow_up':
+        return this.#followUp(caller, text('when'), text('title'), text('task'), args.changes === true)
+      case 'cancel_follow_up':
+        return this.#cancelFollowUp(caller, text('title'))
       case 'stop_task':
         return this.#stop(caller, this.#other(caller, text('task')))
       case 'add_project':
@@ -630,6 +659,30 @@ export class TaskTools {
     return started.id === turn?.id
       ? `Sent. "${workspace.name}" works now and takes it in at its next step.`
       : `Sent. "${workspace.name}" works on it now.`
+  }
+
+  /** Plans a look at something later, in this chat. Only one that may change something asks the user. */
+  async #followUp(caller: Caller, when: string, title: string, prompt: string, changes: boolean): Promise<string> {
+    const at = this.#followUps.check(caller.turn.chatId, { when, title, prompt })
+    const day = new Date(at).toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short' })
+    if (changes)
+      await this.#allow(caller, `Plan a follow-up for ${day} that may change something`, `${title}\n${prompt}`)
+    this.#followUps.add(caller.turn, { dueAt: at, title, prompt, onlyReads: !changes })
+    const waiting = this.#followUps.waiting(caller.turn.chatId).map((one) => `- ${one.title}`)
+    return `Planned for ${day}. Vecdo starts it here by itself then, and the user sees it in the chat.\nThis chat waits for:\n${waiting.join('\n')}`
+  }
+
+  #cancelFollowUp(caller: Caller, which: string): string {
+    const waiting = this.#followUps.waiting(caller.turn.chatId)
+    const found = waiting.find(({ id, title }) => id === which || same(title, which))
+    if (!found) {
+      const titles = waiting.map(({ title }) => `"${title}"`).join(', ')
+      throw new Refused(
+        `This chat has no follow-up "${which}" that waits. ${titles ? `There is ${titles}.` : ''}`.trim(),
+      )
+    }
+    this.#followUps.change({ id: found.id, cancelled: true })
+    return `Cancelled "${found.title}".`
   }
 
   /** Whether an account starts nothing now: it was removed or paused, or its limits are known to be used up. */

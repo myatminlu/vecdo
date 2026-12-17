@@ -29,6 +29,7 @@ import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
 import type { DiagnosticsAsk } from './diagnostics.ts'
 import type { FileFinder } from './find-files.ts'
+import type { FollowUps } from './follow-ups.ts'
 import type { GitHub } from './github.ts'
 import type { Importer } from './importer.ts'
 import { findGit } from './install.ts'
@@ -73,6 +74,7 @@ interface Parts {
   attachments: Attachments
   storage: StorageOfData
   automations: Automations
+  followUps: FollowUps
   service: Service
   github: GitHub
   finder: FileFinder
@@ -157,6 +159,7 @@ class Connection implements Viewer {
       attachments,
       storage,
       automations,
+      followUps,
       service,
       github,
       finder,
@@ -375,6 +378,9 @@ class Connection implements Viewer {
         store.removeAllowed(id)
         return {}
       },
+      'followup.list': () => store.listFollowUps(),
+      'followup.change': (params) => followUps.change(params),
+      'followup.start': ({ id }) => followUps.startNow(id),
       'automation.list': () => store.listAutomations(),
       'automation.save': (params) => automations.save(params),
       'automation.switch': ({ id, on }) => automations.switch(id, on),

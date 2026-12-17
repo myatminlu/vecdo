@@ -21,6 +21,7 @@ import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
 import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
 import { FileFinder } from './find-files.ts'
+import { FollowUps } from './follow-ups.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
 import {
@@ -287,8 +288,12 @@ export async function startEngine(
     dataDir,
     ...options,
   })
+  const followUps = new FollowUps({ store, workspaces, runner, ...options.automations })
   hub.useTasks(
-    new TaskTools({ store, workspaces, runner, decisions, context, attachments, dataDir, trash: options.trash }),
+    new TaskTools({
+      ...{ store, workspaces, runner, decisions, context, attachments, dataDir, followUps },
+      trash: options.trash,
+    }),
   )
   hub.useRunner(runner)
   hub.useSkills(installer)
@@ -497,6 +502,7 @@ export async function startEngine(
       attachments,
       storage,
       automations,
+      followUps,
       browser,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
@@ -531,6 +537,7 @@ export async function startEngine(
   goingOn.begin()
   // Tasks that start by themselves at the times the user set. After going on, which may need the same folders.
   automations.begin()
+  followUps.begin()
 
   // Busy engines try again at the next idle check. A failed download can be retried immediately from Accounts.
   let nextCliUpdate = 0
@@ -607,6 +614,7 @@ export async function startEngine(
       rmSync(file, { force: true })
       const shells = terminals.closeAll()
       automations.close()
+      followUps.close()
       await decider.close()
       await runner.close()
       await Promise.allSettled(installing.values())

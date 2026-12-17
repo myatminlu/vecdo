@@ -7,6 +7,7 @@ import type {
   ChatEvent,
   DeciderRun,
   Decision,
+  FollowUp,
   McpServer,
   Project,
   Settings,
@@ -38,6 +39,8 @@ export interface EngineData {
   deciderRuns: DeciderRun[]
   /** The tasks that Vecdo starts by itself at the times the user set, the first made first. */
   automations: Automation[]
+  /** What agents look at again later, also those that ran or were cancelled. */
+  followUps: FollowUp[]
 }
 
 export const NO_DATA: EngineData = {
@@ -53,6 +56,7 @@ export const NO_DATA: EngineData = {
   servers: [],
   deciderRuns: [],
   automations: [],
+  followUps: [],
 }
 
 /** Puts `item` in place of the one with its id, or adds it at the end. */
@@ -96,6 +100,7 @@ export function applyChange(data: EngineData, change: Change): EngineData {
           workspaces: without(data.workspaces, change.id),
           chats: data.chats.filter(({ id }) => !gone.has(id)),
           waiting: data.waiting.filter(({ chatId }) => !gone.has(chatId)),
+          followUps: data.followUps.filter(({ chatId }) => !gone.has(chatId)),
         }
       }
       return data
@@ -105,6 +110,8 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       return { ...data, deciderRuns: upsert(data.deciderRuns, change.run) }
     case 'automation':
       return { ...data, automations: upsert(data.automations, change.automation) }
+    case 'followup':
+      return { ...data, followUps: upsert(data.followUps, change.followUp) }
   }
 }
 
@@ -234,6 +241,7 @@ export class EngineState {
       load('chats', client.request('chat.list', {})),
       load('waiting', client.request('decision.list', { status: 'waiting' })),
       load('automations', client.request('automation.list', {})),
+      load('followUps', client.request('followup.list', {})),
     ])
     this.#change((data) => ({ ...data, loaded: true }))
     // Not needed for the first picture.

@@ -568,6 +568,7 @@ test('NewConversation triggers project.prefetch on mount and window focus only f
     servers: [],
     deciderRuns: [],
     automations: [],
+    followUps: [],
   }
 
   const holder = document.createElement('div')

@@ -23,6 +23,7 @@ import {
   type Decision,
   type Effort,
   type Family,
+  type FollowUp,
   type FoundChat,
   isPaused,
   type LimitCheck,
@@ -79,6 +80,7 @@ import {
   deciderTopics,
   decisions,
   events,
+  followUps,
   keyAllowances,
   limitChecks,
   mcpServers,
@@ -1165,7 +1167,7 @@ export class Store {
   startTurn(
     { id, chatId, accountId, model, effort = null, text, about = null }: Params<'turn.start'>,
     attachments: Attachment[] = [],
-    by: 'user' | 'decider' | 'vecdo' | 'automation' = 'user',
+    by: 'user' | 'decider' | 'vecdo' | 'automation' | FollowUp = 'user',
     folders: SharedFolder[] = [],
     news: News[] = [],
     chips: TextChip[] = [],
@@ -1189,6 +1191,7 @@ export class Store {
         ...(byDecider ? { byDecider } : {}),
         ...(by === 'vecdo' ? { byVecdo: true } : {}),
         ...(by === 'automation' && automationId ? { automationId } : {}),
+        ...(typeof by === 'object' ? { followUp: { id: by.id, title: by.title } } : {}),
         ...(news.length > 0 ? { news } : {}),
         ...(about ? { about } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
@@ -1880,6 +1883,7 @@ export class Store {
         sql`json_extract(${events.event}, '$.byDecider') is not 1`,
         sql`json_extract(${events.event}, '$.byVecdo') is not 1`,
         sql`json_extract(${events.event}, '$.automationId') is null`,
+        sql`json_extract(${events.event}, '$.followUp') is null`,
       ),
     )
     const row = this.#db
@@ -1890,6 +1894,48 @@ export class Store {
       .limit(1)
       .get()
     return row !== undefined
+  }
+
+  /** What agents look at again later: all that wait or could not start, and the newest that ran or were cancelled. */
+  listFollowUps(): FollowUp[] {
+    const there = this.#db
+      .select({ followUp: followUps })
+      .from(followUps)
+      .innerJoin(chats, eq(chats.id, followUps.chatId))
+      .innerJoin(workspaces, eq(workspaces.id, chats.workspaceId))
+      .where(isNull(workspaces.deletedAt))
+    const all = there
+      .orderBy(asc(followUps.dueAt))
+      .all()
+      .map(({ followUp }) => followUp)
+    const open = all.filter(({ status }) => status === 'waiting' || status === 'failed')
+    return [...open, ...all.filter((one) => !open.includes(one)).slice(-200)]
+  }
+
+  getFollowUp(id: string): FollowUp {
+    return found('follow-up', id, this.#db.select().from(followUps).where(eq(followUps.id, id)).get())
+  }
+
+  /** The follow-up whose turn this is, also when a limit or a restart came in between. */
+  followUpOf(turnId: string): FollowUp | undefined {
+    const its = and(eq(followUps.turnId, turnId), eq(followUps.status, 'started'))
+    return this.#db.select().from(followUps).where(its).get()
+  }
+
+  addFollowUp(followUp: FollowUp): FollowUp {
+    this.#db.insert(followUps).values(followUp).onConflictDoNothing().run()
+    return this.#followUpChanged(followUp.id)
+  }
+
+  changeFollowUp(id: string, changes: Partial<Omit<FollowUp, 'id' | 'chatId' | 'createdAt'>>): FollowUp {
+    this.#db.update(followUps).set(changes).where(eq(followUps.id, id)).run()
+    return this.#followUpChanged(id)
+  }
+
+  #followUpChanged(id: string): FollowUp {
+    const followUp = this.getFollowUp(id)
+    this.#changed({ kind: 'followup', followUp })
+    return followUp
   }
 
   /** Its agent found nothing to do or report this time. */
