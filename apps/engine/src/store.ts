@@ -210,6 +210,8 @@ export class Store {
       goOnAtReset: true,
       goOnAfterRestart: true,
       keepAwake: true,
+      // Folders go only when the user said so.
+      cleanUpFinished: false,
       skillsOff: [],
       reviewer: null,
       cliPaths: {},

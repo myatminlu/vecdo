@@ -122,6 +122,12 @@ export class Terminals {
     return runningIn(terminal.pty.pid, await processTable())
   }
 
+  /** Whether a program runs in one of the terminals of a task now, like `pnpm dev`. */
+  async busyTask(workspaceId: string): Promise<boolean> {
+    const ids = [...this.#open].filter(([, terminal]) => terminal.workspaceId === workspaceId).map(([id]) => id)
+    return (await Promise.all(ids.map((id) => this.running(id)))).some((program) => program !== null)
+  }
+
   /** Ends the shells of a task, before its folder goes. Waits until they have ended. */
   async closeTask(workspaceId: string): Promise<void> {
     const ofTask = [...this.#open].filter(([, terminal]) => terminal.workspaceId === workspaceId)

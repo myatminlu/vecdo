@@ -86,6 +86,8 @@ interface Options {
   goOnRetryMs?: number
   /** After how long nobody has used a task it counts as unused for the storage. 30 days but in tests. */
   unusedMs?: number
+  /** After how long a finished task is cleaned up by itself, and how often Vecdo looks for them. Shorter in tests. */
+  finished?: { afterMs?: number; everyMs?: number }
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
   /** What `engine.quit` does: the program of the engine ends. Only the engine closes in tests. */
@@ -117,6 +119,8 @@ interface Options {
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
 const IMPORT_EVERY_MS = 15 * 60_000
+/** How often finished tasks are looked for, when the user lets them go by themselves. */
+const CLEAN_UP_EVERY_MS = 60 * 60_000
 const CLI_IDLE_CHECK_MS = 60_000
 const CLI_UPDATE_EVERY_MS = 24 * 60 * 60_000
 
@@ -475,7 +479,11 @@ export async function startEngine(
   )
   // What a remove left when the engine stopped meanwhile, or a folder that could not go at once.
   void workspaces.removeLeftovers()
-  const storage = new StorageOfData(dataDir, store, workspaces, { unusedMs: options.unusedMs })
+  const storage = new StorageOfData(dataDir, store, workspaces, {
+    ...(options.unusedMs === undefined ? {} : { unusedMs: options.unusedMs }),
+    ...(options.finished?.afterMs === undefined ? {} : { finishedMs: options.finished.afterMs }),
+    terminalRuns: (workspaceId) => terminals.busyTask(workspaceId),
+  })
   let engine: Engine | null = null
   const parts = {
     adapters,
@@ -564,6 +572,19 @@ export async function startEngine(
     : null
   cliUpdates?.unref()
 
+  // Finished tasks go by themselves when the user turned that on: now and then, and as soon as it is turned on.
+  const cleanUp = () =>
+    void storage.cleanFinished().catch((error) => console.error('Finished tasks could not be cleaned up', error))
+  const cleaningUp = setInterval(cleanUp, options.finished?.everyMs ?? CLEAN_UP_EVERY_MS)
+  cleaningUp.unref()
+  let cleansUp = store.getSettings().cleanUpFinished === true
+  store.onChange((change) => {
+    if (change.kind !== 'settings') return
+    const on = store.getSettings().cleanUpFinished === true
+    if (on && !cleansUp) cleanUp()
+    cleansUp = on
+  })
+
   // Every agent gets the MCP servers that the user has set up in their CLIs, without a step of the user.
   const importTools = () =>
     void mcp.importFound().catch((error) => console.error('The MCP servers of the CLIs could not be brought in', error))
@@ -593,6 +614,7 @@ export async function startEngine(
     async close() {
       if (importing) clearInterval(importing)
       if (cliUpdates) clearInterval(cliUpdates)
+      clearInterval(cleaningUp)
       stopInstalls.abort()
       rmSync(file, { force: true })
       const shells = terminals.closeAll()

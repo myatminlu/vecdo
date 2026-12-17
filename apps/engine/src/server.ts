@@ -244,6 +244,7 @@ class Connection implements Viewer {
       'workspace.restore': ({ id }) => workspaces.restore(id),
       'workspace.delete': ({ id }) => workspaces.delete(id),
       'storage.get': () => storage.measure(),
+      'storage.finished': ({ projectId, quick }) => storage.finished(projectId, { quick }),
       'storage.clean': async ({ what, workspaceIds }) => ({ freed: await storage.clean(what, workspaceIds) }),
       'usage.get': (params) => store.usage(params),
       'limits.history': ({ accountId }) => store.limitHistory(accountId),
