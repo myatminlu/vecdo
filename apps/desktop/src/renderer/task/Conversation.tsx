@@ -371,7 +371,7 @@ export function Conversation({
                   key={block.key}
                   type="button"
                   className={styles.artifact}
-                  title="Open it beside the chat"
+                  title="Preview it beside the chat"
                   onClick={() => onArtifact?.(block)}
                 >
                   <span className={styles.artifactIcon}>
@@ -385,7 +385,7 @@ export function Conversation({
                     </span>
                   </span>
                   <span className={styles.artifactOpen} data-copy="skip">
-                    Open
+                    Preview
                   </span>
                 </button>
               )
@@ -1179,7 +1179,7 @@ function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
     )
   if (file) {
     const rows: MenuRow[] = [
-      { key: 'open', icon: iconFile, name: 'Open', onPick: () => onOpenFile?.(file) },
+      { key: 'open', icon: iconFile, name: 'Preview', onPick: () => onOpenFile?.(file) },
       ...diskRows(file.repository, file.path),
     ]
     return (
@@ -1187,7 +1187,7 @@ function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
         <button
           type="button"
           className={styles.step}
-          title={`Open ${file.path}`}
+          title={`Preview ${file.path}`}
           onClick={() => onOpenFile?.(file)}
           onContextMenu={(event) => {
             event.preventDefault()
@@ -1358,11 +1358,11 @@ function FileOfMessage({
       data-copy-text={file.name}
       title={file.name}
       disabled={!onView}
-      aria-label={`View ${file.name}`}
+      aria-label={`Preview ${file.name}`}
       onClick={onView}
     >
       <img className={styles.filePicture} src={picture} alt={file.name} />
-      <span className={styles.view}>View</span>
+      <span className={styles.view}>Preview</span>
     </button>
   ) : kind === 'video' ? (
     // A recording plays in the viewer: its card shows what it is, without loading it with every chat.
@@ -1393,7 +1393,7 @@ function FileOfMessage({
       <span className={styles.fileBadge}>{BADGES[kind] ?? <Icon src={iconFile} size={14} />}</span>
       <span className={styles.fileName}>{file.name}</span>
       <span className={styles.fileSize}>{sizeOf(file.size)}</span>
-      {onView && <span className={styles.fileOpen}>{kind === 'audio' ? 'Play' : 'Open'}</span>}
+      {onView && <span className={styles.fileOpen}>{kind === 'audio' ? 'Play' : 'Preview'}</span>}
     </button>
   )
 }
@@ -1609,7 +1609,7 @@ function MemberLine({
             <button
               type="button"
               className={styles.artifact}
-              title="Open it beside the chat"
+              title="Preview it beside the chat"
               onClick={() =>
                 onArtifact?.({
                   ...{ name: line.name, title: line.artifact },
@@ -1627,7 +1627,7 @@ function MemberLine({
                 </span>
               </span>
               <span className={styles.artifactOpen} data-copy="skip">
-                Open
+                Preview
               </span>
             </button>
           </div>

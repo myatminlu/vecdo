@@ -6,12 +6,15 @@ import { expect, test } from 'vitest'
 import { ClaudeAdapter } from '../src/adapters/claude.ts'
 import { serversOf } from '../src/adapters/servers.ts'
 import {
-  chromeChosenInSettings,
+  browserEnv,
+  chromeChosenIn,
+  chromeSettings,
   serverName,
   smallFileOf,
   takeOver,
   withOwnBrowserProfile,
   withoutBrowserSandbox,
+  withoutBrowserWindow,
 } from '../src/mcp-servers.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -181,13 +184,40 @@ test('chrome-devtools-mcp of the hub gets a profile of its own, so that it never
   ])
 })
 
+test('a server that starts Chrome starts it without a window, unless the user chose which Chrome it is', () => {
+  // Like on 2026-12-17: windows of Chrome kept opening over what the user did.
+  const started = ['npx', '-y', 'chrome-devtools-mcp@latest', '--chromeArg=--no-sandbox', '--isolated']
+  expect(withoutBrowserWindow(started)).toEqual([...started, '--headless'])
+  for (const chosen of [
+    ['--headless'],
+    ['--headless=false'],
+    ['--no-headless'],
+    ['--isolated=false'],
+    ['--user-data-dir=/Users/me/chrome'],
+    ['--browserUrl', 'http://127.0.0.1:9222'],
+    ['--autoConnect'],
+  ]) {
+    const command = ['npx', 'chrome-devtools-mcp', ...chosen]
+    expect(withoutBrowserWindow(command)).toEqual(command)
+  }
+  // Its file of settings chose already, and other servers are left alone.
+  expect(withoutBrowserWindow(started, true)).toEqual(started)
+  expect(withoutBrowserWindow(['node', 'notes-mcp.mjs'])).toEqual(['node', 'notes-mcp.mjs'])
+  // Playwright's reads it from its environment.
+  expect(browserEnv(['npx', '@playwright/mcp@latest'])).toEqual({
+    ...{ PLAYWRIGHT_MCP_SANDBOX: 'false', PLAYWRIGHT_MCP_HEADLESS: 'true' },
+  })
+  for (const flag of ['--extension', '--user-data-dir=/Users/me/pw', '--cdp-endpoint', '--config'])
+    expect(browserEnv(['npx', '@playwright/mcp@latest', flag])).toEqual({ PLAYWRIGHT_MCP_SANDBOX: 'false' })
+})
+
 test('the file of settings that chrome-devtools-mcp finds by itself decides too, where it would find it', () => {
   const home = temporaryFolder()
   const config = (folder: string, settings: string) => {
     mkdirSync(folder, { recursive: true })
     writeFileSync(join(folder, 'config.json'), settings)
   }
-  const unix = (env: Record<string, string>) => chromeChosenInSettings({ HOME: home, ...env }, 'darwin', home)
+  const unix = (env: Record<string, string>) => chromeChosenIn(chromeSettings({ HOME: home, ...env }, 'darwin', home))
   // None: --isolated goes in.
   expect(unix({})).toBe(false)
   // ~/.config/cd4a/config.json with a profile or a Chrome that runs: it stays as the user set it.
@@ -219,7 +249,7 @@ test('the file of settings that chrome-devtools-mcp finds by itself decides too,
   // Windows: %LOCALAPPDATA%/Google/cd4a/config.json.
   const local = join(home, 'local')
   config(join(local, 'Google', 'cd4a'), '{"wsEndpoint": "ws://127.0.0.1:9222/devtools/browser/1"}')
-  expect(chromeChosenInSettings({ LOCALAPPDATA: local }, 'win32', join(home, 'nobody'))).toBe(true)
+  expect(chromeChosenIn(chromeSettings({ LOCALAPPDATA: local }, 'win32', join(home, 'nobody')))).toBe(true)
   // Without discovery it reads no file.
   expect(unix({ PLUGIN_DATA: plugin, CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: '1' })).toBe(false)
   // A folder that cannot be looked into: chrome-devtools-mcp finds no file there either.
@@ -242,7 +272,7 @@ test('the file of settings of chrome-devtools-mcp is read also through a link, b
   const folder = join(home, '.config', 'cd4a')
   mkdirSync(folder, { recursive: true })
   const config = join(folder, 'config.json')
-  const unix = () => chromeChosenInSettings({ HOME: home }, 'darwin', home)
+  const unix = () => chromeChosenIn(chromeSettings({ HOME: home }, 'darwin', home))
   // A link in its place, like tools for dotfiles make: read as the file it leads to, as chrome-devtools-mcp reads it, on
   // every system.
   writeFileSync(join(home, 'plain.json'), '{"headless": true}')

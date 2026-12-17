@@ -95,6 +95,14 @@ export function feedOf({
 /** How often Vecdo looks for a new version by itself, after it looked when it started. */
 export const CHECK_EVERY_MS = 4 * 60 * 60 * 1000
 
+/** How far the download of a new version is, in bytes. All of it there, it is still checked and unpacked. */
+export interface DownloadProgress {
+  /** The version it downloads, `null` when the updater does not name it. */
+  version: string | null
+  received: number
+  total: number
+}
+
 /** Where the app is with new versions of itself. */
 export type UpdateState =
   /** It cannot update itself: built on this computer, or on a system that has no updates yet. */
@@ -103,7 +111,8 @@ export type UpdateState =
   | { kind: 'elsewhere' }
   | { kind: 'idle' }
   | { kind: 'checking' }
-  | { kind: 'downloading' }
+  /** `progress`: how far it is, once something came. */
+  | { kind: 'downloading'; progress?: DownloadProgress }
   /** Downloaded and checked: it installs when the app restarts. */
   | { kind: 'ready'; version: string }
   | { kind: 'failed'; message: string }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { DeciderRun, Decision } from '@vecdo/protocol'
+import { type DeciderRun, type Decision, PERMISSION } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -129,6 +129,114 @@ test('DecisionCard renders DeciderAdvice states, highlights recommended choice, 
   )
   expect(noLeaning.textContent).toContain('Left to you by the Decider')
   expect(noLeaning.textContent).toContain('Why it is yours: Only you decide')
+})
+
+/** The card of a question, live, with the answers that went and what each send says back. */
+function liveCard(fields: Partial<Decision> = {}, goes: () => Promise<boolean> = async () => true) {
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const sent: string[] = []
+  const pages: string[] = []
+  act(() =>
+    root.render(
+      createElement(DecisionCard, {
+        decision: { ...DECISION, id: crypto.randomUUID(), ...fields },
+        ...{ account: 'Claude A', task: 'Buttons', position: 1, count: 1, onMove: () => {} },
+        onAnswer: (answer: string) => {
+          sent.push(answer)
+          return goes()
+        },
+        page: { name: 'a-21', title: 'Three buttons', kind: 'html' },
+        onPage: ({ name }) => pages.push(name),
+      }),
+    ),
+  )
+  const named = (name: string) => {
+    const found = [...container.querySelectorAll('button')].find((one) => one.textContent?.startsWith(name))
+    if (!found) throw new Error(`No button ${name}`)
+    return found
+  }
+  const field = () => container.querySelector('textarea') as HTMLTextAreaElement
+  const click = (name: string) => act(async () => named(name).click())
+  const write = (words: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(field(), words)
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  const press = (element: Element, key: string, more: KeyboardEventInit = {}) =>
+    act(async () => void element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...more })))
+  return { container, sent, pages, named, click, write, press, field, done: () => act(() => root.unmount()) }
+}
+
+test('a click on a choice only picks it; Send sends it, with a note when there is one', async () => {
+  const card = liveCard()
+  expect(card.named('Send').disabled).toBe(true)
+  await card.click('Blue')
+  await card.click('Ember')
+  expect(card.sent).toEqual([])
+  expect(card.named('Blue').getAttribute('aria-checked')).toBe('false')
+  expect(card.named('Ember').getAttribute('aria-checked')).toBe('true')
+  expect(card.container.textContent).toContain('“Ember”. Not sent yet.')
+  // Cleared, there is nothing to send again.
+  await card.click('Clear')
+  expect(card.named('Send').disabled).toBe(true)
+  await card.click('Blue')
+  await card.write('but darker')
+  await card.click('Send')
+  expect(card.sent).toEqual(['Blue — but darker'])
+  card.done()
+})
+
+test('what was picked and written stays when it did not go, and a second Send meanwhile sends nothing', async () => {
+  const waits: ((went: boolean) => void)[] = []
+  const card = liveCard({}, () => new Promise((resolve) => waits.push(resolve)))
+  await card.click('Blue')
+  await card.write('but darker')
+  await card.click('Send')
+  expect(card.named('Sending…').disabled).toBe(true)
+  await card.press(card.field(), 'Enter')
+  expect(card.sent).toHaveLength(1)
+  await act(async () => waits[0]?.(false))
+  expect(card.field().value).toBe('but darker')
+  expect(card.named('Blue').getAttribute('aria-checked')).toBe('true')
+  expect(card.named('Send').disabled).toBe(false)
+  card.done()
+})
+
+test('the keys: arrows pick, Return in the words and ⌘Return anywhere send, several go in the order asked', async () => {
+  const one = liveCard()
+  one.named('Blue').focus()
+  await one.press(one.named('Blue'), 'ArrowDown')
+  expect(document.activeElement).toBe(one.named('Ember'))
+  expect(one.named('Ember').getAttribute('aria-checked')).toBe('true')
+  expect(one.sent).toEqual([])
+  await one.press(one.named('Ember'), 'Enter', { metaKey: true })
+  expect(one.sent).toEqual(['Ember'])
+  one.done()
+
+  const several = liveCard({ multiple: true })
+  await several.click('Ember')
+  await several.click('Blue')
+  expect(several.container.textContent).toContain('2 picked. Not sent yet.')
+  await several.press(several.field(), 'Enter')
+  expect(several.sent).toEqual(['Blue, Ember'])
+  several.done()
+})
+
+test('the page shown for a question is previewed from its card; a permission still goes with one click', async () => {
+  const question = liveCard()
+  expect(question.container.textContent).toContain('Three buttons')
+  await question.click('Preview')
+  expect(question.pages).toEqual(['a-21'])
+  expect(question.sent).toEqual([])
+  question.done()
+  const permission = liveCard({ category: 'push', title: 'Push to the server?', detail: 'git push', options: [] })
+  expect(permission.container.textContent).not.toContain('Three buttons')
+  await permission.click('Allow once')
+  expect(permission.sent).toEqual([PERMISSION.once])
+  permission.done()
 })
 
 test('Conversation suppresses duplicate LeftCard for decisionId notices while keeping turn-end LeftCard and needsYou notices', async () => {

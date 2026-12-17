@@ -66,7 +66,9 @@ import { NewTab } from '../task/NewTab.tsx'
 import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
 import { TaskView } from '../task/TaskView.tsx'
 import { BranchMenu } from './BranchMenu.tsx'
+import { CleanUpTasks } from './CleanUpTasks.tsx'
 import { CloneDialog } from './CloneDialog.tsx'
+import { OFFERED_FROM } from './clean-up-plan.ts'
 import { membersOf } from './lead.ts'
 import { useManage } from './manage.tsx'
 import {
@@ -92,6 +94,7 @@ import { shortcutOf } from './shortcuts.ts'
 import { MARK_NAMES, TabBar, type TabItem, TabMarkIcon } from './TabBar.tsx'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 import { UpdateCard } from './UpdateCard.tsx'
+import { useFinished } from './use-finished.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -499,6 +502,9 @@ export function Shell({ client }: { client: EngineClient }) {
         : now,
     )
   }
+  /** The finished tasks are shown to clean them up: of a project, or `null`: of all. */
+  const [cleaningUp, setCleaningUp] = useState<{ projectId: string | null } | null>(null)
+  const finishedTasks = useFinished(client, data.workspaces, data.chats)
   const manage = useManage({
     client,
     projects: data.projects,
@@ -511,6 +517,7 @@ export function Shell({ client }: { client: EngineClient }) {
     onNote: setNote,
     onTaskGone: taskGone,
     onProjectGone: projectGone,
+    onCleanUp: (projectId) => setCleaningUp({ projectId }),
   })
   const taskRows = (item: Task) => (pendingIds.has(item.workspace.id) ? [] : manage.taskRows(item))
 
@@ -990,6 +997,8 @@ export function Shell({ client }: { client: EngineClient }) {
                       .request('project.hide', { id, hidden: false })
                       .catch((error: unknown) => setProblem(messageOf(error)))
                   }
+                  finished={finishedTasks.length >= OFFERED_FROM ? finishedTasks.length : 0}
+                  onCleanUp={() => setCleaningUp({ projectId: null })}
                   notice={<UpdateCard goOnAfterRestart={data.settings?.goOnAfterRestart ?? true} />}
                 />
               </Slide>
@@ -1019,6 +1028,15 @@ export function Shell({ client }: { client: EngineClient }) {
                     tasks={tasks}
                     onStart={(projectId) => go({ kind: 'new', projectId })}
                     onOpenTask={(workspaceId) => go({ kind: 'task', workspaceId })}
+                  />
+                )}
+                {cleaningUp && (
+                  <CleanUpTasks
+                    client={client}
+                    data={data}
+                    projectId={cleaningUp.projectId}
+                    onTaskGone={taskGone}
+                    onClose={() => setCleaningUp(null)}
                   />
                 )}
                 {route.kind === 'automations' && data.loaded && (
@@ -1116,7 +1134,9 @@ export function Shell({ client }: { client: EngineClient }) {
                       />
                     ) : null
                   })()}
-                {route.kind === 'settings' && route.page === 'storage' && <StoragePage state={state} />}
+                {route.kind === 'settings' && route.page === 'storage' && (
+                  <StoragePage state={state} onTaskGone={taskGone} />
+                )}
                 {route.kind === 'settings' && route.page === 'usage' && <UsagePage state={state} />}
                 {route.kind === 'settings' && data.settings && route.page === 'when' && (
                   <WhenToAskPage state={state} settings={data.settings} />

@@ -523,6 +523,20 @@ export const Decision = z.object({
 })
 export type Decision = z.infer<typeof Decision>
 
+/**
+ * The answer of what was picked with a note of the user after it, like "Try again — only the login test": the pick comes
+ * first and in its own words, so that whoever asked still reads which choice it is. `noteOn` reads it again.
+ */
+export const withNote = (picked: string, note: string): string =>
+  `${picked}${note.includes('\n') ? '\n\n' : ' — '}${note}`
+
+/** The note that an answer has after this choice, "" when it is the choice alone, `null` when it is another answer. */
+export function noteOn(answer: string, label: string): string | null {
+  if (answer === label) return ''
+  const between = [' — ', '\n\n'].find((mark) => answer.startsWith(`${label}${mark}`))
+  return between === undefined ? null : answer.slice(label.length + between.length).trim()
+}
+
 /** How an answer to a move to the Trash starts when the user keeps some of the items, one path on each line after it. */
 const TRASH_ONLY = 'Move only these to the Trash:'
 
@@ -1280,6 +1294,11 @@ export const Settings = z.object({
   keepAwake: z.boolean(),
   /** Agents notice how the user likes to work, from what they write, and Vecdo remembers it for all of them. */
   learnPreferences: z.boolean(),
+  /**
+   * Tasks that are finished (`FinishedTask`) and that nobody used for three days are archived by themselves, as the owner
+   * chose on 2026-12-17. Off until the user turns it on. Older engines do not say it.
+   */
+  cleanUpFinished: z.boolean().optional(),
   /** The skills of Vecdo and of the user's other agents that the user turned off, by name. */
   skillsOff: z.array(z.string().min(1)).max(1_000),
   /**
@@ -1727,6 +1746,37 @@ export const Storage = z.object({
   measuredAt: z.int(),
 })
 export type Storage = z.infer<typeof Storage>
+
+/**
+ * A task that could be cleaned up, which archives it (`workspace.archive`), with what the engine found in its folders:
+ * from git and the disk, never from what an agent says.
+ */
+export const FinishedTask = z.object({
+  workspaceId: Id,
+  /** What its folders take on the disk. */
+  bytes: z.int(),
+  /** Nothing is missed when its folders go: all it did is in the main branch, or in the folder it works on. */
+  finished: z.boolean(),
+  /** It did something at all. A task that did nothing counts as finished after a few days. */
+  changed: z.boolean(),
+  /** Its commits whose work is not in the main branch. They stay on its branch. */
+  commits: z.int(),
+  /** The files it changed without a commit, which are kept too and come back with it. */
+  files: z.int(),
+  /** What only its folders have and what goes for good, like `.env` or `data/`: what git ignores and no build makes. */
+  onlyHere: z.array(z.string()),
+  /** A program runs in one of its terminals, which would end. */
+  terminal: z.boolean(),
+  /** Its last turn failed or was cut off, so it may not be done. */
+  cutOff: z.boolean(),
+  /** How many tasks that it split off are still there, which are managed from its main chat. */
+  leads: z.int(),
+  /** Git or the disk could not be read, so nothing is known. */
+  unknown: z.boolean(),
+  /** When it was last used. */
+  usedAt: z.int(),
+})
+export type FinishedTask = z.infer<typeof FinishedTask>
 
 /** Who did the work in the usage: the logins of an agent, or the API keys, which cost money. */
 export const UsageGroup = z.enum(['claude', 'codex', 'antigravity', 'echo', 'key'])
@@ -2593,6 +2643,17 @@ export const methods = {
   'workspace.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Workspace) },
   /** What Vecdo's own folder takes on the disk: by project and task, and the rest. It measures, which takes a moment. */
   'storage.get': { params: z.object({}), result: Storage },
+  /**
+   * The tasks that could be cleaned up, of one project or of all: the finished ones first, then the others, the biggest
+   * first. It asks the servers of the projects what was merged, and measures, which takes a moment. `working` is how many
+   * were left out, because they work or wait for the user now. Never the runs of automations, whose folders they manage
+   * themselves, and never the chats of This computer. `workspace.archive` cleans one up, and `workspace.restore` brings
+   * it back. `quick`: only from what is known here, without asking servers and without sizes (`bytes` is 0), for a count.
+   */
+  'storage.finished': {
+    params: z.object({ projectId: Id.optional(), quick: z.boolean().optional() }),
+    result: z.object({ tasks: z.array(FinishedTask), working: z.int() }),
+  },
   /**
    * Frees the disk without losing work. `built`: what git ignores and an install or a build makes again, in the folders
    * of tasks that do not work or wait now, all or those of `workspaceIds`. `copies`: copies of the database that Vecdo

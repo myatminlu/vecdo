@@ -90,7 +90,7 @@ export function PagePreview({
         <span className={styles.kind}>Page</span>
         <span className={styles.space} />
         <button type="button" className={styles.action} onClick={onOpen}>
-          Open beside
+          Preview beside
         </button>
         <button
           type="button"
@@ -157,7 +157,7 @@ function WholePage({
         <span className={styles.kind}>Page</span>
         <span className={styles.space} />
         <button type="button" className={styles.action} onClick={onOpen}>
-          Open beside
+          Preview beside
         </button>
         <button type="button" className={styles.icon} aria-label="Close" onClick={onClose}>
           <Icon src={iconClose} size={16} />

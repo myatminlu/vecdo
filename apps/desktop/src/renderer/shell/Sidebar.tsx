@@ -1,6 +1,7 @@
 import { ago, type Chat, type Project } from '@vecdo/protocol'
 import { type ReactNode, useRef, useState } from 'react'
 import { Logo } from '../appearance/Brand.tsx'
+import iconArchive from '../assets/icon-archive.svg'
 import iconChart from '../assets/icon-chart.svg'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
@@ -101,6 +102,8 @@ export function Sidebar({
   taskActions,
   projectActions,
   onShowProject,
+  finished = 0,
+  onCleanUp,
   notice,
 }: {
   data: EngineData
@@ -125,6 +128,9 @@ export function Sidebar({
   projectActions: (project: Project, tasks: number) => MenuRow[]
   /** Shows a hidden project in the sidebar again. */
   onShowProject: (projectId: string) => void
+  /** How many tasks are finished and still have folders, for the row that offers to clean them up. 0: no row. */
+  finished?: number
+  onCleanUp?: () => void
   /** A card above Settings, like a new version of Vecdo that is ready. */
   notice?: ReactNode
 }) {
@@ -522,6 +528,18 @@ export function Sidebar({
       </section>
 
       {notice}
+      {finished > 0 && onCleanUp && (
+        <button
+          type="button"
+          className={styles.cleanUp}
+          title="Their folders take space on this disk. Their chats and branches stay."
+          onClick={onCleanUp}
+        >
+          <Icon src={iconArchive} />
+          <span className={styles.menuName}>{finished} finished tasks</span>
+          <span className={styles.cleanUpWord}>Clean up…</span>
+        </button>
+      )}
       <div className={styles.footer}>
         <button
           type="button"

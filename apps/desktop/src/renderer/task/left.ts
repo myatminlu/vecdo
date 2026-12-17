@@ -433,7 +433,7 @@ export function carriedAnswers(
 /** Under the things: what happens next, and that the answers go together. */
 export const footOf = (left: CardLeft) =>
   left.items.length > 1
-    ? `${left.next} Your answers go together, once all ${left.items.length} are answered${left.next === AGENT_NEXT ? ' or skipped' : ''}.`
+    ? `${left.next} Your answers go together with Send, once all ${left.items.length} are answered${left.next === AGENT_NEXT ? ' or skipped' : ''}.`
     : left.next
 
 /** The most dots in a row; past them, a window of them around the one shown, with how many more there are. */

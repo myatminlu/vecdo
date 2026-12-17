@@ -636,7 +636,7 @@ if (!SECOND)
     setUpBrowserSession(`${app.getName()}/${app.getVersion()}`)
     createWindow()
     // Not while a screen is captured, which ends at once.
-    if (!CAPTURE) startUpdates()
+    if (!CAPTURE) void startUpdates()
   })
 app.on('activate', () => {
   const [window] = BrowserWindow.getAllWindows()

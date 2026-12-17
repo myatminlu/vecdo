@@ -649,6 +649,26 @@
 }
 
 /* Footer */
+/* The finished tasks that can be cleaned up: a quiet row above Settings, not a card, as nothing is wrong. */
+.cleanUp {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+}
+
+.cleanUp:hover {
+  background: var(--bg-hover);
+}
+
+.cleanUpWord {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+}
+
 .footer {
   flex: none;
   display: flex;

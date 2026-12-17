@@ -3,8 +3,9 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import iconCopy from '../assets/icon-copy.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import chipStyles from '../composer/Chip.module.css'
+import { ChipPeek } from '../composer/ChipPeek.tsx'
 import type { Chip } from '../composer/chips.ts'
-import { shortName } from '../composer/editor.ts'
+import { pictureName, shortName } from '../composer/editor.ts'
 import { bridge } from '../engine.ts'
 import { Menu } from '../parts/Menu.tsx'
 import { bytesOf, kindOfFile } from '../parts/viewer.ts'
@@ -80,7 +81,7 @@ export function ChipWords({
   if (at < text.length) nodes.push(<Linked key={`w${at}`} text={text.slice(at)} />)
 
   return (
-    <span>
+    <ChipPeek inline hidden={menu !== null}>
       {nodes}
       {menu && (
         <Menu
@@ -120,7 +121,7 @@ export function ChipWords({
           onClose={() => setMenu(null)}
         />
       )}
-    </span>
+    </ChipPeek>
   )
 }
 
@@ -145,11 +146,12 @@ function ChipOfWords({
   return (
     // biome-ignore lint/a11y/useSemanticElements: a chip that sits in the words like one of them, which a button cannot
     <span
-      className={`${chipStyles.chip} ${chipStyles.onBubble} ${chip.k === 'file' ? chipStyles.chipFile : chipStyles.chipFolder}`}
+      className={`${chipStyles.chip} ${chipStyles.onBubble} ${chip.k === 'file' ? chipStyles.chipFile : chipStyles.chipFolder} ${picture ? chipStyles.pictured : ''}`}
       data-chip={JSON.stringify(chip)}
       role="button"
       tabIndex={0}
-      title={title}
+      title={picture ? undefined : title}
+      aria-label={picture ? title : undefined}
       onClick={(event) => onClick(event.currentTarget)}
       onKeyDown={(event) => {
         if (event.key !== 'Enter' && event.key !== ' ') return
@@ -162,7 +164,7 @@ function ChipOfWords({
       ) : (
         <span className={chipStyles.chipIcon} aria-hidden />
       )}
-      <span className={chipStyles.chipName}>{shortName(name)}</span>
+      <span className={chipStyles.chipName}>{picture ? pictureName(name) : shortName(name)}</span>
     </span>
   )
 }
