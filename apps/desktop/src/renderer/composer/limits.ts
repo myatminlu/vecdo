@@ -2,6 +2,7 @@ import {
   type Account,
   ago,
   type Chat,
+  LIMITS_FRESH_MS,
   type LimitWindow,
   loginsByLeft,
   nextAccount,
@@ -69,11 +70,12 @@ export function periodName({ period, minutes, model }: LimitWindow): string {
 
 /**
  * One limit of an account as Limit / Row draws it. `at`: when the CLI said it. After a reset that nobody has asked about
- * since, it only says what it was.
+ * since, or when it could not be asked for a while, like without the internet, it only says what it was.
  */
 export function limitRow(window: LimitWindow, now = Date.now(), at: number | null = null): Row {
   const left = Math.max(0, 100 - window.usedPercent)
-  if (at !== null && window.resetsAt !== null && window.resetsAt <= now && at < window.resetsAt) {
+  const reset = window.resetsAt !== null && window.resetsAt <= now
+  if (at !== null && ((reset && at < (window.resetsAt ?? 0)) || now - at > LIMITS_FRESH_MS)) {
     const was = `${Math.round(left)}% ${ago(at, now)} ago`
     return { name: periodName(window), left: 'Not sure', word: '', low: false, ticks: meter(0), happens: was, when: '' }
   }

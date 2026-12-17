@@ -306,6 +306,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byVecdo: z.boolean().optional(),
     /** Written by the agent of another task, like the one that split this task off. */
     byTask: z.boolean().optional(),
+    /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
+    byCorrection: z.boolean().optional(),
     /** The words of this automation of the user, which Vecdo sent at one of its times or at "Run now". */
     automationId: Id.optional(),
     /** The follow-up that an agent planned in this chat, which Vecdo sent at its time. */
@@ -333,6 +335,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     text: z.string(),
     /** Written by the agent of another task. */
     byTask: z.boolean().optional(),
+    /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
+    byCorrection: z.boolean().optional(),
     about: About.nullable().optional(),
     attachments: z.array(Attachment).optional(),
     folders: z.array(SharedFolder).optional(),

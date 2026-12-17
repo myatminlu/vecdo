@@ -529,6 +529,8 @@ test('the user rates an answer: 👍 counts as the same, 👎 tells the agent wh
     'The Decider answered "Which test runner?" in my place, but I want this instead: Jest\nWhy: We use Jest at work\nChange what you did with its answer.',
   )
   expect(told?.byDecider).toBeUndefined()
+  // Its words are not all the user's, so nothing is learned about the user from them.
+  expect(told?.byCorrection).toBe(true)
 
   // 👍 on what it only advised counts for nothing more than the user's own answer, and needs no message.
   await mode('learn')

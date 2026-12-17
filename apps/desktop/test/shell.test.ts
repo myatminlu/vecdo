@@ -301,6 +301,10 @@ test('days, models and what is left read like the design', () => {
   // The fullest period decides.
   expect(usageLeft(work, 'opus')).toBeCloseTo(7.4)
   expect(usageLeft(account({ info: null }), 'opus')).toBeNull()
+  // Nobody could ask for hours, like without the internet: the composer shows no number, like Accounts.
+  const asked = (limitsAt: number) => account({ info: work.info && { ...work.info, limitsAt } })
+  expect(usageLeft(asked(Date.now() - 5 * MINUTE), 'opus')).toBeCloseTo(7.4)
+  expect(usageLeft(asked(Date.now() - 3 * 60 * MINUTE), 'opus')).toBeNull()
   const key = account({ kind: 'key', budget: 20, spent: 15, info: null })
   expect(usageLeft(key, 'opus')).toBe(25)
   expect(usageLeft({ ...key, spent: 30 }, 'opus')).toBe(0)

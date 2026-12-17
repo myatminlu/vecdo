@@ -10,7 +10,6 @@ import {
   type Effort,
   FAMILY_NAMES,
   type Family,
-  type FollowUp,
   isPaused,
   type LocalCi,
   loginChanged,
@@ -92,7 +91,7 @@ import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
 import { type Dialect, withoutShell } from './shell.ts'
 import type { Skills } from './skills.ts'
-import type { Store } from './store.ts'
+import type { Store, TurnBy } from './store.ts'
 import { Thoughts } from './thoughts.ts'
 import { sealPrivate } from './windows-helper.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
@@ -100,6 +99,11 @@ import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './wo
 export type Adapters = Record<Family, AgentAdapter>
 
 type Running = {
+  /** What an agent with this conversation missed before the turn, for the one that the user switches to. */
+  before: (session: Session | null) => string
+  /** The message that started the turn as its agent gets it, with where its files and folders are. */
+  words: string
+  attachments: TurnInput['attachments']
   run: AgentRun | null
   /** The run of the agent that works on the turn, which gets what the user writes meanwhile. Not a reviewer. */
   worker: AgentRun | null
@@ -402,13 +406,9 @@ export class Runner {
    * after a limit or a shutdown. `automation`: Vecdo sends the words of an automation at one of its times, after `note`,
    * which tells the agent about the run. A follow-up: Vecdo sends what an agent planned for this time, after `note`.
    * `task`: the agent of another task writes, as the user allowed, so it counts like the user but is not their words.
+   * `correction`: what the user wants instead of an answer of the Decider, in a message that Vecdo puts together.
    */
-  start(
-    params: Params<'turn.start'>,
-    by: 'user' | 'task' | 'decider' | 'vecdo' | 'automation' | FollowUp = 'user',
-    note = '',
-    news: News[] = [],
-  ): Turn {
+  start(params: Params<'turn.start'>, by: TurnBy = 'user', note = '', news: News[] = []): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
@@ -434,15 +434,15 @@ export class Runner {
         return folder ? [{ given, path: folder.path }] : []
       }),
     )
-    const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips, by === 'task') : null
+    const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips, by) : null
     if (added) return added
     const account = this.#mayWork(params)
     const { workspaceId } = this.#store.getChat(params.chatId)
     const { path: cwd } = this.#store.getWorkspace(workspaceId)
     const folders = this.#workspaces.folders(workspaceId)
+    const byUser = by === 'user' || by === 'task' || by === 'correction'
     // What a run of an automation may do counts for what Vecdo sends in its task, not for what the user writes there.
-    const automation =
-      by !== 'user' && by !== 'task' && task.automationId ? this.#store.findAutomation(task.automationId) : undefined
+    const automation = !byUser && task.automationId ? this.#store.findAutomation(task.automationId) : undefined
     const run = automation && this.#store.runOfChat(params.chatId)
     // What Vecdo goes on with after a follow-up, like after a limit, may do no more than the follow-up.
     const goesOn = by === 'vecdo' || by === 'decider' ? lastTurn && this.#store.followUpOf(lastTurn.id) : undefined
@@ -460,18 +460,19 @@ export class Runner {
       this.#store.findSession(params.chatId, account.family) ??
       this.#store.continued(params.chatId, account.family) ??
       null
-    const text =
-      this.#before(params.chatId, session) +
+    const before = this.#before(params.chatId)
+    const words =
       (by === 'automation' || typeof by === 'object' ? note : '') +
       askedAbout({ text: params.text, about: params.about ?? null }) +
       this.#mentions(params.text, cwd) +
       attachedFiles(files) +
       sharedFolders(shared)
+    const text = before(session) + words
 
     const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips)
     if (goesOn) this.#store.changeFollowUp(goesOn.id, { turnId: turn.id })
     this.#warnOfSecrets(turn, params.text)
-    if (by === 'user' || by === 'task') this.#decider?.heard(turn)
+    if (byUser) this.#decider?.heard(turn)
     // Only what the user sends is what a new conversation starts with, not what the Decider or Vecdo goes on with.
     if (by === 'user') this.#store.noteUse(account, params.model, params.effort ?? null)
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
@@ -500,14 +501,15 @@ export class Runner {
       permit: (command: string, folder?: string, about?: string | null, shell?: Dialect) =>
         this.#decisions.permit(turn, command, paths, folder, about, mode, shell),
     }
+    const attachments = files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))
     const running: Running = {
+      ...{ before, words, attachments },
       ...{ run: null, worker: null, messages: [], stoppedBy: null, next: null, makeWay: null },
       ...{ done: Promise.resolve(), check: null, toldChecking: '', declined: false },
     }
     this.#running.set(turn.id, running)
-    const attachments = files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))
     const turnInput: TurnInput = { ...input, account, session, text, attachments }
-    if (by === 'user') this.#title(turn, turnInput, 'started')
+    if (byUser) this.#title(turn, turnInput, 'started')
     running.done = this.#work(turn, running, turnInput)
       .catch((error) => {
         console.error(`Turn ${turn.id} could not be finished`, error)
@@ -541,10 +543,10 @@ export class Runner {
     files: Kept[],
     folders: SharedFolder[],
     chips: TextChip[],
-    byTask: boolean,
+    by: TurnBy,
   ): Turn | null {
     const running = this.#running.get(turnId)
-    const message = { id, text, about, attachments: files.map(meta), folders, chips, byTask }
+    const message = { id, text, about, attachments: files.map(meta), folders, chips, by }
     const turn = running && this.#store.addMessage(turnId, message)
     if (!running || !turn) return null
     this.#warnOfSecrets(turn, text)
@@ -602,26 +604,32 @@ export class Runner {
     })
   }
 
-  /** What happened since the agent was last here, to be said in front of the next message. */
-  #before(chatId: string, session: Session | null): string {
+  /**
+   * What happened since the agent with a conversation was last here, to be said in front of the next message. It knows
+   * how things are before that message, so that a switch to another agent meanwhile can ask for that one too.
+   */
+  #before(chatId: string): (session: Session | null) => string {
     const { lastTurn, workspaceId, continues } = this.#store.getChat(chatId)
     if (!lastTurn) {
       // The agent of a chat of a CLI still thinks it works in the folder of that chat.
-      return continues && session ? continuedHere(continues.path, this.#store.getWorkspace(workspaceId)) : ''
+      return (session) =>
+        continues && session ? continuedHere(continues.path, this.#store.getWorkspace(workspaceId)) : ''
     }
     const turns = this.#store.listTurns(workspaceId)
-    const known = turns.findIndex(({ id }) => id === session?.turnId)
-    const isBehind = turns.slice(known + 1).some((turn) => turn.chatId === chatId && !this.#isOf(session, turn))
-    const rules = session && this.#context.rulesChangedSince(workspaceId, turns[known]?.createdAt ?? 0)
     const events = this.#store.readTurn(lastTurn.id)
-    const end = this.#store.wasUndone(chatId) ? UNDONE : cutOff(isBehind ? 'The' : 'Your', lastTurn, events)
+    const undone = this.#store.wasUndone(chatId)
     const unread = unreadIn(events, (file) => this.#attachments.pathOf(file))
-    return (
-      (session && isBehind ? wentOnWithoutYou(known + 1) : '') +
-      end +
-      (unread.length > 0 ? notRead(unread) : '') +
-      (rules ? rulesChanged(rules) : '')
-    )
+    return (session) => {
+      const known = turns.findIndex(({ id }) => id === session?.turnId)
+      const isBehind = turns.slice(known + 1).some((turn) => turn.chatId === chatId && !this.#isOf(session, turn))
+      const rules = session && this.#context.rulesChangedSince(workspaceId, turns[known]?.createdAt ?? 0)
+      return (
+        (session && isBehind ? wentOnWithoutYou(known + 1) : '') +
+        (undone ? UNDONE : cutOff(isBehind ? 'The' : 'Your', lastTurn, events)) +
+        (unread.length > 0 ? notRead(unread) : '') +
+        (rules ? rulesChanged(rules) : '')
+      )
+    }
   }
 
   /** Whether the turn was done by the kind of agent that has this conversation. */
@@ -896,7 +904,7 @@ export class Runner {
       const account = this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? ready.account.id)
       const session = this.#store.findSession(turn.chatId, account.family) ?? null
       const meanwhile = { account, session, text: writtenMeanwhile(texts), attachments: [] }
-      end = await this.#agents(turn, running, { ...ready, ...meanwhile })
+      end = await this.#agents(turn, running, { ...this.#now(turn, ready), ...meanwhile })
     }
     // Nothing of an ended turn may still use a tool.
     if (input.hub) this.#hub.close(input.hub.token)
@@ -1674,6 +1682,7 @@ export class Runner {
   /** A run of checks and a review for a merge, outside of the work of a turn, which `signal` stops. */
   #runningFor(signal: AbortSignal): Running {
     const running: Running = {
+      ...{ before: () => '', words: '', attachments: [] },
       ...{ run: null, worker: null, messages: [], stoppedBy: null, next: null, makeWay: null },
       ...{ done: Promise.resolve(), check: null, toldChecking: '', declined: false },
     }
@@ -1884,7 +1893,7 @@ export class Runner {
       // A stop can come while nothing runs, like between the review and the fix: then nothing starts any more.
       if (running.stoppedBy) return running.stoppedBy
       if (running.next && takesMessages) {
-        input = this.#handOver(turn, input, running.next, worked)
+        input = this.#handOver(turn, running, input, running.next, worked)
         running.next = null
         // Who the user chose begins anew, also with what it may try at its own limit.
         tried.clear()
@@ -1966,7 +1975,13 @@ export class Runner {
    * The turn for who the user chose to go on with it. The same kind of agent has the conversation and goes on where it was.
    * Another kind gets what was asked, said and done in this turn, and the notes of the task for what was before.
    */
-  #handOver(turn: Turn, input: TurnInput, next: NonNullable<Running['next']>, worked: boolean): TurnInput {
+  #handOver(
+    turn: Turn,
+    running: Running,
+    input: TurnInput,
+    next: NonNullable<Running['next']>,
+    worked: boolean,
+  ): TurnInput {
     const { account, model, effort } = next
     const events = this.#store.readTurn(turn.id)
     this.#store.append(turn, {
@@ -1978,10 +1993,15 @@ export class Runner {
       return this.#again(turn, chosen, worked, 'the user chose another account or model for you, which you use now')
     const session = this.#store.findSession(turn.chatId, account.family) ?? null
     const begun = events.some(({ type }) => type === 'text.delta' || type === 'tool.started' || type === 'skill.used')
-    if (!begun) return { ...chosen, session }
-    const text = takenOver(this.#asked(turn), withoutSecrets(soFar(events)), events)
+    const { before, words, attachments, messages } = running
+    // What it missed since it was last here, unless that was earlier in this turn, when it was told already.
+    const missed = session?.turnId === turn.id ? '' : before(session)
+    if (!begun) return { ...chosen, session, attachments, text: missed + words }
+    // As the agent before it got them, with the files and folders. What that one has not taken in comes by itself.
+    const asked = [words, ...messages.filter(({ read }) => read).map(({ text }) => text)]
+    const text = missed + takenOver(asked.join('\n\nThen the user wrote:\n'), withoutSecrets(soFar(events)), events)
     // What it was about to be told, like the checks that fail.
-    return { ...chosen, session, text: worked ? text : `${text}\n\n${input.text}` }
+    return { ...chosen, session, attachments, text: worked ? text : `${text}\n\n${input.text}` }
   }
 
   /** The same turn once more. When nothing was done yet, the agent may not even have kept the message. */

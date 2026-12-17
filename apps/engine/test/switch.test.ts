@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AgentEvent } from '@vecdo/protocol'
+import type { AgentEvent, Params } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -8,7 +9,7 @@ import { startEngine } from '../src/engine.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
 
 /** Agents that run one command until the test lets it end, and then go on until they are stopped or told to finish. */
-async function setup() {
+async function setup(message: Partial<Params<'turn.start'>> = {}) {
   const inputs: TurnInput[] = []
   const command = { end: () => {}, hold: true }
   const adapter: AgentAdapter = {
@@ -46,10 +47,10 @@ async function setup() {
   const events = await collect(client, chat.id)
   const id = randomUUID()
   const start = { id, chatId: chat.id, accountId: work, model: 'echo', effort: 'low' as const }
-  await client.request('turn.start', { ...start, text: 'Build the login' })
+  await client.request('turn.start', { ...start, text: 'Build the login', ...message })
   await vi.waitFor(() => expect(events.map(({ event }) => event.type)).toContain('tool.started'))
   const turn = async () => (await client.request('chat.list', {})).find((one) => one.id === chat.id)?.lastTurn
-  return { client, inputs, command, work, codex, events, id, turn }
+  return { client, inputs, command, work, codex, events, id, chat, turn }
 }
 
 test('the user switches the model while the agent works, once the command that runs has ended', async () => {
@@ -99,4 +100,58 @@ test('a switch back changes nothing, and a paused account or an answer that has 
   await expect(
     client.request('turn.switch', { id, accountId: work, model: 'echo', effort: 'high' }),
   ).rejects.toMatchObject({ code: 'invalid' })
+})
+
+test('the agent that takes over gets the files and folders of the message too', async () => {
+  const folder = temporaryFolder()
+  const file = { id: randomUUID(), name: 'design.pdf', mediaType: 'application/pdf', data: 'JVBERi0=' }
+  const { client, inputs, command, codex, events, id } = await setup({ attachments: [file], folders: [folder] })
+  await client.request('turn.switch', { id, accountId: codex, model: 'echo', effort: null })
+  command.hold = false
+  command.end()
+  await ended(events)
+  const [first, second] = inputs
+  expect(second?.attachments).toEqual(first?.attachments)
+  expect(second?.attachments).toMatchObject([{ name: 'design.pdf' }])
+  expect(second?.text).toContain(`- design.pdf: ${first?.attachments[0]?.path}`)
+  expect(second?.text).toContain(`- ${realpathSync(folder)} (0 files)`)
+})
+
+test('an agent that was here before hears that others went on without it', async () => {
+  const { client, inputs, command, work, codex, events, id, chat } = await setup()
+  command.hold = false
+  command.end()
+  await client.request('turn.stop', { id })
+  await ended(events)
+  const say = async (accountId: string, text: string) => {
+    const next = { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', effort: null, text }
+    await client.request('turn.start', next)
+    return next.id
+  }
+  await say(codex, 'Now the logout')
+  await ended(events, 2)
+  command.hold = true
+  const third = await say(codex, 'And the tests')
+  await vi.waitFor(() => expect(events.filter(({ event }) => event.type === 'tool.started')).toHaveLength(2))
+  await client.request('turn.switch', { id: third, accountId: work, model: 'echo', effort: null })
+  command.hold = false
+  command.end()
+  await ended(events, 3)
+  const last = inputs.at(-1)
+  expect(last?.session).not.toBeNull()
+  expect(last?.text).toContain('Another agent has worked on this task after your last turn.')
+  expect(last?.text).toContain('from "## 1." on')
+  expect(last?.text).toContain('And the tests')
+})
+
+test('what the user wrote before the switch is answered by who they chose', async () => {
+  const { client, inputs, command, work, events, id, chat } = await setup()
+  const added = { id: randomUUID(), chatId: chat.id, accountId: work, model: 'echo', effort: 'low' as const }
+  await client.request('turn.start', { ...added, text: 'With a captcha' })
+  await client.request('turn.switch', { id, accountId: work, model: 'echo', effort: 'high' })
+  command.hold = false
+  command.end()
+  await ended(events)
+  expect(inputs.at(-1)?.text).toContain('With a captcha')
+  expect(inputs.map(({ effort }) => effort)).toEqual(['low', 'high', 'high'])
 })

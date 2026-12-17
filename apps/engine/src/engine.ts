@@ -328,7 +328,7 @@ export async function startEngine(
   // What the user wanted instead of an answer of the Decider: a message of theirs, which a running turn takes in.
   decider.useTell(({ chatId, accountId, model, effort }, text) => {
     try {
-      runner.start({ id: randomUUID(), chatId, accountId, model, effort, text })
+      runner.start({ id: randomUUID(), chatId, accountId, model, effort, text }, 'correction')
     } catch (error) {
       console.error(`What the user wanted could not reach ${chatId}`, error)
     }

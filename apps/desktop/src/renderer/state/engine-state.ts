@@ -380,7 +380,10 @@ export class EngineState {
     const now = Date.now()
     const old = ({ kind, info, checkedAt }: Account) =>
       kind === 'login' && now - Math.min(checkedAt ?? 0, info?.limitsAt ?? checkedAt ?? 0) > age
-    void this.checkLogins(this.#data.accounts.filter(old))
+    const logins = this.#data.accounts.filter(old)
+    if (logins.length === 0) return
+    // Drawn again also when nobody could say it, like without the internet: what is known gets too old to be shown.
+    void this.checkLogins(logins).then(() => this.#change((data) => ({ ...data })))
   }
 
   #change(update: (data: EngineData) => EngineData): void {

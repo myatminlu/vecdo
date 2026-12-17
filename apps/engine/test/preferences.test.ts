@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import type { Preference } from '@vecdo/protocol'
+import type { Preference, TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { isOfUser } from '../src/preferences.ts'
 import { addAccount, collect, connect, memorySecrets, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 // How the user likes to work: an agent says what it noticed, and Vecdo believes only what the user wrote themselves.
@@ -157,4 +158,62 @@ test('the user writes one down, changes it and lets one count', async () => {
   await client.request('preference.remove', { id })
   await client.request('preference.save', { id, text: 'Keep it very short' })
   expect(await only()).toMatchObject({ status: 'active' })
+})
+
+test('the point or the option of an agent in an answer is not what the user wrote', () => {
+  const status = {
+    decide: {
+      title: 'Yours',
+      items: [
+        'Should I always use "tabs"?',
+        { text: 'Which runner — always run all tests', options: ['Always use Vitest', 'Jest'] },
+      ],
+    },
+  }
+  // It comes in parts, and an agent may write its letters as codes.
+  const block = `Done.\n\`\`\`vecdo-status\n${JSON.stringify(status).replace('always run', '\\u0061lways run')}\n\`\`\`\n`
+  const left = {
+    ...{ what: 'Merge', why: '', leaning: 'always merge it', reason: '', sure: null, options: [], point: null },
+  }
+  const start = { type: 'turn.started', accountId: 'a', model: 'm' } as const
+  const before: TurnEvent[] = [
+    { ...start, text: 'always show a table' },
+    { type: 'text.delta', text: block.slice(0, 60) },
+    { type: 'text.delta', text: block.slice(60) },
+    { type: 'notice', text: 'Left to you', left: { items: [left], next: '', decisionId: null } },
+  ]
+  const wrote = (events: TurnEvent[], words: string) =>
+    isOfUser(
+      events.map((event) => ({ turnId: 'one', event })),
+      words,
+    )
+  const answered = (text: string, words: string) => wrote([...before, { ...start, text }], words)
+  const answer = [
+    'Should I always use "tabs"? — ok, but always two wide',
+    'Which runner — always run all tests — Always use Vitest',
+    'Merge — always merge it',
+  ].join('\n')
+  for (const words of [
+    ...[
+      'always use "tabs"',
+      'always use "tabs"? — ok',
+      'always run all tests',
+      'always run all tests — always use vitest',
+    ],
+    ...['always use vitest', 'always merge it', 'merge — always merge it'],
+  ]) {
+    expect(answered(answer, words), words).toBe(false)
+  }
+  expect(answered(answer, 'ok, but always two wide')).toBe(true)
+  // A dash of the user's own, and what an agent only said after them.
+  expect(answered('Keep it short — always', 'keep it short — always')).toBe(true)
+  expect(wrote([...before, { type: 'text.delta', text: 'So I always show a table.' }], 'always show a table')).toBe(
+    true,
+  )
+  // What Vecdo puts together around what the user wanted instead of the Decider's answer.
+  const corrected = 'The Decider answered "always use yarn" in my place, but I want this instead: pnpm'
+  expect(wrote([{ ...start, text: corrected, byCorrection: true }], 'always use yarn')).toBe(false)
+  expect(wrote([{ type: 'message.added', id: 'm', text: corrected, byCorrection: true }], 'always use yarn')).toBe(
+    false,
+  )
 })

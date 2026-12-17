@@ -1,12 +1,4 @@
-import {
-  type Account,
-  EFFORT_NAMES,
-  type Effort,
-  leftIsKnown,
-  type Project,
-  type ProjectBranch,
-  percentLeft,
-} from '@vecdo/protocol'
+import { type Account, EFFORT_NAMES, type Effort, leftNow, type Project, type ProjectBranch } from '@vecdo/protocol'
 import { recentProjects } from '../shell/plan.ts'
 
 // What the screen "New conversation" shows and starts, without React, so that tests can check it.
@@ -134,13 +126,14 @@ export function modelLabel(account: Account, model: string, effort: Effort | nul
 
 /**
  * What is left, in percent: of the plan of a login for the model, or of the monthly budget of an API key. `null` when it
- * is not known, like for a login that is not signed in.
+ * is not known, like for a login that is not signed in or that could not be asked for a while.
  */
-export function usageLeft(account: Account, model: string | null): number | null {
+export function usageLeft(account: Account, model: string | null, now = Date.now()): number | null {
   if (account.kind === 'key') {
     if (!account.budget) return null
     return Math.max(0, Math.min(100, ((account.budget - account.spent) / account.budget) * 100))
   }
-  if (!account.info?.signedIn || account.info.limits.length === 0 || !leftIsKnown(account, model)) return null
-  return percentLeft(account.info.limits, model)
+  if (!account.info?.signedIn || account.info.limits.length === 0) return null
+  const { left, sure } = leftNow(account, model, now)
+  return sure ? left : null
 }

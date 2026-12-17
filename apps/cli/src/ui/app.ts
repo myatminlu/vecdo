@@ -31,6 +31,7 @@ import {
   FAMILY_NAMES,
   type FileChange,
   LOW_LEFT,
+  leftNow,
   modelKey,
   type Project,
   type Turn,
@@ -55,8 +56,6 @@ import { focusIn, Reading } from '../reading.ts'
 import {
   createTask,
   defaultModel,
-  leftIsKnown,
-  leftOf,
   listTasks,
   ONLY_KEYS,
   projectAt,
@@ -369,8 +368,9 @@ class App {
       return isLow ? amber(text) : text
     }
     if (!account.info?.limits.length) return ''
-    if (!leftIsKnown(account, this.#model)) return 'not sure what is left'
-    const left = Math.round(leftOf(account, this.#model))
+    const known = leftNow(account, this.#model)
+    if (!known.sure || known.left === null) return 'not sure what is left'
+    const left = Math.round(known.left)
     return left <= LOW_LEFT ? amber(`${left}% left`) : `${left}% left`
   }
 

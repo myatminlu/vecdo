@@ -1,5 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { MOST_PREFERENCES, type Params, type Preference, RequestError, type Turn } from '@vecdo/protocol'
+import {
+  findStatus,
+  MOST_PREFERENCES,
+  type Params,
+  type Preference,
+  RequestError,
+  type Turn,
+  type TurnEvent,
+} from '@vecdo/protocol'
 import { withoutSecrets } from './masking.ts'
 import type { Store } from './store.ts'
 
@@ -65,9 +73,9 @@ export class Preferences {
     const words = plain(quote)
     if (words.length < 4 || words.length > 400)
       throw invalid('Quote the words of the user that show it, word for word.')
-    if (!this.#store.wordsOfUser(turn.chatId).some((message) => plain(typed(message)).includes(words))) {
+    if (!isOfUser(this.#store.saidIn(turn.chatId), words)) {
       throw invalid(
-        'The user did not write these words in this chat. Quote them word for word, and only what they wrote themselves: not what they pasted as a file, a page or another agent.',
+        'The user did not write these words in this chat. Quote them word for word, and only what they wrote themselves: not a point or an option of an agent that they answered, nor what comes from a file, a page or another agent.',
       )
     }
     const all = this.#store.listPreferences()
@@ -133,4 +141,68 @@ const clean = (text: string) => text.replace(/\s+/g, ' ').trim()
 const plain = (text: string) => clean(text.normalize('NFC')).toLowerCase()
 
 /** What of a message the user typed: not code, and not what it quotes from somewhere else. */
-const typed = (message: string) => message.replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/^\s*>.*$/gm, ' ')
+const typed = (message: string) => message.replace(/```[\s\S]*?(?:```|$)/g, CUT).replace(/^\s*>.*$/gm, CUT)
+
+/** In the place of what is not the user's, so that no quote goes over it. */
+const CUT = '\u0000'
+
+/**
+ * Whether the user wrote these words in the chat themselves. Not the Decider, Vecdo, an automation, a follow-up or the
+ * agent of another task in their place, and not what an agent had said before: an answer to a point of an agent names
+ * the point in front of the answer, like "Which runner? — Vitest", and an answer can be an option that the agent wrote.
+ */
+export function isOfUser(said: { turnId: string; event: TurnEvent }[], words: string): boolean {
+  /** What agents said so far, the text of each turn in one piece, since it comes in parts. */
+  const others = new Map<string, string>()
+  const heard = (key: string, text: string) => others.set(key, (others.get(key) ?? '') + text)
+  for (const [n, { turnId, event }] of said.entries()) {
+    if (event.type === 'text.delta') heard(turnId, event.text)
+    else if (event.type === 'notice') heard(`${n}`, [event.text, ...textsIn(event.left)].join('\n'))
+    else if (event.type === 'turn.started' || event.type === 'message.added') {
+      const started = event.type === 'turn.started' ? event : null
+      const instead = started?.byDecider || started?.byVecdo || started?.automationId || started?.followUp
+      if (instead || event.byTask || event.byCorrection) {
+        heard(`${n}`, event.text)
+        continue
+      }
+      // The names of files and folders go first, from the end, so that the places of the others stay.
+      const chips = [...(event.chips ?? [])].sort((a, b) => b.at - a.at)
+      const own = chips.reduce((text, { at, length }) => text.slice(0, at) + CUT + text.slice(at + length), event.text)
+      if (!plain(own).includes(words)) continue
+      const agents = [...others.values()].flatMap((text) => [text, ...pointsIn(text)]).map(plain)
+      const isTheirs = (text: string) => agents.some((one) => one.includes(text))
+      const lines = typed(own)
+        .split('\n')
+        .map((line) => withoutPoint(line, isTheirs))
+      if (
+        plain(lines.join('\n'))
+          .split(CUT)
+          .some((part) => part.includes(words)) &&
+        !isTheirs(words)
+      )
+        return true
+    }
+  }
+  return false
+}
+
+/** A line without the point of an agent that it answers, in front of " — ", the longest when there are more. */
+function withoutPoint(line: string, isTheirs: (text: string) => boolean): string {
+  for (let at = line.lastIndexOf(' — '); at > 0; at = line.lastIndexOf(' — ', at - 1)) {
+    const point = plain(line.slice(0, at).replaceAll(CUT, ' '))
+    if (point && isTheirs(point)) return CUT + line.slice(at + 3)
+  }
+  return line
+}
+
+/** What the status blocks of a text say, as clients read them. */
+function pointsIn(text: string): string[] {
+  const found = findStatus(text)
+  return found?.end ? [...textsIn(found.status), ...pointsIn(text.slice(found.end))] : []
+}
+
+/** Every text in a value, like the points and options of a status. */
+function textsIn(value: unknown): string[] {
+  if (typeof value === 'string') return [value]
+  return typeof value === 'object' && value !== null ? Object.values(value).flatMap(textsIn) : []
+}
