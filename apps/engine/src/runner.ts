@@ -7,6 +7,7 @@ import {
   type CiCommand,
   CONTINUE,
   dollars,
+  type Effort,
   FAMILY_NAMES,
   type Family,
   isPaused,
@@ -76,6 +77,7 @@ import {
   secretsNotice,
   sharedFolders,
   TITLE_INSTRUCTIONS,
+  takenOver,
   titleRequest,
   UNDONE,
   unreadIn,
@@ -84,6 +86,7 @@ import {
   writtenMeanwhile,
 } from './instructions.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
+import { soFar } from './reports.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
 import { type Dialect, withoutShell } from './shell.ts'
@@ -102,6 +105,10 @@ type Running = {
   /** What the user has written while the turn runs, oldest first. */
   messages: Message[]
   stoppedBy: 'user' | 'engine' | null
+  /** Who goes on with the turn, as the user chose while it worked, until it has switched. */
+  next: Pick<TurnInput, 'account' | 'model' | 'effort'> | null
+  /** Ends the run for `next` as soon as no step of it runs. */
+  makeWay: (() => void) | null
   done: Promise<void>
   /** Ends the check that runs now. */
   check: AbortController | null
@@ -427,19 +434,7 @@ export class Runner {
     )
     const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips) : null
     if (added) return added
-    const account = this.#store.startableAccount(params.accountId)
-    this.#ensureCliReady(account.family)
-    const changed = loginChanged(account)
-    if (changed) {
-      throw new RequestError(
-        'invalid',
-        `${account.label} is ${account.email}, but its CLI is signed in as ${changed} now, like after a sign-in in the terminal. Choose in Accounts: use ${changed} here, or keep ${account.email} in a folder of its own.`,
-      )
-    }
-    const known = account.info?.models.find((m) => m.id === params.model)
-    if (params.effort && known && !known.efforts.includes(params.effort)) {
-      throw new RequestError('invalid', `${known.name} has no effort "${params.effort}"`)
-    }
+    const account = this.#mayWork(params)
     const { workspaceId } = this.#store.getChat(params.chatId)
     const { path: cwd } = this.#store.getWorkspace(workspaceId)
     const folders = this.#workspaces.folders(workspaceId)
@@ -499,7 +494,7 @@ export class Runner {
         this.#decisions.permit(turn, command, paths, folder, about, mode, shell),
     }
     const running: Running = {
-      ...{ run: null, worker: null, messages: [], stoppedBy: null },
+      ...{ run: null, worker: null, messages: [], stoppedBy: null, next: null, makeWay: null },
       ...{ done: Promise.resolve(), check: null, toldChecking: '', declined: false },
     }
     this.#running.set(turn.id, running)
@@ -624,6 +619,39 @@ export class Runner {
   /** Whether the turn was done by the kind of agent that has this conversation. */
   #isOf(session: Session | null, { accountId }: Turn): boolean {
     return session?.account.family === this.#store.getAccount(accountId).family
+  }
+
+  /** The account that is to work, when it can: one that is not paused, with its CLI and its own login, and the effort. */
+  #mayWork(params: { accountId: string; model: string; effort?: Effort | null }): Account {
+    const account = this.#store.startableAccount(params.accountId)
+    this.#ensureCliReady(account.family)
+    const changed = loginChanged(account)
+    if (changed) {
+      throw new RequestError(
+        'invalid',
+        `${account.label} is ${account.email}, but its CLI is signed in as ${changed} now, like after a sign-in in the terminal. Choose in Accounts: use ${changed} here, or keep ${account.email} in a folder of its own.`,
+      )
+    }
+    const known = account.info?.models.find((m) => m.id === params.model)
+    if (params.effort && known && !known.efforts.includes(params.effort)) {
+      throw new RequestError('invalid', `${known.name} has no effort "${params.effort}"`)
+    }
+    return account
+  }
+
+  /** Goes on with another account, model or effort while the turn runs, see `turn.switch`. */
+  switch({ id, accountId, model, effort }: Params<'turn.switch'>): Turn {
+    const turn = this.#store.findTurn(id)
+    if (!turn) throw new RequestError('not_found', `No turn ${id}`)
+    const running = this.#running.get(id)
+    if (!running || running.stoppedBy)
+      throw new RequestError('invalid', 'The agent has ended its answer. The next message goes to what you chose.')
+    const account = this.#mayWork({ accountId, model, effort })
+    this.#store.noteUse(account, model, effort)
+    const same = turn.accountId === accountId && turn.model === model && (turn.effort ?? null) === effort
+    running.next = same ? null : { account, model, effort }
+    running.makeWay?.()
+    return turn
   }
 
   async stop(turnId: string, by: 'user' | 'engine'): Promise<Turn> {
@@ -1024,7 +1052,7 @@ export class Runner {
       const account = this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? input.account.id)
       const session = this.#store.findSession(turn.chatId, account.family) ?? null
       const fix = { account, session, text: checksFailed(failed, words), attachments: [] }
-      const end = await this.#agents(turn, running, { ...input, ...fix })
+      const end = await this.#agents(turn, running, { ...this.#now(turn, input), ...fix })
       if (typeof end === 'string' || end.type !== 'turn.finished') return end
       words = ''
     }
@@ -1082,7 +1110,7 @@ export class Runner {
     }
     // Without a reviewer the agent that works now reviews: at a limit, another account of it may have taken over.
     const reviewerNow = () => (reviewer ? this.#store.getAccount(reviewer.accountId) : this.#worker(turn, input))
-    const model = reviewer?.model ?? input.model
+    const model = reviewer?.model ?? this.#now(turn, input).model
     const request = async () => {
       const shown: ReviewedChange[] = []
       const checking: string[] = []
@@ -1128,7 +1156,7 @@ export class Runner {
       const fixer = this.#worker(turn, input)
       const session = this.#store.findSession(turn.chatId, fixer.family) ?? null
       const fix = { account: fixer, session, text: reviewFound(left, round > 1), attachments: [] }
-      let end = await this.#agents(turn, running, { ...input, ...fix })
+      let end = await this.#agents(turn, running, { ...this.#now(turn, input), ...fix })
       // Stopped while it fixed, also when the agent still ended its answer: nothing more is checked or reviewed.
       if (running.stoppedBy) return running.stoppedBy
       if (typeof end === 'string' || end.type !== 'turn.finished') return end
@@ -1185,7 +1213,7 @@ export class Runner {
     const teller = this.#worker(turn, input)
     const session = this.#store.findSession(turn.chatId, teller.family) ?? null
     const tell: TurnInput = {
-      ...input,
+      ...this.#now(turn, input),
       ...{ account: teller, session, text: reviewLeft(left), attachments: [] },
       ...{ readOnly: true, writable: [], unguarded: false, hub: null, direct: [] },
       ask: async () => NO_QUESTIONS,
@@ -1218,6 +1246,12 @@ export class Runner {
       } else if (now !== before) return true
     }
     return false
+  }
+
+  /** The input of a turn with who works on it now: the user may have switched it, also to another model. */
+  #now(turn: Turn, input: TurnInput): TurnInput {
+    const { model, effort } = this.#store.findTurn(turn.id) ?? input
+    return { ...input, account: this.#worker(turn, input), model, effort: effort ?? null }
   }
 
   /** The account that works on the turn now: at a limit, another one of the same agent may have taken over. */
@@ -1632,7 +1666,7 @@ export class Runner {
   /** A run of checks and a review for a merge, outside of the work of a turn, which `signal` stops. */
   #runningFor(signal: AbortSignal): Running {
     const running: Running = {
-      ...{ run: null, worker: null, messages: [], stoppedBy: null },
+      ...{ run: null, worker: null, messages: [], stoppedBy: null, next: null, makeWay: null },
       ...{ done: Promise.resolve(), check: null, toldChecking: '', declined: false },
     }
     const stop = () => {
@@ -1841,12 +1875,22 @@ export class Runner {
     for (;;) {
       // A stop can come while nothing runs, like between the review and the fix: then nothing starts any more.
       if (running.stoppedBy) return running.stoppedBy
+      if (running.next && takesMessages) {
+        input = this.#handOver(turn, input, running.next, worked)
+        running.next = null
+        // Who the user chose begins anew, also with what it may try at its own limit.
+        tried.clear()
+        limit = undefined
+        worked = false
+      }
       const { account } = input
       tried.add(account.id)
       const { end, hung, ...attempt } = await this.#attempt(turn, running, input, takesMessages)
       worked ||= attempt.worked
       // A stopped agent often reports a failure. The stop is the real reason.
       if (running.stoppedBy) return end.type === 'turn.finished' ? end : running.stoppedBy
+      // It was stopped for the one that the user chose, or could not go on before that.
+      if (running.next && takesMessages && end.type !== 'turn.finished') continue
 
       // A key spends only as much as the user has allowed for this task, and asks at the cap.
       if (attempt.capped) {
@@ -1910,6 +1954,28 @@ export class Runner {
     }
   }
 
+  /**
+   * The turn for who the user chose to go on with it. The same kind of agent has the conversation and goes on where it was.
+   * Another kind gets what was asked, said and done in this turn, and the notes of the task for what was before.
+   */
+  #handOver(turn: Turn, input: TurnInput, next: NonNullable<Running['next']>, worked: boolean): TurnInput {
+    const { account, model, effort } = next
+    const events = this.#store.readTurn(turn.id)
+    this.#store.append(turn, {
+      ...{ type: 'account.switched', from: input.account.id, to: account.id, by: 'user' },
+      ...{ model, effort },
+    })
+    const chosen = { ...input, ...next }
+    if (account.family === input.account.family)
+      return this.#again(turn, chosen, worked, 'the user chose another account or model for you, which you use now')
+    const session = this.#store.findSession(turn.chatId, account.family) ?? null
+    const begun = events.some(({ type }) => type === 'text.delta' || type === 'tool.started' || type === 'skill.used')
+    if (!begun) return { ...chosen, session }
+    const text = takenOver(this.#asked(turn), withoutSecrets(soFar(events)), events)
+    // What it was about to be told, like the checks that fail.
+    return { ...chosen, session, text: worked ? text : `${text}\n\n${input.text}` }
+  }
+
   /** The same turn once more. When nothing was done yet, the agent may not even have kept the message. */
   #again(turn: Turn, input: TurnInput, worked: boolean, why: string): TurnInput {
     const session = this.#store.findSession(turn.chatId, input.account.family) ?? null
@@ -1945,6 +2011,11 @@ export class Runner {
     // What the chat says once a command has run well, like data of a database here that it deletes without a question:
     // never before, as the review of #167 asked, so that a command that fails, or that the guard blocks, claims nothing.
     const told = new Told((text) => this.#store.append(turn, { type: 'notice', text }))
+    /** The steps that run now, of every kind, which a switch of the user lets end. */
+    const steps = new Set<string>()
+    running.makeWay = () => {
+      if (running.next && takesMessages && busy.size === 0 && steps.size === 0) running.run?.stop()
+    }
     const thoughts = new Thoughts((text) => this.#store.append(turn, { type: 'thinking', text }))
     /** Commands take as long as they take, and so do answers of the user. */
     const wait = async <T>(work: Promise<T>): Promise<T> => {
@@ -1997,6 +2068,8 @@ export class Runner {
         }
         if (event.type === 'tool.started' && (event.kind === 'command' || event.kind === 'other')) busy.add(event.id)
         if (event.type === 'tool.finished') busy.delete(event.id)
+        if (event.type === 'tool.started') steps.add(event.id)
+        if (event.type === 'tool.finished') steps.delete(event.id)
         if (event.type === 'tool.started' && event.kind === 'command') told.started(event.id, event.title)
         // An agent that waits for its jobs in the background is quiet until one ends, which may take hours.
         if (event.type === 'jobs') {
@@ -2007,6 +2080,7 @@ export class Runner {
           worked = true
         this.#store.append(turn, event)
         if (event.type === 'tool.finished') told.finished(event.id, event.ok)
+        running.makeWay()
         // An answer that ended while its jobs still run hands over now, not when they end, which may be hours later.
         if (event.type === 'jobs' && event.waiting && event.jobs.length > 0)
           handedUntil = await this.#delivery.note(turn, handedUntil)
@@ -2026,6 +2100,7 @@ export class Runner {
     told.rest()
     running.run = null
     running.worker = null
+    running.makeWay = null
     // The next run gets what this one did not take in.
     for (const message of running.messages) message.given &&= message.read
     // What the answer hands over shows with it, before the checks and the review, which may take long.

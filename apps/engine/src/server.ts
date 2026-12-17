@@ -300,6 +300,7 @@ class Connection implements Viewer {
       'attachment.read': ({ id }) => attachments.read(id),
       'folder.describe': ({ path }) => runner.describeFolder(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
+      'turn.switch': (params) => runner.switch(params),
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),
       'context.write': (params) => context.write(params),

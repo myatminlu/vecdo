@@ -571,11 +571,21 @@ export class TaskTools {
     const other = isPaused(own) ? loginsByLeft(this.#store.listAccounts(), own.family, caller.turn.model)[0] : undefined
     const account = asked.account ? this.#account(asked.account) : (other ?? own)
     const models = account.info?.models ?? []
+    // What the user set for tasks that are split off counts before the model of this one, while the account offers it.
+    const preset = asked.model ? undefined : this.#store.getSettings().splitDefaults[account.family]
+    const split = preset && models.some(({ id }) => id === preset.model) ? preset : undefined
     const model =
       asked.model ||
+      split?.model ||
       (account.family === own.family ? caller.turn.model : (models.find((m) => m.isDefault) ?? models[0])?.id)
     if (!model) throw new Refused(`The models of ${account.label} are not known yet. Name one with "model".`)
-    const effort = asked.effort ? parseEffort(asked.effort) : account.id === own.id ? caller.turn.effort : null
+    const effort = asked.effort
+      ? parseEffort(asked.effort)
+      : split
+        ? split.effort
+        : account.id === own.id
+          ? caller.turn.effort
+          : null
     this.#store.startableAccount(account.id)
     const known = models.find((m) => m.id === model)
     if (effort && known && !known.efforts.includes(effort)) throw new Refused(`${known.name} has no effort "${effort}"`)
@@ -606,13 +616,27 @@ export class TaskTools {
     const message = said + this.#handed(caller, artifacts)
     const turn = chat.lastTurn
     const own = this.#store.findTurn(caller.turn.id) ?? caller.turn
-    const accountId = turn?.accountId ?? own.accountId
-    await this.#allow(caller, `Send a message to the task "${workspace.name}"`, message)
-    const params = { id: randomUUID(), chatId: chat.id, accountId, model: turn?.model ?? own.model, text: message }
-    const started = this.#runner.start({ ...params, effort: turn?.effort ?? own.effort })
+    const last = turn ?? own
+    // A task whose account is used up or paused goes on with who works here now, which the question says.
+    const from = this.#store.getAccount(last.accountId)
+    const here = this.#store.getAccount(own.accountId)
+    const works = turn?.status === 'running' || !this.#cannotWork(from, last.model)
+    const moves = !works && here.id !== from.id && here.kind === 'login' && !this.#cannotWork(here, own.model)
+    const by = moves ? own : last
+    const why = moves ? ` with ${here.label}, because ${from.label} has nothing left or is paused` : ''
+    await this.#allow(caller, `Send a message to the task "${workspace.name}"${why}`, message)
+    const params = { id: randomUUID(), chatId: chat.id, accountId: by.accountId, model: by.model, text: message }
+    const started = this.#runner.start({ ...params, effort: by.effort })
     return started.id === turn?.id
       ? `Sent. "${workspace.name}" works now and takes it in at its next step.`
       : `Sent. "${workspace.name}" works on it now.`
+  }
+
+  /** Whether an account starts nothing now: it was removed or paused, or its limits are known to be used up. */
+  #cannotWork(account: Account, model: string): boolean {
+    if (account.removedAt !== null || isPaused(account)) return true
+    const { left, sure } = leftNow(account, model)
+    return account.kind === 'login' && sure && left === 0
   }
 
   async #stop(caller: Caller, { workspace, chat }: Task): Promise<string> {

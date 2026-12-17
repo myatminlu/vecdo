@@ -223,6 +223,7 @@ export class Store {
       modelOrder: [],
       menuModels: [],
       defaults: {},
+      splitDefaults: {},
       decider: DECIDER_DEFAULTS,
     }
     const stored = Object.fromEntries(changed.map((row) => [row.key, row.value]))
@@ -1276,7 +1277,12 @@ export class Store {
         tx.update(decisions).set({ status: 'dropped' }).where(open).run()
       }
       if (event.type === 'account.switched') {
-        tx.update(turns).set({ accountId: event.to }).where(eq(turns.id, turn.id)).run()
+        // With another model only when the user chose one. At a limit the model stays.
+        const { model, effort } = event
+        tx.update(turns)
+          .set({ accountId: event.to, ...(model ? { model, effort: effort ?? null } : {}) })
+          .where(eq(turns.id, turn.id))
+          .run()
       }
       // Another one than at the beginning, when the turn was switched at a limit.
       const current = () =>

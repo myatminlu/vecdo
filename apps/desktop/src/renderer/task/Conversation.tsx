@@ -3,6 +3,7 @@ import {
   type ArtifactKind,
   type Attachment,
   type DeciderRun,
+  EFFORT_NAMES,
   type Job,
   type News,
   problemsIn,
@@ -40,6 +41,7 @@ import { MergeCard } from '../decider/MergeCard.tsx'
 import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
+import { modelName } from '../new-conversation/plan.ts'
 import type { TaskFile } from '../panel/files.ts'
 import type { PageTab } from '../panel/pages.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
@@ -448,6 +450,17 @@ export function Conversation({
               if (note.kind === 'switched') {
                 const from = nameOf(note.from)
                 const to = nameOf(note.to)
+                if (note.byUser) {
+                  const { model, effort } = note.byUser
+                  const name = to.account ? modelName(to.account, model) : model
+                  const how = [name, effort && EFFORT_NAMES[effort].toLowerCase()].filter(Boolean).join(', ')
+                  const same = from.account && to.account && from.account.family === to.account.family
+                  return (
+                    <Note key={block.key} account={to.account}>
+                      {`You switched to ${to.name} · ${how} at ${timeOfDay(note.at)}.${same ? '' : ' It goes on from what was asked, said and done so far.'}`}
+                    </Note>
+                  )
+                }
                 return (
                   <Note key={block.key} account={to.account}>
                     {`${from.name} reached its limit at ${timeOfDay(note.at)}. Continued on ${to.name} with the full history.`}

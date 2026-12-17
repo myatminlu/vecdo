@@ -4,6 +4,7 @@ import {
   type Attachment,
   type ChatEvent,
   type DeciderMerge,
+  type Effort,
   findStatus,
   forUser,
   goesOnAt,
@@ -186,7 +187,7 @@ export type Block =
       type: 'note'
       key: string
       note:
-        | { kind: 'switched'; from: string; to: string; at: number }
+        | { kind: 'switched'; from: string; to: string; at: number; byUser?: { model: string; effort: Effort | null } }
         | { kind: 'notice'; text: string }
         | { kind: 'failed'; reason: string; message: string; ms?: number }
         | { kind: 'stopped'; by: 'user' | 'engine'; ms?: number }
@@ -408,7 +409,10 @@ export function transcript(events: ChatEvent[]): Block[] {
         })
         break
       case 'account.switched':
-        note(key, { kind: 'switched', from: event.from, to: event.to, at })
+        note(key, {
+          ...{ kind: 'switched', from: event.from, to: event.to, at },
+          ...(event.by === 'user' ? { byUser: { model: event.model ?? '', effort: event.effort ?? null } } : {}),
+        })
         break
       case 'notice':
         if (forUser(event)) {

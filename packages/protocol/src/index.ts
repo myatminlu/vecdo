@@ -348,8 +348,16 @@ export const TurnEvent = z.discriminatedUnion('type', [
   }),
   // "engine" means the engine was shut down or crashed while the turn was running.
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
-  // The first account reached its limit, the second one goes on with the same turn.
-  z.object({ type: z.literal('account.switched'), from: Id, to: Id }),
+  // The first account reached its limit, the second one goes on with the same turn. `by`: the user switched it while it
+  // worked, also to another model of the same account or to another agent, with `model` and `effort` from then on.
+  z.object({
+    type: z.literal('account.switched'),
+    from: Id,
+    to: Id,
+    by: z.literal('user').optional(),
+    model: z.string().optional(),
+    effort: Effort.nullable().optional(),
+  }),
   // A limit stopped the turn. Vecdo goes on with the same login when it resets, at `until`, or when it has checked
   // again without a time.
   z.object({ type: z.literal('turn.waits'), accountId: Id, until: z.int().nullable() }),
@@ -1276,6 +1284,11 @@ export const Settings = z.object({
   menuModels: z.array(z.string().min(1).max(200)).max(MENU_MODELS),
   /** "Model for new tasks" of each agent. Without one, the default model of the CLI. */
   defaults: z.partialRecord(Family, z.object({ model: z.string().min(1).max(200), effort: Effort.nullable() })),
+  /**
+   * The model and effort of the tasks that an agent splits off from its own, for each agent. Without one, those of the
+   * task that splits them off.
+   */
+  splitDefaults: z.partialRecord(Family, z.object({ model: z.string().min(1).max(200), effort: Effort.nullable() })),
   decider: DeciderSettings,
 })
 export type Settings = z.infer<typeof Settings>
@@ -2695,6 +2708,14 @@ export const methods = {
     result: z.object({ name: z.string(), mediaType: z.string(), data: z.string(), path: z.string().optional() }),
   },
   'turn.stop': { params: z.object({ id: Id }), result: Turn },
+  /**
+   * Goes on with another account, model or effort while the turn runs: once the step that runs is done, so that no command
+   * is cut off. Another agent does not have the conversation, and gets what was asked, said and done so far.
+   */
+  'turn.switch': {
+    params: z.object({ id: Id, accountId: Id, model: z.string().min(1), effort: Effort.nullable() }),
+    result: Turn,
+  },
   /** Puts the branch and the files of the workspace back to what they were before the turn. */
   'turn.undo': { params: z.object({ id: Id }), result: Turn },
   /** The files of a project or a task. Without both, those that count for all projects. */

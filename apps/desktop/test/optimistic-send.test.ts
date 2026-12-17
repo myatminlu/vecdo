@@ -70,7 +70,7 @@ const claude: Account = {
 const settings: Settings = {
   ...{ skillsOff: [], reviewer: null, cliPaths: {}, cliAutoUpdate: true, cliSetupDone: true },
   ...{ askBefore: { push: true, publish: true, branch: false }, answerAfter: null },
-  ...{ lastUsed: {}, defaults: {}, autoSwitch: false, modelOrder: [], menuModels: [] },
+  ...{ lastUsed: {}, defaults: {}, splitDefaults: {}, autoSwitch: false, modelOrder: [], menuModels: [] },
   ...{ review: true, goOnAtReset: false, goOnAfterRestart: true, keepAwake: false, decider: DECIDER_DEFAULTS },
 }
 

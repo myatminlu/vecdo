@@ -625,7 +625,8 @@ export class Transcript {
         )
         break
       case 'account.switched':
-        this.#line(warn(`${this.#name(event.from)} reached its limit. ${this.#name(event.to)} goes on.\n`))
+        if (event.by === 'user') this.#line(dim(`You switched to ${this.#name(event.to)}, ${event.model}.\n`))
+        else this.#line(warn(`${this.#name(event.from)} reached its limit. ${this.#name(event.to)} goes on.\n`))
         break
       case 'decision.asked':
         this.#line(warn('\nWaiting for you'))

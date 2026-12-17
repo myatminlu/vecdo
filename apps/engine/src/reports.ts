@@ -92,6 +92,12 @@ const said = ({ text, about }: Pick<Turn, 'text' | 'about'>) => (about ? `(About
 export const addedIn = (events: TurnEvent[]) =>
   events.flatMap((event) => (event.type === 'message.added' ? [said({ ...event, about: event.about ?? null })] : []))
 
+/** What an agent said and did in a turn so far, for the one that takes it over. When it is long, its beginning is left out. */
+export function soFar(events: TurnEvent[], space = 24_000): string {
+  const text = saidIn(events).join('\n\n')
+  return text.length > space ? `…${text.slice(-space)}` : text
+}
+
 /** The words of the agent, what it did, and what it asked. */
 function saidIn(events: TurnEvent[]): string[] {
   const parts: { kind: string; text: string }[] = []

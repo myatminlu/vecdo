@@ -118,6 +118,48 @@ test('an agent reads the projects, tasks and accounts without asking', async () 
   expect(await client.request('decision.list', {})).toEqual([])
 })
 
+test('what an agent splits off takes the model of the settings, unless the agent names one', async () => {
+  const { client, task } = await setup()
+  await client.request('settings.set', { splitDefaults: { echo: { model: 'echo', effort: 'low' } } })
+  const here = await task('Planning')
+  await here.say(tool('new_task', { task: 'work 2', name: 'Preset' }), PERMISSION.once)
+  await here.say(tool('new_task', { task: 'work 2', name: 'Named', model: 'echo' }), PERMISSION.once)
+  // A model that the account does not offer any more is left out, instead of failing.
+  await client.request('settings.set', { splitDefaults: { echo: { model: 'gone', effort: 'low' } } })
+  await here.say(tool('new_task', { task: 'work 2', name: 'Gone' }), PERMISSION.once)
+  const chats = await client.request('chat.list', {})
+  const of = (title: string) => {
+    const turn = chats.find((chat) => chat.title === title)?.lastTurn
+    return [turn?.model, turn?.effort]
+  }
+  expect([of('Preset'), of('Named'), of('Gone')]).toEqual([
+    ['echo', 'low'],
+    ['echo', null],
+    ['echo', null],
+  ])
+})
+
+test('a message to a task whose account is paused goes on with the account at work here, and the question says so', async () => {
+  const { client, task } = await setup()
+  const spare = await addAccount(client, 'claude', 'Echo Spare')
+  await client.request('account.check', { id: spare })
+  const busy = await task('Busy')
+  const start = { id: randomUUID(), chatId: busy.chat.id, accountId: spare, model: 'echo', text: 'Build it' }
+  await client.request('turn.start', start)
+  await ended(busy.events)
+  await client.request('account.pause', { id: spare, pause: { from: 0, until: null } })
+  const here = await task('Boss')
+  await here.say(tool('message_task', { task: 'Busy', message: 'Go on' }), PERMISSION.once)
+  const [asked] = await client.request('decision.list', { status: 'answered' })
+  expect(asked?.title).toBe(
+    'Send a message to the task "Busy" with Echo Work, because Echo Spare has nothing left or is paused',
+  )
+  await ended(busy.events, 2)
+  const chat = (await client.request('chat.list', {})).find(({ id }) => id === busy.chat.id)
+  expect(chat?.lastTurn).toMatchObject({ text: 'Go on', status: 'finished' })
+  expect(chat?.lastTurn?.accountId).not.toBe(spare)
+})
+
 test('an agent starts a new task after the user says yes, with the account and model it names in the question', async () => {
   const { client, accountId, task } = await setup()
   const here = await task('Planning')
