@@ -233,9 +233,13 @@ export function dayStart(value: string, now = Date.now()): number | null {
 export function checkedText(accounts: Account[], now = Date.now()): string {
   const logins = accounts.filter((account) => account.kind === 'login' && account.info?.signedIn)
   if (logins.length === 0) return ''
-  const unsure = logins.filter((account) => !leftNow(account, modelOf(account), now).sure)
+  // Also one whose last check brought no limits, while those of before are still good enough to show.
+  const unsaid = ({ info, checkedAt }: Account) => (checkedAt ?? 0) - (info?.limitsAt ?? checkedAt ?? 0) > 5_000
+  const unsure = logins.filter((account) => unsaid(account) || !leftNow(account, modelOf(account), now).sure)
   if (unsure.length > 0)
-    return unsure.length === 1 ? `${unsure[0]?.label} could not be checked` : `${unsure.length} could not be checked`
-  const oldest = Math.min(...logins.map(({ checkedAt }) => checkedAt ?? 0))
+    return unsure.length === 1
+      ? `${unsure[0]?.label} could not be checked`
+      : `${unsure.length} accounts could not be checked`
+  const oldest = Math.min(...logins.map(({ info, checkedAt }) => info?.limitsAt ?? checkedAt ?? 0))
   return now - oldest < 60_000 ? 'Checked just now' : `Checked ${ago(oldest, now)} ago`
 }

@@ -35,6 +35,16 @@ export interface ToolStep {
   ok: boolean | null
 }
 
+/** What the agent thought at one time, as its CLI sums it up. */
+export interface Thought {
+  key: string
+  text: string
+  /** How long it thought, `null` while it still does. */
+  ms: number | null
+  /** How many tools of the activity came before it. */
+  after: number
+}
+
 export interface CheckStep {
   name: string
   command: string
@@ -101,7 +111,15 @@ export type Block =
       handedOver?: HandedOver
     }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
-  | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
+  | {
+      type: 'activity'
+      key: string
+      tools: ToolStep[]
+      checks: CheckStep[]
+      review: ReviewStep | null
+      /** What it thought between its steps. */
+      thoughts?: Thought[]
+    }
   /**
    * A skill that the agent used, on a line of its own where it first used it in an answer, with each use in that answer
    * and whether it worked, `null` while it runs.
@@ -238,6 +256,10 @@ export function transcript(events: ChatEvent[]): Block[] {
     unanswered('turn')
   }
 
+  /** The thought that goes on now, and since when: what came before it. */
+  let thinking: { thought: Thought; since: number } | null = null
+  let before = 0
+
   /** Where each turn ended, by its id: a question of it that was not answered by then is no longer asked. */
   const endedAt = new Map<string, number>()
   for (const { chatId, seq, at, turnId, event } of events) {
@@ -246,6 +268,12 @@ export function transcript(events: ChatEvent[]): Block[] {
     const key = String(seq)
     work.add({ at, event })
     reviews.add(event)
+    if (event.type !== 'thinking') {
+      if (thinking) thinking.thought.ms = Math.max(0, at - thinking.since)
+      thinking = null
+    }
+    const since = before
+    before = at
     switch (event.type) {
       case 'turn.started':
         said = null
@@ -301,6 +329,17 @@ export function transcript(events: ChatEvent[]): Block[] {
           said = { type: 'text', key, text: event.text }
           blocks.push(said)
         }
+        break
+      }
+      case 'thinking': {
+        if (thinking) {
+          thinking.thought.text += `\n\n${event.text}`
+          break
+        }
+        const block = activity(key)
+        const thought: Thought = { key, text: event.text, ms: null, after: block.tools.length }
+        block.thoughts = [...(block.thoughts ?? []), thought]
+        thinking = { thought, since }
         break
       }
       case 'tool.started':
@@ -637,7 +676,7 @@ export function list(parts: string[]): string {
  * of the account that reviews.
  */
 export function activityLine(
-  { tools, checks, review }: Extract<Block, { type: 'activity' }>,
+  { tools, checks, review, thoughts = [] }: Extract<Block, { type: 'activity' }>,
   name: (accountId: string) => string,
 ): string {
   const parts = ORDER.flatMap((kind) => {
@@ -645,7 +684,10 @@ export function activityLine(
     return count ? [TOOL_WORDS[kind](count)] : []
   })
   const failed = tools.filter((tool) => tool.ok === false).length
-  const sentences = [list(parts) + (failed ? ` (${failed} failed)` : '')]
+  const thought = thoughts.reduce((sum, { ms }) => sum + (ms ?? 0), 0)
+  const thinks = thoughts.length > 0 ? `thought ${workedFor(thought)}` : ''
+  const did = list(parts) + (failed ? ` (${failed} failed)` : '')
+  const sentences = [[thinks, did].filter(Boolean).join(', ')]
   if (checks.length) {
     const names = list(checks.map((check) => check.name))
     const done = checks.every((check) => check.ok !== null)
@@ -706,7 +748,33 @@ export function doingLine(block: Extract<Block, { type: 'activity' }>, name: (ac
   if (check) return `Checking ${check.name}`
   if (block.review?.ok === null && !block.review.unfinished)
     return `${name(block.review.accountId)} ${block.review.fixes ? 'checks the fixes' : 'reviews the changes'}`
+  // Between two steps it thinks, and the thought itself shows under the line.
+  if (block.thoughts?.length && !block.checks.length && !block.review) return 'Thinking'
   return activityLine(block, name)
+}
+
+/** A thought as plain words: the CLIs write its title in bold. */
+export const thoughtText = (text: string) => text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`\n]+)`/g, '$1')
+
+/** What the agent thinks now, or thought last before the step that runs: the last paragraph. `null` when it says none. */
+export function currentThought(blocks: Block[]): string | null {
+  const last = blocks.at(-1)
+  const thought = last?.type === 'activity' ? last.thoughts?.at(-1) : undefined
+  return thought ? (thoughtText(thought.text).split('\n\n').at(-1)?.trim() ?? null) : null
+}
+
+/** The steps of an activity in the order they happened, with what it thought between them. */
+export function stepsOf({
+  tools,
+  thoughts = [],
+}: Extract<Block, { type: 'activity' }>): ({ thought: Thought } | { tool: ToolStep })[] {
+  return [
+    ...tools.flatMap((tool, n) => [
+      ...thoughts.filter(({ after }) => after === n).map((thought) => ({ thought })),
+      { tool },
+    ]),
+    ...thoughts.filter(({ after }) => after >= tools.length).map((thought) => ({ thought })),
+  ]
 }
 
 /** What a step of an activity was, for its list when it is opened. */

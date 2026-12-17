@@ -19,12 +19,14 @@ import {
   activityLine,
   answerWords,
   type Block,
+  currentThought,
   doingLine,
   elapsed,
   jobsOf,
   list,
   sentAt,
   skillLine,
+  stepsOf,
   timesOf,
   transcript,
   withAnswersTogether,
@@ -1127,4 +1129,34 @@ test('a skill that the agent used is a quiet line of its own, outside the tools,
   })
   // While it runs.
   expect(next && skillLine(next, skills).text).toBe('Activating the skill code-review')
+})
+
+test('what an agent thinks folds into the line of its steps, in their order, and the last of it shows as now', () => {
+  const start: TurnEvent = { type: 'turn.started', accountId: work, model: 'opus', effort: 'high', text: 'Fix it' }
+  const first: TurnEvent = { type: 'thinking', text: '**Reading the login**\n\nThe check may come too late.' }
+  const now = transcript(events(start, first, { type: 'thinking', text: 'So I look at `login.ts` first.' }))
+  expect(currentThought(now)).toBe('So I look at login.ts first.')
+  expect(doingLine(now.at(-1) as Extract<Block, { type: 'activity' }>, nameOf)).toBe('Thinking')
+  const done = transcript(
+    events(
+      start,
+      first,
+      { type: 'tool.started', id: 't1', kind: 'command', title: 'cat login.ts' },
+      { type: 'tool.finished', id: 't1', ok: true },
+      { type: 'thinking', text: 'It does.' },
+      { type: 'tool.started', id: 't2', kind: 'edit', title: 'login.ts' },
+      { type: 'tool.finished', id: 't2', ok: true },
+      { type: 'text.delta', text: 'Fixed.' },
+    ),
+  )
+  expect(done.map(({ type }) => type)).toEqual(['user', 'activity', 'text'])
+  const activity = done[1] as Extract<Block, { type: 'activity' }>
+  expect(activityLine(activity, nameOf)).toBe('Thought 4s, edited 1 file and ran 1 command')
+  expect(stepsOf(activity).map((step) => ('tool' in step ? step.tool.id : step.thought.ms))).toEqual([
+    2000,
+    't1',
+    2000,
+    't2',
+  ])
+  expect(currentThought(done)).toBeNull()
 })

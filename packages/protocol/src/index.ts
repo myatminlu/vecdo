@@ -152,6 +152,9 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // The account has taken up the conversation, a new one or one that another account has started.
   z.object({ type: z.literal('session.started'), nativeSessionId: z.string() }),
   z.object({ type: z.literal('text.delta'), text: z.string() }),
+  // What the agent thinks, as its CLI sums it up, a paragraph at a time, with its secrets hidden. It is for the user to
+  // follow along: never part of an answer, of a copy, or of what other agents read.
+  z.object({ type: z.literal('thinking'), text: z.string() }),
   z.object({ type: z.literal('tool.started'), id: z.string(), kind: ToolKind, title: z.string() }),
   z.object({ type: z.literal('tool.finished'), id: z.string(), ok: z.boolean() }),
   // The agent uses one of its skills, by its name, like "code-review": with Claude Code's own tool for skills, or by

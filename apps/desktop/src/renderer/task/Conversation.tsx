@@ -81,12 +81,15 @@ import {
   activityLine,
   answerWords,
   type Block,
+  currentThought,
   doingLine,
   elapsed,
   JUST_NOW_MS,
   sentAt,
   skillLine,
+  stepsOf,
   type ToolStep,
+  thoughtText,
   timeOfDay,
   timesOf,
   withAnswersTogether,
@@ -604,14 +607,22 @@ function Working({
     ? 'Waiting for you'
     : turn.label || doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0
+  const thought = turn.waiting ? null : currentThought(blocks)
   return (
-    <div className={styles.working} aria-live="polite" data-copy="skip">
-      <PixelV colour={turn.colour} waiting={turn.waiting} />
-      <span ref={clock} className={styles.clock}>
-        {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
-      </span>
-      <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
-      {running > 0 && <span className={styles.inBackground}>· {running} in the background</span>}
+    <div className={styles.workingBlock} data-copy="skip">
+      <div className={styles.working} aria-live="polite">
+        <PixelV colour={turn.colour} waiting={turn.waiting} />
+        <span ref={clock} className={styles.clock}>
+          {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
+        </span>
+        <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
+        {running > 0 && <span className={styles.inBackground}>· {running} in the background</span>}
+      </div>
+      {thought && (
+        <p key={thought} className={styles.thoughtNow} title={thought}>
+          {thought}
+        </p>
+      )}
     </div>
   )
 }
@@ -1219,9 +1230,21 @@ function Steps({
 }) {
   return (
     <div className={styles.steps}>
-      {block.tools.map((tool) => (
-        <Step key={tool.id} tool={tool} folder={folder} />
-      ))}
+      {stepsOf(block).map((step) =>
+        'tool' in step ? (
+          <Step key={step.tool.id} tool={step.tool} folder={folder} />
+        ) : (
+          <div key={step.thought.key} className={styles.thought}>
+            <span
+              className={styles.stepVerb}
+              title={step.thought.ms === null ? undefined : `For ${workedFor(step.thought.ms)}`}
+            >
+              {step.thought.ms === null ? 'Thinking' : 'Thought'}
+            </span>
+            <p className={styles.thoughtText}>{thoughtText(step.thought.text)}</p>
+          </div>
+        ),
+      )}
       {block.checks.map((check, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a check can run more than once
         <div key={`${check.name}-${index}`} className={styles.check}>

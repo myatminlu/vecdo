@@ -196,6 +196,7 @@ test('what nobody knows is never 100%: the line says what it was and when', () =
   expect(lineOf(said([week(66)], 5), [], now).unsure).toBeUndefined()
   expect(checkedText([said([week(66)], 0)], now)).toBe('Checked just now')
   expect(checkedText([said([week(66)], 0), said([], null)], now)).toBe('Saya could not be checked')
+  expect(checkedText([said([week(66)], 3)], now)).toBe('Saya could not be checked')
   expect(checkedText([], now)).toBe('')
 })
 

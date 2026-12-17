@@ -120,6 +120,16 @@ export function describeBudget({ budget, spent }: Account) {
 /** "API key …7Qx2", short enough for the pickers. "API key" for one of an older version, which did not keep its end. */
 export const describeKey = ({ keyHint }: Account) => (keyHint ? `API key …${keyHint}` : 'API key')
 
+/** A thought of an agent on one line, without the marks of Markdown. */
+export const thoughtLine = (text: string) =>
+  short(
+    text
+      .replace(/\*\*|`/g, '')
+      .replace(/\s+/g, ' ')
+      .trim(),
+    150,
+  )
+
 /** Like ", paused", ", paused until 4 Jan" or ", pauses Fri 05:00". */
 function describePause(account: Account): string {
   const from = pausesAt(account)
@@ -590,6 +600,9 @@ export class Transcript {
       case 'text.delta':
         this.#said += event.text
         this.#showSaid(false)
+        break
+      case 'thinking':
+        this.#line(dim(`  ${thoughtLine(event.text)}`))
         break
       case 'tool.started': {
         const title = `${VERBS[event.kind]} ${event.title.split('\n')[0]}`.slice(0, 150)

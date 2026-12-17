@@ -43,6 +43,12 @@
   flex: none;
 }
 
+.refresh {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .still,
 .turning {
   display: grid;
@@ -380,7 +386,7 @@
   z-index: 10;
   display: flex;
   flex-direction: column;
-  width: 250px;
+  width: 270px;
   padding: 8px;
   border: 1px solid var(--line-card);
   border-radius: 14px;
@@ -395,6 +401,7 @@
   justify-content: space-between;
   gap: 8px;
   height: 30px;
+  white-space: nowrap;
   padding: 0 10px;
   border: none;
   border-radius: 8px;

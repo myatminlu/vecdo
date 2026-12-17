@@ -92,10 +92,12 @@ export function AccountsPage({
           )}
           {checked && (
             <Button look="secondary" disabled={checking} title="Ask every account what is left now" onClick={refresh}>
-              <span className={checking ? styles.turning : styles.still}>
-                <Icon src={iconReload} size={13} colour="currentColor" />
+              <span className={styles.refresh}>
+                <span className={checking ? styles.turning : styles.still}>
+                  <Icon src={iconReload} size={13} colour="currentColor" />
+                </span>
+                Refresh
               </span>
-              Refresh
             </Button>
           )}
           {sharedLogins(data.accounts).length > 1 && (

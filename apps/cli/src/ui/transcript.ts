@@ -14,7 +14,7 @@ import {
   waitingFor,
   workedUntil,
 } from '@vecdo/protocol'
-import { describeAbout, dollars, forUserWords, lastLines, VERBS } from '../print.ts'
+import { describeAbout, dollars, forUserWords, lastLines, thoughtLine, VERBS } from '../print.ts'
 import { deliveredText, STATUS_COLOURS, statusText } from '../status.ts'
 import { Lines, spokenText } from './parts.ts'
 import { amber, blue, bold, colored, green, markdownTheme, quiet, red } from './theme.ts'
@@ -103,6 +103,9 @@ export class Transcript extends Container {
         this.#changeWho(event.accountId, event.model, event.effort)
         break
       }
+      case 'thinking':
+        this.#add(new Text(quiet(thoughtLine(event.text)), 3, 0))
+        break
       case 'text.delta':
         if (this.#text) {
           this.#text.text += event.text

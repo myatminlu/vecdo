@@ -89,6 +89,7 @@ import { sharedFolder } from './shared-folders.ts'
 import { type Dialect, withoutShell } from './shell.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
+import { Thoughts } from './thoughts.ts'
 import { sealPrivate } from './windows-helper.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
 
@@ -1944,6 +1945,7 @@ export class Runner {
     // What the chat says once a command has run well, like data of a database here that it deletes without a question:
     // never before, as the review of #167 asked, so that a command that fails, or that the guard blocks, claims nothing.
     const told = new Told((text) => this.#store.append(turn, { type: 'notice', text }))
+    const thoughts = new Thoughts((text) => this.#store.append(turn, { type: 'thinking', text }))
     /** Commands take as long as they take, and so do answers of the user. */
     const wait = async <T>(work: Promise<T>): Promise<T> => {
       const id = randomUUID()
@@ -1972,6 +1974,11 @@ export class Runner {
       if (takesMessages) running.worker = running.run
       for await (const event of running.run.events) {
         timer.refresh()
+        if (event.type === 'thinking') {
+          thoughts.add(event.text)
+          continue
+        }
+        thoughts.end()
         // A CLI that has only just started can take messages now.
         this.#give(running)
         if (event.type === 'turn.finished' || event.type === 'turn.failed') {
@@ -2014,6 +2021,7 @@ export class Runner {
       end = { type: 'turn.failed', reason: 'crashed', message: error instanceof Error ? error.message : String(error) }
     }
     clearTimeout(timer)
+    thoughts.end()
     // What the CLI never said the end of may have run: told rather than kept from the user.
     told.rest()
     running.run = null
