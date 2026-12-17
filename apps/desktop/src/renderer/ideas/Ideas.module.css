@@ -126,13 +126,14 @@
 
 .foot {
   display: flex;
+  flex-wrap: wrap; /* In a narrow window the buttons go under the project and the age. */
   align-items: center;
   gap: 4px;
 }
 
 .about {
   composes: meta quiet cut from "../type.module.css";
-  flex: 1;
+  flex: 1 0 64px;
   min-width: 0;
 }
 

@@ -401,10 +401,11 @@ export class Runner {
    * `decider`: the Decider writes in the place of the user, to go on with what the agent asked. `vecdo`: Vecdo goes on
    * after a limit or a shutdown. `automation`: Vecdo sends the words of an automation at one of its times, after `note`,
    * which tells the agent about the run. A follow-up: Vecdo sends what an agent planned for this time, after `note`.
+   * `task`: the agent of another task writes, as the user allowed, so it counts like the user but is not their words.
    */
   start(
     params: Params<'turn.start'>,
-    by: 'user' | 'decider' | 'vecdo' | 'automation' | FollowUp = 'user',
+    by: 'user' | 'task' | 'decider' | 'vecdo' | 'automation' | FollowUp = 'user',
     note = '',
     news: News[] = [],
   ): Turn {
@@ -433,14 +434,15 @@ export class Runner {
         return folder ? [{ given, path: folder.path }] : []
       }),
     )
-    const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips) : null
+    const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips, by === 'task') : null
     if (added) return added
     const account = this.#mayWork(params)
     const { workspaceId } = this.#store.getChat(params.chatId)
     const { path: cwd } = this.#store.getWorkspace(workspaceId)
     const folders = this.#workspaces.folders(workspaceId)
     // What a run of an automation may do counts for what Vecdo sends in its task, not for what the user writes there.
-    const automation = by !== 'user' && task.automationId ? this.#store.findAutomation(task.automationId) : undefined
+    const automation =
+      by !== 'user' && by !== 'task' && task.automationId ? this.#store.findAutomation(task.automationId) : undefined
     const run = automation && this.#store.runOfChat(params.chatId)
     // What Vecdo goes on with after a follow-up, like after a limit, may do no more than the follow-up.
     const goesOn = by === 'vecdo' || by === 'decider' ? lastTurn && this.#store.followUpOf(lastTurn.id) : undefined
@@ -469,7 +471,7 @@ export class Runner {
     const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips)
     if (goesOn) this.#store.changeFollowUp(goesOn.id, { turnId: turn.id })
     this.#warnOfSecrets(turn, params.text)
-    if (by === 'user') this.#decider?.heard(turn)
+    if (by === 'user' || by === 'task') this.#decider?.heard(turn)
     // Only what the user sends is what a new conversation starts with, not what the Decider or Vecdo goes on with.
     if (by === 'user') this.#store.noteUse(account, params.model, params.effort ?? null)
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
@@ -539,9 +541,10 @@ export class Runner {
     files: Kept[],
     folders: SharedFolder[],
     chips: TextChip[],
+    byTask: boolean,
   ): Turn | null {
     const running = this.#running.get(turnId)
-    const message = { id, text, about, attachments: files.map(meta), folders, chips }
+    const message = { id, text, about, attachments: files.map(meta), folders, chips, byTask }
     const turn = running && this.#store.addMessage(turnId, message)
     if (!running || !turn) return null
     this.#warnOfSecrets(turn, text)

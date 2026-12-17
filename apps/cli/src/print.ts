@@ -635,6 +635,9 @@ export class Transcript {
       case 'decision.answered':
         this.#line(dim(`Answer: ${event.answer}\n`))
         break
+      case 'preference':
+        this.#line(dim(`Remembered for all agents: ${event.text}\n`))
+        break
       case 'followup':
         this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))
         break

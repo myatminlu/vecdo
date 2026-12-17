@@ -26,6 +26,7 @@ export type SettingsPage =
   | 'shortcuts'
   | 'agents'
   | 'instructions'
+  | 'about'
   | 'models'
   | 'decider'
   | 'skills'

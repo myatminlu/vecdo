@@ -35,6 +35,7 @@ import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
 import { findGit } from './install.ts'
 import type { McpServers } from './mcp-servers.ts'
+import type { Preferences } from './preferences.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Service } from './service.ts'
 import type { SkillInstaller } from './skill-install.ts'
@@ -77,6 +78,7 @@ interface Parts {
   automations: Automations
   followUps: FollowUps
   ideas: Ideas
+  preferences: Preferences
   service: Service
   github: GitHub
   finder: FileFinder
@@ -163,6 +165,7 @@ class Connection implements Viewer {
       automations,
       followUps,
       ideas,
+      preferences,
       service,
       github,
       finder,
@@ -385,6 +388,9 @@ class Connection implements Viewer {
       'idea.save': (params) => ideas.save(params),
       'idea.use': (params) => ideas.use(params),
       'idea.remove': ({ id }) => ideas.remove(id),
+      'preference.list': () => store.listPreferences(),
+      'preference.save': (params) => preferences.save(params),
+      'preference.remove': ({ id }) => preferences.remove(id),
       'followup.list': () => store.listFollowUps(),
       'followup.change': (params) => followUps.change(params),
       'followup.start': ({ id }) => followUps.startNow(id),

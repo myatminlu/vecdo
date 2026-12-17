@@ -138,6 +138,8 @@ export type Block =
   | ({ type: 'worked'; key: string; ms: number } & Partial<ReviewOutcome>)
   /** A page that the agent showed, which opens beside the chat. */
   | { type: 'followup'; key: string; id: string; title: string; dueAt: number; onlyReads: boolean }
+  /** How the user likes to work, as the agent noticed it here. How it stands now is in `preferences`. */
+  | { type: 'preference'; key: string; id: string; text: string }
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /**
    * A merge that the Decider decided, where it began, with how it is now: the engine verifies it, and merges only when
@@ -427,6 +429,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           })
         } else note(key, { kind: 'notice', text: event.text })
         break
+      case 'preference':
       case 'followup':
         blocks.push({ ...event, key })
         break

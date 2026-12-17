@@ -276,7 +276,12 @@ export class Context {
     ]
     // Whole milliseconds, like the times of turns. A file written in the same one was there for the turn.
     const changed = files.some((file) => Math.floor(statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0) > at)
-    return changed ? this.#rules(project) : null
+    // What an agent of this task noticed itself is nothing new to it.
+    const likes = this.#store.listPreferences().some(({ status, byUser, seen, changedAt }) => {
+      const own = status === 'active' && !byUser && seen.at(-1)?.workspaceId === workspaceId
+      return changedAt > at && status !== 'noticed' && !own
+    })
+    return changed || likes ? this.#rules(project) : null
   }
 
   /**
@@ -458,11 +463,22 @@ export class Context {
     return read(join(this.#root, 'style.md'), this.#root).trim()
   }
 
+  /** How the user likes to work, and what was noticed once, when agents look for more. */
+  #likes(): Pick<Rules, 'likes' | 'noticed'> {
+    const all = this.#store.listPreferences()
+    const noticed = all.filter(({ status }) => status === 'noticed').slice(-20)
+    return {
+      likes: all.filter(({ status }) => status === 'active').map(({ text }) => text),
+      ...(this.#store.getSettings().learnPreferences && { noticed: noticed.map(({ id, text }) => ({ id, text })) }),
+    }
+  }
+
   #rules(project: Project): Rules {
     return {
       all: read(join(this.#root, 'rules.md'), this.#root).trim(),
       project: read(join(this.#folderOf(project), 'rules.md'), this.#root).trim(),
       style: read(join(this.#root, 'style.md'), this.#root).trim(),
+      ...this.#likes(),
     }
   }
 }

@@ -32,6 +32,7 @@ import {
   type News,
   type Params,
   type Pause,
+  type Preference,
   type Project,
   type ProjectAccess,
   RequestError,
@@ -87,6 +88,7 @@ import {
   limitChecks,
   mcpServers,
   nativeSessions,
+  preferences,
   projects,
   settings,
   turns,
@@ -216,6 +218,7 @@ export class Store {
       goOnAtReset: true,
       goOnAfterRestart: true,
       keepAwake: true,
+      learnPreferences: true,
       skillsOff: [],
       reviewer: null,
       cliPaths: {},
@@ -1169,7 +1172,7 @@ export class Store {
   startTurn(
     { id, chatId, accountId, model, effort = null, text, about = null }: Params<'turn.start'>,
     attachments: Attachment[] = [],
-    by: 'user' | 'decider' | 'vecdo' | 'automation' | FollowUp = 'user',
+    by: 'user' | 'task' | 'decider' | 'vecdo' | 'automation' | FollowUp = 'user',
     folders: SharedFolder[] = [],
     news: News[] = [],
     chips: TextChip[] = [],
@@ -1192,6 +1195,7 @@ export class Store {
         ...{ type: 'turn.started' as const, accountId, model, effort, text },
         ...(byDecider ? { byDecider } : {}),
         ...(by === 'vecdo' ? { byVecdo: true } : {}),
+        ...(by === 'task' ? { byTask: true } : {}),
         ...(by === 'automation' && automationId ? { automationId } : {}),
         ...(typeof by === 'object' ? { followUp: { id: by.id, title: by.title } } : {}),
         ...(news.length > 0 ? { news } : {}),
@@ -1218,6 +1222,7 @@ export class Store {
       attachments,
       folders = [],
       chips = [],
+      byTask = false,
     }: {
       id: string
       text: string
@@ -1225,6 +1230,7 @@ export class Store {
       attachments: Attachment[]
       folders?: SharedFolder[]
       chips?: TextChip[]
+      byTask?: boolean
     },
   ): Turn | null {
     const record = this.#db.transaction((tx) => {
@@ -1236,6 +1242,7 @@ export class Store {
       if (turn?.status !== 'running') return null
       const added = {
         ...{ type: 'message.added' as const, id, text },
+        ...(byTask ? { byTask } : {}),
         ...(about ? { about } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(folders.length > 0 ? { folders } : {}),
@@ -1917,6 +1924,53 @@ export class Store {
   removeIdea(id: string): void {
     this.#db.delete(ideas).where(eq(ideas.id, id)).run()
     this.#changed({ kind: 'removed', what: 'idea', id })
+  }
+
+  /** How the user likes to work, the first noticed first. */
+  listPreferences(): Preference[] {
+    return this.#db.select().from(preferences).orderBy(asc(preferences.createdAt)).all()
+  }
+
+  findPreference(id: string): Preference | undefined {
+    return this.#db.select().from(preferences).where(eq(preferences.id, id)).get()
+  }
+
+  savePreference(preference: Preference): Preference {
+    const there = { target: preferences.id, set: preference }
+    this.#db.insert(preferences).values(preference).onConflictDoUpdate(there).run()
+    this.#changed({ kind: 'preference', preference })
+    return preference
+  }
+
+  /** An old one that does not count. Clients find it gone when they ask again. */
+  dropPreference(id: string): void {
+    this.#db.delete(preferences).where(eq(preferences.id, id)).run()
+  }
+
+  /**
+   * What the user wrote in this chat themselves, without the names of its files and folders: not what the Decider, Vecdo,
+   * an automation, a follow-up or the agent of another task wrote in their place.
+   */
+  wordsOfUser(chatId: string): string[] {
+    const said = this.#db
+      .select({ event: events.event })
+      .from(events)
+      .where(
+        and(
+          eq(events.chatId, chatId),
+          sql`json_extract(${events.event}, '$.type') in ('turn.started', 'message.added')`,
+        ),
+      )
+      .orderBy(asc(events.seq))
+      .all()
+    return said.flatMap(({ event }) => {
+      if (event.type !== 'turn.started' && event.type !== 'message.added') return []
+      if (event.byTask) return []
+      if (event.type === 'turn.started' && (event.byDecider || event.byVecdo || event.automationId || event.followUp))
+        return []
+      const chips = [...(event.chips ?? [])].sort((a, b) => b.at - a.at)
+      return [chips.reduce((text, { at, length }) => `${text.slice(0, at)} ${text.slice(at + length)}`, event.text)]
+    })
   }
 
   /** What agents look at again later: all that wait or could not start, and the newest that ran or were cancelled. */

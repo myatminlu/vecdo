@@ -71,7 +71,14 @@ const settings: Settings = {
   ...{ skillsOff: [], reviewer: null, cliPaths: {}, cliAutoUpdate: true, cliSetupDone: true },
   ...{ askBefore: { push: true, publish: true, branch: false }, answerAfter: null },
   ...{ lastUsed: {}, defaults: {}, splitDefaults: {}, autoSwitch: false, modelOrder: [], menuModels: [] },
-  ...{ review: true, goOnAtReset: false, goOnAfterRestart: true, keepAwake: false, decider: DECIDER_DEFAULTS },
+  ...{
+    review: true,
+    goOnAtReset: false,
+    goOnAfterRestart: true,
+    keepAwake: false,
+    learnPreferences: true,
+    decider: DECIDER_DEFAULTS,
+  },
 }
 
 const makeProject = (name = 'Shop', git = true): Project => ({
@@ -139,6 +146,8 @@ function mockEngine(
       if (
         method === 'decision.list' ||
         method === 'automation.list' ||
+        method === 'idea.list' ||
+        method === 'preference.list' ||
         method === 'skill.list' ||
         method === 'mcp.list' ||
         method === 'decider.list'
@@ -570,6 +579,7 @@ test('NewConversation triggers project.prefetch on mount and window focus only f
     automations: [],
     followUps: [],
     ideas: [],
+    preferences: [],
   }
 
   const holder = document.createElement('div')

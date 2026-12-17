@@ -304,6 +304,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byDecider: z.boolean().optional(),
     /** Written by Vecdo, to go on after a limit has reset or after a shutdown, while the user is away. */
     byVecdo: z.boolean().optional(),
+    /** Written by the agent of another task, like the one that split this task off. */
+    byTask: z.boolean().optional(),
     /** The words of this automation of the user, which Vecdo sent at one of its times or at "Run now". */
     automationId: Id.optional(),
     /** The follow-up that an agent planned in this chat, which Vecdo sent at its time. */
@@ -321,12 +323,16 @@ export const TurnEvent = z.discriminatedUnion('type', [
   }),
   /** The agent planned to look at something again later. How it stands now is in `followup.list`. */
   z.object({ type: z.literal('followup'), id: Id, title: z.string(), dueAt: z.int(), onlyReads: z.boolean() }),
+  /** Vecdo remembers how the user likes to work, as the agent noticed. How it stands now is in `preference.list`. */
+  z.object({ type: z.literal('preference'), id: Id, text: z.string() }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
   z.object({
     type: z.literal('message.added'),
     id: Id,
     text: z.string(),
+    /** Written by the agent of another task. */
+    byTask: z.boolean().optional(),
     about: About.nullable().optional(),
     attachments: z.array(Attachment).optional(),
     folders: z.array(SharedFolder).optional(),
@@ -1236,6 +1242,27 @@ export const DeciderRun = z.object({
 })
 export type DeciderRun = z.infer<typeof DeciderRun>
 
+/** The most that agents are told about how the user likes to work. */
+export const MOST_PREFERENCES = 30
+
+/** How the user likes to work, like "Say first what it means for users". It never allows an agent anything. */
+export const Preference = z.object({
+  id: Id,
+  text: z.string(),
+  /**
+   * `noticed`: seen in one task, so it does not count yet. `active`: agents are told. `removed`: the user took it out,
+   * and it is kept so that no agent learns it again.
+   */
+  status: z.enum(['noticed', 'active', 'removed']),
+  /** What the user wrote that shows it, one for each task. */
+  seen: z.array(z.object({ workspaceId: Id, quote: z.string(), at: z.int() })),
+  /** Written or changed by the user. */
+  byUser: z.boolean(),
+  createdAt: z.int(),
+  changedAt: z.int(),
+})
+export type Preference = z.infer<typeof Preference>
+
 export const Settings = z.object({
   /** When an account reaches its limit, go on with the account of the same family that has the most left. */
   autoSwitch: z.boolean(),
@@ -1247,6 +1274,8 @@ export const Settings = z.object({
   goOnAfterRestart: z.boolean(),
   /** While agents work, or a task waits for a limit, the computer does not go to sleep by itself. */
   keepAwake: z.boolean(),
+  /** Agents notice how the user likes to work, from what they write, and Vecdo remembers it for all of them. */
+  learnPreferences: z.boolean(),
   /** The skills of Vecdo and of the user's other agents that the user turned off, by name. */
   skillsOff: z.array(z.string().min(1)).max(1_000),
   /**
@@ -2317,6 +2346,7 @@ export const Change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('automation'), automation: Automation }),
   z.object({ kind: z.literal('followup'), followUp: FollowUp }),
   z.object({ kind: z.literal('idea'), idea: Idea }),
+  z.object({ kind: z.literal('preference'), preference: Preference }),
 ])
 export type Change = z.infer<typeof Change>
 
@@ -3019,6 +3049,15 @@ export const methods = {
   'idea.use': { params: z.object({ id: Id, used: z.boolean() }), result: Idea },
   /** Deletes an idea with its files. */
   'idea.remove': { params: z.object({ id: Id }), result: z.object({}) },
+  /** How the user likes to work, the first noticed first, also what was noticed once and what they took out. */
+  'preference.list': { params: z.object({}), result: z.array(Preference) },
+  /** Writes one down, changes one, or lets one that was only noticed count. */
+  'preference.save': {
+    params: z.object({ id: Id, text: z.string().trim().min(1).max(240) }),
+    result: Preference,
+  },
+  /** Takes one out, and no agent learns it again. */
+  'preference.remove': { params: z.object({ id: Id }), result: Preference },
   /** What agents look at again later, the first due first: what waits or could not start, and the newest that ran. */
   'followup.list': { params: z.object({}), result: z.array(FollowUp) },
   /** Changes one that waits or could not start, which then waits for its time, or cancels it. */

@@ -160,6 +160,9 @@ export class Transcript extends Container {
           new Text(`${amber('?')} ${this.#questions.get(event.decisionId) ?? ''}\n  ${bold(event.answer)}`, 2, 0),
         )
         break
+      case 'preference':
+        this.say(`Remembered for all agents: ${event.text}`, quiet)
+        break
       case 'followup':
         this.say(`Looks again ${whenWords(event.dueAt)}: ${event.title}`, quiet)
         break

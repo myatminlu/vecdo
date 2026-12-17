@@ -74,6 +74,7 @@ import { LeftCard } from './LeftCard.tsx'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
+import { PreferenceLine } from './PreferenceLine.tsx'
 import type { Locator } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated, useOnDisk, useWhereOf } from './places.tsx'
 import { ShownFiles } from './ShownFiles.tsx'
@@ -349,6 +350,8 @@ export function Conversation({
                 </button>
               )
             }
+            case 'preference':
+              return <PreferenceLine key={block.key} id={block.id} text={block.text} />
             case 'followup':
               return <FollowUpCard key={block.key} block={block} />
             case 'artifact':

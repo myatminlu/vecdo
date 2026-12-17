@@ -15,6 +15,7 @@ import type {
   FoundChat,
   News,
   Pause,
+  Preference,
   Schedule,
   SharedFolder,
   TaskRepository,
@@ -566,4 +567,15 @@ export const ideas = sqliteTable('idea', {
   createdAt: integer('created_at').notNull(),
   changedAt: integer('changed_at').notNull(),
   usedAt: integer('used_at'),
+})
+
+/** How the user likes to work, as agents noticed or the user wrote. */
+export const preferences = sqliteTable('preference', {
+  id: text().primaryKey(),
+  text: text().notNull(),
+  status: text({ enum: ['noticed', 'active', 'removed'] }).notNull(),
+  seen: text({ mode: 'json' }).$type<Preference['seen']>().notNull(),
+  byUser: integer('by_user', { mode: 'boolean' }).notNull(),
+  createdAt: integer('created_at').notNull(),
+  changedAt: integer('changed_at').notNull(),
 })

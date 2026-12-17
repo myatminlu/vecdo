@@ -44,6 +44,7 @@ import { Merging } from './merging.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
 import { systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
 import { byTurns, setupFiles } from './policy.ts'
+import { Preferences } from './preferences.ts'
 import { execFile } from './processes.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
@@ -289,11 +290,12 @@ export async function startEngine(
     dataDir,
     ...options,
   })
+  const preferences = new Preferences(store)
   const ideas = new Ideas({ store, attachments, describe: (path) => runner.describeFolder(path) })
   const followUps = new FollowUps({ store, workspaces, runner, ...options.automations })
   hub.useTasks(
     new TaskTools({
-      ...{ store, workspaces, runner, decisions, context, attachments, dataDir, followUps },
+      ...{ store, workspaces, runner, decisions, context, attachments, dataDir, followUps, preferences },
       trash: options.trash,
     }),
   )
@@ -506,6 +508,7 @@ export async function startEngine(
       automations,
       followUps,
       ideas,
+      preferences,
       browser,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },

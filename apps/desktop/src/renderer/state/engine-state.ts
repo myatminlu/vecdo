@@ -10,6 +10,7 @@ import type {
   FollowUp,
   Idea,
   McpServer,
+  Preference,
   Project,
   Settings,
   Skill,
@@ -44,6 +45,8 @@ export interface EngineData {
   followUps: FollowUp[]
   /** What the user keeps for later, the newest first. */
   ideas: Idea[]
+  /** How the user likes to work, also what was noticed once and what they took out. */
+  preferences: Preference[]
 }
 
 export const NO_DATA: EngineData = {
@@ -61,6 +64,7 @@ export const NO_DATA: EngineData = {
   automations: [],
   followUps: [],
   ideas: [],
+  preferences: [],
 }
 
 /** Puts `item` in place of the one with its id, or adds it at the end. */
@@ -119,6 +123,8 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       const known = data.ideas.some(({ id }) => id === change.idea.id)
       return { ...data, ideas: known ? upsert(data.ideas, change.idea) : [change.idea, ...data.ideas] }
     }
+    case 'preference':
+      return { ...data, preferences: upsert(data.preferences, change.preference) }
     case 'followup':
       return { ...data, followUps: upsert(data.followUps, change.followUp) }
   }
@@ -256,6 +262,7 @@ export class EngineState {
     this.#change((data) => ({ ...data, loaded: true }))
     // Not needed for the first picture.
     void load('skills', client.request('skill.list', {})).catch(() => {})
+    void load('preferences', client.request('preference.list', {})).catch(() => {})
     void load('servers', client.request('mcp.list', {})).catch(() => {})
     // The MCP servers of the user's other agents come in by themselves as soon as the app opens. They come as changes.
     void client.request('mcp.importFound', {}).catch(() => {})

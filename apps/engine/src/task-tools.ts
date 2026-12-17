@@ -25,6 +25,7 @@ import { type Decisions, TurnEnded } from './decisions.ts'
 import type { FollowUps } from './follow-ups.ts'
 import { handedArtifacts, repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
 import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
+import type { Preferences } from './preferences.ts'
 import { spawn } from './processes.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
@@ -245,6 +246,19 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     annotations: CHANGES,
   },
   {
+    name: 'remember_preference',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: words('What they like, in one short sentence in their language, as a rule for any agent in any project'),
+        quote: words('The words of the user in this chat that show it, word for word'),
+        same: words('The id of the one noticed before that this is, when it is one of them'),
+      },
+      required: ['text', 'quote'],
+    },
+    annotations: CHANGES,
+  },
+  {
     name: 'cancel_follow_up',
     inputSchema: { type: 'object', properties: { title: words('Its title or id') }, required: ['title'] },
     annotations: CHANGES,
@@ -394,6 +408,7 @@ export class TaskTools {
   /** Vecdo's own data, which never goes to the Trash. */
   readonly #dataDir: string
   readonly #followUps: FollowUps
+  readonly #preferences: Preferences
   readonly #trashCan: Trash
 
   constructor(parts: {
@@ -406,6 +421,7 @@ export class TaskTools {
     dataDir: string
     trash?: Trash | undefined
     followUps: FollowUps
+    preferences: Preferences
   }) {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
@@ -415,6 +431,7 @@ export class TaskTools {
     this.#attachments = parts.attachments
     this.#dataDir = parts.dataDir
     this.#followUps = parts.followUps
+    this.#preferences = parts.preferences
     this.#trashCan = parts.trash ?? hostTrash()
   }
 
@@ -459,6 +476,10 @@ export class TaskTools {
         return this.#message(caller, this.#other(caller, text('task')), text('message'), names(args.artifacts))
       case 'follow_up':
         return this.#followUp(caller, text('when'), text('title'), text('task'), args.changes === true)
+      case 'remember_preference':
+        return this.#preferences.learn(caller.turn, {
+          ...{ text: text('text'), quote: text('quote'), same: text('same') || null },
+        })
       case 'cancel_follow_up':
         return this.#cancelFollowUp(caller, text('title'))
       case 'stop_task':
@@ -636,7 +657,7 @@ export class TaskTools {
     const { account, model, effort, name, create, modelName } = plan
     const workspace = await this.#workspaces.create(create)
     const chat = this.#store.createChat({ id: randomUUID(), workspaceId: workspace.id, title: name })
-    this.#runner.start({ id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text })
+    this.#runner.start({ id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text }, 'task')
     return `Started the task "${name}" (id ${chat.id}) on the branch ${workspace.branch}, with ${account.label} and ${modelName}. It works on its own beside this one; read_task shows how it goes.`
   }
 
@@ -655,7 +676,7 @@ export class TaskTools {
     const why = moves ? ` with ${here.label}, because ${from.label} has nothing left or is paused` : ''
     await this.#allow(caller, `Send a message to the task "${workspace.name}"${why}`, message)
     const params = { id: randomUUID(), chatId: chat.id, accountId: by.accountId, model: by.model, text: message }
-    const started = this.#runner.start({ ...params, effort: by.effort })
+    const started = this.#runner.start({ ...params, effort: by.effort }, 'task')
     return started.id === turn?.id
       ? `Sent. "${workspace.name}" works now and takes it in at its next step.`
       : `Sent. "${workspace.name}" works on it now.`
