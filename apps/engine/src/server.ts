@@ -31,6 +31,7 @@ import type { DiagnosticsAsk } from './diagnostics.ts'
 import type { FileFinder } from './find-files.ts'
 import type { FollowUps } from './follow-ups.ts'
 import type { GitHub } from './github.ts'
+import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
 import { findGit } from './install.ts'
 import type { McpServers } from './mcp-servers.ts'
@@ -75,6 +76,7 @@ interface Parts {
   storage: StorageOfData
   automations: Automations
   followUps: FollowUps
+  ideas: Ideas
   service: Service
   github: GitHub
   finder: FileFinder
@@ -160,6 +162,7 @@ class Connection implements Viewer {
       storage,
       automations,
       followUps,
+      ideas,
       service,
       github,
       finder,
@@ -378,6 +381,10 @@ class Connection implements Viewer {
         store.removeAllowed(id)
         return {}
       },
+      'idea.list': () => store.listIdeas(),
+      'idea.save': (params) => ideas.save(params),
+      'idea.use': (params) => ideas.use(params),
+      'idea.remove': ({ id }) => ideas.remove(id),
       'followup.list': () => store.listFollowUps(),
       'followup.change': (params) => followUps.change(params),
       'followup.start': ({ id }) => followUps.startNow(id),

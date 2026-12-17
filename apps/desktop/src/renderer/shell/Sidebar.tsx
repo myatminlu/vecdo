@@ -11,6 +11,7 @@ import iconClose from '../assets/icon-close-12.svg'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import iconFilter from '../assets/icon-filter-14.svg'
 import iconFolderPlus from '../assets/icon-folder-plus.svg'
+import iconIdea from '../assets/icon-idea.svg'
 import iconInbox from '../assets/icon-inbox.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconPanelLeft from '../assets/icon-panel-left.svg'
@@ -19,6 +20,7 @@ import iconSearch from '../assets/icon-search.svg'
 import iconSettings from '../assets/icon-settings.svg'
 import iconShow from '../assets/icon-show.svg'
 import iconUsers from '../assets/icon-users.svg'
+import { canDrop, ideasOf } from '../ideas/plan.ts'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
 import { accountColour, Dot, Icon, projectIcon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
@@ -94,6 +96,7 @@ export function Sidebar({
   onRoute,
   onAddProject,
   onSearch,
+  onKeepIdea,
   onHide,
   taskActions,
   projectActions,
@@ -112,6 +115,8 @@ export function Sidebar({
   /** Opens the ways to add a project under the button. */
   onAddProject: (anchor: HTMLElement) => void
   onSearch: () => void
+  /** Keeps what was dropped on Ideas. */
+  onKeepIdea: (transfer: DataTransfer) => void
   /** Hides the sidebar, until the button of the title bar or ⌘B shows it again. */
   onHide: () => void
   /** What can be done with a task, like Archive, in its menu: ··· on hover, or a right click. */
@@ -164,6 +169,8 @@ export function Sidebar({
   })
   // MCP and skills are in Settings: the menu has Automations in their place, as the owner planned on 2026-12-09.
   const automationsOn = data.automations.filter(({ on }) => on).length
+  const [droppingIdea, setDroppingIdea] = useState(false)
+  const openIdeas = ideasOf(data.ideas).open.length
   const onAutomations = route.kind === 'automations' || route.kind === 'automation'
   const selected = route.kind === 'task' ? route.workspaceId : null
   const shownProject = route.kind === 'project' ? route.projectId : null
@@ -233,6 +240,28 @@ export function Sidebar({
           <Icon src={iconClock} />
           <span className={styles.menuName}>Automations</span>
           {automationsOn > 0 && <span className={styles.count}>{automationsOn}</span>}
+        </button>
+        <button
+          type="button"
+          className={`${styles.menuRow} ${route.kind === 'ideas' || droppingIdea ? styles.selected : ''}`}
+          title="What you want to say later. Drop words, files or a message here to keep them."
+          data-shortcut="⇧⌘I"
+          onClick={() => onRoute({ kind: 'ideas' })}
+          onDragOver={(event) => {
+            if (!canDrop(event.dataTransfer.types)) return
+            event.preventDefault()
+            setDroppingIdea(true)
+          }}
+          onDragLeave={() => setDroppingIdea(false)}
+          onDrop={(event) => {
+            event.preventDefault()
+            setDroppingIdea(false)
+            onKeepIdea(event.dataTransfer)
+          }}
+        >
+          <Icon src={iconIdea} />
+          <span className={styles.menuName}>Ideas</span>
+          {openIdeas > 0 && <span className={styles.count}>{openIdeas}</span>}
         </button>
       </div>
 

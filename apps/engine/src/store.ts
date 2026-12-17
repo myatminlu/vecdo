@@ -25,6 +25,7 @@ import {
   type Family,
   type FollowUp,
   type FoundChat,
+  type Idea,
   isPaused,
   type LimitCheck,
   type LimitWindow,
@@ -81,6 +82,7 @@ import {
   decisions,
   events,
   followUps,
+  ideas,
   keyAllowances,
   limitChecks,
   mcpServers,
@@ -1894,6 +1896,27 @@ export class Store {
       .limit(1)
       .get()
     return row !== undefined
+  }
+
+  /** What the user keeps for later, the newest first. */
+  listIdeas(): Idea[] {
+    return this.#db.select().from(ideas).orderBy(desc(ideas.createdAt)).all()
+  }
+
+  findIdea(id: string): Idea | undefined {
+    return this.#db.select().from(ideas).where(eq(ideas.id, id)).get()
+  }
+
+  /** Adds an idea, or puts this in the place of the one with its id. */
+  saveIdea(idea: Idea): Idea {
+    this.#db.insert(ideas).values(idea).onConflictDoUpdate({ target: ideas.id, set: idea }).run()
+    this.#changed({ kind: 'idea', idea })
+    return idea
+  }
+
+  removeIdea(id: string): void {
+    this.#db.delete(ideas).where(eq(ideas.id, id)).run()
+    this.#changed({ kind: 'removed', what: 'idea', id })
   }
 
   /** What agents look at again later: all that wait or could not start, and the newest that ran or were cancelled. */

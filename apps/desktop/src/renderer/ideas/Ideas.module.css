@@ -1,0 +1,216 @@
+/* Ideas: what the user keeps for later, as cards */
+.page,
+.pageDropping {
+  height: 100%;
+  overflow-y: auto;
+}
+
+.pageDropping {
+  outline: 2px dashed var(--line-focus);
+  outline-offset: -8px;
+  border-radius: 16px;
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 28px 24px 48px;
+}
+
+.title {
+  margin: 0;
+  font: 600 20px / 28px var(--font-ui);
+  letter-spacing: -0.2px;
+  color: var(--text-main);
+}
+
+.intro {
+  composes: ui soft from "../type.module.css";
+  margin: -8px 0 0;
+}
+
+.empty {
+  composes: ui quiet from "../type.module.css";
+  margin: 24px 0;
+  text-align: center;
+}
+
+.editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.project {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+}
+
+.project:hover {
+  background: var(--bg-control);
+}
+
+.projectName {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  margin: 0;
+  color: var(--status-danger);
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  align-items: start;
+  gap: 12px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 14px;
+  background: var(--bg-raised);
+}
+
+.pictures {
+  display: flex;
+  gap: 8px;
+}
+
+.picture {
+  flex: 1;
+  min-width: 0;
+  height: 120px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--bg-control);
+}
+
+.picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.words {
+  composes: ui main from "../type.module.css";
+  max-height: 240px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.about {
+  composes: meta quiet cut from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
+.more {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+}
+
+.more:hover {
+  background: var(--bg-control);
+}
+
+.used {
+  composes: uiMedium soft from "../type.module.css";
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.arrow,
+.turned {
+  display: grid;
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.turned {
+  transform: rotate(90deg);
+}
+
+.count {
+  composes: meta quiet from "../type.module.css";
+}
+
+/* The dialog that keeps an idea from anywhere */
+.dim {
+  position: fixed;
+  inset: 0;
+  z-index: 9; /* Under the menus that open from it. */
+  display: grid;
+  justify-items: center;
+  align-items: start;
+  padding-top: 18vh;
+  background: rgb(0 0 0 / calc(0.5 * var(--dim)));
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 600px;
+  max-width: calc(100vw - 48px);
+  padding: 18px;
+  border: 1px solid var(--line-card);
+  border-radius: 18px;
+  background: var(--bg-raised);
+  box-shadow: 0 24px 60px rgb(0 0 0 / calc(0.6 * var(--shadow)));
+}
+
+.dialogTitle {
+  composes: uiStrong main from "../type.module.css";
+  margin: 0;
+}
+
+.project:focus-visible,
+.used:focus-visible,
+.more:focus-visible,
+.picture:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}

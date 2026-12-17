@@ -98,6 +98,7 @@ function renderNewConversation(accounts: Account[]) {
       deciderRuns: [],
       automations: [],
       followUps: [],
+      ideas: [],
     },
   }
   const holder = document.createElement('div')
@@ -276,7 +277,7 @@ test('steering a running turn falls back from an unavailable saved pick while fi
   const data: EngineData = {
     ...{ loaded: true, settings, accounts: [claude, signedOutCodex], allAccounts: [claude, signedOutCodex] },
     ...{ projects: [project], workspaces: [runningTask.workspace], chats: [runningTask.chat], waiting: [], skills: [] },
-    ...{ servers: [], deciderRuns: [], automations: [], followUps: [] },
+    ...{ servers: [], deciderRuns: [], automations: [], followUps: [], ideas: [] },
   }
   const unavailablePick = { accountId: signedOutCodex.id, model: 'gpt', effort: null }
   expect(taskChoice(runningTask, data, unavailablePick)).toEqual({

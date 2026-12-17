@@ -1,6 +1,7 @@
 import type {
   About,
   AccountInfo,
+  Attachment,
   AutomationTrigger,
   Check,
   CiCommand,
@@ -15,7 +16,9 @@ import type {
   News,
   Pause,
   Schedule,
+  SharedFolder,
   TaskRepository,
+  TextChip,
   TrashItem,
   TurnEvent,
 } from '@vecdo/protocol'
@@ -551,3 +554,16 @@ export const followUps = sqliteTable(
   },
   (t) => [index('follow_up_chat').on(t.chatId), index('follow_up_due').on(t.status, t.dueAt)],
 )
+
+/** What the user keeps for later: words with files and folders, like a message that is not sent yet. */
+export const ideas = sqliteTable('idea', {
+  id: text().primaryKey(),
+  text: text().notNull(),
+  chips: text({ mode: 'json' }).$type<TextChip[]>().notNull(),
+  attachments: text({ mode: 'json' }).$type<Attachment[]>().notNull(),
+  folders: text({ mode: 'json' }).$type<SharedFolder[]>().notNull(),
+  projectId: text('project_id'),
+  createdAt: integer('created_at').notNull(),
+  changedAt: integer('changed_at').notNull(),
+  usedAt: integer('used_at'),
+})

@@ -8,6 +8,7 @@ import type {
   DeciderRun,
   Decision,
   FollowUp,
+  Idea,
   McpServer,
   Project,
   Settings,
@@ -41,6 +42,8 @@ export interface EngineData {
   automations: Automation[]
   /** What agents look at again later, also those that ran or were cancelled. */
   followUps: FollowUp[]
+  /** What the user keeps for later, the newest first. */
+  ideas: Idea[]
 }
 
 export const NO_DATA: EngineData = {
@@ -57,6 +60,7 @@ export const NO_DATA: EngineData = {
   deciderRuns: [],
   automations: [],
   followUps: [],
+  ideas: [],
 }
 
 /** Puts `item` in place of the one with its id, or adds it at the end. */
@@ -88,6 +92,7 @@ export function applyChange(data: EngineData, change: Change): EngineData {
     case 'removed':
       if (change.what === 'account') return { ...data, accounts: without(data.accounts, change.id) }
       if (change.what === 'mcp') return { ...data, servers: without(data.servers, change.id) }
+      if (change.what === 'idea') return { ...data, ideas: without(data.ideas, change.id) }
       if (change.what === 'automation') return { ...data, automations: without(data.automations, change.id) }
       if (change.what === 'project') {
         // Its tasks were deleted before it, each with a change of its own.
@@ -110,6 +115,10 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       return { ...data, deciderRuns: upsert(data.deciderRuns, change.run) }
     case 'automation':
       return { ...data, automations: upsert(data.automations, change.automation) }
+    case 'idea': {
+      const known = data.ideas.some(({ id }) => id === change.idea.id)
+      return { ...data, ideas: known ? upsert(data.ideas, change.idea) : [change.idea, ...data.ideas] }
+    }
     case 'followup':
       return { ...data, followUps: upsert(data.followUps, change.followUp) }
   }
@@ -242,6 +251,7 @@ export class EngineState {
       load('waiting', client.request('decision.list', { status: 'waiting' })),
       load('automations', client.request('automation.list', {})),
       load('followUps', client.request('followup.list', {})),
+      load('ideas', client.request('idea.list', {})),
     ])
     this.#change((data) => ({ ...data, loaded: true }))
     // Not needed for the first picture.

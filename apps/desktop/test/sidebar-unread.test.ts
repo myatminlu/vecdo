@@ -170,6 +170,7 @@ test('Sidebar marks unread finished tasks, shows collapsed project badges, and f
         onRoute: () => {},
         onAddProject: () => {},
         onSearch: () => {},
+        onKeepIdea: () => {},
         onHide: () => {},
         taskActions: () => [],
         projectActions: () => [],

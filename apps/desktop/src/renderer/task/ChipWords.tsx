@@ -168,7 +168,7 @@ function ChipOfWords({
 }
 
 /** A short address of the picture of a file, while it is shown; `null` for other files. */
-function usePicture(
+export function usePicture(
   file: Attachment | null,
   read?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined,
 ): string | null {

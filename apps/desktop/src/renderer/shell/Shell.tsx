@@ -7,6 +7,7 @@ import iconClock from '../assets/icon-clock.svg'
 import iconClose from '../assets/icon-close-12.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
+import iconIdea from '../assets/icon-idea.svg'
 import iconInbox from '../assets/icon-inbox.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import iconSettings from '../assets/icon-settings.svg'
@@ -15,12 +16,16 @@ import iconUsers from '../assets/icon-users.svg'
 import { AutomationEditor } from '../automations/AutomationEditor.tsx'
 import { AutomationsPage } from '../automations/AutomationsPage.tsx'
 import { uploadsOf } from '../composer/attachments.ts'
+import { withoutSigns } from '../composer/chips.ts'
 import { pickedOf } from '../composer/choice.ts'
 import type { Command } from '../composer/commands.ts'
 import { readDraft, readPick, saveDraft, savePick } from '../composer/drafts.ts'
 import { EditModels } from '../composer/ModelMenu.tsx'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { bridge } from '../engine.ts'
+import { IdeaCapture } from '../ideas/IdeaCapture.tsx'
+import { IdeasPage } from '../ideas/IdeasPage.tsx'
+import { after, type Dropped, droppedOf, NEW_IDEA, savedIdea, textOfDropped } from '../ideas/plan.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { type Place, placeParams } from '../new-conversation/plan.ts'
 import { useNotifications } from '../notify/useNotifications.ts'
@@ -87,6 +92,9 @@ import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 import { UpdateCard } from './UpdateCard.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** Said after an idea was kept from somewhere else than its page. */
+const IDEA_KEPT = 'Kept in Ideas.'
 
 /** Synthetic Task record for an optimistic new task while workspace creation / turn start runs in the background. */
 function pendingAsTask(pending: PendingTask): Task {
@@ -182,10 +190,17 @@ export function Shell({ client }: { client: EngineClient }) {
   const [panel, setPanel] = useState<PanelState>(PANEL_START)
   /** The pages of each task opened beside its chat, as tabs of the panel, by its workspace. */
   const [pages, setPages] = useState<ReadonlyMap<string, TaskPages>>(new Map())
+  const [capturing, setCapturing] = useState(false)
   const [searching, setSearching] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   /** Something to know after an action that is no problem, like a branch that stays after a delete. */
   const [note, setNote] = useState<string | null>(null)
+  // Only says that it worked, so it goes by itself.
+  useEffect(() => {
+    if (note !== IDEA_KEPT) return
+    const timer = setTimeout(() => setNote(null), 4_000)
+    return () => clearTimeout(timer)
+  }, [note])
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== 'hidden')
   /** The panel lies over the whole window, the chat and the sidebar under it, as the owner chose on 2026-12-10 (1A). */
   const [whole, setWhole] = useState(false)
@@ -577,29 +592,31 @@ export function Shell({ client }: { client: EngineClient }) {
                 const home = data.projects.find(({ id }) => id === route.projectId)
                 return { kind: 'page', icon: home ? projectIcon(home) : iconFolder, title: home?.name ?? 'Project' }
               })()
-            : route.kind === 'automations'
-              ? { kind: 'page', icon: iconClock, title: 'Automations' }
-              : route.kind === 'automation'
-                ? {
-                    kind: 'page',
-                    icon: iconClock,
-                    parent: 'Automations',
-                    title: data.automations.find(({ id }) => id === route.id)?.name ?? 'New automation',
-                  }
-                : route.kind === 'accounts'
-                  ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
-                  : route.kind === 'decisions'
-                    ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
-                    : route.kind === 'settings'
-                      ? {
-                          kind: 'page',
-                          icon: iconSettings,
-                          parent: 'Settings',
-                          title: route.page.startsWith('project:')
-                            ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
-                            : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
-                        }
-                      : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
+            : route.kind === 'ideas'
+              ? { kind: 'page', icon: iconIdea, title: 'Ideas' }
+              : route.kind === 'automations'
+                ? { kind: 'page', icon: iconClock, title: 'Automations' }
+                : route.kind === 'automation'
+                  ? {
+                      kind: 'page',
+                      icon: iconClock,
+                      parent: 'Automations',
+                      title: data.automations.find(({ id }) => id === route.id)?.name ?? 'New automation',
+                    }
+                  : route.kind === 'accounts'
+                    ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
+                    : route.kind === 'decisions'
+                      ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
+                      : route.kind === 'settings'
+                        ? {
+                            kind: 'page',
+                            icon: iconSettings,
+                            parent: 'Settings',
+                            title: route.page.startsWith('project:')
+                              ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
+                              : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
+                          }
+                        : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
   /** Goes to a place. A task that is opened becomes a tab above the chat. */
   const go = (next: Route) => {
@@ -814,7 +831,13 @@ export function Shell({ client }: { client: EngineClient }) {
       else if (shortcut === 'settings') open({ kind: 'settings', page: 'general' })
       else if (shortcut === 'shortcuts') open({ kind: 'settings', page: 'shortcuts' })
       else if (shortcut === 'decisions') open({ kind: 'decisions' })
-      else if (shortcut === 'sidebar') showSidebar()
+      else if (shortcut === 'idea') {
+        // What is selected, like feedback on an answer in the chat, is in it already.
+        const selected = window.getSelection()?.toString().trim() ?? ''
+        const inField = document.activeElement?.closest('[data-composer], input, textarea')
+        if (selected && !inField) saveDraft(NEW_IDEA, after(readDraft(NEW_IDEA), withoutSigns(selected)))
+        setCapturing(true)
+      } else if (shortcut === 'sidebar') showSidebar()
       // Held down, it does it once, instead of flipping the panel back and forth.
       else if (shortcut === 'whole') {
         if (!event.repeat) toggleWhole()
@@ -906,6 +929,21 @@ export function Shell({ client }: { client: EngineClient }) {
     change: (params: Params<'followup.change'>) => client.request('followup.change', params),
     start: (id: string) => client.request('followup.start', { id }),
   }
+  /** Keeps what was dropped on Ideas in the sidebar at once, and says so. */
+  const keepDropped = (transfer: DataTransfer) => {
+    const reads = {
+      describe: (path: string) => client.request('folder.describe', { path }),
+      readSent: (id: string) => client.request('attachment.read', { id }),
+    }
+    const keep = async (dropped: Dropped) => {
+      const { text, problem: wrong } = await textOfDropped(dropped, reads)
+      const idea = savedIdea(crypto.randomUUID(), text, project?.id ?? null)
+      if (idea) await client.request('idea.save', idea)
+      setNote(idea ? IDEA_KEPT : null)
+      if (wrong) setProblem(wrong)
+    }
+    void keep(droppedOf(transfer, bridge?.pathOf ?? null)).catch((error: unknown) => setProblem(messageOf(error)))
+  }
   const editModels = () => go({ kind: 'settings', page: 'models' })
 
   return (
@@ -933,6 +971,7 @@ export function Shell({ client }: { client: EngineClient }) {
                 onRoute={go}
                 onAddProject={addProject}
                 onSearch={() => setSearching(true)}
+                onKeepIdea={keepDropped}
                 onHide={toggleSidebar}
                 taskActions={taskRows}
                 projectActions={manage.projectRows}
@@ -963,6 +1002,15 @@ export function Shell({ client }: { client: EngineClient }) {
                 </p>
               )}
               {manage.dialog}
+              {route.kind === 'ideas' && data.loaded && (
+                <IdeasPage
+                  state={state}
+                  data={data}
+                  tasks={tasks}
+                  onStart={(projectId) => go({ kind: 'new', projectId })}
+                  onOpenTask={(workspaceId) => go({ kind: 'task', workspaceId })}
+                />
+              )}
               {route.kind === 'automations' && data.loaded && (
                 <AutomationsPage
                   state={state}
@@ -1171,6 +1219,15 @@ export function Shell({ client }: { client: EngineClient }) {
                   target={{ workspaceId: task.workspace.id }}
                   anchor={branchAnchor}
                   onClose={() => setBranchMenu(null)}
+                />
+              )}
+              {capturing && (
+                <IdeaCapture
+                  state={state}
+                  data={data}
+                  project={project?.id ?? null}
+                  onKept={() => setNote(IDEA_KEPT)}
+                  onClose={() => setCapturing(false)}
                 />
               )}
               {searching && (

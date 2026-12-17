@@ -6,7 +6,7 @@ import {
   type Settings,
   type SharedFolder,
 } from '@vecdo/protocol'
-import { type KeyboardEvent, useContext, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconRemove from '../assets/icon-close-12.svg'
@@ -29,6 +29,7 @@ import styles from './Composer.module.css'
 import {
   type Chip,
   chipsIn,
+  fileOfEngine,
   flatOf,
   type KeptFile,
   keepFile,
@@ -200,6 +201,8 @@ export interface ComposerProps {
   mentions?: Mentions
   /** In a main chat: to whom the message goes, the main chat or one of its tasks, chosen from a menu. */
   to?: { label: string; number: number | null; onChoose: (anchor: HTMLElement) => void }
+  /** Stands in the place of the account and what is left, for words that no agent gets now, like an idea. */
+  instead?: ReactNode
 }
 
 /**
@@ -230,6 +233,7 @@ export function Composer({
   chips,
   mentions,
   to,
+  instead,
 }: ComposerProps) {
   const editor = useRef<EditorHandle>(null)
   const filePicker = useRef<HTMLInputElement>(null)
@@ -375,20 +379,6 @@ export function Composer({
     place(parts, range)
   }
 
-  /** A file of a sent message, as a file the composer keeps, `null` when the engine no longer has it. */
-  const sentFile = async (id: string): Promise<KeptFile | null> => {
-    if (!chips) return null
-    try {
-      const { name, mediaType, data } = await chips.readSent(id)
-      const size = Math.floor((data.length * 3) / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
-      const preview = /^image\/(png|jpeg|gif|webp)$/.test(mediaType) ? `data:${mediaType};base64,${data}` : null
-      const draft = { id, name, mediaType, data, size, preview }
-      return { ...draft, from: null, thumb: thumbOf(draft) }
-    } catch {
-      return null
-    }
-  }
-
   /**
    * Parts copied from a composer or from a sent message of Vecdo: a file becomes a copy of its own, with a new id, and a
    * folder is looked at again. What Vecdo no longer has comes in as its name.
@@ -410,7 +400,7 @@ export function Composer({
         out.push(folder ? { k: 'folder', path: folder.path } : part.path)
       } else {
         // A file of a sent message comes from the engine, which keeps it.
-        const kept = count < MOST_FILES ? (keptFile(part.id) ?? (await sentFile(part.id))) : null
+        const kept = count < MOST_FILES ? (keptFile(part.id) ?? (await fileOfEngine(chips.readSent, part.id))) : null
         if (!kept || bytes + kept.size > MESSAGE_ATTACHMENT_BYTES) {
           if (kept) chips.onProblem('The files are larger than 25 MB together')
           else if (count >= MOST_FILES) chips.onProblem(`At most ${MOST_FILES} files go with a message`)
@@ -731,7 +721,7 @@ export function Composer({
             event.target.value = '' // the same file again
           }}
         />
-        {account || canPick ? (
+        {instead ? null : account || canPick ? (
           <button
             ref={accountButton}
             type="button"
@@ -769,6 +759,7 @@ export function Composer({
           />
         )}
         <span className={styles.space} />
+        {instead}
         {left !== null && (
           <button
             key={bounces}

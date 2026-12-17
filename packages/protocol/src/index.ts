@@ -2252,6 +2252,25 @@ export const EngineInfo = z.object({
 })
 export type EngineInfo = z.infer<typeof EngineInfo>
 
+/**
+ * Something the user keeps for later, like feedback to send to an agent once it is done: words with files, pictures and
+ * folders in their places, as in a message. It stays until the user deletes it. Agents never see it before it is sent.
+ */
+export const Idea = z.object({
+  id: Id,
+  text: z.string(),
+  chips: z.array(TextChip),
+  attachments: z.array(Attachment),
+  folders: z.array(SharedFolder),
+  /** The project it is about, when the user said so. */
+  projectId: Id.nullable(),
+  createdAt: z.int(),
+  changedAt: z.int(),
+  /** When it went into a message, `null` while it waits to be used. */
+  usedAt: z.int().nullable(),
+})
+export type Idea = z.infer<typeof Idea>
+
 /** How many follow-ups of one chat may wait at once. */
 export const MOST_FOLLOW_UPS = 5
 
@@ -2290,13 +2309,14 @@ export const Change = z.discriminatedUnion('kind', [
   /** Gone for good: a project that Vecdo forgot, or a task that was deleted, with its chats. */
   z.object({
     kind: z.literal('removed'),
-    what: z.enum(['account', 'mcp', 'allowed', 'project', 'workspace', 'automation']),
+    what: z.enum(['account', 'mcp', 'allowed', 'project', 'workspace', 'automation', 'idea']),
     id: Id,
   }),
   z.object({ kind: z.literal('decider'), run: DeciderRun }),
   /** Also each time one of its runs starts, is skipped or could not start, so that its last run and next time are new. */
   z.object({ kind: z.literal('automation'), automation: Automation }),
   z.object({ kind: z.literal('followup'), followUp: FollowUp }),
+  z.object({ kind: z.literal('idea'), idea: Idea }),
 ])
 export type Change = z.infer<typeof Change>
 
@@ -2981,6 +3001,24 @@ export const methods = {
     }),
     result: Automation,
   },
+  /** What the user keeps for later, the newest first. */
+  'idea.list': { params: z.object({}), result: z.array(Idea) },
+  /** Keeps an idea, or changes the one with this id, with the files and folders that it has now. */
+  'idea.save': {
+    params: z.object({
+      id: Id,
+      text: z.string().min(1).max(100_000),
+      chips: z.array(TextChip).max(20),
+      attachments: z.array(AttachmentUpload).max(10),
+      folders: z.array(z.string().min(1).max(4096)).max(10),
+      projectId: Id.nullable(),
+    }),
+    result: Idea,
+  },
+  /** It went into a message, or waits again. */
+  'idea.use': { params: z.object({ id: Id, used: z.boolean() }), result: Idea },
+  /** Deletes an idea with its files. */
+  'idea.remove': { params: z.object({ id: Id }), result: z.object({}) },
   /** What agents look at again later, the first due first: what waits or could not start, and the newest that ran. */
   'followup.list': { params: z.object({}), result: z.array(FollowUp) },
   /** Changes one that waits or could not start, which then waits for its time, or cancels it. */

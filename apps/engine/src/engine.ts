@@ -35,6 +35,7 @@ import {
   keepUnreadable,
 } from './guard.ts'
 import { Hub } from './hub.ts'
+import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
 import { type CliFamily, ensureCliReady, install } from './install.ts'
 import { LimitWatch } from './limit-watch.ts'
@@ -288,6 +289,7 @@ export async function startEngine(
     dataDir,
     ...options,
   })
+  const ideas = new Ideas({ store, attachments, describe: (path) => runner.describeFolder(path) })
   const followUps = new FollowUps({ store, workspaces, runner, ...options.automations })
   hub.useTasks(
     new TaskTools({
@@ -503,6 +505,7 @@ export async function startEngine(
       storage,
       automations,
       followUps,
+      ideas,
       browser,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
