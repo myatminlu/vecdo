@@ -187,6 +187,23 @@ test('a time is skipped while the run before waits for the user, and "Run now" s
   expect(await runs(automation.id)).toHaveLength(3)
 })
 
+test('a paused account skips the times of its automations, which stay on', async () => {
+  const { client, clock, save, runs, accountId } = await setup()
+  const automation = await save()
+  await client.request('account.pause', { id: accountId, pause: { from: at(9, 8), until: null } })
+  clock.now = at(9, 9, 1)
+  await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('skipped'), PATIENTLY)
+  expect((await runs(automation.id))[0]?.reason).toMatch(/^You have paused /)
+  // "Run now" says why it cannot, and turns nothing off.
+  const run = await client.request('automation.run', { id: automation.id, runId: randomUUID() })
+  expect(run).toMatchObject({ status: 'failed', reason: expect.stringContaining('is paused') })
+  const listed = async () => (await client.request('automation.list', {})).find(({ id }) => id === automation.id)
+  expect(await listed()).toMatchObject({ on: true, stopped: null })
+  await client.request('account.pause', { id: accountId, pause: null })
+  clock.now = at(10, 9, 1)
+  await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('started'), PATIENTLY)
+})
+
 test('only logins run automations, and Vecdo turns one off when its run cannot start or its account is removed', async () => {
   const { client, clock, save, runs } = await setup()
   const key = (await client.request('account.add', {
@@ -262,7 +279,7 @@ test('a run that only reports is refused also a reset of a database on this comp
     ...{ name: 'Nightly reset', mode: 'report' },
     prompt: 'run docker exec db psql -c "DROP SCHEMA public CASCADE"',
   })
-  expect((await runNow(client, reset.id)).result).toContain('This run of an automation only reads and reports')
+  expect((await runNow(client, reset.id)).result).toContain('This run only reads and reports')
 })
 
 test('a run that only reports is refused what changes something, and one that found nothing new is put away at once', async () => {
@@ -271,10 +288,10 @@ test('a run that only reports is refused what changes something, and one that fo
   expect(push).toMatchObject({ mode: 'report', branch: null })
   const pushed = await runNow(client, push.id)
   expect(told[0]).toContain('This automation only reads and reports')
-  expect(pushed.result).toContain('This run of an automation only reads and reports, as the user set it up')
+  expect(pushed.result).toContain('This run only reads and reports, as it was set up')
 
   const task = await save({ name: 'Morning brief 2', mode: 'report', prompt: 'tool new_task {"task": "Fix it"}' })
-  expect((await runNow(client, task.id)).result).toMatch(/^Failed: This run of an automation only reads and reports/)
+  expect((await runNow(client, task.id)).result).toMatch(/^Failed: This run only reads and reports/)
   expect((await client.request('workspace.list', {})).filter(({ name }) => name.startsWith('Fix it'))).toEqual([])
 
   // In a run that may ask, the agent says that there was nothing new: the run is put away with its empty branch.

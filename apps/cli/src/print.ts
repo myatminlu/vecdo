@@ -19,11 +19,13 @@ import {
   findStatus,
   forUser,
   goesOnAt,
+  isPaused,
   LEFT_TITLE,
   type LeftToYou,
   type LimitWindow,
   LOW_LEFT,
   type LocalCi,
+  leftNow,
   loginChanged,
   type McpLogin,
   type McpServer,
@@ -32,6 +34,7 @@ import {
   type Project,
   type ProjectBranch,
   type ProjectChecks,
+  pausesAt,
   percentLeft,
   problemsIn,
   runsOutAt,
@@ -117,6 +120,24 @@ export function describeBudget({ budget, spent }: Account) {
 /** "API key …7Qx2", short enough for the pickers. "API key" for one of an older version, which did not keep its end. */
 export const describeKey = ({ keyHint }: Account) => (keyHint ? `API key …${keyHint}` : 'API key')
 
+/** A thought of an agent on one line, without the marks of Markdown. */
+export const thoughtLine = (text: string) =>
+  short(
+    text
+      .replace(/\*\*|`/g, '')
+      .replace(/\s+/g, ' ')
+      .trim(),
+    150,
+  )
+
+/** Like ", paused", ", paused until 4 Jan" or ", pauses Fri 05:00". */
+function describePause(account: Account): string {
+  const from = pausesAt(account)
+  if (from !== null) return dim(`, pauses ${when(from)}`)
+  if (!isPaused(account)) return ''
+  return warn(account.pause?.until ? `, paused until ${when(account.pause.until)}` : ', paused')
+}
+
 export function printAccounts(accounts: Account[], notes: Map<string, string>): void {
   const width = Math.max(...accounts.map((a) => a.label.length))
   const familyWidth = Math.max(...accounts.map((a) => a.family.length))
@@ -127,7 +148,7 @@ export function printAccounts(accounts: Account[], notes: Map<string, string>): 
     if (note) console.log(`${name}  ${warn(note)}`)
     else if (account.kind === 'key') {
       const { text, isLow } = describeBudget(account)
-      console.log(`${name}  ${dim(describeKey(account))} ${isLow ? warn(text) : text}`)
+      console.log(`${name}  ${dim(describeKey(account))} ${isLow ? warn(text) : text}${describePause(account)}`)
     } else if (!info?.signedIn) console.log(`${name}  ${warn('not signed in')}`)
     else if (loginChanged(account)) {
       // Like after a sign-in in the terminal: Vecdo does not use it until the user chooses in the app.
@@ -137,7 +158,11 @@ export function printAccounts(accounts: Account[], notes: Map<string, string>): 
         const { left, text, resets, runsOut } = describeLimit(window)
         return `${left <= LOW_LEFT ? warn(text) : text} ${dim([runsOut, resets].filter(Boolean).join(', '))}`
       })
-      console.log(`${name}  ${dim((info.plan ?? '').padEnd(6))} ${limits.join(dim(', ')) || 'no limits reported'}`)
+      const { sure, at } = leftNow(account, info.models.find((model) => model.isDefault)?.id ?? null)
+      const old = sure ? '' : warn(at === null ? 'could not be read' : `not sure, as of ${ago(at)} ago:`)
+      const none = at === null && !sure ? '' : 'no limits reported'
+      const said = [old, limits.join(dim(', ')) || none].filter(Boolean).join(' ')
+      console.log(`${name}  ${dim((info.plan ?? '').padEnd(6))} ${said}${describePause(account)}`)
     }
   }
 }
@@ -576,6 +601,9 @@ export class Transcript {
         this.#said += event.text
         this.#showSaid(false)
         break
+      case 'thinking':
+        this.#line(dim(`  ${thoughtLine(event.text)}`))
+        break
       case 'tool.started': {
         const title = `${VERBS[event.kind]} ${event.title.split('\n')[0]}`.slice(0, 150)
         this.#titles.set(event.id, title)
@@ -597,7 +625,8 @@ export class Transcript {
         )
         break
       case 'account.switched':
-        this.#line(warn(`${this.#name(event.from)} reached its limit. ${this.#name(event.to)} goes on.\n`))
+        if (event.by === 'user') this.#line(dim(`You switched to ${this.#name(event.to)}, ${event.model}.\n`))
+        else this.#line(warn(`${this.#name(event.from)} reached its limit. ${this.#name(event.to)} goes on.\n`))
         break
       case 'decision.asked':
         this.#line(warn('\nWaiting for you'))
@@ -605,6 +634,12 @@ export class Transcript {
         break
       case 'decision.answered':
         this.#line(dim(`Answer: ${event.answer}\n`))
+        break
+      case 'preference':
+        this.#line(dim(`Remembered for all agents: ${event.text}\n`))
+        break
+      case 'followup':
+        this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))
         break
       case 'notice':
         this.#line(forUser(event) ? forUserWords(event, warn) : dim(event.text))

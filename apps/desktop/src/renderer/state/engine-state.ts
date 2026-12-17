@@ -7,7 +7,10 @@ import type {
   ChatEvent,
   DeciderRun,
   Decision,
+  FollowUp,
+  Idea,
   McpServer,
+  Preference,
   Project,
   Settings,
   Skill,
@@ -38,6 +41,12 @@ export interface EngineData {
   deciderRuns: DeciderRun[]
   /** The tasks that Vecdo starts by itself at the times the user set, the first made first. */
   automations: Automation[]
+  /** What agents look at again later, also those that ran or were cancelled. */
+  followUps: FollowUp[]
+  /** What the user keeps for later, the newest first. */
+  ideas: Idea[]
+  /** How the user likes to work, also what was noticed once and what they took out. */
+  preferences: Preference[]
 }
 
 export const NO_DATA: EngineData = {
@@ -53,6 +62,9 @@ export const NO_DATA: EngineData = {
   servers: [],
   deciderRuns: [],
   automations: [],
+  followUps: [],
+  ideas: [],
+  preferences: [],
 }
 
 /** Puts `item` in place of the one with its id, or adds it at the end. */
@@ -84,6 +96,7 @@ export function applyChange(data: EngineData, change: Change): EngineData {
     case 'removed':
       if (change.what === 'account') return { ...data, accounts: without(data.accounts, change.id) }
       if (change.what === 'mcp') return { ...data, servers: without(data.servers, change.id) }
+      if (change.what === 'idea') return { ...data, ideas: without(data.ideas, change.id) }
       if (change.what === 'automation') return { ...data, automations: without(data.automations, change.id) }
       if (change.what === 'project') {
         // Its tasks were deleted before it, each with a change of its own.
@@ -96,6 +109,7 @@ export function applyChange(data: EngineData, change: Change): EngineData {
           workspaces: without(data.workspaces, change.id),
           chats: data.chats.filter(({ id }) => !gone.has(id)),
           waiting: data.waiting.filter(({ chatId }) => !gone.has(chatId)),
+          followUps: data.followUps.filter(({ chatId }) => !gone.has(chatId)),
         }
       }
       return data
@@ -105,6 +119,14 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       return { ...data, deciderRuns: upsert(data.deciderRuns, change.run) }
     case 'automation':
       return { ...data, automations: upsert(data.automations, change.automation) }
+    case 'idea': {
+      const known = data.ideas.some(({ id }) => id === change.idea.id)
+      return { ...data, ideas: known ? upsert(data.ideas, change.idea) : [change.idea, ...data.ideas] }
+    }
+    case 'preference':
+      return { ...data, preferences: upsert(data.preferences, change.preference) }
+    case 'followup':
+      return { ...data, followUps: upsert(data.followUps, change.followUp) }
   }
 }
 
@@ -117,6 +139,10 @@ export function applyDecision(data: EngineData, decision: Decision): EngineData 
 
 /** How often the logins are asked what they have left, while the app is open. It uses nothing of a plan. */
 const CHECK_EVERY_MS = 10 * 60_000
+/** A login that was asked this short ago is not asked again by itself, only by the user. */
+const CHECKED_MS = 60_000
+/** Coming back to the window asks again after this long. */
+const BACK_MS = 2 * 60_000
 /** Events that come close together are drawn together, so that a long chat is not copied for each of them. */
 const DRAW_EVERY_MS = 16
 
@@ -183,7 +209,12 @@ export class EngineState {
 
   /** Follows the engine, once however often it is called, and asks the logins what they have left now and then. */
   start(): Promise<void> {
-    this.#timer ??= setInterval(() => this.#checkLogins(), CHECK_EVERY_MS)
+    if (!this.#timer) {
+      this.#timer = setInterval(() => this.#checkOld(CHECKED_MS), CHECK_EVERY_MS)
+      // The engine asks by itself after a sleep and a reset. These are what only the window knows.
+      globalThis.addEventListener?.('online', this.#online)
+      globalThis.addEventListener?.('focus', this.#back)
+    }
     this.#started ??= this.#follow()
     return this.#started
   }
@@ -191,7 +222,12 @@ export class EngineState {
   stop(): void {
     clearInterval(this.#timer)
     this.#timer = undefined
+    globalThis.removeEventListener?.('online', this.#online)
+    globalThis.removeEventListener?.('focus', this.#back)
   }
+
+  readonly #online = () => this.#checkOld(CHECKED_MS)
+  readonly #back = () => this.#checkOld(BACK_MS)
 
   /**
    * The changes come first and the lists after them. Each list takes the place of what was there the moment it comes,
@@ -220,15 +256,18 @@ export class EngineState {
       load('chats', client.request('chat.list', {})),
       load('waiting', client.request('decision.list', { status: 'waiting' })),
       load('automations', client.request('automation.list', {})),
+      load('followUps', client.request('followup.list', {})),
+      load('ideas', client.request('idea.list', {})),
     ])
     this.#change((data) => ({ ...data, loaded: true }))
     // Not needed for the first picture.
     void load('skills', client.request('skill.list', {})).catch(() => {})
+    void load('preferences', client.request('preference.list', {})).catch(() => {})
     void load('servers', client.request('mcp.list', {})).catch(() => {})
     // The MCP servers of the user's other agents come in by themselves as soon as the app opens. They come as changes.
     void client.request('mcp.importFound', {}).catch(() => {})
     void load('deciderRuns', client.request('decider.list', { limit: 300 })).catch(() => {})
-    this.#checkLogins()
+    this.#checkOld(CHECKED_MS)
   }
 
   /** Asks for the skills again, after one was added, written, taken away or updated, which come as no change. */
@@ -332,10 +371,19 @@ export class EngineState {
   }
 
   /** Asks the CLIs what the logins have left now. The answers come back as changes of the accounts. */
-  #checkLogins(): void {
-    for (const account of this.#data.accounts) {
-      if (account.kind === 'login') this.client.request('account.check', { id: account.id }).catch(() => {})
-    }
+  async checkLogins(logins = this.#data.accounts.filter(({ kind }) => kind === 'login')): Promise<void> {
+    await Promise.all(logins.map(({ id }) => this.client.request('account.check', { id }).catch(() => {})))
+  }
+
+  /** The same by itself, only for the logins whose limits were last said longer ago than `age`. */
+  #checkOld(age: number): void {
+    const now = Date.now()
+    const old = ({ kind, info, checkedAt }: Account) =>
+      kind === 'login' && now - Math.min(checkedAt ?? 0, info?.limitsAt ?? checkedAt ?? 0) > age
+    const logins = this.#data.accounts.filter(old)
+    if (logins.length === 0) return
+    // Drawn again also when nobody could say it, like without the internet: what is known gets too old to be shown.
+    void this.checkLogins(logins).then(() => this.#change((data) => ({ ...data })))
   }
 
   #change(update: (data: EngineData) => EngineData): void {

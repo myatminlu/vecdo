@@ -3,6 +3,7 @@ import {
   type ArtifactKind,
   type Attachment,
   type DeciderRun,
+  EFFORT_NAMES,
   type Job,
   type News,
   problemsIn,
@@ -40,6 +41,7 @@ import { MergeCard } from '../decider/MergeCard.tsx'
 import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
+import { modelName } from '../new-conversation/plan.ts'
 import type { TaskFile } from '../panel/files.ts'
 import type { PageTab } from '../panel/pages.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
@@ -65,12 +67,14 @@ import {
 } from './copying.ts'
 import { DeliveredList } from './Delivered.tsx'
 import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
+import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
 import { useFileViewer } from './file-preview.ts'
 import { LeftCard } from './LeftCard.tsx'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
+import { PreferenceLine } from './PreferenceLine.tsx'
 import type { Locator } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated, useOnDisk, useWhereOf } from './places.tsx'
 import { ShownFiles } from './ShownFiles.tsx'
@@ -81,12 +85,15 @@ import {
   activityLine,
   answerWords,
   type Block,
+  currentThought,
   doingLine,
   elapsed,
   JUST_NOW_MS,
   sentAt,
   skillLine,
+  stepsOf,
   type ToolStep,
+  thoughtText,
   timeOfDay,
   timesOf,
   withAnswersTogether,
@@ -242,6 +249,7 @@ export function Conversation({
                     readAttachment={readAttachment}
                     byDecider={block.byDecider ?? false}
                     byVecdo={block.byVecdo ?? false}
+                    followUp={block.followUp ?? null}
                     byAutomation={block.byAutomation ?? false}
                     news={block.news}
                   />
@@ -342,6 +350,10 @@ export function Conversation({
                 </button>
               )
             }
+            case 'preference':
+              return <PreferenceLine key={block.key} id={block.id} text={block.text} />
+            case 'followup':
+              return <FollowUpCard key={block.key} block={block} />
             case 'artifact':
               if (block.kind === 'html' && readArtifact && lastOfPage.get(block.name) === block.key)
                 return (
@@ -445,6 +457,17 @@ export function Conversation({
               if (note.kind === 'switched') {
                 const from = nameOf(note.from)
                 const to = nameOf(note.to)
+                if (note.byUser) {
+                  const { model, effort } = note.byUser
+                  const name = to.account ? modelName(to.account, model) : model
+                  const how = [name, effort && EFFORT_NAMES[effort].toLowerCase()].filter(Boolean).join(', ')
+                  const same = from.account && to.account && from.account.family === to.account.family
+                  return (
+                    <Note key={block.key} account={to.account}>
+                      {`You switched to ${to.name} · ${how} at ${timeOfDay(note.at)}.${same ? '' : ' It goes on from what was asked, said and done so far.'}`}
+                    </Note>
+                  )
+                }
                 return (
                   <Note key={block.key} account={to.account}>
                     {`${from.name} reached its limit at ${timeOfDay(note.at)}. Continued on ${to.name} with the full history.`}
@@ -604,14 +627,22 @@ function Working({
     ? 'Waiting for you'
     : turn.label || doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0
+  const thought = turn.waiting ? null : currentThought(blocks)
   return (
-    <div className={styles.working} aria-live="polite" data-copy="skip">
-      <PixelV colour={turn.colour} waiting={turn.waiting} />
-      <span ref={clock} className={styles.clock}>
-        {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
-      </span>
-      <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
-      {running > 0 && <span className={styles.inBackground}>· {running} in the background</span>}
+    <div className={styles.workingBlock} data-copy="skip">
+      <div className={styles.working} aria-live="polite">
+        <PixelV colour={turn.colour} waiting={turn.waiting} />
+        <span ref={clock} className={styles.clock}>
+          {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
+        </span>
+        <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
+        {running > 0 && <span className={styles.inBackground}>· {running} in the background</span>}
+      </div>
+      {thought && (
+        <p key={thought} className={styles.thoughtNow} title={thought}>
+          {thought}
+        </p>
+      )}
     </div>
   )
 }
@@ -741,6 +772,7 @@ const UserMessage = memo(function UserMessage({
   readAttachment,
   byDecider = false,
   byVecdo = false,
+  followUp = null,
   byAutomation = false,
   news = [],
 }: {
@@ -758,6 +790,7 @@ const UserMessage = memo(function UserMessage({
   byDecider?: boolean
   /** Written by Vecdo, to go on while the user was away. */
   byVecdo?: boolean
+  followUp?: string | null
   /** The words of an automation, which Vecdo sent at one of its times. */
   byAutomation?: boolean
   /** What happened that started this run of an automation. */
@@ -824,6 +857,7 @@ const UserMessage = memo(function UserMessage({
         <div className={styles.metadata} data-copy="skip">
           {byDecider && <span className={styles.byDecider}>The Decider, in your place</span>}
           {byVecdo && <span className={styles.byDecider}>Vecdo, while you were away</span>}
+          {followUp && <span className={styles.byDecider}>Follow-up · {followUp}</span>}
           {byAutomation && (
             <span
               className={styles.byAutomation}
@@ -1219,9 +1253,21 @@ function Steps({
 }) {
   return (
     <div className={styles.steps}>
-      {block.tools.map((tool) => (
-        <Step key={tool.id} tool={tool} folder={folder} />
-      ))}
+      {stepsOf(block).map((step) =>
+        'tool' in step ? (
+          <Step key={step.tool.id} tool={step.tool} folder={folder} />
+        ) : (
+          <div key={step.thought.key} className={styles.thought}>
+            <span
+              className={styles.stepVerb}
+              title={step.thought.ms === null ? undefined : `For ${workedFor(step.thought.ms)}`}
+            >
+              {step.thought.ms === null ? 'Thinking' : 'Thought'}
+            </span>
+            <p className={styles.thoughtText}>{thoughtText(step.thought.text)}</p>
+          </div>
+        ),
+      )}
       {block.checks.map((check, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a check can run more than once
         <div key={`${check.name}-${index}`} className={styles.check}>

@@ -7,6 +7,8 @@ export type Shortcut =
   | 'search'
   | 'settings'
   | 'decisions'
+  /** Keeps an idea, from anywhere, with the words that are selected. */
+  | 'idea'
   | 'sidebar'
   | 'focus'
   | 'stop'
@@ -29,6 +31,7 @@ export function shortcutOf(event: KeyPress, mac: boolean): Shortcut | null {
     if (event.code === 'Enter' || event.code === 'NumpadEnter' || event.key === 'Enter') return 'whole'
     if (event.code === 'BracketLeft' || event.key === '{') return 'previousTab'
     if (event.code === 'BracketRight' || event.key === '}') return 'nextTab'
+    if (is('i')) return 'idea'
     return null
   }
   if (is('n')) return 'new'
@@ -67,6 +70,7 @@ export const SHORTCUTS: { name: string; keys: string }[] = [
   { name: 'New conversation', keys: '⌘N' },
   { name: 'Search tasks, projects and what was said', keys: '⌘K' },
   { name: 'Decision Box', keys: '⌘I' },
+  { name: 'Keep an idea, with the words that are selected', keys: '⇧⌘I' },
   { name: 'Settings', keys: '⌘,' },
   { name: 'Show or hide the sidebar', keys: '⌘B' },
   { name: 'Open the first to the ninth tab', keys: '⌘1 – ⌘9' },

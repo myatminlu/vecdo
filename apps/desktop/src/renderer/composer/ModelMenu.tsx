@@ -1,5 +1,5 @@
 import { type Account, EFFORT_NAMES, type Effort, FAMILY_NAMES, type Family, type Settings } from '@vecdo/protocol'
-import { type KeyboardEvent, type RefObject, useEffect, useRef, useState } from 'react'
+import { createContext, type KeyboardEvent, type RefObject, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { resetOf } from '../accounts/plan.ts'
 import iconCheck from '../assets/icon-check-16.svg'
@@ -37,6 +37,9 @@ export const MODEL_LOGOS: Partial<Record<Family, string>> = {
   codex: modelCodex,
   antigravity: modelAntigravity,
 }
+
+/** Opens Settings › Default models, from every model menu. `null` where there are no settings. */
+export const EditModels = createContext<(() => void) | null>(null)
 
 /** The menu of models next to the main one is at most this tall, and scrolls. */
 const MOST_SIDE_HEIGHT = 420
@@ -81,6 +84,7 @@ export function ModelMenu({
     effort: useRef<HTMLButtonElement>(null),
   }
   const placement = usePlacement(anchor, menu)
+  const editModels = useContext(EditModels)
   const [words, setWords] = useState('')
   const [highlighted, setHighlighted] = useState(-1)
   const [side, setSide] = useState<SideName | null>(null)
@@ -315,6 +319,28 @@ export function ModelMenu({
                   </button>
                 )
               })}
+              {editModels && (
+                <>
+                  <div className={styles.divider}>
+                    <div className={styles.line} />
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={styles.opens}
+                    onMouseEnter={() => {
+                      setHighlighted(-1)
+                      rest(null)
+                    }}
+                    onClick={() => {
+                      onClose()
+                      editModels()
+                    }}
+                  >
+                    <span className={styles.name}>Edit default models</span>
+                  </button>
+                </>
+              )}
             </>
           )}
         </div>

@@ -14,7 +14,7 @@ import {
   waitingFor,
   workedUntil,
 } from '@vecdo/protocol'
-import { describeAbout, dollars, forUserWords, lastLines, VERBS } from '../print.ts'
+import { describeAbout, dollars, forUserWords, lastLines, thoughtLine, VERBS, whenWords } from '../print.ts'
 import { deliveredText, STATUS_COLOURS, statusText } from '../status.ts'
 import { Lines, spokenText } from './parts.ts'
 import { amber, blue, bold, colored, green, markdownTheme, quiet, red } from './theme.ts'
@@ -103,6 +103,9 @@ export class Transcript extends Container {
         this.#changeWho(event.accountId, event.model, event.effort)
         break
       }
+      case 'thinking':
+        this.#add(new Text(quiet(thoughtLine(event.text)), 3, 0))
+        break
       case 'text.delta':
         if (this.#text) {
           this.#text.text += event.text
@@ -142,7 +145,9 @@ export class Transcript extends Container {
         this.#add(new Text(quiet('It takes this in at its next step.'), 3, 0))
         break
       case 'account.switched':
-        this.say(`${this.#accountName(event.from)} reached its limit. ${this.#accountName(event.to)} goes on.`, amber)
+        if (event.by === 'user') this.say(`You switched to ${this.#accountName(event.to)}, ${event.model}.`, quiet)
+        else
+          this.say(`${this.#accountName(event.from)} reached its limit. ${this.#accountName(event.to)} goes on.`, amber)
         break
       case 'cost':
         this.#cost += event.usd
@@ -154,6 +159,12 @@ export class Transcript extends Container {
         this.#add(
           new Text(`${amber('?')} ${this.#questions.get(event.decisionId) ?? ''}\n  ${bold(event.answer)}`, 2, 0),
         )
+        break
+      case 'preference':
+        this.say(`Remembered for all agents: ${event.text}`, quiet)
+        break
+      case 'followup':
+        this.say(`Looks again ${whenWords(event.dueAt)}: ${event.title}`, quiet)
         break
       case 'notice':
         // What only the user can decide or do is shown whole, in the colour of what waits for them.

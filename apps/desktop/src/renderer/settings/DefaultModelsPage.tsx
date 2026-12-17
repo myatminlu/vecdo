@@ -1,16 +1,17 @@
-import { EFFORT_NAMES, FAMILY_NAMES, MENU_MODELS, type Settings } from '@vecdo/protocol'
-import { useState } from 'react'
+import { EFFORT_NAMES, type Effort, FAMILY_NAMES, type Family, MENU_MODELS, type Settings } from '@vecdo/protocol'
+import { useRef, useState } from 'react'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconRemove from '../assets/icon-close-12.svg'
 import { effortFor, type ModelChoice, modelChoices, shortcutOf } from '../composer/choice.ts'
 import { rememberedEffort } from '../composer/efforts.ts'
 import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
+import { Menu } from '../parts/Menu.tsx'
 import { Icon, logoColour } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './DefaultModelsPage.module.css'
 import page from './page.module.css'
-import { SettingsHeading } from './rows.tsx'
+import { Choice, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -132,8 +133,121 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
             ))}
           </div>
         )}
+        {families.length > 0 && (
+          <>
+            <SettingsHeading
+              title="Tasks that an agent splits off"
+              note="Used for new tasks that an agent starts, unless you name another model."
+            />
+            <SettingsList label="Tasks that an agent splits off">
+              {families.map((family) => (
+                <SplitModel
+                  key={family}
+                  family={family}
+                  models={models.filter((model) => model.family === family)}
+                  settings={settings}
+                  onChange={(splitDefaults) => {
+                    setProblem(null)
+                    state.client
+                      .request('settings.set', { splitDefaults })
+                      .catch((error: unknown) => setProblem(messageOf(error)))
+                  }}
+                />
+              ))}
+            </SettingsList>
+          </>
+        )}
         {problem && <p className={page.problem}>{problem}</p>}
       </div>
     </div>
+  )
+}
+
+/** The model and effort of the tasks that an agent of one family splits off: those of its own task, or these. */
+function SplitModel({
+  family,
+  models,
+  settings,
+  onChange,
+}: {
+  family: Family
+  models: ModelChoice[]
+  settings: Settings
+  onChange: (splitDefaults: Settings['splitDefaults']) => void
+}) {
+  const [open, setOpen] = useState<'model' | 'effort' | null>(null)
+  const modelButton = useRef<HTMLButtonElement>(null)
+  const effortButton = useRef<HTMLButtonElement>(null)
+  const { [family]: chosen, ...others } = settings.splitDefaults
+  const model = chosen && models.find((each) => each.model.id === chosen.model)?.model
+  const set = (id: string, effort: Effort | null) => onChange({ ...others, [family]: { model: id, effort } })
+  return (
+    <SettingsRow
+      name={FAMILY_NAMES[family]}
+      detail={chosen ? undefined : 'The model and effort of the task that splits them off'}
+      control={
+        <span className={styles.split}>
+          <Choice
+            ref={modelButton}
+            label={chosen ? (model?.name ?? chosen.model) : 'Same as its task'}
+            open={open === 'model'}
+            onClick={() => setOpen(open === 'model' ? null : 'model')}
+          />
+          {model && model.efforts.length > 0 && (
+            <Choice
+              ref={effortButton}
+              label={chosen?.effort ? EFFORT_NAMES[chosen.effort] : 'Automatic'}
+              open={open === 'effort'}
+              onClick={() => setOpen(open === 'effort' ? null : 'effort')}
+            />
+          )}
+          {open === 'model' && (
+            <Menu
+              anchor={modelButton}
+              align="right"
+              onClose={() => setOpen(null)}
+              sections={[
+                {
+                  key: 'same',
+                  searched: false,
+                  rows: [{ key: 'same', name: 'Same as its task', selected: !chosen, onPick: () => onChange(others) }],
+                },
+                {
+                  key: 'models',
+                  searched: false,
+                  rows: models.map(({ key, model: each }) => ({
+                    key,
+                    name: each.name,
+                    selected: chosen?.model === each.id,
+                    onPick: () =>
+                      set(each.id, chosen?.effort && each.efforts.includes(chosen.effort) ? chosen.effort : null),
+                  })),
+                },
+              ]}
+            />
+          )}
+          {open === 'effort' && model && (
+            <Menu
+              anchor={effortButton}
+              align="right"
+              width={220}
+              onClose={() => setOpen(null)}
+              sections={[
+                {
+                  key: 'efforts',
+                  searched: false,
+                  rows: [null, ...model.efforts].map((effort) => ({
+                    key: effort ?? 'automatic',
+                    name: effort ? EFFORT_NAMES[effort] : 'Automatic',
+                    selected: (chosen?.effort ?? null) === effort,
+                    onPick: () => set(model.id, effort),
+                  })),
+                },
+              ]}
+            />
+          )}
+        </span>
+      }
+    />
   )
 }

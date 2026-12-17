@@ -9,10 +9,12 @@ import {
   type Chat,
   Effort,
   FAMILY_NAMES,
+  isPaused,
+  leftNow,
+  loginsByLeft,
   methods,
   type Params,
   type Project,
-  percentLeft,
   type Turn,
   type Workspace,
 } from '@vecdo/protocol'
@@ -20,8 +22,10 @@ import { isElsewhere } from './as-agent.ts'
 import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
 import { type Decisions, TurnEnded } from './decisions.ts'
+import type { FollowUps } from './follow-ups.ts'
 import { handedArtifacts, repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
 import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
+import type { Preferences } from './preferences.ts'
 import { spawn } from './processes.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
@@ -226,6 +230,40 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     annotations: CHANGES,
   },
   {
+    name: 'follow_up',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        when: words(
+          'The time, of this computer, like 2026-12-23 or 2026-12-23T09:00. Without an hour, 9 in the morning',
+        ),
+        title: words('A short name of what it looks at, in the language of the user'),
+        task: words('What to do then, complete in itself: what to look at, where, and what to tell the user'),
+        changes: { type: 'boolean', description: 'true when it has to change something then. The user is asked first' },
+      },
+      required: ['when', 'title', 'task'],
+    },
+    annotations: CHANGES,
+  },
+  {
+    name: 'remember_preference',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: words('What they like, in one short sentence in their language, as a rule for any agent in any project'),
+        quote: words('The words of the user in this chat that show it, word for word'),
+        same: words('The id of the one noticed before that this is, when it is one of them'),
+      },
+      required: ['text', 'quote'],
+    },
+    annotations: CHANGES,
+  },
+  {
+    name: 'cancel_follow_up',
+    inputSchema: { type: 'object', properties: { title: words('Its title or id') }, required: ['title'] },
+    annotations: CHANGES,
+  },
+  {
     name: 'add_project',
     inputSchema: {
       type: 'object',
@@ -369,6 +407,8 @@ export class TaskTools {
   readonly #attachments: Attachments
   /** Vecdo's own data, which never goes to the Trash. */
   readonly #dataDir: string
+  readonly #followUps: FollowUps
+  readonly #preferences: Preferences
   readonly #trashCan: Trash
 
   constructor(parts: {
@@ -380,6 +420,8 @@ export class TaskTools {
     attachments: Attachments
     dataDir: string
     trash?: Trash | undefined
+    followUps: FollowUps
+    preferences: Preferences
   }) {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
@@ -388,6 +430,8 @@ export class TaskTools {
     this.#context = parts.context
     this.#attachments = parts.attachments
     this.#dataDir = parts.dataDir
+    this.#followUps = parts.followUps
+    this.#preferences = parts.preferences
     this.#trashCan = parts.trash ?? hostTrash()
   }
 
@@ -430,6 +474,14 @@ export class TaskTools {
         return this.#readArtifact(caller, text('name'), text('project'))
       case 'message_task':
         return this.#message(caller, this.#other(caller, text('task')), text('message'), names(args.artifacts))
+      case 'follow_up':
+        return this.#followUp(caller, text('when'), text('title'), text('task'), args.changes === true)
+      case 'remember_preference':
+        return this.#preferences.learn(caller.turn, {
+          ...{ text: text('text'), quote: text('quote'), same: text('same') || null },
+        })
+      case 'cancel_follow_up':
+        return this.#cancelFollowUp(caller, text('title'))
       case 'stop_task':
         return this.#stop(caller, this.#other(caller, text('task')))
       case 'add_project':
@@ -501,9 +553,11 @@ export class TaskTools {
         const models = account.info?.models ?? []
         const standard = models.find((model) => model.isDefault) ?? models[0]
         const kind = account.kind === 'key' ? 'API key, costs money' : 'login'
-        const left = account.info ? `, ${Math.round(percentLeft(account.info.limits, standard?.id ?? null))}% left` : ''
+        const { left: percent, sure } = leftNow(account, standard?.id ?? null)
+        const left = percent === null ? '' : `, ${sure ? '' : 'at the last check '}${Math.round(percent)}% left`
+        const paused = isPaused(account) ? ', paused by the user: starts nothing new' : ''
         const names = models.map((model) => `${model.id}${model.isDefault ? ' (default)' : ''}`).join(', ')
-        return `- ${account.label} (id ${account.id}): ${FAMILY_NAMES[account.family]}, ${kind}${left}. Models: ${names || 'not known yet'}`
+        return `- ${account.label} (id ${account.id}): ${FAMILY_NAMES[account.family]}, ${kind}${left}${paused}. Models: ${names || 'not known yet'}`
       })
       .join('\n')
   }
@@ -563,14 +617,26 @@ export class TaskTools {
     if (!asked.task) throw new Refused('Say what the new task should do.')
     const project = asked.project ? this.#project(asked.project) : this.#store.getProject(caller.projectId)
     const own = this.#store.getAccount(this.#store.findTurn(caller.turn.id)?.accountId ?? caller.turn.accountId)
-    const account = asked.account ? this.#account(asked.account) : own
+    // A task on an account that was paused meanwhile works on, and what it splits off goes to another login of its family.
+    const other = isPaused(own) ? loginsByLeft(this.#store.listAccounts(), own.family, caller.turn.model)[0] : undefined
+    const account = asked.account ? this.#account(asked.account) : (other ?? own)
     const models = account.info?.models ?? []
+    // What the user set for tasks that are split off counts before the model of this one, while the account offers it.
+    const preset = asked.model ? undefined : this.#store.getSettings().splitDefaults[account.family]
+    const split = preset && models.some(({ id }) => id === preset.model) ? preset : undefined
     const model =
       asked.model ||
+      split?.model ||
       (account.family === own.family ? caller.turn.model : (models.find((m) => m.isDefault) ?? models[0])?.id)
     if (!model) throw new Refused(`The models of ${account.label} are not known yet. Name one with "model".`)
-    const effort = asked.effort ? parseEffort(asked.effort) : account.id === own.id ? caller.turn.effort : null
-    this.#store.usableAccount(account.id)
+    const effort = asked.effort
+      ? parseEffort(asked.effort)
+      : split
+        ? split.effort
+        : account.id === own.id
+          ? caller.turn.effort
+          : null
+    this.#store.startableAccount(account.id)
     const known = models.find((m) => m.id === model)
     if (effort && known && !known.efforts.includes(effort)) throw new Refused(`${known.name} has no effort "${effort}"`)
     const name = (asked.name || asked.task.split('\n')[0] || '').slice(0, 60).trim()
@@ -591,7 +657,7 @@ export class TaskTools {
     const { account, model, effort, name, create, modelName } = plan
     const workspace = await this.#workspaces.create(create)
     const chat = this.#store.createChat({ id: randomUUID(), workspaceId: workspace.id, title: name })
-    this.#runner.start({ id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text })
+    this.#runner.start({ id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text }, 'task')
     return `Started the task "${name}" (id ${chat.id}) on the branch ${workspace.branch}, with ${account.label} and ${modelName}. It works on its own beside this one; read_task shows how it goes.`
   }
 
@@ -600,13 +666,51 @@ export class TaskTools {
     const message = said + this.#handed(caller, artifacts)
     const turn = chat.lastTurn
     const own = this.#store.findTurn(caller.turn.id) ?? caller.turn
-    const accountId = turn?.accountId ?? own.accountId
-    await this.#allow(caller, `Send a message to the task "${workspace.name}"`, message)
-    const params = { id: randomUUID(), chatId: chat.id, accountId, model: turn?.model ?? own.model, text: message }
-    const started = this.#runner.start({ ...params, effort: turn?.effort ?? own.effort })
+    const last = turn ?? own
+    // A task whose account is used up or paused goes on with who works here now, which the question says.
+    const from = this.#store.getAccount(last.accountId)
+    const here = this.#store.getAccount(own.accountId)
+    const works = turn?.status === 'running' || !this.#cannotWork(from, last.model)
+    const moves = !works && here.id !== from.id && here.kind === 'login' && !this.#cannotWork(here, own.model)
+    const by = moves ? own : last
+    const why = moves ? ` with ${here.label}, because ${from.label} has nothing left or is paused` : ''
+    await this.#allow(caller, `Send a message to the task "${workspace.name}"${why}`, message)
+    const params = { id: randomUUID(), chatId: chat.id, accountId: by.accountId, model: by.model, text: message }
+    const started = this.#runner.start({ ...params, effort: by.effort }, 'task')
     return started.id === turn?.id
       ? `Sent. "${workspace.name}" works now and takes it in at its next step.`
       : `Sent. "${workspace.name}" works on it now.`
+  }
+
+  /** Plans a look at something later, in this chat. Only one that may change something asks the user. */
+  async #followUp(caller: Caller, when: string, title: string, prompt: string, changes: boolean): Promise<string> {
+    const at = this.#followUps.check(caller.turn.chatId, { when, title, prompt })
+    const day = new Date(at).toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short' })
+    if (changes)
+      await this.#allow(caller, `Plan a follow-up for ${day} that may change something`, `${title}\n${prompt}`)
+    this.#followUps.add(caller.turn, { dueAt: at, title, prompt, onlyReads: !changes })
+    const waiting = this.#followUps.waiting(caller.turn.chatId).map((one) => `- ${one.title}`)
+    return `Planned for ${day}. Vecdo starts it here by itself then, and the user sees it in the chat.\nThis chat waits for:\n${waiting.join('\n')}`
+  }
+
+  #cancelFollowUp(caller: Caller, which: string): string {
+    const waiting = this.#followUps.waiting(caller.turn.chatId)
+    const found = waiting.find(({ id, title }) => id === which || same(title, which))
+    if (!found) {
+      const titles = waiting.map(({ title }) => `"${title}"`).join(', ')
+      throw new Refused(
+        `This chat has no follow-up "${which}" that waits. ${titles ? `There is ${titles}.` : ''}`.trim(),
+      )
+    }
+    this.#followUps.change({ id: found.id, cancelled: true })
+    return `Cancelled "${found.title}".`
+  }
+
+  /** Whether an account starts nothing now: it was removed or paused, or its limits are known to be used up. */
+  #cannotWork(account: Account, model: string): boolean {
+    if (account.removedAt !== null || isPaused(account)) return true
+    const { left, sure } = leftNow(account, model)
+    return account.kind === 'login' && sure && left === 0
   }
 
   async #stop(caller: Caller, { workspace, chat }: Task): Promise<string> {

@@ -152,6 +152,9 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // The account has taken up the conversation, a new one or one that another account has started.
   z.object({ type: z.literal('session.started'), nativeSessionId: z.string() }),
   z.object({ type: z.literal('text.delta'), text: z.string() }),
+  // What the agent thinks, as its CLI sums it up, a paragraph at a time, with its secrets hidden. It is for the user to
+  // follow along: never part of an answer, of a copy, or of what other agents read.
+  z.object({ type: z.literal('thinking'), text: z.string() }),
   z.object({ type: z.literal('tool.started'), id: z.string(), kind: ToolKind, title: z.string() }),
   z.object({ type: z.literal('tool.finished'), id: z.string(), ok: z.boolean() }),
   // The agent uses one of its skills, by its name, like "code-review": with Claude Code's own tool for skills, or by
@@ -301,8 +304,14 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byDecider: z.boolean().optional(),
     /** Written by Vecdo, to go on after a limit has reset or after a shutdown, while the user is away. */
     byVecdo: z.boolean().optional(),
+    /** Written by the agent of another task, like the one that split this task off. */
+    byTask: z.boolean().optional(),
+    /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
+    byCorrection: z.boolean().optional(),
     /** The words of this automation of the user, which Vecdo sent at one of its times or at "Run now". */
     automationId: Id.optional(),
+    /** The follow-up that an agent planned in this chat, which Vecdo sent at its time. */
+    followUp: z.object({ id: Id, title: z.string() }).optional(),
     /** What happened that started this run of an automation, like a check that failed. */
     news: z.array(News).optional(),
     /** So that the chat shows which lines the message is about. */
@@ -314,12 +323,20 @@ export const TurnEvent = z.discriminatedUnion('type', [
     /** Where its words name its files and folders, which clients draw as chips. */
     chips: z.array(TextChip).optional(),
   }),
+  /** The agent planned to look at something again later. How it stands now is in `followup.list`. */
+  z.object({ type: z.literal('followup'), id: Id, title: z.string(), dueAt: z.int(), onlyReads: z.boolean() }),
+  /** Vecdo remembers how the user likes to work, as the agent noticed. How it stands now is in `preference.list`. */
+  z.object({ type: z.literal('preference'), id: Id, text: z.string() }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
   z.object({
     type: z.literal('message.added'),
     id: Id,
     text: z.string(),
+    /** Written by the agent of another task. */
+    byTask: z.boolean().optional(),
+    /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
+    byCorrection: z.boolean().optional(),
     about: About.nullable().optional(),
     attachments: z.array(Attachment).optional(),
     folders: z.array(SharedFolder).optional(),
@@ -345,8 +362,16 @@ export const TurnEvent = z.discriminatedUnion('type', [
   }),
   // "engine" means the engine was shut down or crashed while the turn was running.
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
-  // The first account reached its limit, the second one goes on with the same turn.
-  z.object({ type: z.literal('account.switched'), from: Id, to: Id }),
+  // The first account reached its limit, the second one goes on with the same turn. `by`: the user switched it while it
+  // worked, also to another model of the same account or to another agent, with `model` and `effort` from then on.
+  z.object({
+    type: z.literal('account.switched'),
+    from: Id,
+    to: Id,
+    by: z.literal('user').optional(),
+    model: z.string().optional(),
+    effort: Effort.nullable().optional(),
+  }),
   // A limit stopped the turn. Vecdo goes on with the same login when it resets, at `until`, or when it has checked
   // again without a time.
   z.object({ type: z.literal('turn.waits'), accountId: Id, until: z.int().nullable() }),
@@ -649,8 +674,20 @@ export const AccountInfo = z.object({
   plan: z.string().nullable(),
   models: z.array(Model),
   limits: z.array(LimitWindow),
+  /**
+   * When the CLI said these limits. A check that could not read them, like without the internet, keeps those of before
+   * and their time. `null`: it has never said any, so nothing is known. Missing in what older engines have kept.
+   */
+  limitsAt: z.int().nullable().optional(),
 })
 export type AccountInfo = z.infer<typeof AccountInfo>
+
+/**
+ * When the user pauses an account: from `from`, which may be later, like when its week starts again, until `until`, or
+ * until they resume it. Nothing new starts on a paused account, and no task moves to it. What works then finishes.
+ */
+export const Pause = z.object({ from: z.int(), until: z.int().nullable() })
+export type Pause = z.infer<typeof Pause>
 
 export const Account = z.object({
   id: Id,
@@ -678,6 +715,8 @@ export const Account = z.object({
   checkedAt: z.int().nullable(),
   /** When it was removed from Vecdo. Its old turns still name it, so it stays findable by its id. */
   removedAt: z.int().nullable(),
+  /** Set by the user, also for later, see `isPaused`. `null` or missing: it is used. */
+  pause: Pause.nullable().optional(),
 })
 export type Account = z.infer<typeof Account>
 
@@ -777,11 +816,58 @@ export function workOf(events: readonly Pick<ChatEvent, 'at' | 'event'>[]): Work
 
 /** What is left for a model, from 0 to 100. The fullest period decides. */
 export function percentLeft(limits: LimitWindow[], model: string | null, now = Date.now()): number {
-  const used = limits
-    .filter((w) => w.model === null || model?.toLowerCase().includes(w.model.toLowerCase()))
+  const used = limitsFor(limits, model)
     .filter((w) => w.resetsAt === null || w.resetsAt > now)
     .map((w) => w.usedPercent)
   return Math.max(0, 100 - Math.max(0, ...used))
+}
+
+/** Older than this, what an account has left may be something else by now, because agents and other apps use it. */
+export const LIMITS_FRESH_MS = 30 * 60_000
+
+/** The limits that count for a model: those of every model, and those of that model only. */
+const limitsFor = (limits: LimitWindow[], model: string | null) =>
+  limits.filter((w) => w.model === null || model?.toLowerCase().includes(w.model.toLowerCase()))
+
+/**
+ * Whether what is left of a login for a model is known: its CLI has said it, and no limit has reset since, after which
+ * nobody has asked. What older engines have kept counts as known until the next check.
+ */
+export function leftIsKnown({ info }: Account, model: string | null, now = Date.now()): boolean {
+  if (!info || info.limitsAt === null) return false
+  const at = info.limitsAt ?? now
+  return limitsFor(info.limits, model).every(({ resetsAt }) => resetsAt === null || resetsAt > now || resetsAt <= at)
+}
+
+/**
+ * What is left of a login for a model as it can be told to the user: `sure` while it is known and was asked lately, else
+ * what it was `at` the last time the CLI said it. `left` is `null` when it never did. Never 100% only because nothing is
+ * known.
+ */
+export function leftNow(
+  account: Account,
+  model: string | null,
+  now = Date.now(),
+): { left: number | null; sure: boolean; at: number | null } {
+  const { info } = account
+  if (!info || info.limitsAt === null) return { left: null, sure: false, at: null }
+  const at = info.limitsAt ?? null
+  const sure = leftIsKnown(account, model, now) && (at === null || now - at <= LIMITS_FRESH_MS)
+  return { left: percentLeft(info.limits, model, sure ? now : (at ?? now)), sure, at }
+}
+
+/** Whether the user has paused an account now: nothing new starts on it, and nothing moves to it. */
+export const isPaused = ({ pause }: Pick<Account, 'pause'>, now = Date.now()): boolean =>
+  !!pause && pause.from <= now && (pause.until === null || pause.until > now)
+
+/** When a pause of the user starts that is still to come, else `null`. */
+export const pausesAt = ({ pause }: Pick<Account, 'pause'>, now = Date.now()): number | null =>
+  pause && pause.from > now ? pause.from : null
+
+/** When the week of a login starts again, from which "Pause after this week" pauses it. `null` while it is not known. */
+export function weekResetsAt({ info }: Account, now = Date.now()): number | null {
+  const week = info?.limits.find(({ period, model }) => period === 'week' && model === null)
+  return week?.resetsAt && week.resetsAt > now ? week.resetsAt : null
 }
 
 /**
@@ -806,20 +892,31 @@ export function loginChanged(account: Account): string | null {
   return account.kind === 'login' && account.email && now && now !== account.email ? now : null
 }
 
-const usableLogin = (account: Account) =>
-  account.kind === 'login' && account.removedAt === null && account.info?.signedIn === true && !loginChanged(account)
+const usableLogin = (account: Account, now = Date.now()) =>
+  account.kind === 'login' &&
+  account.removedAt === null &&
+  account.info?.signedIn === true &&
+  !loginChanged(account) &&
+  !isPaused(account, now)
 
 /**
  * The logins of a family that are signed in and can be used, the one with the most left for the model first. Those with
- * as much left keep their order, which is the order of the accounts page. Never an API key, because it costs money, and
- * never one that is someone else now.
+ * as much left keep their order, which is the order of the accounts page. Those of which nobody knows what is left come
+ * last. Never an API key, because it costs money, never one that the user paused, and never one that is someone else now.
  */
 export function loginsByLeft(accounts: Account[], family: Family, model: string | null, now = Date.now()): Account[] {
-  return accounts
-    .filter((a) => a.family === family && usableLogin(a))
-    .map((account) => ({ account, left: percentLeft(account.info?.limits ?? [], model, now) }))
-    .sort((a, b) => b.left - a.left)
-    .map(({ account }) => account)
+  return (
+    accounts
+      .filter((a) => a.family === family && usableLogin(a, now))
+      .map((account) => ({
+        account,
+        known: leftIsKnown(account, model, now),
+        left: percentLeft(account.info?.limits ?? [], model, now),
+      }))
+      // One that has nothing left for sure is no better than one that nobody knows about.
+      .sort((a, b) => Number(b.known && b.left > 0) - Number(a.known && a.left > 0) || b.left - a.left)
+      .map(({ account }) => account)
+  )
 }
 
 /**
@@ -895,7 +992,7 @@ export function startWith(accounts: Account[], settings: Pick<Settings, 'lastUse
 }
 
 function startingLogin(accounts: Account[], lastUsed: Settings['lastUsed']): Start | null {
-  const logins = accounts.filter(usableLogin)
+  const logins = accounts.filter((account) => usableLogin(account))
   const [last] = Object.values(lastUsed)
     .flatMap((use) => (use && accounts.some((a) => a.kind === 'login' && a.id === use.accountId) ? [use] : []))
     .sort((a, b) => b.at - a.at)
@@ -1163,6 +1260,27 @@ export const DeciderRun = z.object({
 })
 export type DeciderRun = z.infer<typeof DeciderRun>
 
+/** The most that agents are told about how the user likes to work. */
+export const MOST_PREFERENCES = 30
+
+/** How the user likes to work, like "Say first what it means for users". It never allows an agent anything. */
+export const Preference = z.object({
+  id: Id,
+  text: z.string(),
+  /**
+   * `noticed`: seen in one task, so it does not count yet. `active`: agents are told. `removed`: the user took it out,
+   * and it is kept so that no agent learns it again.
+   */
+  status: z.enum(['noticed', 'active', 'removed']),
+  /** What the user wrote that shows it, one for each task. */
+  seen: z.array(z.object({ workspaceId: Id, quote: z.string(), at: z.int() })),
+  /** Written or changed by the user. */
+  byUser: z.boolean(),
+  createdAt: z.int(),
+  changedAt: z.int(),
+})
+export type Preference = z.infer<typeof Preference>
+
 export const Settings = z.object({
   /** When an account reaches its limit, go on with the account of the same family that has the most left. */
   autoSwitch: z.boolean(),
@@ -1174,6 +1292,8 @@ export const Settings = z.object({
   goOnAfterRestart: z.boolean(),
   /** While agents work, or a task waits for a limit, the computer does not go to sleep by itself. */
   keepAwake: z.boolean(),
+  /** Agents notice how the user likes to work, from what they write, and Vecdo remembers it for all of them. */
+  learnPreferences: z.boolean(),
   /**
    * Tasks that are finished (`FinishedTask`) and that nobody used for three days are archived by themselves, as the owner
    * chose on 2026-12-17. Off until the user turns it on. Older engines do not say it.
@@ -1220,6 +1340,11 @@ export const Settings = z.object({
   menuModels: z.array(z.string().min(1).max(200)).max(MENU_MODELS),
   /** "Model for new tasks" of each agent. Without one, the default model of the CLI. */
   defaults: z.partialRecord(Family, z.object({ model: z.string().min(1).max(200), effort: Effort.nullable() })),
+  /**
+   * The model and effort of the tasks that an agent splits off from its own, for each agent. Without one, those of the
+   * task that splits them off.
+   */
+  splitDefaults: z.partialRecord(Family, z.object({ model: z.string().min(1).max(200), effort: Effort.nullable() })),
   decider: DeciderSettings,
 })
 export type Settings = z.infer<typeof Settings>
@@ -2210,6 +2335,51 @@ export const EngineInfo = z.object({
 })
 export type EngineInfo = z.infer<typeof EngineInfo>
 
+/**
+ * Something the user keeps for later, like feedback to send to an agent once it is done: words with files, pictures and
+ * folders in their places, as in a message. It stays until the user deletes it. Agents never see it before it is sent.
+ */
+export const Idea = z.object({
+  id: Id,
+  text: z.string(),
+  chips: z.array(TextChip),
+  attachments: z.array(Attachment),
+  folders: z.array(SharedFolder),
+  /** The project it is about, when the user said so. */
+  projectId: Id.nullable(),
+  createdAt: z.int(),
+  changedAt: z.int(),
+  /** When it went into a message, `null` while it waits to be used. */
+  usedAt: z.int().nullable(),
+})
+export type Idea = z.infer<typeof Idea>
+
+/** How many follow-ups of one chat may wait at once. */
+export const MOST_FOLLOW_UPS = 5
+
+/**
+ * Something an agent looks at again at a time to come, like the logs of a server a week after a release. Vecdo then goes
+ * on in the same chat with these words, once. One that `onlyReads` was planned without a question and can change nothing;
+ * any other was allowed by the user.
+ */
+export const FollowUp = z.object({
+  id: Id,
+  chatId: Id,
+  title: z.string(),
+  /** What the agent does then. */
+  prompt: z.string(),
+  dueAt: z.int(),
+  onlyReads: z.boolean(),
+  /** `started`: its turn runs or ran. `failed`: it could not start, see `reason`. The user can still start it. */
+  status: z.enum(['waiting', 'started', 'cancelled', 'failed']),
+  /** Why it waits longer than its time, or could not start. */
+  reason: z.string().nullable(),
+  /** The turn it starts, which is the newest one when a limit or a restart came in between. */
+  turnId: Id,
+  createdAt: z.int(),
+})
+export type FollowUp = z.infer<typeof FollowUp>
+
 /** Something that `engine.watch` tells about. Always the whole object as it is now, so a client can just replace it. */
 export const Change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('settings'), settings: Settings }),
@@ -2222,12 +2392,15 @@ export const Change = z.discriminatedUnion('kind', [
   /** Gone for good: a project that Vecdo forgot, or a task that was deleted, with its chats. */
   z.object({
     kind: z.literal('removed'),
-    what: z.enum(['account', 'mcp', 'allowed', 'project', 'workspace', 'automation']),
+    what: z.enum(['account', 'mcp', 'allowed', 'project', 'workspace', 'automation', 'idea']),
     id: Id,
   }),
   z.object({ kind: z.literal('decider'), run: DeciderRun }),
   /** Also each time one of its runs starts, is skipped or could not start, so that its last run and next time are new. */
   z.object({ kind: z.literal('automation'), automation: Automation }),
+  z.object({ kind: z.literal('followup'), followUp: FollowUp }),
+  z.object({ kind: z.literal('idea'), idea: Idea }),
+  z.object({ kind: z.literal('preference'), preference: Preference }),
 ])
 export type Change = z.infer<typeof Change>
 
@@ -2308,6 +2481,8 @@ export const methods = {
   'account.remove': { params: z.object({ id: Id }), result: z.object({}) },
   /** Asks the CLI for the plan, the models and the limits. Takes a moment, but uses nothing of the plan. */
   'account.check': { params: z.object({ id: Id }), result: Account },
+  /** Pauses an account, now or from a time to come, or resumes it with `null`. What works on it finishes. */
+  'account.pause': { params: z.object({ id: Id, pause: Pause.nullable() }), result: Account },
   /** Opens the sign-in page of the CLI in the browser and answers when the user is done. */
   'account.login': { params: z.object({ id: Id }), result: Account },
   /**
@@ -2679,6 +2854,14 @@ export const methods = {
     result: z.object({ name: z.string(), mediaType: z.string(), data: z.string(), path: z.string().optional() }),
   },
   'turn.stop': { params: z.object({ id: Id }), result: Turn },
+  /**
+   * Goes on with another account, model or effort while the turn runs: once the step that runs is done, so that no command
+   * is cut off. Another agent does not have the conversation, and gets what was asked, said and done so far.
+   */
+  'turn.switch': {
+    params: z.object({ id: Id, accountId: Id, model: z.string().min(1), effort: Effort.nullable() }),
+    result: Turn,
+  },
   /** Puts the branch and the files of the workspace back to what they were before the turn. */
   'turn.undo': { params: z.object({ id: Id }), result: Turn },
   /** The files of a project or a task. Without both, those that count for all projects. */
@@ -2913,6 +3096,47 @@ export const methods = {
     }),
     result: Automation,
   },
+  /** What the user keeps for later, the newest first. */
+  'idea.list': { params: z.object({}), result: z.array(Idea) },
+  /** Keeps an idea, or changes the one with this id, with the files and folders that it has now. */
+  'idea.save': {
+    params: z.object({
+      id: Id,
+      text: z.string().min(1).max(100_000),
+      chips: z.array(TextChip).max(20),
+      attachments: z.array(AttachmentUpload).max(10),
+      folders: z.array(z.string().min(1).max(4096)).max(10),
+      projectId: Id.nullable(),
+    }),
+    result: Idea,
+  },
+  /** It went into a message, or waits again. */
+  'idea.use': { params: z.object({ id: Id, used: z.boolean() }), result: Idea },
+  /** Deletes an idea with its files. */
+  'idea.remove': { params: z.object({ id: Id }), result: z.object({}) },
+  /** How the user likes to work, the first noticed first, also what was noticed once and what they took out. */
+  'preference.list': { params: z.object({}), result: z.array(Preference) },
+  /** Writes one down, changes one, or lets one that was only noticed count. */
+  'preference.save': {
+    params: z.object({ id: Id, text: z.string().trim().min(1).max(240) }),
+    result: Preference,
+  },
+  /** Takes one out, and no agent learns it again. */
+  'preference.remove': { params: z.object({ id: Id }), result: Preference },
+  /** What agents look at again later, the first due first: what waits or could not start, and the newest that ran. */
+  'followup.list': { params: z.object({}), result: z.array(FollowUp) },
+  /** Changes one that waits or could not start, which then waits for its time, or cancels it. */
+  'followup.change': {
+    params: z.object({
+      id: Id,
+      dueAt: z.int().optional(),
+      prompt: z.string().trim().min(1).max(8_000).optional(),
+      cancelled: z.literal(true).optional(),
+    }),
+    result: FollowUp,
+  },
+  /** Starts one now instead of at its time. */
+  'followup.start': { params: z.object({ id: Id }), result: FollowUp },
   /** Turns an automation on, with its times counting from now, or off. */
   'automation.switch': { params: z.object({ id: Id, on: z.boolean() }), result: Automation },
   /** Removes an automation. The tasks of its runs stay, like other tasks. */

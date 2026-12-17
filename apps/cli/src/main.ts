@@ -17,6 +17,7 @@ import {
   newTaskModel,
   PERMISSION,
   type Workspace,
+  weekResetsAt,
 } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
 import { editText } from './edit.ts'
@@ -73,6 +74,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo accounts key <account>            replace the key
   vecdo accounts login <account>          sign in again
   vecdo accounts rename <account> "New"   give it another name
+  vecdo accounts pause <account> [week|date]  use it no more: now, when its week starts again, or from 2026-12-23
+  vecdo accounts resume <account>         use a paused account again
   vecdo accounts separate <account>       give the first login of your CLI a folder of its own (sign in once more)
   vecdo accounts remove <account>         remove it from Vecdo. Old chats keep its name, its login folder stays
   vecdo auto-switch on                    at a limit, go on with the account that has the most left
@@ -281,6 +284,27 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       if (!name) throw new Error(`Say the new name: vecdo accounts rename ${label} "New name"`)
       const renamed = await client.request('account.rename', { id, label: name })
       return console.log(`${label} is called ${renamed.label} now.`)
+    }
+    if (action === 'pause') {
+      const account = await pick()
+      const week = weekResetsAt(await client.request('account.check', { id: account.id }).catch(() => account))
+      const when = rest[1] ?? 'now'
+      const from = when === 'now' ? Date.now() : when === 'week' ? week : new Date(`${when}T00:00`).getTime()
+      if (from === null)
+        throw new Error(`${account.label} has not said when its week starts again. Say a date instead.`)
+      if (Number.isNaN(from))
+        throw new Error('Say when: now, week (when its week starts again) or a date like 2026-12-23')
+      await client.request('account.pause', { id: account.id, pause: { from, until: null } })
+      return console.log(
+        from > Date.now()
+          ? `${account.label} pauses on ${new Date(from).toLocaleString('en-GB')}. Until then it is used as before.`
+          : `${account.label} is paused. What works on it finishes, and nothing new starts on it.`,
+      )
+    }
+    if (action === 'resume') {
+      const { id, label } = await pick()
+      await client.request('account.pause', { id, pause: null })
+      return console.log(`${label} is used again.`)
     }
     if (action === 'separate') {
       const { id, label } = await pick()

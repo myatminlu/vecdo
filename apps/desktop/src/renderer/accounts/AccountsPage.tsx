@@ -1,4 +1,12 @@
-import { type Account, AGENT_NAMES, FAMILY_NAMES, loginChanged } from '@vecdo/protocol'
+import {
+  type Account,
+  AGENT_NAMES,
+  FAMILY_NAMES,
+  isPaused,
+  loginChanged,
+  pausesAt,
+  weekResetsAt,
+} from '@vecdo/protocol'
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import headingAntigravity from '../assets/heading-antigravity.svg'
@@ -6,7 +14,9 @@ import headingClaude from '../assets/heading-claude.svg'
 import headingCodex from '../assets/heading-codex.svg'
 import iconKey from '../assets/icon-key-18.svg'
 import iconMore from '../assets/icon-more.svg'
+import iconReload from '../assets/icon-reload.svg'
 import iconSwitch from '../assets/icon-switch.svg'
+import { clock } from '../composer/limits.ts'
 import { bridge } from '../engine.ts'
 import { Button, Icon, logoColour, Tile, Toggle } from '../parts/parts.tsx'
 import { usePlacement } from '../parts/placement.ts'
@@ -19,7 +29,17 @@ import { AddAccount } from './AddAccount.tsx'
 import { CliProgramAction } from './CliProgramAction.tsx'
 import { useCliPrograms } from './cli-programs.ts'
 import { KeepAccounts } from './KeepAccounts.tsx'
-import { BARS, type Group, groupsOf, isShared, lineOf, planAndEmail, sharedLogins } from './plan.ts'
+import {
+  BARS,
+  checkedText,
+  dayStart,
+  type Group,
+  groupsOf,
+  isShared,
+  lineOf,
+  planAndEmail,
+  sharedLogins,
+} from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -45,9 +65,17 @@ export function AccountsPage({
   const { client } = state
   const [problem, setProblem] = useState<string | null>(null)
   const [keeping, setKeeping] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const now = useNow(30_000)
   const groups = groupsOf(data.accounts)
   const programs = useCliPrograms(client, data.settings?.cliPaths)
   const fail = (error: unknown) => setProblem(messageOf(error))
+  const refresh = () => {
+    setChecking(true)
+    setProblem(null)
+    void state.checkLogins().finally(() => setChecking(false))
+  }
+  const checked = checkedText(data.accounts, now)
 
   return (
     <div className={styles.page}>
@@ -57,6 +85,21 @@ export function AccountsPage({
             <h1 className={styles.title}>Accounts</h1>
             <p className={styles.subtitle}>Every account stays signed in. Any task can use any of them.</p>
           </div>
+          {checked && (
+            <span className={styles.checked} role="status">
+              {checking ? 'Checking…' : checked}
+            </span>
+          )}
+          {checked && (
+            <Button look="secondary" disabled={checking} title="Ask every account what is left now" onClick={refresh}>
+              <span className={styles.refresh}>
+                <span className={checking ? styles.turning : styles.still}>
+                  <Icon src={iconReload} size={13} colour="currentColor" />
+                </span>
+                Refresh
+              </span>
+            </Button>
+          )}
           {sharedLogins(data.accounts).length > 1 && (
             <Button look="secondary" onClick={() => setKeeping(true)}>
               Separate logins
@@ -188,6 +231,7 @@ function AccountLine({
   const { client } = state
   const line = lineOf(account, data.chats)
   const [menu, setMenu] = useState(false)
+  const [picksDay, setPicksDay] = useState(false)
   const moreButton = useRef<HTMLButtonElement>(null)
   const [renaming, setRenaming] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
@@ -204,10 +248,15 @@ function AccountLine({
     }
   }
 
+  const pause = (from: number | null) =>
+    void run(from === null ? 'Resuming…' : 'Pausing…', () =>
+      client.request('account.pause', { id: account.id, pause: from === null ? null : { from, until: null } }),
+    )
+  const week = weekResetsAt(account)
   const changed = loginChanged(account)
   return (
     <div className={styles.entry}>
-      <div className={styles.line}>
+      <div className={styles.line} data-paused={line.paused !== undefined || undefined}>
         <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} size="medium" />
         <div className={styles.names}>
           {renaming ? (
@@ -227,18 +276,38 @@ function AccountLine({
           <p className={line.signedIn ? styles.plan : styles.planOut}>{busy ?? planAndEmail(line)}</p>
         </div>
         <div className={styles.now}>
-          {line.signedIn ? (
+          {line.paused !== undefined ? (
+            <>
+              <span className={styles.paused} title="Nothing new starts on it, and no task moves to it">
+                Paused
+              </span>
+              <Button look="secondary" onClick={() => pause(null)}>
+                Resume
+              </Button>
+              <span className={styles.resets}>{line.paused}</span>
+            </>
+          ) : line.signedIn ? (
             <>
               <span className={styles.level} aria-hidden>
                 {Array.from({ length: BARS }, (_, index) => (
                   <span
                     // biome-ignore lint/suspicious/noArrayIndexKey: the bars of a level are its places
                     key={index}
-                    className={index < line.bars ? (line.low ? styles.barLow : styles.bar) : styles.barGone}
+                    className={
+                      line.unsure
+                        ? styles.barUnsure
+                        : index < line.bars
+                          ? line.low
+                            ? styles.barLow
+                            : styles.bar
+                          : styles.barGone
+                    }
                   />
                 ))}
               </span>
-              <span className={line.low ? styles.leftLow : styles.left}>{line.left}</span>
+              <span className={line.unsure ? styles.leftUnsure : line.low ? styles.leftLow : styles.left}>
+                {line.left}
+              </span>
               <span className={styles.resets}>{line.resets}</span>
             </>
           ) : (
@@ -273,7 +342,7 @@ function AccountLine({
                 ...(account.kind === 'login'
                   ? [
                       {
-                        label: 'Ask what is left now',
+                        label: 'Refresh this account',
                         run: () => void run('Asking…', () => client.request('account.check', { id: account.id })),
                       },
                       {
@@ -282,6 +351,33 @@ function AccountLine({
                       },
                     ]
                   : []),
+                ...(isPaused(account) || pausesAt(account) !== null
+                  ? [{ label: isPaused(account) ? 'Resume' : 'Do not pause it', run: () => pause(null) }]
+                  : []),
+                ...(isPaused(account)
+                  ? []
+                  : [
+                      {
+                        label: 'Pause now',
+                        title: 'What works on it finishes. Nothing new starts on it, and no task moves to it.',
+                        run: () => pause(Date.now()),
+                      },
+                      ...(account.kind === 'login'
+                        ? [
+                            {
+                              label: 'Pause after this week',
+                              note: week === null ? undefined : clock(week),
+                              title:
+                                week === null
+                                  ? 'Its CLI has not said when its week starts again'
+                                  : 'Use what is left of this week, then pause it when its limit resets',
+                              disabled: week === null,
+                              run: () => week !== null && pause(week),
+                            },
+                          ]
+                        : []),
+                      { label: 'Pause on a date…', run: () => setPicksDay(true) },
+                    ]),
                 // The first login of the computer shares the folder of the user's own CLI.
                 ...(account.kind === 'login' && account.home === null && account.family !== 'antigravity'
                   ? [
@@ -307,6 +403,16 @@ function AccountLine({
           )}
         </span>
       </div>
+      {picksDay && (
+        <PauseDay
+          label={account.label}
+          onClose={() => setPicksDay(false)}
+          onPick={(from) => {
+            setPicksDay(false)
+            pause(from)
+          }}
+        />
+      )}
       {!changed && isShared(account) && (
         <div className={styles.shared}>
           <p className={styles.sharedText}>
@@ -364,6 +470,49 @@ function AccountLine({
   )
 }
 
+/** From which day an account is paused. */
+function PauseDay({ label, onPick, onClose }: { label: string; onPick: (from: number) => void; onClose: () => void }) {
+  const [day, setDay] = useState('')
+  const from = dayStart(day)
+  return (
+    <form
+      className={styles.shared}
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (from !== null) onPick(from)
+      }}
+      onKeyDown={(event) => event.key === 'Escape' && onClose()}
+    >
+      <p className={styles.sharedText}>{`Use ${label} until a day, and pause it from then on.`}</p>
+      <input
+        type="date"
+        className={styles.day}
+        aria-label="The day from which it is paused"
+        value={day}
+        // biome-ignore lint/a11y/noAutofocus: it opens because the user wants to pick a day
+        autoFocus
+        onChange={(event) => setDay(event.target.value)}
+      />
+      <Button look="secondary" onClick={onClose}>
+        Cancel
+      </Button>
+      <Button type="submit" disabled={from === null}>
+        Pause from then
+      </Button>
+    </form>
+  )
+}
+
+/** The time now, again and again, for words like "Checked 3m ago". */
+function useNow(every: number): number {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), every)
+    return () => clearInterval(timer)
+  }, [every])
+  return now
+}
+
 /** The small menu of "…". Removing is asked again in the menu, because the key of an API key leaves the keychain. */
 function LineMenu({
   anchor,
@@ -372,7 +521,7 @@ function LineMenu({
 }: {
   /** The "…" that opened it, which it opens next to, like every menu. */
   anchor: RefObject<HTMLElement | null>
-  items: { label: string; run: () => void; danger?: boolean; disabled?: boolean; title?: string }[]
+  items: { label: string; note?: string; run: () => void; danger?: boolean; disabled?: boolean; title?: string }[]
   onClose: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
@@ -408,6 +557,7 @@ function LineMenu({
           }}
         >
           {item.danger && sure === item.label ? `${item.label}: are you sure?` : item.label}
+          {item.note && <span className={styles.note}>{item.note}</span>}
         </button>
       ))}
     </div>,

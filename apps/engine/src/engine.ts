@@ -21,6 +21,7 @@ import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
 import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
 import { FileFinder } from './find-files.ts'
+import { FollowUps } from './follow-ups.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
 import {
@@ -34,13 +35,16 @@ import {
   keepUnreadable,
 } from './guard.ts'
 import { Hub } from './hub.ts'
+import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
 import { type CliFamily, ensureCliReady, install } from './install.ts'
+import { LimitWatch } from './limit-watch.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
 import { systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
 import { byTurns, setupFiles } from './policy.ts'
+import { Preferences } from './preferences.ts'
 import { execFile } from './processes.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
@@ -97,6 +101,8 @@ interface Options {
    * look at the servers that were found.
    */
   importTools?: boolean
+  /** Asks the CLIs again for limits that may have changed, like after a sleep or a reset. Off in tests. */
+  watchLimits?: boolean
   /** Let the production engine maintain installed CLIs. Tests use their own installer fixtures. */
   maintainClis?: boolean | { idleCheckMs: number }
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
@@ -288,8 +294,14 @@ export async function startEngine(
     dataDir,
     ...options,
   })
+  const preferences = new Preferences(store)
+  const ideas = new Ideas({ store, attachments, describe: (path) => runner.describeFolder(path) })
+  const followUps = new FollowUps({ store, workspaces, runner, ...options.automations })
   hub.useTasks(
-    new TaskTools({ store, workspaces, runner, decisions, context, attachments, dataDir, trash: options.trash }),
+    new TaskTools({
+      ...{ store, workspaces, runner, decisions, context, attachments, dataDir, followUps, preferences },
+      trash: options.trash,
+    }),
   )
   hub.useRunner(runner)
   hub.useSkills(installer)
@@ -320,7 +332,7 @@ export async function startEngine(
   // What the user wanted instead of an answer of the Decider: a message of theirs, which a running turn takes in.
   decider.useTell(({ chatId, accountId, model, effort }, text) => {
     try {
-      runner.start({ id: randomUUID(), chatId, accountId, model, effort, text })
+      runner.start({ id: randomUUID(), chatId, accountId, model, effort, text }, 'correction')
     } catch (error) {
       console.error(`What the user wanted could not reach ${chatId}`, error)
     }
@@ -502,6 +514,9 @@ export async function startEngine(
       attachments,
       storage,
       automations,
+      followUps,
+      ideas,
+      preferences,
       browser,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
@@ -536,6 +551,7 @@ export async function startEngine(
   goingOn.begin()
   // Tasks that start by themselves at the times the user set. After going on, which may need the same folders.
   automations.begin()
+  followUps.begin()
 
   // Busy engines try again at the next idle check. A failed download can be retried immediately from Accounts.
   let nextCliUpdate = 0
@@ -588,6 +604,12 @@ export async function startEngine(
   // Every agent gets the MCP servers that the user has set up in their CLIs, without a step of the user.
   const importTools = () =>
     void mcp.importFound().catch((error) => console.error('The MCP servers of the CLIs could not be brought in', error))
+  const limitWatch = options.watchLimits
+    ? new LimitWatch(
+        () => store.listAccounts(),
+        (id) => runner.check(id),
+      )
+    : null
   const importing = options.importTools ? setInterval(importTools, IMPORT_EVERY_MS) : null
   if (options.importTools) {
     importing?.unref()
@@ -613,12 +635,14 @@ export async function startEngine(
     ...info,
     async close() {
       if (importing) clearInterval(importing)
+      limitWatch?.close()
       if (cliUpdates) clearInterval(cliUpdates)
       clearInterval(cleaningUp)
       stopInstalls.abort()
       rmSync(file, { force: true })
       const shells = terminals.closeAll()
       automations.close()
+      followUps.close()
       await decider.close()
       await runner.close()
       await Promise.allSettled(installing.values())

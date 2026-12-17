@@ -4,6 +4,7 @@ import {
   type Attachment,
   type ChatEvent,
   type DeciderMerge,
+  type Effort,
   findStatus,
   forUser,
   goesOnAt,
@@ -33,6 +34,16 @@ export interface ToolStep {
   title: string
   /** `null` while it runs. */
   ok: boolean | null
+}
+
+/** What the agent thought at one time, as its CLI sums it up. */
+export interface Thought {
+  key: string
+  text: string
+  /** How long it thought, `null` while it still does. */
+  ms: number | null
+  /** How many tools of the activity came before it. */
+  after: number
 }
 
 export interface CheckStep {
@@ -81,6 +92,8 @@ export type Block =
       byDecider?: boolean
       /** Written by Vecdo, to go on after a limit or a shutdown while the user was away. */
       byVecdo?: boolean
+      /** Vecdo sent it, as an agent planned in this chat: the title of the follow-up. */
+      followUp?: string
       /** The words of an automation of the user, which Vecdo sent at one of its times. */
       byAutomation?: boolean
       /** The id of the message: of its turn, or of the message added to a turn, like the answers of a card. */
@@ -101,7 +114,15 @@ export type Block =
       handedOver?: HandedOver
     }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
-  | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
+  | {
+      type: 'activity'
+      key: string
+      tools: ToolStep[]
+      checks: CheckStep[]
+      review: ReviewStep | null
+      /** What it thought between its steps. */
+      thoughts?: Thought[]
+    }
   /**
    * A skill that the agent used, on a line of its own where it first used it in an answer, with each use in that answer
    * and whether it worked, `null` while it runs.
@@ -116,6 +137,9 @@ export type Block =
    */
   | ({ type: 'worked'; key: string; ms: number } & Partial<ReviewOutcome>)
   /** A page that the agent showed, which opens beside the chat. */
+  | { type: 'followup'; key: string; id: string; title: string; dueAt: number; onlyReads: boolean }
+  /** How the user likes to work, as the agent noticed it here. How it stands now is in `preferences`. */
+  | { type: 'preference'; key: string; id: string; text: string }
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /**
    * A merge that the Decider decided, where it began, with how it is now: the engine verifies it, and merges only when
@@ -168,7 +192,7 @@ export type Block =
       type: 'note'
       key: string
       note:
-        | { kind: 'switched'; from: string; to: string; at: number }
+        | { kind: 'switched'; from: string; to: string; at: number; byUser?: { model: string; effort: Effort | null } }
         | { kind: 'notice'; text: string }
         | { kind: 'failed'; reason: string; message: string; ms?: number }
         | { kind: 'stopped'; by: 'user' | 'engine'; ms?: number }
@@ -238,6 +262,10 @@ export function transcript(events: ChatEvent[]): Block[] {
     unanswered('turn')
   }
 
+  /** The thought that goes on now, and since when: what came before it. */
+  let thinking: { thought: Thought; since: number } | null = null
+  let before = 0
+
   /** Where each turn ended, by its id: a question of it that was not answered by then is no longer asked. */
   const endedAt = new Map<string, number>()
   for (const { chatId, seq, at, turnId, event } of events) {
@@ -246,6 +274,12 @@ export function transcript(events: ChatEvent[]): Block[] {
     const key = String(seq)
     work.add({ at, event })
     reviews.add(event)
+    if (event.type !== 'thinking') {
+      if (thinking) thinking.thought.ms = Math.max(0, at - thinking.since)
+      thinking = null
+    }
+    const since = before
+    before = at
     switch (event.type) {
       case 'turn.started':
         said = null
@@ -257,6 +291,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...(event.byDecider ? { byDecider: true } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
+          ...(event.followUp ? { followUp: event.followUp.title } : {}),
           ...(event.news?.length ? { news: event.news } : {}),
           ...filesOf(event),
         })
@@ -301,6 +336,17 @@ export function transcript(events: ChatEvent[]): Block[] {
           said = { type: 'text', key, text: event.text }
           blocks.push(said)
         }
+        break
+      }
+      case 'thinking': {
+        if (thinking) {
+          thinking.thought.text += `\n\n${event.text}`
+          break
+        }
+        const block = activity(key)
+        const thought: Thought = { key, text: event.text, ms: null, after: block.tools.length }
+        block.thoughts = [...(block.thoughts ?? []), thought]
+        thinking = { thought, since }
         break
       }
       case 'tool.started':
@@ -369,7 +415,10 @@ export function transcript(events: ChatEvent[]): Block[] {
         })
         break
       case 'account.switched':
-        note(key, { kind: 'switched', from: event.from, to: event.to, at })
+        note(key, {
+          ...{ kind: 'switched', from: event.from, to: event.to, at },
+          ...(event.by === 'user' ? { byUser: { model: event.model ?? '', effort: event.effort ?? null } } : {}),
+        })
         break
       case 'notice':
         if (forUser(event)) {
@@ -379,6 +428,10 @@ export function transcript(events: ChatEvent[]): Block[] {
             ...{ open: true, answered: null, source: 'decider' },
           })
         } else note(key, { kind: 'notice', text: event.text })
+        break
+      case 'preference':
+      case 'followup':
+        blocks.push({ ...event, key })
         break
       case 'artifact':
         blocks.push({ type: 'artifact', key, name: event.name, title: event.title, kind: event.kind })
@@ -451,7 +504,7 @@ export function transcript(events: ChatEvent[]): Block[] {
     if (block.type !== 'left') continue
     const after = blocks.slice(n + 1)
     const own = after.find(
-      (other) => other.type === 'user' && !other.byDecider && !other.byVecdo && !other.byAutomation,
+      (other) => other.type === 'user' && !other.byDecider && !other.byVecdo && !other.byAutomation && !other.followUp,
     )
     const reply = block.source === 'agent' ? after.find((other) => other.type === 'user') : own
     if (reply?.type === 'user' && reply.id) block.replyId = reply.id
@@ -637,7 +690,7 @@ export function list(parts: string[]): string {
  * of the account that reviews.
  */
 export function activityLine(
-  { tools, checks, review }: Extract<Block, { type: 'activity' }>,
+  { tools, checks, review, thoughts = [] }: Extract<Block, { type: 'activity' }>,
   name: (accountId: string) => string,
 ): string {
   const parts = ORDER.flatMap((kind) => {
@@ -645,7 +698,10 @@ export function activityLine(
     return count ? [TOOL_WORDS[kind](count)] : []
   })
   const failed = tools.filter((tool) => tool.ok === false).length
-  const sentences = [list(parts) + (failed ? ` (${failed} failed)` : '')]
+  const thought = thoughts.reduce((sum, { ms }) => sum + (ms ?? 0), 0)
+  const thinks = thoughts.length > 0 ? `thought ${workedFor(thought)}` : ''
+  const did = list(parts) + (failed ? ` (${failed} failed)` : '')
+  const sentences = [[thinks, did].filter(Boolean).join(', ')]
   if (checks.length) {
     const names = list(checks.map((check) => check.name))
     const done = checks.every((check) => check.ok !== null)
@@ -706,7 +762,33 @@ export function doingLine(block: Extract<Block, { type: 'activity' }>, name: (ac
   if (check) return `Checking ${check.name}`
   if (block.review?.ok === null && !block.review.unfinished)
     return `${name(block.review.accountId)} ${block.review.fixes ? 'checks the fixes' : 'reviews the changes'}`
+  // Between two steps it thinks, and the thought itself shows under the line.
+  if (block.thoughts?.length && !block.checks.length && !block.review) return 'Thinking'
   return activityLine(block, name)
+}
+
+/** A thought as plain words: the CLIs write its title in bold. */
+export const thoughtText = (text: string) => text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`\n]+)`/g, '$1')
+
+/** What the agent thinks now, or thought last before the step that runs: the last paragraph. `null` when it says none. */
+export function currentThought(blocks: Block[]): string | null {
+  const last = blocks.at(-1)
+  const thought = last?.type === 'activity' ? last.thoughts?.at(-1) : undefined
+  return thought ? (thoughtText(thought.text).split('\n\n').at(-1)?.trim() ?? null) : null
+}
+
+/** The steps of an activity in the order they happened, with what it thought between them. */
+export function stepsOf({
+  tools,
+  thoughts = [],
+}: Extract<Block, { type: 'activity' }>): ({ thought: Thought } | { tool: ToolStep })[] {
+  return [
+    ...tools.flatMap((tool, n) => [
+      ...thoughts.filter(({ after }) => after === n).map((thought) => ({ thought })),
+      { tool },
+    ]),
+    ...thoughts.filter(({ after }) => after >= tools.length).map((thought) => ({ thought })),
+  ]
 }
 
 /** What a step of an activity was, for its list when it is opened. */

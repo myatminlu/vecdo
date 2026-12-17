@@ -29,10 +29,13 @@ import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
 import type { DiagnosticsAsk } from './diagnostics.ts'
 import type { FileFinder } from './find-files.ts'
+import type { FollowUps } from './follow-ups.ts'
 import type { GitHub } from './github.ts'
+import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
 import { findGit } from './install.ts'
 import type { McpServers } from './mcp-servers.ts'
+import type { Preferences } from './preferences.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Service } from './service.ts'
 import type { SkillInstaller } from './skill-install.ts'
@@ -73,6 +76,9 @@ interface Parts {
   attachments: Attachments
   storage: StorageOfData
   automations: Automations
+  followUps: FollowUps
+  ideas: Ideas
+  preferences: Preferences
   service: Service
   github: GitHub
   finder: FileFinder
@@ -157,6 +163,9 @@ class Connection implements Viewer {
       attachments,
       storage,
       automations,
+      followUps,
+      ideas,
+      preferences,
       service,
       github,
       finder,
@@ -214,6 +223,7 @@ class Connection implements Viewer {
         return removed
       },
       'account.check': ({ id }) => runner.check(id),
+      'account.pause': ({ id, pause }) => store.pauseAccount(id, pause),
       'account.login': ({ id }) => runner.login(id),
       'account.follow': ({ id }) => runner.follow(id),
       'account.separate': async (params) => {
@@ -300,6 +310,7 @@ class Connection implements Viewer {
       'attachment.read': ({ id }) => attachments.read(id),
       'folder.describe': ({ path }) => runner.describeFolder(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
+      'turn.switch': (params) => runner.switch(params),
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),
       'context.write': (params) => context.write(params),
@@ -374,6 +385,16 @@ class Connection implements Viewer {
         store.removeAllowed(id)
         return {}
       },
+      'idea.list': () => store.listIdeas(),
+      'idea.save': (params) => ideas.save(params),
+      'idea.use': (params) => ideas.use(params),
+      'idea.remove': ({ id }) => ideas.remove(id),
+      'preference.list': () => store.listPreferences(),
+      'preference.save': (params) => preferences.save(params),
+      'preference.remove': ({ id }) => preferences.remove(id),
+      'followup.list': () => store.listFollowUps(),
+      'followup.change': (params) => followUps.change(params),
+      'followup.start': ({ id }) => followUps.startNow(id),
       'automation.list': () => store.listAutomations(),
       'automation.save': (params) => automations.save(params),
       'automation.switch': ({ id, on }) => automations.switch(id, on),

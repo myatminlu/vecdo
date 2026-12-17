@@ -872,6 +872,11 @@ export class AntigravityParser {
         }
         return [...before, ...this.#blocks.delta(text)]
       }
+      // As the Agent Client Protocol has it. Nothing comes when the CLI does not say what it thinks.
+      case 'agent_thought_chunk': {
+        const text = update.content?.text
+        return typeof text === 'string' && text ? [{ type: 'thinking', text }] : []
+      }
       case 'tool_call': {
         if (update.name === QUESTION_TOOL) return [] // the user sees the question itself
         const { toolCallId: id, kind, title, locations } = update
@@ -969,5 +974,6 @@ export function antigravityInfo(modelList: string, usage: Json): AccountInfo {
         }),
     )
   })
-  return { signedIn: true, email: null, plan: null, models, limits }
+  const limitsAt = usage.command?.data?.groups ? Date.now() : null
+  return { signedIn: true, email: null, plan: null, models, limits, limitsAt }
 }

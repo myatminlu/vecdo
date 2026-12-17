@@ -231,7 +231,7 @@ export class Hub {
    * A key for the agents of one turn. The turn's tools stop working with `close`. `run`: the run of an automation that
    * the turn is, and whether it only reads and reports.
    */
-  open(turn: Turn, run: { id: string; onlyReads: boolean } | null = null): string {
+  open(turn: Turn, run: { id: string | null; onlyReads: boolean } | null = null): string {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const { projectId } = this.#store.getWorkspace(workspaceId)
     const token = randomBytes(24).toString('base64url')

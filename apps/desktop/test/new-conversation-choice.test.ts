@@ -70,8 +70,15 @@ const project: Project = {
 const settings: Settings = {
   ...{ skillsOff: [], reviewer: null, cliPaths: {}, cliAutoUpdate: true, cliSetupDone: true },
   ...{ askBefore: { push: true, publish: true, branch: false }, answerAfter: null },
-  ...{ lastUsed: {}, defaults: {}, autoSwitch: false, modelOrder: [], menuModels: [] },
-  ...{ review: true, goOnAtReset: false, goOnAfterRestart: true, keepAwake: false, decider: DECIDER_DEFAULTS },
+  ...{ lastUsed: {}, defaults: {}, splitDefaults: {}, autoSwitch: false, modelOrder: [], menuModels: [] },
+  ...{
+    review: true,
+    goOnAtReset: false,
+    goOnAfterRestart: true,
+    keepAwake: false,
+    learnPreferences: true,
+    decider: DECIDER_DEFAULTS,
+  },
 }
 
 function fakeState() {
@@ -89,7 +96,18 @@ function renderNewConversation(accounts: Account[]) {
   const { state, requests } = fakeState()
   const data: EngineData = {
     ...{ loaded: true, settings, accounts, allAccounts: accounts, projects: [project] },
-    ...{ workspaces: [], chats: [], waiting: [], skills: [], servers: [], deciderRuns: [], automations: [] },
+    ...{
+      workspaces: [],
+      chats: [],
+      waiting: [],
+      skills: [],
+      servers: [],
+      deciderRuns: [],
+      automations: [],
+      followUps: [],
+      ideas: [],
+      preferences: [],
+    },
   }
   const holder = document.createElement('div')
   document.body.append(holder)
@@ -267,7 +285,7 @@ test('steering a running turn falls back from an unavailable saved pick while fi
   const data: EngineData = {
     ...{ loaded: true, settings, accounts: [claude, signedOutCodex], allAccounts: [claude, signedOutCodex] },
     ...{ projects: [project], workspaces: [runningTask.workspace], chats: [runningTask.chat], waiting: [], skills: [] },
-    ...{ servers: [], deciderRuns: [], automations: [] },
+    ...{ servers: [], deciderRuns: [], automations: [], followUps: [], ideas: [], preferences: [] },
   }
   const unavailablePick = { accountId: signedOutCodex.id, model: 'gpt', effort: null }
   expect(taskChoice(runningTask, data, unavailablePick)).toEqual({

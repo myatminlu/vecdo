@@ -1,6 +1,7 @@
 import type {
   About,
   AccountInfo,
+  Attachment,
   AutomationTrigger,
   Check,
   CiCommand,
@@ -13,8 +14,12 @@ import type {
   FailureReason,
   FoundChat,
   News,
+  Pause,
+  Preference,
   Schedule,
+  SharedFolder,
   TaskRepository,
+  TextChip,
   TrashItem,
   TurnEvent,
 } from '@vecdo/protocol'
@@ -71,6 +76,8 @@ export const accounts = sqliteTable('account', {
   /** Who the account is, see `Account.email`. */
   email: text(),
   checkedAt: integer('checked_at'),
+  /** When the user pauses it, see `Account.pause`. */
+  pause: text({ mode: 'json' }).$type<Pause>(),
   /** Turns, costs and decisions keep referring to a removed account. */
   removedAt: integer('removed_at'),
 })
@@ -527,3 +534,48 @@ export const automationRuns = sqliteTable(
     index('automation_run_automation').on(t.automationId, t.createdAt),
   ],
 )
+
+/** What agents look at again later, once, in the chat where they planned it. */
+export const followUps = sqliteTable(
+  'follow_up',
+  {
+    id: text().primaryKey(),
+    chatId: text('chat_id')
+      .notNull()
+      .references(() => chats.id),
+    title: text().notNull(),
+    prompt: text().notNull(),
+    dueAt: integer('due_at').notNull(),
+    onlyReads: integer('only_reads', { mode: 'boolean' }).notNull(),
+    status: text({ enum: ['waiting', 'started', 'cancelled', 'failed'] }).notNull(),
+    reason: text(),
+    /** Made before the turn, so that one that an end of the engine cut off does not start twice. */
+    turnId: text('turn_id').notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [index('follow_up_chat').on(t.chatId), index('follow_up_due').on(t.status, t.dueAt)],
+)
+
+/** What the user keeps for later: words with files and folders, like a message that is not sent yet. */
+export const ideas = sqliteTable('idea', {
+  id: text().primaryKey(),
+  text: text().notNull(),
+  chips: text({ mode: 'json' }).$type<TextChip[]>().notNull(),
+  attachments: text({ mode: 'json' }).$type<Attachment[]>().notNull(),
+  folders: text({ mode: 'json' }).$type<SharedFolder[]>().notNull(),
+  projectId: text('project_id'),
+  createdAt: integer('created_at').notNull(),
+  changedAt: integer('changed_at').notNull(),
+  usedAt: integer('used_at'),
+})
+
+/** How the user likes to work, as agents noticed or the user wrote. */
+export const preferences = sqliteTable('preference', {
+  id: text().primaryKey(),
+  text: text().notNull(),
+  status: text({ enum: ['noticed', 'active', 'removed'] }).notNull(),
+  seen: text({ mode: 'json' }).$type<Preference['seen']>().notNull(),
+  byUser: integer('by_user', { mode: 'boolean' }).notNull(),
+  createdAt: integer('created_at').notNull(),
+  changedAt: integer('changed_at').notNull(),
+})

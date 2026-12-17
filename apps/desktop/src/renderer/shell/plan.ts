@@ -30,6 +30,8 @@ export type Route =
   | { kind: 'project'; projectId: string }
   /** The tasks that Vecdo starts by itself at the times the user set. */
   | { kind: 'automations' }
+  /** What the user keeps for later. */
+  | { kind: 'ideas' }
   /** One automation, to change it and see its runs, or a new one with `null`, filled in with one of the examples. */
   | { kind: 'automation'; id: string | null; example?: number | null }
 

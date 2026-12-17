@@ -171,6 +171,7 @@ test('Sidebar marks unread finished tasks, shows collapsed project badges, and f
         onRoute: () => {},
         onAddProject: () => {},
         onSearch: () => {},
+        onKeepIdea: () => {},
         onHide: () => {},
         taskActions: () => [],
         projectActions: () => [],
@@ -396,6 +397,7 @@ test('Shell holds keptUnread using live lastSeq when row menu opened before a ne
           goOnAtReset: false,
           goOnAfterRestart: true,
           keepAwake: false,
+          learnPreferences: true,
           skillsOff: [],
           reviewer: null,
           cliPaths: {},
@@ -415,6 +417,8 @@ test('Shell holds keptUnread using live lastSeq when row menu opened before a ne
       if (
         method === 'decision.list' ||
         method === 'automation.list' ||
+        method === 'idea.list' ||
+        method === 'preference.list' ||
         method === 'skill.list' ||
         method === 'mcp.list' ||
         method === 'decider.list'

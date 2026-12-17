@@ -173,3 +173,11 @@
 .space {
   flex: 1;
 }
+
+/* The model and effort of the tasks that an agent splits off */
+.split {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
