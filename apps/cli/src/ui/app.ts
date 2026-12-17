@@ -55,6 +55,7 @@ import { focusIn, Reading } from '../reading.ts'
 import {
   createTask,
   defaultModel,
+  leftIsKnown,
   leftOf,
   listTasks,
   ONLY_KEYS,
@@ -368,6 +369,7 @@ class App {
       return isLow ? amber(text) : text
     }
     if (!account.info?.limits.length) return ''
+    if (!leftIsKnown(account, this.#model)) return 'not sure what is left'
     const left = Math.round(leftOf(account, this.#model))
     return left <= LOW_LEFT ? amber(`${left}% left`) : `${left}% left`
   }

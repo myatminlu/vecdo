@@ -746,6 +746,8 @@ export function codexInfo(login: Json, models: Json, usage: Json): AccountInfo {
       efforts: efforts(m.supportedReasoningEfforts?.map((e: Json) => e.reasoningEffort)),
       defaultEffort: efforts([m.defaultReasoningEffort])[0] ?? null,
     })),
+    // An API key has none. A login whose limits could not be read has some, which are not known.
+    limitsAt: usage || login.type === 'apiKey' ? Date.now() : null,
     limits: [primary, secondary].filter(Boolean).map((w: Json) => ({
       period: periodOf(w.windowDurationMins),
       model: null,

@@ -1,4 +1,12 @@
-import { type Account, EFFORT_NAMES, type Effort, type Project, type ProjectBranch, percentLeft } from '@vecdo/protocol'
+import {
+  type Account,
+  EFFORT_NAMES,
+  type Effort,
+  leftIsKnown,
+  type Project,
+  type ProjectBranch,
+  percentLeft,
+} from '@vecdo/protocol'
 import { recentProjects } from '../shell/plan.ts'
 
 // What the screen "New conversation" shows and starts, without React, so that tests can check it.
@@ -133,6 +141,6 @@ export function usageLeft(account: Account, model: string | null): number | null
     if (!account.budget) return null
     return Math.max(0, Math.min(100, ((account.budget - account.spent) / account.budget) * 100))
   }
-  if (!account.info?.signedIn || account.info.limits.length === 0) return null
+  if (!account.info?.signedIn || account.info.limits.length === 0 || !leftIsKnown(account, model)) return null
   return percentLeft(account.info.limits, model)
 }

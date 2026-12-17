@@ -969,5 +969,6 @@ export function antigravityInfo(modelList: string, usage: Json): AccountInfo {
         }),
     )
   })
-  return { signedIn: true, email: null, plan: null, models, limits }
+  const limitsAt = usage.command?.data?.groups ? Date.now() : null
+  return { signedIn: true, email: null, plan: null, models, limits, limitsAt }
 }

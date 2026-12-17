@@ -117,6 +117,10 @@ export function applyDecision(data: EngineData, decision: Decision): EngineData 
 
 /** How often the logins are asked what they have left, while the app is open. It uses nothing of a plan. */
 const CHECK_EVERY_MS = 10 * 60_000
+/** A login that was asked this short ago is not asked again by itself, only by the user. */
+const CHECKED_MS = 60_000
+/** Coming back to the window asks again after this long. */
+const BACK_MS = 2 * 60_000
 /** Events that come close together are drawn together, so that a long chat is not copied for each of them. */
 const DRAW_EVERY_MS = 16
 
@@ -183,7 +187,12 @@ export class EngineState {
 
   /** Follows the engine, once however often it is called, and asks the logins what they have left now and then. */
   start(): Promise<void> {
-    this.#timer ??= setInterval(() => this.#checkLogins(), CHECK_EVERY_MS)
+    if (!this.#timer) {
+      this.#timer = setInterval(() => this.#checkOld(CHECKED_MS), CHECK_EVERY_MS)
+      // The engine asks by itself after a sleep and a reset. These are what only the window knows.
+      globalThis.addEventListener?.('online', this.#online)
+      globalThis.addEventListener?.('focus', this.#back)
+    }
     this.#started ??= this.#follow()
     return this.#started
   }
@@ -191,7 +200,12 @@ export class EngineState {
   stop(): void {
     clearInterval(this.#timer)
     this.#timer = undefined
+    globalThis.removeEventListener?.('online', this.#online)
+    globalThis.removeEventListener?.('focus', this.#back)
   }
+
+  readonly #online = () => this.#checkOld(CHECKED_MS)
+  readonly #back = () => this.#checkOld(BACK_MS)
 
   /**
    * The changes come first and the lists after them. Each list takes the place of what was there the moment it comes,
@@ -228,7 +242,7 @@ export class EngineState {
     // The MCP servers of the user's other agents come in by themselves as soon as the app opens. They come as changes.
     void client.request('mcp.importFound', {}).catch(() => {})
     void load('deciderRuns', client.request('decider.list', { limit: 300 })).catch(() => {})
-    this.#checkLogins()
+    this.#checkOld(CHECKED_MS)
   }
 
   /** Asks for the skills again, after one was added, written, taken away or updated, which come as no change. */
@@ -332,10 +346,16 @@ export class EngineState {
   }
 
   /** Asks the CLIs what the logins have left now. The answers come back as changes of the accounts. */
-  #checkLogins(): void {
-    for (const account of this.#data.accounts) {
-      if (account.kind === 'login') this.client.request('account.check', { id: account.id }).catch(() => {})
-    }
+  async checkLogins(logins = this.#data.accounts.filter(({ kind }) => kind === 'login')): Promise<void> {
+    await Promise.all(logins.map(({ id }) => this.client.request('account.check', { id }).catch(() => {})))
+  }
+
+  /** The same by itself, only for the logins whose limits were last said longer ago than `age`. */
+  #checkOld(age: number): void {
+    const now = Date.now()
+    const old = ({ kind, info, checkedAt }: Account) =>
+      kind === 'login' && now - Math.min(checkedAt ?? 0, info?.limitsAt ?? checkedAt ?? 0) > age
+    void this.checkLogins(this.#data.accounts.filter(old))
   }
 
   #change(update: (data: EngineData) => EngineData): void {

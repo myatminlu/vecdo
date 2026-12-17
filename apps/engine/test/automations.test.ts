@@ -187,6 +187,23 @@ test('a time is skipped while the run before waits for the user, and "Run now" s
   expect(await runs(automation.id)).toHaveLength(3)
 })
 
+test('a paused account skips the times of its automations, which stay on', async () => {
+  const { client, clock, save, runs, accountId } = await setup()
+  const automation = await save()
+  await client.request('account.pause', { id: accountId, pause: { from: at(9, 8), until: null } })
+  clock.now = at(9, 9, 1)
+  await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('skipped'), PATIENTLY)
+  expect((await runs(automation.id))[0]?.reason).toMatch(/^You have paused /)
+  // "Run now" says why it cannot, and turns nothing off.
+  const run = await client.request('automation.run', { id: automation.id, runId: randomUUID() })
+  expect(run).toMatchObject({ status: 'failed', reason: expect.stringContaining('is paused') })
+  const listed = async () => (await client.request('automation.list', {})).find(({ id }) => id === automation.id)
+  expect(await listed()).toMatchObject({ on: true, stopped: null })
+  await client.request('account.pause', { id: accountId, pause: null })
+  clock.now = at(10, 9, 1)
+  await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('started'), PATIENTLY)
+})
+
 test('only logins run automations, and Vecdo turns one off when its run cannot start or its account is removed', async () => {
   const { client, clock, save, runs } = await setup()
   const key = (await client.request('account.add', {

@@ -1,5 +1,6 @@
 import {
   type Account,
+  ago,
   type Chat,
   type LimitWindow,
   loginsByLeft,
@@ -35,7 +36,7 @@ export interface Row {
   /** Like "54%" or "$31". */
   left: string
   /** What `left` says: "left", or "used" when the whole is not known, like a context window whose size the CLI has not said yet. */
-  word?: 'left' | 'used'
+  word?: 'left' | 'used' | ''
   /** It runs out before it resets: amber. */
   low: boolean
   ticks: Tick[]
@@ -66,9 +67,16 @@ export function periodName({ period, minutes, model }: LimitWindow): string {
   return model ? `${name} · ${model}` : name
 }
 
-/** One limit of an account as Limit / Row draws it. */
-export function limitRow(window: LimitWindow, now = Date.now()): Row {
+/**
+ * One limit of an account as Limit / Row draws it. `at`: when the CLI said it. After a reset that nobody has asked about
+ * since, it only says what it was.
+ */
+export function limitRow(window: LimitWindow, now = Date.now(), at: number | null = null): Row {
   const left = Math.max(0, 100 - window.usedPercent)
+  if (at !== null && window.resetsAt !== null && window.resetsAt <= now && at < window.resetsAt) {
+    const was = `${Math.round(left)}% ${ago(at, now)} ago`
+    return { name: periodName(window), left: 'Not sure', word: '', low: false, ticks: meter(0), happens: was, when: '' }
+  }
   const out = runsOutAt(window, now)
   const known = window.resetsAt !== null && window.minutes !== null && window.resetsAt > now
   let missing = 0

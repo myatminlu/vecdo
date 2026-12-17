@@ -214,6 +214,7 @@ class Connection implements Viewer {
         return removed
       },
       'account.check': ({ id }) => runner.check(id),
+      'account.pause': ({ id, pause }) => store.pauseAccount(id, pause),
       'account.login': ({ id }) => runner.login(id),
       'account.follow': ({ id }) => runner.follow(id),
       'account.separate': async (params) => {

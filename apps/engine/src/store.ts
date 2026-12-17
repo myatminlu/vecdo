@@ -24,10 +24,12 @@ import {
   type Effort,
   type Family,
   type FoundChat,
+  isPaused,
   type LimitCheck,
   type LimitWindow,
   type News,
   type Params,
+  type Pause,
   type Project,
   type ProjectAccess,
   RequestError,
@@ -344,6 +346,23 @@ export class Store {
     return account
   }
 
+  /** An account that something new may start on: one that can be used, and that the user has not paused. */
+  startableAccount(id: string): Account {
+    const account = this.usableAccount(id)
+    if (isPaused(account))
+      throw new RequestError('busy', `"${account.label}" is paused. Resume it in Accounts, or choose another one.`)
+    return account
+  }
+
+  /** Pauses an account, also from a time to come, or resumes it with `null`. */
+  pauseAccount(id: string, pause: Pause | null): Account {
+    this.usableAccount(id)
+    if (pause?.until && pause.until <= Math.max(pause.from, Date.now()))
+      throw new RequestError('invalid', 'A pause has to end after it starts, and later than now')
+    this.#db.update(accounts).set({ pause }).where(eq(accounts.id, id)).run()
+    return this.#accountChanged(id)
+  }
+
   #withSpent(account: typeof accounts.$inferSelect): Account {
     if (account.kind === 'login') return { ...account, spent: 0 }
     const now = new Date()
@@ -356,19 +375,21 @@ export class Store {
     return { ...account, spent: total?.usd ?? 0 }
   }
 
-  /** A check that ends after the account was removed changes nothing, so it does not come back. */
   /**
-   * The answer of a check. The first one that is signed in says who the account is; later ones never change that, so
-   * that another login in the terminal does not quietly become this account. `taken`: the user chose this login, by a
-   * sign-in through Vecdo or by taking over the terminal's, so it is who the account is from now on.
+   * The answer of a check. One that ends after the account was removed changes nothing, so it does not come back. The
+   * first one that is signed in says who the account is; later ones never change that, so that another login in the
+   * terminal does not quietly become this account. `taken`: the user chose this login, by a sign-in through Vecdo or by
+   * taking over the terminal's, so it is who the account is from now on.
    */
   saveAccountInfo(id: string, info: AccountInfo, taken = false): Account {
     const usable = and(eq(accounts.id, id), isNull(accounts.removedAt))
     const before = this.getAccount(id)
     const email = info.signedIn && info.email && (taken || !before.email) ? info.email : before.email
-    const { changes } = this.#db.update(accounts).set({ info, email, checkedAt: Date.now() }).where(usable).run()
     // Not the limits of someone else, after the terminal signed in with another login.
     const own = !email || !info.email || info.email === email
+    const same = before.info?.signedIn === true && before.info.email === info.email
+    const kept = withKnownLimits(info, same ? before.info : null, before.checkedAt)
+    const { changes } = this.#db.update(accounts).set({ info: kept, email, checkedAt: Date.now() }).where(usable).run()
     if (changes > 0 && info.signedIn && own) this.#noteLimits(id, info.limits)
     return changes > 0 ? this.#accountChanged(id) : this.getAccount(id)
   }
@@ -2010,3 +2031,23 @@ const sortedSchedule = ({ days, times }: Automation['schedule']) => ({
   days: days.toSorted((a, b) => a - b),
   times: times.toSorted(),
 })
+
+/**
+ * What a check said, with the limits of the check before when it could not read them, like without the internet: what was
+ * known stays, with its time. An answer without any limit is not believed either while one that was used still runs.
+ */
+export function withKnownLimits(
+  info: AccountInfo,
+  before: AccountInfo | null,
+  checkedAt: number | null,
+  now = Date.now(),
+): AccountInfo {
+  if (!before || !info.signedIn) return info
+  const running = before.limits.some(
+    ({ usedPercent, resetsAt }) => usedPercent > 0 && resetsAt !== null && resetsAt > now,
+  )
+  if (info.limitsAt !== null && (info.limits.length > 0 || info.limitsAt === undefined || !running)) return info
+  // What older engines have kept has no time of its own: the one of its check. Without limits it said nothing.
+  const at = before.limitsAt === undefined && before.limits.length > 0 ? checkedAt : before.limitsAt
+  return { ...info, limits: before.limits, limitsAt: at ?? null }
+}

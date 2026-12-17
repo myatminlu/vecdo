@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { type Account, type ChatEvent, CONTINUE, type Params, percentLeft, type Turn } from '@vecdo/protocol'
+import { type Account, type ChatEvent, CONTINUE, isPaused, type Params, percentLeft, type Turn } from '@vecdo/protocol'
 import { systemProgram, windowsPowerShell } from './platform.ts'
 import { type ChildProcess, spawn } from './processes.ts'
 import type { Store } from './store.ts'
@@ -102,6 +102,12 @@ export class GoingOn {
     const checked = await this.#check(account.id).catch(() => account)
     if (this.#closed || this.#store.getChat(turn.chatId).lastTurn?.id !== turn.id) return
     const until = resetOf(checked, turn.model)
+    // A task never goes on with an account that the user has paused by then, so it does not wait for it either.
+    if (isPaused(checked, until ?? Date.now())) {
+      const text = `${checked.label} is paused when its limit resets, so the task waits for you. Choose another account to go on.`
+      this.#waitsForYou(turn, text)
+      return
+    }
     this.#store.append(turn, { type: 'turn.waits', accountId: account.id, until })
     this.#plan(turn, until)
   }

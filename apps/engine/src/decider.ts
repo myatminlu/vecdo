@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import {
+  type Account,
   type DeciderAgent,
   type DeciderCouncil,
   type DeciderItem,
@@ -12,6 +13,7 @@ import {
   type Decision,
   type Family,
   findStatus,
+  isPaused,
   type LeftToYou,
   leftText,
   loginsByLeft,
@@ -373,13 +375,13 @@ export class Decider {
 
   /**
    * Who thinks: the agent the user chose for the Decider, else the one that asked. When the chosen one has nothing left
-   * of its plan for the model, the one that asked, which the user chose for the task.
+   * of its plan for the model, or is paused, the one that asked, which the user chose for the task.
    */
   #thinker(turn: Turn, accountId: string): DeciderAgent {
     const asked = { accountId, model: this.#store.findTurn(turn.id)?.model ?? turn.model }
     const { thinker } = this.#store.getSettings().decider
     const chosen = thinker && this.#store.listAccounts().find(({ id }) => id === thinker.accountId)
-    if (!thinker || !chosen || chosen.kind === 'key') return asked
+    if (!thinker || !chosen || chosen.kind === 'key' || isPaused(chosen)) return asked
     const limits = chosen.info?.limits ?? []
     return limits.length > 0 && percentLeft(limits, thinker.model) === 0 ? asked : thinker
   }
@@ -721,8 +723,9 @@ export class Decider {
   #second(by: DeciderAgent): DeciderAgent | null {
     const { decider, defaults } = this.#store.getSettings()
     const chosen = decider.second
-    if (chosen && this.#store.listAccounts().some(({ id, kind }) => id === chosen.accountId && kind === 'login'))
-      return chosen
+    const usable = (account: Account) =>
+      account.id === chosen?.accountId && account.kind === 'login' && !isPaused(account)
+    if (chosen && this.#store.listAccounts().some(usable)) return chosen
     if (!decider.otherAgents) return null
     const own = this.#store.getAccount(by.accountId)
     const accounts = this.#store.listAccounts()

@@ -38,6 +38,33 @@
   composes: reading quiet from "../type.module.css";
 }
 
+.checked {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.still,
+.turning {
+  display: grid;
+  place-items: center;
+}
+
+.turning {
+  animation: accounts-turn 900ms linear infinite;
+}
+
+@keyframes accounts-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .turning {
+    animation: none;
+  }
+}
+
 /* The rule of going on at a limit */
 .rule {
   display: flex;
@@ -236,7 +263,8 @@
 
 .bar,
 .barLow,
-.barGone {
+.barGone,
+.barUnsure {
   width: 3px;
   height: 10px;
   border-radius: 1px;
@@ -254,6 +282,10 @@
   background: var(--line-card);
 }
 
+.barUnsure {
+  border: 1px solid var(--text-quiet);
+}
+
 .left {
   composes: uiMedium main from "../type.module.css";
   flex: none;
@@ -263,6 +295,41 @@
 .leftLow {
   composes: left;
   color: var(--status-waiting);
+}
+
+.leftUnsure {
+  composes: left;
+  color: var(--text-soft);
+}
+
+/* An account that the user has paused: quiet, with the way back */
+.line[data-paused] > :first-child,
+.line[data-paused] .name {
+  opacity: 0.55;
+}
+
+.paused {
+  composes: meta from "../type.module.css";
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--line-waiting);
+  border-radius: 999px;
+  color: var(--status-waiting);
+}
+
+.day {
+  composes: ui main from "../type.module.css";
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-control);
+  color-scheme: inherit;
+}
+
+.day:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
 }
 
 .resets {
@@ -313,7 +380,7 @@
   z-index: 10;
   display: flex;
   flex-direction: column;
-  width: 230px;
+  width: 250px;
   padding: 8px;
   border: 1px solid var(--line-card);
   border-radius: 14px;
@@ -323,12 +390,20 @@
 
 .item {
   composes: uiMedium main from "../type.module.css";
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   height: 30px;
   padding: 0 10px;
   border: none;
   border-radius: 8px;
   background: transparent;
   text-align: left;
+}
+
+.note {
+  composes: meta quiet from "../type.module.css";
 }
 
 .item:disabled {

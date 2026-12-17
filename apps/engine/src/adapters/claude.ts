@@ -1204,6 +1204,7 @@ export function claudeInfo({ account, models }: any, usage: any, settings?: any)
   type Json = any
   const standard = models.find((m: Json) => m.value === 'default')?.resolvedModel
   const workflows = settings?.applied?.ultracodeAvailable === true
+  const limits = usage?.rate_limits?.limits
   return {
     signedIn: Boolean(account) && account.tokenSource !== 'none',
     email: account?.email ?? null,
@@ -1216,7 +1217,9 @@ export function claudeInfo({ account, models }: any, usage: any, settings?: any)
         defaultEffort: null, // the CLI chooses one when there is no flag
         ...(m.overflow === true ? { older: true } : {}),
       })),
-    limits: (usage?.rate_limits?.limits ?? [])
+    // Without the internet the CLI answers without them, which does not mean that all is left.
+    limitsAt: Array.isArray(limits) || usage?.rate_limits_available === false ? Date.now() : null,
+    limits: (limits ?? [])
       .filter((l: Json) => !l.scope?.surface) // limits of other apps, not of the CLI
       .map((l: Json) => ({
         period: PERIODS[l.group] ?? 'other',

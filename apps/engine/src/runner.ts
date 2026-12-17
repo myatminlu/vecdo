@@ -9,6 +9,7 @@ import {
   dollars,
   FAMILY_NAMES,
   type Family,
+  isPaused,
   type LocalCi,
   loginChanged,
   type MergeStep,
@@ -425,7 +426,7 @@ export class Runner {
     )
     const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips) : null
     if (added) return added
-    const account = this.#store.usableAccount(params.accountId)
+    const account = this.#store.startableAccount(params.accountId)
     this.#ensureCliReady(account.family)
     const changed = loginChanged(account)
     if (changed) {
@@ -1052,7 +1053,8 @@ export class Runner {
     place: Place,
   ): Promise<TurnEvent | 'user' | 'engine'> {
     const finished: TurnEvent = { type: 'turn.finished' }
-    const { review, reviewer } = this.#store.getSettings()
+    const { review } = this.#store.getSettings()
+    const reviewer = this.#reviewer()
     const { workspaceId, trees } = place
     if (!review || !trees) return finished
     // What an agent of This computer writes in its folder is no code of a product: scripts and reports, nothing to review.
@@ -1463,7 +1465,8 @@ export class Runner {
       green.checked = tree
       step({ kind: 'checks', state: 'ok', text: pass })
     }
-    const { review, reviewer } = this.#store.getSettings()
+    const { review } = this.#store.getSettings()
+    const reviewer = this.#reviewer()
     if (!review) {
       step({ kind: 'review', state: 'failed', text: 'reviews are off' })
       return { ok: false, fix: false, why: 'Reviews are off in Settings, so nobody looked at the change.' }
@@ -2060,6 +2063,12 @@ export class Runner {
       reason: 'limit',
       message: `The budget of "${label}" for this month is used up ($${budget})`,
     }
+  }
+
+  /** Who reviews, as the user chose it. `null`: the agent that did the work, also while the chosen account is paused. */
+  #reviewer() {
+    const { reviewer } = this.#store.getSettings()
+    return reviewer && !isPaused(this.#store.getAccount(reviewer.accountId)) ? reviewer : null
   }
 
   /** The account that goes on at a limit, by the one rule of `nextAccount`, with what is left now. */

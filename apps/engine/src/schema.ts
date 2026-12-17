@@ -13,6 +13,7 @@ import type {
   FailureReason,
   FoundChat,
   News,
+  Pause,
   Schedule,
   TaskRepository,
   TrashItem,
@@ -71,6 +72,8 @@ export const accounts = sqliteTable('account', {
   /** Who the account is, see `Account.email`. */
   email: text(),
   checkedAt: integer('checked_at'),
+  /** When the user pauses it, see `Account.pause`. */
+  pause: text({ mode: 'json' }).$type<Pause>(),
   /** Turns, costs and decisions keep referring to a removed account. */
   removedAt: integer('removed_at'),
 })

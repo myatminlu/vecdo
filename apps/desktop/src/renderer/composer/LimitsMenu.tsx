@@ -1,8 +1,9 @@
-import { type Account, type Chat, percentLeft, type Settings } from '@vecdo/protocol'
+import type { Account, Chat, Settings } from '@vecdo/protocol'
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Tile } from '../parts/parts.tsx'
 import { usePlacement } from '../parts/placement.ts'
+import { leftLabel } from './choice.ts'
 import styles from './LimitsMenu.module.css'
 import { budgetRow, contextRow, limitRow, otherLogins, planOf, type Row, thenOf } from './limits.ts'
 
@@ -69,7 +70,7 @@ export function LimitsMenu({
       ? [budgetRow(account)]
       : (account.info?.limits ?? [])
           .filter((window) => window.model === null || model.toLowerCase().includes(window.model.toLowerCase()))
-          .map((window) => limitRow(window))
+          .map((window) => limitRow(window, Date.now(), account.info?.limitsAt ?? null))
   const then = usedUp ? null : thenOf(accounts, account, model, settings)
 
   return createPortal(
@@ -93,7 +94,7 @@ export function LimitsMenu({
       {rows.map((row) => (
         <LimitRow key={row.name} row={row} />
       ))}
-      {rows.length === 0 && <p className={styles.quiet}>The agent has not said its limits yet.</p>}
+      {rows.length === 0 && <p className={styles.quiet}>The agent could not say its limits yet.</p>}
       <Divider />
       {usedUp ? (
         <>
@@ -111,7 +112,7 @@ export function LimitsMenu({
               <Tile name={other.label} family={other.family} />
               <span className={styles.accountName}>{other.label}</span>
               <span className={styles.space} />
-              <span className={styles.soft}>{Math.round(percentLeft(other.info?.limits ?? [], model))}%</span>
+              <span className={styles.soft}>{leftLabel(other, model).text}</span>
             </button>
           ))}
         </>
@@ -122,7 +123,7 @@ export function LimitsMenu({
             <Tile name={then.label} family={then.family} />
             <span className={styles.nextName}>{then.label}</span>
           </span>
-          <span className={styles.soft}>{Math.round(percentLeft(then.info?.limits ?? [], model))}%</span>
+          <span className={styles.soft}>{leftLabel(then, model).text}</span>
         </div>
       ) : (
         <p className={styles.quietUi}>Then Vecdo asks you</p>

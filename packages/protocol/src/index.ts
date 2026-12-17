@@ -635,8 +635,20 @@ export const AccountInfo = z.object({
   plan: z.string().nullable(),
   models: z.array(Model),
   limits: z.array(LimitWindow),
+  /**
+   * When the CLI said these limits. A check that could not read them, like without the internet, keeps those of before
+   * and their time. `null`: it has never said any, so nothing is known. Missing in what older engines have kept.
+   */
+  limitsAt: z.int().nullable().optional(),
 })
 export type AccountInfo = z.infer<typeof AccountInfo>
+
+/**
+ * When the user pauses an account: from `from`, which may be later, like when its week starts again, until `until`, or
+ * until they resume it. Nothing new starts on a paused account, and no task moves to it. What works then finishes.
+ */
+export const Pause = z.object({ from: z.int(), until: z.int().nullable() })
+export type Pause = z.infer<typeof Pause>
 
 export const Account = z.object({
   id: Id,
@@ -664,6 +676,8 @@ export const Account = z.object({
   checkedAt: z.int().nullable(),
   /** When it was removed from Vecdo. Its old turns still name it, so it stays findable by its id. */
   removedAt: z.int().nullable(),
+  /** Set by the user, also for later, see `isPaused`. `null` or missing: it is used. */
+  pause: Pause.nullable().optional(),
 })
 export type Account = z.infer<typeof Account>
 
@@ -763,11 +777,58 @@ export function workOf(events: readonly Pick<ChatEvent, 'at' | 'event'>[]): Work
 
 /** What is left for a model, from 0 to 100. The fullest period decides. */
 export function percentLeft(limits: LimitWindow[], model: string | null, now = Date.now()): number {
-  const used = limits
-    .filter((w) => w.model === null || model?.toLowerCase().includes(w.model.toLowerCase()))
+  const used = limitsFor(limits, model)
     .filter((w) => w.resetsAt === null || w.resetsAt > now)
     .map((w) => w.usedPercent)
   return Math.max(0, 100 - Math.max(0, ...used))
+}
+
+/** Older than this, what an account has left may be something else by now, because agents and other apps use it. */
+export const LIMITS_FRESH_MS = 30 * 60_000
+
+/** The limits that count for a model: those of every model, and those of that model only. */
+const limitsFor = (limits: LimitWindow[], model: string | null) =>
+  limits.filter((w) => w.model === null || model?.toLowerCase().includes(w.model.toLowerCase()))
+
+/**
+ * Whether what is left of a login for a model is known: its CLI has said it, and no limit has reset since, after which
+ * nobody has asked. What older engines have kept counts as known until the next check.
+ */
+export function leftIsKnown({ info }: Account, model: string | null, now = Date.now()): boolean {
+  if (!info || info.limitsAt === null) return false
+  const at = info.limitsAt ?? now
+  return limitsFor(info.limits, model).every(({ resetsAt }) => resetsAt === null || resetsAt > now || resetsAt <= at)
+}
+
+/**
+ * What is left of a login for a model as it can be told to the user: `sure` while it is known and was asked lately, else
+ * what it was `at` the last time the CLI said it. `left` is `null` when it never did. Never 100% only because nothing is
+ * known.
+ */
+export function leftNow(
+  account: Account,
+  model: string | null,
+  now = Date.now(),
+): { left: number | null; sure: boolean; at: number | null } {
+  const { info } = account
+  if (!info || info.limitsAt === null) return { left: null, sure: false, at: null }
+  const at = info.limitsAt ?? null
+  const sure = leftIsKnown(account, model, now) && (at === null || now - at <= LIMITS_FRESH_MS)
+  return { left: percentLeft(info.limits, model, sure ? now : (at ?? now)), sure, at }
+}
+
+/** Whether the user has paused an account now: nothing new starts on it, and nothing moves to it. */
+export const isPaused = ({ pause }: Pick<Account, 'pause'>, now = Date.now()): boolean =>
+  !!pause && pause.from <= now && (pause.until === null || pause.until > now)
+
+/** When a pause of the user starts that is still to come, else `null`. */
+export const pausesAt = ({ pause }: Pick<Account, 'pause'>, now = Date.now()): number | null =>
+  pause && pause.from > now ? pause.from : null
+
+/** When the week of a login starts again, from which "Pause after this week" pauses it. `null` while it is not known. */
+export function weekResetsAt({ info }: Account, now = Date.now()): number | null {
+  const week = info?.limits.find(({ period, model }) => period === 'week' && model === null)
+  return week?.resetsAt && week.resetsAt > now ? week.resetsAt : null
 }
 
 /**
@@ -792,20 +853,31 @@ export function loginChanged(account: Account): string | null {
   return account.kind === 'login' && account.email && now && now !== account.email ? now : null
 }
 
-const usableLogin = (account: Account) =>
-  account.kind === 'login' && account.removedAt === null && account.info?.signedIn === true && !loginChanged(account)
+const usableLogin = (account: Account, now = Date.now()) =>
+  account.kind === 'login' &&
+  account.removedAt === null &&
+  account.info?.signedIn === true &&
+  !loginChanged(account) &&
+  !isPaused(account, now)
 
 /**
  * The logins of a family that are signed in and can be used, the one with the most left for the model first. Those with
- * as much left keep their order, which is the order of the accounts page. Never an API key, because it costs money, and
- * never one that is someone else now.
+ * as much left keep their order, which is the order of the accounts page. Those of which nobody knows what is left come
+ * last. Never an API key, because it costs money, never one that the user paused, and never one that is someone else now.
  */
 export function loginsByLeft(accounts: Account[], family: Family, model: string | null, now = Date.now()): Account[] {
-  return accounts
-    .filter((a) => a.family === family && usableLogin(a))
-    .map((account) => ({ account, left: percentLeft(account.info?.limits ?? [], model, now) }))
-    .sort((a, b) => b.left - a.left)
-    .map(({ account }) => account)
+  return (
+    accounts
+      .filter((a) => a.family === family && usableLogin(a, now))
+      .map((account) => ({
+        account,
+        known: leftIsKnown(account, model, now),
+        left: percentLeft(account.info?.limits ?? [], model, now),
+      }))
+      // One that has nothing left for sure is no better than one that nobody knows about.
+      .sort((a, b) => Number(b.known && b.left > 0) - Number(a.known && a.left > 0) || b.left - a.left)
+      .map(({ account }) => account)
+  )
 }
 
 /**
@@ -881,7 +953,7 @@ export function startWith(accounts: Account[], settings: Pick<Settings, 'lastUse
 }
 
 function startingLogin(accounts: Account[], lastUsed: Settings['lastUsed']): Start | null {
-  const logins = accounts.filter(usableLogin)
+  const logins = accounts.filter((account) => usableLogin(account))
   const [last] = Object.values(lastUsed)
     .flatMap((use) => (use && accounts.some((a) => a.kind === 'login' && a.id === use.accountId) ? [use] : []))
     .sort((a, b) => b.at - a.at)
@@ -2258,6 +2330,8 @@ export const methods = {
   'account.remove': { params: z.object({ id: Id }), result: z.object({}) },
   /** Asks the CLI for the plan, the models and the limits. Takes a moment, but uses nothing of the plan. */
   'account.check': { params: z.object({ id: Id }), result: Account },
+  /** Pauses an account, now or from a time to come, or resumes it with `null`. What works on it finishes. */
+  'account.pause': { params: z.object({ id: Id, pause: Pause.nullable() }), result: Account },
   /** Opens the sign-in page of the CLI in the browser and answers when the user is done. */
   'account.login': { params: z.object({ id: Id }), result: Account },
   /**

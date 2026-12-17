@@ -36,6 +36,7 @@ import {
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { type CliFamily, ensureCliReady, install } from './install.ts'
+import { LimitWatch } from './limit-watch.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
@@ -95,6 +96,8 @@ interface Options {
    * look at the servers that were found.
    */
   importTools?: boolean
+  /** Asks the CLIs again for limits that may have changed, like after a sleep or a reset. Off in tests. */
+  watchLimits?: boolean
   /** Let the production engine maintain installed CLIs. Tests use their own installer fixtures. */
   maintainClis?: boolean | { idleCheckMs: number }
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
@@ -567,6 +570,12 @@ export async function startEngine(
   // Every agent gets the MCP servers that the user has set up in their CLIs, without a step of the user.
   const importTools = () =>
     void mcp.importFound().catch((error) => console.error('The MCP servers of the CLIs could not be brought in', error))
+  const limitWatch = options.watchLimits
+    ? new LimitWatch(
+        () => store.listAccounts(),
+        (id) => runner.check(id),
+      )
+    : null
   const importing = options.importTools ? setInterval(importTools, IMPORT_EVERY_MS) : null
   if (options.importTools) {
     importing?.unref()
@@ -592,6 +601,7 @@ export async function startEngine(
     ...info,
     async close() {
       if (importing) clearInterval(importing)
+      limitWatch?.close()
       if (cliUpdates) clearInterval(cliUpdates)
       stopInstalls.abort()
       rmSync(file, { force: true })

@@ -1,11 +1,16 @@
 import {
   type Account,
+  ago,
   type Chat,
   type Family,
+  isPaused,
   type LimitWindow,
   LOW_LEFT,
+  leftIsKnown,
+  leftNow,
   loginChanged,
   type McpServer,
+  pausesAt,
   percentLeft,
   runsOutAt,
 } from '@vecdo/protocol'
@@ -88,6 +93,12 @@ export interface Line {
   /** Like "2 tasks" or "None". */
   working: string
   signedIn: boolean
+  /** What is left is not known now: `left` says so, and `resets` what it was the last time, like "34% 2h ago". */
+  unsure?: boolean
+  /** The user has paused it, and nothing new starts on it. Until when, like "Until Jan 4", `''` until they resume it. */
+  paused?: string
+  /** When a pause starts that the user has set for later, like "Pauses Thu 9:00 am". */
+  pauses?: string
 }
 
 /** The model a line is about: the default model of the account, or its first. */
@@ -103,6 +114,8 @@ export function weekOf(account: Account, now = Date.now()): { left: number; rese
   const week = account.info.limits.find((window) => window.period === 'week' && window.model === null)
   if (!week) return null
   const over = week.resetsAt !== null && week.resetsAt <= now
+  // It has reset, and nobody has asked since: how full it is now, nobody knows.
+  if (over && !leftIsKnown(account, null, now)) return null
   const left = over ? 100 : Math.round(Math.max(0, 100 - week.usedPercent))
   const resets = !over && week.resetsAt !== null ? `resets ${clock(week.resetsAt, now)}` : ''
   return { left, resets, low: left <= LOW_LEFT }
@@ -113,6 +126,13 @@ export const workingOn = (account: Account, chats: Chat[]) =>
   chats.filter(
     ({ status, lastTurn }) => (status === 'running' || status === 'waiting') && lastTurn?.accountId === account.id,
   ).length
+
+/** What the line of an account says of a pause: that it is paused now, or from when. */
+function pauseOf(account: Account, now: number): Pick<Line, 'paused' | 'pauses'> {
+  if (isPaused(account, now)) return { paused: account.pause?.until ? `Until ${clock(account.pause.until, now)}` : '' }
+  const from = pausesAt(account, now)
+  return from === null ? {} : { pauses: `Pauses ${clock(from, now)}` }
+}
 
 export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line {
   const count = workingOn(account, chats)
@@ -130,6 +150,7 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
       week: '–',
       working,
       signedIn: true,
+      ...pauseOf(account, now),
     }
   }
   if (!account.info?.signedIn) {
@@ -138,15 +159,30 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
   }
   const model = modelOf(account)
   const limits = account.info.limits
-  const left = percentLeft(limits, model, now)
+  const { left: known, sure, at } = leftNow(account, model, now)
+  const left = known ?? 0
   // The limit with the least left says when it resets.
   const tightest = limits
     .filter((w) => w.resetsAt !== null && w.resetsAt > now)
     .toSorted((a, b) => b.usedPercent - a.usedPercent)[0]
   const week = limits.find((w) => w.period === 'week' && w.model === null)
-  return {
+  const who = {
     plan: account.info.plan ? `${account.info.plan} plan` : '',
     email: account.info.email ?? '',
+    ...pauseOf(account, now),
+  }
+  // Never 100% only because the CLI could not say it, like without the internet, or because a limit reset since.
+  if (!sure) {
+    const was = known === null ? 'Not checked yet' : `${Math.round(known)}%${at ? ` ${ago(at, now)} ago` : ''}`
+    const weekKnown = week && (week.resetsAt === null || week.resetsAt > now)
+    return {
+      ...who,
+      ...{ bars: 0, left: 'Not sure', low: false, resets: was, unsure: true },
+      ...{ week: weekKnown ? `${Math.round(Math.max(0, 100 - week.usedPercent))}%` : '–', working, signedIn: true },
+    }
+  }
+  return {
+    ...who,
     bars: Math.ceil(left / (100 / BARS)),
     left: `${Math.round(left)}%`,
     low: isLow(account, model, now),
@@ -173,8 +209,8 @@ export const sharedLogins = (accounts: Account[]) =>
 /** Whether an account shares the login of the terminal's CLI, which the terminal can change. */
 export const isShared = (account: Account) => sharedLogins([account]).length === 1
 
-/** The plan and the email of a line, like "Ultra plan · me@example.com". */
-export const planAndEmail = (line: Line) => [line.plan, line.email].filter(Boolean).join(' · ')
+/** The pause that is to come, the plan and the email of a line, like "Ultra plan · me@example.com". */
+export const planAndEmail = (line: Line) => [line.pauses, line.plan, line.email].filter(Boolean).join(' · ')
 
 /**
  * The servers that let only certain apps sign in, like Figma, that a new login can sign in to now as well: each login
@@ -184,3 +220,22 @@ export const signInsToOffer = (servers: McpServer[], accountId: string): McpServ
   servers.filter(
     ({ status, logins }) => status === 'direct' && missingLogins(logins).some((login) => login.accountId === accountId),
   )
+
+/** When a day that the user picked starts, like "2026-12-23" from a date field. `null` without one, or for a past one. */
+export function dayStart(value: string, now = Date.now()): number | null {
+  const [year, month, day] = value.split('-').map(Number)
+  if (!year || !month || !day) return null
+  const at = new Date(year, month - 1, day).getTime()
+  return at > now ? at : null
+}
+
+/** What the header says of the last check: when the oldest answer is from, and which accounts could not be asked. */
+export function checkedText(accounts: Account[], now = Date.now()): string {
+  const logins = accounts.filter((account) => account.kind === 'login' && account.info?.signedIn)
+  if (logins.length === 0) return ''
+  const unsure = logins.filter((account) => !leftNow(account, modelOf(account), now).sure)
+  if (unsure.length > 0)
+    return unsure.length === 1 ? `${unsure[0]?.label} could not be checked` : `${unsure.length} could not be checked`
+  const oldest = Math.min(...logins.map(({ checkedAt }) => checkedAt ?? 0))
+  return now - oldest < 60_000 ? 'Checked just now' : `Checked ${ago(oldest, now)} ago`
+}

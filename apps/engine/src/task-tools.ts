@@ -9,10 +9,12 @@ import {
   type Chat,
   Effort,
   FAMILY_NAMES,
+  isPaused,
+  leftNow,
+  loginsByLeft,
   methods,
   type Params,
   type Project,
-  percentLeft,
   type Turn,
   type Workspace,
 } from '@vecdo/protocol'
@@ -501,9 +503,11 @@ export class TaskTools {
         const models = account.info?.models ?? []
         const standard = models.find((model) => model.isDefault) ?? models[0]
         const kind = account.kind === 'key' ? 'API key, costs money' : 'login'
-        const left = account.info ? `, ${Math.round(percentLeft(account.info.limits, standard?.id ?? null))}% left` : ''
+        const { left: percent, sure } = leftNow(account, standard?.id ?? null)
+        const left = percent === null ? '' : `, ${sure ? '' : 'at the last check '}${Math.round(percent)}% left`
+        const paused = isPaused(account) ? ', paused by the user: starts nothing new' : ''
         const names = models.map((model) => `${model.id}${model.isDefault ? ' (default)' : ''}`).join(', ')
-        return `- ${account.label} (id ${account.id}): ${FAMILY_NAMES[account.family]}, ${kind}${left}. Models: ${names || 'not known yet'}`
+        return `- ${account.label} (id ${account.id}): ${FAMILY_NAMES[account.family]}, ${kind}${left}${paused}. Models: ${names || 'not known yet'}`
       })
       .join('\n')
   }
@@ -563,14 +567,16 @@ export class TaskTools {
     if (!asked.task) throw new Refused('Say what the new task should do.')
     const project = asked.project ? this.#project(asked.project) : this.#store.getProject(caller.projectId)
     const own = this.#store.getAccount(this.#store.findTurn(caller.turn.id)?.accountId ?? caller.turn.accountId)
-    const account = asked.account ? this.#account(asked.account) : own
+    // A task on an account that was paused meanwhile works on, and what it splits off goes to another login of its family.
+    const other = isPaused(own) ? loginsByLeft(this.#store.listAccounts(), own.family, caller.turn.model)[0] : undefined
+    const account = asked.account ? this.#account(asked.account) : (other ?? own)
     const models = account.info?.models ?? []
     const model =
       asked.model ||
       (account.family === own.family ? caller.turn.model : (models.find((m) => m.isDefault) ?? models[0])?.id)
     if (!model) throw new Refused(`The models of ${account.label} are not known yet. Name one with "model".`)
     const effort = asked.effort ? parseEffort(asked.effort) : account.id === own.id ? caller.turn.effort : null
-    this.#store.usableAccount(account.id)
+    this.#store.startableAccount(account.id)
     const known = models.find((m) => m.id === model)
     if (effort && known && !known.efforts.includes(effort)) throw new Refused(`${known.name} has no effort "${effort}"`)
     const name = (asked.name || asked.task.split('\n')[0] || '').slice(0, 60).trim()
