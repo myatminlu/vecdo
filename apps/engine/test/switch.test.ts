@@ -8,7 +8,13 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
 
-/** Agents that run one command until the test lets it end, and then go on until they are stopped or told to finish. */
+/** The computers of GitHub take longer than the second of `waitFor` to start the first turn, above all on Windows. */
+const PATIENTLY = { timeout: 20_000 }
+
+/**
+ * Agents that run one command until the test lets it end, or until they are stopped, and then go on until they are
+ * stopped or told to finish.
+ */
 async function setup(message: Partial<Params<'turn.start'>> = {}) {
   const inputs: TurnInput[] = []
   const command = { end: () => {}, hold: true }
@@ -24,7 +30,7 @@ async function setup(message: Partial<Params<'turn.start'>> = {}) {
           yield { type: 'text.delta', text: 'I build it now.' }
           const ends = new Promise<void>((resolve) => (command.end = resolve))
           yield { type: 'tool.started', id: 'build', kind: 'command', title: 'pnpm build' }
-          await ends
+          await Promise.race([ends, stopped]) // a stop ends the command too, so that a failed test can close the engine
           yield { type: 'tool.finished', id: 'build', ok: true }
           await stopped
           yield { type: 'turn.failed', reason: 'other', message: 'Interrupted' }
@@ -48,7 +54,7 @@ async function setup(message: Partial<Params<'turn.start'>> = {}) {
   const id = randomUUID()
   const start = { id, chatId: chat.id, accountId: work, model: 'echo', effort: 'low' as const }
   await client.request('turn.start', { ...start, text: 'Build the login', ...message })
-  await vi.waitFor(() => expect(events.map(({ event }) => event.type)).toContain('tool.started'))
+  await vi.waitFor(() => expect(events.map(({ event }) => event.type)).toContain('tool.started'), PATIENTLY)
   const turn = async () => (await client.request('chat.list', {})).find((one) => one.id === chat.id)?.lastTurn
   return { client, inputs, command, work, codex, events, id, chat, turn }
 }
@@ -132,7 +138,7 @@ test('an agent that was here before hears that others went on without it', async
   await ended(events, 2)
   command.hold = true
   const third = await say(codex, 'And the tests')
-  await vi.waitFor(() => expect(events.filter(({ event }) => event.type === 'tool.started')).toHaveLength(2))
+  await vi.waitFor(() => expect(events.filter(({ event }) => event.type === 'tool.started')).toHaveLength(2), PATIENTLY)
   await client.request('turn.switch', { id: third, accountId: work, model: 'echo', effort: null })
   command.hold = false
   command.end()
