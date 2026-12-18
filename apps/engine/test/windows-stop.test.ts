@@ -1,5 +1,5 @@
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -407,61 +407,3 @@ test.runIf(guarded)('a batch file in the data guard of Windows does not go on wi
   await new Promise((resolve) => setTimeout(resolve, 500))
   expect(wentOn(folder, said())).toEqual([])
 })
-
-// PROBE, to be removed: whether the shell of Git for Windows runs in the data guard, with the git of this computer and
-// with the release candidate of 2.98, whose runtime was changed for containers of Windows
-// (git-for-windows/msys2-runtime#148).
-test.runIf(guarded)(
-  'PROBE: the shell of Git for Windows in the data guard, of this computer and of 2.98',
-  () => {
-    const folder = temporaryFolder()
-    const arch = process.arch === 'arm64' ? 'arm64' : '64-bit'
-    const release = 'https://github.com/git-for-windows/git/releases/download/v2.98.0-rc1.windows.1'
-    const zip = join(folder, 'mingit.zip')
-    const run = (file: string, args: string[], cwd = folder) => {
-      const done = spawnSync(file, args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 300_000 })
-      return `exit ${done.status}${done.error ? ` (${done.error.message})` : ''}: ${`${done.stdout}${done.stderr}`.trim().slice(0, 600)}`
-    }
-    console.log('PROBE download:', run('curl.exe', ['-sSL', '-o', zip, `${release}/MinGit-2.98.0-rc1-${arch}.zip`]))
-    const root = join(folder, 'mingit')
-    mkdirSync(root)
-    console.log('PROBE unpack:', run('tar.exe', ['-xf', zip, '-C', root]))
-    const newGit = join(root, 'cmd', 'git.exe')
-    const oldGit = findOnPath('git.exe') ?? 'git.exe'
-    console.log('PROBE versions:', run(oldGit, ['--version']), '|', run(newGit, ['--version']))
-    const guard = windowsGuard(helper as string, join(temporaryFolder(), 'policies'))
-    const scripts = {
-      echo: 'echo started',
-      'a pipe and a subshell': 'echo hi | while read word; do echo "got $word"; done',
-      'a substitution': 'echo "sub $(echo inner)"',
-      '/dev/null': 'echo quiet > /dev/null && echo done',
-      'a program of Windows': 'git --version',
-      'a file': 'echo yes > wrote && echo wrote',
-    }
-    for (const [name, program] of Object.entries({ 'this computer': oldGit, '2.98': newGit })) {
-      for (const [what, script] of Object.entries(scripts)) {
-        const repo = temporaryRepository()
-        const [file = '', ...args] = guard([program, '-c', `alias.probe=!${script}`, 'probe'], [repo])
-        console.log(`PROBE ${name}, ${what}, in the guard:`, run(file, args, repo))
-      }
-      const repo = temporaryRepository()
-      mkdirSync(join(repo, '.git', 'hooks'), { recursive: true })
-      writeFileSync(join(repo, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\necho "hook ran"\nexit 0\n')
-      writeFileSync(join(repo, 'new.txt'), 'new\n')
-      const inGuard = (args: string[]) => {
-        const [file = '', ...rest] = guard([program, ...args], [repo])
-        return run(file, rest, repo)
-      }
-      console.log(`PROBE ${name}, add in the guard:`, inGuard(['add', 'new.txt']))
-      console.log(`PROBE ${name}, commit with a hook in the guard:`, inGuard(['commit', '-m', 'Probe']))
-      // Many times, for a shell that only starts at times. A guard is made for one start.
-      const tries = Array.from({ length: 30 }, () => inGuard(['-c', 'alias.probe=!echo started | cat', 'probe']))
-      const failed = tries.filter((said) => !said.includes('started'))
-      console.log(
-        `PROBE ${name}, the shell started ${tries.length - failed.length} of ${tries.length} times`,
-        failed[0],
-      )
-    }
-  },
-  900_000,
-)
