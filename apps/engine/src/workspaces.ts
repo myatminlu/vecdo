@@ -268,6 +268,15 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
 }
 
 /**
+ * `git status --porcelain` of a folder, without the lock that git takes to write down what it found while it looked: the
+ * agent's or the user's own git may need the index at that moment, and would stop with "index.lock: File exists", and an
+ * engine that is killed while it looks would leave the lock there.
+ */
+function statusOf(folder: string, ...args: string[]): Promise<string> {
+  return git(folder, '--no-optional-locks', 'status', '--porcelain', ...args)
+}
+
+/**
  * Projects and the worktrees made from them. A folder without git gets a git folder of its own in Vecdo's data, which
  * keeps the folder as it was each time a task started, so that its tasks work in worktrees like those of a repository.
  */
@@ -524,9 +533,7 @@ export class Workspaces {
     const ours = checkedOutIn === real(project.path) || workspaceId !== null
     if (!ours || !existsSync(checkedOutIn)) return 'elsewhere'
     if (workspaceId && this.#works(workspaceId)) return 'working'
-    // Without the lock that git status may take to refresh the index, which the user's own git may need now.
-    const status = ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no']
-    const changed = await git(checkedOutIn, ...status).catch(() => '?')
+    const changed = await statusOf(checkedOutIn, '--untracked-files=no').catch(() => '?')
     return changed ? 'changed' : 'ready'
   }
 
@@ -751,7 +758,7 @@ export class Workspaces {
         )
       }
     }
-    const changed = (await git(folder, 'status', '--porcelain').catch(() => '')).split('\n').filter(Boolean).length
+    const changed = (await statusOf(folder).catch(() => '')).split('\n').filter(Boolean).length
     lines.push(
       changed === 0
         ? 'Nothing is changed without a commit, so nothing is lost.'
@@ -1526,7 +1533,7 @@ export class Workspaces {
   async hasWork(id: string): Promise<boolean> {
     for (const part of this.#parts(id)) {
       if ((await git(part.path, 'rev-parse', 'HEAD').catch(() => null)) !== part.base) return true
-      if ((await git(part.path, 'status', '--porcelain').catch(() => '?')) !== '') return true
+      if ((await statusOf(part.path).catch(() => '?')) !== '') return true
     }
     return false
   }
@@ -1571,8 +1578,7 @@ export class Workspaces {
       // Never 0: what is in no main branch is work, however git counts it.
       commits += Math.max(1, Number(await git(source, 'rev-list', '--count', ...range)) || 0)
     }
-    // Without the lock that git status may take to refresh the index, which the user's own git may need now.
-    const status = await git(path, '--no-optional-locks', 'status', '--porcelain', '--untracked-files=all')
+    const status = await statusOf(path, '--untracked-files=all')
     const files = status.split('\n').filter(Boolean).length
     return { changed: head !== base || files > 0, commits, files, onlyHere: await onlyHereOf(path, source) }
   }
@@ -1819,7 +1825,7 @@ export class Workspaces {
       if (tried.length > 0) return { state: 'agent', branch, commits, files: tried }
       // Files that main changes and that the task has not committed: git would refuse, and only the agent knows them.
       const incoming = new Set((await git(part.path, 'diff', '--name-only', '-z', `HEAD...${into.ref}`)).split('\0'))
-      const open = notCommitted(await git(part.path, 'status', '--porcelain', '-z', '--untracked-files=all'))
+      const open = notCommitted(await statusOf(part.path, '-z', '--untracked-files=all'))
       const touched = [...new Set(open.filter((file) => incoming.has(file)))]
       if (touched.length > 0) return { state: 'agent', branch, commits, files: touched }
       await git(part.path, 'merge', '--quiet', '--no-edit', into.ref)
