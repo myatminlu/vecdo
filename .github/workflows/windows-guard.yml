@@ -50,3 +50,19 @@ jobs:
           apps/engine/test/windows-stop.test.ts
         env:
           VECDO_EXPECT_GUARD: "1"
+
+  # PROBE, to be removed: the tests of a stop on Windows with x64, where one of them failed once.
+  probe-x64:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - working-directory: apps/engine/native/windows
+        run: cargo build --release --locked
+      - run: pnpm vitest run apps/engine/test/windows-stop.test.ts

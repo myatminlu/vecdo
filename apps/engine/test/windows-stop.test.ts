@@ -318,8 +318,12 @@ withHelper('nor does it go on when Ctrl+C reaches its console late, after those 
   expect(existsSync(join(repo, 'wrote-itself')), said()).toBe(false)
 })
 
-// An agent's CLI starts its commands without a window, and so each on a console of its own.
-withHelper('every console of a job is asked, also the one of a program that was started without a window', async () => {
+/**
+ * A program in a job of the helper that starts another one without a window, so on a console of its own, as an agent's
+ * CLI starts its commands. Both note when they get Ctrl+C, and end. Stopped, which of them were asked, and how the
+ * helper ended.
+ */
+async function twoConsoles() {
   const folder = temporaryFolder()
   const inner = [
     "const fs = require('node:fs')",
@@ -335,10 +339,32 @@ withHelper('every console of a job is asked, also the one of a program that was 
   const { child } = inJob([process.execPath, '-e', script], folder)
   await vi.waitFor(() => expect(existsSync(join(folder, 'listens'))).toBe(true), { timeout: 60_000, interval: 50 })
   killTree(child)
-  await vi.waitFor(() => expect(existsSync(join(folder, 'asked-outer'))).toBe(true), SOON)
-  await vi.waitFor(() => expect(existsSync(join(folder, 'asked-inner'))).toBe(true), SOON)
   await ended(child)
+  const asked = ['asked-outer', 'asked-inner'].filter((name) => existsSync(join(folder, name)))
+  // What Windows gives a program that ended by Ctrl+C is 0xC000013A.
+  return { asked, helper: `0x${((child.exitCode ?? -1) >>> 0).toString(16)}` }
+}
+
+// An agent's CLI starts its commands without a window, and so each on a console of its own.
+withHelper('every console of a job is asked, also the one of a program that was started without a window', async () => {
+  expect((await twoConsoles()).asked).toEqual(['asked-outer', 'asked-inner'])
 })
+
+// PROBE, to be removed: how often a console is missed, and how the helper ended then.
+withHelper(
+  'PROBE: every console of a job is asked, many times',
+  async () => {
+    const all: string[] = []
+    for (let round = 0; round < 80; round++) {
+      const { asked, helper } = await twoConsoles()
+      all.push(`${asked.join('+') || 'none'} ${helper}`)
+    }
+    const counts = Object.fromEntries([...new Set(all)].map((kind) => [kind, all.filter((one) => one === kind).length]))
+    console.log('PROBE two consoles, 80 times:', JSON.stringify(counts))
+    expect(Object.keys(counts)).toHaveLength(1)
+  },
+  900_000,
+)
 
 /** A program outside every job, on a console of its own, which notes when it gets Ctrl+C. */
 async function bystander(folder: string) {
