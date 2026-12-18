@@ -1107,6 +1107,8 @@ const day = (at: number) => new Date(at).toISOString().slice(0, 16).replace('T',
 const OUTSIDE_MINUTES = 10
 /** How much of its output the agent gets: the end, where the result and the errors are. */
 const OUTSIDE_OUTPUT = 40_000
+/** How long a command outside the guard has to end by itself after it was asked to. */
+const OUTSIDE_STOP_MS = 3_000
 
 /**
  * Runs a command as the user, outside the data guard, in `cwd`, until it ends, `ended` says so, or the time is up. What
@@ -1129,9 +1131,13 @@ function runOutside(
     child.stdout?.on('data', keep)
     child.stderr?.on('data', keep)
     let stopped: 'time' | 'turn' | null = null
+    // Politely first, like the CLIs and the checks: a git that is killed at once leaves its `index.lock`, and no `add`,
+    // `commit` or `merge` works in the task after it. Then for sure. On Windows `killTree` ends it at once either way.
     const stop = (why: 'time' | 'turn') => {
-      stopped ??= why
-      killTree(child, 'SIGKILL')
+      if (stopped) return
+      stopped = why
+      killTree(child)
+      setTimeout(() => killTree(child, 'SIGKILL'), OUTSIDE_STOP_MS).unref()
     }
     const timer = setTimeout(() => stop('time'), OUTSIDE_MINUTES * 60_000)
     const watch = setInterval(() => ended() && stop('turn'), 1000)

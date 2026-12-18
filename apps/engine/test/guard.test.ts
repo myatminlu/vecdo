@@ -497,3 +497,94 @@ test.runIf(process.platform === 'darwin')(
     for (const path of files.open) expect(reads(path), path).toBe(true)
   },
 )
+
+// On 2026-12-17 the merge of a task waited for hours on an empty `index.lock`: the `git status` of its reviewer had made
+// it and could not take it away, because the guard let a new file be made anywhere and none be removed.
+test.runIf(process.platform === 'darwin')(
+  'git in the guard leaves no lock in a git folder that it may not write, and makes no hook there',
+  () => {
+    const folder = realpathSync(mkdtempSync(join(base, '.guard-test-')))
+    onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+    const repository = join(folder, 'shop')
+    const worktree = join(folder, 'task')
+    const common = join(repository, '.git')
+    const me = ['-c', 'user.name=T', '-c', 'user.email=t@example.com']
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync('git', ['-C', cwd, ...me, ...args], { encoding: 'utf8', stdio: 'pipe' })
+    mkdirSync(repository)
+    git(repository, 'init', '--quiet', '--initial-branch=main')
+    writeFileSync(join(repository, 'a.txt'), 'one\n')
+    git(repository, 'add', '.')
+    git(repository, 'commit', '--quiet', '-m', 'First')
+    git(repository, 'worktree', 'add', '--quiet', '-b', 'task', worktree)
+    writeFileSync(join(worktree, 'a.txt'), 'task\n')
+    git(worktree, 'commit', '--quiet', '-am', 'Task')
+    writeFileSync(join(repository, 'b.txt'), 'main\n')
+    git(repository, 'add', '.')
+    git(repository, 'commit', '--quiet', '-m', 'Main')
+    git(worktree, 'merge', '--quiet', '--no-edit', 'main')
+    git(repository, 'remote', 'add', 'origin', repository)
+    const made = () =>
+      execFileSync('/usr/bin/find', [common, '-name', '*.lock', '-o', '-path', '*/hooks/pre-commit'], {
+        encoding: 'utf8',
+      }).trim()
+    // A reviewer: nothing of the task is open, also not its git folder.
+    const guarded = (...command: string[]) => {
+      const [file = '', ...args] = macGuard(command, [])
+      const { status, stdout, stderr } = spawnSync(file, args, { cwd: worktree, encoding: 'utf8' })
+      return { ok: status === 0, said: `${stdout}${stderr}` }
+    }
+
+    // git takes the lock to write down what it found, when the index is as it was and when it is behind the files.
+    for (const stale of [false, true]) {
+      if (stale) writeFileSync(join(worktree, 'a.txt'), 'changed\n')
+      const status = guarded('git', 'status', '--short')
+      expect(status).toEqual({ ok: true, said: stale ? ' M a.txt\n' : '' })
+      expect(guarded('git', 'diff', '--stat').ok).toBe(true)
+      expect(made()).toBe('')
+    }
+    // What writes for sure fails as it did, and leaves nothing either.
+    expect(guarded('git', 'add', '--all').ok).toBe(false)
+    expect(guarded('git', ...me, 'stash').ok).toBe(false)
+    expect(guarded('git', 'fetch', 'origin').ok).toBe(false)
+    expect(guarded('git', 'worktree', 'add', '--detach', join(tmpdir(), `vecdo-lock-${process.pid}`)).ok).toBe(false)
+    expect(guarded('/bin/sh', '-c', `echo evil > '${common}/hooks/pre-commit'`).ok).toBe(false)
+    expect(guarded('/bin/sh', '-c', `echo x > '${common}/worktrees/task/index.lock'`).ok).toBe(false)
+    expect(made()).toBe('')
+    // What a reviewer reads with still works, also where git keeps what it works out among its objects.
+    expect(guarded('git', 'log', '--format=%s', '-1').said).toBe("Merge branch 'main' into task\n")
+    expect(guarded('git', 'merge-tree', '--write-tree', 'HEAD~1', 'main').ok).toBe(true)
+    expect(guarded('git', 'show', '--remerge-diff', '--format=%s', 'HEAD').ok).toBe(true)
+    // A new file elsewhere is still made, like the cache of a tool.
+    expect(guarded('/bin/sh', '-c', `echo x > '${folder}/new.txt'`).ok).toBe(true)
+    // So the agent of the task goes on: outside the guard, as with Full access, and in it with its git folder open.
+    git(worktree, 'add', '--all')
+    git(worktree, 'commit', '--quiet', '-m', 'Goes on')
+    const [file = '', ...args] = macGuard(['/bin/sh', '-c', 'echo more > c.txt && git add c.txt'], [worktree, common])
+    expect(spawnSync(file, args, { cwd: worktree }).status).toBe(0)
+    expect(made()).toBe('')
+  },
+)
+
+// A git folder that is not named `.git`, like the `.bare` beside its worktrees: the lock of the index by its name.
+test.runIf(process.platform === 'darwin')('git in the guard leaves no index.lock in a bare repository either', () => {
+  const folder = realpathSync(mkdtempSync(join(base, '.guard-test-')))
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+  const source = join(folder, 'source')
+  const bare = join(folder, 'shop', '.bare')
+  const worktree = join(folder, 'shop', 'main')
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' })
+  mkdirSync(source)
+  git(source, 'init', '--quiet', '--initial-branch=main')
+  git(source, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '--allow-empty', '-m', 'One')
+  git(folder, 'clone', '--quiet', '--bare', source, bare)
+  git(bare, 'worktree', 'add', '--quiet', worktree, 'main')
+  const [file = '', ...args] = macGuard(['git', 'status', '--short'], [])
+  expect(spawnSync(file, args, { cwd: worktree, encoding: 'utf8' })).toMatchObject({
+    status: 0,
+    stdout: '',
+    stderr: '',
+  })
+  expect(existsSync(join(bare, 'worktrees', 'main', 'index.lock'))).toBe(false)
+  git(worktree, 'add', '--all')
+})

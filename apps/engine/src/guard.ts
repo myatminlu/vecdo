@@ -612,11 +612,32 @@ function closedEngines(): string {
   return `(deny network-outbound ${remote.join(' ')})`
 }
 
+/** A folder of git on the way of a path: `.git`, or a name that ends with it, like the `shop.git` of a bare one. */
+const IN_GIT = '/[^/]*\\.[gG][iI][tT]'
+
 /**
- * macOS: new files may be created anywhere, but existing files outside the list cannot be changed, replaced or
- * deleted. The settings and hooks of git and the places that start programs stay closed, also in the open folders, and
- * so do the container engines, through which a container could change every file, and the key of the engine. The system
- * enforces it for every process the command starts, also one that leaves it.
+ * The rules of a macOS profile for the git folders that the guard does not open, like the one of a task for its
+ * reviewer, who only looks, or of another repository of the user: nothing is made in them. Elsewhere a new file may be
+ * made, and never removed or renamed again, which is what git does with its locks: `git status` of a reviewer made
+ * `index.lock` to refresh the index and could not take it away, and from then on every `git add`, `commit` and `merge`
+ * of the task stopped with "Unable to create …/index.lock: File exists" (2026-12-17). And a new hook there, which no rule
+ * closed as it does in the open folders, would run outside the guard at the next commit of the user. Now git cannot make
+ * the lock, and reads without it, as it does in a repository that it may not write.
+ *
+ * But in `objects`, what is no lock: there git keeps what it works out while it only reads, like the trees of
+ * `git merge-tree` and `git show --remerge-diff`, by names that nothing else has, and removes it with the next `gc`.
+ * And `index.lock` by its name anywhere, for a git folder of another name, like the `.bare` beside its worktrees.
+ */
+const GIT_ELSEWHERE = [
+  `(deny file-write-create (require-all (regex "${IN_GIT}(/|$)") (require-not (regex "${IN_GIT}/objects/"))))`,
+  `(deny file-write-create (regex "${IN_GIT}/.*\\.lock$") (regex "/index\\.lock$"))`,
+].join('\n')
+
+/**
+ * macOS: new files may be created anywhere but in a git folder (`GIT_ELSEWHERE`), but existing files outside the list
+ * cannot be changed, replaced or deleted. The settings and hooks of git and the places that start programs stay closed,
+ * also in the open folders, and so do the container engines, through which a container could change every file, and
+ * the key of the engine. The system enforces it for every process the command starts, also one that leaves it.
  */
 export const macGuard: Guard = (command, writable, more = [], logins = []) => {
   const home = homedir()
@@ -640,8 +661,9 @@ export const macGuard: Guard = (command, writable, more = [], logins = []) => {
     '(version 1)',
     '(allow default)',
     '(deny file-write-data file-write-unlink (subpath "/"))',
-    // The operations have to be named again. "file-write*" would not win against the line above.
-    `(allow file-write-data file-write-unlink ${open.map(filter).join(' ')})`,
+    GIT_ELSEWHERE,
+    // The operations have to be named again. "file-write*" would not win against the lines above.
+    `(allow file-write-data file-write-unlink file-write-create ${open.map(filter).join(' ')})`,
     // The data folder of the engine, but its own folders there: after the open folders, so that it wins also when the
     // data folder is in one, like /tmp.
     closedData(opened),

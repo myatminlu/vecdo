@@ -756,6 +756,25 @@ notOnWindowsYet('Stop also stops a command that runs outside the data guard', as
   await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 10_000, interval: 100 })
 })
 
+// A git that is killed at once cannot take its lock away, and the task can no longer add, commit or merge.
+notOnWindowsYet('Stop lets a git that runs outside the data guard take its lock away', async () => {
+  const { client, project, task } = await setup()
+  await client.request('project.access', { id: project.id, access: 'full' })
+  const here = await task('Slow add')
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', here.workspace.path, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim()
+  const lock = join(git('rev-parse', '--absolute-git-dir'), 'index.lock')
+  writeFileSync(join(here.workspace.path, '.gitattributes'), 'slow.txt filter=slow\n')
+  writeFileSync(join(here.workspace.path, 'slow.txt'), 'slow\n')
+  // git holds the lock of the index while the filter of the file runs.
+  const command = `git -c filter.slow.clean='sleep 60; cat' add slow.txt`
+  const turn = await here.start(tool('run_outside_guard', { command, why: 'It takes long' }))
+  await vi.waitFor(() => expect(existsSync(lock)).toBe(true), { timeout: 20_000, interval: 50 })
+  await client.request('turn.stop', { id: turn.id })
+  await vi.waitFor(() => expect(existsSync(lock)).toBe(false), { timeout: 10_000, interval: 100 })
+  git('add', '.gitattributes')
+})
+
 test('with Full access the usual questions are answered by themselves, but deleting and history are still asked', async () => {
   const { client, project, task, answerIn } = await setup()
   await client.request('project.access', { id: project.id, access: 'full' })
