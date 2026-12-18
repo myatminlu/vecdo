@@ -183,7 +183,6 @@ withHelper('a batch file that is asked to stop does not go on with the program o
   await vi.waitFor(() => expect(existsSync(join(folder, 'waits')), said).toBe(true), { timeout: 60_000, interval: 50 })
   killTree(child)
   await ended(child)
-  console.log(`PROBE the batch file said: ${JSON.stringify(said)}, exit code ${child.exitCode}`)
   await new Promise((resolve) => setTimeout(resolve, 500))
   expect(existsSync(join(folder, 'went-on'))).toBe(false)
 })
