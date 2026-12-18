@@ -246,10 +246,17 @@ export interface AgentAdapter {
  * that only looks, like a reviewer, cannot make new files in the workspace, which the guard keeps closed, so on macOS
  * the tools that would make caches there, like Python and pytest, are told not to.
  */
-export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly'>): Guard {
+export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly' | 'cwd'>): Guard {
   if (input.readOnly && process.platform === 'darwin') {
-    // Every other argument as it is, also those that the guard gets later.
-    return (command, ...rest) => guard(['/usr/bin/env', ...lookingEnv(), ...asProgram(command), ...command], ...rest)
+    // With the folder that it looks at, in whose git folder it makes nothing, like the lock of a `git status`, which it
+    // could not take away again. Every other argument as it is, also those that the guard gets later.
+    return (command, writable, closed = [], logins = [], looked = [], ...later) => {
+      const all = [writable, closed, logins, [...looked, input.cwd], ...later] as const
+      return (guard as (command: string[], ...rest: unknown[]) => string[])(
+        ['/usr/bin/env', ...lookingEnv(), ...asProgram(command), ...command],
+        ...all,
+      )
+    }
   }
   return input.unguarded && !input.readOnly ? (command) => command : guard
 }

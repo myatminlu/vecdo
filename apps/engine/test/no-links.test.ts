@@ -518,8 +518,10 @@ onMac('the tools of an agent that only looks make no caches, and the guard gets 
   }
   // Also one more than the guard has now, like the logins of #180, which a wrapper that names them would drop.
   const more = (wrapped: Guard) => wrapped as unknown as (...args: string[][]) => string[]
-  more(guardFor(guard, { readOnly: true, unguarded: false }))(['claude', '-p'], ['/w'], ['/c'], ['/logins'])
-  more(guardFor(guard, { readOnly: false, unguarded: false }))(['claude', '-p'], ['/w'], ['/c'], ['/logins'])
+  const task = { unguarded: false, cwd: '/task' }
+  more(guardFor(guard, { ...task, readOnly: true }))(['claude', '-p'], ['/w'], ['/c'], ['/logins'])
+  more(guardFor(guard, { ...task, readOnly: false }))(['claude', '-p'], ['/w'], ['/c'], ['/logins'])
+  more(guardFor(guard, { ...task, readOnly: true }))(['claude'], ['/w'], ['/c'], ['/logins'], ['/also'], ['/later'])
   expect(seen[0]?.[0]).toEqual([
     '/usr/bin/env',
     'PYTHONDONTWRITEBYTECODE=1',
@@ -527,14 +529,16 @@ onMac('the tools of an agent that only looks make no caches, and the guard gets 
     'claude',
     '-p',
   ])
-  expect(seen[0]?.slice(1)).toEqual([['/w'], ['/c'], ['/logins']])
+  // With the folder that it looks at, whose git folder the guard of macOS keeps it from making anything in.
+  expect(seen[0]?.slice(1)).toEqual([['/w'], ['/c'], ['/logins'], ['/task']])
   expect(seen[1]).toEqual([['claude', '-p'], ['/w'], ['/c'], ['/logins']])
+  expect(seen[2]?.slice(1)).toEqual([['/w'], ['/c'], ['/logins'], ['/also', '/task'], ['/later']])
   // A program whose path has a =, which env would take for a variable, runs all the same.
   const folder = join(temporaryFolder(), 'a=b')
   mkdirSync(folder)
   writeFileSync(join(folder, 'tool'), '#!/bin/sh\necho "$PYTHONDONTWRITEBYTECODE $*"\n')
   chmodSync(join(folder, 'tool'), 0o755)
-  const [program = '', ...args] = guardFor((command) => command, { readOnly: true, unguarded: false })(
+  const [program = '', ...args] = guardFor((command) => command, { ...task, readOnly: true })(
     [join(folder, 'tool'), 'one two'],
     [],
   )
@@ -666,7 +670,7 @@ onMac(
     writeFileSync(join(workspace, 'dist', 'old.js'), 'x')
     const writable = [join(workspace, 'dist'), join(workspace, 'node_modules'), history]
     const looking = (line: string) => {
-      const [program = '', ...args] = guardFor(macGuard, { readOnly: true, unguarded: false })(
+      const [program = '', ...args] = guardFor(macGuard, { readOnly: true, unguarded: false, cwd: workspace })(
         ['/bin/sh', '-c', line],
         writable,
         [],

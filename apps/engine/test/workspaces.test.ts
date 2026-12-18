@@ -10,6 +10,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:http'
@@ -1100,6 +1101,28 @@ test('tasks of folders without git from older versions are copies', () => {
     { id: branched, copy: false },
     { id: copied, copy: true },
   ])
+})
+
+// git status writes down what it found when it may take the lock of the index, which the agent's or the user's own git
+// may need at that moment, and which stays when the engine is killed meanwhile.
+test('the engine looks at what is not committed without the lock of the index', async () => {
+  const { client, repository, project, create } = await setup()
+  git(repository, 'branch', 'feature')
+  const task = await create('Login')
+  for (const folder of [repository, task.path]) {
+    // The file as it is, but written at another time: git status would note that in the index.
+    utimesSync(join(folder, 'README.md'), new Date('2020-01-01'), new Date('2020-01-01'))
+    const index = join(git(folder, 'rev-parse', '--absolute-git-dir'), 'index')
+    const before = readFileSync(index)
+    const target = folder === repository ? { projectId: project.id } : { workspaceId: task.id }
+    expect((await client.request('branch.preview', { ...target, branch: 'feature' })).consequences).toContain(
+      'Nothing is changed without a commit, so nothing is lost.',
+    )
+    expect(readFileSync(index).equals(before)).toBe(true)
+    // As git itself does it, when it may.
+    git(folder, 'status')
+    expect(readFileSync(index).equals(before)).toBe(false)
+  }
 })
 
 test('switching a folder to another branch says first what happens, and refuses what git would refuse', async () => {
