@@ -448,31 +448,64 @@ unsafe fn hold_shells(job: HANDLE) -> (bool, Vec<u32>) {
 /// Sends Ctrl+C to every console of the job, once each, by attaching this helper to it for a moment.
 unsafe fn interrupt(job: HANDLE) {
     unsafe {
+        // PROBE, to be removed.
+        let trace = std::env::var_os("VECDO_STOP_TRACE").is_some();
+        let began = Instant::now();
         let me = GetCurrentProcessId();
         let mut told: Vec<u32> = Vec::new();
-        for pid in members(job) {
+        let all = members(job);
+        if trace {
+            eprintln!("TRACE {} ms: members {:?}", began.elapsed().as_millis(), all);
+        }
+        for pid in all {
             if told.contains(&pid) {
                 continue;
             }
             // Never the console that this helper started on, which may be that of the engine.
-            FreeConsole();
+            let freed = FreeConsole();
+            let free_error = GetLastError();
             if AttachConsole(pid) == FALSE {
+                if trace {
+                    eprintln!(
+                        "TRACE {} ms: {pid} no console, error {}, freed {freed} {free_error}",
+                        began.elapsed().as_millis(),
+                        GetLastError()
+                    );
+                }
                 continue; // it has none, like a program with windows, or has ended
             }
             // This helper is on the console while it sends, and must not end by what it sends.
             SetConsoleCtrlHandler(None, TRUE);
-            let Some(there) = on_console() else { continue };
+            let Some(there) = on_console() else {
+                if trace {
+                    eprintln!("TRACE {} ms: {pid} no list, error {}", began.elapsed().as_millis(), GetLastError());
+                }
+                continue;
+            };
             // A console that was asked already, on which this program was not seen then, like one that had just
             // started: a second Ctrl+C would end a git while it takes its lock away.
             let asked = there.iter().any(|other| *other != me && told.contains(other));
             // Asked again, for what has started meanwhile.
             let ours = members(job);
+            let mut sent = -1;
             if !asked && there.iter().all(|other| *other == me || ours.contains(other)) {
-                GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0);
+                sent = GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0);
+            }
+            if trace {
+                eprintln!(
+                    "TRACE {} ms: {pid} on {:?}, asked {asked}, ours {:?}, sent {sent} error {}",
+                    began.elapsed().as_millis(),
+                    there,
+                    ours,
+                    GetLastError()
+                );
             }
             told.extend(there);
         }
         FreeConsole();
+        if trace {
+            eprintln!("TRACE {} ms: done", began.elapsed().as_millis());
+        }
     }
 }
 
@@ -496,6 +529,10 @@ pub unsafe fn politely(job: HANDLE) {
                 break;
             }
             Sleep(20);
+        }
+        // PROBE, to be removed.
+        if std::env::var_os("VECDO_STOP_TRACE").is_some() {
+            eprintln!("TRACE ended after {} ms, holds {holds}, members {:?}", asked.elapsed().as_millis(), members(job));
         }
     }
 }

@@ -336,13 +336,13 @@ async function twoConsoles() {
     "process.on('SIGINT', () => { fs.writeFileSync('asked-outer', ''); process.exit() })",
     'setInterval(() => {}, 1000)',
   ].join('; ')
-  const { child } = inJob([process.execPath, '-e', script], folder)
+  const { child, said } = inJob([process.execPath, '-e', script], folder)
   await vi.waitFor(() => expect(existsSync(join(folder, 'listens'))).toBe(true), { timeout: 60_000, interval: 50 })
   killTree(child)
   await ended(child)
   const asked = ['asked-outer', 'asked-inner'].filter((name) => existsSync(join(folder, name)))
   // What Windows gives a program that ended by Ctrl+C is 0xC000013A.
-  return { asked, helper: `0x${((child.exitCode ?? -1) >>> 0).toString(16)}` }
+  return { asked, helper: `0x${((child.exitCode ?? -1) >>> 0).toString(16)}`, said: said() }
 }
 
 // An agent's CLI starts its commands without a window, and so each on a console of its own.
@@ -355,9 +355,12 @@ withHelper(
   'PROBE: every console of a job is asked, many times',
   async () => {
     const all: string[] = []
-    for (let round = 0; round < 80; round++) {
-      const { asked, helper } = await twoConsoles()
+    process.env.VECDO_STOP_TRACE = '1'
+    onTestFinished(() => void delete process.env.VECDO_STOP_TRACE)
+    for (let round = 0; round < 120; round++) {
+      const { asked, helper, said } = await twoConsoles()
       all.push(`${asked.join('+') || 'none'} ${helper}`)
+      if (asked.length < 2 || round === 0) console.log(`PROBE round ${round}: ${asked.join('+')} ${helper}\n${said}`)
     }
     const counts = Object.fromEntries([...new Set(all)].map((kind) => [kind, all.filter((one) => one === kind).length]))
     console.log('PROBE two consoles, 80 times:', JSON.stringify(counts))
