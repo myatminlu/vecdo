@@ -781,8 +781,8 @@ test.skipIf(process.platform === 'win32' && !windowsHelper())(
     // lock away itself, which would look the same.
     expect(git('diff', '--cached', '--name-only')).toBe('')
     git('add', '.gitattributes')
-    // On Windows the helper ends the sh and the sleep of the filter, which do not hear Ctrl+C, a moment after the lock
-    // is gone. Then nothing of the command runs on in the folder of the task.
+    // On Windows the helper holds the sh and the sleep of the filter, which do not hear Ctrl+C, and ends them with its
+    // job a moment after the lock is gone. Then nothing of the command runs on in the folder of the task.
     const runsOn = async () =>
       (await holdersOf(here.workspace.path))
         .map(({ name }) => name)

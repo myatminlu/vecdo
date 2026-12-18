@@ -1,11 +1,11 @@
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { windowsGuard, windowsHasGuard } from '../src/guard.ts'
-import { findOnPath, inPowerShell, inShell, killTree } from '../src/platform.ts'
-import { jobbed, shellStart, windowsHelper } from '../src/windows-helper.ts'
+import { findOnPath, inPowerShell, inShell, killTree, systemProgram } from '../src/platform.ts'
+import { JOB_STOP_MS, jobbed, shellStart, windowsHelper } from '../src/windows-helper.ts'
 import { isAlive, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 // A stop on Windows asks first: Windows ends a program at once, and a git that is ended at once leaves its
@@ -177,20 +177,39 @@ withHelper('a program that is no helper with a job cannot be asked to stop', () 
   expect(asked.status).toBe(1)
 })
 
-// Ctrl+C ends a program, not the script that started it: cmd.exe asks "Terminate batch job (Y/N)?", gets no answer, and
-// goes on with the next line of a batch file, like the one of a check. A stop must never make a script skip a step and
-// go on: what cmd.exe does itself, like `del`, `rd`, `move` or writing a file, as little as a program.
-withHelper('a batch file that is asked to stop does not go on with its next lines', async () => {
-  const folder = temporaryFolder()
+/**
+ * A batch file that waits in a program, which notes when it gets Ctrl+C and ends, and then writes a file itself, starts
+ * a program and says "after". What of it went on is told by `wentOn`.
+ */
+function batchFile(folder: string) {
   const node = `@"${process.execPath}" -e`
+  const waits = [
+    "const fs = require('node:fs')",
+    "process.on('SIGINT', () => { fs.writeFileSync('asked', ''); process.exit(130) })",
+    "fs.writeFileSync('waits', ''); setTimeout(() => {}, 60000)",
+  ].join('; ')
   const steps = [
-    `${node} "require('node:fs').writeFileSync('waits', ''); setTimeout(() => {}, 60000)"`,
+    `${node} "${waits}"`,
     '@echo yes> wrote-itself',
     `${node} "require('node:fs').writeFileSync('started-a-program', '')"`,
     '@echo after',
     '',
   ]
   writeFileSync(join(folder, 'steps.cmd'), steps.join('\r\n'))
+}
+
+const wentOn = (folder: string, said: string) => [
+  ...['wrote-itself', 'started-a-program'].filter((name) => existsSync(join(folder, name))),
+  ...(said.includes('after') ? ['after'] : []),
+]
+
+// Ctrl+C ends a program, not the script that started it: cmd.exe asks "Terminate batch job (Y/N)?", gets no answer, and
+// goes on with the next line of a batch file, like the one of a check. A stop must never make a script skip a step and
+// go on: what cmd.exe does itself, like `del`, `rd`, `move` or writing a file, as little as a program. So cmd.exe is
+// held until the job is ended.
+withHelper('a batch file that is asked to stop does not go on with its next lines', async () => {
+  const folder = temporaryFolder()
+  batchFile(folder)
   // Like a check: a line of cmd.exe in a job of the helper.
   const shell = shellStart(inShell('steps.cmd'), helper)
   const [file = '', ...args] = shell.command
@@ -202,16 +221,16 @@ withHelper('a batch file that is asked to stop does not go on with its next line
   await vi.waitFor(() => expect(existsSync(join(folder, 'waits')), said).toBe(true), { timeout: 60_000, interval: 50 })
   killTree(child)
   await ended(child)
+  // Its program has ended by Ctrl+C, and the helper does not wait for the cmd.exe that it holds.
+  expect(Date.now() - statSync(join(folder, 'asked')).mtimeMs, said).toBeLessThan(JOB_STOP_MS / 2)
   await new Promise((resolve) => setTimeout(resolve, 500))
-  expect(existsSync(join(folder, 'wrote-itself')), said).toBe(false)
-  expect(existsSync(join(folder, 'started-a-program')), said).toBe(false)
-  expect(said).not.toContain('after')
+  expect(wentOn(folder, said)).toEqual([])
 })
 
 // The sh of Git for Windows does not hear Ctrl+C without a terminal, and starts a program of Windows so that it does
-// not hear it either: its git stays, and the script would go on with what comes next when the job is ended. So such a
-// shell is ended at once with all under it, as every program was before. Here an alias of git runs the script, as a
-// script of a project would.
+// not hear it either: its git stays, and the script would go on with what comes next when its git is ended. So such a
+// shell is held with all under it, until the job is ended. Here an alias of git runs the script, as a script of a
+// project would.
 withHelper('a script of sh that is asked to stop does not go on with what comes after its git', async () => {
   const { repo, lock, command } = waitingGit()
   const [program = ''] = command
@@ -248,6 +267,28 @@ withHelper('a line of PowerShell does not go on either when a shell under it doe
     timeout: 60_000,
     interval: 50,
   })
+  killTree(child)
+  await ended(child)
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  expect(existsSync(join(repo, 'wrote-itself')), said()).toBe(false)
+})
+
+// The same in a job with many consoles, like the one of an agent's CLI, which starts each command on a console of its
+// own: Ctrl+C reaches them one after the other, so the one of PowerShell late, whichever way round Windows names them.
+withHelper('nor does it go on when Ctrl+C reaches its console late, after those of many other programs', async () => {
+  const repo = temporaryRepository()
+  const line = "git -c alias.steps='!echo yes > started; sleep 60' steps; Set-Content -Path wrote-itself -Value yes"
+  const idle = [systemProgram('ping.exe'), '-n', '120', '127.0.0.1']
+  const script = [
+    "const fs = require('node:fs'); const { spawn } = require('node:child_process')",
+    "const start = ([file, ...args]) => spawn(file, args, { stdio: 'ignore', windowsHide: true })",
+    `const many = () => { for (let i = 0; i < 40; i++) start(${JSON.stringify(idle)}) }`,
+    `many(); setTimeout(() => { start(${JSON.stringify(inPowerShell(line))}); setTimeout(many, 1000) }, 1000)`,
+    "setTimeout(() => fs.writeFileSync('all-there', ''), 4000); setInterval(() => {}, 1000)",
+  ].join('; ')
+  const { child, said } = inJob([process.execPath, '-e', script], repo)
+  const there = () => ['started', 'all-there'].filter((name) => existsSync(join(repo, name)))
+  await vi.waitFor(() => expect(there(), said()).toHaveLength(2), { timeout: 60_000, interval: 50 })
   killTree(child)
   await ended(child)
   await new Promise((resolve) => setTimeout(resolve, 500))
@@ -325,4 +366,21 @@ test.runIf(guarded)('a git in the data guard of Windows is asked too, and takes 
   await vi.waitFor(() => expect(existsSync(lock), said()).toBe(false), SOON)
   await ended(child)
   git(repo, 'add', 'README.md')
+})
+
+// There too the helper around the guard holds the cmd.exe that runs in it.
+test.runIf(guarded)('a batch file in the data guard of Windows does not go on with its next lines either', async () => {
+  const folder = temporaryFolder()
+  batchFile(folder)
+  const guard = windowsGuard(helper as string, join(temporaryFolder(), 'policies'))
+  const { child, said } = inJob(guard([systemProgram('cmd.exe'), '/d', '/c', 'steps.cmd'], [folder]), folder)
+  await vi.waitFor(() => expect(existsSync(join(folder, 'waits')), said()).toBe(true), {
+    timeout: 60_000,
+    interval: 50,
+  })
+  killTree(child)
+  await ended(child)
+  expect(existsSync(join(folder, 'asked')), said()).toBe(true)
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  expect(wentOn(folder, said())).toEqual([])
 })
