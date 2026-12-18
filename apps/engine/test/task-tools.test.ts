@@ -777,6 +777,9 @@ test.skipIf(process.platform === 'win32' && !windowsHelper())(
     await vi.waitFor(() => expect(existsSync(lock)).toBe(true), { timeout: 60_000, interval: 50 })
     await client.request('turn.stop', { id: turn.id })
     await vi.waitFor(() => expect(existsSync(lock)).toBe(false), { timeout: 20_000, interval: 100 })
+    // The add was stopped, not finished: a git whose filter is ended goes on without it, adds the file and takes its
+    // lock away itself, which would look the same.
+    expect(git('diff', '--cached', '--name-only')).toBe('')
     git('add', '.gitattributes')
     // On Windows the helper ends the sh and the sleep of the filter, which do not hear Ctrl+C, a moment after the lock
     // is gone. Then nothing of the command runs on in the folder of the task.

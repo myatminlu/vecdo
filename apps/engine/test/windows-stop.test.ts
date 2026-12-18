@@ -80,6 +80,9 @@ function waitingGit() {
 
 const textOf = (file: string) => (existsSync(file) ? readFileSync(file, 'utf8') : '')
 
+/** The files that are added in a repository and not committed. */
+const added = (repo: string) => git(repo, 'diff', '--cached', '--name-only').trim()
+
 // Why a stop asks first.
 withHelper('a git that is ended at once leaves its lock, and nothing can be added after it', async () => {
   const { repo, lock, child } = await slowAdd()
@@ -89,14 +92,17 @@ withHelper('a git that is ended at once leaves its lock, and nothing can be adde
   expect(() => git(repo, 'add', '.gitattributes')).toThrow(/index\.lock/)
 })
 
-// git itself hears Ctrl+C. The sh of Git for Windows and its sleep, which run the filter, do not without a terminal,
-// and are ended at once.
+// git itself hears Ctrl+C. The sh of Git for Windows and its sleep, which run the filter, do not without a terminal:
+// they are held until the job is ended. The add was stopped, not finished: a git whose filter is ended goes on without
+// it, adds the file and takes its lock away itself, which would look the same.
 withHelper('a git that is asked to stop takes its lock away, and the next one adds', async () => {
   const { repo, lock, child, said } = await slowAdd()
   killTree(child)
   await vi.waitFor(() => expect(existsSync(lock), said()).toBe(false), SOON)
   await ended(child)
+  expect(added(repo), said()).toBe('')
   git(repo, 'add', '.gitattributes')
+  expect(added(repo)).toBe('.gitattributes')
 })
 
 /**
@@ -225,6 +231,24 @@ withHelper('a line of PowerShell that is asked to stop does not go on with what 
   const { repo, lock, child, said } = await slowAdd('; Set-Content -Path wrote-itself -Value yes')
   killTree(child)
   await vi.waitFor(() => expect(existsSync(lock), said()).toBe(false), SOON)
+  await ended(child)
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  expect(existsSync(join(repo, 'wrote-itself')), said()).toBe(false)
+  expect(added(repo), said()).toBe('')
+})
+
+// A shell that does not hear Ctrl+C must not look ended to the program that started it before that one has heard
+// Ctrl+C itself, or its script goes on: here PowerShell, with the next command of its line, after a git whose alias
+// runs in the sh of Git for Windows.
+withHelper('a line of PowerShell does not go on either when a shell under it does not hear Ctrl+C', async () => {
+  const repo = temporaryRepository()
+  const line = "git -c alias.steps='!echo yes > started; sleep 60' steps; Set-Content -Path wrote-itself -Value yes"
+  const { child, said } = inJob(inPowerShell(line), repo)
+  await vi.waitFor(() => expect(existsSync(join(repo, 'started')), said()).toBe(true), {
+    timeout: 60_000,
+    interval: 50,
+  })
+  killTree(child)
   await ended(child)
   await new Promise((resolve) => setTimeout(resolve, 500))
   expect(existsSync(join(repo, 'wrote-itself')), said()).toBe(false)
