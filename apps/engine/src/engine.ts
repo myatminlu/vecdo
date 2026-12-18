@@ -13,7 +13,7 @@ import {
 } from '@vecdo/protocol'
 import { Attachments } from './attachments.ts'
 import { Automations } from './automations.ts'
-import { Backups } from './backups.ts'
+import { Backups, type Keeping } from './backups.ts'
 import { Browser, BrowserTools } from './browser.ts'
 import { codeOf } from './code.ts'
 import { Context } from './context.ts'
@@ -22,7 +22,7 @@ import { Decisions } from './decisions.ts'
 import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
 import { FileFinder } from './find-files.ts'
 import { FollowUps } from './follow-ups.ts'
-import { GitHub } from './github.ts'
+import { GitHub, repositoryOf } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
 import {
   findPrograms,
@@ -42,11 +42,12 @@ import { LimitWatch } from './limit-watch.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
-import { systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
+import { realPath, systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
 import { byTurns, setupFiles } from './policy.ts'
 import { Preferences } from './preferences.ts'
 import { execFile } from './processes.ts'
 import { type Adapters, Runner } from './runner.ts'
+import { keepFromAgents } from './secret-paths.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
@@ -59,7 +60,7 @@ import { Terminals } from './terminals.ts'
 import type { Trash } from './trash.ts'
 import { sealClosed, sealPrivate } from './windows-helper.ts'
 
-import { Workspaces } from './workspaces.ts'
+import { isMadeAgain, Workspaces } from './workspaces.ts'
 
 export interface Engine extends EngineInfo {
   close(): Promise<void>
@@ -107,6 +108,13 @@ interface Options {
   maintainClis?: boolean | { idleCheckMs: number }
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
   githubCommand?: string[]
+  /** How much is kept of what commands take away, the room of the disk and the clock for it. Other in tests. */
+  keeping?: Partial<Pick<Keeping, 'limits' | 'free' | 'now' | 'pullRequests'>>
+  /**
+   * Gets what says for a waiting question whether the engine kept what its command takes away and proved it
+   * (`Decisions.keepFor`), which whoever answers for the user asks first. Tests ask it.
+   */
+  keepGate?: (keepFor: Decisions['keepFor']) => void
   /** How often automations look whether a time has come, and their clock. Shorter and pretended in tests. */
   automations?: { tickMs?: number; now?: () => number }
   /**
@@ -127,6 +135,8 @@ interface Options {
 const IMPORT_EVERY_MS = 15 * 60_000
 /** How often finished tasks are looked for, when the user lets them go by themselves. */
 const CLEAN_UP_EVERY_MS = 60 * 60_000
+/** How often what was kept for Undo longer than its days is removed. */
+const SWEEP_EVERY_MS = 60 * 60_000
 const CLI_IDLE_CHECK_MS = 60_000
 const CLI_UPDATE_EVERY_MS = 24 * 60 * 60_000
 
@@ -157,6 +167,8 @@ export async function startEngine(
   // Nor Vecdo's own database, with the chats and decisions of every project.
   keepUnreadable(...['data.db', 'data.db-wal', 'data.db-shm'].map((name) => join(dataDir, name)))
   keepPrivate(join(dataDir, 'accounts'), join(dataDir, 'private'), join(dataDir, 'turn-keys'))
+  // Nor what Vecdo kept of what commands took away, for Undo: it can hold an env file with secrets.
+  keepPrivate(join(dataDir, 'backups', 'kept'))
   // Nor the folders of the CLIs there that are only for their own turns, like those of Antigravity for each workspace,
   // with the login that agy writes in one when the guard closes the keychain.
   keepPrivate(...Object.values(adapters).flatMap((adapter) => adapter.privateFolders?.() ?? []))
@@ -181,6 +193,8 @@ export async function startEngine(
   }
   const logDir = join(dataDir, 'logs')
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
+  // Reading what Vecdo kept of what commands took away is reading a secret, also where no guard is (`secret-paths.ts`).
+  keepFromAgents(join(dataDir, 'backups', 'kept'), join(realPath(dataDir), 'backups', 'kept'))
   if (!makeOwnFolder(logDir, dataDir, { heal: true })) throw new Error(`${logDir} could not be made`)
   const accountsDir = join(dataDir, 'accounts')
   if (!makeOwnFolder(accountsDir, dataDir)) throw new Error(`${accountsDir} could not be made`)
@@ -306,6 +320,22 @@ export async function startEngine(
   hub.useRunner(runner)
   hub.useSkills(installer)
   const github = new GitHub(options.githubCommand)
+  // What commands take away is kept first and proven by the engine itself, from what it finds itself (`Backups.keep`).
+  backups.attach({
+    store,
+    projects: () => store.listProjects().map(({ id }) => id),
+    foldersOf: (projectId) => workspaces.keptFolders(projectId),
+    repositoryOf: (workspaceId, folder) => workspaces.keptOf(workspaceId, folder),
+    taskFolders: () => workspaces.taskFolders(),
+    madeAgain: isMadeAgain,
+    pullRequests: async (address, branch) => {
+      const repository = repositoryOf(address)
+      return repository ? github.pullRequestsFrom(repository, branch).catch(() => null) : null
+    },
+    ...options.keeping,
+  })
+  decisions.useBackups(backups)
+  options.keepGate?.((decisionId) => decisions.keepFor(decisionId))
   const automations = new Automations({
     ...{ store, workspaces, runner, github, githubCommand: options.githubCommand, servers: mcp },
     ...options.automations,
@@ -517,6 +547,7 @@ export async function startEngine(
       followUps,
       ideas,
       preferences,
+      backups,
       browser,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
@@ -588,6 +619,12 @@ export async function startEngine(
     : null
   cliUpdates?.unref()
 
+  // What was kept for Undo goes after its days, and what an engine that stopped in the middle left half made at once.
+  const sweep = () => void backups.sweep().catch((error) => console.error('Old backups could not be removed', error))
+  sweep()
+  const sweeping = setInterval(sweep, SWEEP_EVERY_MS)
+  sweeping.unref()
+
   // Finished tasks go by themselves when the user turned that on: now and then, and as soon as it is turned on.
   const cleanUp = () =>
     void storage.cleanFinished().catch((error) => console.error('Finished tasks could not be cleaned up', error))
@@ -638,6 +675,7 @@ export async function startEngine(
       limitWatch?.close()
       if (cliUpdates) clearInterval(cliUpdates)
       clearInterval(cleaningUp)
+      clearInterval(sweeping)
       stopInstalls.abort()
       rmSync(file, { force: true })
       const shells = terminals.closeAll()

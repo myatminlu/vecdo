@@ -1,12 +1,17 @@
-import { createHash } from 'node:crypto'
-import { existsSync, renameSync, rmSync } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
+import { mkdir, statfs } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { RequestError } from '@vecdo/protocol'
+import { BACKUP_DAYS, type Backup, RequestError } from '@vecdo/protocol'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
-import { copyOwn, readOwn, writeOwn } from './own-files.ts'
+import { copyTree, digestOf, lookAtTree, NotKept, readTree, sameTree, type TreeEntry, tooBig } from './kept-files.ts'
+import { copyOwn, readOwn, removeTree, writeOwn } from './own-files.ts'
+import { isInside, sshCommand } from './platform.ts'
+import { type Goes, SHARED } from './policy.ts'
 import { execFile } from './processes.ts'
+import { backupOf, type KeptRow, type Store } from './store.ts'
+import { bytesInWords } from './trash.ts'
 
 const exec = promisify(execFile)
 
@@ -18,9 +23,10 @@ export const US = {
   GIT_COMMITTER_EMAIL: 'vecdo@localhost',
 }
 
-async function git(cwd: string, args: string[], env: Record<string, string> = {}): Promise<string> {
+async function git(cwd: string, args: string[], env: Record<string, string> = {}, timeout = 0): Promise<string> {
   const { stdout } = await exec(gitProgram(), [...unguardedGit(cwd), ...args], {
     env: gitEnv({ ...process.env, ...env }),
+    timeout,
   })
   return stdout.trim()
 }
@@ -210,6 +216,9 @@ export interface Kept {
  */
 export class Backups {
   readonly #root: string
+  #keeping: Keeping | null = null
+  /** What is kept of what commands take away, one after another, so that the room on the disk is measured for each. */
+  #last: Promise<unknown> = Promise.resolve()
 
   constructor(root: string) {
     this.#root = root
@@ -299,12 +308,848 @@ export class Backups {
     return this.#root
   }
 
+  // What a command takes away, kept first and proven, as the owner decided on 2026-12-19. The engine makes each copy
+  // itself, from what it reads itself, and counts it only once it has proven it: never from what an agent says.
+
+  /** What the engine needs to keep what commands take away. Without it nothing is kept. */
+  attach(keeping: Keeping): void {
+    this.#keeping = keeping
+  }
+
+  /** Where the files and bundles of what commands took away are: closed to every agent, for reading too. */
+  get keptFolder(): string {
+    return join(this.#root, 'kept')
+  }
+
+  /**
+   * Whether what a command takes away would be kept, with what, or why not, in words for its question. It only reads,
+   * also from a server.
+   */
+  async look(goes: Goes, taking: Taking): Promise<{ kept: boolean; text: string }> {
+    try {
+      const prepared = await this.#prepare(goes, taking)
+      await this.#fits(prepared.bytes)
+      return { kept: true, text: `${prepared.what}: ${prepared.detail}. Undo puts it back, for ${BACKUP_DAYS} days.` }
+    } catch (error) {
+      return { kept: false, text: `${sentence(whyOf(error))}.` }
+    }
+  }
+
+  /**
+   * Keeps what a command takes away and proves the copy, before the command runs. Gives the backup only when it is
+   * proven; else why there is none, and nothing of it stays.
+   */
+  keep(goes: Goes, taking: Taking): Promise<{ backup: Backup } | { why: string }> {
+    return this.#alone(() => this.#keep(goes, taking))
+  }
+
+  async #keep(goes: Goes, taking: Taking, ours = false): Promise<{ backup: Backup } | { why: string }> {
+    const keeping = this.#keeping
+    if (!keeping) return { why: 'Vecdo keeps nothing here' }
+    let prepared: Prepared
+    try {
+      prepared = await this.#prepare(goes, taking, ours)
+      await this.#fits(prepared.bytes)
+    } catch (error) {
+      return { why: whyOf(error) }
+    }
+    const id = randomUUID()
+    const now = this.#now()
+    const row: KeptRow = {
+      ...{ id, projectId: taking.projectId, workspaceId: taking.workspaceId, chatId: taking.chatId },
+      ...{ decisionId: taking.decisionId, kind: prepared.kind, what: prepared.what, detail: prepared.detail },
+      ...{ command: taking.command, where: prepared.where, bytes: 0, status: 'making', items: {} },
+      ...{ undoOf: taking.undoOf ?? null, createdAt: now, expiresAt: now + this.#limits.ms, undoneAt: null },
+    }
+    // Written down before anything is made: an engine that stops in the middle finds it and removes what is half made.
+    keeping.store.saveKept(row)
+    try {
+      const folder = this.#folderOf(id)
+      await mkdir(folder, { recursive: true, mode: 0o700 })
+      const made = await prepared.make(id, realpathSync(folder))
+      if (made.bytes > this.#limits.each) throw new NotKept(tooBig(this.#limits.each))
+      return { backup: keeping.store.saveKept({ ...row, items: made.items, bytes: made.bytes, status: 'kept' }) }
+    } catch (error) {
+      // What was half made goes, also the commits that the copy of the repository got.
+      const part = prepared.repository ? { kind: 'branches', repository: refOfRepository(prepared.repository) } : {}
+      await this.#discard({ ...row, items: part }).catch(() => {})
+      keeping.store.dropKept(id)
+      return { why: whyOf(error) }
+    }
+  }
+
+  /** The proven backup that was made for a decision and still is there, `null` when there is none. */
+  provenFor(decisionId: string): Backup | null {
+    const now = this.#now()
+    const row = this.#keeping?.store
+      .keptRows()
+      .find((kept) => kept.decisionId === decisionId && kept.status === 'kept' && kept.expiresAt > now)
+    return row ? backupOf(row) : null
+  }
+
+  /** Removes a backup that was made for a command that then did not run, like when its question was refused. */
+  async drop(id: string): Promise<void> {
+    await this.#alone(async () => {
+      const row = this.#keeping?.store.findKept(id)
+      if (!row) return
+      await this.#discard(row)
+      this.#keeping?.store.dropKept(id)
+    })
+  }
+
+  /** What is in the way of an Undo now, each in words. Undo keeps it first. */
+  async inTheWay(id: string): Promise<string[]> {
+    const row = this.#kept(id)
+    const items = row.items as Items
+    if (row.status !== 'kept') return []
+    if (items.kind === 'files') {
+      return items.tops
+        .filter(({ path }) => lstatSync(path, { throwIfNoEntry: false }))
+        .map(({ path }) => `${path} is there again`)
+    }
+    const cwd = cwdOf(items)
+    if (items.kind === 'branches') {
+      const lines: string[] = []
+      for (const { name, sha } of branchesOf(items)) {
+        const now = await shaOf(cwd, `refs/heads/${name}`)
+        if (now && now !== sha && !movedOver(items, name, now)) {
+          lines.push(`The branch ${name} is there again, on other commits (${now.slice(0, 7)})`)
+        }
+      }
+      return lines
+    }
+    if (items.kind === 'worktree') return existsSync(items.path) ? [`${items.path} is there again`] : []
+    if (items.kind === 'push') {
+      const lines: string[] = []
+      const there = await onServer(
+        cwd,
+        await this.#addressOf(items, cwd),
+        items.branches.map(({ name }) => name),
+      )
+      for (const { name, sha } of items.branches) {
+        const now = there.get(name)
+        if (now && now !== sha) lines.push(`${name} is on ${items.remote} with other commits now (${now.slice(0, 7)})`)
+      }
+      return lines
+    }
+    return []
+  }
+
+  /**
+   * Puts back what a backup kept. What is in the way now is kept first, as a backup of its own, so that this can be
+   * undone too; what cannot be kept is not written over. Again for one that was put back changes nothing.
+   */
+  undo(id: string): Promise<Backup> {
+    return this.#alone(async () => {
+      const row = this.#kept(id)
+      if (row.status === 'undone') return backupOf(row)
+      if (row.expiresAt <= this.#now()) throw new RequestError('invalid', 'This is no longer kept')
+      const items = row.items as Items
+      const taking: Taking = {
+        ...{ projectId: row.projectId, workspaceId: row.workspaceId, chatId: row.chatId, decisionId: null },
+        ...{ command: 'Undo', undoOf: row.id },
+      }
+      /** Keeps what is in the way first, or nothing is put back. */
+      const first = async (goes: Goes): Promise<void> => {
+        const made = await this.#keep(goes, taking, true)
+        if ('why' in made) {
+          const why = `What is there now could not be kept first, because ${made.why}. Nothing was put back.`
+          throw new RequestError('invalid', why)
+        }
+      }
+      try {
+        if (items.kind === 'files') await this.#filesBack(row, items, first)
+        else if (items.kind === 'branches') await this.#branchesBack(row, items, first)
+        else if (items.kind === 'stash') await this.#stashBack(row, items)
+        else if (items.kind === 'worktree') await this.#worktreeBack(row, items)
+        else await this.#pushBack(row, items, first)
+      } catch (error) {
+        if (error instanceof RequestError) throw error
+        const why = error instanceof NotKept ? error.message : firstLine(error)
+        throw new RequestError('invalid', `It could not be put back: ${why}`)
+      }
+      // It is back where it was, so what Vecdo held of it goes, and its room is free again.
+      await this.#discard(row)
+      return this.#store.saveKept({ ...row, status: 'undone', bytes: 0, undoneAt: this.#now() })
+    })
+  }
+
+  /** Removes a backup for good, or all of them without an `id`. Returns how many bytes it freed. */
+  remove(id?: string): Promise<number> {
+    return this.#alone(async () => {
+      const rows = this.#store.keptRows().filter((row) => (id ? row.id === id : row.status !== 'making'))
+      let freed = 0
+      for (const row of rows) {
+        await this.#discard(row)
+        this.#store.dropKept(row.id)
+        freed += row.bytes
+      }
+      return freed
+    })
+  }
+
+  /**
+   * Removes what is over: backups older than they are kept, those that were never proven, like of an engine that
+   * stopped in the middle, those of projects that are gone, and what is in the folder without being written down.
+   */
+  sweep(): Promise<void> {
+    return this.#alone(async () => {
+      if (!this.#keeping) return
+      const now = this.#now()
+      const projects = new Set(this.#keeping.projects())
+      const known = new Set<string>()
+      for (const row of this.#store.keptRows()) {
+        if (row.status !== 'making' && row.expiresAt > now && projects.has(row.projectId)) {
+          known.add(row.id)
+          continue
+        }
+        await this.#discard(row).catch((error) => console.error(`A backup could not be removed: ${firstLine(error)}`))
+        this.#store.dropKept(row.id)
+      }
+      const folder = this.keptFolder
+      for (const name of existsSync(folder) ? readdirSync(folder) : []) {
+        if (!known.has(name)) await removeTree(join(folder, name))
+      }
+      for (const name of existsSync(this.#root) ? readdirSync(this.#root) : []) {
+        if (!name.endsWith('.git') || !lstatSync(join(this.#root, name)).isDirectory()) continue
+        const repository = join(this.#root, name)
+        const refs = await git(repository, ['for-each-ref', '--format=%(refname)', KEPT_REFS]).catch(() => '')
+        for (const ref of refs.split('\n').filter(Boolean)) {
+          if (!known.has(ref.slice(KEPT_REFS.length).split('/')[0] ?? '')) {
+            await git(repository, ['update-ref', '-d', ref]).catch(() => {})
+          }
+        }
+      }
+    })
+  }
+
+  get #store(): Store {
+    if (!this.#keeping) throw new RequestError('invalid', 'Vecdo keeps nothing here')
+    return this.#keeping.store
+  }
+
+  get #limits(): KeepLimits {
+    return { ...KEEP_LIMITS, ...this.#keeping?.limits }
+  }
+
+  #now(): number {
+    return this.#keeping?.now?.() ?? Date.now()
+  }
+
+  #kept(id: string): KeptRow {
+    const row = this.#store.findKept(id)
+    if (!row || row.status === 'making') throw new RequestError('not_found', 'This is not kept')
+    return row
+  }
+
+  #folderOf(id: string): string {
+    return join(this.keptFolder, id)
+  }
+
+  #alone<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.#last.then(work, work)
+    this.#last = next.catch(() => {})
+    return next
+  }
+
+  /** Fails with why, unless a backup of `bytes` fits: in what one may take, in what all take, and on the disk. */
+  async #fits(bytes: number): Promise<void> {
+    const { each, all, spare } = this.#limits
+    if (bytes > each) throw new NotKept(tooBig(each))
+    const kept = this.#store.keptRows().reduce((sum, row) => sum + row.bytes, 0)
+    if (kept + bytes > all) {
+      const why = `Vecdo already keeps ${bytesInWords(kept)} for Undo, and keeps ${bytesInWords(all)} at most`
+      throw new NotKept(`${why}. You can remove some in Settings › Storage`)
+    }
+    await mkdir(this.#root, { recursive: true, mode: 0o700 })
+    const free = await (this.#keeping?.free ?? freeOn)(this.#root)
+    if (free === null) throw new NotKept('Vecdo cannot tell how much room the disk has')
+    if (free - bytes < spare) throw new NotKept(`the disk has only ${bytesInWords(free)} free`)
+  }
+
+  /** Removes what a backup holds: its folder, and its commits in the copy of the repository, which go when git cleans up. */
+  async #discard(row: KeptRow): Promise<void> {
+    await removeTree(this.#folderOf(row.id))
+    const items = row.items as Partial<BranchItems>
+    const name = items.repository?.backup ?? null
+    const repository = name ? join(this.#root, `${name}.git`) : null
+    if (!repository || !existsSync(repository)) return
+    const refs = await git(repository, ['for-each-ref', '--format=%(refname)', `${KEPT_REFS}${row.id}/`])
+    for (const ref of refs.split('\n').filter(Boolean)) await git(repository, ['update-ref', '-d', ref])
+  }
+
+  /**
+   * What exactly a command takes away, as the engine finds it now, with how it is kept. Only reads. Throws `NotKept`
+   * with why nothing is kept. `ours`: for what an Undo of the user writes over, which is kept whatever it is.
+   */
+  #prepare(goes: Goes, taking: Taking, ours = false): Promise<Prepared> {
+    if (!this.#keeping) throw new NotKept('Vecdo keeps nothing here')
+    if (goes.kind === 'files') return this.#files(goes, taking)
+    if (goes.kind === 'branches') return this.#branches(goes, taking, ours)
+    if (goes.kind === 'stash') return this.#stash(goes, taking)
+    if (goes.kind === 'worktree') return this.#worktree(goes, taking)
+    return this.#push(goes, taking, ours)
+  }
+
+  /** The repository of the task that a folder is of, as the backups know it. */
+  async #repositoryOf(folder: string, taking: Taking): Promise<KeptRepository> {
+    const found = taking.workspaceId
+      ? await this.#keeping?.repositoryOf(taking.workspaceId, folder).catch(() => null)
+      : null
+    if (!found) throw new NotKept('this folder is of no repository of the task')
+    return found
+  }
+
+  /**
+   * The commits that the copy of a repository surely has, which a backup need not hold again: its main branch, as the
+   * copy has it since the last turn began.
+   */
+  async #known(repository: KeptRepository, cwd: string): Promise<string[]> {
+    const backup = join(this.#root, `${repository.backup}.git`)
+    if (!repository.main || !existsSync(backup)) return []
+    const sha = await shaOf(backup, `refs/heads/${repository.main}`)
+    return sha && (await shaOf(cwd, sha)) ? [sha] : []
+  }
+
+  /**
+   * Keeps commits in the copy of the repository, as refs of Vecdo's own, and what only they have as a bundle in the
+   * folder of the backup, and proves both with git itself: each ref is its commit, every object that only they have is
+   * there and whole, and the bundle verifies. `from`: the repository that has them, `null` when the copy has them
+   * already, like what was fetched from a server.
+   */
+  async #commits(
+    id: string,
+    folder: string,
+    repository: KeptRepository,
+    from: string | null,
+    shas: readonly string[],
+  ): Promise<{ bundle: boolean; bytes: number }> {
+    const backup = await this.#repository(repository)
+    const refs = shas.map((_, n) => `${KEPT_REFS}${id}/${n}`)
+    // The hooks of the project are for real pushes.
+    if (from) await git(from, ['push', '--quiet', '--no-verify', backup, ...shas.map((sha, n) => `${sha}:${refs[n]}`)])
+    for (const [n, sha] of shas.entries()) {
+      const there = await git(backup, ['rev-parse', '--verify', '--quiet', `${refs[n]}^{commit}`]).catch(() => '')
+      if (there !== sha) throw new NotKept('the copy does not have the commit that was there')
+    }
+    const main = repository.main ? await shaOf(backup, `refs/heads/${repository.main}`) : ''
+    const known = main ? [`^${main}`] : []
+    await git(backup, ['rev-list', '--objects', '--verify-objects', '--quiet', ...shas, ...known])
+    const only = Number(await git(backup, ['rev-list', '--count', ...shas, ...known]))
+    if (only === 0) return { bundle: false, bytes: 0 } // every commit is on the main branch of the copy too
+    const bundle = join(folder, 'git.bundle')
+    await git(backup, ['bundle', 'create', '--quiet', bundle, ...refs, ...known])
+    await git(backup, ['bundle', 'verify', '--quiet', bundle])
+    return { bundle: true, bytes: statSync(bundle).size }
+  }
+
+  /** Brings a kept commit into the repository it was in, from the copy, or from the bundle when the copy lost it. */
+  async #bring(row: KeptRow, repository: RepositoryRef, cwd: string, n: number, sha: string): Promise<void> {
+    if (await shaOf(cwd, sha)) return
+    const ref = `${KEPT_REFS}${row.id}/${n}`
+    const fetch = ['fetch', '--quiet', '--no-tags', '--no-write-fetch-head']
+    try {
+      await git(cwd, [...fetch, join(this.#root, `${repository.backup}.git`), ref])
+    } catch {
+      await git(cwd, [...fetch, join(this.#folderOf(row.id), 'git.bundle'), ref])
+    }
+    if (!(await shaOf(cwd, sha))) throw new NotKept('the commit that was kept is gone')
+  }
+
+  async #files(goes: Extract<Goes, { kind: 'files' }>, taking: Taking): Promise<Prepared> {
+    const keeping = this.#keeping as Keeping
+    const roots = keeping.foldersOf(taking.projectId).flatMap((folder) => realOf(folder) ?? [])
+    if (roots.length === 0) throw new NotKept('it is in no folder of a project on this computer')
+    const data = realOf(dirname(this.#root)) ?? dirname(this.#root)
+    const named: { path: string; type: TreeEntry['type'] }[] = []
+    for (const word of goes.paths) {
+      const parent = realOf(dirname(resolve(word)))
+      const path = parent && join(parent, basename(resolve(word)))
+      const seen = path ? lstatSync(path, { throwIfNoEntry: false }) : undefined
+      if (!path || !seen) continue // not there, so it does not go
+      const root = roots.find((folder) => isInside(folder, path))
+      if (!root) throw new NotKept(`it is in no folder of this project (${word})`)
+      if (isInside(data, path) || isInside(path, data)) throw new NotKept("it holds Vecdo's own files")
+      if (/^[\\/]{2}/.test(path) || statSync(root).dev !== seen.dev) {
+        throw new NotKept('it is not on the disk of the project')
+      }
+      const type = seen.isSymbolicLink() ? 'link' : seen.isDirectory() ? 'folder' : 'file'
+      named.push({ path, type })
+    }
+    // What is in a folder that goes too is kept with it.
+    const tops = named.filter(
+      ({ path }, n) =>
+        !named.some((other, m) => m !== n && isInside(other.path, path) && (other.path !== path || m < n)),
+    )
+    if (tops.length === 0) throw new NotKept('nothing of it is there')
+    let bytes = 0
+    let entries = 0
+    let folders = 0
+    for (const { path } of tops) {
+      const room = { bytes: this.#limits.each - bytes, entries: this.#limits.entries - entries }
+      const looked = await lookAtTree(path, room)
+      bytes += looked.bytes
+      entries += looked.entries
+      folders += looked.folders
+    }
+    const [only] = tops
+    const files = folders === 0 ? plural(entries, 'file') : `${entries.toLocaleString('en')} files and folders`
+    return {
+      kind: 'files',
+      what: tops.length === 1 && only ? `${only.type === 'folder' ? 'Folder' : 'File'} ${basename(only.path)}` : files,
+      detail: tops.length === 1 && only?.type !== 'folder' ? bytesInWords(bytes) : `${files}, ${bytesInWords(bytes)}`,
+      where: tops.length === 1 && only ? dirname(only.path) : commonFolder(tops.map(({ path }) => path)),
+      bytes,
+      make: async (_id, folder) => {
+        const all: TreeEntry[] = []
+        let took = 0
+        for (const [n, { path }] of tops.entries()) {
+          const room = { bytes: this.#limits.each - took, entries: this.#limits.entries }
+          const copy = join(folder, `files-${n}`)
+          const read = await copyTree(path, copy, room)
+          // The proof: the copy, read once more, has the same files with the same sizes and hashes as what was read.
+          if (!sameTree(read, await readTree(copy, room))) throw new NotKept('the copy is not what was there')
+          writeOwn(join(folder, `files-${n}.json`), JSON.stringify(read))
+          took += read.reduce((sum, { size }) => sum + size, 0)
+          all.push(...read.map((entry) => ({ ...entry, path: `${n}/${entry.path}` })))
+        }
+        return { items: { kind: 'files', tops, entries: all.length, digest: digestOf(all) }, bytes: took }
+      },
+    }
+  }
+
+  async #filesBack(row: KeptRow, items: FilesItems, first: (goes: Goes) => Promise<void>): Promise<void> {
+    const keeping = this.#keeping as Keeping
+    const roots = keeping.foldersOf(row.projectId).flatMap((folder) => realOf(folder) ?? [])
+    const limits = { bytes: this.#limits.each, entries: this.#limits.entries }
+    const folder = realpathSync(this.#folderOf(row.id))
+    const kept = items.tops.map((top, n) => {
+      const list = JSON.parse(
+        readOwn(join(folder, `files-${n}.json`), folder, 512 * 1024 * 1024) || '[]',
+      ) as TreeEntry[]
+      return { ...top, copy: join(folder, `files-${n}`), list }
+    })
+    // What was kept is still what was proven, before anything is written over.
+    const all = kept.flatMap(({ list }, n) => list.map((entry) => ({ ...entry, path: `${n}/${entry.path}` })))
+    if (all.length !== items.entries || digestOf(all) !== items.digest) throw new NotKept('what was kept has changed')
+    for (const { path } of kept) {
+      // Only where it was, in a folder of the project that is still itself: a link put on the way leads nowhere else.
+      if (realOf(dirname(path)) !== dirname(path) || !roots.some((root) => isInside(root, path))) {
+        throw new NotKept(`the folder ${dirname(path)} is not there as it was`)
+      }
+    }
+    const inTheWay = kept.filter(({ path }) => lstatSync(path, { throwIfNoEntry: false })).map(({ path }) => path)
+    if (inTheWay.length > 0) {
+      await first({ kind: 'files', paths: inTheWay })
+      for (const path of inTheWay) await removeTree(path)
+    }
+    for (const { path, copy, list } of kept) {
+      await copyTree(copy, path, limits, list)
+      if (!sameTree(list, await readTree(path, limits))) throw new NotKept('what was put back is not what was kept')
+    }
+  }
+
+  async #branches(goes: Extract<Goes, { kind: 'branches' }>, taking: Taking, ours: boolean): Promise<Prepared> {
+    const { folder } = goes
+    const repository = await this.#repositoryOf(folder, taking)
+    const names = [...new Set(goes.names)]
+    for (const name of [...names, ...(goes.renamed ? [goes.renamed] : [])]) {
+      if (!ours && isShared(name, repository)) throw new NotKept(sharedWhy(name))
+    }
+    const branches: KeptBranch[] = []
+    for (const name of names) {
+      const sha = await shaOf(folder, `refs/heads/${name}`)
+      if (sha) branches.push({ name, sha, ...(await upstreamOf(folder, name)) })
+    }
+    let renamed: (KeptBranch & { to: string }) | null = null
+    if (goes.renamed) {
+      const sha = await shaOf(folder, `refs/heads/${goes.renamed}`)
+      if (!sha) throw new NotKept(`there is no branch ${goes.renamed}`)
+      renamed = { name: goes.renamed, sha, to: names[0] ?? '', ...(await upstreamOf(folder, goes.renamed)) }
+    }
+    if (branches.length === 0 && !renamed) throw new NotKept('there is no such branch')
+    const shas = [...branches, ...(renamed ? [renamed] : [])].map(({ sha }) => sha)
+    const bytes = await onlyBytes(folder, shas, await this.#known(repository, folder))
+    // What is on no other branch here and on no server: only that would be lost.
+    const others = [...names, ...(renamed ? [renamed.name] : [])].map((name) => `--exclude=${name}`)
+    const only = Number(
+      await git(folder, ['rev-list', '--count', ...shas, '--not', ...others, '--branches', '--remotes']),
+    )
+    const [one] = branches
+    return {
+      kind: 'branches',
+      repository,
+      what:
+        branches.length === 1 && one
+          ? `Branch ${one.name}`
+          : branches.length === 0 && renamed
+            ? `Branch ${renamed.name}`
+            : `${branches.length} branches`,
+      detail:
+        only === 0
+          ? 'every commit of it is on another branch too'
+          : `${only === 1 ? '1 commit that is' : `${only.toLocaleString('en')} commits that are`} on no other branch`,
+      where: folder,
+      bytes,
+      make: async (id, kept) => {
+        const { bundle, bytes } = await this.#commits(id, kept, repository, folder, shas)
+        const items: BranchItems = {
+          kind: 'branches',
+          repository: refOfRepository(repository),
+          folder,
+          branches,
+          renamed,
+          bundle,
+        }
+        return { items, bytes }
+      },
+    }
+  }
+
+  async #branchesBack(row: KeptRow, items: BranchItems, first: (goes: Goes) => Promise<void>): Promise<void> {
+    const cwd = cwdOf(items)
+    const kept = branchesOf(items)
+    for (const [n, { sha }] of kept.entries()) await this.#bring(row, items.repository, cwd, n, sha)
+    const { renamed } = items
+    if (renamed) {
+      // Moved over another branch: when it still is as the move left it, it is moved back, with the folder that is on it.
+      const there = await shaOf(cwd, `refs/heads/${renamed.to}`)
+      const back = await shaOf(cwd, `refs/heads/${renamed.name}`)
+      if (there === renamed.sha && !back) await git(cwd, ['branch', '-m', renamed.to, renamed.name])
+    }
+    const inTheWay: string[] = []
+    for (const { name, sha } of kept) {
+      const now = await shaOf(cwd, `refs/heads/${name}`)
+      if (!now || now === sha) continue
+      const folder = await checkedOutIn(cwd, name)
+      if (folder) {
+        const why = `The branch ${name} is checked out in ${folder} now. Switch that folder to another branch first.`
+        throw new RequestError('invalid', why)
+      }
+      inTheWay.push(name)
+    }
+    if (inTheWay.length > 0) await first({ kind: 'branches', folder: cwd, names: inTheWay })
+    for (const { name, sha, remote, merge } of kept) {
+      const now = await shaOf(cwd, `refs/heads/${name}`)
+      if (now === sha) continue
+      await git(cwd, ['update-ref', '-m', 'vecdo: undo', `refs/heads/${name}`, sha, now || '0'.repeat(sha.length)])
+      if (now) continue
+      // A branch that is deleted loses what it follows on the server.
+      if (remote) await git(cwd, ['config', `branch.${name}.remote`, remote])
+      if (merge) await git(cwd, ['config', `branch.${name}.merge`, merge])
+    }
+    for (const { name, sha } of kept) {
+      if ((await shaOf(cwd, `refs/heads/${name}`)) !== sha) throw new NotKept(`the branch ${name} is not back`)
+    }
+  }
+
+  async #stash(goes: Extract<Goes, { kind: 'stash' }>, taking: Taking): Promise<Prepared> {
+    const { folder } = goes
+    const repository = await this.#repositoryOf(folder, taking)
+    const list = await stashOf(folder)
+    if (list.length === 0) throw new NotKept('nothing is stashed')
+    const taken = goes.entries === 'all' ? list.map((_, n) => n) : goes.entries
+    const missing = taken.find((n) => !list[n])
+    if (missing !== undefined) throw new NotKept(`there is no stash entry ${missing}`)
+    // All of them are kept, not only the one that is named: its number is another's when one was added or dropped
+    // between this look and the command.
+    const shas = list.map(({ sha }) => sha)
+    const bytes = await onlyBytes(folder, shas, await this.#known(repository, folder))
+    const firstTaken = list[taken[0] ?? 0]?.message ?? ''
+    return {
+      kind: 'stash',
+      repository,
+      what: taken.length === 1 ? 'A stashed change' : `${taken.length} stashed changes`,
+      detail: taken.length === 1 ? shortened(firstTaken) : `${shortened(firstTaken)}, and ${taken.length - 1} more`,
+      where: folder,
+      bytes,
+      make: async (id, kept) => {
+        const { bundle, bytes } = await this.#commits(id, kept, repository, folder, shas)
+        const entries = list.map((entry, n) => ({ ...entry, taken: taken.includes(n) }))
+        const items: StashItems = { kind: 'stash', repository: refOfRepository(repository), folder, entries, bundle }
+        return { items, bytes }
+      },
+    }
+  }
+
+  async #stashBack(row: KeptRow, items: StashItems): Promise<void> {
+    const cwd = cwdOf(items)
+    const there = new Set((await stashOf(cwd)).map(({ sha }) => sha))
+    const gone = items.entries.map((entry, n) => ({ ...entry, n })).filter(({ sha }) => !there.has(sha))
+    // What the command named, or, when another went in its place, whatever of the kept entries is gone.
+    const back = gone.some(({ taken }) => taken) ? gone.filter(({ taken }) => taken) : gone
+    // The oldest first, so that they are in the order they were in.
+    for (const { sha, message, n } of back.toReversed()) {
+      await this.#bring(row, items.repository, cwd, n, sha)
+      await git(cwd, ['update-ref', '--create-reflog', '-m', message, 'refs/stash', sha])
+    }
+  }
+
+  async #worktree(goes: Extract<Goes, { kind: 'worktree' }>, taking: Taking): Promise<Prepared> {
+    const keeping = this.#keeping as Keeping
+    const repository = await this.#repositoryOf(goes.folder, taking)
+    const path = realOf(goes.path)
+    if (!path) throw new NotKept('its folder is not there')
+    const listed = await worktreesOf(goes.folder)
+    const found = listed.find((worktree) => realOf(worktree.path) === path)
+    if (!found) throw new NotKept('it is no worktree of this repository')
+    if (found === listed[0]) throw new NotKept('it is your own checkout of the project, and that is always asked')
+    if (keeping.taskFolders().some((folder) => realOf(folder) === path)) {
+      throw new NotKept('it is the folder of a task, and that is always asked')
+    }
+    const { head, branch } = found
+    const changed = (await gitWith(path, ['status', '--porcelain', '-z', '--untracked-files=all'], ''))
+      .split('\0')
+      .filter(Boolean)
+      .map((line) => line.slice(3))
+    const ignored = (
+      await gitWith(path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], '')
+    )
+      .split('\0')
+      .filter(Boolean)
+      .map((name) => name.replace(/\/$/, ''))
+      .filter((name) => !name.split('/').some((part) => keeping.madeAgain(part)))
+    let bytes = 0
+    let entries = 0
+    for (const name of [...changed, ...ignored]) {
+      const file = join(path, name)
+      if (!lstatSync(file, { throwIfNoEntry: false })) continue // deleted, which the commit before it has
+      const looked = await lookAtTree(file, {
+        bytes: this.#limits.each - bytes,
+        entries: this.#limits.entries - entries,
+      })
+      bytes += looked.bytes
+      entries += looked.entries
+    }
+    const open =
+      changed.length === 0 ? 'nothing that is not committed' : `${plural(changed.length, 'file')} not committed`
+    const left =
+      ignored.length === 0
+        ? ''
+        : `, and ${plural(ignored.length, 'file or folder', 'files or folders')} that git ignores`
+    return {
+      kind: 'worktree',
+      repository,
+      what: `Worktree ${basename(path)}`,
+      detail: `on ${branch ?? head.slice(0, 7)}, with ${open}${left}`,
+      where: path,
+      bytes,
+      make: async (id, kept) => {
+        // The files as they are now, also those that were never committed, as a commit after the one it is on.
+        const tree = await currentTree(path, join(kept, 'index'))
+        const snapshot = await git(path, ['commit-tree', tree, '-p', head, '-m', 'Before the worktree was removed'], US)
+        const { bundle, bytes: commits } = await this.#commits(id, kept, repository, path, [snapshot])
+        let took = commits
+        const lists: TreeEntry[] = []
+        for (const [n, name] of ignored.entries()) {
+          const room = { bytes: this.#limits.each - took, entries: this.#limits.entries }
+          const copy = join(kept, `files-${n}`)
+          const read = await copyTree(join(path, name), copy, room)
+          if (!sameTree(read, await readTree(copy, room))) throw new NotKept('the copy is not what was there')
+          writeOwn(join(kept, `files-${n}.json`), JSON.stringify(read))
+          took += read.reduce((sum, { size }) => sum + size, 0)
+          lists.push(...read.map((entry) => ({ ...entry, path: `${n}/${entry.path}` })))
+        }
+        const items: WorktreeItems = {
+          ...{ kind: 'worktree', repository: refOfRepository(repository), path, branch, head, snapshot, tree },
+          ...{ ignored, digest: digestOf(lists), bundle },
+        }
+        return { items, bytes: took }
+      },
+    }
+  }
+
+  async #worktreeBack(row: KeptRow, items: WorktreeItems): Promise<void> {
+    const { path, head, snapshot, branch } = items
+    if (lstatSync(path, { throwIfNoEntry: false })) {
+      throw new RequestError('invalid', `Something is at ${path} now. Move it away first, then undo again.`)
+    }
+    const cwd = cwdOf(items)
+    if (realOf(dirname(path)) !== dirname(path)) throw new NotKept(`the folder ${dirname(path)} is not there as it was`)
+    const limits = { bytes: this.#limits.each, entries: this.#limits.entries }
+    const folder = realpathSync(this.#folderOf(row.id))
+    const lists = items.ignored.map((name, n) => ({
+      name,
+      copy: join(folder, `files-${n}`),
+      list: JSON.parse(readOwn(join(folder, `files-${n}.json`), folder, 512 * 1024 * 1024) || '[]') as TreeEntry[],
+    }))
+    const all = lists.flatMap(({ list }, n) => list.map((entry) => ({ ...entry, path: `${n}/${entry.path}` })))
+    if (digestOf(all) !== items.digest) throw new NotKept('what was kept has changed')
+    await this.#bring(row, items.repository, cwd, 0, snapshot)
+    await git(cwd, ['worktree', 'prune'])
+    await git(cwd, ['worktree', 'add', '--quiet', '--detach', path, head])
+    // On its branch again, when that is where it was and no other folder is on it.
+    const at = branch ? await shaOf(cwd, `refs/heads/${branch}`) : ''
+    if (branch && !at) await git(path, ['checkout', '--quiet', '-b', branch])
+    else if (branch && at === head && !(await checkedOutIn(cwd, branch)))
+      await git(path, ['checkout', '--quiet', branch])
+    // The files as they were, and what was not committed then is not committed now.
+    await git(path, ['restore', '--quiet', `--source=${snapshot}`, '--worktree', '--', ':/'])
+    for (const { name, copy, list } of lists) {
+      const target = join(path, name)
+      if (lstatSync(target, { throwIfNoEntry: false })) continue // the commit has it, as it is now
+      await mkdir(dirname(target), { recursive: true })
+      await copyTree(copy, target, limits, list)
+      if (!sameTree(list, await readTree(target, limits))) throw new NotKept('what was put back is not what was kept')
+    }
+    const now = await currentTree(path, join(folder, 'index'))
+    if (now !== items.tree) throw new NotKept('the files that were put back are not those that were kept')
+  }
+
+  async #push(goes: Extract<Goes, { kind: 'push' }>, taking: Taking, ours: boolean): Promise<Prepared> {
+    const keeping = this.#keeping as Keeping
+    const { folder, deletes } = goes
+    const repository = await this.#repositoryOf(folder, taking)
+    let { remote, branches } = goes
+    if (remote === null || branches === null) {
+      // Without a remote or a branch in its words, git takes those that the branch of the folder pushes to.
+      const current = await git(folder, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => '')
+      // As git itself says it: the remote, and the branch there by the name under which the folder follows it.
+      const format = '--format=%(push:remotename)%09%(push)'
+      const [to = '', ref = ''] = current
+        ? (await git(folder, ['for-each-ref', format, `refs/heads/${current}`])).split('\t')
+        : []
+      const followed = `refs/remotes/${to}/`
+      if (!to || !ref.startsWith(followed) || (remote !== null && remote !== to)) {
+        throw new NotKept('Vecdo cannot tell from the command where git pushes')
+      }
+      remote = to
+      branches = [ref.slice(followed.length)]
+    }
+    if (!ours) {
+      for (const name of branches) if (isShared(name, repository)) throw new NotKept(sharedWhy(name))
+      // A forced push only of the branch that the folder of the task is on.
+      const own = await git(repository.path, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => '')
+      if (
+        !deletes &&
+        (branches.length !== 1 ||
+          branches[0] !== own ||
+          !isInside(realOf(repository.path) ?? '', realOf(folder) ?? folder))
+      ) {
+        throw new NotKept("it is not the task's own branch")
+      }
+    }
+    const address = await git(folder, ['remote', 'get-url', '--push', remote]).catch(() => '')
+    if (!address) throw new NotKept(`there is no remote ${remote}`)
+    const there = await onServer(folder, address, branches).catch((error) => {
+      throw new NotKept(`the server did not answer (${firstLine(error)})`)
+    })
+    const kept = branches.flatMap((name) => (there.has(name) ? [{ name, sha: there.get(name) ?? '' }] : []))
+    if (kept.length === 0) throw new NotKept(`the server ${remote} has no such branch`)
+    if (deletes && !ours) {
+      for (const { name } of kept) {
+        const requests = await keeping.pullRequests(address, name).catch(() => null)
+        if (requests === null) throw new NotKept(`Vecdo could not find out whether ${name} has an open pull request`)
+        if (requests.includes('open')) {
+          throw new NotKept(`the branch ${name} has an open pull request, which this would close`)
+        }
+        if (requests.length === 0) throw new NotKept(`the branch ${name} has no pull request that is merged or closed`)
+      }
+    }
+    // What of it is here already says how much it is. What is not is fetched when it is kept, and measured then.
+    const here: string[] = []
+    for (const { sha } of kept) if (await shaOf(folder, sha)) here.push(sha)
+    const bytes = here.length > 0 ? await onlyBytes(folder, here, await this.#known(repository, folder)) : 0
+    const [one] = kept
+    const taken =
+      !deletes && one && here.length === kept.length
+        ? Number(await git(folder, ['rev-list', '--count', one.sha, '--not', 'HEAD']).catch(() => '0'))
+        : null
+    const shown = shownAddress(address)
+    return {
+      kind: 'push',
+      repository,
+      what: kept.length === 1 && one ? `Branch ${one.name} on ${remote}` : `${kept.length} branches on ${remote}`,
+      detail:
+        taken === null
+          ? `as it is on the server now (${kept.map(({ sha }) => sha.slice(0, 7)).join(', ')})`
+          : taken === 0
+            ? 'the push takes no commit away'
+            : `${plural(taken, 'commit')} that the push takes away`,
+      where: shown,
+      bytes,
+      make: async (id, folderOfBackup) => {
+        const backup = await this.#repository(repository)
+        // Fetched now, from the server itself: also what someone else pushed there since the folder last looked.
+        const fetched: { name: string; sha: string }[] = []
+        for (const [n, { name }] of kept.entries()) {
+          const ref = `${KEPT_REFS}${id}/${n}`
+          const fetch = [
+            'fetch',
+            '--quiet',
+            '--no-tags',
+            '--no-write-fetch-head',
+            address,
+            `+refs/heads/${name}:${ref}`,
+          ]
+          await git(backup, fetch, serverEnv(), SERVER_MS).catch((error) => {
+            throw new NotKept(`the server did not give it (${firstLine(error)})`)
+          })
+          fetched.push({ name, sha: await git(backup, ['rev-parse', '--verify', ref]) })
+        }
+        const items: PushItems = {
+          ...{ kind: 'push', repository: refOfRepository(repository), folder, remote: remote as string },
+          ...{ address: shown, branches: fetched, deleted: deletes, bundle: false },
+        }
+        const proven = await this.#commits(
+          id,
+          folderOfBackup,
+          repository,
+          null,
+          fetched.map(({ sha }) => sha),
+        )
+        return { items: { ...items, bundle: proven.bundle }, bytes: proven.bytes }
+      },
+    }
+  }
+
+  /** Where a kept push went, as the folder says now: only when it is still where it was. */
+  async #addressOf(items: PushItems, cwd: string): Promise<string> {
+    const address = await git(cwd, ['remote', 'get-url', '--push', items.remote]).catch(() => '')
+    if (!address || shownAddress(address) !== items.address) {
+      throw new RequestError('invalid', `The remote ${items.remote} is not ${items.address} any more.`)
+    }
+    return address
+  }
+
+  async #pushBack(row: KeptRow, items: PushItems, first: (goes: Goes) => Promise<void>): Promise<void> {
+    const cwd = cwdOf(items)
+    const address = await this.#addressOf(items, cwd)
+    const backup = join(this.#root, `${items.repository.backup}.git`)
+    const names = items.branches.map(({ name }) => name)
+    let there = await onServer(cwd, address, names)
+    const inTheWay = items.branches.filter(({ name, sha }) => there.has(name) && there.get(name) !== sha)
+    if (inTheWay.length > 0) {
+      const branches = inTheWay.map(({ name }) => name)
+      await first({ kind: 'push', folder: cwd, remote: items.remote, branches, deletes: false })
+      there = await onServer(cwd, address, names)
+    }
+    for (const [n, { name, sha }] of items.branches.entries()) {
+      const now = there.get(name) ?? ''
+      if (now === sha) continue
+      if (!(await shaOf(backup, sha)))
+        await git(backup, [
+          'fetch',
+          '--quiet',
+          join(this.#folderOf(row.id), 'git.bundle'),
+          `${KEPT_REFS}${row.id}/${n}`,
+        ])
+      // Only over what was just looked at and kept: what someone pushes in this moment is not written over.
+      const push = ['push', '--quiet', '--no-verify', `--force-with-lease=refs/heads/${name}:${now}`]
+      await git(backup, [...push, address, `${sha}:refs/heads/${name}`], serverEnv(), SERVER_MS)
+    }
+    const after = await onServer(cwd, address, names)
+    for (const { name, sha } of items.branches) {
+      if (after.get(name) !== sha) throw new NotKept(`${name} is not back on ${items.remote}`)
+    }
+  }
+
   /** The index of `currentTree` for a folder of a task, which stays for a copy of a folder without git. */
   #indexOf(kept: Kept): string {
     return join(this.#root, `${kept.scratch}.index`)
   }
 
-  async #repository({ backup: name, source, plain }: Kept): Promise<string> {
+  async #repository({ backup: name, source, plain }: Pick<Kept, 'backup' | 'source' | 'plain'>): Promise<string> {
     const backup = join(this.#root, `${name}.git`)
     if (plain) await keepPlain(source)
     if (existsSync(backup)) {
@@ -327,3 +1172,261 @@ export class Backups {
 }
 
 const refOf = (kept: Kept, name: string) => `refs/vecdo/${kept.workspaceId}/${name}`
+
+/** The refs of what commands took away, in the copy of a repository: `refs/vecdo/kept/<backup>/<n>`. */
+const KEPT_REFS = 'refs/vecdo/kept/'
+
+/** How long git may talk to a server for a backup. */
+const SERVER_MS = 60_000
+
+/** Git talks to a server without asking for anything, so that it never waits for a password or a host key. */
+const serverEnv = () => ({ GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand() })
+
+/** How much Vecdo keeps of what commands take away, as the owner decided on 2026-12-19. */
+export interface KeepLimits {
+  /** The most that one backup takes. */
+  each: number
+  /** The most that all of them take together. */
+  all: number
+  /** What stays free on the disk when one is made. */
+  spare: number
+  /** How long one is kept. */
+  ms: number
+  /** The most files and folders of one. */
+  entries: number
+}
+
+export const KEEP_LIMITS: KeepLimits = {
+  ...{ each: 2_000_000_000, all: 10_000_000_000, spare: 5_000_000_000 },
+  ...{ ms: BACKUP_DAYS * 24 * 60 * 60_000, entries: 100_000 },
+}
+
+/** A repository of a task, as the backups know it (`Kept`), with its main branch and the task's folder of it. */
+export interface KeptRepository extends Pick<Kept, 'backup' | 'source' | 'plain' | 'path'> {
+  /** The name of its main branch, `null` when it has none. */
+  main: string | null
+}
+
+/** What the engine tells the backups, from its own database and from git, never from what an agent says. */
+export interface Keeping {
+  store: Store
+  /** The projects that are there. What was kept of another goes. */
+  projects: () => string[]
+  /**
+   * The folders of a project on this computer whose files are kept: its own, its other repositories and those of its
+   * tasks. None for This computer.
+   */
+  foldersOf: (projectId: string) => string[]
+  /** The repository of a task that `folder` is in, `null` when it is of none of them, or of a folder without git. */
+  repositoryOf: (workspaceId: string, folder: string) => Promise<KeptRepository | null>
+  /** The folders of all tasks, which no command takes away as a worktree without a question. */
+  taskFolders: () => string[]
+  /** Whether git ignores a file or folder of this name because tools make it again, like node_modules. */
+  madeAgain: (name: string) => boolean
+  /**
+   * The pull requests from a branch of the repository at an address, as its server says: `null` when nobody can tell,
+   * like for a server that is not GitHub.
+   */
+  pullRequests: (address: string, branch: string) => Promise<('open' | 'merged' | 'closed')[] | null>
+  now?: () => number
+  /** The free bytes of the disk of a folder, `null` when nobody can tell. */
+  free?: (folder: string) => Promise<number | null>
+  limits?: Partial<KeepLimits>
+}
+
+/** Whose command takes something away, as the engine knows it. */
+export interface Taking {
+  projectId: string
+  workspaceId: string | null
+  chatId: string | null
+  /** The decision that the backup is made for, so that `provenFor` finds it. */
+  decisionId: string | null
+  command: string
+  /** The backup whose Undo writes over what is kept now. */
+  undoOf?: string
+}
+
+/** What is kept, as the engine found it, with how it is made. */
+interface Prepared {
+  kind: Backup['kind']
+  what: string
+  detail: string
+  where: string
+  /** What it takes on the disk, as far as that can be told before it is made. */
+  bytes: number
+  /** The repository whose copy gets its commits, which go again when it cannot be proven. */
+  repository?: KeptRepository
+  /** Makes it in `folder` and proves it. Throws when it cannot. */
+  make: (id: string, folder: string) => Promise<{ items: Items; bytes: number }>
+}
+
+type RepositoryRef = Pick<KeptRepository, 'backup' | 'source'>
+type KeptBranch = { name: string; sha: string; remote: string | null; merge: string | null }
+
+/** What a backup holds, which only the engine reads (`KeptRow.items`). */
+type Items = FilesItems | BranchItems | StashItems | WorktreeItems | PushItems
+interface FilesItems {
+  kind: 'files'
+  /** Each as `files-<n>` in the folder of the backup, with its list in `files-<n>.json`. */
+  tops: { path: string; type: TreeEntry['type'] }[]
+  entries: number
+  /** One number for all the lists, so that a list that changed is found. */
+  digest: string
+}
+interface BranchItems {
+  kind: 'branches'
+  repository: RepositoryRef
+  folder: string
+  branches: KeptBranch[]
+  /** The branch that was moved over another, `to`, and so lost its name. */
+  renamed: (KeptBranch & { to: string }) | null
+  bundle: boolean
+}
+interface StashItems {
+  kind: 'stash'
+  repository: RepositoryRef
+  folder: string
+  /** All entries as they were, the newest first. `taken`: what the command named. */
+  entries: { sha: string; message: string; taken: boolean }[]
+  bundle: boolean
+}
+interface WorktreeItems {
+  kind: 'worktree'
+  repository: RepositoryRef
+  path: string
+  branch: string | null
+  head: string
+  /** The commit after `head` with the files as they were, and its tree. */
+  snapshot: string
+  tree: string
+  /** What git ignores there and nobody makes again, each as `files-<n>` like `FilesItems.tops`. */
+  ignored: string[]
+  digest: string
+  bundle: boolean
+}
+interface PushItems {
+  kind: 'push'
+  repository: RepositoryRef
+  folder: string
+  remote: string
+  /** Where the remote was, without a name or a password in it. */
+  address: string
+  branches: { name: string; sha: string }[]
+  deleted: boolean
+  bundle: boolean
+}
+
+const refOfRepository = ({ backup, source }: KeptRepository): RepositoryRef => ({ backup, source })
+
+/** Where git runs for what a backup holds: the folder the command ran in, or the repository when that is gone. */
+const cwdOf = (items: Exclude<Items, FilesItems>): string =>
+  'folder' in items && existsSync(items.folder) ? items.folder : items.repository.source
+
+/** The branches of a backup in the order of its refs. */
+const branchesOf = (items: BranchItems): KeptBranch[] => [...items.branches, ...(items.renamed ? [items.renamed] : [])]
+
+/** Whether a branch that is in the way is only the one that was moved over it, which an Undo moves back. */
+const movedOver = (items: BranchItems, name: string, now: string): boolean =>
+  items.renamed !== null && items.renamed.to === name && items.renamed.sha === now
+
+/** The commit that a name stands for in a repository, `''` when it has none. */
+const shaOf = (cwd: string, name: string): Promise<string> =>
+  git(cwd, ['rev-parse', '--verify', '--quiet', `${name}^{commit}`]).catch(() => '')
+
+/** Main, release and other branches that others work on too: what goes of them is always asked, never kept instead. */
+const isShared = (name: string, { main }: KeptRepository): boolean => SHARED.test(name) || name === main
+
+const sharedWhy = (name: string) =>
+  `the branch ${name} is one that others work on too, like the main branch, and that is always asked`
+
+/** What a branch follows on a server, which goes with it when it is deleted. */
+async function upstreamOf(cwd: string, name: string): Promise<{ remote: string | null; merge: string | null }> {
+  const setting = (key: string) => git(cwd, ['config', '--get', `branch.${name}.${key}`]).catch(() => '')
+  return { remote: (await setting('remote')) || null, merge: (await setting('merge')) || null }
+}
+
+/** The bytes that git takes for what only these commits have, besides `known`. */
+async function onlyBytes(cwd: string, shas: readonly string[], known: readonly string[]): Promise<number> {
+  const not = known.map((sha) => `^${sha}`)
+  return Number(await git(cwd, ['rev-list', '--objects', '--disk-usage', ...shas, ...not]))
+}
+
+/** The entries of the stash of a repository, the newest first. */
+async function stashOf(cwd: string): Promise<{ sha: string; message: string }[]> {
+  const log = await git(cwd, ['log', '-g', '--format=%H%x09%gs', 'refs/stash']).catch(() => '')
+  return log
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => ({ sha: line.slice(0, line.indexOf('\t')), message: line.slice(line.indexOf('\t') + 1) }))
+}
+
+/** The worktrees of a repository, its own folder first. */
+async function worktreesOf(cwd: string): Promise<{ path: string; head: string; branch: string | null }[]> {
+  const listed = await git(cwd, ['worktree', 'list', '--porcelain'])
+  return listed.split(/\n\n+/).flatMap((block) => {
+    const value = (key: string) => new RegExp(`^${key} (.+)$`, 'm').exec(block)?.[1] ?? ''
+    const path = value('worktree')
+    const branch = value('branch').replace(/^refs\/heads\//, '') || null
+    return path ? [{ path, head: value('HEAD'), branch }] : []
+  })
+}
+
+/** The folder that a branch is checked out in, `null` when none is on it. */
+const checkedOutIn = async (cwd: string, branch: string): Promise<string | null> =>
+  (await worktreesOf(cwd)).find((worktree) => worktree.branch === branch)?.path ?? null
+
+/** What branches are on a server now, as the server itself says. */
+async function onServer(cwd: string, address: string, names: readonly string[]): Promise<Map<string, string>> {
+  const refs = names.map((name) => `refs/heads/${name}`)
+  const listed = await git(cwd, ['ls-remote', address, ...refs], serverEnv(), SERVER_MS)
+  const there = new Map<string, string>()
+  for (const line of listed.split('\n')) {
+    const [sha = '', ref = ''] = line.split('\t')
+    if (refs.includes(ref)) there.set(ref.slice('refs/heads/'.length), sha)
+  }
+  return there
+}
+
+/** An address of a server without the name and the password that it may have in it. */
+const shownAddress = (address: string) => address.replace(/^(\w+:\/\/)[^/@]*@/, '$1')
+
+async function freeOn(folder: string): Promise<number | null> {
+  const space = await statfs(folder).catch(() => null)
+  return space ? space.bavail * space.bsize : null
+}
+
+/** A path as the system finds it, `null` when it is not there. */
+function realOf(path: string): string | null {
+  try {
+    return realpathSync(path)
+  } catch {
+    return null
+  }
+}
+
+/** The folder that all of `paths` are in. */
+function commonFolder(paths: readonly string[]): string {
+  let folder = dirname(paths[0] ?? '')
+  while (!paths.every((path) => isInside(folder, path)) && dirname(folder) !== folder) folder = dirname(folder)
+  return folder
+}
+
+const plural = (count: number, one: string, many = `${one}s`) =>
+  `${count.toLocaleString('en')} ${count === 1 ? one : many}`
+
+const shortened = (text: string) => (text.length > 80 ? `${text.slice(0, 79).trimEnd()}…` : text)
+
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+
+/** The first line of what went wrong, without a name or a password that an address in it may have. */
+function firstLine(error: unknown): string {
+  const { stderr, message } = error as { stderr?: string; message?: string }
+  const said = (stderr?.trim() || message || String(error)).split('\n')[0] ?? ''
+  return said.replace(/(\w+:\/\/)[^/@\s]*@/g, '$1').trim()
+}
+
+/** Why there is no backup, in words for the user. */
+const whyOf = (error: unknown): string =>
+  error instanceof NotKept || error instanceof RequestError
+    ? error.message
+    : `Vecdo could not keep it (${firstLine(error)})`

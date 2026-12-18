@@ -35,7 +35,16 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import { mediaTypeOf } from './attachments.ts'
-import { addAll, type Backups, currentTree, forgetTree, type Kept, keepPlain, US } from './backups.ts'
+import {
+  addAll,
+  type Backups,
+  currentTree,
+  forgetTree,
+  type Kept,
+  type KeptRepository,
+  keepPlain,
+  US,
+} from './backups.ts'
 import { gitEnv, gitProgram, isWhereItShouldBe, UNGUARDED_GIT, unguardedGit } from './guard.ts'
 import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
 import {
@@ -107,6 +116,13 @@ const MADE_AGAIN = new Set([
   ],
   ...['coverage', 'test-results', 'playwright-report', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.eslintcache'],
 ])
+/** Whether a file or folder of this name is one that tools make again, see `MADE_AGAIN`. */
+export const isMadeAgain = (name: string): boolean => MADE_AGAIN.has(name) || name.endsWith('.tsbuildinfo')
+/** The folders of a task: its own, and those of the other repositories that it changes. */
+const taskFoldersOf = ({ path, repositories }: Workspace): string[] => [
+  path,
+  ...repositories.map((other) => other.path),
+]
 /** A file that a task has like the folder of its project is compared up to this size. A larger one counts as its own. */
 const COMPARED_BYTES = 1024 * 1024
 /** The temporary files that pnpm makes and removes in the folder it runs in, a few folders deep. */
@@ -953,6 +969,37 @@ export class Workspaces {
       ...{ backup, source: gitCommonDir(path), path, branch },
       ...{ workspaceId: workspace.id, scratch: scratchOf(part), plain: isPlain(part) },
     }
+  }
+
+  /**
+   * The repository of a task that `folder` is in, as the backups know it, for what a command takes away there
+   * (`Backups.keep`). `null` when the folder is of none of them, or of a copy of a folder without git.
+   */
+  async keptOf(workspaceId: string, folder: string): Promise<KeptRepository | null> {
+    const common = real(resolve(folder, await git(folder, 'rev-parse', '--git-common-dir')))
+    for (const part of this.#parts(workspaceId)) {
+      if (isPlain(part)) continue
+      const { backup, source, plain, path } = this.#kept(part)
+      if (real(source) !== common) continue
+      return { backup, source, plain, path, main: (await mainOf(path))?.name ?? null }
+    }
+    return null
+  }
+
+  /**
+   * The folders of a project on this computer whose files the backups keep when a command deletes them: its own, its
+   * other repositories and those of its tasks. None for This computer, where files go to the Trash.
+   */
+  keptFolders(projectId: string): string[] {
+    const project = this.#store.listProjects().find(({ id }) => id === projectId)
+    if (!project || project.computer) return []
+    const tasks = this.#store.listWorkspaces(projectId).flatMap(taskFoldersOf)
+    return [project.path, ...project.repositories, ...tasks]
+  }
+
+  /** The folders of all tasks. */
+  taskFolders(): string[] {
+    return this.#store.listWorkspaces().flatMap(taskFoldersOf)
   }
 
   /** The commit a workspace is on. */
