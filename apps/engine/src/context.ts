@@ -30,7 +30,7 @@ import { withoutSecrets } from './masking.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import { linkFolder, linkTargetOf, samePath } from './platform.ts'
 import { execFile } from './processes.ts'
-import { addedIn, brief, conversation, decisionLog, progress, taskList } from './reports.ts'
+import { addedIn, brief, conversation, decisionLog, progress, taskList, wokeIn } from './reports.ts'
 import type { Store } from './store.ts'
 
 /** The file of each kind of artifact. */
@@ -207,7 +207,8 @@ export class Context {
     })
     const done = await Promise.all(reading)
     const added = new Map(done.map(({ turn, events }) => [turn.id, addedIn(events)]))
-    replace(join(folders.task, 'brief.md'), brief(turns, decisions, added), this.#root)
+    const woken = new Set(done.filter(({ events }) => wokeIn(events)).map(({ turn }) => turn.id))
+    replace(join(folders.task, 'brief.md'), brief(turns, decisions, added, woken), this.#root)
     replace(join(folders.task, 'conversation.md'), conversation(done), this.#root)
     const changedIn = async (path: string) =>
       (await git(path, 'status', '--porcelain').catch(() => '')).split('\n').filter(Boolean).slice(0, 50)

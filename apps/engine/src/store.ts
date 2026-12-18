@@ -45,6 +45,7 @@ import {
   type Turn,
   type TurnEvent,
   type Usage,
+  type Woke,
   type Workspace,
 } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
@@ -94,6 +95,7 @@ import {
   turns,
   usages,
   type WatchState,
+  wakes,
   workspaces,
 } from './schema.ts'
 import { countUsage, type UsageAccount, type UsageTurn } from './usage.ts'
@@ -150,6 +152,9 @@ function endStatus(event: TurnEvent): Turn['status'] | undefined {
   if (event.type === 'turn.stopped') return event.by === 'user' ? 'stopped' : 'interrupted'
   return undefined
 }
+
+/** A row of the wake queue: something that happened, which a chat is told about (`wakes.ts`). */
+export type Wake = typeof wakes.$inferSelect
 
 /** Who writes a message: see `start` of the runner. */
 export type TurnBy = 'user' | 'task' | 'correction' | 'decider' | 'vecdo' | 'automation' | FollowUp
@@ -222,6 +227,8 @@ export class Store {
       goOnAfterRestart: true,
       keepAwake: true,
       learnPreferences: true,
+      // A chat hears of the tasks it started, as the owner chose on 2026-12-19: the same login, and never a key.
+      wakeLeads: true,
       // Folders go only when the user said so.
       cleanUpFinished: false,
       skillsOff: [],
@@ -962,6 +969,8 @@ export class Store {
     this.#db.transaction((tx) => {
       tx.update(workspaces).set({ deletedAt: Date.now() }).where(eq(workspaces.id, id)).run()
       tx.delete(events).where(inArray(events.chatId, ofTask)).run()
+      // Nobody is told any more what waited for its chats.
+      tx.delete(wakes).where(inArray(wakes.chatId, ofTask)).run()
       tx.update(turns).set({ text: '', result: null }).where(inArray(turns.chatId, ofTask)).run()
     })
     this.#changed({ kind: 'removed', what: 'workspace', id })
@@ -1181,6 +1190,7 @@ export class Store {
     folders: SharedFolder[] = [],
     news: News[] = [],
     chips: TextChip[] = [],
+    woke: Woke | null = null,
   ): Turn {
     const byDecider = by === 'decider'
     const { automationId } = this.getWorkspace(this.getChat(chatId).workspaceId)
@@ -1200,6 +1210,8 @@ export class Store {
         ...{ type: 'turn.started' as const, accountId, model, effort, text },
         ...(byDecider ? { byDecider } : {}),
         ...(by === 'vecdo' ? { byVecdo: true } : {}),
+        // Only Vecdo wakes a chat: never marked on what anybody else wrote.
+        ...(by === 'vecdo' && woke ? { woke } : {}),
         ...(by === 'task' ? { byTask: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
         ...(by === 'automation' && automationId ? { automationId } : {}),
@@ -1359,7 +1371,12 @@ export class Store {
   }
 
   getDecision(id: string): Decision {
-    return this.#withAccount(found('decision', id, this.#db.select().from(decisions).where(eq(decisions.id, id)).get()))
+    return found('decision', id, this.findDecision(id))
+  }
+
+  findDecision(id: string): Decision | undefined {
+    const row = this.#db.select().from(decisions).where(eq(decisions.id, id)).get()
+    return row && this.#withAccount(row)
   }
 
   /**
@@ -1967,6 +1984,83 @@ export class Store {
       )
       .orderBy(asc(events.seq))
       .all()
+  }
+
+  /**
+   * Stores something that a chat is to be told, before anything is sent. The same `id` is stored once. `again`: one that
+   * was dropped waits again, like a task that Vecdo was going to go on with and then could not. Whether it waits now.
+   */
+  addWake(wake: Pick<Wake, 'id' | 'chatId' | 'kind' | 'about' | 'dueAt'>, again = false): boolean {
+    const row = {
+      ...wake,
+      status: 'waiting' as const,
+      reason: null,
+      turnId: null,
+      createdAt: Date.now(),
+      endedAt: null,
+    }
+    const { changes } = this.#db.insert(wakes).values(row).onConflictDoNothing().run()
+    if (changes > 0 || !again) return changes > 0
+    const dropped = and(eq(wakes.id, wake.id), eq(wakes.status, 'dropped'))
+    const waits = { status: 'waiting' as const, reason: null, endedAt: null, turnId: null, dueAt: wake.dueAt }
+    return this.#db.update(wakes).set(waits).where(dropped).run().changes > 0
+  }
+
+  /** What the wake queue holds, oldest first: of a chat that is told, or with one of these statuses. */
+  listWakes({ chatId, status }: { chatId?: string | undefined; status?: Wake['status'][] | undefined } = {}): Wake[] {
+    return this.#db
+      .select()
+      .from(wakes)
+      .where(and(chatId ? eq(wakes.chatId, chatId) : undefined, status ? inArray(wakes.status, status) : undefined))
+      .orderBy(asc(wakes.createdAt), asc(wakes.id))
+      .all()
+  }
+
+  /** Forgets what was sent or dropped before a time. */
+  forgetWakes(before: number): void {
+    const done = and(inArray(wakes.status, ['sent', 'dropped']), lt(wakes.endedAt, before))
+    this.#db.delete(wakes).where(done).run()
+  }
+
+  changeWakes(ids: string[], changes: Partial<Pick<Wake, 'status' | 'reason' | 'dueAt' | 'turnId' | 'endedAt'>>): void {
+    if (ids.length > 0) this.#db.update(wakes).set(changes).where(inArray(wakes.id, ids)).run()
+  }
+
+  /** How often a chat was woken since a time: the turns that told it something. */
+  wokenSince(chatId: string, since: number): number {
+    const sent = and(
+      eq(wakes.chatId, chatId),
+      eq(wakes.status, 'sent'),
+      gt(wakes.endedAt, since),
+      isNotNull(wakes.turnId),
+    )
+    return this.#db.selectDistinct({ turnId: wakes.turnId }).from(wakes).where(sent).all().length
+  }
+
+  /**
+   * When the user last wrote in a chat themselves, in a message or while it worked. Not what Vecdo, the Decider, an
+   * automation, a follow-up or the agent of another task wrote. `null`: never.
+   */
+  userWroteAt(chatId: string): number | null {
+    const type = sql`json_extract(${events.event}, '$.type')`
+    const flag = (name: string) => sql`json_extract(${events.event}, ${`$.${name}`})`
+    const byUser = or(
+      and(sql`${type} = 'message.added'`, sql`${flag('byTask')} is not 1`),
+      and(
+        sql`${type} = 'turn.started'`,
+        sql`${flag('byDecider')} is not 1`,
+        sql`${flag('byVecdo')} is not 1`,
+        sql`${flag('byTask')} is not 1`,
+        sql`${flag('automationId')} is null`,
+        sql`${flag('followUp')} is null`,
+      ),
+    )
+    const row = this.#db
+      .select({ at: max(events.at) })
+      .from(events)
+      .where(and(eq(events.chatId, chatId), byUser))
+      .get()
+    return row?.at ?? null
   }
 
   /** What agents look at again later: all that wait or could not start, and the newest that ran or were cancelled. */

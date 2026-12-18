@@ -25,6 +25,7 @@ import {
   type TextChip,
   type Turn,
   type TurnEvent,
+  type Woke,
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
@@ -408,13 +409,22 @@ export class Runner {
    * which tells the agent about the run. A follow-up: Vecdo sends what an agent planned for this time, after `note`.
    * `task`: the agent of another task writes, as the user allowed, so it counts like the user but is not their words.
    * `correction`: what the user wants instead of an answer of the Decider, in a message that Vecdo puts together.
+   * `woke`: Vecdo wakes the chat with what it wrote about the tasks that the chat started (`wakes.ts`), as `vecdo`.
    */
-  start(params: Params<'turn.start'>, by: TurnBy = 'user', note = '', news: News[] = []): Turn {
+  start(
+    params: Params<'turn.start'>,
+    by: TurnBy = 'user',
+    note = '',
+    news: News[] = [],
+    woke: Woke | null = null,
+  ): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
     // While the agent works, the message goes to it, and it takes it in at its next step.
     const { lastTurn, workspaceId: taskId } = this.#store.getChat(params.chatId)
+    // A wake-up is a turn of its own, which says that Vecdo wrote it: never a message in a turn that someone else began.
+    if (woke && lastTurn?.status === 'running') throw new RequestError('busy', 'The chat works, so it is told later')
     const task = this.#store.getWorkspace(taskId)
     if (task.archivedAt !== null) {
       throw new RequestError('invalid', `"${task.name}" is archived. Restore it to go on, and its folder comes back.`)
@@ -470,7 +480,7 @@ export class Runner {
       sharedFolders(shared)
     const text = before(session) + words
 
-    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips)
+    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke)
     if (goesOn) this.#store.changeFollowUp(goesOn.id, { turnId: turn.id })
     this.#warnOfSecrets(turn, params.text)
     if (byUser) this.#decider?.heard(turn)
