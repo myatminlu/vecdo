@@ -18,6 +18,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { Attachments } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
 import { type Guard, macGuard } from '../src/guard.ts'
+import { holdersOf, windowsHelper } from '../src/windows-helper.ts'
 import {
   addAccount,
   collect,
@@ -756,24 +757,39 @@ notOnWindowsYet('Stop also stops a command that runs outside the data guard', as
   await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 10_000, interval: 100 })
 })
 
-// A git that is killed at once cannot take its lock away, and the task can no longer add, commit or merge.
-notOnWindowsYet('Stop lets a git that runs outside the data guard take its lock away', async () => {
-  const { client, project, task } = await setup()
-  await client.request('project.access', { id: project.id, access: 'full' })
-  const here = await task('Slow add')
-  const git = (...args: string[]) =>
-    execFileSync('git', ['-C', here.workspace.path, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim()
-  const lock = join(git('rev-parse', '--absolute-git-dir'), 'index.lock')
-  writeFileSync(join(here.workspace.path, '.gitattributes'), 'slow.txt filter=slow\n')
-  writeFileSync(join(here.workspace.path, 'slow.txt'), 'slow\n')
-  // git holds the lock of the index while the filter of the file runs.
-  const command = `git -c filter.slow.clean='sleep 60; cat' add slow.txt`
-  const turn = await here.start(tool('run_outside_guard', { command, why: 'It takes long' }))
-  await vi.waitFor(() => expect(existsSync(lock)).toBe(true), { timeout: 20_000, interval: 50 })
-  await client.request('turn.stop', { id: turn.id })
-  await vi.waitFor(() => expect(existsSync(lock)).toBe(false), { timeout: 10_000, interval: 100 })
-  git('add', '.gitattributes')
-})
+// A git that is killed at once cannot take its lock away, and the task can no longer add, commit or merge. On Windows
+// the helper asks it, which CI builds there before the tests (windows-stop.test.ts).
+test.skipIf(process.platform === 'win32' && !windowsHelper())(
+  'Stop lets a git that runs outside the data guard take its lock away',
+  async () => {
+    const { client, project, task } = await setup()
+    await client.request('project.access', { id: project.id, access: 'full' })
+    const here = await task('Slow add')
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-C', here.workspace.path, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim()
+    const lock = join(git('rev-parse', '--absolute-git-dir'), 'index.lock')
+    writeFileSync(join(here.workspace.path, '.gitattributes'), 'slow.txt filter=slow\n')
+    writeFileSync(join(here.workspace.path, 'slow.txt'), 'slow\n')
+    // git holds the lock of the index while the filter of the file runs.
+    const command = `git -c filter.slow.clean='sleep 60; cat' add slow.txt`
+    const turn = await here.start(tool('run_outside_guard', { command, why: 'It takes long' }))
+    // Windows starts PowerShell and git slowly at times on the runners of GitHub.
+    await vi.waitFor(() => expect(existsSync(lock)).toBe(true), { timeout: 60_000, interval: 50 })
+    await client.request('turn.stop', { id: turn.id })
+    await vi.waitFor(() => expect(existsSync(lock)).toBe(false), { timeout: 20_000, interval: 100 })
+    // The add was stopped, not finished: a git whose filter is ended goes on without it, adds the file and takes its
+    // lock away itself, which would look the same.
+    expect(git('diff', '--cached', '--name-only')).toBe('')
+    git('add', '.gitattributes')
+    // On Windows the helper holds the sh and the sleep of the filter, which do not hear Ctrl+C, and ends them with its
+    // job a moment after the lock is gone. Then nothing of the command runs on in the folder of the task.
+    const runsOn = async () =>
+      (await holdersOf(here.workspace.path))
+        .map(({ name }) => name)
+        .filter((name) => /^(sh|sleep|git)\.exe$/i.test(name))
+    await vi.waitFor(async () => expect(await runsOn()).toEqual([]), { timeout: 20_000, interval: 200 })
+  },
+)
 
 test('with Full access the usual questions are answered by themselves, but deleting and history are still asked', async () => {
   const { client, project, task, answerIn } = await setup()

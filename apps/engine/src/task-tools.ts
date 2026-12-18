@@ -1132,7 +1132,7 @@ function runOutside(
     child.stderr?.on('data', keep)
     let stopped: 'time' | 'turn' | null = null
     // Politely first, like the CLIs and the checks: a git that is killed at once leaves its `index.lock`, and no `add`,
-    // `commit` or `merge` works in the task after it. Then for sure. On Windows `killTree` ends it at once either way.
+    // `commit` or `merge` works in the task after it. Then for sure. On Windows the helper of its job asks it with Ctrl+C.
     const stop = (why: 'time' | 'turn') => {
       if (stopped) return
       stopped = why

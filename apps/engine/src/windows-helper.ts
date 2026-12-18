@@ -1,14 +1,14 @@
 import { existsSync } from 'node:fs'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { execFile, execFileSync, type SpawnOptions } from './processes.ts'
+import { type ChildProcess, execFile, execFileSync, type SpawnOptions, spawn } from './processes.ts'
 
 const exec = promisify(execFile)
 
 // vecdo-windows.exe (apps/engine/native/windows) does on Windows what Node.js cannot do alone: it runs a program in a
-// job that ends all of it with the helper, keeps secrets in the Credential Manager, keeps Windows awake, and names the
-// programs that hold a folder.
+// job that ends all of it with the helper, asks such a job to stop before it is ended, keeps secrets in the Credential
+// Manager, keeps Windows awake, and names the programs that hold a folder.
 
 const NAME = 'vecdo-windows.exe'
 
@@ -148,6 +148,29 @@ export function shellStart(
 ): { command: string[]; options: Pick<SpawnOptions, 'windowsHide' | 'windowsVerbatimArguments'> } {
   if (!helper) return { command, options: SHELL_OPTIONS }
   return { command: lineInJob(helper, command.join(' ')), options: { windowsHide: true } }
+}
+
+/**
+ * How long the helper gives its job to end by itself after it was asked to stop, before it ends it for sure: `GRACE_MS`
+ * in stop.rs of the helper.
+ */
+export const JOB_STOP_MS = 2_000
+
+/**
+ * Asks the helper that runs a program in its job (`jobbed`, `shellStart`) to stop it politely: it sends Ctrl+C to the
+ * consoles of the job, so that a git takes its `index.lock` away, and ends the job for sure after `JOB_STOP_MS`. Whether
+ * it was asked: not a process that is no such helper, one that has ended, or a helper that cannot be asked, all of which
+ * are then ended at once (`killTree` of platform.ts). By the helper that runs it, which knows how it listens.
+ */
+export function askJobToStop(child: ChildProcess): Promise<boolean> {
+  const [helper = '', run] = child.spawnargs
+  const isJob = helper === child.spawnfile && run === 'run' && win32.basename(helper).toLowerCase() === NAME
+  if (process.platform !== 'win32' || !isJob || child.pid === undefined) return Promise.resolve(false)
+  return new Promise((resolve) => {
+    const asking = spawn(helper, ['stop', String(child.pid)], { stdio: 'ignore', windowsHide: true, timeout: 5_000 })
+    asking.on('error', () => resolve(false))
+    asking.on('exit', (code) => resolve(code === 0))
+  })
 }
 
 function seal(mode: 'closed' | 'private', paths: string[], helper: string | null): void {

@@ -2,7 +2,7 @@ import { accessSync, constants, existsSync, readlinkSync, realpathSync, symlinkS
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, resolve, sep, win32 } from 'node:path'
 import { type ChildProcess, spawn } from './processes.ts'
-import { isAppExecutionAlias, SHELL_OPTIONS } from './windows-helper.ts'
+import { askJobToStop, isAppExecutionAlias, JOB_STOP_MS, SHELL_OPTIONS } from './windows-helper.ts'
 
 // What differs between the systems the engine runs on, in one place, so that the rest of the engine reads the same on
 // macOS, Linux and Windows.
@@ -235,21 +235,40 @@ export function inShell(command: string): string[] {
 
 export { SHELL_OPTIONS }
 
+/** How long after the helper should have ended its job `killTree` ends it itself. */
+const FOR_SURE_MS = 1_000
+
 /**
  * Ends a process and everything it started. On macOS and Linux the process leads a group of its own, started with
  * `detached`, which gets the signal, also after the process itself has ended. Windows has neither groups nor signals:
  * `taskkill` ends the process and its children, found by their parents, at once, and only while the process runs,
- * because Windows soon gives its number to another one.
+ * because Windows soon gives its number to another one. So a polite end, every signal but `SIGKILL`, first asks the
+ * helper that runs the process in its job (`askJobToStop` of windows-helper.ts), which sends Ctrl+C to the job and ends
+ * it for sure soon after: a git that is ended at once leaves its `index.lock`. What cannot be asked is ended at once, as
+ * ever, and what was asked is ended here too a moment after the helper should have, so that nothing runs on after a
+ * stop whatever the helper does.
  */
 export function killTree(child: ChildProcess, signal: NodeJS.Signals = 'SIGTERM'): void {
   if (child.pid === undefined) return
   if (isWindows) {
-    if (child.exitCode !== null || child.signalCode !== null) return
-    const taskkill = spawn(systemProgram('taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], {
-      stdio: 'ignore',
-      windowsHide: true,
+    const running = () => child.exitCode === null && child.signalCode === null
+    const atOnce = () => {
+      if (!running()) return
+      const taskkill = spawn(systemProgram('taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+      taskkill.on('error', () => {}) // it has ended meanwhile
+    }
+    if (!running()) return
+    if (signal === 'SIGKILL') {
+      atOnce()
+      return
+    }
+    void askJobToStop(child).then((asked) => {
+      if (asked) setTimeout(atOnce, JOB_STOP_MS + FOR_SURE_MS).unref()
+      else atOnce()
     })
-    taskkill.on('error', () => {}) // it has ended meanwhile
     return
   }
   try {

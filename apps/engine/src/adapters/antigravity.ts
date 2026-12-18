@@ -422,7 +422,7 @@ export class AntigravityAdapter implements AgentAdapter {
     const stop = (why: typeof ended) => {
       ended ??= why
       killTree(child)
-      // For sure, where a polite end is not enough: on Windows the job of the helper ends all of it at once.
+      // For sure, where a polite end is not enough: on Windows the helper has ended its job by then.
       setTimeout(() => killTree(child, 'SIGKILL'), STOP_GRACE_MS).unref()
     }
     const waits = this.#options.loginTimeoutMs ?? LOGIN_TIMEOUT_MS
