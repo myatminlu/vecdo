@@ -194,9 +194,12 @@ unsafe fn interrupt(job: HANDLE) {
             // This helper is on the console while it sends, and must not end by what it sends.
             SetConsoleCtrlHandler(None, TRUE);
             let Some(there) = on_console() else { continue };
+            // A console that was asked already, on which this program was not seen then, like one that had just
+            // started: a second Ctrl+C would end a git while it takes its lock away.
+            let asked = there.iter().any(|other| *other != me && told.contains(other));
             // Asked again, for what has started meanwhile.
             let ours = members(job);
-            if there.iter().all(|other| *other == me || ours.contains(other)) {
+            if !asked && there.iter().all(|other| *other == me || ours.contains(other)) {
                 GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0);
             }
             told.extend(there);

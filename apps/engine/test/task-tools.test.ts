@@ -18,7 +18,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { Attachments } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
 import { type Guard, macGuard } from '../src/guard.ts'
-import { windowsHelper } from '../src/windows-helper.ts'
+import { holdersOf, windowsHelper } from '../src/windows-helper.ts'
 import {
   addAccount,
   collect,
@@ -778,6 +778,13 @@ test.skipIf(process.platform === 'win32' && !windowsHelper())(
     await client.request('turn.stop', { id: turn.id })
     await vi.waitFor(() => expect(existsSync(lock)).toBe(false), { timeout: 20_000, interval: 100 })
     git('add', '.gitattributes')
+    // On Windows the sh and the sleep of the filter do not hear Ctrl+C and end with their job two seconds later. Then
+    // nothing of the command runs on in the folder of the task.
+    const runsOn = async () =>
+      (await holdersOf(here.workspace.path))
+        .map(({ name }) => name)
+        .filter((name) => /^(sh|sleep|git)\.exe$/i.test(name))
+    await vi.waitFor(async () => expect(await runsOn()).toEqual([]), { timeout: 20_000, interval: 200 })
   },
 )
 
