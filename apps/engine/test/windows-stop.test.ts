@@ -361,19 +361,6 @@ withHelper(
   },
 )
 
-// PROBE, to be removed: how often a console is missed, and how often the one that started a program sees it end first.
-withHelper(
-  'PROBE: every console of a job is asked, many times',
-  async () => {
-    const all: string[] = []
-    for (let round = 0; round < 160; round++) all.push((await twoConsoles(round % 2 ? 'child.kill()' : '')).join('+'))
-    const counts = Object.fromEntries([...new Set(all)].map((kind) => [kind, all.filter((one) => one === kind).length]))
-    console.log('PROBE two consoles, 160 times:', JSON.stringify(counts))
-    expect(counts).toEqual({ 'asked-outer+asked-inner': 160 })
-  },
-  900_000,
-)
-
 /** A program outside every job, on a console of its own, which notes when it gets Ctrl+C. */
 async function bystander(folder: string) {
   const got = join(folder, 'interrupted')
