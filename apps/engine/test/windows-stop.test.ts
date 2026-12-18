@@ -457,7 +457,10 @@ test.runIf(guarded)(
       // Many times, for a shell that only starts at times. A guard is made for one start.
       const tries = Array.from({ length: 30 }, () => inGuard(['-c', 'alias.probe=!echo started | cat', 'probe']))
       const failed = tries.filter((said) => !said.includes('started'))
-      console.log(`PROBE ${name}, the shell started ${tries.length - failed.length} of ${tries.length} times`, failed[0])
+      console.log(
+        `PROBE ${name}, the shell started ${tries.length - failed.length} of ${tries.length} times`,
+        failed[0],
+      )
     }
   },
   900_000,
