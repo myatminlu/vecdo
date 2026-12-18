@@ -1,4 +1,4 @@
-import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
+import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -15,6 +15,11 @@ import { isAlive, temporaryFolder, temporaryRepository } from './helpers.ts'
 const helper = windowsHelper()
 const withHelper = test.runIf(helper !== null)
 const guarded = helper !== null && (await windowsHasGuard(helper))
+
+// Fails where the guard is expected, like in the job windows-guard, instead of skipping its test below.
+test.runIf(process.env.VECDO_EXPECT_GUARD === '1')('this Windows has the guard, for the stop in it', () => {
+  expect(guarded).toBe(true)
+})
 
 /** How long a stop may take on the runners of GitHub, which start and end programs slowly at times. */
 const SOON = { timeout: 20_000, interval: 50 }
@@ -52,12 +57,12 @@ function inJob(command: string[], cwd: string, stdin: 'ignore' | 'pipe' = 'ignor
  * A repository in which a git holds the lock of the index, started as `run_outside_guard` starts a command: in
  * PowerShell, in a job of the helper. git holds the lock for as long as the filter of the file runs.
  */
-async function slowAdd() {
+async function slowAdd(then = '') {
   const repo = temporaryRepository()
   writeFileSync(join(repo, '.gitattributes'), 'slow.txt filter=slow\n')
   writeFileSync(join(repo, 'slow.txt'), 'slow\n')
   const lock = join(repo, '.git', 'index.lock')
-  const job = inJob(inPowerShell("git -c filter.slow.clean='sleep 60; cat' add slow.txt"), repo)
+  const job = inJob(inPowerShell(`git -c filter.slow.clean='sleep 60; cat' add slow.txt${then}`), repo)
   await vi.waitFor(() => expect(existsSync(lock), job.said()).toBe(true), { timeout: 60_000, interval: 50 })
   return { repo, lock, ...job }
 }
@@ -152,22 +157,30 @@ withHelper('a program that does not listen is ended for sure, with what it start
     { timeout: 60_000, interval: 50 },
   )
   expect(pids.every(isAlive)).toBe(true)
-  // Once, and never the end for sure: the helper ends its job itself.
-  killTree(child)
+  // Asked by the helper alone, not through `killTree`, which ends a job itself three seconds later: here only the
+  // helper of the job can end it.
+  execFileSync(helper as string, ['stop', String(child.pid)], { stdio: 'pipe', windowsHide: true })
   await vi.waitFor(() => expect(existsSync(join(folder, 'asked'))).toBe(true), SOON)
   await vi.waitFor(() => expect(pids.filter(isAlive)).toEqual([]), SOON)
   await ended(child)
 })
 
+// Then `killTree` ends it at once, as it always did.
+withHelper('a program that is no helper with a job cannot be asked to stop', () => {
+  const asked = spawnSync(helper as string, ['stop', String(process.pid)], { encoding: 'utf8', windowsHide: true })
+  expect(asked.status).toBe(1)
+})
+
 // Ctrl+C ends a program, not the script that started it: cmd.exe asks "Terminate batch job (Y/N)?", gets no answer, and
 // goes on with the next line of a batch file, like the one of a check. A stop must never make a script skip a step and
-// go on, so a job that was asked to stop starts no new program.
-withHelper('a batch file that is asked to stop does not go on with the program of its next line', async () => {
+// go on: what cmd.exe does itself, like `del`, `rd`, `move` or writing a file, as little as a program.
+withHelper('a batch file that is asked to stop does not go on with its next lines', async () => {
   const folder = temporaryFolder()
   const node = `@"${process.execPath}" -e`
   const steps = [
     `${node} "require('node:fs').writeFileSync('waits', ''); setTimeout(() => {}, 60000)"`,
-    `${node} "require('node:fs').writeFileSync('went-on', '')"`,
+    '@echo yes> wrote-itself',
+    `${node} "require('node:fs').writeFileSync('started-a-program', '')"`,
     '@echo after',
     '',
   ]
@@ -184,7 +197,34 @@ withHelper('a batch file that is asked to stop does not go on with the program o
   killTree(child)
   await ended(child)
   await new Promise((resolve) => setTimeout(resolve, 500))
-  expect(existsSync(join(folder, 'went-on'))).toBe(false)
+  expect(existsSync(join(folder, 'wrote-itself')), said).toBe(false)
+  expect(existsSync(join(folder, 'started-a-program')), said).toBe(false)
+  expect(said).not.toContain('after')
+})
+
+// The sh of Git for Windows does not hear Ctrl+C without a terminal: when its git has ended, it goes on with what
+// comes next. Here an alias of git runs the script, as a hook or a script of a project would.
+withHelper('a script of sh that is asked to stop does not go on, and its git takes its lock away', async () => {
+  const { repo, lock, command } = waitingGit()
+  const [program = ''] = command
+  const script = 'alias.steps=!git update-index --index-info; echo yes > wrote-itself'
+  const { child, said } = inJob([program, '-c', script, 'steps'], repo, 'pipe')
+  await vi.waitFor(() => expect(existsSync(lock), said()).toBe(true), { timeout: 60_000, interval: 50 })
+  killTree(child)
+  await vi.waitFor(() => expect(existsSync(lock), said()).toBe(false), SOON)
+  await ended(child)
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  expect(existsSync(join(repo, 'wrote-itself')), said()).toBe(false)
+})
+
+// The command of run_outside_guard runs in PowerShell.
+withHelper('a line of PowerShell that is asked to stop does not go on with what comes after its git', async () => {
+  const { repo, lock, child, said } = await slowAdd('; Set-Content -Path wrote-itself -Value yes')
+  killTree(child)
+  await vi.waitFor(() => expect(existsSync(lock), said()).toBe(false), SOON)
+  await ended(child)
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  expect(existsSync(join(repo, 'wrote-itself')), said()).toBe(false)
 })
 
 // An agent's CLI starts its commands without a window, and so each on a console of its own.
