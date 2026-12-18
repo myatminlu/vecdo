@@ -454,10 +454,10 @@ test.runIf(guarded)(
       }
       console.log(`PROBE ${name}, add in the guard:`, inGuard(['add', 'new.txt']))
       console.log(`PROBE ${name}, commit with a hook in the guard:`, inGuard(['commit', '-m', 'Probe']))
-      // Ten times, for a shell that only starts at times.
-      const [file = '', ...args] = guard([program, '-c', 'alias.probe=!echo started', 'probe'], [repo])
-      const started = Array.from({ length: 10 }, () => run(file, args, repo)).filter((said) => said.includes('started'))
-      console.log(`PROBE ${name}, the shell started ${started.length} of 10 times`)
+      // Many times, for a shell that only starts at times. A guard is made for one start.
+      const tries = Array.from({ length: 30 }, () => inGuard(['-c', 'alias.probe=!echo started | cat', 'probe']))
+      const failed = tries.filter((said) => !said.includes('started'))
+      console.log(`PROBE ${name}, the shell started ${tries.length - failed.length} of ${tries.length} times`, failed[0])
     }
   },
   900_000,

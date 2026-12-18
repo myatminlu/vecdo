@@ -12,8 +12,10 @@
 //! - `cmd.exe` asks "Terminate batch job (Y/N)?", gets no answer and goes on with the next line. What it started hears
 //!   Ctrl+C.
 //! - The shells of Git for Windows, MSYS2 and Cygwin do not hear Ctrl+C without a terminal, and start a program of
-//!   Windows so that it does not hear it either. So everything under such a shell is held with it: a git that a
-//!   script of `sh` runs still leaves its lock, as before.
+//!   Windows so that it does not hear it either. So everything under such a shell is held with it, but a git: Windows
+//!   keeps in the memory of a program whether it ignores Ctrl+C, and the helper turns that off for every git of its
+//!   job before it sends Ctrl+C (`hears_again`). So a git that a script of `sh` or `bash` runs takes its lock away too,
+//!   which is how an agent's CLI runs its commands in Git Bash.
 //! - PowerShell ends its whole line, and stays.
 //!
 //! Held, not ended: a shell that is ended looks to the program that started it like a step that failed, and that one
@@ -31,15 +33,17 @@
 //! program, like that of the engine: Ctrl+C is sent only to a console on which every program is of this job.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, c_void};
 use std::mem::{size_of, zeroed};
 use std::ptr::{addr_of, null, null_mut};
 use std::time::{Duration, Instant};
 
+use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation, ProcessWow64Information};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, FALSE, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, TRUE,
     WAIT_OBJECT_0,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -54,10 +58,13 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, INFINITE, OpenEventW,
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE,
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
     QueryFullProcessImageNameW, SetEvent, Sleep, TerminateProcess, WaitForMultipleObjects,
 };
 use windows_sys::core::BOOL;
+
+use crate::holders::BasicInformation;
 
 // Makes every thread of a process stand still, in one call. windows-sys does not have it. A thread that another
 // program starts in it later still runs, like the one of Windows for Ctrl+C, which the shells answer as they always
@@ -81,6 +88,8 @@ enum Kind {
     /// A shell of Git for Windows, MSYS2 or Cygwin, which does not hear Ctrl+C without a terminal, and under which
     /// nothing does.
     DeafShell,
+    /// `git.exe`, which takes its locks away when it hears Ctrl+C, and is made to hear it wherever it runs.
+    Git,
     /// `conhost.exe`, the console of programs, which Windows starts with them and which ends with the last of them.
     Console,
     /// This helper once more, around the data guard: it stays through Ctrl+C and ends with what it guards.
@@ -97,6 +106,7 @@ fn kind_of(path: &str, helper: &str) -> Kind {
     match path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase().as_str() {
         "cmd.exe" => Kind::Cmd,
         "sh.exe" | "bash.exe" | "dash.exe" | "zsh.exe" => Kind::DeafShell,
+        "git.exe" => Kind::Git,
         "conhost.exe" => Kind::Console,
         _ => Kind::Other,
     }
@@ -113,7 +123,7 @@ struct Program {
 
 /// The numbers of the programs of a job that are held when it is asked to stop, those that started others first:
 /// `cmd.exe` itself, and a deaf shell with all that it started, and that started. Never a console, on which a program
-/// that is asked may sit, and which the helper has to reach. A program counts as started by another only when that one
+/// that is asked may sit, and which the helper has to reach, and never a git, which is asked wherever it runs. A program counts as started by another only when that one
 /// is of the job and older, because Windows gives the number of a program that has ended to a new one.
 fn held(programs: &[Program]) -> Vec<u32> {
     let by_pid: HashMap<u32, &Program> = programs.iter().map(|program| (program.pid, program)).collect();
@@ -133,7 +143,7 @@ fn held(programs: &[Program]) -> Vec<u32> {
     };
     let mut held: Vec<&Program> = programs
         .iter()
-        .filter(|program| program.kind != Kind::Console)
+        .filter(|program| !matches!(program.kind, Kind::Console | Kind::Git))
         .filter(|program| program.kind == Kind::Cmd || under_a_deaf_shell(program))
         .collect();
     held.sort_by_key(|program| program.started);
@@ -309,8 +319,77 @@ unsafe fn path_of(process: HANDLE) -> Option<String> {
     }
 }
 
+/// Whether a program ignores Ctrl+C: the first bit of the `ConsoleFlags` of its process parameters, which
+/// `SetConsoleCtrlHandler(NULL, TRUE)` sets, which a program inherits, and with which Windows starts a program in a
+/// process group of its own.
+const IGNORES_CTRL_C: u32 = 1;
+
+fn peek<T: Copy>(process: HANDLE, address: usize) -> Option<T> {
+    let mut value: T = unsafe { zeroed() };
+    let mut done = 0usize;
+    let size = size_of::<T>();
+    let read = unsafe { ReadProcessMemory(process, address as *const c_void, &mut value as *mut T as *mut c_void, size, &mut done) };
+    (read != FALSE && done == size).then_some(value)
+}
+
+/// Where in the memory of a program its `ConsoleFlags` are, of a 32-bit program those of its 32-bit half, which is the
+/// one that hears Ctrl+C.
+unsafe fn console_flags_of(process: HANDLE) -> Option<usize> {
+    unsafe {
+        let mut peb32: usize = 0;
+        let size = size_of::<usize>() as u32;
+        let status =
+            NtQueryInformationProcess(process, ProcessWow64Information, &mut peb32 as *mut usize as *mut c_void, size, null_mut());
+        if status >= 0 && peb32 != 0 {
+            // PEB32.ProcessParameters at 0x10; RTL_USER_PROCESS_PARAMETERS32.ConsoleFlags at 0x14.
+            let parameters = peek::<u32>(process, peb32 + 0x10)? as usize;
+            return (parameters != 0).then_some(parameters + 0x14);
+        }
+        let mut basic: BasicInformation = zeroed();
+        let size = size_of::<BasicInformation>() as u32;
+        let status = NtQueryInformationProcess(
+            process,
+            ProcessBasicInformation,
+            &mut basic as *mut BasicInformation as *mut c_void,
+            size,
+            null_mut(),
+        );
+        if status < 0 || basic.peb == 0 {
+            return None;
+        }
+        // PEB.ProcessParameters at 0x20; RTL_USER_PROCESS_PARAMETERS.ConsoleFlags at 0x18.
+        let parameters = peek::<u64>(process, basic.peb + 0x20)? as usize;
+        (parameters != 0).then_some(parameters + 0x18)
+    }
+}
+
+/// Makes a git of the job hear Ctrl+C when it ignores it, like one that a shell of Git for Windows started: without
+/// it, such a git is ended with its lock. Only that one bit, in the memory of the git itself, and only of a program
+/// that is in the job now.
+unsafe fn hears_again(pid: u32, job: HANDLE) {
+    unsafe {
+        let rights = PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE;
+        let process = OpenProcess(rights, FALSE, pid);
+        if process.is_null() {
+            return;
+        }
+        let mut ours: BOOL = FALSE;
+        if IsProcessInJob(process, job, &mut ours) != FALSE
+            && ours != FALSE
+            && let Some(at) = console_flags_of(process)
+            && let Some(flags) = peek::<u32>(process, at)
+            && flags & IGNORES_CTRL_C != 0
+        {
+            let hears = flags & !IGNORES_CTRL_C;
+            let from = &hears as *const u32 as *const c_void;
+            WriteProcessMemory(process, at as *const c_void, from, size_of::<u32>(), null_mut());
+        }
+        CloseHandle(process);
+    }
+}
+
 /// Holds the shells of the job, and what does not hear Ctrl+C under them (`held`), so that no script goes on when its
-/// program has ended by Ctrl+C: they stand still until the job is ended. One that cannot be held is ended at once, as
+/// program has ended by Ctrl+C: they stand still until the job is ended. And makes every git of the job hear Ctrl+C. One that cannot be held is ended at once, as
 /// every program was before. Only a program that is in the job now: Windows may have given the number of one that has
 /// ended to another. Whether any is held, and the numbers of the programs whose end is then waited for (`awaited`),
 /// with those of which Windows says nothing.
@@ -344,6 +423,9 @@ unsafe fn hold_shells(job: HANDLE) -> (bool, Vec<u32>) {
             }
         }
         let programs: Vec<Program> = open.iter().map(|(program, _)| *program).collect();
+        for program in programs.iter().filter(|program| program.kind == Kind::Git) {
+            hears_again(program.pid, job);
+        }
         // The one that started another first, so that none sees the other stand still and does something about it.
         let held = held(&programs);
         for pid in &held {
@@ -432,7 +514,9 @@ mod tests {
         assert_eq!(kind("C:\\Program Files\\Git\\usr\\bin\\sh.exe"), Kind::DeafShell);
         assert_eq!(kind("C:/Program Files/Git/bin/bash.exe"), Kind::DeafShell);
         assert_eq!(kind("C:\\Windows\\System32\\conhost.exe"), Kind::Console);
-        assert_eq!(kind("C:\\Program Files\\Git\\mingw64\\bin\\git.exe"), Kind::Other);
+        assert_eq!(kind("C:\\Program Files\\Git\\mingw64\\bin\\git.exe"), Kind::Git);
+        assert_eq!(kind("C:\\Program Files\\Git\\cmd\\GIT.EXE"), Kind::Git);
+        assert_eq!(kind("C:\\Program Files\\Git\\mingw64\\libexec\\git-core\\git-remote-https.exe"), Kind::Other);
         assert_eq!(kind("C:\\Program Files\\PowerShell\\7\\pwsh.exe"), Kind::Other);
         assert_eq!(kind("C:\\tools\\notcmd.exe"), Kind::Other);
         assert_eq!(kind("C:\\tools\\cmd.exe.bak"), Kind::Other);
@@ -471,6 +555,21 @@ mod tests {
         ];
         assert_eq!(held(&job), vec![22, 23, 24]);
         assert_eq!(awaited(&job), vec![20, 21]);
+    }
+
+    #[test]
+    fn a_git_under_a_deaf_shell_is_asked_and_waited_for_and_what_it_started_is_held() {
+        // An agent's CLI runs bash, which runs a git, which runs a hook in sh and a program of its own.
+        let job = [
+            program(60, 1, 100, Kind::Other),
+            program(61, 60, 101, Kind::DeafShell),
+            program(62, 61, 102, Kind::Git),
+            program(63, 62, 103, Kind::DeafShell),
+            program(64, 62, 104, Kind::Other),
+            program(65, 62, 105, Kind::Git),
+        ];
+        assert_eq!(held(&job), vec![61, 63, 64]);
+        assert_eq!(awaited(&job), vec![60, 62, 65]);
     }
 
     #[test]
