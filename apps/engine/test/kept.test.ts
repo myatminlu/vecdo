@@ -950,10 +950,12 @@ test('an agent has no tool that puts back, removes or reads what Vecdo kept, or 
   // Wherever the data of Vecdo is, also where no guard is.
   mkdirSync(join(dataDir, 'backups', 'kept', '0b1c'), { recursive: true })
   writeFileSync(join(dataDir, 'backups', 'kept', '0b1c', 'files-0'), 'TOKEN=x')
+  // As a shell writes a path, also on Windows, where a backslash in its words is an escape and no part of the path.
+  const at = (...parts: string[]) => join(dataDir, ...parts).replaceAll('\\', '/')
   for (const command of [
-    `cat ${join(dataDir, 'backups', 'kept', '0b1c', 'files-0')}`,
-    `cp -R ${join(dataDir, 'backups', 'kept')} .`,
-    `grep -r TOKEN ${join(dataDir, 'backups')}`,
+    `cat ${at('backups', 'kept', '0b1c', 'files-0')}`,
+    `cp -R ${at('backups', 'kept')} .`,
+    `grep -r TOKEN ${at('backups')}`,
   ]) {
     const read = await say(`run ${command}`, PERMISSION.no)
     expect(read.asked[0], command).toMatchObject({ category: 'secret' })
