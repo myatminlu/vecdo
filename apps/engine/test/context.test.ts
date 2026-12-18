@@ -8,7 +8,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { askedAbout, instructions, STYLE_EVERYWHERE } from '../src/instructions.ts'
+import { askedAbout, GIT_SHELL_IN_WINDOWS_GUARD, instructions, STYLE_EVERYWHERE } from '../src/instructions.ts'
 import { TOOLS } from '../src/task-tools.ts'
 import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
 
@@ -573,6 +573,17 @@ test('agents hear what Update from main is, and that a question about main is ab
   expect(unknown).not.toContain('Update from main')
   // A copy of a folder without git has no branch and no main.
   expect(instructions(null, none, [], '/Users/me/notes')).not.toContain('# Your branch and main')
+})
+
+// A hook of git that needs its shell fails in the guard of Windows in words that do not name the guard, so the agent is
+// told the way out. Only in the guard, and only on Windows.
+test('in the guard of Windows an agent is told what to do when git cannot start its shell', () => {
+  const none = { all: '', project: '', style: '' }
+  expect(GIT_SHELL_IN_WINDOWS_GUARD).toContain('run that git command with run_outside_guard')
+  expect(GIT_SHELL_IN_WINDOWS_GUARD).toContain('Git for Windows 2.98 or later')
+  const onWindows = process.platform === 'win32'
+  expect(instructions(null, none).includes(GIT_SHELL_IN_WINDOWS_GUARD)).toBe(onWindows)
+  expect(instructions(null, none, [], null, [], 'full')).not.toContain(GIT_SHELL_IN_WINDOWS_GUARD)
 })
 
 test('in a repository without a server and without main or master, the agent is not told of a server', async () => {

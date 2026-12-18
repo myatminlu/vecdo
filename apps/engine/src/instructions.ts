@@ -219,13 +219,21 @@ const SECRETS =
     : ''
 
 /**
+ * What git does in the data guard of Windows when it needs its shell, for a hook, a filter or an alias: a Git for Windows
+ * before 2.98 cannot start it in a container of Windows, and says so in words that do not name the guard. Tried in the
+ * guard (#242): 2.56.1 never started its shell, and 2.98.0-rc1 started it each time, also for a commit with a hook.
+ */
+export const GIT_SHELL_IN_WINDOWS_GUARD =
+  ' A git that needs its shell there, for a hook, a filter or an alias, fails with a Git for Windows before 2.98, with "NtCreateDirectoryObject" and 0xC0000022: run that git command with run_outside_guard, and tell the user that Git for Windows 2.98 or later runs its shell in the guard.'
+
+/**
  * What the data guard keeps an agent from, and the way out that the user decides, so that an agent is never stuck and
  * never weakens tests to get around it, as the owner decided on 2026-12-09.
  */
 const GUARD_NOTE = `# The data guard
 Vecdo runs you in a data guard: you cannot change or delete files outside this task and its folders, start a sandbox inside it, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it, and never skip or weaken a test to get past it: run the command with run_outside_guard of ${HUB}, with why it is needed. The user decides, and may give the project Full access, after which you work without the guard.${
   process.platform === 'win32'
-    ? ' On Windows the guard is a container of Windows: Git Bash does not run in it, so use PowerShell, and where Remove-Item, del or Rename-Item are denied in the folders of the task, [System.IO.File]::Delete, [System.IO.Directory]::Delete and [System.IO.File]::Move do the same.'
+    ? ` On Windows the guard is a container of Windows: Git Bash does not run in it, so use PowerShell, and where Remove-Item, del or Rename-Item are denied in the folders of the task, [System.IO.File]::Delete, [System.IO.Directory]::Delete and [System.IO.File]::Move do the same.${GIT_SHELL_IN_WINDOWS_GUARD}`
     : ''
 }`
 

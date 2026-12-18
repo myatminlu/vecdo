@@ -227,22 +227,45 @@ withHelper('a batch file that is asked to stop does not go on with its next line
   expect(wentOn(folder, said)).toEqual([])
 })
 
-// The sh of Git for Windows does not hear Ctrl+C without a terminal, and starts a program of Windows so that it does
-// not hear it either: its git stays, and the script would go on with what comes next when its git is ended. So such a
-// shell is held with all under it, until the job is ended. Here an alias of git runs the script, as a script of a
-// project would.
-withHelper('a script of sh that is asked to stop does not go on with what comes after its git', async () => {
+// The sh of Git for Windows does not hear Ctrl+C without a terminal, and starts a program of Windows so that it ignores
+// Ctrl+C: its git stayed, and was ended with its lock. So the helper holds such a shell with all under it, so that its
+// script does not go on, but its git, which it makes hear Ctrl+C again. Here an alias of git runs the script, as a
+// script of a project would.
+withHelper('a git that a script of sh runs takes its lock away too, and the script does not go on', async () => {
   const { repo, lock, command } = waitingGit()
   const [program = ''] = command
   const script = 'alias.steps=!git update-index --index-info; echo yes > wrote-itself'
   const { child, said } = inJob([program, '-c', script, 'steps'], repo, 'pipe')
   await vi.waitFor(() => expect(existsSync(lock), said()).toBe(true), { timeout: 60_000, interval: 50 })
   killTree(child)
+  await vi.waitFor(() => expect(existsSync(lock), said()).toBe(false), SOON)
   await ended(child)
   await new Promise((resolve) => setTimeout(resolve, 500))
   expect(existsSync(join(repo, 'wrote-itself')), said()).toBe(false)
-  // What is not solved: a git that sh started cannot be asked, and leaves its lock, as before.
-  expect(existsSync(lock)).toBe(true)
+  git(repo, 'add', 'README.md')
+})
+
+/** The bash of Git for Windows, of the git on PATH: Git Bash, in which an agent's CLI runs its commands. */
+function gitBash() {
+  // Like C:/Program Files/Git/mingw64/libexec/git-core.
+  const core = execFileSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true }).trim()
+  const bash = join(core, '..', '..', '..', 'bin', 'bash.exe')
+  expect(existsSync(bash), bash).toBe(true)
+  return bash
+}
+
+// Claude Code runs a command as a line of Git Bash, outside the data guard: its git is asked like any other.
+withHelper('a git that a line of Git Bash runs takes its lock away, and the line does not go on', async () => {
+  const { repo, lock } = waitingGit()
+  const line = 'git update-index --index-info; echo yes > wrote-itself'
+  const { child, said } = inJob([gitBash(), '-c', line], repo, 'pipe')
+  await vi.waitFor(() => expect(existsSync(lock), said()).toBe(true), { timeout: 60_000, interval: 50 })
+  killTree(child)
+  await vi.waitFor(() => expect(existsSync(lock), said()).toBe(false), SOON)
+  await ended(child)
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  expect(existsSync(join(repo, 'wrote-itself')), said()).toBe(false)
+  git(repo, 'add', 'README.md')
 })
 
 // The command of run_outside_guard runs in PowerShell, which ends its whole line on Ctrl+C.
@@ -295,8 +318,13 @@ withHelper('nor does it go on when Ctrl+C reaches its console late, after those 
   expect(existsSync(join(repo, 'wrote-itself')), said()).toBe(false)
 })
 
-// An agent's CLI starts its commands without a window, and so each on a console of its own.
-withHelper('every console of a job is asked, also the one of a program that was started without a window', async () => {
+/**
+ * A program in a job of the helper that starts another one without a window, so on a console of its own, as an agent's
+ * CLI starts its commands. Both note when they get Ctrl+C, and end. `first` is what the outer one does when it gets
+ * Ctrl+C, before it ends, and it notes when it sees the inner one end before it was asked itself. Stopped: what of
+ * that is there.
+ */
+async function twoConsoles(first = '') {
   const folder = temporaryFolder()
   const inner = [
     "const fs = require('node:fs')",
@@ -304,18 +332,34 @@ withHelper('every console of a job is asked, also the one of a program that was 
     "fs.writeFileSync('listens', ''); setInterval(() => {}, 1000)",
   ].join('; ')
   const script = [
-    "const fs = require('node:fs'); const { spawn } = require('node:child_process')",
-    `spawn(process.execPath, ['-e', ${JSON.stringify(inner)}], { stdio: 'ignore', windowsHide: true })`,
-    "process.on('SIGINT', () => { fs.writeFileSync('asked-outer', ''); process.exit() })",
+    "const fs = require('node:fs'); const { spawn } = require('node:child_process'); let asked = false",
+    `const child = spawn(process.execPath, ['-e', ${JSON.stringify(inner)}], { stdio: 'ignore', windowsHide: true })`,
+    "child.on('exit', () => { if (!asked) fs.writeFileSync('went-on', '') })",
+    `process.on('SIGINT', () => { asked = true; fs.writeFileSync('asked-outer', ''); ${first}; process.exit() })`,
     'setInterval(() => {}, 1000)',
   ].join('; ')
   const { child } = inJob([process.execPath, '-e', script], folder)
   await vi.waitFor(() => expect(existsSync(join(folder, 'listens'))).toBe(true), { timeout: 60_000, interval: 50 })
   killTree(child)
-  await vi.waitFor(() => expect(existsSync(join(folder, 'asked-outer'))).toBe(true), SOON)
-  await vi.waitFor(() => expect(existsSync(join(folder, 'asked-inner'))).toBe(true), SOON)
   await ended(child)
+  return ['asked-outer', 'asked-inner', 'went-on'].filter((name) => existsSync(join(folder, name)))
+}
+
+// An agent's CLI starts its commands without a window, and so each on a console of its own.
+withHelper('every console of a job is asked, also the one of a program that was started without a window', async () => {
+  expect(await twoConsoles()).toEqual(['asked-outer', 'asked-inner'])
 })
+
+// A program that is asked to stop often ends what it started at once, like a CLI that ends its commands, and Windows
+// ends all that a program of Node.js started when that one ends. So a program on a console of its own is asked first,
+// and has ended before the one that started it is asked: its git has taken its lock away by then. Until it is asked
+// itself, the one that started it stands still, so that it does not see its program end and go on with a next step.
+withHelper(
+  'a program on a console of its own is asked before the one that started it, which ends it at once',
+  async () => {
+    expect(await twoConsoles('child.kill()')).toEqual(['asked-outer', 'asked-inner'])
+  },
+)
 
 /** A program outside every job, on a console of its own, which notes when it gets Ctrl+C. */
 async function bystander(folder: string) {
