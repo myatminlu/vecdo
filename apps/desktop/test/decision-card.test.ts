@@ -239,6 +239,74 @@ test('the page shown for a question is previewed from its card; a permission sti
   permission.done()
 })
 
+test('the note of the footer takes a line of its own when the pill and the buttons leave it too little room', async () => {
+  const option = (label: string, description: string | null = null) => ({ label, description })
+  const always = 'You allowed this 2 times. Also later in this project: cat /Users/me/Library/Logs/engine.log'
+  const permission: Partial<Decision> = {
+    ...{ category: 'secret', title: 'Read a password or key?', detail: 'cat /Users/me/Library/Logs/engine.log' },
+    options: [
+      option(PERMISSION.once),
+      option(PERMISSION.forTask),
+      { ...option(PERMISSION.always, always), recommended: true },
+      option(PERMISSION.everything),
+      option(PERMISSION.no),
+    ],
+  }
+  const footerOf = (container: HTMLElement) =>
+    [...container.querySelectorAll('p')].find((one) => one.textContent === always)?.parentElement as HTMLElement
+
+  // Where nothing can be measured, like here without a layout, it is the row it was.
+  const unmeasured = liveCard(permission)
+  expect(footerOf(unmeasured.container).dataset.note).toBeUndefined()
+  expect(unmeasured.container.textContent).toContain('Bypass all permissions')
+  unmeasured.done()
+
+  // A layout that only pretends: the words in one line are 620 wide, the pill 170, each button 110.
+  let room = 380
+  const resized: (() => void)[] = []
+  const before = {
+    rects: Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects'),
+    offset: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth'),
+    client: Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth'),
+    observer: globalThis.ResizeObserver,
+  }
+  Range.prototype.getClientRects = () => [{ width: 400 }, { width: 220 }] as unknown as DOMRectList
+  Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.tagName === 'BUTTON' ? 110 : 170
+    },
+  })
+  Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => room })
+  globalThis.ResizeObserver = class {
+    constructor(onResize: () => void) {
+      resized.push(onResize)
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver
+  try {
+    const card = liveCard(permission)
+    // 170 + 3 × 110 and the least room of the words do not fit in 380: the words go over them, in a line of their own.
+    expect(footerOf(card.container).dataset.note).toBe('line')
+    // In a panel that is wide enough for all of it, they stand in one row again, as before.
+    room = 1200
+    await act(async () => resized.forEach((onResize) => void onResize()))
+    expect(footerOf(card.container).dataset.note).toBeUndefined()
+    room = 380
+    await act(async () => resized.forEach((onResize) => void onResize()))
+    expect(footerOf(card.container).dataset.note).toBe('line')
+    card.done()
+  } finally {
+    if (before.rects) Object.defineProperty(Range.prototype, 'getClientRects', before.rects)
+    else delete (Range.prototype as Partial<Range>).getClientRects
+    if (before.offset) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', before.offset)
+    if (before.client) Object.defineProperty(Element.prototype, 'clientWidth', before.client)
+    globalThis.ResizeObserver = before.observer
+  }
+})
+
 test('Conversation suppresses duplicate LeftCard for decisionId notices while keeping turn-end LeftCard and needsYou notices', async () => {
   ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
   const blocks: Block[] = [
