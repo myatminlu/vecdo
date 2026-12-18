@@ -90,8 +90,11 @@ interface Options {
   goOnRetryMs?: number
   /** After how long nobody has used a task it counts as unused for the storage. 30 days but in tests. */
   unusedMs?: number
-  /** After how long a finished task is cleaned up by itself, and how often Vecdo looks for them. Shorter in tests. */
-  finished?: { afterMs?: number; everyMs?: number }
+  /**
+   * After how long a finished task is cleaned up by itself, how often Vecdo looks for them, and how long a look waits
+   * for the server of a project. Shorter in tests.
+   */
+  finished?: { afterMs?: number; everyMs?: number; fetchMs?: number }
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
   /** What `engine.quit` does: the program of the engine ends. Only the engine closes in tests. */
@@ -635,6 +638,7 @@ export async function startEngine(
     ...info,
     async close() {
       if (importing) clearInterval(importing)
+    ...(options.finished?.fetchMs === undefined ? {} : { fetchMs: options.finished.fetchMs }),
       limitWatch?.close()
       if (cliUpdates) clearInterval(cliUpdates)
       clearInterval(cleaningUp)

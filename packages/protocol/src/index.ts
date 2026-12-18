@@ -2651,7 +2651,12 @@ export const methods = {
    * it back. `quick`: only from what is known here, without asking servers and without sizes (`bytes` is 0), for a count.
    */
   'storage.finished': {
-    params: z.object({ projectId: Id.optional(), quick: z.boolean().optional() }),
+    params: z.object({
+      projectId: Id.optional(),
+      quick: z.boolean().optional(),
+      workspaceIds: z.array(Id).optional(),
+      sizes: z.boolean().optional(),
+    }),
     result: z.object({ tasks: z.array(FinishedTask), working: z.int() }),
   },
   /**
@@ -2667,11 +2672,24 @@ export const methods = {
   /**
    * What agents did between the edges, which the client makes in its own time zone, like the days of a month: column i
    * counts from edges[i] up to edges[i + 1]. A turn, a decision of the Decider, tokens and costs count in the column in
+   *
+   * For a list that fills in as it is found, as the owner chose on 2026-12-19: `workspaceIds` asks about these tasks only,
+   * and `sizes: false` measures nothing (`bytes` is 0), which `storage.sizes` does later. A server is waited for a few
+   * seconds only, each project by itself, so that one that does not answer holds up only the tasks of its own project,
+   * which then count as they are known here.
    * which they began or were said, a review with its turn. With `accountId`, only what that account did. Reads only
    * what Vecdo has kept, nothing is asked of a CLI.
    */
   'usage.get': {
     params: z.object({
+  /**
+   * What the folders of these tasks take on the disk, each measured by itself. One that was measured a moment ago is
+   * said again without measuring. Tasks that are archived or gone are left out.
+   */
+  'storage.sizes': {
+    params: z.object({ workspaceIds: z.array(Id).max(200) }),
+    result: z.object({ sizes: z.array(z.object({ workspaceId: Id, bytes: z.int() })) }),
+  },
       edges: z
         .array(z.int().min(0))
         .min(2)
