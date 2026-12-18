@@ -4,7 +4,9 @@ import { fadeAgain, keepFadesRight } from '../src/renderer/fade.ts'
 
 // The fades of a list that scrolls (fade.module.css) follow its scroll position in the browser itself, which jsdom does
 // not do: these tests give a list the animations and the sizes that Chromium gives it, as they were read there while
-// the tasks of the sidebar were scrolled and then only few unread ones were shown.
+// the tasks of the sidebar were scrolled and then only few unread ones were shown. So they check which animations are
+// played again and when, not what the browser then draws: that no edge fades after it, also not the end, was tried in
+// Chromium itself (fade.ts).
 
 type Played = { timeline: unknown; plays: number; play: () => void }
 

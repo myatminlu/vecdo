@@ -7,9 +7,14 @@
  * fade stays.
  *
  * The browser does tell that such a list went back to its start. Its animations that follow its scroll position are
- * then played again: they wait at their start, where nothing fades, and follow the position as soon as the list
- * scrolls again. Tried in Chromium 156, the one of the app: the fade of 40px went to 0 at once, and came back with the
- * scroll position when the list had more rows than room again.
+ * then played again. Played again in a list that does not scroll, an animation has no time at all, so it sets nothing:
+ * no fade at any edge, also not that of the end, whose animation starts with the whole fade. As soon as the list
+ * scrolls again, they follow its position as before.
+ *
+ * Tried in Chromium 156, the one of the app, with a list and with tabs sideways, each scrolled to its very end and
+ * then made short enough to fit. Left alone, the fade of the top or the start stayed whole, 40px and 28px. Played
+ * again, all four were 0px. With more rows again, both gave the same as a list that was never played again: 0px and
+ * the whole fade of the end at the start, 20px after 20px, and the whole fade of the top and none of the end at the end.
  */
 
 /** A timeline that follows the scroll position of `source` along `axis`, as `animation-timeline: scroll(self)` makes it. */
