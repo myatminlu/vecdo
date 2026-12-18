@@ -571,9 +571,11 @@ unsafe fn interrupt(job: HANDLE, stopping: Stopping) {
             .collect();
         later.sort_by_key(|at| programs[*at].started);
         later.dedup();
+        // PROBE, to be removed: "none" holds nothing, a number waits so many ms after Ctrl+C before a program runs again.
+        let probe = std::env::var("VECDO_STOP_PROBE").unwrap_or_default();
         let mut still: Vec<u32> = Vec::new();
         for at in later {
-            if NtSuspendProcess(handles[at] as HANDLE) >= 0 {
+            if probe != "none" && NtSuspendProcess(handles[at] as HANDLE) >= 0 {
                 still.push(programs[at].pid);
             }
         }
@@ -596,6 +598,9 @@ unsafe fn interrupt(job: HANDLE, stopping: Stopping) {
                     told.extend(there);
                 }
                 // After Ctrl+C was sent, so that it is there when they run again, whether it was sent or not.
+                if on_it.iter().any(|pid| still.contains(pid)) {
+                    Sleep(probe.parse().unwrap_or(0)); // PROBE
+                }
                 for pid in on_it.iter().filter(|pid| still.contains(pid)) {
                     if let Some(at) = programs.iter().position(|program| program.pid == *pid) {
                         NtResumeProcess(handles[at] as HANDLE);

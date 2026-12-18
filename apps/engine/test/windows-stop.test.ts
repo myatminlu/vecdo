@@ -361,15 +361,22 @@ withHelper(
   },
 )
 
-// PROBE, to be removed: how often a console is missed.
+// PROBE, to be removed: how often a console is missed, and how often the one that started a program sees it end first.
 withHelper(
   'PROBE: every console of a job is asked, many times',
   async () => {
-    const all: string[] = []
-    for (let round = 0; round < 120; round++) all.push((await twoConsoles(round % 2 ? 'child.kill()' : '')).join('+'))
-    const counts = Object.fromEntries([...new Set(all)].map((kind) => [kind, all.filter((one) => one === kind).length]))
-    console.log('PROBE two consoles, 120 times:', JSON.stringify(counts))
-    expect(counts).toEqual({ 'asked-outer+asked-inner': 120 })
+    const result: Record<string, Record<string, number>> = {}
+    for (const probe of ['none', '0', '30', '100']) {
+      process.env.VECDO_STOP_PROBE = probe
+      const all: string[] = []
+      for (let round = 0; round < 60; round++) all.push((await twoConsoles(round % 2 ? 'child.kill()' : '')).join('+'))
+      result[probe] = Object.fromEntries(
+        [...new Set(all)].map((kind) => [kind, all.filter((one) => one === kind).length]),
+      )
+    }
+    delete process.env.VECDO_STOP_PROBE
+    console.log('PROBE two consoles, 60 times each:', JSON.stringify(result))
+    expect(result['30']).toEqual({ 'asked-outer+asked-inner': 60 })
   },
   900_000,
 )
