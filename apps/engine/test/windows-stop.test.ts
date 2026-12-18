@@ -320,10 +320,11 @@ withHelper('nor does it go on when Ctrl+C reaches its console late, after those 
 
 /**
  * A program in a job of the helper that starts another one without a window, so on a console of its own, as an agent's
- * CLI starts its commands. Both note when they get Ctrl+C, and end. Stopped, which of them were asked, and how the
- * helper ended.
+ * CLI starts its commands. Both note when they get Ctrl+C, and end. `first` is what the outer one does when it gets
+ * Ctrl+C, before it ends, and it notes when it sees the inner one end before it was asked itself. Stopped: what of
+ * that is there.
  */
-async function twoConsoles() {
+async function twoConsoles(first = '') {
   const folder = temporaryFolder()
   const inner = [
     "const fs = require('node:fs')",
@@ -331,40 +332,44 @@ async function twoConsoles() {
     "fs.writeFileSync('listens', ''); setInterval(() => {}, 1000)",
   ].join('; ')
   const script = [
-    "const fs = require('node:fs'); const { spawn } = require('node:child_process')",
-    `spawn(process.execPath, ['-e', ${JSON.stringify(inner)}], { stdio: 'ignore', windowsHide: true })`,
-    "process.on('SIGINT', () => { fs.writeFileSync('asked-outer', ''); process.exit() })",
+    "const fs = require('node:fs'); const { spawn } = require('node:child_process'); let asked = false",
+    `const child = spawn(process.execPath, ['-e', ${JSON.stringify(inner)}], { stdio: 'ignore', windowsHide: true })`,
+    "child.on('exit', () => { if (!asked) fs.writeFileSync('went-on', '') })",
+    `process.on('SIGINT', () => { asked = true; fs.writeFileSync('asked-outer', ''); ${first}; process.exit() })`,
     'setInterval(() => {}, 1000)',
   ].join('; ')
-  const { child, said } = inJob([process.execPath, '-e', script], folder)
+  const { child } = inJob([process.execPath, '-e', script], folder)
   await vi.waitFor(() => expect(existsSync(join(folder, 'listens'))).toBe(true), { timeout: 60_000, interval: 50 })
   killTree(child)
   await ended(child)
-  const asked = ['asked-outer', 'asked-inner'].filter((name) => existsSync(join(folder, name)))
-  // What Windows gives a program that ended by Ctrl+C is 0xC000013A.
-  return { asked, helper: `0x${((child.exitCode ?? -1) >>> 0).toString(16)}`, said: said() }
+  return ['asked-outer', 'asked-inner', 'went-on'].filter((name) => existsSync(join(folder, name)))
 }
 
 // An agent's CLI starts its commands without a window, and so each on a console of its own.
 withHelper('every console of a job is asked, also the one of a program that was started without a window', async () => {
-  expect((await twoConsoles()).asked).toEqual(['asked-outer', 'asked-inner'])
+  expect(await twoConsoles()).toEqual(['asked-outer', 'asked-inner'])
 })
 
-// PROBE, to be removed: how often a console is missed, and how the helper ended then.
+// A program that is asked to stop often ends what it started at once, like a CLI that ends its commands, and Windows
+// ends all that a program of Node.js started when that one ends. So a program on a console of its own is asked first,
+// and has ended before the one that started it is asked: its git has taken its lock away by then. Until it is asked
+// itself, the one that started it stands still, so that it does not see its program end and go on with a next step.
+withHelper(
+  'a program on a console of its own is asked before the one that started it, which ends it at once',
+  async () => {
+    expect(await twoConsoles('child.kill()')).toEqual(['asked-outer', 'asked-inner'])
+  },
+)
+
+// PROBE, to be removed: how often a console is missed.
 withHelper(
   'PROBE: every console of a job is asked, many times',
   async () => {
     const all: string[] = []
-    process.env.VECDO_STOP_TRACE = '1'
-    onTestFinished(() => void delete process.env.VECDO_STOP_TRACE)
-    for (let round = 0; round < 120; round++) {
-      const { asked, helper, said } = await twoConsoles()
-      all.push(`${asked.join('+') || 'none'} ${helper}`)
-      if (asked.length < 2 || round === 0) console.log(`PROBE round ${round}: ${asked.join('+')} ${helper}\n${said}`)
-    }
+    for (let round = 0; round < 120; round++) all.push((await twoConsoles(round % 2 ? 'child.kill()' : '')).join('+'))
     const counts = Object.fromEntries([...new Set(all)].map((kind) => [kind, all.filter((one) => one === kind).length]))
-    console.log('PROBE two consoles, 80 times:', JSON.stringify(counts))
-    expect(Object.keys(counts)).toHaveLength(1)
+    console.log('PROBE two consoles, 120 times:', JSON.stringify(counts))
+    expect(counts).toEqual({ 'asked-outer+asked-inner': 120 })
   },
   900_000,
 )
