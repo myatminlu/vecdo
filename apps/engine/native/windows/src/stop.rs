@@ -2,14 +2,18 @@
 //! at once, and a git that is ended at once leaves its `index.lock`, after which nothing can be added, committed or
 //! merged in that repository. What programs of the console do listen to is Ctrl+C, so `vecdo-windows stop <pid>` asks
 //! the helper that runs a job to send that to every console of its job, and the helper ends the job for sure when it
-//! has not ended by itself after `GRACE_MS`.
+//! has not ended by itself after `GRACE_MS`. Tried on Windows 11 (#241): Git for Windows takes its lock away on Ctrl+C,
+//! also in the data guard, and leaves it when it is ended at once.
+//!
+//! Ctrl+C ends a program, not the script that started it: `cmd.exe` goes on with the next line of a batch file, and the
+//! `sh` of Git for Windows does not hear it at all without a terminal. So from the moment it is asked, a job starts no
+//! new program: a stop never makes a script skip a step and go on.
 //!
 //! The helper starts its program with a console of its own, without a window, and nothing leaves a job, so a console
 //! in the job is shared only with the job. A program in the job can still attach itself to a console of another
 //! program, like that of the engine: Ctrl+C is sent only to a console on which every program is of this job.
 
 use std::ffi::OsStr;
-use std::io::Write;
 use std::mem::{size_of, zeroed};
 use std::ptr::{addr_of, null, null_mut};
 use std::time::{Duration, Instant};
@@ -22,8 +26,9 @@ use windows_sys::Win32::System::Console::{
     SetConsoleCtrlHandler,
 };
 use windows_sys::Win32::System::JobObjects::{
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicAccountingInformation,
-    JobObjectBasicProcessIdList, QueryInformationJobObject,
+    JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, INFINITE, OpenEventW,
@@ -88,12 +93,9 @@ pub fn ask(pid: &str) -> ! {
 }
 
 /// Makes Ctrl+C reach what this helper starts. A program inherits whether it ignores Ctrl+C, and the engine may ignore
-/// it, like every program that was started in a process group of its own, as the engine is by `vecdo`.
+/// it, like every program that was started in a process group of its own, as the engine is by `vecdo`: a git under
+/// such an engine left its lock without this (#241).
 pub fn heard_by_programs() {
-    // PROBE: what a git does that inherits the ignoring.
-    if std::env::var_os("VECDO_STOP_KEEP_IGNORE").is_some() {
-        return;
-    }
     unsafe {
         SetConsoleCtrlHandler(None, FALSE);
     }
@@ -159,54 +161,43 @@ unsafe fn on_console() -> Option<Vec<u32>> {
     }
 }
 
-// PROBE: what a stop did, into the file that VECDO_STOP_TRACE names. Goes before this is merged.
-fn trace(line: &str) {
-    if let Some(file) = std::env::var_os("VECDO_STOP_TRACE") {
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
-            let _ = writeln!(file, "{line}");
+/// From now on the job starts no new program: one more than the one that may run is ended by Windows as it starts.
+/// The limits that the job has stay as they are.
+unsafe fn no_new_programs(job: HANDLE) {
+    unsafe {
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
+        let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+        let class = JobObjectExtendedLimitInformation;
+        if QueryInformationJobObject(job, class, &mut limits as *mut _ as *mut _, size, null_mut()) == FALSE {
+            return;
         }
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        SetInformationJobObject(job, class, &limits as *const _ as *const _, size);
     }
 }
 
 /// Sends Ctrl+C to every console of the job, once each, by attaching this helper to it for a moment.
 unsafe fn interrupt(job: HANDLE) {
     unsafe {
-        // This helper is on each console while it sends, and must not end by what it sends.
-        SetConsoleCtrlHandler(None, TRUE);
-        SetConsoleCtrlHandler(Some(stay), TRUE);
-        // PROBE: Ctrl+Break instead, and without looking who is on the console.
-        let event = if std::env::var_os("VECDO_STOP_EVENT").is_some_and(|kind| kind == "break") {
-            CTRL_BREAK_EVENT
-        } else {
-            CTRL_C_EVENT
-        };
-        let unchecked = std::env::var_os("VECDO_STOP_UNCHECKED").is_some();
         let me = GetCurrentProcessId();
         let mut told: Vec<u32> = Vec::new();
-        let first = members(job);
-        trace(&format!("job {first:?}"));
-        for pid in first {
+        for pid in members(job) {
             if told.contains(&pid) {
                 continue;
             }
             // Never the console that this helper started on, which may be that of the engine.
             FreeConsole();
             if AttachConsole(pid) == FALSE {
-                trace(&format!("{pid}: no console, error {}", GetLastError()));
                 continue; // it has none, like a program with windows, or has ended
             }
-            let Some(there) = on_console() else {
-                trace(&format!("{pid}: no list"));
-                continue;
-            };
+            // This helper is on the console while it sends, and must not end by what it sends.
+            SetConsoleCtrlHandler(None, TRUE);
+            let Some(there) = on_console() else { continue };
             // Asked again, for what has started meanwhile.
-            let job_now = members(job);
-            let ours = there.iter().all(|other| *other == me || job_now.contains(other));
-            if ours || unchecked {
-                let sent = GenerateConsoleCtrlEvent(event, 0);
-                trace(&format!("{pid}: sent {sent} to {there:?}"));
-            } else {
-                trace(&format!("{pid}: not ours {there:?} job {job_now:?}"));
+            let ours = members(job);
+            if there.iter().all(|other| *other == me || ours.contains(other)) {
+                GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0);
             }
             told.extend(there);
         }
@@ -215,16 +206,16 @@ unsafe fn interrupt(job: HANDLE) {
 }
 
 /// Asks all of the job to end, and waits until it has, at most `GRACE_MS`. The helper then closes the job, which ends
-/// for sure what still runs.
+/// for sure what still runs, like a program that does not listen.
 pub unsafe fn politely(job: HANDLE) {
     unsafe {
         let asked = Instant::now();
+        no_new_programs(job);
         // On a thread of its own, so that a console that does not answer cannot keep the job from being ended.
         let sent = job as usize;
         std::thread::spawn(move || interrupt(sent as HANDLE));
         while running(job) > 0 && asked.elapsed() < Duration::from_millis(GRACE_MS) {
             Sleep(20);
         }
-        trace(&format!("ended after {} ms, running {}", asked.elapsed().as_millis(), running(job)));
     }
 }
