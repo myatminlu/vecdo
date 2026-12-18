@@ -83,6 +83,7 @@ import {
   titleRequest,
   UNDONE,
   unreadIn,
+  WOKE_ASKED,
   wentOnWithoutYou,
   withoutConversation,
   writtenMeanwhile,
@@ -95,6 +96,7 @@ import { type Dialect, withoutShell } from './shell.ts'
 import type { Skills } from './skills.ts'
 import type { Store, TurnBy } from './store.ts'
 import { Thoughts } from './thoughts.ts'
+import { askedIn } from './wakes.ts'
 import { sealPrivate } from './windows-helper.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
 
@@ -456,7 +458,10 @@ export class Runner {
     const automation = !byUser && task.automationId ? this.#store.findAutomation(task.automationId) : undefined
     const run = automation && this.#store.runOfChat(params.chatId)
     // What Vecdo goes on with after a follow-up, like after a limit, may do no more than the follow-up.
-    const goesOn = by === 'vecdo' || by === 'decider' ? lastTurn && this.#store.followUpOf(lastTurn.id) : undefined
+    // A wake-up is no such going on: it tells of tasks that the user allowed, and takes neither the limits nor the
+    // place of a follow-up that happened to be the last turn there.
+    const goesOn =
+      !woke && (by === 'vecdo' || by === 'decider') ? lastTurn && this.#store.followUpOf(lastTurn.id) : undefined
     const followUp = typeof by === 'object' ? by : goesOn
     const mode = followUp?.onlyReads ? 'report' : run && automation.mode !== 'ask' ? automation.mode : null
     // A run that only reports works in the data guard with its folders closed, also in a project with Full access.
@@ -1805,17 +1810,24 @@ export class Runner {
     return { text, failed: over?.message ?? failed, capped, session: started }
   }
 
-  /** What the user asked for in the task, for a reviewer. */
+  /**
+   * What the user asked for in the task, for a reviewer or the title. Never the words of a wake-up, which Vecdo wrote
+   * and in which tasks are quoted: for such a turn it is what the user wrote before it, and that Vecdo began this one.
+   */
   #asked(turn: Turn): string {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const first = this.#store.listTurns(workspaceId).find(({ chatId }) => chatId === turn.chatId)
-    const texts = [first ?? turn, turn].filter(({ text }) => text && text !== CONTINUE).map(askedAbout)
+    const { turn: own, woke } = askedIn(this.#store, turn)
+    const texts = [first ?? own, own]
+      .flatMap((one) => (one?.text && one.text !== CONTINUE ? [one] : []))
+      .map(askedAbout)
     const added = this.#store
       .readTurn(turn.id)
       .flatMap((event) =>
         event.type === 'message.added' ? [askedAbout({ ...event, about: event.about ?? null })] : [],
       )
-    return withoutSecrets([...new Set([...texts, ...added])].join('\n\nThen the user wrote:\n') || turn.text)
+    const asked = [...new Set([...texts, ...added])].join('\n\nThen the user wrote:\n')
+    return withoutSecrets(woke ? [asked, WOKE_ASKED].filter(Boolean).join('\n\n') : asked || turn.text)
   }
 
   /** Removes the files that a reviewer has made in the folders of the task, although it may only look. */

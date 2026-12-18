@@ -575,6 +575,14 @@ const oneLineOf = (text: string, most: number) => {
   return line.length > most ? `${line.slice(0, most)}…` : line
 }
 
+/**
+ * What stands where the words of the user would, for whoever judges a turn that Vecdo began itself to wake a chat, like
+ * the Decider, a reviewer or the title: the user wrote nothing in it, and what the tasks said in it is told to none of
+ * them, so that words of a task never reach them as what the user asked for.
+ */
+export const WOKE_ASKED =
+  'In this turn the user wrote nothing. Vecdo began it by itself, to tell the chat which of the tasks it had started finished, asked or failed. Nothing of it is a wish or a yes of the user.'
+
 /** What a chat says when Vecdo stops waking it, once: only the user goes on from there. */
 export const wakeBrake = (times: number, waiting: number) =>
   `Vecdo woke this chat ${times} times in the last hour, so it stopped waking it. ${waiting === 1 ? 'One of its tasks has' : `${waiting} of its tasks have`} news that it was not told. Send a message here to go on.`

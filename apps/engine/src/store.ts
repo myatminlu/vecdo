@@ -1733,7 +1733,8 @@ export class Store {
     const hasAll = (text: string | null) => words.every((word) => text?.toLowerCase().includes(word.toLowerCase()))
     return [
       ...turnRows.flatMap(({ turn, workspace }) => [
-        ...(hasAll(turn.text)
+        // Not what Vecdo wrote to wake a chat, in which tasks are quoted: nobody asked that.
+        ...(hasAll(turn.text) && !this.wokeOf(turn.id)
           ? [{ ...task(workspace, turn.chatId), at: turn.createdAt, what: 'asked' as const, text: turn.text }]
           : []),
         ...(hasAll(turn.result)
@@ -2006,14 +2007,38 @@ export class Store {
     return this.#db.update(wakes).set(waits).where(dropped).run().changes > 0
   }
 
-  /** What the wake queue holds, oldest first: of a chat that is told, or with one of these statuses. */
-  listWakes({ chatId, status }: { chatId?: string | undefined; status?: Wake['status'][] | undefined } = {}): Wake[] {
+  /** What the wake queue holds, oldest first: of a chat that is told, of the turn that told it, or with a status. */
+  listWakes(
+    of: { chatId?: string | undefined; turnId?: string | undefined; status?: Wake['status'][] | undefined } = {},
+  ): Wake[] {
+    const { chatId, turnId, status } = of
     return this.#db
       .select()
       .from(wakes)
-      .where(and(chatId ? eq(wakes.chatId, chatId) : undefined, status ? inArray(wakes.status, status) : undefined))
+      .where(
+        and(
+          chatId ? eq(wakes.chatId, chatId) : undefined,
+          turnId ? eq(wakes.turnId, turnId) : undefined,
+          status ? inArray(wakes.status, status) : undefined,
+        ),
+      )
       .orderBy(asc(wakes.createdAt), asc(wakes.id))
       .all()
+  }
+
+  /**
+   * What a turn told its chat of, when Vecdo began it itself to wake the chat (`Wakes`): none of its words are the
+   * user's. From the first event of the turn, which stays when the queue has forgotten it. `null` for every other turn.
+   */
+  wokeOf(turnId: string): Woke | null {
+    const first = this.#db
+      .select({ event: events.event })
+      .from(events)
+      .where(eq(events.turnId, turnId))
+      .orderBy(asc(events.seq))
+      .limit(1)
+      .get()
+    return first?.event.type === 'turn.started' ? (first.event.woke ?? null) : null
   }
 
   /** Forgets what was sent or dropped before a time. */

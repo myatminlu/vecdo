@@ -312,6 +312,8 @@ export async function startEngine(
     retryMs: options.goOnRetryMs,
   })
   // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.
+  // `held` comes only from the options until pausing everything is part of the store: then it is
+  // `(chatId) => store.held(chatId)` here, and `wakes.begin()` where everything is released.
   const wakes = new Wakes({
     store,
     start: (params, woke) => void runner.start(params, 'vecdo', '', [], woke),

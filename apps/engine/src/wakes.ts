@@ -103,6 +103,10 @@ export class Wakes {
     // The engine ended between the start of a turn and the note that it told them.
     const told = waiting.filter(({ turnId }) => turnId !== null && this.#store.findTurn(turnId))
     this.#store.changeWakes(ids(told), { status: 'sent', endedAt: this.#now() })
+    // A wake-up that a shutdown cut off before its agent read it has told nobody, also when Vecdo went on there since.
+    for (const turnId of new Set(this.#store.listWakes({ status: ['sent'] }).map((wake) => wake.turnId))) {
+      if (turnId && this.#store.findTurn(turnId)?.status === 'interrupted') this.#unread(turnId)
+    }
     // A shutdown cut a task off a moment ago, which no event said while anyone listened: its lead is told when Vecdo
     // does not go on with it by itself.
     if (this.#store.getSettings().wakeLeads) {
@@ -130,6 +134,8 @@ export class Wakes {
     if (this.#closed) return
     // The user wrote in a chat that Vecdo had stopped waking: they go on with it, so it is woken again.
     if (isOfUser(event)) this.#release(chatId)
+    // A wake-up that failed before its agent read it has told nobody.
+    if (event.type === 'turn.failed') this.#unread(turnId)
     // A chat that is told may rest now.
     if (isEnd(event)) this.#plan(chatId)
     const what = this.#happened(turnId, event)
@@ -209,11 +215,25 @@ export class Wakes {
 
   /** What waits again after a while, like for the Decider to end its thinking. */
   #later(wakes: Wake[], inMs: number): void {
-    this.#store.changeWakes(ids(wakes), { dueAt: this.#now() + inMs })
+    const at = this.#now() + inMs
+    // Never sooner than it was due: tasks that finished are still gathered for their own time.
+    for (const { id, dueAt } of wakes) if (dueAt < at) this.#store.changeWakes([id], { dueAt: at })
   }
 
   #drop(wakes: Wake[], reason: string): void {
     this.#store.changeWakes(ids(wakes), { status: 'dropped', reason, endedAt: this.#now() })
+  }
+
+  /**
+   * The turn of a wake-up failed or was cut off, like at a limit, before its agent said or did anything: it may never
+   * have read it, and what goes on there later says only "Continue". So what it told waits again, and is told after
+   * the next turn that finishes there, and it does not count as a time the chat was woken. One whose agent worked
+   * has read it, and is not told twice.
+   */
+  #unread(turnId: string): void {
+    const told = this.#store.listWakes({ turnId, status: ['sent'] })
+    if (told.length === 0 || this.#store.readTurn(turnId).some(isOfAgent)) return
+    this.#store.changeWakes(ids(told), { status: 'waiting', turnId: null, endedAt: null, dueAt: this.#now() })
   }
 
   /** The user wrote in the chat: what was held back because it was woken too often waits again. */
@@ -381,6 +401,24 @@ export class Wakes {
 
 type TurnParams = Pick<Turn, 'id' | 'chatId' | 'accountId' | 'model' | 'effort' | 'text'>
 
+/**
+ * Where the words of the user are, for whoever judges a turn, like the Decider, a reviewer or the title: in the turn
+ * itself, or, for a turn that Vecdo began to wake the chat (`woke`), in the last turn of that chat before it which
+ * Vecdo did not begin so. The words of a wake-up are never the user's, and what tasks said in them reaches nobody as
+ * what the user asked for.
+ */
+export function askedIn(
+  store: Pick<Store, 'wokeOf' | 'getChat' | 'listTurns'>,
+  turn: Turn,
+): { turn: Turn | null; woke: boolean } {
+  if (!store.wokeOf(turn.id)) return { turn, woke: false }
+  const { workspaceId } = store.getChat(turn.chatId)
+  const earlier = store
+    .listTurns(workspaceId)
+    .filter(({ chatId, createdAt, id }) => chatId === turn.chatId && createdAt <= turn.createdAt && id !== turn.id)
+  return { turn: earlier.findLast(({ id }) => !store.wokeOf(id)) ?? null, woke: true }
+}
+
 interface Happened {
   kind: string
   /** The same each time the same thing is heard. */
@@ -392,6 +430,10 @@ interface Happened {
 }
 
 const ids = (wakes: Wake[]) => wakes.map(({ id }) => id)
+
+/** Whether an agent said, thought or did this: then it has read what its turn began with. */
+const isOfAgent = ({ type }: ChatEvent['event']) =>
+  type === 'text.delta' || type === 'thinking' || type === 'tool.started' || type === 'skill.used'
 
 const isEnd = ({ type }: ChatEvent['event']) =>
   type === 'turn.finished' || type === 'turn.failed' || type === 'turn.stopped'

@@ -17,6 +17,7 @@ import {
   type Project,
   type Turn,
   type Workspace,
+  wokeLine,
 } from '@vecdo/protocol'
 import { isElsewhere } from './as-agent.ts'
 import type { Attachments } from './attachments.ts'
@@ -520,11 +521,13 @@ export class TaskTools {
     if (tasks.length === 0) return `${project.name} has no tasks yet.`
     const lines = tasks.map(({ workspace, chat }) => {
       const turn = chat.lastTurn
+      const woke = turn && this.#store.wokeOf(turn.id)
       const who = turn ? `, ${this.#accountName(turn.accountId)} ${turn.model}` : ''
       const own = chat.id === caller.turn.chatId ? ' (this task)' : ''
       const parts = [
         `- ${workspace.name}${own} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
-        turn && `  Asked: ${short(turn.text)}`,
+        // What Vecdo wrote to wake a chat is not what was asked there.
+        turn && (woke ? `  ${wokeLine(woke)}` : `  Asked: ${short(turn.text)}`),
         turn?.result && `  Result: ${short(turn.result)}`,
         chat.waitingFor && `  Waits for the user: ${short(chat.waitingFor.title)}`,
       ]
