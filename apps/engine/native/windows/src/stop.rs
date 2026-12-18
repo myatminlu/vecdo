@@ -34,7 +34,9 @@
 //! ends (the job of libuv): asked first, the one that started a git ended it before its console was reached, in 1 to 4
 //! of 100 stops (#242). So what was started has a moment to end, `ROW_MS`, before the one that started it is asked.
 //! That one stands still meanwhile, so that it does not see its program end and go on with a next step, and it runs
-//! again as soon as Ctrl+C is there for it. With one console, as nearly always, nothing waits and nothing stands still.
+//! again when Ctrl+C is there for it (`heard`): let run at once after Ctrl+C was sent, it saw its program end first
+//! in 110 of 120 stops, and after 30 ms in none of 120 (#242). With one console, as nearly always, nothing waits and
+//! nothing stands still.
 //!
 //! The helper starts its program with a console of its own, without a window, and nothing leaves a job, so a console
 //! in the job is shared only with the job. A program in the job can still attach itself to a console of another
@@ -64,6 +66,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
     QueryInformationJobObject, SetInformationJobObject,
 };
+use windows_sys::Win32::System::WindowsProgramming::QueryProcessCycleTime;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, INFINITE, OpenEventW,
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -91,6 +94,9 @@ const GRACE_MS: u64 = 2_000;
 /// `ROWS_MS` at the latest.
 const ROW_MS: u64 = 400;
 const ROWS_MS: u64 = 1_200;
+/// How long a program that stands still has, at least and at most, until Ctrl+C that was sent to it is there (`heard`).
+const HEARD_MS: u64 = 30;
+const HEARD_MOST_MS: u64 = 150;
 /// The most programs of a job, and of a console, that are looked at.
 const MOST: usize = 4_096;
 
@@ -536,6 +542,36 @@ unsafe fn ended_within(job: HANDLE, pids: &[u32], most: Duration) {
     }
 }
 
+/// How long a program has run so far, in cycles of the processor.
+unsafe fn cycles(process: HANDLE) -> Option<u64> {
+    unsafe {
+        let mut cycles = 0u64;
+        (QueryProcessCycleTime(process, &mut cycles) != FALSE).then_some(cycles)
+    }
+}
+
+/// Waits until Ctrl+C is there for programs that stand still, to which it was just sent: Windows tells a program of
+/// Ctrl+C on a thread that it starts in it, a moment after it was sent, and that thread runs also in a program that
+/// stands still. So each of them has run a little since `before`, and no more for a moment. At least `HEARD_MS`, with
+/// which it was there in 240 of 240 stops (#242), and at most `HEARD_MOST_MS`, for a program that ignores Ctrl+C,
+/// in which no such thread starts.
+unsafe fn heard(standing: &[HANDLE], before: &[Option<u64>]) {
+    unsafe {
+        let since = Instant::now();
+        let mut last: Vec<Option<u64>> = before.to_vec();
+        while since.elapsed() < Duration::from_millis(HEARD_MOST_MS) {
+            Sleep(10);
+            let now: Vec<Option<u64>> = standing.iter().map(|process| cycles(*process)).collect();
+            let ran = |at: usize| matches!((before[at], now[at]), (Some(before), Some(now)) if now > before);
+            let all = (0..standing.len()).all(|at| ran(at) && now[at] == last[at]);
+            if all && since.elapsed() >= Duration::from_millis(HEARD_MS) {
+                return;
+            }
+            last = now;
+        }
+    }
+}
+
 /// Sends Ctrl+C to every console of the job, once each, by attaching this helper to it for a moment. The consoles of
 /// the programs that were started last are asked first (`rows`), and have a moment to end before the console of the
 /// program that started them is asked. Until its own console is asked, such a program stands still, so that it does
@@ -571,11 +607,9 @@ unsafe fn interrupt(job: HANDLE, stopping: Stopping) {
             .collect();
         later.sort_by_key(|at| programs[*at].started);
         later.dedup();
-        // PROBE, to be removed: "none" holds nothing, a number waits so many ms after Ctrl+C before a program runs again.
-        let probe = std::env::var("VECDO_STOP_PROBE").unwrap_or_default();
         let mut still: Vec<u32> = Vec::new();
         for at in later {
-            if probe != "none" && NtSuspendProcess(handles[at] as HANDLE) >= 0 {
+            if NtSuspendProcess(handles[at] as HANDLE) >= 0 {
                 still.push(programs[at].pid);
             }
         }
@@ -585,6 +619,15 @@ unsafe fn interrupt(job: HANDLE, stopping: Stopping) {
         for (index, row) in rows.iter().enumerate() {
             for console in row {
                 let on_it = &consoles[*console];
+                // Those of it that stand still, and how long each has run so far.
+                let standing: Vec<HANDLE> = on_it
+                    .iter()
+                    .filter(|pid| still.contains(pid))
+                    .filter_map(|pid| programs.iter().position(|program| program.pid == *pid))
+                    .map(|at| handles[at] as HANDLE)
+                    .collect();
+                let before: Vec<Option<u64>> = standing.iter().map(|process| cycles(*process)).collect();
+                let mut sent = false;
                 // By any program of it that still runs.
                 if let Some(there) = on_it.iter().find_map(|pid| console_of(*pid)) {
                     // A console that was asked already, on which this program was not seen then: a second Ctrl+C
@@ -593,18 +636,16 @@ unsafe fn interrupt(job: HANDLE, stopping: Stopping) {
                     // Never a console with a program that is not of this job, like that of the engine.
                     let ours = members(job);
                     if !again && there.iter().all(|other| *other == me || ours.contains(other)) {
-                        GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0);
+                        sent = GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) != FALSE;
                     }
                     told.extend(there);
                 }
-                // After Ctrl+C was sent, so that it is there when they run again, whether it was sent or not.
-                if on_it.iter().any(|pid| still.contains(pid)) {
-                    Sleep(probe.parse().unwrap_or(0)); // PROBE
+                // They run again when Ctrl+C is there for them, and not before, whether it was sent or not.
+                if sent {
+                    heard(&standing, &before);
                 }
-                for pid in on_it.iter().filter(|pid| still.contains(pid)) {
-                    if let Some(at) = programs.iter().position(|program| program.pid == *pid) {
-                        NtResumeProcess(handles[at] as HANDLE);
-                    }
+                for process in standing {
+                    NtResumeProcess(process);
                 }
                 let waited = |pid: &&u32| !held.contains(pid) && !matches!(kind(**pid), Some(Kind::Console | Kind::Helper));
                 asked.extend(on_it.iter().filter(waited));
