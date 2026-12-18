@@ -641,7 +641,7 @@ unsafe fn interrupt(job: HANDLE, stopping: Stopping) {
                     told.extend(there);
                 }
                 // They run again when Ctrl+C is there for them, and not before, whether it was sent or not.
-                if sent {
+                if sent && !standing.is_empty() {
                     heard(&standing, &before);
                 }
                 for process in standing {
