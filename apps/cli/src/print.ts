@@ -6,6 +6,7 @@ import {
   type Agent,
   type Automation,
   ago,
+  BACKUP_DAYS,
   type BranchList,
   type BranchSyncResult,
   type ChatEvent,
@@ -381,6 +382,13 @@ export function describeTakenOut({ written, removed }: { written: string[]; remo
   return lines.filter(Boolean).join('\n')
 }
 
+/** What Vecdo kept before a command took it away, in one line. The app puts it back: Settings › Storage. */
+export function keptWords(event: { what: string; detail: string; asked: boolean; expiresAt: number }): string {
+  const until = new Date(event.expiresAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  const before = event.asked ? 'Kept before it went' : 'Not asked, because Vecdo kept it first'
+  return `${before}: ${event.what}${event.detail ? ` · ${event.detail}` : ''} · until ${until}. Undo is in the app, in Settings › Storage.`
+}
+
 /** When agents ask the user first, and how long a question waits. For the terminal and the screen. */
 export function describeAsking({ askBefore, answerAfter }: Pick<Settings, 'askBefore' | 'answerAfter'>): string {
   const line = (on: boolean, what: string, key: string) =>
@@ -389,8 +397,11 @@ export function describeAsking({ askBefore, answerAfter }: Pick<Settings, 'askBe
       : `They do not ask before ${what}. ${dim(`Turn it on: vecdo ask ${key} on`)}`
   const minutes = answerAfter === 1 ? '1 minute' : `${answerAfter} minutes`
   return [
-    'Agents always ask before they delete files, data or git history, spend money, read a password from the keychain,',
-    'or use a tool that may change something.',
+    'Agents always ask before they delete files or data, or git history that Vecdo could not keep first, spend money,',
+    'read a password from the keychain, or use a tool that may change something.',
+    askBefore.backedUp
+      ? `They ask before deleting or rewriting git history, also what Vecdo kept first. ${dim('Turn it off: vecdo ask kept off')}`
+      : `They do not ask before deleting or rewriting git history that Vecdo kept and proved first: Undo puts it back for ${BACKUP_DAYS} days. ${dim('Turn it on: vecdo ask kept on')}`,
     line(askBefore.push, 'pushing to other branches, merging or deploying', 'push'),
     line(askBefore.publish, 'publishing', 'publish'),
     line(askBefore.branch, 'pushing their own branch or opening its pull request', 'branch'),
@@ -637,6 +648,9 @@ export class Transcript {
         break
       case 'preference':
         this.#line(dim(`Remembered for all agents: ${event.text}\n`))
+        break
+      case 'backup':
+        this.#line(dim(`${keptWords(event)}\n`))
         break
       case 'followup':
         this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))

@@ -328,7 +328,7 @@ notOnWindowsYet(
     await never(`git -C ${repository} checkout -B feature`, /cannot tell/, 'Change your own checkout of the project?')
     // A tag, and a push with force that is not of the task's own branch.
     await never('git push origin :refs/tags/v1', /cannot tell from the command/)
-    await never('git push --force origin main', /cannot tell from the command/)
+    await never('git push --force origin main', /others work on too/)
     await never('git push --force origin feature', /cannot tell from the command/)
     // A line that does more: what is there when the command runs is open, and the worst part of the line decides.
     await never('git branch -D feature && git push origin main', /does more than this one command/)
@@ -601,7 +601,7 @@ notOnWindowsYet('files are kept only where the engine can tell exactly which, in
   expect(readlinkSync(join(repository, 'link'))).toBe(join(elsewhere, 'mine.txt'))
   // After cd, the path is where the command runs.
   const after = await say(`do cd ${repository} && rm a.log b.log`, PERMISSION.once)
-  expect(after.kept).toEqual([expect.objectContaining({ what: '2 files', detail: '2 files, 2 B' })])
+  expect(after.kept).toEqual([expect.objectContaining({ what: '2 files', detail: 'a.log, b.log' })])
 })
 
 notOnWindowsYet(

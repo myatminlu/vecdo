@@ -343,7 +343,7 @@ test('reviews are on at first, and only a login can review', async () => {
     ...{ cliAutoUpdate: true, cliSetupDone: false },
     ...{ goOnAtReset: true, goOnAfterRestart: true, keepAwake: true, learnPreferences: true },
     ...{ cleanUpFinished: false, skillsOff: [] },
-    ...{ askBefore: { push: true, publish: true, branch: false }, answerAfter: null },
+    ...{ askBefore: { push: true, publish: true, branch: false, backedUp: false }, answerAfter: null },
     ...{ lastUsed: {}, modelOrder: [], menuModels: [], defaults: {}, splitDefaults: {}, decider: DECIDER_DEFAULTS },
   })
   const key = await client.request('account.add', {

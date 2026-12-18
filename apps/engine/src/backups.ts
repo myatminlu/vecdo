@@ -8,7 +8,7 @@ import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { copyTree, digestOf, lookAtTree, NotKept, readTree, sameTree, type TreeEntry, tooBig } from './kept-files.ts'
 import { copyOwn, readOwn, removeTree, writeOwn } from './own-files.ts'
 import { isInside, sshCommand } from './platform.ts'
-import { type Goes, SHARED } from './policy.ts'
+import { type Goes, SHARED, sharedWhy } from './policy.ts'
 import { execFile } from './processes.ts'
 import { backupOf, type KeptRow, type Store } from './store.ts'
 import { bytesInWords } from './trash.ts'
@@ -329,7 +329,10 @@ export class Backups {
     try {
       const prepared = await this.#prepare(goes, taking)
       await this.#fits(prepared.bytes)
-      return { kept: true, text: `${prepared.what}: ${prepared.detail}. Undo puts it back, for ${BACKUP_DAYS} days.` }
+      // The size of files is what the user weighs; of git history it is small and says little.
+      const size = goes.kind === 'files' ? bytesInWords(prepared.bytes) : ''
+      const about = [prepared.detail, size].filter(Boolean).join(', ')
+      return { kept: true, text: `${prepared.what}: ${about}. Undo puts it back, for ${BACKUP_DAYS} days.` }
     } catch (error) {
       return { kept: false, text: `${sentence(whyOf(error))}.` }
     }
@@ -697,7 +700,8 @@ export class Backups {
     return {
       kind: 'files',
       what: tops.length === 1 && only ? `${only.type === 'folder' ? 'Folder' : 'File'} ${basename(only.path)}` : files,
-      detail: tops.length === 1 && only?.type !== 'folder' ? bytesInWords(bytes) : `${files}, ${bytesInWords(bytes)}`,
+      // Without its size, which every backup has beside this (`bytes`): what is in a folder, or the names of several.
+      detail: tops.length > 1 ? namesOf(tops.map(({ path }) => basename(path))) : only?.type === 'folder' ? files : '',
       where: tops.length === 1 && only ? dirname(only.path) : commonFolder(tops.map(({ path }) => path)),
       bytes,
       make: async (_id, folder) => {
@@ -1051,8 +1055,9 @@ export class Backups {
     for (const { sha } of kept) if (await shaOf(folder, sha)) here.push(sha)
     const bytes = here.length > 0 ? await onlyBytes(folder, here, await this.#known(repository, folder)) : 0
     const [one] = kept
+    // What an Undo writes over is not what the folder would push, so it is named by where the server is.
     const taken =
-      !deletes && one && here.length === kept.length
+      !deletes && !ours && one && here.length === kept.length
         ? Number(await git(folder, ['rev-list', '--count', one.sha, '--not', 'HEAD']).catch(() => '0'))
         : null
     const shown = shownAddress(address)
@@ -1062,7 +1067,7 @@ export class Backups {
       what: kept.length === 1 && one ? `Branch ${one.name} on ${remote}` : `${kept.length} branches on ${remote}`,
       detail:
         taken === null
-          ? `as it is on the server now (${kept.map(({ sha }) => sha.slice(0, 7)).join(', ')})`
+          ? `at ${kept.map(({ sha }) => sha.slice(0, 7)).join(', ')} on the server`
           : taken === 0
             ? 'the push takes no commit away'
             : `${plural(taken, 'commit')} that the push takes away`,
@@ -1336,9 +1341,6 @@ const shaOf = (cwd: string, name: string): Promise<string> =>
 /** Main, release and other branches that others work on too: what goes of them is always asked, never kept instead. */
 const isShared = (name: string, { main }: KeptRepository): boolean => SHARED.test(name) || name === main
 
-const sharedWhy = (name: string) =>
-  `the branch ${name} is one that others work on too, like the main branch, and that is always asked`
-
 /** What a branch follows on a server, which goes with it when it is deleted. */
 async function upstreamOf(cwd: string, name: string): Promise<{ remote: string | null; merge: string | null }> {
   const setting = (key: string) => git(cwd, ['config', '--get', `branch.${name}.${key}`]).catch(() => '')
@@ -1417,6 +1419,10 @@ const plural = (count: number, one: string, many = `${one}s`) =>
 const shortened = (text: string) => (text.length > 80 ? `${text.slice(0, 79).trimEnd()}…` : text)
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
+
+/** The first names of a list, and how many more there are. */
+const namesOf = (names: string[]) =>
+  `${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`
 
 /** The first line of what went wrong, without a name or a password that an address in it may have. */
 function firstLine(error: unknown): string {

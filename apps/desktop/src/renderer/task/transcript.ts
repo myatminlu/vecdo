@@ -140,6 +140,17 @@ export type Block =
   | { type: 'followup'; key: string; id: string; title: string; dueAt: number; onlyReads: boolean }
   /** How the user likes to work, as the agent noticed it here. How it stands now is in `preferences`. */
   | { type: 'preference'; key: string; id: string; text: string }
+  /** What Vecdo kept before a command took it away, where it happened. How it stands now is in `backups`. */
+  | {
+      type: 'backup'
+      key: string
+      id: string
+      what: string
+      detail: string
+      bytes: number
+      expiresAt: number
+      asked: boolean
+    }
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /**
    * A merge that the Decider decided, where it began, with how it is now: the engine verifies it, and merges only when
@@ -431,6 +442,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       case 'preference':
       case 'followup':
+      case 'backup':
         blocks.push({ ...event, key })
         break
       case 'artifact':

@@ -449,7 +449,7 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
       'Deploying, publishing and releasing: what leaves this computer for good.',
       'Deleting or changing a database elsewhere, like staging or production.',
       'Pushing to main or other shared branches, and merging, as the switches below say.',
-      'Force pushing, rewriting git history and deleting branches on the server.',
+      'Force pushing, rewriting git history and deleting branches on the server, unless Vecdo kept what goes first and the switch below is off.',
       'In the data guard, changing or deleting your files outside the task, which then runs outside it.',
       'Showing a password, a key or a token, like gh auth token or a file in ~/.ssh.',
       'Spending money, like with an API key or AI credits, and sites in the browser where you are signed in.',
@@ -491,7 +491,7 @@ function RiskGroups() {
       ))}
       <p className={page.note}>
         A project with Full access has no data guard: like in your own terminal, only deleting data, rewriting git
-        history, spending money and showing passwords, keys or tokens are asked.
+        history that Vecdo could not keep first, spending money and showing passwords, keys or tokens are asked.
       </p>
     </>
   )
@@ -562,7 +562,19 @@ export function WhenToAskPage({ state, settings }: { state: EngineState; setting
             }
           />
           <SettingsRow
-            name="Deleting files, data or git history"
+            name="Git history that Vecdo kept first"
+            detail="Deleting or moving a branch, dropping a stash, removing a worktree, a forced push of a task's own branch and deleting a merged branch on the server. Off: Vecdo keeps what goes, checks that it can be put back, and goes on without asking. Undo for 7 days. Never the main branch, release branches or tags."
+            wrap
+            control={
+              <Toggle
+                on={ask.backedUp ?? false}
+                label="Ask before git history that Vecdo kept first goes"
+                onChange={(on) => change({ askBefore: { ...ask, backedUp: on } })}
+              />
+            }
+          />
+          <SettingsRow
+            name="Deleting files or data, and git history that Vecdo could not keep"
             detail="It cannot be undone, so it is always asked. Not a database on this computer: Vecdo tells you what went and how to make it again."
             wrap
             control={<FixedValue>Always on</FixedValue>}

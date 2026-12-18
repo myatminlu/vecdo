@@ -255,7 +255,7 @@ export class Decisions {
     // tell from the command itself exactly what goes (`Concern.goes`): never from what the agent says about it.
     const goes = backups && rest.length === 0 ? first.goes : undefined
     let backup: Decision['backup'] = null
-    if (backups && goes && goes.kind !== 'files' && !this.#store.getSettings().askBefore.backedUp) {
+    if (backups && goes && goes.kind !== 'files' && PASSES_HERE && !this.#store.getSettings().askBefore.backedUp) {
       // Git history that the engine kept and proved before the command runs goes on without a question, with Undo, as
       // the owner decided on 2026-12-19, until the user turns that off in "When to ask". Files stay a question.
       const made = await backups.keep(goes, taking)
@@ -270,7 +270,8 @@ export class Decisions {
       backup = { kept: false, text: `${sentence(made.why)}.` }
     } else if (backups && goes) backup = await backups.look(goes, taking)
     else if (ALWAYS_ASKED.has(first.category)) {
-      backup = { kept: false, text: first.notAlone || first.goes ? NOT_ALONE : NOT_EXACT }
+      const why = first.never ? `${sentence(first.never)}.` : first.notAlone || first.goes ? NOT_ALONE : NOT_EXACT
+      backup = { kept: false, text: why }
     }
     const decision = {
       ...{ category: first.category, title: first.title, detail },
@@ -593,7 +594,7 @@ export class Decisions {
       const everything = {
         label: PERMISSION.everything,
         description:
-          'This and every later tool and command of this task, without asking. What can lose data or rewrite the history of git is still asked, and so are spending money and showing passwords, keys or tokens.',
+          'This and every later tool and command of this task, without asking. What can lose data, or rewrite history of git that Vecdo could not keep first, is still asked, and so are spending money and showing passwords, keys or tokens.',
       }
       options.splice(options.length - 1, 0, everything)
     }
@@ -653,6 +654,13 @@ export class Decisions {
 }
 
 /** Why Vecdo keeps nothing of what a command takes away, in the words of its question. */
+/**
+ * Whether git history that was kept goes on without a question on this system. Not on Windows yet: the tests of the
+ * backups do not run there (`notOnWindowsYet`), and nothing passes on a proof that nobody tried. There it is still
+ * kept first, and asked.
+ */
+const PASSES_HERE = process.platform !== 'win32'
+
 const NOT_EXACT = 'Vecdo cannot tell from the command itself exactly what goes, so it keeps nothing first.'
 const NOT_ALONE =
   'The line does more than this one command, so Vecdo cannot tell what is there when it runs. Alone in its line, Vecdo keeps what it takes away first.'

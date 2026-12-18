@@ -52,6 +52,8 @@ export interface Concern {
   goes?: Goes
   /** It would have said what goes, but its line does more than this one command, so what is there when it runs is open. */
   notAlone?: true
+  /** Why nothing of it is ever kept first, where the command itself says so, like a push over the main branch. */
+  never?: string
 }
 
 /**
@@ -5523,7 +5525,15 @@ const git: Rule = (all, start) => {
       }
       const forced = rest.some((arg) => /^(-f|--force.*|--mirror|\+.+)$/.test(arg))
       // Not the same category, so that a standing permission to push does not cover it.
-      if (forced) return kept(data('Push and overwrite what is on the server?'), pushGone(rest, at, false))
+      if (forced) {
+        const goes = pushGone(rest, at, false)
+        // Said in the question, so that it does not read as if Vecdo could not tell what goes.
+        const shared = goes ? undefined : pushTargets(rest, ownBranch(at))?.find((target) => SHARED.test(target))
+        return {
+          ...kept(data('Push and overwrite what is on the server?'), goes),
+          ...(shared ? { never: sharedWhy(shared) } : {}),
+        }
+      }
       const current = ownBranch(at)
       const targets = pushTargets(rest, current)
       if (current && targets?.every((target) => target === current))
@@ -5765,6 +5775,10 @@ function currentBranch(folder: string): string | null {
   if (!found) return null
   return /^ref: refs\/heads\/(.+)$/m.exec(read('HEAD', found.gitDir) ?? '')?.[1]?.trim() ?? null
 }
+
+/** Why a branch that others work on too is never kept first and passed: it is always asked. */
+export const sharedWhy = (name: string) =>
+  `the branch ${name} is one that others work on too, like the main branch, and that is always asked`
 
 /** Branches that others work on too. A push to them is never only the task's own business. */
 export const SHARED =

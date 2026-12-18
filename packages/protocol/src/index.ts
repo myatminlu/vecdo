@@ -2659,7 +2659,7 @@ export const methods = {
   },
   /**
    * How freely the agents of a project work. `full`: as in the user's own terminal, without the data guard and without
-   * the usual questions, also for its checks; deleting data, rewriting git history and spending money are still asked.
+   * the usual questions, also for its checks; deleting data, rewriting git history that the engine could not keep first and spending money are still asked.
    * Reviewers and the Decider always only look, in the guard. A turn that runs keeps how it started until its next
    * message.
    */

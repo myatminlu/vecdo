@@ -126,7 +126,9 @@ export function DecisionCard({
   // What the agent says the command does comes first; the command opens under it. A sign-in says what it is for.
   const about = permission || look === 'signIn' ? decision.about : null
   const [open, setOpen] = useState(about === null)
-  const consequence = permission ? CONSEQUENCES[decision.category] : undefined
+  // What Vecdo keeps first, Undo puts back: then the card does not say that it cannot.
+  const keptFirst = decision.backup?.kept === true
+  const consequence = permission && !keptFirst ? CONSEQUENCES[decision.category] : undefined
   const note =
     look === 'question'
       ? decision.options.length > 0
@@ -137,7 +139,9 @@ export function DecisionCard({
         : look === 'once'
           ? decision.category === 'guard'
             ? null
-            : 'Asked every time, because it can lose data.'
+            : keptFirst
+              ? 'Asked every time.'
+              : 'Asked every time, because it can lose data.'
           : scope === PERMISSION.always
             ? scopeNote(decision, scope)
             : null
@@ -198,6 +202,13 @@ export function DecisionCard({
       {about && <span className={styles.kind}>{decision.title}</span>}
       <p className={styles.title}>{about ?? decision.title}</p>
       {consequence && <p className={styles.consequence}>{consequence}</p>}
+      {decision.backup && (
+        // Whether Undo will put it back, as the engine found it: it makes and proves the backup itself.
+        <p className={styles.consequence}>
+          <b className={styles.backup}>{decision.backup.kept ? 'Vecdo keeps it first.' : 'No backup.'}</b>{' '}
+          {decision.backup.text}
+        </p>
+      )}
       {decision.also.length > 0 && (
         // One answer for the whole line: the question is about the most severe of what it does.
         <p className={styles.consequence}>Also in this command: {alsoInWords(decision)}</p>
