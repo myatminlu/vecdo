@@ -88,6 +88,10 @@ interface Parts {
   separateAccount(params: Params<'account.separate'>): Promise<Account>
   /** Installs a CLI, or git on Windows, with the installer of its maker (install.ts). */
   install(params: Params<'agent.install'>): Promise<Result<'agent.install'>>
+  /** Takes back an update of a CLI that waits for its agents. */
+  cancelUpdate(params: Params<'agent.cancelUpdate'>): Result<'agent.cancelUpdate'>
+  /** The CLIs on this computer, with what an update of each waits for. */
+  agents(params: Params<'agent.list'>): Promise<Result<'agent.list'>>
   /** Ends the engine, after the answer has gone out. */
   quit(): void
   /** What helps to find out why something does not work, as one text without secrets (diagnostics.ts). */
@@ -318,8 +322,9 @@ class Connection implements Viewer {
       'context.write': (params) => context.write(params),
       'context.memoryDays': ({ projectId }) => context.memoryDays(projectId),
       'context.readMemoryDay': ({ projectId, day }) => context.readMemoryDay(projectId, day),
-      'agent.list': (params) => importer.agents(params),
+      'agent.list': (params) => engine.agents(params),
       'agent.install': (params) => engine.install(params),
+      'agent.cancelUpdate': (params) => engine.cancelUpdate(params),
       'git.find': () => findGit(),
       'import.scan': () => importer.scan(),
       'import.chats': ({ projectId }) => importer.chats(projectId),

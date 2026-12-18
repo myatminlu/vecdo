@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
   type DeciderAgent,
@@ -107,7 +108,12 @@ interface Thinking {
   turnId: string | null
   /** The turn it thinks about, for which what it uses counts. */
   about: string
+  /** Its turn was stopped while it waited to run, so that it never starts. */
+  stopped?: boolean
 }
+
+/** How often it looks whether Vecdo has updated the CLI it waits for. */
+const CLI_READY_MS = 250
 
 /** The whole answer of the agent, in the words it sent. `null` when it failed or took too long. */
 type RunAgent = (input: TurnInput, job: Thinking) => Promise<string | null>
@@ -120,8 +126,8 @@ export class Decider {
   #goOn: (after: Turn, text: string) => void = () => {}
   #tellAgent: (after: Turn, text: string) => void = () => {}
   readonly #thinking = new Map<string, Thinking>()
-  /** Running adapter calls, including council and comparison runs. */
-  readonly #activeRuns = new Set<Thinking>()
+  /** Running adapter calls, including council and comparison runs, each with the kind of agent that it runs. */
+  readonly #activeRuns = new Map<Thinking, Family>()
   /** All it does now, which the engine waits for before it closes the database. */
   readonly #jobs = new Set<Promise<void>>()
   /**
@@ -154,11 +160,16 @@ export class Decider {
   ) {
     this.#store = store
     this.#pictureAt = pictureAt
-    this.#runAgent = (input, job) => {
-      if (input.account.family !== 'echo' && dataDir && cliMaintenance(dataDir, input.account.family)) {
-        return Promise.resolve(null)
+    this.#runAgent = async (input, job) => {
+      const { family } = input.account
+      if (family !== 'echo' && dataDir) {
+        // An update of its CLI that began meanwhile is waited for, like a turn does, instead of leaving the question
+        // to the user because of it.
+        const gone = () => this.#closed || job.stopped === true
+        while (cliMaintenance(dataDir, family) && !gone()) await sleep(CLI_READY_MS)
+        if (gone() || cliMaintenance(dataDir, family)) return null
       }
-      this.#activeRuns.add(job)
+      this.#activeRuns.set(job, family)
       return run(adapters[input.account.family], input, job, (used) =>
         store.recordUsage({
           turnId: job.about,
@@ -172,8 +183,12 @@ export class Decider {
     this.#style = style
   }
 
-  get idle(): boolean {
-    return this.#jobs.size === 0 && this.#thinking.size === 0 && this.#merges.size === 0 && this.#activeRuns.size === 0
+  /**
+   * Whether it runs an agent of this kind now, for an update of that CLI, which waits for it. What it only waits for,
+   * like the CI of GitHub before a merge, runs no CLI and holds no update up.
+   */
+  runs(family: Family): boolean {
+    return [...this.#activeRuns.values()].includes(family)
   }
 
   /** How it answers a question. The decisions own the waiting agents, and they call `answered` back. */
@@ -302,7 +317,11 @@ export class Decider {
 
   /** The turn was stopped, so nobody waits for an answer any more. */
   cancel(turnId: string): void {
-    for (const job of this.#thinking.values()) if (job.turnId === turnId) job.run?.stop()
+    for (const job of this.#thinking.values()) {
+      if (job.turnId !== turnId) continue
+      job.stopped = true
+      job.run?.stop()
+    }
     for (const merge of this.#merges.values())
       if (merge.turnId === turnId) merge.stop.abort('The task was stopped before it was merged.')
   }
@@ -311,7 +330,7 @@ export class Decider {
   async close(): Promise<void> {
     this.#closed = true
     for (const job of this.#thinking.values()) job.run?.stop()
-    for (const job of this.#activeRuns) job.run?.stop()
+    for (const job of this.#activeRuns.keys()) job.run?.stop()
     for (const merge of this.#merges.values()) merge.stop.abort('Vecdo stopped before it merged.')
     await Promise.allSettled([...this.#jobs])
   }
