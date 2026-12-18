@@ -89,8 +89,8 @@ withHelper('a git that is ended at once leaves its lock, and nothing can be adde
   expect(() => git(repo, 'add', '.gitattributes')).toThrow(/index\.lock/)
 })
 
-// git itself ends at once. The sh of Git for Windows and its sleep, which run the filter, do not hear Ctrl+C without a
-// terminal, and end with the job two seconds later.
+// git itself hears Ctrl+C. The sh of Git for Windows and its sleep, which run the filter, do not without a terminal,
+// and are ended at once.
 withHelper('a git that is asked to stop takes its lock away, and the next one adds', async () => {
   const { repo, lock, child, said } = await slowAdd()
   killTree(child)
@@ -202,22 +202,25 @@ withHelper('a batch file that is asked to stop does not go on with its next line
   expect(said).not.toContain('after')
 })
 
-// The sh of Git for Windows does not hear Ctrl+C without a terminal: when its git has ended, it goes on with what
-// comes next. Here an alias of git runs the script, as a hook or a script of a project would.
-withHelper('a script of sh that is asked to stop does not go on, and its git takes its lock away', async () => {
+// The sh of Git for Windows does not hear Ctrl+C without a terminal, and starts a program of Windows so that it does
+// not hear it either: its git stays, and the script would go on with what comes next when the job is ended. So such a
+// shell is ended at once with all under it, as every program was before. Here an alias of git runs the script, as a
+// script of a project would.
+withHelper('a script of sh that is asked to stop does not go on with what comes after its git', async () => {
   const { repo, lock, command } = waitingGit()
   const [program = ''] = command
   const script = 'alias.steps=!git update-index --index-info; echo yes > wrote-itself'
   const { child, said } = inJob([program, '-c', script, 'steps'], repo, 'pipe')
   await vi.waitFor(() => expect(existsSync(lock), said()).toBe(true), { timeout: 60_000, interval: 50 })
   killTree(child)
-  await vi.waitFor(() => expect(existsSync(lock), said()).toBe(false), SOON)
   await ended(child)
   await new Promise((resolve) => setTimeout(resolve, 500))
   expect(existsSync(join(repo, 'wrote-itself')), said()).toBe(false)
+  // What is not solved: a git that sh started cannot be asked, and leaves its lock, as before.
+  expect(existsSync(lock)).toBe(true)
 })
 
-// The command of run_outside_guard runs in PowerShell.
+// The command of run_outside_guard runs in PowerShell, which ends its whole line on Ctrl+C.
 withHelper('a line of PowerShell that is asked to stop does not go on with what comes after its git', async () => {
   const { repo, lock, child, said } = await slowAdd('; Set-Content -Path wrote-itself -Value yes')
   killTree(child)

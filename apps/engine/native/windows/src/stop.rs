@@ -5,34 +5,51 @@
 //! has not ended by itself after `GRACE_MS`. Tried on Windows 11 (#241): Git for Windows takes its lock away on Ctrl+C,
 //! also in the data guard, and leaves it when it is ended at once.
 //!
-//! Ctrl+C ends a program, not the script that started it: `cmd.exe` goes on with the next line of a batch file, and the
-//! `sh` of Git for Windows does not hear it at all without a terminal. So from the moment it is asked, a job starts no
-//! new program: a stop never makes a script skip a step and go on.
+//! Ctrl+C ends a program, not the script that started it, and a stop must never make a script skip a step and go on.
+//! So two things are done before Ctrl+C is sent. The job starts no new program from then on. And the shells that go on
+//! are ended at once, as every program was before, because what a shell does itself needs no new program, like `del`,
+//! `rd` and `move` of `cmd.exe` or writing a file (all tried, #241):
+//! - `cmd.exe` asks "Terminate batch job (Y/N)?", gets no answer and goes on with the next line. What it started hears
+//!   Ctrl+C.
+//! - The shells of Git for Windows, MSYS2 and Cygwin do not hear Ctrl+C without a terminal, and start a program of
+//!   Windows so that it does not hear it either. So everything under such a shell is ended with it: a git that a
+//!   script of `sh` runs still leaves its lock, as before.
+//! - PowerShell ends its whole line, and stays.
+//!
+//! Another program that runs a script and goes on after Ctrl+C still can, with what it does itself, until the job is
+//! ended.
 //!
 //! The helper starts its program with a console of its own, without a window, and nothing leaves a job, so a console
 //! in the job is shared only with the job. A program in the job can still attach itself to a console of another
 //! program, like that of the engine: Ctrl+C is sent only to a console on which every program is of this job.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::mem::{size_of, zeroed};
 use std::ptr::{addr_of, null, null_mut};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, FALSE, FILETIME, GetLastError, HANDLE, TRUE, WAIT_OBJECT_0,
+    CloseHandle, ERROR_ALREADY_EXISTS, FALSE, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE, TRUE,
+    WAIT_OBJECT_0,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Console::{
     AttachConsole, CTRL_BREAK_EVENT, CTRL_C_EVENT, FreeConsole, GenerateConsoleCtrlEvent, GetConsoleProcessList,
     SetConsoleCtrlHandler,
 };
 use windows_sys::Win32::System::JobObjects::{
-    JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, INFINITE, OpenEventW,
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, SetEvent, Sleep, WaitForMultipleObjects,
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, SetEvent, Sleep, TerminateProcess, WaitForMultipleObjects,
 };
 use windows_sys::core::BOOL;
 
@@ -41,6 +58,61 @@ use windows_sys::core::BOOL;
 const GRACE_MS: u64 = 2_000;
 /// The most programs of a job, and of a console, that are looked at.
 const MOST: usize = 4_096;
+
+/// What a program of a job is for a stop, by the name of its file.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    /// `cmd.exe`, which goes on with the next line of a batch file after Ctrl+C. What it started hears Ctrl+C.
+    Cmd,
+    /// A shell of Git for Windows, MSYS2 or Cygwin, which does not hear Ctrl+C without a terminal, and under which
+    /// nothing does.
+    DeafShell,
+    Other,
+}
+
+/// What a program is, by the whole path of its file, whatever its folder and its capitals.
+fn kind_of(path: &str) -> Kind {
+    match path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase().as_str() {
+        "cmd.exe" => Kind::Cmd,
+        "sh.exe" | "bash.exe" | "dash.exe" | "zsh.exe" => Kind::DeafShell,
+        _ => Kind::Other,
+    }
+}
+
+/// A program of a job: its number, the number of the one that started it, when it started, and what it is.
+#[derive(Clone, Copy)]
+struct Program {
+    pid: u32,
+    parent: u32,
+    started: u64,
+    kind: Kind,
+}
+
+/// The numbers of the programs of a job that are ended at once when it is asked to stop: `cmd.exe` itself, and a deaf
+/// shell with all that it started, and that started. A program counts as started by another only when that one is of
+/// the job and older, because Windows gives the number of a program that has ended to a new one.
+fn ended_at_once(programs: &[Program]) -> Vec<u32> {
+    let by_pid: HashMap<u32, &Program> = programs.iter().map(|program| (program.pid, program)).collect();
+    let under_a_deaf_shell = |program: &Program| {
+        let mut at = program;
+        // Never more steps than there are programs, also when the numbers go in a circle.
+        for _ in 0..programs.len() {
+            if at.kind == Kind::DeafShell {
+                return true;
+            }
+            match by_pid.get(&at.parent) {
+                Some(parent) if parent.pid != at.pid && parent.started <= at.started => at = parent,
+                _ => return false,
+            }
+        }
+        false
+    };
+    programs
+        .iter()
+        .filter(|program| program.kind == Kind::Cmd || under_a_deaf_shell(program))
+        .map(|program| program.pid)
+        .collect()
+}
 
 /// When a process started, which tells it from every other one that had or will have its number.
 unsafe fn started(process: HANDLE) -> Option<u64> {
@@ -123,7 +195,7 @@ pub unsafe fn asked_before_end(process: HANDLE, asked: HANDLE) -> bool {
     }
 }
 
-/// How many programs of the job run. None when Windows does not say, so that the job is then ended at once.
+/// How many programs of the job run, 0 when Windows does not say, so that the job is then ended at once.
 unsafe fn running(job: HANDLE) -> u32 {
     unsafe {
         let mut facts: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = zeroed();
@@ -177,6 +249,65 @@ unsafe fn no_new_programs(job: HANDLE) {
     }
 }
 
+/// Every program of this computer with the one that started it, by their numbers.
+unsafe fn parents() -> HashMap<u32, u32> {
+    unsafe {
+        let mut found = HashMap::new();
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return found;
+        }
+        let mut entry: PROCESSENTRY32W = zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snapshot, &mut entry);
+        while more != FALSE {
+            found.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            more = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+        found
+    }
+}
+
+/// Ends the shells of the job at once, and what does not hear Ctrl+C under them (`ended_at_once`), so that no script
+/// goes on when its program has ended by Ctrl+C. Only a program that is in the job now: Windows may have given the
+/// number of one that has ended to another.
+unsafe fn end_shells(job: HANDLE) {
+    unsafe {
+        let parents = parents();
+        let mut open: Vec<(Program, HANDLE)> = Vec::new();
+        for pid in members(job) {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, pid);
+            if process.is_null() {
+                continue;
+            }
+            let mut path = vec![0u16; 32_768];
+            let mut length = path.len() as u32;
+            let mut ours: BOOL = FALSE;
+            let named = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut length);
+            let in_job = IsProcessInJob(process, job, &mut ours) != FALSE && ours != FALSE;
+            match (named != FALSE && in_job, started(process)) {
+                (true, Some(started)) => {
+                    let kind = kind_of(&String::from_utf16_lossy(&path[..length as usize]));
+                    let parent = parents.get(&pid).copied().unwrap_or(0);
+                    open.push((Program { pid, parent, started, kind }, process));
+                }
+                _ => {
+                    CloseHandle(process);
+                }
+            }
+        }
+        let programs: Vec<Program> = open.iter().map(|(program, _)| *program).collect();
+        let doomed = ended_at_once(&programs);
+        for (program, process) in open {
+            if doomed.contains(&program.pid) {
+                TerminateProcess(process, 1);
+            }
+            CloseHandle(process);
+        }
+    }
+}
+
 /// Sends Ctrl+C to every console of the job, once each, by attaching this helper to it for a moment.
 unsafe fn interrupt(job: HANDLE) {
     unsafe {
@@ -214,11 +345,63 @@ pub unsafe fn politely(job: HANDLE) {
     unsafe {
         let asked = Instant::now();
         no_new_programs(job);
+        end_shells(job);
         // On a thread of its own, so that a console that does not answer cannot keep the job from being ended.
         let sent = job as usize;
         std::thread::spawn(move || interrupt(sent as HANDLE));
         while running(job) > 0 && asked.elapsed() < Duration::from_millis(GRACE_MS) {
             Sleep(20);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_is_known_by_the_name_of_its_program() {
+        assert_eq!(kind_of("C:\\Windows\\System32\\cmd.exe"), Kind::Cmd);
+        assert_eq!(kind_of("C:\\WINDOWS\\system32\\CMD.EXE"), Kind::Cmd);
+        assert_eq!(kind_of("C:\\Program Files\\Git\\usr\\bin\\sh.exe"), Kind::DeafShell);
+        assert_eq!(kind_of("C:/Program Files/Git/bin/bash.exe"), Kind::DeafShell);
+        assert_eq!(kind_of("C:\\Program Files\\Git\\mingw64\\bin\\git.exe"), Kind::Other);
+        assert_eq!(kind_of("C:\\Program Files\\PowerShell\\7\\pwsh.exe"), Kind::Other);
+        assert_eq!(kind_of("C:\\tools\\notcmd.exe"), Kind::Other);
+        assert_eq!(kind_of("C:\\tools\\cmd.exe.bak"), Kind::Other);
+    }
+
+    fn program(pid: u32, parent: u32, started: u64, kind: Kind) -> Program {
+        Program { pid, parent, started, kind }
+    }
+
+    #[test]
+    fn cmd_is_ended_alone_and_what_it_started_is_asked() {
+        // cmd.exe runs a batch file with a git in it.
+        let job = [program(10, 1, 100, Kind::Cmd), program(11, 10, 101, Kind::Other)];
+        assert_eq!(ended_at_once(&job), vec![10]);
+    }
+
+    #[test]
+    fn a_deaf_shell_is_ended_with_all_under_it_and_what_started_it_is_asked() {
+        // PowerShell runs a git, whose filter runs in sh, which runs sleep and a git of its own.
+        let job = [
+            program(20, 1, 100, Kind::Other),
+            program(21, 20, 101, Kind::Other),
+            program(22, 21, 102, Kind::DeafShell),
+            program(23, 22, 103, Kind::Other),
+            program(24, 23, 104, Kind::Other),
+        ];
+        assert_eq!(ended_at_once(&job), vec![22, 23, 24]);
+    }
+
+    #[test]
+    fn a_number_that_an_older_shell_had_makes_nothing_its_child() {
+        // The program 31 says that 30 started it, but this 30 is younger: Windows gave the number to a new shell.
+        let job = [program(30, 1, 200, Kind::DeafShell), program(31, 30, 100, Kind::Other)];
+        assert_eq!(ended_at_once(&job), vec![30]);
+        // And numbers that go in a circle end the search.
+        let circle = [program(40, 41, 100, Kind::Other), program(41, 40, 100, Kind::Other)];
+        assert_eq!(ended_at_once(&circle), Vec::<u32>::new());
     }
 }
