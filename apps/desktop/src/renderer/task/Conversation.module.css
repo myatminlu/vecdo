@@ -835,6 +835,43 @@
   padding: 2px 0;
 }
 
+.workingBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* What the agent thinks now: two lines at most, so that the chat does not jump. */
+.thoughtNow {
+  composes: ui soft from "../type.module.css";
+  display: -webkit-box;
+  max-width: 68ch;
+  margin: 0 0 0 5px;
+  padding-left: 12px;
+  border-left: 2px solid var(--line-card);
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  animation: vecdo-fade var(--motion-fast) ease-out;
+}
+
+/* A thought among the steps of an activity */
+.thought {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px 5px 22px;
+}
+
+.thoughtText {
+  composes: meta soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .workingText {
   composes: ui cut from "../type.module.css";
   min-width: 0;

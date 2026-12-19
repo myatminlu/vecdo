@@ -340,9 +340,11 @@ test('reviews are on at first, and only a login can review', async () => {
   const { client, reviewerId } = await setup(worker)
   expect(await client.request('settings.get', {})).toEqual({
     ...{ autoSwitch: false, review: true, reviewer: null, cliPaths: {} },
-    ...{ goOnAtReset: true, goOnAfterRestart: true, keepAwake: true, skillsOff: [] },
+    ...{ cliAutoUpdate: true, cliSetupDone: false },
+    ...{ goOnAtReset: true, goOnAfterRestart: true, keepAwake: true, learnPreferences: true, wakeLeads: true },
+    ...{ cleanUpFinished: false, skillsOff: [] },
     ...{ askBefore: { push: true, publish: true, branch: false }, answerAfter: null },
-    ...{ lastUsed: {}, modelOrder: [], menuModels: [], defaults: {}, decider: DECIDER_DEFAULTS },
+    ...{ lastUsed: {}, modelOrder: [], menuModels: [], defaults: {}, splitDefaults: {}, decider: DECIDER_DEFAULTS },
   })
   const key = await client.request('account.add', {
     ...{ id: randomUUID(), family: 'claude', label: 'Key' },

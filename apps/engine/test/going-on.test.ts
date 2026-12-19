@@ -116,6 +116,18 @@ test('a limit stops a task: it waits, awake, for the reset of the same login, an
   expect(held.size).toBe(0)
 })
 
+test('a task does not wait for an account that the user pauses after its week', async () => {
+  const { client, plan, held, events, say, accountId } = await setup()
+  await client.request('account.pause', { id: accountId, pause: { from: plan.resetsAt ?? 0, until: null } })
+  await say()
+  await vi.waitFor(() => expect(events.at(-1)?.event).toMatchObject({ type: 'notice', needsYou: true }), {
+    timeout: 10_000,
+  })
+  expect(events.at(-1)?.event).toMatchObject({ text: expect.stringContaining('Work is paused when its limit resets') })
+  expect(events.map(typeOf)).not.toContain('turn.waits')
+  expect(held.size).toBe(0)
+})
+
 test('still at the limit when it is due, it waits again; without a time, it asks the CLI again later', async () => {
   const { plan, events, say, started } = await setup()
   plan.resetsAt = null

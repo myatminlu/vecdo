@@ -5,8 +5,8 @@ import iconDisclosure from '../assets/icon-disclosure.svg'
 import iconMore from '../assets/icon-more.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
-import { Button, Icon, projectIcon, Tile } from '../parts/parts.tsx'
-import type { Task } from '../shell/plan.ts'
+import { Button, Dot, Icon, projectIcon, Tile } from '../parts/parts.tsx'
+import { isUnreadChat, type Task } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import { ConnectGit } from './ConnectGit.tsx'
 import styles from './ProjectHome.module.css'
@@ -56,6 +56,7 @@ export function ProjectHome({
   const [menu, setMenu] = useState<{ key: string; rows: MenuRow[] } | null>(null)
   const anchor = useRef<HTMLElement | null>(null)
   const open = (key: string, rows: MenuRow[], at: HTMLElement) => {
+    if (rows.length === 0) return
     anchor.current = at
     setMenu(menu?.key === key ? null : { key, rows })
   }
@@ -110,16 +111,22 @@ export function ProjectHome({
               const turn = task.chat.lastTurn
               const account = turn ? accounts.find(({ id }) => id === turn.accountId) : undefined
               const state = stateOf(task)
+              const unread = isUnreadChat(task.chat, false)
               return (
                 <button
                   key={task.workspace.id}
                   type="button"
-                  className={styles.row}
+                  className={`${styles.row} ${unread ? styles.unreadRow : ''}`}
                   title={task.chat.title}
                   onClick={() => onOpen(task.workspace.id)}
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    open(task.workspace.id, taskActions(task), event.currentTarget)
+                  }}
                 >
                   {account ? <Tile name={account.label} family={account.family} /> : <span className={styles.noTile} />}
                   <span className={styles.what}>{task.chat.title}</span>
+                  {unread && <Dot colour="var(--status-running)" size={7} />}
                   {state.text && <span className={styles[state.tone]}>{state.text}</span>}
                   {/* A copy of a folder has its branch only in Vecdo's own history, which the user never uses. */}
                   {task.workspace.branch && !task.workspace.copy && (

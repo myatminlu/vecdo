@@ -3,7 +3,8 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  width: 680px;
+  width: min(680px, calc(100% - 24px));
+  container-type: inline-size;
   margin: auto;
   /* Centred in the panel, which is 30 px above and below in the design. When the window is lower, it scrolls. */
   padding: 24px 0;
@@ -318,4 +319,36 @@
 .problem {
   composes: meta main from "../type.module.css";
   flex: 1;
+}
+
+@container (max-width: 460px) {
+  .agentContent {
+    gap: 8px;
+    padding-inline: 10px;
+  }
+
+  .withProblem .agentContent {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 50px;
+    padding-block: 8px;
+  }
+
+  .nameLabel {
+    display: none;
+  }
+
+  .accountName {
+    width: min(110px, 32cqi);
+  }
+
+  .askRow,
+  .footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ask {
+    flex: none;
+  }
 }

@@ -22,7 +22,7 @@ import {
 // packages/protocol and packages/client.
 
 export { createTask } from '@vecdo/client'
-export { leftOf, type Start, taskName, usualAccounts } from '@vecdo/protocol'
+export { leftIsKnown, leftOf, type Start, taskName, usualAccounts } from '@vecdo/protocol'
 
 /** What the user calls a task: a workspace with its newest chat. */
 export interface Task {

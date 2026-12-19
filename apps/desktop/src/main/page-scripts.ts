@@ -217,3 +217,173 @@ export function scrollScript(ref: string | null, down: boolean): string {
 export function showsScript(text: string): string {
   return `(document.body?.innerText ?? '').includes(${JSON.stringify(text)})`
 }
+
+const ESCAPE_OVER = 'dialog[open], [role="menu"], [role="dialog"], [role="alertdialog"], [data-dim]'
+
+const escapeHelpers = () => `
+  const OVER = ${JSON.stringify(ESCAPE_OVER)}
+  const styleOf = window.getComputedStyle.bind(window)
+  const queryAll = Document.prototype.querySelectorAll.bind(document)
+  const activeElement = () => {
+    let el = document.activeElement
+    while (el && el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement
+    return el
+  }
+  const parentOf = (el) => {
+    if (el.parentElement) return el.parentElement
+    const root = el.getRootNode?.()
+    return typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot ? root.host : null
+  }
+  const isHidden = (el) => {
+    const selfVis = styleOf(el).visibility
+    if (selfVis === 'hidden' || selfVis === 'collapse') return true
+    for (let cur = el; cur; cur = parentOf(cur)) {
+      if (
+        cur.hasAttribute?.('hidden') ||
+        cur.getAttribute?.('aria-hidden') === 'true' ||
+        cur.hasAttribute?.('inert') ||
+        styleOf(cur).display === 'none'
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+  const hasVisibleOver = () => {
+    for (const el of queryAll(OVER)) {
+      if (!isHidden(el)) return true
+    }
+    return false
+  }
+  const isEditableTarget = (raw) => {
+    const start = raw instanceof Element ? raw : raw instanceof Node ? raw.parentElement : null
+    for (let cur = start; cur; cur = parentOf(cur)) {
+      const tag = cur.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+      if (cur.hasAttribute?.('contenteditable')) {
+        const ce = (cur.getAttribute('contenteditable') || '').toLowerCase()
+        if (ce === 'false') return false
+        if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true
+      }
+      if (cur instanceof HTMLElement && cur.isContentEditable) return true
+    }
+    return false
+  }
+  const isKeptEscape = (e, overAtPress, fieldAtPress, bubbled) =>
+    Boolean(
+      !bubbled.has(e) ||
+        e.defaultPrevented ||
+        e.isComposing ||
+        overAtPress ||
+        fieldAtPress ||
+        isEditableTarget(activeElement()) ||
+        hasVisibleOver(),
+    )
+`
+
+/**
+ * Watches Escape inside an isolated world of BrowserTool's main frame so Vecdo only takes trusted non-repeat Escape
+ * unused by editable fields, visible modals, or page scripts (including dynamically added window listeners).
+ */
+export function escapeWatchScript(options?: { requireTrusted?: boolean }): string {
+  const requireTrusted = options?.requireTrusted ?? true
+  return `(() => {
+  const sym = Symbol.for('vecdo.escape')
+  if (globalThis[sym]) return
+  ${escapeHelpers()}
+  const requireTrusted = ${JSON.stringify(requireTrusted)}
+  const schedule = window.setTimeout.bind(window)
+  const bubbled = new WeakSet()
+  const s = (globalThis[sym] = { seq: 0, read: 0, keep: false, waiters: [], stop: () => {} })
+  const onBubble = (e) => {
+    if (e.key === 'Escape') bubbled.add(e)
+  }
+  const onKeyDown = (e) => {
+    if ((requireTrusted && !e.isTrusted) || e.repeat) return
+    if (e.key !== 'Escape' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+    const raw = e.composedPath?.()[0] ?? e.target
+    const overAtPress = hasVisibleOver()
+    const fieldAtPress = isEditableTarget(raw)
+    schedule(() => {
+      s.keep = isKeptEscape(e, overAtPress, fieldAtPress, bubbled)
+      s.seq += 1
+      for (const done of s.waiters.splice(0)) done()
+    }, 0)
+  }
+  s.stop = () => {
+    window.removeEventListener('keydown', onKeyDown, true)
+    window.removeEventListener('keydown', onBubble)
+    delete globalThis[sym]
+  }
+  window.addEventListener('keydown', onKeyDown, true)
+  window.addEventListener('keydown', onBubble)
+})()`
+}
+
+/** Reports whether the page's current Escape press was kept by an input, visible modal or page listener. */
+export function escapeCheckScript(): string {
+  return `(() => {
+  ${escapeHelpers()}
+  const sym = Symbol.for('vecdo.escape')
+  const s = globalThis[sym]
+  const readResult = () => {
+    if (s && s.seq > s.read) {
+      s.read = s.seq
+      return s.keep
+    }
+    return Boolean(isEditableTarget(activeElement()) || hasVisibleOver())
+  }
+  if (!s || s.seq > s.read) return Promise.resolve(readResult())
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      const index = s.waiters.indexOf(finish)
+      if (index !== -1) s.waiters.splice(index, 1)
+      resolve(readResult())
+    }
+    const timer = setTimeout(finish, 150)
+    s.waiters.push(finish)
+  })
+})()`
+}
+
+/**
+ * Self-contained Escape monitor injected at the start of embedded HTML artifacts (`vecdo-page://`). Keeps zero mutable
+ * state on `window`/`globalThis` and notifies the parent window only when a plain Escape goes unused.
+ */
+export function artifactEscapeScript(token: string, options?: { requireTrusted?: boolean }): string {
+  const requireTrusted = options?.requireTrusted ?? true
+  return `(() => {
+  ${escapeHelpers()}
+  const token = ${JSON.stringify(token)}
+  const requireTrusted = ${JSON.stringify(requireTrusted)}
+  const addEvent = window.addEventListener.bind(window)
+  const removeEvent = window.removeEventListener.bind(window)
+  const post = window.parent.postMessage.bind(window.parent)
+  const schedule = window.setTimeout.bind(window)
+  const bubbled = new WeakSet()
+  const onBubble = (e) => {
+    if (e.key === 'Escape') bubbled.add(e)
+  }
+  const onKeyDown = (e) => {
+    if ((requireTrusted && !e.isTrusted) || e.repeat) return
+    if (e.key !== 'Escape' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+    const raw = e.composedPath?.()[0] ?? e.target
+    const overAtPress = hasVisibleOver()
+    const fieldAtPress = isEditableTarget(raw)
+    schedule(() => {
+      const kept = isKeptEscape(e, overAtPress, fieldAtPress, bubbled)
+      if (!kept) post({ type: 'vecdo:page-escape', token }, '*')
+    }, 0)
+  }
+  addEvent('keydown', onKeyDown, true)
+  addEvent('keydown', onBubble)
+  return () => {
+    removeEvent('keydown', onKeyDown, true)
+    removeEvent('keydown', onBubble)
+  }
+})()`
+}

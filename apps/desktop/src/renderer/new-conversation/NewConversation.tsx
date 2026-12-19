@@ -1,4 +1,4 @@
-import { createTask } from '@vecdo/client'
+import { createTask, taskTitle } from '@vecdo/client'
 import { type Account, ago, EFFORT_NAMES, type GithubRepo, type Project, type ProjectBranch } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
@@ -14,9 +14,9 @@ import iconRepository from '../assets/icon-repository.svg'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
 import { outgoing } from '../composer/chips.ts'
-import { type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
+import { activeChoice, pickedOf, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
-import { useDraft } from '../composer/drafts.ts'
+import { useDraft, useDraftPick } from '../composer/drafts.ts'
 import { useMentions } from '../composer/useMentions.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
@@ -25,6 +25,7 @@ import { CleanUp } from '../shell/CleanUp.tsx'
 import { CloneDialog } from '../shell/CloneDialog.tsx'
 import { recentProjects, repositoryName } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import type { PendingTask } from '../task/StartingTaskView.tsx'
 import { thisComputer } from '../where.ts'
 import styles from './NewConversation.module.css'
 import {
@@ -64,8 +65,14 @@ export function NewConversation({
   data,
   projectId,
   inTab = false,
+  storageKey = 'new',
+  fromDraftId = null,
+  initialPlace,
+  initialAlso,
+  onStart,
   onOpen,
   onAddAccount,
+  onOpenAccounts,
   onCommand,
 }: {
   state: EngineState
@@ -73,19 +80,25 @@ export function NewConversation({
   /** The project of the "+" that opened the screen, else the one used last. */
   projectId: string | null
   inTab?: boolean
+  storageKey?: string
+  fromDraftId?: string | null
+  initialPlace?: Place
+  initialAlso?: readonly string[]
+  onStart?: (pending: PendingTask) => void
   onOpen: (workspaceId: string) => void
   onAddAccount: () => void
+  onOpenAccounts: () => void
   /** What the composer does itself, like "/mcp". */
   onCommand: (command: Command) => void
 }) {
   const { client } = state
   const [chosen, setChosen] = useState(projectId)
-  const [place, setPlace] = useState<Place>(FROM_CURRENT)
+  const [place, setPlace] = useState<Place>(initialPlace ?? FROM_CURRENT)
   // What is typed and not sent yet stays: on this screen, and in a new tab of each project.
-  const [text, setText] = useDraft(inTab ? `new:${projectId ?? 'none'}` : 'new')
+  const [text, setText] = useDraft(storageKey)
   const [menu, setMenu] = useState<'folders' | 'branches' | 'also' | null>(null)
   /** The other repositories of the project that the task may change too. */
-  const [also, setAlso] = useState<readonly string[]>([])
+  const [also, setAlso] = useState<readonly string[]>(initialAlso ?? [])
   const [branches, setBranches] = useState<ProjectBranch[] | null>(null)
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -108,13 +121,34 @@ export function NewConversation({
   const [cloningNow, setCloningNow] = useState<string[]>([])
   const [bounces, setBounces] = useState(0)
   const ids = useRef<Ids | null>(null)
+  const sendingRef = useRef(false)
+  /**
+   * The words just handed over to start a task. A second press before the screen changes, like Enter and a click
+   * together, still sees them and would start the same task twice with new ids; it starts nothing until other words
+   * are written.
+   */
+  const handedOff = useRef<string | null>(null)
   const folderButton = useRef<HTMLButtonElement>(null)
   const branchButton = useRef<HTMLButtonElement>(null)
   const alsoButton = useRef<HTMLButtonElement>(null)
 
   useEffect(() => setChosen(projectId), [projectId])
+  useEffect(() => {
+    if (text.trim()) handedOff.current = null
+  }, [text])
   const project = defaultProject(data.projects, chosen)
   const mentions = useMentions(client, project?.id ?? null, null, data.settings?.skillsOff)
+
+  // Warm origin ref in the background while the user writes so Send can create the worktree without waiting on fetch.
+  const prefetchFrom = project?.git && place.kind === 'from' ? place.branch : undefined
+  useEffect(() => {
+    if (!project?.id || prefetchFrom === undefined) return
+    const warm = () =>
+      void client.request('project.prefetch', { projectId: project.id, from: prefetchFrom }).catch(() => {})
+    warm()
+    window.addEventListener('focus', warm)
+    return () => window.removeEventListener('focus', warm)
+  }, [client, project?.id, prefetchFrom])
 
   // Another folder, branch or repository to change is another task.
   // biome-ignore lint/correctness/useExhaustiveDependencies: these are what make it another task
@@ -123,8 +157,8 @@ export function NewConversation({
   }, [project?.id, place, also])
 
   // What the user picked in the menu of the composer, else what a new task starts with.
-  const [picked, setPicked] = useState<Picked | null>(null)
-  const choice = resolvePicked(picked, data.accounts) ?? startChoice(data.accounts, data.settings)
+  const [picked, setPicked] = useDraftPick(storageKey)
+  const choice = activeChoice(picked, data.accounts, () => startChoice(data.accounts, data.settings))
   const account = choice?.account ?? null
   const left = choice ? usageLeft(choice.account, choice.model) : null
 
@@ -220,7 +254,7 @@ export function NewConversation({
   const send = async (other?: Account) => {
     const message = outgoing(text)
     const { words } = message
-    if (!words || sending) return
+    if (!words || sending || sendingRef.current || handedOff.current === text) return
     const command = ownCommand(words)
     if (command) {
       setText('')
@@ -228,7 +262,15 @@ export function NewConversation({
     }
     if (!project) return setProblem('Choose a folder for the task first.')
     const sendWith = other && choice ? { ...choice, account: other } : choice
-    if (!sendWith) return setProblem('Sign in to an account first.')
+    if (!sendWith) {
+      return setProblem(
+        picked
+          ? 'The chosen account or model is no longer available. Choose another account or model.'
+          : data.accounts.some((account) => account.info?.signedIn)
+            ? 'No connected account has an available model. Check Accounts.'
+            : 'Connect an account to send a message.',
+      )
+    }
     if (!other && left !== null && left <= 0) return setBounces(bounces + 1)
     if (other) setPicked(pickedOf(sendWith))
     const these = ids.current ?? {
@@ -237,10 +279,34 @@ export function NewConversation({
       turnId: crypto.randomUUID(),
     }
     ids.current = these
+    const repositories = alsoChosen(also, project)
+    if (onStart) {
+      handedOff.current = text
+      ids.current = null
+      setPicked(null)
+      setText('')
+      onStart({
+        ...these,
+        projectId: project.id,
+        title: taskTitle(words),
+        fromDraftId,
+        storageKey,
+        rawText: text,
+        outgoing: message,
+        place,
+        repositories,
+        choice: sendWith,
+        createdAt: Date.now(),
+        stage: 'creating',
+        error: null,
+        createdChatId: null,
+      })
+      return
+    }
+    sendingRef.current = true
     setSending(true)
     setProblem(null)
     try {
-      const repositories = alsoChosen(also, project)
       const { chat, workspace } = await createTask(client, project, words, {
         ...placeParams(place),
         repositories,
@@ -253,11 +319,13 @@ export function NewConversation({
         ...(message.chips.length > 0 ? { chips: message.chips } : {}),
       })
       ids.current = null
+      setPicked(null)
       setText('')
       onOpen(workspace.id)
     } catch (error) {
       setProblem(messageOf(error))
     } finally {
+      sendingRef.current = false
       setSending(false)
     }
   }
@@ -446,10 +514,12 @@ export function NewConversation({
       placeholder={project?.computer ? 'Ask anything, also about this computer' : 'Describe a task'}
       mentions={mentions}
       account={account}
+      onOpenAccounts={onOpenAccounts}
       model={account && choice ? modelName(account, choice.model) : null}
       effort={choice?.effort ? EFFORT_NAMES[choice.effort] : null}
       left={left}
       low={choice ? isLow(choice.account, choice.model) : false}
+      sending={sending}
       onSend={() => void send()}
       chips={chips}
       bounces={bounces}
@@ -470,7 +540,10 @@ export function NewConversation({
               accounts: data.accounts,
               settings: data.settings,
               choice,
-              onChoose: (next) => setPicked(pickedOf(next)),
+              onChoose: (next) => {
+                setPicked(pickedOf(next))
+                setProblem(null)
+              },
               onAddAccount,
               onOrder: (order, chosen) =>
                 void client

@@ -176,7 +176,7 @@ test('an open card has the arrow that folds it, and what it asks shows', () => {
   expect(html).toContain('aria-expanded="true"')
   expect(html).not.toContain('hidden=""')
   expect(html).not.toContain('>Show<')
-  expect(html).toContain('Pick one or more.')
+  expect(html).toContain('Pick one or more, then Send.')
 })
 
 test('a folded card is one line with the question, and keeps its answers and its field hidden in the page', () => {

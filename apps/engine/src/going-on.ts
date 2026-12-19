@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { type Account, type ChatEvent, CONTINUE, type Params, percentLeft, type Turn } from '@vecdo/protocol'
+import { type Account, type ChatEvent, CONTINUE, isPaused, type Params, percentLeft, type Turn } from '@vecdo/protocol'
 import { systemProgram, windowsPowerShell } from './platform.ts'
 import { type ChildProcess, spawn } from './processes.ts'
 import type { Store } from './store.ts'
@@ -37,6 +37,8 @@ export class GoingOn {
   readonly #retryMs: number
   /** The plans to go on, by chat. */
   readonly #timers = new Map<string, NodeJS.Timeout>()
+  /** The chats that a limit stopped a moment ago, while it finds out whether and when it goes on with them. */
+  readonly #finding = new Set<string>()
   #closed = false
 
   constructor(parts: {
@@ -77,8 +79,21 @@ export class GoingOn {
     }
     if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped')
       this.#awake.release(turnId)
-    if (event.type === 'turn.failed' && event.reason === 'limit')
-      void this.#limited(turnId).catch((error) => console.error(`Turn ${turnId} cannot wait for its limit`, error))
+    if (event.type === 'turn.failed' && event.reason === 'limit') {
+      this.#finding.add(chatId)
+      void this.#limited(turnId)
+        .catch((error) => console.error(`Turn ${turnId} cannot wait for its limit`, error))
+        .finally(() => this.#finding.delete(chatId))
+    }
+  }
+
+  /**
+   * Whether it goes on with a chat by itself, for whoever would tell someone that the chat waits (`wakes.ts`): it has
+   * planned to, it still finds out, or it does not.
+   */
+  goesOn(chatId: string): 'yes' | 'finding' | 'no' {
+    if (this.#finding.has(chatId)) return 'finding'
+    return this.#timers.has(chatId) ? 'yes' : 'no'
   }
 
   /** The settings have changed: a plan whose switch is off now ends when it is due, and the computer may sleep again. */
@@ -102,6 +117,12 @@ export class GoingOn {
     const checked = await this.#check(account.id).catch(() => account)
     if (this.#closed || this.#store.getChat(turn.chatId).lastTurn?.id !== turn.id) return
     const until = resetOf(checked, turn.model)
+    // A task never goes on with an account that the user has paused by then, so it does not wait for it either.
+    if (isPaused(checked, until ?? Date.now())) {
+      const text = `${checked.label} is paused when its limit resets, so the task waits for you. Choose another account to go on.`
+      this.#waitsForYou(turn, text)
+      return
+    }
     this.#store.append(turn, { type: 'turn.waits', accountId: account.id, until })
     this.#plan(turn, until)
   }

@@ -120,14 +120,17 @@
   background: var(--bg-control);
 }
 
-/* The part between the main menu and the footer scrolls when the projects do not fit. */
+/*
+ * Only the list of projects scrolls when it does not fit. The Decision Box and the heading of the projects stay above
+ * it, as the owner asked on 2026-12-16, so that both are always in reach.
+ */
 .scroll {
   composes: scrollFade from "../fade.module.css";
-  --fade-size: 72px;
+  --fade-size: 40px;
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: none;
@@ -142,6 +145,18 @@
   padding: 6px 4px;
   border-radius: 12px;
   background: var(--bg-raised);
+}
+
+/* Its questions scroll inside it when there are many, so that the projects keep room below it. */
+.boxList {
+  composes: scrollFade from "../fade.module.css";
+  --fade-size: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(34vh, 232px);
+  overflow-y: auto;
+  scrollbar-width: none;
 }
 
 .boxHeader {
@@ -225,15 +240,17 @@
   color: var(--status-waiting);
 }
 
-/* Projects */
+/* Projects: the heading stays, the list under it scrolls. */
 .projects {
-  flex: none;
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-height: 0;
 }
 
 .projectsHeader {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -521,6 +538,106 @@
   color: var(--text-main);
 }
 
+/* Unread completed task: bold bright title, subtle calm check on already-read finished ones, blue 7px dot beside time. */
+.unreadTask .taskTitle {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.unreadTask .time {
+  color: var(--text-soft);
+  font-weight: 500;
+}
+
+.readDone > :first-child {
+  opacity: 0.56;
+}
+
+.unreadDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-running);
+}
+
+/* Collapsed project unread count pill. */
+.projectUnread {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-running) 14%, transparent);
+  color: var(--status-running);
+  font: 600 11px / 17px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.projectUnreadDot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* Header Unread filter pill and active filter action bar. */
+.sidebar .unreadFilter {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--status-running) 35%, var(--line-card));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-running) 12%, transparent);
+  color: var(--status-running);
+  font: 600 11px / 16px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar .unreadFilter:hover {
+  background: color-mix(in srgb, var(--status-running) 20%, transparent);
+}
+
+.sidebar .unreadFilterOn,
+.sidebar .unreadFilterOn:hover {
+  border-color: var(--status-running);
+  background: var(--status-running);
+  color: var(--action-text);
+}
+
+.unreadFilterDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.unreadBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 4px 10px;
+}
+
+.sidebar .unreadAction {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--text-quiet);
+  font: 500 11px / 16px var(--font-ui);
+}
+
+.sidebar .unreadAction:hover {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
 .running {
   composes: meta from "../type.module.css";
   flex: none;
@@ -532,6 +649,26 @@
 }
 
 /* Footer */
+/* The finished tasks that can be cleaned up: a quiet row above Settings, not a card, as nothing is wrong. */
+.cleanUp {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+}
+
+.cleanUp:hover {
+  background: var(--bg-hover);
+}
+
+.cleanUpWord {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+}
+
 .footer {
   flex: none;
   display: flex;

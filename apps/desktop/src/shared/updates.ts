@@ -95,6 +95,14 @@ export function feedOf({
 /** How often Vecdo looks for a new version by itself, after it looked when it started. */
 export const CHECK_EVERY_MS = 4 * 60 * 60 * 1000
 
+/** How far the download of a new version is, in bytes. All of it there, it is still checked and unpacked. */
+export interface DownloadProgress {
+  /** The version it downloads, `null` when the updater does not name it. */
+  version: string | null
+  received: number
+  total: number
+}
+
 /** Where the app is with new versions of itself. */
 export type UpdateState =
   /** It cannot update itself: built on this computer, or on a system that has no updates yet. */
@@ -103,7 +111,8 @@ export type UpdateState =
   | { kind: 'elsewhere' }
   | { kind: 'idle' }
   | { kind: 'checking' }
-  | { kind: 'downloading' }
+  /** `progress`: how far it is, once something came. */
+  | { kind: 'downloading'; progress?: DownloadProgress }
   /** Downloaded and checked: it installs when the app restarts. */
   | { kind: 'ready'; version: string }
   | { kind: 'failed'; message: string }
@@ -131,6 +140,22 @@ export type RestartWhen = 'ask' | 'now' | 'idle'
 
 /** The version in the name of a release, like "Vecdo 0.2.0", which Squirrel.Mac gives when the update is ready. */
 export const versionInName = (name: string) => name.match(/\d+\.\d+\.\d+/)?.[0] ?? null
+
+/** What version a release feed offers, from Squirrel.Mac JSON or electron-updater `latest.yml`. */
+export function versionInFeed(body: string, platform: 'darwin' | 'win32'): string | null {
+  if (platform === 'darwin') {
+    try {
+      const parsed = JSON.parse(body) as { currentRelease?: unknown }
+      return typeof parsed?.currentRelease === 'string' && isReleaseVersion(parsed.currentRelease)
+        ? parsed.currentRelease
+        : null
+    } catch {
+      return null
+    }
+  }
+  const match = /^version:\s*['"]?(\d+\.\d+\.\d+)['"]?\s*$/m.exec(body)
+  return match?.[1] && isReleaseVersion(match[1]) ? match[1] : null
+}
 
 /** Whether `version` comes after `than`, number by number, like 0.10.0 after 0.9.0. */
 export function isNewer(version: string, than: string): boolean {

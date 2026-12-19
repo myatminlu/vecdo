@@ -41,9 +41,9 @@ const NEVER_READ: [&str; 7] =
 
 /// PROCESS_BASIC_INFORMATION, of which only the address of the PEB is read.
 #[repr(C)]
-struct BasicInformation {
+pub(crate) struct BasicInformation {
     exit_status: i32,
-    peb: usize,
+    pub(crate) peb: usize,
     affinity_mask: usize,
     base_priority: i32,
     unique_process_id: usize,

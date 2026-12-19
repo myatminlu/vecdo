@@ -58,8 +58,10 @@
 /* Menu / Section heading */
 .heading {
   composes: meta quiet from "../type.module.css";
-  height: 30px;
+  /* A long one, like the name of a file, takes the lines it needs and never lies over the rows under it. */
+  min-height: 30px;
   padding: 8px 10px 4px;
+  overflow-wrap: anywhere;
 }
 
 /* What a part says while it has no rows. Not in the design, which always has rows. */

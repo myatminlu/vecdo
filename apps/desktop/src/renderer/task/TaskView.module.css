@@ -256,3 +256,28 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+/* Error recovery card under the optimistic starting chat when workspace creation or start fails. */
+.startingError {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--status-danger);
+  border-radius: 14px;
+  background: var(--bg-raised);
+}
+
+.startingErrorText {
+  composes: ui from "../type.module.css";
+  margin: 0;
+  color: var(--status-danger);
+  overflow-wrap: anywhere;
+}
+
+.startingActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}

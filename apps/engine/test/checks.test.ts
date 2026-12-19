@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
+import { type ChatEvent, type TurnEvent, withNote } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -202,12 +202,12 @@ notOnWindowsYet('the gate stops code with a planted bug, and the agent fixes it 
   expect(textOf(events)).toBe('wrote code.txtwrote code.txt')
 })
 
-test('after three tries the user decides, also in their own words', async () => {
+test('after three tries the user decides, also in their own words and with a note on a choice', async () => {
   const { client, project, told, events, start } = await setup(() => ({ 'code.txt': 'still a bug' }))
   await client.request('checks.set', { projectId: project.id, checks: [{ name: 'test', command: NO_BUGS }] })
   await start()
   const answer = async (words: string) => {
-    // Seven runs of a check come first, which takes a while on a slow computer.
+    // Ten runs of a check come first, which takes a while on a slow computer.
     const asked = await vi.waitFor(
       async () => {
         const [decision] = await client.request('decision.list', { status: 'waiting' })
@@ -221,13 +221,17 @@ test('after three tries the user decides, also in their own words', async () => 
     await client.request('decision.answer', { id: asked.id, answer: words })
   }
   await answer('Try a smaller change')
-  await answer(CHECKS_STOP)
+  await answer(withNote(CHECKS_AGAIN, 'Only the first line'))
+  // A stop with a reason is still a stop: it goes on with nothing.
+  await answer(withNote(CHECKS_STOP, 'I look at it myself'))
   await ended(events)
   expect(events.at(-1)?.event).toEqual({ type: 'turn.failed', reason: 'checks', message: 'These checks fail: test' })
-  expect(kinds(events).filter((kind) => kind === 'test failed')).toHaveLength(7) // the first and after each fix
-  expect(told).toHaveLength(7)
+  expect(kinds(events).filter((kind) => kind === 'test failed')).toHaveLength(10) // the first and after each fix
+  expect(told).toHaveLength(10)
   expect(told[4]?.text).toContain('The user says: Try a smaller change')
   expect(told[5]?.text).not.toContain('The user says')
+  expect(told[7]?.text).toContain('The user says: Only the first line')
+  expect(told[7]?.text).not.toContain(CHECKS_AGAIN)
 })
 
 test('nothing is checked when nothing has changed, or when the user has turned the checks off', async () => {

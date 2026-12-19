@@ -1,5 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
@@ -78,12 +88,37 @@ export const BUILT = [
   'dist',
   'build',
 ]
+/**
+ * What git ignores in a folder besides `BUILT` and nobody misses: tools make it again, or it is Vecdo's own, like the
+ * notes in .context, which it writes from its database.
+ */
+const MADE_AGAIN = new Set([
+  ...BUILT,
+  ...LEFT_OUT.map((folder) => folder.replace(/\/$/, '')),
+  ...[
+    '.context',
+    '.DS_Store',
+    'Thumbs.db',
+    'next-env.d.ts',
+    'expo-env.d.ts',
+    '.react-router',
+    '.vite',
+    '.parcel-cache',
+  ],
+  ...['coverage', 'test-results', 'playwright-report', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.eslintcache'],
+])
+/** A file that a task has like the folder of its project is compared up to this size. A larger one counts as its own. */
+const COMPARED_BYTES = 1024 * 1024
 /** The temporary files that pnpm makes and removes in the folder it runs in, a few folders deep. */
 const PNPM_TEMPORARY = ['_tmp_*', '*/_tmp_*', '*/*/_tmp_*', '*/*/*/_tmp_*']
 /** How often the branch that tasks merge into is fetched, at most, so that the changes of a task leave out what is merged. */
 const FETCH_EVERY_MS = 2 * 60_000
 /** How long a new task waits for the server for the newest commit of its branch, before it starts from what is here. */
 const START_FETCH_MS = 10_000
+/** A background prefetch of a branch stays fresh this long for the next `workspace.create` before it is consumed. */
+const PREFETCH_FRESH_MS = 15_000
+/** Minimum gap between repeated explicit prefetches of the same branch (e.g. mount + immediate window focus). */
+const PREFETCH_COOLDOWN_MS = 1_500
 /** Git talks to a server without asking for anything, so that it never waits for a password or a host key. */
 const serverEnv = () => ({ GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand() })
 /** How long a fetch of all branches may take, like the first one of a large repository over a slow connection. */
@@ -233,6 +268,15 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
 }
 
 /**
+ * `git status --porcelain` of a folder, without the lock that git takes to write down what it found while it looked: the
+ * agent's or the user's own git may need the index at that moment, and would stop with "index.lock: File exists", and an
+ * engine that is killed while it looks would leave the lock there.
+ */
+function statusOf(folder: string, ...args: string[]): Promise<string> {
+  return git(folder, '--no-optional-locks', 'status', '--porcelain', ...args)
+}
+
+/**
  * Projects and the worktrees made from them. A folder without git gets a git folder of its own in Vecdo's data, which
  * keeps the folder as it was each time a task started, so that its tasks work in worktrees like those of a repository.
  */
@@ -243,6 +287,14 @@ export class Workspaces {
   readonly #fetched = new Map<string, Fetched>()
   /** The fetch of all branches that runs now, by the git folder of the repository, which another request joins. */
   readonly #fetching = new Map<string, Promise<void>>()
+  /** In-flight single-branch fetches (`git fetch origin <branch>`), keyed by `<gitDir>\0<branch>`. */
+  readonly #fetchingBranch = new Map<string, Promise<boolean>>()
+  /** When `prefetchBranch` last fetched `<gitDir>\0<branch>` successfully; consumed by `workspace.create`. */
+  readonly #prefetchedAt = new Map<string, number>()
+  /** When `workspace.create` last consumed a prefetch for `<gitDir>\0<branch>`, preventing stale re-marking. */
+  readonly #prefetchedConsumed = new Map<string, number>()
+  /** Monotonic counter ordering `prefetchBranch` starts against `#fetchNewest` consumptions without wall-clock races. */
+  #prefetchTick = 0
   readonly #store: Store
   readonly #root: string
   readonly #backups: Backups
@@ -481,9 +533,7 @@ export class Workspaces {
     const ours = checkedOutIn === real(project.path) || workspaceId !== null
     if (!ours || !existsSync(checkedOutIn)) return 'elsewhere'
     if (workspaceId && this.#works(workspaceId)) return 'working'
-    // Without the lock that git status may take to refresh the index, which the user's own git may need now.
-    const status = ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no']
-    const changed = await git(checkedOutIn, ...status).catch(() => '?')
+    const changed = await statusOf(checkedOutIn, '--untracked-files=no').catch(() => '?')
     return changed ? 'changed' : 'ready'
   }
 
@@ -501,6 +551,65 @@ export class Workspaces {
       project.git ? mainOf(project.path) : null,
     ])
     return { branches, main: main?.name ?? null, sync }
+  }
+
+  /**
+   * Warms the newest commit of `from` (or the project's current branch) from `origin` in the background before the user
+   * presses Send in New conversation. Returns immediately; concurrent fetches for the same branch coalesce.
+   */
+  prefetchBranch(projectId: string, from: string | null = null): Record<string, never> {
+    const project = this.#store.listProjects().find(({ id }) => id === projectId)
+    if (!project?.git) return {}
+    void (async () => {
+      const name = from ?? (await currentBranch(project.path))
+      if (!name || name.startsWith('-')) return
+      if (from) await localBranch(project, from)
+      const repository = gitFolderOf(project.path)
+      const key = `${repository}\0${name}`
+      if (this.#fetchingBranch.has(key)) return
+      if (Date.now() - (this.#prefetchedAt.get(key) ?? 0) < PREFETCH_COOLDOWN_MS) return
+      const tick = ++this.#prefetchTick
+      this.#prefetchedAt.delete(key)
+      const ok = await this.#runBranchFetch(project, repository, name, key)
+      if (ok && (this.#prefetchedConsumed.get(key) ?? 0) < tick) {
+        this.#prefetchedAt.set(key, Date.now())
+      }
+    })().catch(() => {})
+    return {}
+  }
+
+  /**
+   * Fetches one branch from `origin`, joining an in-flight single-branch fetch or full `git fetch` on the same
+   * repository so `workspace.create` never holds `#alone(project.id)` while talking to the remote.
+   */
+  #runBranchFetch(project: Project, repository: string, name: string, key: string): Promise<boolean> {
+    const existing = this.#fetchingBranch.get(key)
+    if (existing) return existing
+    const run = async (): Promise<boolean> => {
+      const all = this.#fetching.get(repository)
+      if (all) {
+        const waited = await waitUpTo(all, START_FETCH_MS)
+        if (waited === 'timeout') return false
+        if (this.#fetched.get(repository)?.problem === null) return true
+      }
+      const fetch = [...UNGUARDED_GIT, '-C', project.path, 'fetch', '--quiet', '--no-tags', 'origin', name]
+      const env = { ...process.env, ...serverEnv(), LC_ALL: 'C' }
+      const once = () => exec(gitProgram(), fetch, { env, timeout: START_FETCH_MS })
+      try {
+        await once().catch(async (error: { stderr?: string }) => {
+          if (!LOCKED.test(error.stderr ?? '')) throw error
+          await sleep(1_000)
+          return once()
+        })
+        this.#fetchedAt.set(project.id, Date.now())
+        return true
+      } catch {
+        return false
+      }
+    }
+    const done = run().finally(() => this.#fetchingBranch.delete(key))
+    this.#fetchingBranch.set(key, done)
+    return done
   }
 
   /**
@@ -649,7 +758,7 @@ export class Workspaces {
         )
       }
     }
-    const changed = (await git(folder, 'status', '--porcelain').catch(() => '')).split('\n').filter(Boolean).length
+    const changed = (await statusOf(folder).catch(() => '')).split('\n').filter(Boolean).length
     lines.push(
       changed === 0
         ? 'Nothing is changed without a commit, so nothing is lost.'
@@ -720,11 +829,31 @@ export class Workspaces {
    * repeated request adds what the first one could not.
    */
   async create(params: Params<'workspace.create'>): Promise<Workspace> {
-    const project = this.#store.getProject(params.projectId)
-    const others = (params.repositories ?? []).map((path) => this.#another(project, path))
-    for (const repository of others) await changeable(repository)
+    const project = await this.#noticeGit(this.#store.getProject(params.projectId))
+    const others = [...new Set((params.repositories ?? []).map((path) => this.#another(project, path)))]
+    await Promise.all(others.map((repository) => changeable(repository)))
+    // Fetch outside `#alone(params.projectId)` so existing tasks in the same project never block on remote network I/O.
+    if (!this.#store.findWorkspace(params.id) && project.git && !params.branch) {
+      if (params.from) await localBranch(project, params.from)
+      await this.#fetchNewest(project, params.from ?? null, { reusePrefetch: true })
+    }
     let workspace = await this.#alone(params.projectId, () => this.#create(params))
-    for (const repository of others) workspace = await this.#addRepository(workspace.id, repository)
+    if (others.length > 0) {
+      // Group by worktree parent folder slug so two repos with the same basename never pick the same `path` concurrently.
+      const groups = new Map<string, string[]>()
+      for (const repository of others) {
+        const groupKey = slug(basename(repository), 'repository')
+        const list = groups.get(groupKey)
+        if (list) list.push(repository)
+        else groups.set(groupKey, [repository])
+      }
+      await Promise.all(
+        [...groups.values()].map(async (group) => {
+          for (const repository of group) await this.#addRepository(workspace.id, repository)
+        }),
+      )
+      workspace = this.#store.getWorkspace(workspace.id)
+    }
     return workspace
   }
 
@@ -1368,11 +1497,15 @@ export class Workspaces {
     from: string | null,
     pullRequest: (path: string) => Promise<{ state: 'open' | 'merged' | 'closed'; head: string } | null>,
   ): Promise<'fresh' | 'open'> {
+    const initial = await this.#noticeGit(this.#store.getProject(projectId))
+    if (!initial.git) throw new RequestError('invalid', `${initial.name} has no git, so it has no branches`)
+    if (from) await localBranch(initial, from)
+    await this.#fetchNewest(initial, from)
     return this.#alone(projectId, async () => {
       const project = await this.#noticeGit(this.#store.getProject(projectId))
       if (!project.git) throw new RequestError('invalid', `${project.name} has no git, so it has no branches`)
       if (from) await localBranch(project, from)
-      const start = await git(project.path, 'rev-parse', `${await this.#newest(project, from)}^{commit}`)
+      const start = await git(project.path, 'rev-parse', `${await this.#newestRef(project, from)}^{commit}`)
       const ref = `refs/heads/${branch}`
       const head = await git(project.path, 'rev-parse', '--verify', '--quiet', ref).catch(() => null)
       if (head === null) {
@@ -1400,9 +1533,64 @@ export class Workspaces {
   async hasWork(id: string): Promise<boolean> {
     for (const part of this.#parts(id)) {
       if ((await git(part.path, 'rev-parse', 'HEAD').catch(() => null)) !== part.base) return true
-      if ((await git(part.path, 'status', '--porcelain').catch(() => '?')) !== '') return true
+      if ((await statusOf(part.path).catch(() => '?')) !== '') return true
     }
     return false
+  }
+
+  /**
+   * What a task has that would be missed when its folders go, for cleaning up finished tasks, as the owner asked on
+   * 2026-12-17: read from git and the folders themselves, never from what an agent or a chat says. What cannot be read
+   * counts as not finished.
+   */
+  async leftIn(id: string): Promise<LeftInTask> {
+    const workspace = this.#store.getWorkspace(id)
+    const all: LeftInTask = { changed: false, commits: 0, files: 0, onlyHere: [], read: true }
+    for (const part of this.#parts(id)) {
+      const left = await (isPlain(part) ? this.#leftInCopy(part) : this.#leftInFolder(part)).catch(() => null)
+      if (!left) {
+        all.read = false
+        continue
+      }
+      all.changed ||= left.changed
+      all.commits += left.commits
+      all.files += left.files
+      const inFolder = (path: string) => (workspace.repositories.length > 0 ? `${part.name}/${path}` : path)
+      all.onlyHere.push(...left.onlyHere.map(inFolder))
+    }
+    return all
+  }
+
+  async #leftInFolder(part: Part): Promise<Omit<LeftInTask, 'read'>> {
+    const { path, branch, base } = part
+    const source = this.#sourceOf(part)
+    const head = await git(path, 'rev-parse', 'HEAD')
+    // An agent may have gone to another branch in the folder: what its own branch has counts too.
+    const own = await git(source, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`).catch(() => null)
+    const main = await mainOf(source)
+    const places = main ? [...new Set([main.ref, `refs/heads/${main.name}`])] : []
+    let commits = 0
+    for (const commit of new Set([head, own ?? head])) {
+      if (commit === base) continue
+      const inMain = await Promise.all(places.map((place) => workIn(source, commit, place)))
+      if (inMain.includes(true)) continue
+      const range = [commit, ...(main ? ['--not', main.ref] : base ? ['--not', base] : [])]
+      // Never 0: what is in no main branch is work, however git counts it.
+      commits += Math.max(1, Number(await git(source, 'rev-list', '--count', ...range)) || 0)
+    }
+    const status = await statusOf(path, '--untracked-files=all')
+    const files = status.split('\n').filter(Boolean).length
+    return { changed: head !== base || files > 0, commits, files, onlyHere: await onlyHereOf(path, source) }
+  }
+
+  /** For a copy of a folder without git: the files that the folder does not have like the task. */
+  async #leftInCopy(part: Part): Promise<Omit<LeftInTask, 'read'>> {
+    const { workspace, project } = this.#copy(part.workspace.id)
+    const message = `Before ${workspace.name} was looked at`
+    const { changes } = await this.#alone(project.id, () => this.#plan(project, workspace, message))
+    const files = changes.filter(({ folder, sha }) => folder !== sha).length
+    const onlyHere = await onlyHereOf(part.path, project.path)
+    return { changed: changes.length > 0, commits: 0, files, onlyHere }
   }
 
   /** Whether the repository of a project has this branch, here or on origin as far as it knows. */
@@ -1637,7 +1825,7 @@ export class Workspaces {
       if (tried.length > 0) return { state: 'agent', branch, commits, files: tried }
       // Files that main changes and that the task has not committed: git would refuse, and only the agent knows them.
       const incoming = new Set((await git(part.path, 'diff', '--name-only', '-z', `HEAD...${into.ref}`)).split('\0'))
-      const open = notCommitted(await git(part.path, 'status', '--porcelain', '-z', '--untracked-files=all'))
+      const open = notCommitted(await statusOf(part.path, '-z', '--untracked-files=all'))
       const touched = [...new Set(open.filter((file) => incoming.has(file)))]
       if (touched.length > 0) return { state: 'agent', branch, commits, files: touched }
       await git(part.path, 'merge', '--quiet', '--no-edit', into.ref)
@@ -1678,11 +1866,7 @@ export class Workspaces {
    * The text of one file of the task now, from the same tree as `files`. So nothing that .gitignore leaves out, like
    * `.env`, nothing in `.git` and nothing outside of the task can be read. `null` for a file that is not text.
    */
-  async read(
-    id: string,
-    file: string,
-    repository?: string,
-  ): Promise<{ text: string | null; isCut: boolean; picture: { mediaType: string; data: string } | null }> {
+  async read(id: string, file: string, repository?: string, preview = false): Promise<Result<'workspace.read'>> {
     const inside = inTask(file)
     const part = this.#readable(id, repository)
     const folder = posix.dirname(inside)
@@ -1696,10 +1880,12 @@ export class Workspaces {
     if (entry.mode === LINK) return { text: null, isCut: false, picture: null }
     // A picture, like a render an agent made, is shown as it is, up to a size.
     const mediaType = mediaTypeOf(inside)
-    if (mediaType.startsWith('image/') && mediaType !== 'image/svg+xml') {
+    if (preview || (mediaType.startsWith('image/') && mediaType !== 'image/svg+xml')) {
       const size = Number(await git(part.path, 'cat-file', '-s', entry.sha).catch(() => Number.POSITIVE_INFINITY))
+      if (preview && size > MAX_PICTURE) throw new RequestError('invalid', 'Preview is limited to 20 MB.')
       if (size > MAX_PICTURE) return { text: null, isCut: false, picture: null }
       const data = (await blob(part.path, entry.sha)).toString('base64')
+      if (preview) return { text: null, isCut: false, picture: null, preview: { mediaType, data, size } }
       return { text: null, isCut: false, picture: { mediaType, data } }
     }
     const { bytes, isCut } = await blobStart(part.path, entry.sha, MAX_READ)
@@ -1844,7 +2030,11 @@ export class Workspaces {
     // A folder without git starts as it is now.
     const history = project.git ? null : await this.#history(project)
     const source = history ?? project.path
-    const start = history ? await this.#snapshot(project, history, `Before ${name}`) : await this.#newest(project, from)
+    const start = branch
+      ? ''
+      : history
+        ? await this.#snapshot(project, history, `Before ${name}`)
+        : await this.#newestRef(project, from)
     const folder = join(this.#root, slug(project.name, 'project'))
     await mkdir(folder, { recursive: true })
     const taken = new Set((await git(source, 'branch', '--format=%(refname:short)')).split('\n'))
@@ -1868,20 +2058,42 @@ export class Workspaces {
   }
 
   /**
+   * Ensures `origin/<name>` is up to date when starting a new branch, outside `#alone(project.id)`. When `reusePrefetch`
+   * is true, joins an in-flight `project.prefetch` or consumes a fresh prefetch once without waiting on the network.
+   */
+  async #fetchNewest(project: Project, from: string | null, { reusePrefetch = false } = {}): Promise<void> {
+    const name = from ?? (await currentBranch(project.path))
+    if (!name || name.startsWith('-')) return
+    const repository = gitFolderOf(project.path)
+    const key = `${repository}\0${name}`
+    if (reusePrefetch) {
+      const running = this.#fetchingBranch.get(key)
+      if (running) {
+        await waitUpTo(running, START_FETCH_MS)
+        this.#prefetchedConsumed.set(key, ++this.#prefetchTick)
+        this.#prefetchedAt.delete(key)
+        return
+      }
+      const at = this.#prefetchedAt.get(key)
+      if (at !== undefined && Date.now() - at < PREFETCH_FRESH_MS) {
+        this.#prefetchedConsumed.set(key, ++this.#prefetchTick)
+        this.#prefetchedAt.delete(key)
+        return
+      }
+    }
+    await this.#runBranchFetch(project, repository, name, key)
+  }
+
+  /**
    * Where the new branch of a task starts: the newest commit of `from`, or of the branch the folder of the project is on,
    * here or on the server, as the owner decided on 2026-12-09. A branch that is behind its copy on origin starts from
    * origin, like main after pull requests were merged on GitHub. One with commits that are not pushed yet starts from
    * here, so that none of the user's work is left out. Offline, without origin or on no branch, it starts from here.
    */
-  async #newest(project: Project, from: string | null): Promise<string> {
+  async #newestRef(project: Project, from: string | null): Promise<string> {
     const here = from ? `refs/heads/${from}` : 'HEAD'
     const name = from ?? (await currentBranch(project.path))
     if (!name) return here
-    const fetch = [...UNGUARDED_GIT, '-C', project.path, 'fetch', '--quiet', '--no-tags', 'origin', name]
-    await exec(gitProgram(), fetch, { env: { ...process.env, ...serverEnv() }, timeout: START_FETCH_MS }).catch(
-      () => {},
-    )
-    this.#fetchedAt.set(project.id, Date.now())
     const remote = `refs/remotes/origin/${name}`
     const known = await git(project.path, 'rev-parse', '--verify', '--quiet', `${remote}^{commit}`).catch(() => '')
     if (!known) return here
@@ -1989,6 +2201,20 @@ export class Workspaces {
     await run(['update-ref', `refs/heads/${FOLDER}`, commit, ...(last ? [last] : [])])
     return commit
   }
+}
+
+/** What `leftIn` found in the folders of a task. */
+export interface LeftInTask {
+  /** It did something at all: a commit, or a change of a file. */
+  changed: boolean
+  /** Its commits whose work is not in the main branch. */
+  commits: number
+  /** The files it changed without a commit, or that the folder without git that it works on does not have like it. */
+  files: number
+  /** What only its folders have and no backup keeps, like `.env` or `data/`. */
+  onlyHere: string[]
+  /** All of its folders could be read. */
+  read: boolean
 }
 
 /** The mode of a symbolic link in git. */
@@ -2464,6 +2690,27 @@ async function contentIn(cwd: string, commit: string, into: string): Promise<boo
   return merged !== '' && merged === (await git(cwd, 'rev-parse', `${into}^{tree}`).catch(() => null))
 }
 
+/**
+ * What only a folder of a task has and no backup keeps: files that git ignores, like .env or a folder of data, and no
+ * install or build makes again. Not those that are the same in the folder the task came from, like a copied .env, nor
+ * links. Archiving a task keeps everything else.
+ */
+async function onlyHereOf(path: string, source: string): Promise<string[]> {
+  const args = ['--no-optional-locks', 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']
+  const listed = (await git(path, ...args)).split('\0').filter(Boolean)
+  return listed.filter((entry) => {
+    const name = entry.replace(/\/$/, '')
+    if (name.split('/').some((folder) => MADE_AGAIN.has(folder)) || name.endsWith('.tsbuildinfo')) return false
+    const here = lstatSync(join(path, name), { throwIfNoEntry: false })
+    if (!here || here.isSymbolicLink()) return false
+    if (here.isDirectory()) return readdirSync(join(path, name)).length > 0
+    if (!here.isFile()) return false // a socket or a pipe keeps nothing
+    const there = lstatSync(join(source, name), { throwIfNoEntry: false })
+    if (!there?.isFile() || there.size !== here.size || here.size > COMPARED_BYTES) return true
+    return !readFileSync(join(path, name)).equals(readFileSync(join(source, name)))
+  })
+}
+
 /** Whether `into` has all the work of a commit: in its history, or all that it changes, see `contentIn`. */
 async function workIn(cwd: string, commit: string, into: string): Promise<boolean> {
   return (await isAncestor(cwd, commit, into)) || contentIn(cwd, commit, into)
@@ -2586,6 +2833,22 @@ export function gitCommonDir(worktree: string): string {
     return realPath(resolve(gitDir, read(join(gitDir, 'commondir'))))
   } catch (error) {
     throw new RequestError('not_found', `The project of ${worktree} was moved or deleted (${(error as Error).message})`)
+  }
+}
+
+/** Awaits `promise` for up to `ms` and cancels the fallback timer immediately when `promise` settles first. */
+async function waitUpTo<T>(promise: Promise<T>, ms: number): Promise<'done' | 'timeout'> {
+  const ac = new AbortController()
+  try {
+    return await Promise.race([
+      promise.then(
+        () => 'done' as const,
+        () => 'done' as const,
+      ),
+      sleep(ms, 'timeout' as const, { signal: ac.signal }).catch(() => 'done' as const),
+    ])
+  } finally {
+    ac.abort()
   }
 }
 

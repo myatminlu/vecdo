@@ -78,10 +78,21 @@ function colours(reply) {
   return { ...picture.getSize(), red, green, blue }
 }
 
+async function waitForTitle(browsers, tab, expected, timeoutMs = 5_000) {
+  const until = Date.now() + timeoutMs
+  while (Date.now() < until) {
+    const state = browsers.state(tab)
+    if (state && !state.loading && state.title === expected) return true
+    await wait(50)
+  }
+  return false
+}
+
 async function run() {
   // Imported here, after Electron is ready, like the app does.
   const { Browsers } = await import('../src/main/browser.ts')
   const { runForAgent } = await import('../src/main/agent-browser.ts')
+  const { Browsed } = await import('../src/renderer/panel/browsed.ts')
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}`
   const { workArea } = screen.getPrimaryDisplay()
@@ -148,6 +159,47 @@ async function run() {
     'a page that came while hidden is in the picture, not the one before',
     shot?.green > 0 && shot.red === 0,
     JSON.stringify(shot),
+  )
+
+  // A second tab associated with this task via Browsed has its own history and document, even while another tab is visible.
+  const pages = new Browsed()
+  const second = pages.add('shop')
+  check(
+    'Browsed associates extra tab with its task and selects it',
+    pages.pages('shop').selected === second && pages.pages('shop').extra.includes(second),
+  )
+  browsers.go(second, `${base}/red`)
+  check('extra user tab loads its own page', await waitForTitle(browsers, second, 'Red'))
+  browsers.place(second, PANEL)
+  await browsers.existing(second).executeJavaScript('window.count = 17')
+  pages.select('shop', 'shop')
+  browsers.place('shop', PANEL)
+  browsers.keep(pages.keep(['shop']))
+  check(
+    'both tabs keep independent pages',
+    browsers.state('shop')?.title === 'Green' && browsers.state(second)?.title === 'Red',
+  )
+  pages.select('shop', second)
+  browsers.place(second, PANEL)
+  check(
+    'switching back preserves the document',
+    (await browsers.existing(second).executeJavaScript('window.count')) === 17,
+  )
+  const otherTab = pages.add('other')
+  browsers.go(otherTab, `${base}/red`)
+  await waitForTitle(browsers, otherTab, 'Red')
+  browsers.keep(pages.keep(['shop']))
+  check(
+    'archiving another task closes its extra tabs without affecting kept task tabs',
+    !browsers.existing(otherTab) &&
+      browsers.state('shop')?.title === 'Green' &&
+      browsers.state(second)?.title === 'Red',
+  )
+  pages.close('shop', second)
+  browsers.close(second)
+  check(
+    'closing a tab keeps the task page',
+    pages.pages('shop').extra.length === 0 && !browsers.existing(second) && browsers.state('shop')?.title === 'Green',
   )
 
   // Another task, never shown, then shown once: the size that Vecdo gave it goes.

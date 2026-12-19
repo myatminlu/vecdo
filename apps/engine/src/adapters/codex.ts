@@ -30,7 +30,7 @@ import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { builtinSkills } from '../instructions.ts'
 import { copyOwn, makeOwnFolder, readItself } from '../own-files.ts'
-import { isInside } from '../platform.ts'
+import { isInside, realPath, samePath } from '../platform.ts'
 import { execFile } from '../processes.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
@@ -206,11 +206,22 @@ export class CodexAdapter implements AgentAdapter {
     return said
   }
 
-  /** The installer of OpenAI, which puts codex.exe in %LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin, on Windows. Elsewhere its page says how. */
   installScript() {
-    if (process.platform !== 'win32') return null
-    // Its address leads to releases.openai.com.
-    return { address: 'https://chatgpt.com/codex/install.ps1', hosts: ['chatgpt.com', 'releases.openai.com'] }
+    const hosts = ['chatgpt.com', 'releases.openai.com']
+    return process.platform === 'win32'
+      ? { address: 'https://chatgpt.com/codex/install.ps1', hosts }
+      : { address: 'https://chatgpt.com/codex/install.sh', hosts, interpreter: 'sh' as const }
+  }
+
+  canUpdateCli(path: string): boolean {
+    if (process.platform === 'win32') {
+      const native = WINDOWS_PLACES[0]
+      return !!process.env.LOCALAPPDATA && !!native && samePath(path, join(native, 'codex.exe'))
+    }
+    return (
+      samePath(path, join(homedir(), '.local', 'bin', 'codex')) &&
+      isInside(join(realPath(homedir()), '.codex', 'packages', 'standalone'), realPath(path))
+    )
   }
 
   detect() {
@@ -626,7 +637,7 @@ class Thread {
     // Codex keeps an effort for the turns after it, so the default is sent when there is none.
     const { account, model } = this.#input
     const effort = this.#input.effort ?? account.info?.models.find((m) => m.id === model)?.defaultEffort
-    await this.#server.call('turn/start', { threadId: this.#id, input, ...(effort ? { effort } : {}) })
+    await this.#server.call('turn/start', { threadId: this.#id, input, ...(effort ? { effort } : {}), summary: 'auto' })
   }
 
   interrupt(): void {
@@ -735,6 +746,8 @@ export function codexInfo(login: Json, models: Json, usage: Json): AccountInfo {
       efforts: efforts(m.supportedReasoningEfforts?.map((e: Json) => e.reasoningEffort)),
       defaultEffort: efforts([m.defaultReasoningEffort])[0] ?? null,
     })),
+    // An API key has none. A login whose limits could not be read has some, which are not known.
+    limitsAt: usage || login.type === 'apiKey' ? Date.now() : null,
     limits: [primary, secondary].filter(Boolean).map((w: Json) => ({
       period: periodOf(w.windowDurationMins),
       model: null,
@@ -762,6 +775,11 @@ export function codexParser(cwd: string, skillFolders: string[] = []): (message:
     switch (method) {
       case 'item/agentMessage/delta':
         return blocks.delta(params.delta)
+      // A summary of what it thinks, in parts. What it thinks itself (`item/reasoning/textDelta`) is not for the chat.
+      case 'item/reasoning/summaryPartAdded':
+        return [{ type: 'thinking', text: '\n\n' }]
+      case 'item/reasoning/summaryTextDelta':
+        return params.delta ? [{ type: 'thinking', text: params.delta }] : []
       case 'item/started': {
         if (params.item.type === 'agentMessage') blocks.start()
         const tool = describeItem(params.item, cwd)

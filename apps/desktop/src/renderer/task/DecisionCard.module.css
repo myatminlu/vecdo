@@ -325,10 +325,146 @@
   gap: 8px;
 }
 
-/* The options of a question, written by the agent, as large as what it says. */
-.choices > button {
-  font-size: calc(var(--chat-size) - 1px);
-  line-height: calc(var(--chat-line) - 2px);
+/*
+ * The options of a question, each a row with what it means, as the owner chose on 2026-12-17 (A1): a click picks one and
+ * nothing more, until Send.
+ */
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-main);
+  text-align: left;
+  transition:
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease;
+}
+
+.choice:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.choice[aria-checked="true"] {
+  border-color: var(--text-main);
+  background: var(--bg-control);
+}
+
+.choice:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+/* The circle or box of a choice, on the first line of its words. */
+.radio,
+.tick {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-top: calc((var(--chat-line) - 2px - 16px) / 2);
+  border: 1.5px solid var(--text-quiet);
+  border-radius: 50%;
+}
+
+.tick {
+  border-radius: 5px;
+}
+
+.choice[aria-checked="true"] .radio,
+.choice[aria-checked="true"] .tick {
+  border-color: var(--action-fill);
+  background: var(--action-fill);
+}
+
+.choice[aria-checked="true"] .radio::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--action-text);
+}
+
+.choice[aria-checked="true"] .tick::after {
+  content: "";
+  width: 10px;
+  height: 10px;
+  background: var(--action-text);
+  -webkit-mask: url("../assets/icon-done-12.svg") center / 100% 100% no-repeat;
+  mask: url("../assets/icon-done-12.svg") center / 100% 100% no-repeat;
+}
+
+.choiceText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.choiceLabel {
+  font: 500 calc(var(--chat-size) - 1px) / calc(var(--chat-line) - 2px) var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.choiceMeans {
+  composes: ui soft from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.deciderTag {
+  composes: meta from "../type.module.css";
+  margin-left: 8px;
+  color: var(--status-running);
+  white-space: nowrap;
+}
+
+/* The page shown for the question, with its Preview beside the chat. */
+.page {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-window);
+}
+
+.pageIcon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--bg-control);
+}
+
+.pageText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pageTitle {
+  composes: uiMedium main from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.pageKind {
+  composes: meta quiet from "../type.module.css";
 }
 
 .footer {
@@ -428,6 +564,15 @@
 .pictureLabel {
   font: 500 calc(var(--chat-size) - 1px) / calc(var(--chat-line) - 2px) var(--font-ui);
   overflow-wrap: anywhere;
+}
+
+.pictureChoose[data-leaning] {
+  box-shadow: inset 0 0 0 1.5px var(--status-running);
+}
+
+.pictureDecider {
+  composes: meta from "../type.module.css";
+  color: var(--status-running);
 }
 
 /* Opens the pictures large, over the corner of the picture. */

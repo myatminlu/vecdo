@@ -102,6 +102,12 @@
   opacity: 0.4;
 }
 
+.account:disabled {
+  opacity: 0.45;
+  background: transparent;
+  cursor: default;
+}
+
 .handle {
   display: grid;
   place-items: center;

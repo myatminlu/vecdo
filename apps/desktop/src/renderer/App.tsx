@@ -48,12 +48,13 @@ export function App() {
             timer = setTimeout(() => connect(1), RETRY_MS[0])
           })
           const accounts = await connected.request('account.list', {})
+          const needsSetup = accounts.length === 0 && !(await connected.request('settings.get', {})).cliSetupDone
           if (gone) return
           // Connected again: what was open stays open.
           setView((now) =>
             now.kind === 'ready' || now.kind === 'first-launch'
               ? { kind: now.kind, client: connected }
-              : { kind: accounts.length === 0 ? 'first-launch' : 'ready', client: connected },
+              : { kind: needsSetup ? 'first-launch' : 'ready', client: connected },
           )
         })
         .catch((error: unknown) => {

@@ -18,7 +18,7 @@ import iconPlus from '../assets/icon-plus-14.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import iconTrash from '../assets/icon-trash.svg'
 import { Composer } from '../composer/Composer.tsx'
-import { pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
+import { activeChoice, pickedOf, startChoice } from '../composer/choice.ts'
 import { bridge } from '../engine.ts'
 import { modelName, relativeDay, usageLeft } from '../new-conversation/plan.ts'
 import { Confirm } from '../parts/Confirm.tsx'
@@ -121,7 +121,7 @@ export function AutomationEditor({
   const mode = git || form.mode !== 'code' ? form.mode : 'ask'
   // Only logins run automations, never an API key (6A).
   const logins = data.accounts.filter(({ kind }) => kind === 'login')
-  const choice = resolvePicked(form.picked, logins) ?? startChoice(logins, data.settings)
+  const choice = activeChoice(form.picked, logins, () => startChoice(logins, data.settings))
   const saved = existing ? formOf(existing, null, data.projects) : null
   const changed = !saved || (edited !== null && !sameForm(edited, saved))
 
@@ -151,7 +151,7 @@ export function AutomationEditor({
       const { name: service } = serviceOf(form.trigger.event)
       return setProblem(`Add ${service} in Settings › MCP and skills first, then choose it here.`)
     }
-    if (!choice) return setProblem('Sign in to an account first. Automations run with logins, never with an API key.')
+    if (!choice) return setProblem('Choose an available login and model. Automations cannot use an API key.')
     setSaving(true)
     setProblem(null)
     try {

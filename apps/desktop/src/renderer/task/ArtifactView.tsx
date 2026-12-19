@@ -28,12 +28,14 @@ export function ArtifactView({
   const [page, setPage] = useState<{ kind: ArtifactKind; text: string } | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const [raw, setRaw] = useState(false)
   const frame = usePageFrame(page?.kind === 'html' ? page.text : null)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a page shown again under the same name is read again
   useEffect(() => {
     let gone = false
     setProblem(null)
+    setRaw(false)
     state.client.request('artifact.read', { projectId, name }).then(
       (found) => !gone && setPage(found),
       (error: unknown) => !gone && setProblem(messageOf(error)),
@@ -57,6 +59,26 @@ export function ArtifactView({
         <span className={styles.title}>{title}</span>
         <span className={styles.kind}>{kind === 'html' ? 'Page' : 'Document'}</span>
         <span className={styles.space} />
+        {kind === 'markdown' && (
+          <fieldset className={styles.modeToggle} aria-label="View mode">
+            <button
+              type="button"
+              className={!raw ? styles.modeActive : styles.modeButton}
+              aria-pressed={!raw}
+              onClick={() => setRaw(false)}
+            >
+              Preview
+            </button>
+            <button
+              type="button"
+              className={raw ? styles.modeActive : styles.modeButton}
+              aria-pressed={raw}
+              onClick={() => setRaw(true)}
+            >
+              Raw
+            </button>
+          </fieldset>
+        )}
         <button type="button" className={styles.action} disabled={!page} onClick={copy}>
           {copied ? 'Copied' : kind === 'html' ? 'Copy the HTML' : 'Copy the Markdown'}
         </button>
@@ -65,15 +87,18 @@ export function ArtifactView({
       {page?.kind === 'html' && frame && (
         <iframe className={styles.frame} title={title} sandbox="allow-scripts" {...frame} />
       )}
-      {page?.kind === 'markdown' && (
-        <div
-          className={styles.document}
-          data-copy-area
-          onCopy={(event) => copySelection(event.nativeEvent, event.currentTarget)}
-        >
-          <Markdown text={page.text} />
-        </div>
-      )}
+      {page?.kind === 'markdown' &&
+        (raw ? (
+          <pre className={styles.raw}>{page.text}</pre>
+        ) : (
+          <div
+            className={styles.document}
+            data-copy-area
+            onCopy={(event) => copySelection(event.nativeEvent, event.currentTarget)}
+          >
+            <Markdown text={page.text} />
+          </div>
+        ))}
       {!page && !problem && <p className={styles.note}>Opening the page…</p>}
     </div>
   )

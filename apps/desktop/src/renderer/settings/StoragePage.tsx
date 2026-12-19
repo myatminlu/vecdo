@@ -2,7 +2,8 @@ import type { Storage, StorageClean } from '@vecdo/protocol'
 import { useCallback, useEffect, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import { bridge } from '../engine.ts'
-import { Button, Icon, projectIcon } from '../parts/parts.tsx'
+import { Button, Icon, projectIcon, Toggle } from '../parts/parts.tsx'
+import { CleanUpTasks } from '../shell/CleanUpTasks.tsx'
 import { tasksOf } from '../shell/plan.ts'
 import { type EngineState, useEngineData } from '../state/engine-state.ts'
 import page from './page.module.css'
@@ -18,7 +19,14 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  * without losing work, each with its size and one button. The folders of the user's projects are theirs and are never
  * counted or touched.
  */
-export function StoragePage({ state }: { state: EngineState }) {
+export function StoragePage({
+  state,
+  onTaskGone,
+}: {
+  state: EngineState
+  /** A task was archived here. Its tab closes. */
+  onTaskGone: (workspaceId: string) => void
+}) {
   const { client } = state
   const data = useEngineData(state)
   const [storage, setStorage] = useState<Storage | null>(null)
@@ -28,6 +36,8 @@ export function StoragePage({ state }: { state: EngineState }) {
   const [note, setNote] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [opened, setOpened] = useState<string | null>(null)
+  /** The finished tasks are shown to clean them up. */
+  const [reviewing, setReviewing] = useState(false)
   const home = bridge?.home ?? null
 
   const measure = useCallback(() => {
@@ -115,6 +125,34 @@ export function StoragePage({ state }: { state: EngineState }) {
 
             <SettingsHeading title="Free up space" note="Without losing work" />
             <SettingsList label="Free up space">
+              <SettingsRow
+                name="Finished tasks"
+                detail="Vecdo looks in git which tasks are all in the main branch. You see the list first."
+                control={
+                  <Button
+                    look="secondary"
+                    disabled={all.length === 0 || cleaning !== null}
+                    onClick={() => setReviewing(true)}
+                  >
+                    Review…
+                  </Button>
+                }
+              />
+              <SettingsRow
+                name="Clean up finished tasks by itself"
+                detail="Only those that nobody used for 3 days and that leave nothing behind. Restore brings them back."
+                control={
+                  <Toggle
+                    label="Clean up finished tasks by itself"
+                    on={data.settings?.cleanUpFinished ?? false}
+                    onChange={(on) =>
+                      void client
+                        .request('settings.set', { cleanUpFinished: on })
+                        .catch((error: unknown) => setProblem(messageOf(error)))
+                    }
+                  />
+                }
+              />
               <SettingsRow
                 name={`Installed and built files${builtBytes > 0 ? ` · ${formatBytes(builtBytes)}` : ''}`}
                 detail={
@@ -209,6 +247,7 @@ export function StoragePage({ state }: { state: EngineState }) {
                                 client.request('workspace.archive', { id: task.workspaceId }).then(
                                   () => {
                                     setCleaning(null)
+                                    onTaskGone(task.workspaceId)
                                     setNote(`${formatBytes(task.bytes)} freed. The task is archived.`)
                                     measure()
                                   },
@@ -242,6 +281,18 @@ export function StoragePage({ state }: { state: EngineState }) {
           </>
         )}
       </div>
+      {reviewing && (
+        <CleanUpTasks
+          client={client}
+          data={data}
+          projectId={null}
+          onTaskGone={onTaskGone}
+          onClose={() => {
+            setReviewing(false)
+            measure()
+          }}
+        />
+      )}
     </div>
   )
 }
