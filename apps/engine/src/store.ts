@@ -2053,7 +2053,8 @@ export class Store {
 
   /**
    * Whether the user wrote in a task themselves, also while it worked: then it is theirs too, and Vecdo does not put it
-   * away by itself. What Vecdo, the Decider or an automation sent does not count.
+   * away by itself. What Vecdo, the Decider or an automation sent does not count, nor the words with which Vecdo goes on
+   * when the user resumes what they paused, like every task at "Resume all".
    */
   userWrote(workspaceId: string): boolean {
     const type = sql`json_extract(${events.event}, '$.type')`
@@ -2063,6 +2064,7 @@ export class Store {
         sql`${type} = 'turn.started'`,
         sql`json_extract(${events.event}, '$.byDecider') is not 1`,
         sql`json_extract(${events.event}, '$.byVecdo') is not 1`,
+        sql`json_extract(${events.event}, '$.resumed') is not 1`,
         sql`json_extract(${events.event}, '$.automationId') is null`,
         sql`json_extract(${events.event}, '$.followUp') is null`,
       ),
@@ -2211,7 +2213,8 @@ export class Store {
 
   /**
    * When the user last wrote in a chat themselves, in a message or while it worked. Not what Vecdo, the Decider, an
-   * automation, a follow-up or the agent of another task wrote. `null`: never.
+   * automation, a follow-up or the agent of another task wrote, nor the words with which Vecdo goes on when the user
+   * resumes what they paused. `null`: never.
    */
   userWroteAt(chatId: string): number | null {
     const type = sql`json_extract(${events.event}, '$.type')`
@@ -2222,6 +2225,7 @@ export class Store {
         sql`${type} = 'turn.started'`,
         sql`${flag('byDecider')} is not 1`,
         sql`${flag('byVecdo')} is not 1`,
+        sql`${flag('resumed')} is not 1`,
         sql`${flag('byTask')} is not 1`,
         sql`${flag('automationId')} is null`,
         sql`${flag('followUp')} is null`,
