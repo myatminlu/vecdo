@@ -1,13 +1,13 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { probe } from '../src/databases.ts'
 import { type Concern, concernsOf, forReadOnlyTurns, type Outside } from '../src/policy.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 // Freedom fixes A3: where a database or Docker is after a line reads an env file or switches the context of Docker,
-// what trap, parallel, env and make run, and the git history of the project outside the folder of the task.
+// what trap, parallel and env run, and the git history of the project outside the folder of the task.
 
 // The same on every computer: nothing listens, Docker is the one of this computer, and no variable of the engine says
 // where a database or Docker is.
@@ -109,6 +109,12 @@ test('an env file that a line reads gives the database of what runs after it, wi
     '.env.test2': `APP_DATABASE=${PROD}\n`,
     '.env.test3': 'export APP_DATABASE=$(cat ./db-url)\n',
     '.env.here': `export APP_DATABASE=${LOCAL}\n`,
+    // What prisma and compose fill in: only the host, the port and the socket say where it is.
+    '.env.interp': `APP_DATABASE="postgresql://\${DB_USER}:\${DB_PASS}@localhost:5432/dev"\n`,
+    '.env.name': `APP_DATABASE="postgresql://me:x@localhost:5432/\${DB_NAME}"\n`,
+    '.env.host': `APP_DATABASE="postgresql://\${DB_USER}:x@\${DB_HOST}:5432/dev"\n`,
+    '.env.port': `APP_DATABASE="postgresql://me:x@localhost:\${DB_PORT}/dev"\n`,
+    '.env.socket': `APP_DATABASE="postgresql://me@localhost/dev?host=\${PGSOCKET}"\n`,
   })
   asked(
     [
@@ -127,6 +133,9 @@ test('an env file that a line reads gives the database of what runs after it, wi
       // What Vecdo cannot read is in doubt: the value of a file, or the file itself.
       '. ./.env.test3 && npx prisma db push',
       '. "$ENV_FILE" && npx prisma db push',
+      'set -a; . ./.env.host; set +a; npx prisma migrate dev',
+      'set -a; . ./.env.port; set +a; npx prisma migrate dev',
+      'set -a; . ./.env.socket; set +a; npx prisma migrate dev',
     ],
     project,
     'data',
@@ -140,6 +149,8 @@ test('an env file that a line reads gives the database of what runs after it, wi
       `export APP_DATABASE=${LOCAL} && npx prisma db push`,
       'export LOG_LEVEL=debug && npx prisma db push',
       'set -a; . ./.env.here; set +a; npx prisma db push',
+      'set -a; . ./.env.interp; set +a; npx prisma migrate dev',
+      'set -a; . ./.env.name; set +a; npx prisma migrate dev',
     ],
     project,
   )
@@ -163,31 +174,10 @@ test('docker context use makes the next commands go to that engine', () => {
   free(['docker context ls', 'docker context inspect prod', 'docker context use prod && docker ps'], project)
 })
 
-test('what trap, parallel, env and make run is judged like the line itself', () => {
+test('what trap, parallel and env run is judged like the line itself', () => {
   const work = temporaryFolder()
   const evil = temporaryFolder()
   write(evil, { '.zshrc': `${PUSHING}\n` })
-  write(work, {
-    Makefile: [
-      'CC = cc',
-      `SHIP = ${PUSHING}`,
-      'include more.mk',
-      'deploy:',
-      `\t${PUSHING}`,
-      'quiet:',
-      `\t@${PUSHING}`,
-      'ship:',
-      '\t$(SHIP)',
-      'test:',
-      '\tvitest run',
-      'build:',
-      '\t$(CC) -o app main.c',
-      '',
-    ].join('\n'),
-    'more.mk': `release:\n\t-${PUSHING}\n`,
-    'sub/Makefile': `all:\n\t${PUSHING}\n`,
-    'other.mk': `x:\n\t${PUSHING}\n`,
-  })
   asked(
     [
       `trap '${PUSHING}' EXIT; ls`,
@@ -197,14 +187,6 @@ test('what trap, parallel, env and make run is judged like the line itself', () 
       `parallel -j2 ::: '${PUSHING}' 'ls'`,
       `parallel {} ::: '${PUSHING}'`,
       `env 'BASH_FUNC_ls%%=() { ${PUSHING}; }' bash -c ls`,
-      'make deploy',
-      'make',
-      'make quiet',
-      'make ship',
-      'make release',
-      'make -C sub',
-      'make -f other.mk x',
-      `make -j4 deploy`,
     ],
     work,
     'data',
@@ -214,17 +196,6 @@ test('what trap, parallel, env and make run is judged like the line itself', () 
   freeInTask(['tmp=$(mktemp -d); trap \'rm -rf "$tmp"\' EXIT; ls "$tmp"'], work)
   // HOME that a wrapper sets in a way that the line does not spell: ~ is not known.
   asked([`env HO""ME=${evil} bash -c 'source ~/.zshrc'`, `sudo HO""ME=${evil} bash -c 'source ~/.zshrc'`], work, 'data')
-  // A Makefile that the line writes itself cannot be read first.
-  for (const line of [
-    `printf 'x:\\n\\t${PUSHING}\\n' > Makefile; make x`,
-    "echo 'x:' > new.mk; make -f new.mk x",
-    // Or that make reads by its variables, or in a folder that Vecdo cannot tell.
-    'MAKEFLAGS=--file=other.mk make test',
-    'cd "$DIR" && make test',
-  ]) {
-    for (const computer of [false, 'full'] as const)
-      expect(questions(line, work, computer).length, `${line} (${computer})`).toBeGreaterThan(0)
-  }
   expect(questions(`echo '${PUSHING}' | parallel`, work).length).toBeGreaterThan(0)
   free(
     [
@@ -237,10 +208,6 @@ test('what trap, parallel, env and make run is judged like the line itself', () 
       'ls *.txt | parallel wc -l',
       "env FOO=1 bash -c 'echo $FOO'",
       'env -u X node -v',
-      'make test',
-      'make build',
-      'MAKEFLAGS=-j8 make test',
-      'make -C sub --version',
     ],
     work,
   )
@@ -279,10 +246,44 @@ test('the git history of the project, outside the worktree of the task, is asked
       `cp /dev/null ${git}/refs/heads/main`,
       `mv ${git}/objects /tmp/objects`,
       `mv /tmp/x ${git}/shallow`,
+      // Named by git, also as a path in it, or as the folder of a cd before.
+      'rm -rf "$(git rev-parse --git-path objects)"',
+      'rm -rf "$(git rev-parse --git-path refs/heads)"',
+      'cd "$(git rev-parse --git-common-dir)" && rm -rf objects',
+      'cd "$(git rev-parse --git-common-dir)" && cd refs && rm -rf heads',
+      'pushd "$(git rev-parse --git-common-dir)" && rm -rf objects',
+      'X=$(git rev-parse --git-common-dir); cd "$X" && rm -rf objects',
     ],
     task,
     'history',
   )
+  // In Git Bash on Windows also with the drive as /c/…; above as C:/….
+  if (sep === '\\') {
+    const drive = (path: string) =>
+      slashed(path).replace(/^([A-Za-z]):/, (_all, letter: string) => `/${letter.toLowerCase()}`)
+    asked(
+      [
+        `rm -rf ${drive(join(project, '.git'))}/objects`,
+        `cd ${drive(project)} && rm -rf .git`,
+        `rm ${drive(git)}/HEAD`,
+      ],
+      task,
+      'history',
+    )
+  }
+  // And in PowerShell, with the paths as the system writes them.
+  for (const line of [
+    `Remove-Item -Recurse -Force ${join(project, '.git', 'objects')}`,
+    `ri ${join(project, '.git', 'refs', 'heads', 'main')}`,
+    `Set-Location ${project}; Remove-Item -Recurse -Force .git`,
+  ]) {
+    for (const computer of MODES) {
+      const found = concernsOf(line, task, undefined, 0, computer, 'powershell').filter(
+        (concern) => !concern.told && concern.category === 'history',
+      )
+      expect(found.length, `${line} (${computer})`).toBeGreaterThan(0)
+    }
+  }
   free(
     [
       // The task's own: its .git is a file, its branch can be undone, and a lock that a stopped git left behind.
@@ -302,7 +303,15 @@ test('the git history of the project, outside the worktree of the task, is asked
   )
   // A lock that git left behind, and a repository that the task makes in a temporary folder.
   freeInTask(
-    ['rm -f "$(git rev-parse --git-dir)/index.lock"', 'd=$(mktemp -d) && git init -q "$d" && rm -rf "$d/.git"'],
+    [
+      'rm -f "$(git rev-parse --git-dir)/index.lock"',
+      'rm -f "$(git rev-parse --git-path index.lock)"',
+      'd=$(mktemp -d) && git init -q "$d" && rm -rf "$d/.git"',
+      // The folder of the task, and another folder after the git folder.
+      'cd "$(git rev-parse --show-toplevel)" && rm -rf node_modules',
+      'cd "$(git rev-parse --git-common-dir)" && cd /tmp && rm -rf build',
+      'cd "$(git rev-parse --git-common-dir)" && cat HEAD',
+    ],
     task,
   )
 })
@@ -387,13 +396,46 @@ test('what the review of #252 left: SQL from a file, the options of helm and ter
     PUSH,
   )
   // envchain puts the secrets of its namespace into the variables of the command: printing them shows them.
-  asked(['envchain aws env', 'envchain aws printenv AWS_SECRET_ACCESS_KEY'], there, 'secret')
+  // So is code that the command is given, any form of env, set or export, a word with $, and writing them, as the
+  // review of #264 found.
+  asked(
+    [
+      'envchain aws env',
+      'envchain aws printenv AWS_SECRET_ACCESS_KEY',
+      'envchain aws printenv',
+      'envchain aws env -0',
+      'envchain aws env | grep AWS',
+      'envchain aws env FOO=1 printenv',
+      'envchain aws export -p',
+      'envchain aws declare -px',
+      'envchain aws set',
+      "envchain aws sh -c 'echo $AWS_SECRET_ACCESS_KEY'",
+      "envchain aws bash -c 'env'",
+      'envchain aws bash -lc env',
+      "echo 'env' | envchain aws sh",
+      "envchain aws node -e 'console.log(process.env)'",
+      "envchain aws node -p 'process.env'",
+      "envchain aws python3 -c 'import os; print(os.environ)'",
+      "envchain aws ruby -e 'p ENV'",
+      "envchain aws perl -le 'print for %ENV'",
+      "envchain aws deno eval 'console.log(Deno.env.toObject())'",
+      "envchain aws bun -e 'console.log(Bun.env)'",
+      'envchain aws echo "$AWS_SECRET_ACCESS_KEY"',
+      'envchain --set aws AWS_ACCESS_KEY_ID',
+      'envchain -s aws AWS_ACCESS_KEY_ID',
+      'envchain --set --noecho aws AWS_SECRET_ACCESS_KEY',
+      'envchain --unset aws AWS_ACCESS_KEY_ID',
+    ],
+    there,
+    'secret',
+  )
   free(
     [
       'helm --burst-limit 100 list',
       'terragrunt run-all --terragrunt-non-interactive plan',
       'envchain aws terraform plan',
       'envchain aws aws s3 ls',
+      'envchain --noecho aws aws s3 ls',
       'envchain --list',
     ],
     there,

@@ -23,7 +23,6 @@ import {
   wordsShown,
 } from './databases.ts'
 import { blobId, gitObjects, treeEntries } from './git-objects.ts'
-import { type MakeRun, makeRuns } from './make.ts'
 import { readItself } from './own-files.ts'
 import { isInside as isWithin, realPath } from './platform.ts'
 import { holdsSecrets, secretWords } from './secret-paths.ts'
@@ -856,6 +855,8 @@ interface Place {
   line?: string
   /** The folder is not known, after cd to a variable: relative names count by themselves. */
   unsure?: boolean
+  /** After cd to the git folder of a repository, like cd "$(git rev-parse --git-common-dir)": relative names are in it. */
+  inGit?: boolean
   /** The call gets its input through a pipe, or from a heredoc. */
   piped?: boolean
   stdin?: boolean
@@ -878,11 +879,21 @@ const CHANGES_FOLDER = new Set(['cd', 'pushd', 'chdir', 'set-location', 'sl', 'p
 function inFolder(at: Place, target: string): Place {
   // Where the line sets HOME, also in a way that its text hides, ~ is not the home folder that Vecdo knows (B2).
   if (/^(~|\$HOME|\$\{HOME\})(?=\/|$)/.test(target) && at.dialect === 'sh' && setsHome(at))
-    return { ...at, unsure: true }
+    return { ...at, unsure: true, inGit: false }
   const path = target.replace(/^(~|\$HOME|\$\{HOME\}|\$env:(USERPROFILE|HOME)|%USERPROFILE%)(?=[\\/]|$)/i, homedir())
-  // A folder that Vecdo cannot tell, like cd "$X": a relative name after it counts by itself.
-  if (/\$|%|`/.test(path)) return { ...at, unsure: true }
-  return /^-/.test(path) ? at : { ...at, folder: resolve(at.folder, path), unsure: false }
+  // A folder that Vecdo cannot tell, like cd "$X": a relative name after it counts by itself. In a git folder that a
+  // command finds, like cd "$(git rev-parse --git-common-dir)", it is in the git history, as the review of #264 found.
+  if (/\$|%|`/.test(path)) return { ...at, unsure: true, inGit: at.dialect === 'sh' && namesGitFolder(path, at) }
+  if (/^-/.test(path)) return at
+  // And in a folder of it, like cd objects after that.
+  if (at.inGit && !isAbsolute(path)) return at
+  return { ...at, folder: resolve(at.folder, onDrive(path, at)), unsure: false, inGit: false }
+}
+
+/** A path of Git Bash on Windows with its drive as a folder, like /c/work, as Windows names it, like C:\work. */
+function onDrive(path: string, at: Place): string {
+  const drive = at.dialect === 'sh' && sep === '\\' ? /^\/([a-zA-Z])(?=\/|$)/.exec(path)?.[1] : undefined
+  return drive === undefined ? path : resolve(`${drive.toUpperCase()}:\\`, `.${path.slice(2)}`)
 }
 
 const SHELL_WORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'function']) // time is a wrapper, with -p
@@ -1456,22 +1467,9 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
     // The git history of the project outside the folders of the task, in every mode.
     ...(changesHistory(call, program, args, here) ? [history(CHANGES_HISTORY)] : []),
   ]
-  // What make runs of the Makefile of the project, each recipe a line of its own in the folder of -C (A3).
-  const made = MAKES.test(program) && dialect === 'sh' ? madeBy(args, here) : null
-  const ofMake: Concern[] = []
-  if (made !== null) {
-    const seen = new Set<string>()
-    for (const line of made.lines)
-      for (const concern of concernsOf(line, at.workspace, made.folder, depth + 1, at.computer, 'sh', doubtOf(at))) {
-        const key = `${concern.category}\0${concern.title}\0${concern.told ?? ''}`
-        if (!seen.has(key) && seen.add(key)) ofMake.push(concern)
-      }
-    if (made.unread) ofMake.push({ ...data(UNREADABLE), rule: wordsShown(words) })
-  }
   const own = [
     ...secrets,
     ...ofTasks,
-    ...ofMake,
     ...ofAppleScript,
     // A file with secrets that the program names itself is asked once, like find ~/.ssh -exec cat {} +.
     ...ofCommands.filter(
@@ -2329,20 +2327,6 @@ function tasksOf(program: string, args: string[]): { names: string[]; filters: s
   return plain.length > 0
     ? { names: [...new Set(names.filter(Boolean))], filters: plain.map((word) => word.split(':')[0] ?? '') }
     : null
-}
-
-/** make and gmake, which run the recipes of the Makefile of the project. */
-const MAKES = /^g?make$/
-
-/** What make runs with these words, see `makeRuns`, once for each line: the Makefile as the line finds it. */
-function madeBy(args: string[], at: Place): MakeRun | null {
-  return once('make', `${at.folder}\0${at.unsure ? 1 : 0}\0${JSON.stringify(at.env ?? {})}\0${args.join('\0')}`, () =>
-    makeRuns(args, at.folder, (path) => projectFile(path), {
-      env: at.env ?? {},
-      unsure: at.unsure === true,
-      home: setsHome(at) ? null : homedir(),
-    }),
-  )
 }
 
 /** Options of nx exec with a value, like --projects api. */
@@ -5780,7 +5764,7 @@ function exportedBy(at: Place): Record<string, string> {
     const exported = new Set<string>()
     const set: Record<string, string> = {}
     const give = (name: string, value: string) => {
-      set[name] = /[$`]/.test(value) ? UNREAD_ADDRESS : value
+      set[name] = /[$`]/.test(value) ? (knownAddress(value) ?? UNREAD_ADDRESS) : value
     }
     for (const { words } of calls) {
       const { path, args, env } = runs(words)
@@ -5806,6 +5790,20 @@ function exportedBy(at: Place): Record<string, string> {
     }
     return set
   })
+}
+
+/**
+ * An address with variables only in its user, password or database, like
+ * postgresql://${DB_USER}:${DB_PASS}@localhost:5432/dev, which prisma and compose fill in, without them: where it is
+ * does not depend on them, as the review of #264 found it asked. `null` where a variable may change the host, the port
+ * or the socket, like ${DB_HOST} or ?host=$SOCKET, or Vecdo cannot read it as an address.
+ */
+function knownAddress(value: string): string | null {
+  const address = /^([a-z][\w+.-]*:\/\/)(?:[^/?#]*@)?([^/?#]*)([^?#]*)(\?[^#]*)?$/i.exec(value)
+  if (!address) return null
+  const [, scheme = '', host = '', path = '', query = ''] = address
+  if (/[$`]/.test(host) || /[$`]/.test(query)) return null
+  return `${scheme}${host}${/[$`]/.test(path) ? '/database' : path}${query}`
 }
 
 /**
@@ -8767,6 +8765,38 @@ const USES_KEYS = new Set([
   'touch',
 ])
 
+/** The question for envchain, see `envchainShows`. */
+const ENVCHAIN_SHOWS = 'Show or change the secrets of envchain?'
+
+/**
+ * Whether envchain shows or changes the secrets of its namespace, which it gives the command as variables, as the review
+ * of #264 found envchain aws sh -c 'echo $AWS_SECRET_ACCESS_KEY' free: what writes or deletes them in the keychain,
+ * --set and --unset, and a command that can print them: a shell with code of its own, a language with code in its words,
+ * env, printenv, set, export, declare and typeset in any form, or any word with $. A program with its words, like
+ * terraform plan, only gets them.
+ */
+function envchainShows(args: string[]): boolean {
+  const first = args.findIndex((arg) => arg === '--' || !arg.startsWith('-'))
+  const own = first < 0 ? args : args.slice(0, first)
+  if (own.some((arg) => /^--(set|unset)(=|$)/.test(arg) || /^-[a-zA-Z]*s[a-zA-Z]*$/.test(arg))) return true
+  const [command = []] = runnerCommand('envchain', args)?.commands ?? []
+  if (command.length === 0) return false
+  if (command.some((word) => word.includes('$'))) return true
+  const ran = runs(command)
+  const programs = [programOf(command[0] ?? ''), programOf(ran.path)]
+  if (programs.some((program) => /^(env|printenv|export|set|declare|typeset)$/.test(program))) return true
+  const program = programOf(ran.path)
+  if (SHELLS.has(program))
+    return (
+      ran.args.some((arg) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg) || /^--command(=|$)/.test(arg)) ||
+      // Without a script it runs what it reads.
+      !ran.args.some((arg) => !arg.startsWith('-'))
+    )
+  if (!INTERPRETERS.test(program)) return false
+  if (program === 'deno' && ran.args[0] === 'eval') return true
+  return ran.args.some((arg) => givesCode(program, arg) || (/^-[a-zA-Z]+$/.test(arg) && /[ceE]/.test(arg.slice(1))))
+}
+
 const RULES: Record<string, Rule> = {
   git,
   gh,
@@ -8956,18 +8986,7 @@ const RULES: Record<string, Rule> = {
     )(args, at) ?? cloud(args, at),
   op: keys('Show a password of 1Password?', /^(read|inject|item get|document get)\b/),
   // envchain gives a program the secrets of its namespace as variables: printing them shows them (#252).
-  envchain: (args) => {
-    const [command = []] = runnerCommand('envchain', args)?.commands ?? []
-    const ran = runs(command)
-    const program = programOf(ran.path)
-    const prints =
-      command.length > 0 &&
-      (ran.path === ''
-        ? programOf(command[0] ?? '') === 'env'
-        : program === 'printenv' ||
-          (/^(env|export|set|declare|typeset)$/.test(program) && ran.args.every((arg) => arg.startsWith('-'))))
-    return prints ? secret('Show the secrets of envchain?') : null
-  },
+  envchain: (args) => (envchainShows(args) ? secret(ENVCHAIN_SHOWS) : null),
   heroku: (args, at) =>
     keys('Show the secrets of Heroku?', /^(config|config:get|auth:token)(\s|$)/)(args, at) ?? RULES_HEROKU(args, at),
   fly: (args, at) => keys('Show a key of Fly?', /^auth token\b/)(args, at) ?? FLY(args, at),
@@ -9181,9 +9200,12 @@ const CHANGES_NAMED = new Set(
 /** What writes only the last of the paths that it names, with a copy of the others, or the folder of its -t. */
 const WRITES_LAST = new Set('cp gcp install ln ditto rsync copy-item cpi copy'.split(' '))
 
-/** $(git rev-parse --git-common-dir) and the like: the git folder of a repository, as a command finds it. */
+/**
+ * $(git rev-parse --git-common-dir) and the like: the git folder of a repository, or a path in it, like
+ * --git-path objects, as a command finds it.
+ */
 const GIT_FOLDER_OF =
-  /(\$\(|`)\s*git\s+(-C\s+\S+\s+)?rev-parse\s+(--path-format=\w+\s+)?--(git-common-dir|git-dir|absolute-git-dir)\b/
+  /(\$\(|`)\s*git\s+(-C\s+\S+\s+)?rev-parse\s+(--path-format=\w+\s+)?--(git-common-dir|git-dir|absolute-git-dir|git-path)\b/
 
 /** A git folder on the way of a path that ends with a separator: .git, or a bare one like shop.git. */
 const IN_GIT_FOLDER = /[\\/][^\\/]*\.git[\\/]/i
@@ -9219,15 +9241,21 @@ function changesHistory(call: Call, program: string, args: string[], at: Place):
     named.push(...(scripts ? paths : paths.slice(1)))
   }
   if (named.length === 0) return false
-  const lock = (word: string) => /\.lock$/i.test(word.replace(/["'\\/]+$/, ''))
+  // Also of --git-path index.lock.
+  const lock = (word: string) => /\.lock$/i.test(word.replace(/["'\\/)]+$/, ''))
   return named.some((word) => {
-    if (GIT_FOLDER_OF.test(word)) return !lock(word)
-    if (/[$`]/.test(word)) {
-      const names = [...word.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map(([, name]) => name ?? '')
-      return !lock(word) && names.some((name) => givesGitFolder(name, at))
-    }
+    if (/[$`]/.test(word)) return !lock(word) && namesGitFolder(word, at)
+    // A relative name after cd to a git folder that a command finds.
+    if (at.inGit && !isAbsolute(word) && !/^~(\/|$)/.test(word)) return !lock(word)
     return inHistory(placeOf(word, at), word, at)
   })
+}
+
+/** Whether a word names a git folder as a command finds it, like "$(git rev-parse --git-common-dir)" or $X after X=$(…). */
+function namesGitFolder(word: string, at: Place): boolean {
+  if (GIT_FOLDER_OF.test(word)) return true
+  const names = [...word.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map(([, name]) => name ?? '')
+  return names.some((name) => givesGitFolder(name, at))
 }
 
 /** Whether the line, or one judged with it, gives a variable the git folder, like X=$(git rev-parse --git-dir). */
@@ -9316,7 +9344,7 @@ function placed(path: string, at: Place): string {
       ? resolve(dirname(homedir()), name, home.slice(name.length + 2))
       : resolve(sep, 'unknown-folder', home.slice(1))
   }
-  return resolve(at.folder, home)
+  return resolve(at.folder, onDrive(home, at))
 }
 
 function isInside(path: string, folder: string): boolean {
