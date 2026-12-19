@@ -8769,32 +8769,17 @@ const USES_KEYS = new Set([
 const ENVCHAIN_SHOWS = 'Show or change the secrets of envchain?'
 
 /**
- * Programs of the cloud and of servers that use the variables that envchain gives them as their logins and never print
- * them, like terraform plan or aws s3 ls. What they do with them is judged by their own rules, like aws configure
- * export-credentials.
+ * Programs of the cloud that only use the secrets that envchain gives them, as their login, and never show them, like
+ * terraform plan or aws s3 ls. What they do with them is judged by their own rules, like aws configure
+ * export-credentials. Not terraform console, which shows what it is asked.
  */
-const ENVCHAIN_QUIET = new Set([
-  'terraform',
-  'tofu',
-  'terragrunt',
-  'aws',
-  'gcloud',
-  'gsutil',
-  'bq',
-  'az',
-  'kubectl',
-  'helm',
-  'pulumi',
-  'packer',
-  'eksctl',
-  'doctl',
-])
+const ENVCHAIN_USES = new Set(['terraform', 'tofu', 'terragrunt', 'aws', 'gcloud', 'gsutil', 'az', 'kubectl', 'helm'])
 
 /**
  * Whether envchain shows or changes the secrets of its namespace, which it gives the command as variables, as the review
- * of #264 found envchain aws sh -c 'echo $AWS_SECRET_ACCESS_KEY' and awk with ENVIRON free: what writes or deletes them
- * in the keychain, --set and --unset, and every command but one of the programs that only use them, `ENVCHAIN_QUIET`,
- * with no word with $ and not through env, printenv, set, export, declare or typeset.
+ * of #264 found envchain aws sh -c 'echo $AWS_SECRET_ACCESS_KEY', awk with ENVIRON and npm test free: what writes or
+ * deletes them in the keychain, --set and --unset, and every command but one of `ENVCHAIN_USES` with no word with $ or `.
+ * A list of what may show them could never be whole.
  */
 function envchainShows(args: string[]): boolean {
   const first = args.findIndex((arg) => arg === '--' || !arg.startsWith('-'))
@@ -8802,11 +8787,11 @@ function envchainShows(args: string[]): boolean {
   if (own.some((arg) => /^--(set|unset)(=|$)/.test(arg) || /^-[a-zA-Z]*s[a-zA-Z]*$/.test(arg))) return true
   const [command = []] = runnerCommand('envchain', args)?.commands ?? []
   if (command.length === 0) return false
-  if (command.some((word) => word.includes('$'))) return true
+  if (command.some((word) => /[$`]/.test(word))) return true
   const ran = runs(command)
-  const programs = [programOf(command[0] ?? ''), programOf(ran.path)]
-  if (programs.some((program) => /^(env|printenv|export|set|declare|typeset)$/.test(program))) return true
-  return !ENVCHAIN_QUIET.has(programOf(ran.path))
+  const program = programOf(ran.path)
+  if (!ENVCHAIN_USES.has(program)) return true
+  return /^(terraform|tofu|terragrunt)$/.test(program) && ran.args.includes('console')
 }
 
 const RULES: Record<string, Rule> = {
@@ -9283,6 +9268,10 @@ function fromGitByXargs(call: Call, program: string): boolean {
 /** Whether a word names a git folder as a command finds it, like "$(git rev-parse --git-common-dir)" or $X after X=$(…). */
 function namesGitFolder(word: string, at: Place): boolean {
   if (GIT_FOLDER_OF.test(word)) return true
+  // An unquoted $(…), which the reader of the line leaves as $(), in a line that asks git for its folder, as the re-check
+  // of #264 found rm -rf $(git rev-parse --git-common-dir)/objects free.
+  if (word.includes('$()') && [at.line ?? '', ...(judgedNow()?.lines ?? [])].some((line) => GIT_FOLDER_OF.test(line)))
+    return true
   const names = [...word.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map(([, name]) => name ?? '')
   return names.some((name) => givesGitFolder(name, at))
 }
