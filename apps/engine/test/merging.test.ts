@@ -167,7 +167,9 @@ async function setup({
         const [last] = await runs()
         expect(last?.status ?? 'thinking').not.toBe('thinking')
       },
-      { timeout: 20_000 },
+      // Only how long it waits for the Decider, which runs the checks, a review and gh before it is done: on a computer
+      // that runs the tests of many tasks at once that took longer than 20 seconds. What the run decided is asked after.
+      { timeout: 45_000 },
     )
     return (await runs())[0] as DeciderRun
   }

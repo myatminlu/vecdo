@@ -189,15 +189,20 @@ async function setup({
 }
 
 test('five tasks that finish close together wake their lead once, with what Vecdo knows of each', async () => {
-  // Five agents at once need a moment on a busy computer: the time in which what finished is gathered is longer here,
-  // and longer still on Windows, where the runners of the CI needed more than three seconds between the first and the
-  // last of them.
-  const finishedMs = process.platform === 'win32' ? 8000 : 3000
-  const { task, say, wakes, woken } = await setup({ delays: { finishedMs } })
+  // Close together by the clock of the queue, which stands still while the five work and goes on when the last of them
+  // has finished: so the time in which what finished is gathered does not end while a busy computer still runs one of
+  // them, as it did with a real clock, where the fifth was told by a wake-up of its own.
+  const finishedMs = 300
+  let at = Date.now()
+  const { task, say, wakes, woken } = await setup({ delays: { finishedMs, now: () => at } })
   const lead = await task('Lead')
   await say(lead, 'Split the work')
   const children = await Promise.all(['One', 'Two', 'Three', 'Four', 'Five'].map((name) => task(name, lead.id)))
   await Promise.all(children.map((child, n) => say(child, `The answer of task ${n + 1}`)))
+  // Inside that time nothing is told, however often the queue looks.
+  await new Promise((resolve) => setTimeout(resolve, 3 * finishedMs))
+  expect(wakes(lead)).toEqual([])
+  at += finishedMs
   await woken(lead, 1)
   await settled()
   const [wake, ...more] = wakes(lead)
