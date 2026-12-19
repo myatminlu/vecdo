@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs'
@@ -678,8 +679,7 @@ function contextHosts(config: string): string[] {
  * The rule of a profile that closes the container engines of `containerEngines`: their sockets, by the path as it is
  * named and as the system finds it, also through a link, and their ports on this computer.
  */
-function closedEngines(): string {
-  const { sockets, ports } = containerEngines()
+function closedEngines({ sockets, ports }: ReturnType<typeof containerEngines>): string {
   const paths = [...new Set(sockets.flatMap((path) => [path, real(path)]))]
   const remote = [
     ...paths.map((path) => `(remote unix-socket (subpath ${JSON.stringify(path)}))`),
@@ -1058,24 +1058,39 @@ const ASKED_OUTSIDE = [
  * (`databases.ts`), so a command may connect to them, start such a server itself and take the place of a socket that a
  * stopped one left.
  */
-const DATABASE_SOCKETS = `^/private/tmp/(\\.s\\.PGSQL\\.[0-9]+|mysqlx?\\.sock|mongodb-[0-9]+\\.sock|redis[^/]*\\.sock)$`
+const DATABASE_SOCKETS = `^/private/tmp/(\\.s\\.PGSQL\\.[0-9]+|mysql[^/]*\\.sock|mongodb-[0-9]+\\.sock|redis[^/]*\\.sock)$`
+
+/**
+ * The agents of ssh keys of apps, where they keep their socket, which `IdentityAgent` in ~/.ssh/config names: 1Password,
+ * Secretive and Bitwarden, from its site and from the App Store. Never looked at, because they are in the folders of
+ * other apps, where macOS may ask the user whether Vecdo may see their data; nor is ~/.ssh/config read.
+ */
+const AGENTS_OF_APPS = [
+  'Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock',
+  'Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh',
+  '.bitwarden-ssh-agent.sock',
+  'Library/Containers/com.bitwarden.desktop/Data/.bitwarden-ssh-agent.sock',
+]
 
 /**
  * macOS: the sockets that hold the keys with which git, ssh and gpg sign in and sign, by the places where their agents
- * keep them: ssh-agent of the system and the agent that `SSH_AUTH_SOCK` names when the engine starts, gpg-agent, the
- * agent of 1Password and the cache of git's logins. A command only connects to them. Never in a way that stops git over
- * ssh, as AGENTS.md says.
+ * keep them: ssh-agent of the system and the agent that `SSH_AUTH_SOCK` names when the engine starts, gpg-agent and the
+ * keyboxd of gpg 2.4, also in `GNUPGHOME`, the agents of apps (`AGENTS_OF_APPS`), yubikey-agent of Homebrew and the cache
+ * of git's logins. A command only connects to them. Never in a way that stops git over ssh, as AGENTS.md says.
  */
 function keySockets(home: string): string[] {
+  const gnupg = process.env.GNUPGHOME
   const named = [
     process.env.SSH_AUTH_SOCK ?? '',
-    join(home, '.gnupg/S.gpg-agent'),
-    join(home, '.gnupg/S.gpg-agent.ssh'),
-    join(home, 'Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock'),
+    ...[...new Set([join(home, '.gnupg'), gnupg ?? ''])].flatMap((folder) =>
+      ['S.gpg-agent', 'S.gpg-agent.ssh', 'S.keyboxd'].map((name) => (isAbsolute(folder) ? join(folder, name) : '')),
+    ),
+    ...['/opt/homebrew', '/usr/local'].map((prefix) => join(prefix, 'var/run/yubikey-agent.sock')),
     join(home, '.cache/git/credential/socket'),
     join(home, '.git-credential-cache/socket'),
   ].filter((path) => isAbsolute(path))
-  const paths = [...new Set(named.flatMap((path) => [path, real(path)]))]
+  const ofApps = [...new Set([home, real(home)])].flatMap((folder) => AGENTS_OF_APPS.map((path) => join(folder, path)))
+  const paths = [...new Set([...named.flatMap((path) => [path, real(path)]), ...ofApps])]
   return [
     ...paths.map((path) => `(literal ${JSON.stringify(path)})`),
     `(regex ${JSON.stringify('^/private/(tmp|var/run)/com\\.apple\\.launchd\\.[^/]+/Listeners$')})`,
@@ -1093,26 +1108,49 @@ const SINGLETON_SOCKET = '^/private/var/folders/[^/]+/[^/]+/T/[^/]+/SingletonSoc
 /**
  * The temporary folder of a command of its own, for its `TMPDIR`: the one of the system is shared with the user's apps,
  * whose sockets are there. One for each set of open folders, so that a task finds again what it left there, with a
- * short name, because the path of a socket has at most 104 bytes. `null` when it has no open folder, like a reviewer,
- * or when another program of the user has the name.
+ * short name, because the path of a socket has at most 104 bytes. `null` when it has no open folder or when another
+ * program of the user has the name.
  */
 export function ownTemporary(writable: string[]): string | null {
+  return temporaryOf(writable)?.named ?? null
+}
+
+/** The folders of `ownTemporary` that this process made, which the tests remove again (`removeTemporariesMade`). */
+const temporariesMade = new Set<string>()
+
+/**
+ * `ownTemporary` as `TMPDIR` names it, which keeps the paths of sockets in it short, and as the system finds it, for the
+ * rules: from the real temporary folder of the system, and only when the folder itself is there, so that the rules never
+ * take a link that something put there for where it leads.
+ */
+function temporaryOf(writable: string[]): { named: string; real: string } | null {
   if (process.platform !== 'darwin' || writable.length === 0) return null
   const hash = createHash('sha256')
     .update([...writable].sort().join('\0'))
     .digest('hex')
-  const folder = join(tmpdir(), `vecdo-${hash.slice(0, 8)}`)
+  const name = `vecdo-${hash.slice(0, 8)}`
+  const named = join(tmpdir(), name)
   try {
-    mkdirSync(folder, { mode: 0o700 })
+    mkdirSync(named, { mode: 0o700 })
+    temporariesMade.add(named)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return null
   }
   try {
-    const found = lstatSync(folder)
-    return found.isDirectory() && found.uid === process.getuid?.() ? folder : null
+    const found = lstatSync(named)
+    const folder = join(real(tmpdir()), name)
+    return found.isDirectory() && found.uid === process.getuid?.() && realpathSync(named) === folder
+      ? { named, real: folder }
+      : null
   } catch {
     return null
   }
+}
+
+/** For the tests, which make one for each set of folders: the folders of `ownTemporary` that this process made, removed. */
+export function removeTemporariesMade(): void {
+  for (const folder of temporariesMade) rmSync(folder, { recursive: true, force: true })
+  temporariesMade.clear()
 }
 
 /**
@@ -1137,12 +1175,33 @@ function socketsByPlace(own: string[], home: string): string {
 }
 
 /**
- * macOS: nor may it take the socket of another app away, or put its own in that place, also in the temporary folders,
- * which are open: only its own and those of the databases. Plain files there stay free.
+ * Folders of apps directly in the temporary folders, which hold their sockets: those with the names of apps, like
+ * com.google.Chrome.… or .org.chromium.Chromium.…, which have a point at least twice, those of tmux and those of other
+ * tasks (`ownTemporary`). Not those of `mktemp -d`, like tmp.… or name.…. The profile takes no count like {8}: such a
+ * part never matches.
  */
-function socketsKept(own: string[]): string {
+const APP_FOLDERS = ['\\.?[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[^/]+', 'tmux-[^/]+', `vecdo-${'[0-9a-f]'.repeat(8)}`]
+
+/**
+ * macOS: nor may it take the socket of another app away, or put its own in that place, also in the temporary folders,
+ * which are open: only its own and those of the databases. Plain files there stay free. Nor may it move the folder of
+ * an app there, with its sockets, into a place of its own, where it would reach them: those of `APP_FOLDERS` and of the
+ * container engines (`containerEngines`), with the folders in them, but its own. The system cannot tell moving a folder
+ * from deleting it, so these stay where they are; `rm -rf` of the folders of `mktemp -d` still works. A list of names,
+ * as `keptOut` is.
+ */
+function socketsKept(own: string[], engines: string[]): string {
   const theirs = [...own.map(filter), `(regex ${JSON.stringify(DATABASE_SOCKETS)})`]
-  return `(deny file-write-unlink (require-all (vnode-type SOCKET) (require-not (require-any ${theirs.join(' ')}))))`
+  const roots = [...new Set([tmpdir(), '/tmp', '/var/tmp'].map(real))]
+  const ofEngines = engines.map(real).flatMap((path) => {
+    const root = roots.find((folder) => path.startsWith(`${folder}/`))
+    return root === undefined ? [] : [escaped(path.slice(root.length + 1).split('/')[0] ?? '')]
+  })
+  const folders = `^(${roots.map(escaped).join('|')})/(${[...APP_FOLDERS, ...new Set(ofEngines)].join('|')})(/|$)`
+  return [
+    `(deny file-write-unlink (require-all (vnode-type SOCKET) (require-not (require-any ${theirs.join(' ')}))))`,
+    `(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex ${JSON.stringify(folders)})${own.length === 0 ? '' : ` (require-not (require-any ${own.map(filter).join(' ')}))`}))`,
+  ].join('\n')
 }
 
 /** A command with its own temporary folder: env takes a first word with `=` for a variable, so then it is run by sh. */
@@ -1172,8 +1231,9 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
   const open = [...opened, ...[tmpdir(), '/tmp', '/var/tmp', '/dev'].map(real)]
   const gits = gitFolders(opened)
   // Its own temporary folder, where its sockets may be, but not those of the user's apps in the shared one.
-  const temporary = ownTemporary(writable)
-  const sockets = [...own, ...(temporary === null ? [] : [real(temporary)])]
+  const temporary = temporaryOf(writable)
+  const sockets = [...own, ...(temporary === null ? [] : [temporary.real])]
+  const engines = containerEngines()
   const closed = [
     ...AUTORUN.map((path) => join(home, path)),
     ...SYSTEM_AUTORUN,
@@ -1198,8 +1258,8 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     closedData(opened),
     // The open folders themselves stay where they are, after the lines that open them.
     pinned(open, gits),
-    // Nor a socket of another app taken away, also in the temporary folders.
-    socketsKept(sockets),
+    // Nor a socket of another app taken away, nor the folder of an app with its sockets, also in the temporary folders.
+    socketsKept(sockets, engines.sockets),
     // Nothing that git or a CLI would take for every folder below, directly in the temporary folders.
     unmadeInTemporary(),
     // Nor what the user's startup files would run if it were there, but in a cache, which is open.
@@ -1212,7 +1272,7 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     // The folders of the programs that the engine and the user run by their names.
     closedPrograms(),
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
-    closedEngines(),
+    closedEngines(engines),
     // Nor an app or a job that the system would start for it, outside the guard.
     ASKED_OUTSIDE,
     // The key of the engine, with which a task could do what only the user may.
@@ -1226,7 +1286,7 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     // The places through which programs of the user take orders: last, so that no open folder lets anything through.
     keptOut(),
   ].join('\n')
-  return ['/usr/bin/sandbox-exec', '-p', profile, ...withTemporary(command, temporary)]
+  return ['/usr/bin/sandbox-exec', '-p', profile, ...withTemporary(command, temporary?.named ?? null)]
 }
 
 /**

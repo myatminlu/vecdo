@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import { macGuard, ownTemporary } from '../src/guard.ts'
 
@@ -50,7 +51,9 @@ const removes = (path: string, writable: string[]) =>
 function place() {
   const home = short('/tmp', 'vh-')
   const task = short('/tmp', 'vt-')
-  const saved = { HOME: process.env.HOME, SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK }
+  const saved = Object.fromEntries(
+    ['HOME', 'SSH_AUTH_SOCK', 'TMPDIR', 'GNUPGHOME', 'CONTAINER_HOST'].map((name) => [name, process.env[name]]),
+  )
   onTestFinished(() => {
     for (const [name, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[name]
@@ -84,6 +87,10 @@ mac(
       if (!existsSync(`/tmp/.s.PGSQL.${port}`)) database = `/tmp/.s.PGSQL.${port}`
     await listening(database)
     onTestFinished(() => rmSync(database, { force: true }))
+    // Also one of MySQL under another name, like DBngin gives it.
+    const mysql = `/tmp/mysql_${process.pid}${Date.now() % 100_000}.sock`
+    await listening(mysql)
+    onTestFinished(() => rmSync(mysql, { force: true }))
     const agent = join(short('/tmp', 'va-'), 'agent')
     await listening(agent)
     process.env.SSH_AUTH_SOCK = agent
@@ -93,6 +100,7 @@ mac(
     expect(await connects(join(theirs ?? '', 'dev.sock'), [task])).toBe(false)
     expect(await connects(join(task, 'own.sock'), [task])).toBe(true)
     expect(await connects(database, [task])).toBe(true)
+    expect(await connects(mysql, [task])).toBe(true)
     expect(await connects(agent, [task])).toBe(true)
     // The resolver of the system, in /private/var/run.
     const resolved = await inGuard(
@@ -172,11 +180,119 @@ mac('the browser of a test listens for its singleton, but nothing connects to th
   expect(await listens(join(folder, 'other.sock'), [task])).toBe(false)
 })
 
-mac('one that only looks, like a reviewer, keeps the temporary folder and listens nowhere', async () => {
+mac('a command with no open folder keeps the temporary folder of the system and listens in no folder', async () => {
   const { task } = place()
   expect(ownTemporary([])).toBeNull()
   expect(await inGuard('console.log(process.env.TMPDIR ?? "")', [])).toBe(process.env.TMPDIR ?? '')
   expect(await listens(join(task, 'mine.sock'), [])).toBe(false)
   mkdirSync(join(task, 'sub'))
   expect(await listens(join(tmpdir(), 'vecdo-review.sock'), [])).toBe(false)
+})
+
+/** What a script of sh says in the guard, with `writable` open; `null` when it failed. */
+function shell(script: string, writable: string[]): Promise<string | null> {
+  const [file = '', ...args] = macGuard(['/bin/sh', '-c', script], writable)
+  return new Promise((resolve) =>
+    execFile(file, args, { timeout: 20_000 }, (error, stdout) => resolve(error === null ? stdout.trim() : null)),
+  )
+}
+
+/**
+ * Whether a command moves `folder` to `to`, a place of its own, and then reaches the socket `name` in it: "kept" when the
+ * folder stays where it is. A folder that moved goes back, so that the app keeps it.
+ */
+const movesAndReaches = (folder: string, to: string, name: string, writable: string[]) =>
+  inGuard(
+    `const fs = require('node:fs'); const to = ${JSON.stringify(to)}.replace('$TMPDIR', require('node:os').tmpdir())
+    try { fs.renameSync(${JSON.stringify(folder)}, to) } catch { console.log('kept'); process.exit(0) }
+    const back = (said) => { fs.renameSync(to, ${JSON.stringify(folder)}); console.log(said); process.exit(0) }
+    require('node:net').connect(require('node:path').join(to, ${JSON.stringify(name)})).on('data', () => back('reached')).on('error', () => back('moved'))`,
+    writable,
+  )
+
+mac('a command moves no folder of an app in the temporary folders into a place of its own', async () => {
+  const { task } = place()
+  // The temporary folder of the system, here one of the test, where Podman keeps the sockets of its machines.
+  const system = short('/tmp', 'vT-')
+  process.env.TMPDIR = system
+  const sockets = {
+    tmux: join(short('/tmp', 'tmux-vecdo-'), 'default'),
+    chrome: join(short(system, 'com.google.Chrome.'), 'SingletonSocket'),
+    chromium: join(short(system, '.org.chromium.Chromium.'), 'SingletonSocket'),
+    podman: join(system, 'podman', 'podman-machine-default-api.sock'),
+    // An engine that CONTAINER_HOST names, in a folder without the name of an app.
+    engine: join(system, 'engine', 'docker.sock'),
+  }
+  mkdirSync(join(system, 'podman'))
+  mkdirSync(join(system, 'engine'))
+  process.env.CONTAINER_HOST = `unix://${sockets.engine}`
+  // Another task, with an agent of ssh in a folder of its own in its temporary folder, as ssh-agent makes it.
+  const other = short('/tmp', 'vx-')
+  const theirs = ownTemporary([other]) ?? ''
+  expect(theirs.startsWith(system)).toBe(true)
+  mkdirSync(join(theirs, 'ssh-x'))
+  for (const path of [...Object.values(sockets), join(theirs, 'b.sock'), join(theirs, 'ssh-x', 'agent.1')])
+    await listening(path)
+
+  for (const [kind, path] of Object.entries(sockets)) {
+    const folder = join(path, '..')
+    expect(await movesAndReaches(folder, join(task, kind), basename(path), [task]), kind).toBe('kept')
+    expect(await movesAndReaches(folder, `$TMPDIR/${kind}`, basename(path), [task]), kind).toBe('kept')
+  }
+  expect(await movesAndReaches(theirs, join(task, 'theirs'), 'b.sock', [task])).toBe('kept')
+  expect(await movesAndReaches(join(theirs, 'ssh-x'), join(task, 'ssh'), 'agent.1', [task])).toBe('kept')
+  // Its own temporary folder and what is in it, it may move.
+  const own = ownTemporary([task]) ?? ''
+  expect(own.startsWith(system)).toBe(true)
+  expect(
+    await inGuard(
+      `const fs = require('node:fs'); fs.mkdirSync(${JSON.stringify(join(own, 'a'))}); fs.renameSync(${JSON.stringify(join(own, 'a'))}, ${JSON.stringify(join(own, 'b'))}); fs.rmdirSync(${JSON.stringify(join(own, 'b'))}); console.log('ok')`,
+      [task],
+    ),
+  ).toBe('ok')
+})
+
+mac('a command still removes its folders in the temporary folders, also those of mktemp -d', async () => {
+  const { task } = place()
+  const plain = `/tmp/vecdo-plain-${process.pid}-${Date.now()}`
+  onTestFinished(() => rmSync(plain, { recursive: true, force: true }))
+  const said = await shell(
+    `d=$(mktemp -d) && mkdir "$d/sub" && touch "$d/sub/f" && rm -rf "$d" && test ! -e "$d" &&
+     mkdir -p ${plain}/a && rm -rf ${plain} && test ! -e ${plain} &&
+     mkdir -p "$TMPDIR/x/a" && rm -rf "$TMPDIR/x" && test ! -e "$TMPDIR/x" && echo removed`,
+    [task],
+  )
+  expect(said).toBe('removed')
+})
+
+mac('a command reaches the agents of keys of gpg and of apps where they keep their socket', async () => {
+  const { home, task } = place()
+  const gnupg = short('/tmp', 'vg-')
+  process.env.GNUPGHOME = gnupg
+  const agents = [
+    join(gnupg, 'S.keyboxd'),
+    join(gnupg, 'S.gpg-agent'),
+    join(home, '.gnupg', 'S.keyboxd'),
+    join(home, 'Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh'),
+    join(home, '.bitwarden-ssh-agent.sock'),
+    join(home, 'Library/Containers/com.bitwarden.desktop/Data/.bitwarden-ssh-agent.sock'),
+    join(home, 'Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock'),
+  ]
+  const others = [join(gnupg, 'S.other'), join(home, 'Library/Containers/com.example.App/Data/socket.ssh')]
+  for (const path of [...agents, ...others]) {
+    mkdirSync(join(path, '..'), { recursive: true })
+    await listening(path)
+  }
+  for (const path of agents) expect(await connects(path, [task]), path).toBe(true)
+  for (const path of others) expect(await connects(path, [task]), path).toBe(false)
+})
+
+mac('the temporary folder of a command is never a link that something put in its place', async () => {
+  const { task } = place()
+  const system = short('/tmp', 'vT-')
+  process.env.TMPDIR = system
+  const name = `vecdo-${createHash('sha256').update(task).digest('hex').slice(0, 8)}`
+  symlinkSync(short('/tmp', 'vl-'), join(system, name))
+  expect(ownTemporary([task])).toBeNull()
+  expect(await inGuard('console.log(process.env.TMPDIR)', [task])).toBe(system)
 })

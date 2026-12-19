@@ -244,7 +244,7 @@ const UNMADE =
  */
 const SOCKETS =
   process.platform === 'darwin'
-    ? ' It also cannot connect to or listen on a socket of another app, like those of a browser, an editor, tmux or a daemon of the user, outside your folders and your own $TMPDIR, which it gives you; ports, the services of the system, databases in /tmp, ssh-agent and gpg-agent work. Put a socket of yours in your folder or in $TMPDIR, like tmux -S "$TMPDIR/tmux" or ssh-agent -a "$TMPDIR/agent", and keep $TMPDIR as it is; only when the user asked for one of their running apps, run that command with run_outside_guard and say why.'
+    ? ' It also cannot connect to or listen on a socket of another app, like those of a browser, an editor, tmux or a daemon of the user, outside your folders and your own $TMPDIR, which it gives you, nor move the folder of one; ports, the services of the system, databases in /tmp, ssh-agent, the agents of keys of 1Password, Secretive, Bitwarden and yubikey-agent, and gpg work. Put a socket of yours in your folder or in $TMPDIR, like tmux -S "$TMPDIR/tmux", ssh-agent -a "$TMPDIR/agent" or a folder of mktemp -d "$TMPDIR/x.XXXXXX", because mktemp of macOS does not follow $TMPDIR by itself, and keep $TMPDIR as it is; only when the user asked for one of their running apps, or for an agent of keys that ~/.ssh/config names elsewhere, run that command with run_outside_guard and say why.'
     : ''
 
 /**
@@ -253,7 +253,7 @@ const SOCKETS =
  */
 const WINDOWS_IN_GUARD =
   process.platform === 'darwin'
-    ? ' The open -g of checking your work is refused in it too, so a simulator or another app with a window goes through run_outside_guard, and only when the work truly needs one.'
+    ? ' Only open -g of that is refused in it, like every open, so an app with a window that only open starts goes through run_outside_guard, and only when the work truly needs one; xcrun simctl boot is not refused.'
     : ''
 
 /**
