@@ -1,5 +1,5 @@
 import type { Account, AccountInfo, AgentEvent, Decision, Effort } from '@vecdo/protocol'
-import { fullAccessGuard, type Guard } from './guard.ts'
+import { fullAccessGuard, type Guard, throughProxy } from './guard.ts'
 import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
 
@@ -64,6 +64,11 @@ export interface TurnInput {
   led?: boolean
   /** The folders with skills. Each adapter shows them to its CLI in its own way. */
   skills: SkillFolders
+  /**
+   * The proxy of the engine for this task, like `127.0.0.1:52011`, through which its programs in the guard of Windows
+   * reach the network, which they have none of their own (network.ts). Not on other systems.
+   */
+  network?: string | null
   /** The MCP server of the engine, with the key for this turn. The key has to stay out of the arguments of a command. */
   hub: { url: string; token: string } | null
   /**
@@ -270,7 +275,10 @@ export interface AgentAdapter {
  * that only looks, like a reviewer, cannot make new files in the workspace, which the guard keeps closed, so on macOS
  * the tools that would make caches there, like Python and pytest, are told not to.
  */
-export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly' | 'cwd' | 'led'>): Guard {
+export function guardFor(
+  guard: Guard,
+  input: Pick<TurnInput, 'unguarded' | 'readOnly' | 'cwd' | 'led' | 'network'>,
+): Guard {
   if (input.readOnly && process.platform === 'darwin') {
     // With the folder that it looks at, in whose git folder it makes nothing, like the lock of a `git status`, which it
     // could not take away again. Every other argument as it is, also those that the guard gets later.
@@ -282,7 +290,7 @@ export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'rea
       )
     }
   }
-  return input.unguarded && !input.readOnly ? fullAccessGuard(input.led === true) : guard
+  return input.unguarded && !input.readOnly ? fullAccessGuard(input.led === true) : throughProxy(guard, input.network)
 }
 
 /**
