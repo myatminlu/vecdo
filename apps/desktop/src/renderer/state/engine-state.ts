@@ -6,10 +6,13 @@ import type {
   Change,
   Chat,
   ChatEvent,
+  Confirmation,
   DeciderRun,
   Decision,
+  Device,
   FollowUp,
   Idea,
+  Level,
   McpServer,
   PauseState,
   Preference,
@@ -49,6 +52,12 @@ export interface EngineData {
   ideas: Idea[]
   /** How the user likes to work, also what was noticed once and what they took out. */
   preferences: Preference[]
+  /** The devices that the engine knows, the first added first: what proves that an answer comes from the user. */
+  devices: Device[]
+  /** What `vecdo` in a terminal asked that grants something, which waits for a yes in an app. */
+  confirmations: Confirmation[]
+  /** The decisions that were answered with `vecdo` in a terminal, which the chat marks. */
+  fromTerminal: Decision[]
   /** What the user paused: since when everything is held, which tasks are pausing, and how many questions are kept. */
   pause: PauseState
   /** What Vecdo kept before a command took it away, for Undo, the newest first. `null` until known. */
@@ -71,6 +80,9 @@ export const NO_DATA: EngineData = {
   followUps: [],
   ideas: [],
   preferences: [],
+  devices: [],
+  confirmations: [],
+  fromTerminal: [],
   pause: { all: null, pausing: [], kept: 0 },
   backups: null,
 }
@@ -136,6 +148,11 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       return { ...data, preferences: upsert(data.preferences, change.preference) }
     case 'followup':
       return { ...data, followUps: upsert(data.followUps, change.followUp) }
+    // Both always come as the whole list, as it is now.
+    case 'devices':
+      return { ...data, devices: change.devices }
+    case 'confirmations':
+      return { ...data, confirmations: change.confirmations }
     case 'pause':
       return { ...data, pause: change.pause }
     case 'backup': {
@@ -150,7 +167,11 @@ export function applyChange(data: EngineData, change: Change): EngineData {
 /** A decision that is asked stays until it is answered or dropped. */
 export function applyDecision(data: EngineData, decision: Decision): EngineData {
   const others = without(data.waiting, decision.id)
-  if (decision.status !== 'waiting') return { ...data, waiting: others }
+  if (decision.status !== 'waiting') {
+    // An answer from the terminal is kept, so that the chat can say where it came from.
+    const fromTerminal = decision.fromTerminal ? upsert(data.fromTerminal, decision) : data.fromTerminal
+    return { ...data, waiting: others, fromTerminal }
+  }
   return { ...data, waiting: [...others, decision].sort((a, b) => a.createdAt - b.createdAt) }
 }
 
@@ -294,6 +315,20 @@ export class EngineState {
       load('automations', client.request('automation.list', {})),
       load('followUps', client.request('followup.list', {})),
       load('ideas', client.request('idea.list', {})),
+      // An engine before the devices had keys knows none.
+      load(
+        'devices',
+        client.request('device.list', {}).catch(() => []),
+      ),
+      // A connection that only reads is told nothing of what the terminal asked.
+      ...(client.level === 'read'
+        ? []
+        : [
+            load(
+              'confirmations',
+              client.request('confirmation.list', {}).catch(() => []),
+            ),
+          ]),
     ])
     this.#change((data) => ({ ...data, loaded: true }))
     // Not needed for the first picture.
@@ -302,14 +337,43 @@ export class EngineState {
     void load('backups', client.request('backup.list', {})).catch(() => {})
     void load('servers', client.request('mcp.list', {})).catch(() => {})
     // The MCP servers of the user's other agents come in by themselves as soon as the app opens. They come as changes.
-    void client.request('mcp.importFound', {}).catch(() => {})
+    // Only as the user: an app that is not accepted asks for nothing by itself.
+    if (client.level === 'app') void client.request('mcp.importFound', {}).catch(() => {})
     void load('deciderRuns', client.request('decider.list', { limit: 300 })).catch(() => {})
+    void load(
+      'fromTerminal',
+      client.request('decision.list', { status: 'answered' }).then((all) => all.filter((each) => each.fromTerminal)),
+    ).catch(() => {})
     // An engine that is older than this app, like one on another computer, knows no pausing: then nothing is paused.
     const paused = client
       .request('pause.get', {})
       .then((state) => (Array.isArray(state?.pausing) ? state : NO_DATA.pause))
     void load('pause', paused).catch(() => {})
     this.#checkOld(CHECKED_MS)
+  }
+
+  /** What this connection may do: only an `app` changes settings and grants something (`devices.ts` of the protocol). */
+  get level(): Level {
+    return this.client.level
+  }
+
+  /** The device of this app as the engine knew it when it connected, `null` without one, like in a browser. */
+  get device(): Device | null {
+    return this.client.device
+  }
+
+  /**
+   * Connects again, so that the engine says anew what this app may do, like after it was accepted or started over. The
+   * app connects again by itself when its connection closes, with what is open kept.
+   */
+  reconnect(): void {
+    this.client.close()
+  }
+
+  /** Asks for the devices again, after one was accepted or removed: their change comes only to a proven connection. */
+  async refreshDevices(): Promise<void> {
+    const devices = await this.client.request('device.list', {})
+    this.#change((data) => ({ ...data, devices }))
   }
 
   /** Asks for the skills again, after one was added, written, taken away or updated, which come as no change. */

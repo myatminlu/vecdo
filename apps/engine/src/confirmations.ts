@@ -1,0 +1,246 @@
+import { randomUUID } from 'node:crypto'
+import { type Confirmation, isProven, type Proof, RequestError } from '@vecdo/protocol'
+import type { Store } from './store.ts'
+
+// What `vecdo` in a terminal asks that only an app grants, as the owner chose on 2026-12-19: the terminal waits, the app
+// shows what it would do, and nothing changes until the user says yes there (`devices.ts`).
+
+/** How long a terminal waits for the yes. */
+const WAIT_MS = 10 * 60_000
+/** Whose values are never shown: a key of an API, the variables and headers of a server. */
+const SECRET = /key|token|secret|password|authorization|env|headers/i
+const DETAIL_MAX = 2_000
+
+interface Waiting {
+  confirmation: Confirmation
+  /** Whoever asked, so that what waits is dropped when it goes away. */
+  from: object
+  resolve: (answer: { by: string; proof: Proof | undefined }) => void
+  reject: (error: Error) => void
+  timer: NodeJS.Timeout
+}
+
+export class Confirmations {
+  readonly #store: Store
+  readonly #waiting = new Map<string, Waiting>()
+  readonly #listeners = new Set<(confirmations: Confirmation[]) => void>()
+  readonly #waitMs: number
+
+  constructor(store: Store, waitMs = WAIT_MS) {
+    this.#store = store
+    this.#waitMs = waitMs
+  }
+
+  onChange(listener: (confirmations: Confirmation[]) => void): void {
+    this.#listeners.add(listener)
+  }
+
+  /** Everything that waits, the oldest first. */
+  list(): Confirmation[] {
+    return [...this.#waiting.values()].map(({ confirmation }) => confirmation)
+  }
+
+  /**
+   * Waits until the user says yes in an app, and gives the app that said so, with its signature when the request needs
+   * one. A no, a terminal that went away and too long a wait end it with an error, and nothing was changed.
+   */
+  ask(from: object, method: string, params: unknown): Promise<{ by: string; proof: Proof | undefined }> {
+    const id = randomUUID()
+    const { title, detail } = describe(this.#store, method, params)
+    const confirmation = {
+      id,
+      method,
+      params: isProven(method) ? params : masked(params),
+      title,
+      detail,
+      proven: isProven(method),
+      at: Date.now(),
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#drop(id)
+        reject(new RequestError('unauthorized', 'Nobody confirmed it in the Vecdo app in time. Nothing was changed.'))
+      }, this.#waitMs)
+      timer.unref()
+      this.#waiting.set(id, { confirmation, from, resolve, reject, timer })
+      this.#changed()
+    })
+  }
+
+  /** The yes or no of the user in an app. */
+  answer(id: string, yes: boolean, by: string, proof: Proof | undefined): void {
+    const waiting = this.#waiting.get(id)
+    if (!waiting) throw new RequestError('not_found', 'This no longer waits')
+    this.#drop(id)
+    if (yes) waiting.resolve({ by, proof })
+    else waiting.reject(new RequestError('unauthorized', 'You said no in the Vecdo app. Nothing was changed.'))
+  }
+
+  /** The exact request that waits, which an app signs. */
+  requestOf(id: string): { method: string; from: object } | null {
+    const waiting = this.#waiting.get(id)
+    return waiting ? { method: waiting.confirmation.method, from: waiting.from } : null
+  }
+
+  /** Whoever asked went away: nothing of theirs waits any longer. */
+  left(from: object): void {
+    for (const [id, waiting] of this.#waiting) {
+      if (waiting.from !== from) continue
+      this.#drop(id)
+      waiting.reject(new RequestError('unauthorized', 'The terminal went away before you confirmed it.'))
+    }
+  }
+
+  #drop(id: string): void {
+    const waiting = this.#waiting.get(id)
+    if (!waiting) return
+    clearTimeout(waiting.timer)
+    this.#waiting.delete(id)
+    this.#changed()
+  }
+
+  #changed(): void {
+    const all = this.list()
+    for (const listener of this.#listeners) listener(all)
+  }
+}
+
+/** The same value without what must not be shown, like the key of an API or the variables of a server. */
+export function masked(value: unknown, key = ''): unknown {
+  if (value === null || value === undefined) return value
+  if (key && SECRET.test(key)) return '•••'
+  if (Array.isArray(value)) return value.map((each) => masked(each))
+  if (typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([name, each]) => [name, masked(each, name)]))
+  }
+  return value
+}
+
+const shown = (value: unknown): string => {
+  const text = JSON.stringify(masked(value), null, 2) ?? ''
+  return text.length > DETAIL_MAX ? `${text.slice(0, DETAIL_MAX - 1)}…` : text
+}
+
+/** How a switch is called after "From the terminal:", for the switches the user knows by name. */
+const SWITCHES: Record<string, [on: string, off: string]> = {
+  autoSwitch: ['go on with another account at a limit', 'stop going on with another account at a limit'],
+  review: ['review the work of agents', 'stop reviewing the work of agents'],
+  goOnAtReset: ['go on when a limit resets', 'stop going on when a limit resets'],
+  goOnAfterRestart: ['go on after a restart', 'stop going on after a restart'],
+  learnPreferences: ['learn how you like to work', 'stop learning how you like to work'],
+  wakeLeads: ['tell a chat about the tasks it started', 'stop telling a chat about the tasks it started'],
+  cleanUpFinished: ['archive finished tasks by itself', 'stop archiving finished tasks by itself'],
+  'askBefore.push': ['ask before a push to other branches', 'stop asking before a push to other branches'],
+  'askBefore.publish': ['ask before publishing', 'stop asking before publishing'],
+  'askBefore.branch': ['ask before agents push their own branch', 'stop asking before agents push their own branch'],
+  'askBefore.backedUp': [
+    'ask before git history goes that Vecdo kept first',
+    'stop asking before git history goes that Vecdo kept first',
+  ],
+  'decider.merge': ['let the Decider merge when everything is green', 'stop the Decider from merging'],
+}
+
+/** What a setting set to `value` does, in words, for each part of it that is set. */
+export function settingInWords(key: string, value: unknown): string[] {
+  if (key === 'decider' && value && typeof value === 'object') {
+    return Object.entries(value).map(([part, each]) => {
+      if (part === 'mode') return each === 'off' ? 'turn the Decider off' : `turn the Decider ${String(each)}`
+      const words = SWITCHES[`decider.${part}`]
+      if (words && typeof each === 'boolean') return each ? words[0] : words[1]
+      return `set ${part} of the Decider to ${JSON.stringify(each)}`
+    })
+  }
+  if (key === 'askBefore' && value && typeof value === 'object') {
+    return Object.entries(value).map(([part, each]) => {
+      const words = SWITCHES[`askBefore.${part}`]
+      return words && typeof each === 'boolean' ? (each ? words[0] : words[1]) : `set askBefore.${part}`
+    })
+  }
+  const words = SWITCHES[key]
+  if (words && typeof value === 'boolean') return [value ? words[0] : words[1]]
+  if (key === 'answerAfter') {
+    return [value === null ? 'never answer a question by itself' : `answer a question after ${String(value)} minutes`]
+  }
+  return [`change the setting ${key}`]
+}
+
+/** What a request would do, in words after "From the terminal:", and the exact request without secrets. */
+export function describe(store: Store, method: string, params: unknown): { title: string; detail: string | null } {
+  const given = (params ?? {}) as Record<string, unknown>
+  const named = (what: 'project' | 'account', id: unknown): string => {
+    try {
+      if (what === 'project') return store.getProject(String(id)).name
+      return store.listAccounts({ removed: true }).find((account) => account.id === id)?.label ?? 'an account'
+    } catch {
+      return what === 'project' ? 'a project' : 'an account'
+    }
+  }
+  const detail = shown(params)
+  if (method === 'settings.set') {
+    // Only what it would change: `vecdo` sends a setting with all its parts, also those that stay as they are.
+    const now = store.getSettings() as Record<string, unknown>
+    const differs = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify(b)
+    const words = Object.entries(given)
+      .filter(([, value]) => value !== undefined)
+      .flatMap(([key, value]) => {
+        const before = now[key]
+        if (!value || typeof value !== 'object' || Array.isArray(value) || !before || typeof before !== 'object') {
+          return differs(value, before) ? settingInWords(key, value) : []
+        }
+        const was = before as Record<string, unknown>
+        const changed = Object.entries(value).filter(([part, each]) => differs(each, was[part]))
+        return changed.length > 0 ? settingInWords(key, Object.fromEntries(changed)) : []
+      })
+    return { title: words.join(', ') || 'keep the settings as they are', detail }
+  }
+  if (method === 'project.access') {
+    const name = named('project', given.id)
+    return {
+      title: given.access === 'full' ? `give ${name} Full access` : `put ${name} back in the data guard`,
+      detail:
+        given.access === 'full'
+          ? 'Its agents and checks would run without the data guard and without the usual questions, as in your own terminal.'
+          : null,
+    }
+  }
+  const titles: Record<string, string> = {
+    'checks.set': `set the checks of ${named('project', given.projectId)}`,
+    'ci.set': `set the CI on this computer of ${named('project', given.projectId)}`,
+    'project.remove': `forget ${named('project', given.id)} and delete its tasks`,
+    'workspace.delete': 'delete a task with its folder',
+    'storage.clean': 'delete what Vecdo keeps on the disk',
+    'branch.cleanup': `delete the merged branches of ${named('project', given.projectId)}`,
+    'account.add': `add the account ${String(given.label ?? '')}${given.key ? ' with an API key' : ''}`,
+    'account.change': `change the account ${named('account', given.id)}`,
+    'account.remove': `remove the account ${named('account', given.id)}`,
+    'account.pause': `${given.pause ? 'pause' : 'resume'} the account ${named('account', given.id)}`,
+    'account.login': `sign in the account ${named('account', given.id)}`,
+    'account.follow': `follow the sign-in of the account ${named('account', given.id)}`,
+    'account.separate': `give the account ${named('account', given.id)} a folder of its own`,
+    'agent.install': `install or update ${String(given.what ?? 'an agent')}`,
+    'service.set': given.on ? 'start the engine with your session' : 'stop starting the engine with your session',
+    'mcp.add': `add the MCP server ${String(given.name ?? '')}`,
+    'mcp.import': 'bring in MCP servers from your CLIs',
+    'mcp.importFound': 'bring in the MCP servers of your CLIs',
+    'mcp.login': 'sign in to an MCP server',
+    'mcp.remove': 'remove an MCP server',
+    'mcp.trust': given.trusted ? 'trust what an MCP server says about its tools' : 'stop trusting an MCP server',
+    'mcp.folders': 'change the folders that an MCP server may use',
+    'skill.add': 'add skills',
+    'skill.write': `write the skill ${String(given.name ?? '')}`,
+    'skill.remove': 'remove a skill',
+    'skill.update': 'update a skill',
+    'automation.save': `save the automation ${String(given.name ?? '')}`,
+    'automation.switch': given.on ? 'turn an automation on' : 'turn an automation off',
+    'automation.remove': 'remove an automation',
+    'automation.run': 'run an automation now',
+    'automation.writeNotes': 'write the notes of an automation',
+    'preference.save': 'save how you like to work',
+    'preference.remove': 'remove something Vecdo learned about how you like to work',
+    'decider.rate': 'rate a decision of the Decider, which it learns from',
+    'decider.forget': 'make the Decider forget a lesson',
+    'decider.pause': given.paused ? 'pause the Decider for a topic' : 'let the Decider decide a topic again',
+    'allowed.remove': 'ask again for a command that is always allowed',
+  }
+  return { title: titles[method] ?? method, detail }
+}

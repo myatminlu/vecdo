@@ -7,6 +7,12 @@ import type { UpdateStatus } from '../shared/updates.ts'
 // The only things the window gets from the app. It has no Node.js and no Electron of its own.
 const bridge: Bridge = {
   engine: (restart) => ipcRenderer.invoke('vecdo:engine', restart === true),
+  device: {
+    own: () => ipcRenderer.invoke('vecdo:device'),
+    prove: (challenge) => ipcRenderer.invoke('vecdo:device-prove', challenge),
+    sign: (at, method, params) => ipcRenderer.invoke('vecdo:device-sign', at, method, params),
+    note: (what) => ipcRenderer.invoke('vecdo:device-note', what),
+  },
   pickFolder: () => ipcRenderer.invoke('vecdo:pick-folder'),
   pickFile: (extensions) => ipcRenderer.invoke('vecdo:pick-file', extensions),
   newFolder: () => ipcRenderer.invoke('vecdo:new-folder'),

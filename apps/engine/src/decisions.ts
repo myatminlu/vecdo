@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import {
+  accessSubject,
+  allowedSubject,
   amountIn,
+  answerSubject,
   type Backup,
   type Decision,
   type DecisionOption,
@@ -508,6 +511,8 @@ export class Decisions {
       detail: command,
       about: why,
       also,
+      // What Full access grants, which the app signs with that answer.
+      lasting: { [FULL_ACCESS]: [accessSubject(project.id)] },
     }
     const answer = await this.#wait(turn, { ...decision, options, multiple: false })
     // What goes without a question in the line, like data of a database here, is told once it has run well, by the
@@ -594,10 +599,13 @@ export class Decisions {
   ): Given | null {
     // What can lose data is asked every time, as the card of the app says: not even "for this task" lets it pass.
     if (ALWAYS_ASKED.has(category)) return null
+    // An answer for the whole task counts only as a device of the user gave it (`devices.ts`).
+    const proven = (earlier: Decision) =>
+      earlier.answer !== null && this.#store.isGranted(answerSubject(earlier.id, earlier.answer))
     const permissions = before.filter(isPermission)
-    if (permissions.some((earlier) => earlier.answer === PERMISSION.forTask && asksAbout(earlier, category, title))) {
-      return { by: 'task' }
-    }
+    const forTask = (earlier: Decision) =>
+      earlier.answer === PERMISSION.forTask && asksAbout(earlier, category, title) && proven(earlier)
+    if (permissions.some(forTask)) return { by: 'task' }
     const projectId = this.#store.projectOf(turn.chatId)
     // Showing a password, a key or a token is never let through by Full access or a bypass of all permissions, as the
     // review of #167 asked: only by an answer about it, for this task or always in this project.
@@ -611,7 +619,8 @@ export class Decisions {
     const bypassed = (earlier: Decision) =>
       earlier.answer !== null &&
       BYPASS_ANSWERS.has(earlier.answer) &&
-      earlier.options.some(({ label }) => BYPASS_ANSWERS.has(label))
+      earlier.options.some(({ label }) => BYPASS_ANSWERS.has(label)) &&
+      proven(earlier)
     if (!secret && permissions.some(bypassed)) return { by: 'bypass' }
     // Before, "Always" allowed only exactly the same command. Those rules still count.
     const allowed =
@@ -644,7 +653,8 @@ export class Decisions {
     const allowedBefore = this.#store
       .listDecisions({ status: 'answered' })
       .filter(isPermission)
-      .filter((d) => d.answer === PERMISSION.once || d.answer === PERMISSION.forTask)
+      // Not what was answered from a terminal, which is never the user's for what Vecdo learns.
+      .filter((d) => !d.fromTerminal && (d.answer === PERMISSION.once || d.answer === PERMISSION.forTask))
       .filter((d) => this.#store.projectOf(d.chatId) === projectId)
     const times = Math.min(
       ...asked.map((each) => allowedBefore.filter((d) => asksAbout(d, each.category, each.title)).length),
@@ -673,7 +683,10 @@ export class Decisions {
       }
       options.splice(options.length - 1, 0, everything)
     }
-    const answer = await this.#wait(turn, { ...decision, options, multiple: false }, id)
+    // What "Always" grants, each rule of the line, which the app signs with that answer.
+    const rules = asked.map((each) => allowedSubject(projectId, { ...each, detail: each.rule }))
+    const lasting: Decision['lasting'] = canAlways ? { [PERMISSION.always]: rules } : {}
+    const answer = await this.#wait(turn, { ...decision, options, multiple: false, lasting }, id)
     if (extra && answer === extra.label) {
       extra.chosen()
       return { allowed: true }
@@ -694,9 +707,15 @@ export class Decisions {
     }
   }
 
-  /** `vecdo`: with what the agent recommended, because nobody answered in time. `decider`: by the Decider. */
-  answer(id: string, answer: string, by: 'user' | 'vecdo' | 'decider' = 'user'): Decision {
-    if (!this.#store.answerDecision(id, answer, by)) {
+  /**
+   * `vecdo`: with what the agent recommended, because nobody answered in time. `decider`: by the Decider.
+   * `fromTerminal`: with `vecdo` in a terminal while an app of the user is known, as the owner decided on 2026-12-19: it
+   * counts once, whatever was picked, so for the whole task, always, Full access or trust become this once, and it is
+   * marked, so that nobody learns from it as from the user.
+   */
+  answer(id: string, said: string, by: 'user' | 'vecdo' | 'decider' = 'user', fromTerminal = false): Decision {
+    const answer = fromTerminal ? onceFrom(this.#store.getDecision(id), said) : said
+    if (!this.#store.answerDecision(id, answer, by, fromTerminal)) {
       const { status } = this.#store.getDecision(id)
       throw new RequestError(
         'invalid',
@@ -716,7 +735,7 @@ export class Decisions {
     turn: Turn,
     decision: Pick<Decision, 'category'> &
       Question &
-      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence'>>,
+      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting'>>,
     id: string = randomUUID(),
   ): Promise<string> {
     // Only the running turn can wait, as the store keeps it: what a turn waits for is dropped when it ends. A turn that
@@ -761,6 +780,22 @@ function noticeOf(given: Given, what: string): string | null {
  */
 const isPermission = (earlier: Decision) =>
   earlier.category !== 'question' && earlier.category !== 'signIn' && !earlier.byDecider && !earlier.byVecdo
+
+/**
+ * What an answer from the terminal counts as: a choice of a permission that would last longer than this once, for the
+ * task, for good, Full access or trusting a server, allows this once. Everything else is what was said.
+ */
+function onceFrom(decision: Decision, said: string): string {
+  if (decision.category === 'question' || decision.category === 'signIn' || decision.category === 'spend') return said
+  const once = decision.options.some(({ label }) => label === PERMISSION.once)
+  const lasts =
+    said === PERMISSION.forTask ||
+    said === PERMISSION.always ||
+    said === FULL_ACCESS ||
+    BYPASS_ANSWERS.has(said) ||
+    said.startsWith('Trust ')
+  return once && lasts && decision.options.some(({ label }) => label === said) ? PERMISSION.once : said
+}
 
 /** Whether an earlier answer was about this, also as one of the other things of a line that it allowed. */
 const asksAbout = (earlier: Decision, category: Decision['category'], title: string) =>

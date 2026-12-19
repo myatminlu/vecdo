@@ -334,13 +334,14 @@ test.runIf(process.platform === 'darwin')(
       join(dataDir, 'seal.key'),
       join(dataDir, 'private', 'secret.json'),
       join(dataDir, 'turn-keys', 'turn'),
+      join(dataDir, 'device-keys', 'Vecdo.key'),
     ]
     // A process in the guard that started before they were there, and that reads them once they are.
     const ready = join(data, 'ready')
     const reader = [
       '/bin/sh',
       '-c',
-      `while [ ! -e "$1" ]; do sleep 0.05; done; for file in "$2" "$3" "$4"; do /bin/cat "$file"; done; exit 0`,
+      `while [ ! -e "$1" ]; do sleep 0.05; done; shift; for file in "$@"; do /bin/cat "$file"; done; exit 0`,
       'reader',
       ready,
       ...later,
@@ -367,6 +368,10 @@ test.runIf(process.platform === 'darwin')(
     for (const path of later) expect(run(['/bin/cat', path]).stdout).not.toContain('key in')
     expect(run(['/bin/ls', join(dataDir, 'private')]).status).not.toBe(0)
     expect(run(['/bin/ls', join(dataDir, 'turn-keys')]).status).not.toBe(0)
+    expect(run(['/bin/ls', join(dataDir, 'device-keys')]).status).not.toBe(0)
+    // Nor the key of the terminal, which the engine made when it started.
+    expect(existsSync(join(dataDir, 'terminal.key'))).toBe(true)
+    expect(run(['/bin/cat', join(dataDir, 'terminal.key')]).stdout).toBe('')
   },
 )
 

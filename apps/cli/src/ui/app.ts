@@ -204,6 +204,11 @@ class App {
 
   constructor(client: EngineClient, { terminal, folder, edit, copy }: Options) {
     this.#client = client
+    // What says what agents may do waits for a yes in the app, where an app of the user is known.
+    client.onConfirming(() => {
+      this.#transcript.say('Confirm it in the Vecdo app …')
+      this.#tui.requestRender()
+    })
     this.#reading = new Reading(client)
     this.#folder = folder ?? process.cwd()
     this.#edit = edit ?? editText
@@ -487,7 +492,15 @@ class App {
     const answer = parseAnswer(decision, typed)
     // Gone at once, so that a second enter does not answer it again.
     this.#waiting = this.#waiting.filter(({ id }) => id !== decision.id)
-    this.#client.request('decision.answer', { id: decision.id, answer }).catch((error) => this.#complain(error))
+    this.#client
+      .request('decision.answer', { id: decision.id, answer })
+      .then((answered) => {
+        // A terminal answers once: what lasts longer is given in the app, which this says in dim words.
+        if (!answered.fromTerminal || answered.answer === answer) return
+        this.#transcript.say('Counted once. For the task, always or Full access, answer in the Vecdo app.')
+        this.#tui.requestRender()
+      })
+      .catch((error) => this.#complain(error))
   }
 
   async #send(text: string, about: About | null = null): Promise<void> {

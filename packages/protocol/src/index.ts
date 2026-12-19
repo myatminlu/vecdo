@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { MOST_DELIVERED } from './delivered.ts'
+import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
 import { LeftOption, LeftToYou } from './left.ts'
 import { DAILY_DAY_RE, MemoryDay } from './memory.ts'
 import { TIME_OF_DAY } from './schedule.ts'
@@ -721,6 +722,17 @@ export const Decision = z.object({
    * the folder and the files that deleting a worktree loses. `null`: those of its category. Older engines do not say it.
    */
   consequence: z.string().nullable().default(null),
+  /**
+   * Answered with `vecdo` in a terminal while an app of the user is known: such an answer counts once, whatever was
+   * picked, and is never the user's for what the Decider learns (`devices.ts`). Older engines do not say it.
+   */
+  fromTerminal: z.boolean().optional(),
+  /**
+   * What an answer grants beyond this once, by the label of its option, like the rule that "Always" allows or Full
+   * access for the project. An app sends it back with that answer (`decision.answer`), so that its signature says
+   * exactly what was granted. Older engines do not say it.
+   */
+  lasting: z.record(z.string(), z.array(Subject)).optional(),
 })
 export type Decision = z.infer<typeof Decision>
 
@@ -2761,6 +2773,10 @@ export const Change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('followup'), followUp: FollowUp }),
   z.object({ kind: z.literal('idea'), idea: Idea }),
   z.object({ kind: z.literal('preference'), preference: Preference }),
+  /** Only for a connection that proved a device: all devices as they are now. */
+  z.object({ kind: z.literal('devices'), devices: z.array(Device) }),
+  /** Only for a connection that proved a device: everything of the terminal that waits for a yes in an app. */
+  z.object({ kind: z.literal('confirmations'), confirmations: z.array(Confirmation) }),
   z.object({ kind: z.literal('backup'), backup: Backup }),
 ])
 export type Change = z.infer<typeof Change>
@@ -2771,7 +2787,62 @@ export const methods = {
   /** Must be the first request on a connection. */
   hello: {
     params: z.object({ protocol: z.int(), token: z.string() }),
-    result: z.object({ protocol: z.int() }),
+    /** `challenge`: what a device signs next to prove itself (`device.prove`). Older engines do not say it. */
+    result: z.object({ protocol: z.int(), challenge: z.string().optional() }),
+  },
+  /**
+   * Proves the device of this connection, with its signature over `challengeText` of the challenge that `hello` gave.
+   * Without it a connection only reads. An app that the engine does not know comes in with `introduction`, the signature
+   * of the key of the terminal over `introductionText`: accepted when it is the first app, else `pending` until an
+   * accepted app says it is the user's. `level`: what this connection may do now. `standsIn`: the terminal where the
+   * engine knows no app, like on a server, which may do what an app may.
+   */
+  'device.prove': {
+    params: z.object({
+      id: Id,
+      kind: DeviceKind,
+      name: Name,
+      publicKey: z.string().min(1).max(1_000),
+      tied: z.boolean(),
+      signature: z.string().min(1).max(1_000),
+      introduction: z.string().min(1).max(1_000).nullable().optional(),
+    }),
+    result: z.object({ level: Level, device: Device.nullable(), standsIn: z.boolean() }),
+  },
+  /** The devices that the engine knows, the first added first. */
+  'device.list': { params: z.object({}), result: z.array(Device) },
+  /** Says that a pending app is the user's, from an accepted app, which signs it with the key it saw. */
+  'device.accept': { params: z.object({ id: Id, publicKey: z.string().min(1).max(1_000) }), result: Device },
+  /** Adds an app that proved nothing to the engine yet, like a phone, from an accepted app, which signs it. */
+  'device.add': {
+    params: z.object({ id: Id, name: Name, publicKey: z.string().min(1).max(1_000), tied: z.boolean() }),
+    result: Device,
+  },
+  /** Forgets a device, and with it everything that only it had granted. Never the device that asks. */
+  'device.remove': { params: z.object({ id: Id }), result: z.object({}) },
+  /**
+   * From a pending app, when no accepted app of the user is left, like after the keychain lost its key: every other app
+   * is forgotten and this one is the first. Every app that was known before says so to the user.
+   */
+  'device.startOver': { params: z.object({}), result: Device },
+  /** Takes the key of the terminal away, after which `vecdo` in a terminal only reads, or makes a new one. */
+  'device.terminal': { params: z.object({ on: z.boolean() }), result: z.array(Device) },
+  /** What grants something without the signature of an accepted device, like what was allowed before devices had keys. */
+  'grant.unproven': { params: z.object({}), result: z.array(Unproven) },
+  /** Takes over what `grant.unproven` named, with the signature of this app. What is not in effect is left out. */
+  'grant.adopt': {
+    params: z.object({ subjects: z.array(Subject).max(20_000) }),
+    result: z.object({ adopted: z.int() }),
+  },
+  /** What the terminal asked that waits for a yes in an app. */
+  'confirmation.list': { params: z.object({}), result: z.array(Confirmation) },
+  /**
+   * Yes or no to a request of the terminal. With yes, `proof` is the signature of this app over `requestText` of
+   * exactly that request, when it is one of `PROVEN`.
+   */
+  'confirmation.answer': {
+    params: z.object({ id: Id, yes: z.boolean(), proof: Proof.optional() }),
+    result: z.object({}),
   },
   /**
    * From now on sends every change of the settings, accounts, projects, workspaces, chats, MCP servers and commands that
@@ -3502,7 +3573,14 @@ export const methods = {
     result: DeciderRun,
   },
   /** Every client may answer. The first answer counts. */
-  'decision.answer': { params: z.object({ id: Id, answer: z.string().trim().min(1) }), result: Decision },
+  /**
+   * `grants`: what this answer grants beyond this once, as the decision named it for the option (`Decision.lasting`).
+   * Only what the decision named counts.
+   */
+  'decision.answer': {
+    params: z.object({ id: Id, answer: z.string().trim().min(1), grants: z.array(Subject).max(100).optional() }),
+    result: Decision,
+  },
   /** The commands that are always allowed, in one project or in all. The oldest first. */
   'allowed.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Allowed) },
   /** The command is asked again from now on. */
@@ -3619,12 +3697,20 @@ export type Result<M extends Method> = z.infer<(typeof methods)[M]['result']>
 export const ErrorCode = z.enum(['invalid', 'unauthorized', 'protocol_mismatch', 'not_found', 'busy', 'internal'])
 export type ErrorCode = z.infer<typeof ErrorCode>
 
-export const ClientMessage = z.object({ id: z.int(), method: z.string(), params: z.unknown() })
+/** `proof`: the signature of the device of this connection over `requestText`, with a request that grants something. */
+export const ClientMessage = z.object({
+  id: z.int(),
+  method: z.string(),
+  params: z.unknown(),
+  proof: Proof.optional(),
+})
 export type ClientMessage = z.infer<typeof ClientMessage>
 
 export const ServerMessage = z.discriminatedUnion('type', [
   z.object({ type: z.literal('result'), id: z.int(), result: z.unknown() }),
   z.object({ type: z.literal('error'), id: z.int(), code: ErrorCode, message: z.string() }),
+  /** The request of a terminal waits until the user says yes in an app. Its result or error comes after that. */
+  z.object({ type: z.literal('confirming'), id: z.int() }),
   z.object({ type: z.literal('event'), event: ChatEvent }),
   /** A new or changed decision of any chat, for every client. */
   z.object({ type: z.literal('decision'), decision: Decision }),
@@ -3650,6 +3736,7 @@ export class RequestError extends Error {
 }
 
 export * from './delivered.ts'
+export * from './devices.ts'
 export * from './left.ts'
 export * from './memory.ts'
 export * from './review.ts'

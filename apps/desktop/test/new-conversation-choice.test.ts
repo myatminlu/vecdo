@@ -107,6 +107,9 @@ function renderNewConversation(accounts: Account[]) {
       followUps: [],
       ideas: [],
       preferences: [],
+      devices: [],
+      confirmations: [],
+      fromTerminal: [],
       pause: { all: null, pausing: [], kept: 0 },
       backups: [],
     },
@@ -288,6 +291,7 @@ test('steering a running turn falls back from an unavailable saved pick while fi
     ...{ loaded: true, settings, accounts: [claude, signedOutCodex], allAccounts: [claude, signedOutCodex] },
     ...{ projects: [project], workspaces: [runningTask.workspace], chats: [runningTask.chat], waiting: [], skills: [] },
     ...{ servers: [], deciderRuns: [], automations: [], followUps: [], ideas: [], preferences: [], backups: [] },
+    ...{ devices: [], confirmations: [], fromTerminal: [] },
     pause: { all: null, pausing: [], kept: 0 },
   }
   const unavailablePick = { accountId: signedOutCodex.id, model: 'gpt', effort: null }

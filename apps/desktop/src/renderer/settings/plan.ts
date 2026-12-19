@@ -31,6 +31,7 @@ export type SettingsPage =
   | 'decider'
   | 'skills'
   | 'when'
+  | 'devices'
   | `project:${string}`
 
 /** A tab of the Agents page: the logins of one agent, or every API key. */

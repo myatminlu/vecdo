@@ -758,6 +758,7 @@ export function TaskView({
                   readAttachment={readAttachment}
                   readArtifact={readArtifact}
                   decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}
+                  fromTerminal={data.fromTerminal}
                   onArtifact={openBeside}
                   beside={panelOpen ? (pageBeside?.name ?? null) : null}
                   onOpenTask={onOpenTask}
