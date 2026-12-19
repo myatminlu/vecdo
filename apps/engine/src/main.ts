@@ -11,8 +11,12 @@ import { dataDir } from './data-dir.ts'
 import { openInBrowser, startEngine } from './engine.ts'
 import { hostGuard, windowsGuard, windowsHasGuard, windowsSshAgentInGuard } from './guard.ts'
 import { Network } from './network.ts'
+import { startWithoutDebugger, withoutDebugger } from './no-debugger.ts'
 import { hostService } from './service.ts'
 import { guardBin, windowsHelper } from './windows-helper.ts'
+
+// Before anything else: an engine that a signal could open a debugger in starts again without that.
+startWithoutDebugger()
 
 // On Windows the guard is there when the helper finds that this Windows has it. Its programs reach the network only
 // through the proxy of the engine, which keeps the hosts of each task, and goes through the user's own proxy where
@@ -45,7 +49,7 @@ const adapters = {
 }
 // As a service of the user's session it starts the same way, with what it needs to find the CLIs.
 const service = hostService({
-  command: [process.execPath, fileURLToPath(import.meta.url)],
+  command: withoutDebugger(process.execPath, fileURLToPath(import.meta.url)),
   env: Object.fromEntries(
     ['PATH', 'VECDO_HOME', 'VECDO_NODE'].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
   ),
