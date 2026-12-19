@@ -131,7 +131,9 @@ test('of what git ignores, what the project makes again goes without a question,
   const asked = await run(`git worktree remove --force '${env}'`, PERMISSION.no)
   expect(asked.asked).toMatchObject({ category: 'data', title: 'Delete a worktree?' })
   expect(asked.asked?.consequence).toMatch(
-    new RegExp(`^Deletes the folder ${literal(env)}${SIZE}\\. What git ignores in it would be lost: \\.context/, \\.env\\.$`),
+    new RegExp(
+      `^Deletes the folder ${literal(env)}${SIZE}\\. What git ignores in it would be lost: \\.context/, \\.env\\.$`,
+    ),
   )
   expect(existsSync(env)).toBe(true)
 })
