@@ -159,9 +159,15 @@ test('runners give a program the variables of a service elsewhere or of a file, 
   deletes('env-cmd -f $ENV_FILE npx prisma migrate reset --force')
   deletes('APP_DATABASE=postgresql://me:x@localhost/dev env-cmd -f .env.production npx prisma migrate reset')
   deletes('npx dotenv-cli -e .env.production -- prisma migrate reset --force')
-  // A variable in front, as without cross-env.
+  // A variable in front, as without cross-env: production is asked, and a variable that names no database leaves it
+  // here, so that its deletion is told (#257).
   deletes('cross-env NODE_ENV=production npx prisma migrate reset --force')
-  deletes('cross-env NODE_ENV=test npx prisma migrate reset --force')
+  expect(concernsOf('cross-env NODE_ENV=test npx prisma migrate reset --force', folder)).toMatchObject([
+    { category: 'data', told: expect.stringMatching(/without asking/) },
+  ])
+  // With a shell, the rest is one line (#257).
+  deletes('env-cmd --use-shell -f .env.production "npx prisma migrate reset --force && echo done"')
+  deletes('cross-env-shell NODE_ENV=production "npx prisma migrate reset --force && echo done"')
   // A config of production is elsewhere: changing its database is asked too.
   for (const command of [
     'railway run npx prisma db push',
