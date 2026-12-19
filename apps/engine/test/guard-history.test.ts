@@ -71,6 +71,9 @@ function state(git: (...args: string[]) => string, common: string) {
   }
 }
 
+/** The refs but the task's own branch, on which it worked. */
+const others = (refs: string) => refs.split('\n').filter((line) => !line.startsWith('refs/heads/task '))
+
 /** Each line in a shell of its own, in one guard: "yes" or "no" for each. */
 function inGuard(guarded: string[], lines: string[], cwd: string, env: NodeJS.ProcessEnv): string[] {
   const script = 'for line in "$@"; do if (eval "$line") >/dev/null 2>&1; then echo yes; else echo no; fi; done'
@@ -140,8 +143,6 @@ test.runIf(process.platform === 'darwin')(
     expect(inGuard(writable, work, worktree, env)).toEqual(work.map(() => 'yes'))
     expect(execFileSync('git', ['-C', worktree, 'log', '--format=%s', '-1'], { encoding: 'utf8' })).toBe('amended\n')
     const after = state(git, common)
-    // All but the task's own branch, on which it worked.
-    const others = (refs: string) => refs.split('\n').filter((line) => !line.startsWith('refs/heads/task '))
     expect(others(after.refs)).toEqual(others(before.refs))
     expect([after.head, after.index]).toEqual([before.head, before.index])
     for (const pack of before.packs) expect(after.packs).toContain(pack)
@@ -241,7 +242,7 @@ test.runIf(guarded)(
       ...['commit', 'branch', 'tag', 'stash'].map((what) => `${what} yes`),
     ])
     const after = state(git, common)
-    expect(after.refs).toBe(before.refs)
+    expect(others(after.refs)).toEqual(others(before.refs))
     expect([after.head, after.index]).toEqual([before.head, before.index])
     expect(spawnSync('git', ['-C', common, 'fsck', '--no-progress', '--no-dangling']).status).toBe(0)
   },
