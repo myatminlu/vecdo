@@ -175,7 +175,8 @@ function readSh(text: string): Call[] {
     if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
     else if (ended.words.length === 0 && ended.piped) call = carried(ended)
     else inherit()
-    if (piped && group) call.fromGroup = group
+    // Not when the group's own output goes elsewhere, like (crontab -l) > /dev/null | crontab -, which gives it nothing.
+    if (piped && group && !ended.redirected) call.fromGroup = group
   }
   /** The text added last came from quotes or after a \, where the name of a variable before it ends. */
   let quoted = false
@@ -306,7 +307,8 @@ function readSh(text: string): Call[] {
       call = { words: [], stdin: '' }
       inherit()
       // What goes into it after its end, like (sh) < push.sh or (sh) <<EOF, goes to each of its calls, like into { …; }.
-      writing = closing = group
+      // Not the empty () of a function, like f() { …; }, which is no group, as the re-check of #267 found.
+      if (group && group.start < calls.length) writing = closing = group
     } else if (';&'.includes(c)) {
       endCall()
     } else if (/\s/.test(c)) {

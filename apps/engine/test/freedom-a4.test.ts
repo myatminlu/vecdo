@@ -333,6 +333,17 @@ test('a crontab without jobs deletes the jobs that are there, so it is asked lik
     MODES,
     'Delete the jobs that cron runs?',
   )
+  // The group's own output goes elsewhere, so what crontab gets is not the jobs that are there.
+  unread(
+    [
+      '(crontab -l) > /dev/null | crontab -',
+      '{ crontab -l; } > /dev/null | crontab -',
+      '(crontab -l) >&2 | crontab -',
+      '(crontab -l) 2>&1 >/dev/null | crontab -',
+      'crontab -l | { cat; echo; } > /dev/null | crontab -',
+    ],
+    work,
+  )
   // What keeps the jobs that are there, with one less or one more.
   free(
     [
@@ -408,6 +419,16 @@ test('what a group writes to a startup file is what its calls print, as the re-c
   // A call whose output Vecdo does not know.
   unread(
     ['( echo ok; cat push.sh ) >> ~/.zshrc', '( echo ok | sh ) >> ~/.zshrc', '( echo "$(cat push.sh)" ) >> ~/.zshrc'],
+    work,
+  )
+  // The () of a function is no group: what its body writes is read as it is.
+  unread(
+    [
+      `f() { echo '${PUSHING}' >> ~/.zshrc; }; f`,
+      `f () { echo '${PUSHING}' >> ~/.zshrc; }; f`,
+      `f() { echo '${PUSHING}' > ~/.kshrc; }; f`,
+      `f() { echo "$1" >> ~/.zshrc; }; f '${PUSHING}'`,
+    ],
     work,
   )
 })
