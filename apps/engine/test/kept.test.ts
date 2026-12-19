@@ -41,6 +41,10 @@ import {
 // What a command takes away is kept by the engine itself and proven before the command runs, and only the user puts it
 // back (phase P3a, as the owner decided on 2026-12-19). Everything here happens in folders and repositories of the test.
 
+// A test here runs many turns one after the other, each with git on real repositories and a server beside them: on a
+// busy computer that takes longer than the time every test has, which the job on Windows has for all of them.
+vi.setConfig({ testTimeout: 180_000 })
+
 // Deleting in a temporary folder is never asked, and the guard leaves such folders open: what is asked about and what
 // is guarded is in a folder of the test here, which goes when the test ends.
 const base = fileURLToPath(new URL('../node_modules', import.meta.url))
@@ -678,7 +682,7 @@ notOnWindowsYet(
   'a push with force goes without a question only for the branch that Vecdo made for the task',
   async () => {
     const { client, task, backups, gate } = await setup()
-    const { say, path, server, workspace } = await task()
+    const { say, path, server } = await task()
     // A branch of someone else, which the agent switched the folder of the task to: that is never asked.
     git(path, 'fetch', '--quiet', 'origin')
     git(path, 'checkout', '--quiet', '-b', 'feature/alice')
@@ -713,47 +717,64 @@ notOnWindowsYet(
     expect(allowed.kept).toEqual([expect.objectContaining({ id: backup?.id, asked: true })])
     await client.request('backup.undo', { id: backup?.id ?? '' })
     expect(git(server, 'rev-parse', 'feature/alice')).toBe(theirs)
-
-    // Back on its own branch, the settings of git can make a push write more than the command names: every branch
-    // that the server has too, the main branch with them. Then Vecdo cannot tell what goes, and it is asked.
-    git(path, 'checkout', '--quiet', workspace.branch)
-    writeFileSync(join(path, 'work.txt'), 'first\n')
-    git(path, 'add', '-A')
-    git(path, 'commit', '--quiet', '-m', 'Work')
-    git(path, 'push', '--quiet', '-u', 'origin', workspace.branch)
-    git(path, 'commit', '--quiet', '--amend', '-m', 'Work, again')
-    const main = git(server, 'rev-parse', 'main')
-    const asked = async (command: string, words: RegExp) => {
-      const said = await say(`do ${command}`, PERMISSION.no)
-      expect(said.asked, command).toHaveLength(1)
-      expect(said.asked[0]?.backup, command).toMatchObject({ kept: false, text: expect.stringMatching(words) })
-      expect(said.kept, command).toEqual([])
-    }
-    const own = `git push --force origin ${workspace.branch}`
-    for (const [key, value, command, words] of [
-      ['push.default', 'matching', 'git push -f', /every branch that the server has too/],
-      ['push.default', 'matching', 'git push --force origin', /every branch that the server has too/],
-      ['remote.origin.push', '+refs/heads/*:refs/heads/*', 'git push -f', /other branches too/],
-      ['remote.origin.mirror', 'true', 'git push -f', /every branch and tag/],
-      ['remote.origin.mirror', 'true', own, /every branch and tag/],
-      ['push.followTags', 'true', own, /tags too/],
-    ] as const) {
-      git(path, 'config', key, value)
-      await asked(command, words)
-      git(path, 'config', '--unset-all', key)
-    }
-    // To more than one server: only the first would be kept.
-    git(path, 'remote', 'set-url', '--add', '--push', 'origin', server)
-    git(path, 'remote', 'set-url', '--add', '--push', 'origin', join(temporaryFolder(), 'second.git'))
-    await asked(own, /pushes to more than one server/)
-    git(path, 'config', '--unset-all', 'remote.origin.pushurl')
-    expect(git(server, 'rev-parse', 'main')).toBe(main)
     expect(await backups()).toHaveLength(2) // of the push that was allowed, and of its Undo
-    // With settings that add nothing, both forms go without a question.
-    git(path, 'config', 'push.default', 'simple')
-    expect(await say('do git push -f')).toMatchObject({ text: 'ran', asked: [] })
   },
 )
+
+notOnWindowsYet('a push with force that the settings of git make write more than it names is asked', async () => {
+  const { task, backups } = await setup()
+  const { say, path, server, workspace } = await task()
+  // On its own branch, the settings of git can make a push write more than the command names: every branch that
+  // the server has too, the main branch with them. Then Vecdo cannot tell what goes, and it is asked.
+  writeFileSync(join(path, 'work.txt'), 'first\n')
+  git(path, 'add', '-A')
+  git(path, 'commit', '--quiet', '-m', 'Work')
+  git(path, 'push', '--quiet', '-u', 'origin', workspace.branch)
+  git(path, 'commit', '--quiet', '--amend', '-m', 'Work, again')
+  const main = git(server, 'rev-parse', 'main')
+  const asked = async (command: string, words: RegExp) => {
+    const said = await say(`do ${command}`, PERMISSION.no)
+    expect(said.asked, command).toHaveLength(1)
+    expect(said.asked[0]?.backup, command).toMatchObject({ kept: false, text: expect.stringMatching(words) })
+    expect(said.kept, command).toEqual([])
+  }
+  const own = `git push --force origin ${workspace.branch}`
+  for (const [key, value, command, words] of [
+    ['push.default', 'matching', 'git push -f', /every branch that the server has too/],
+    ['push.default', 'matching', 'git push --force origin', /every branch that the server has too/],
+    ['remote.origin.push', '+refs/heads/*:refs/heads/*', 'git push -f', /other branches too/],
+    ['remote.origin.mirror', 'true', 'git push -f', /every branch and tag/],
+    ['remote.origin.mirror', 'true', own, /every branch and tag/],
+    ['push.followTags', 'true', own, /tags too/],
+  ] as const) {
+    git(path, 'config', key, value)
+    await asked(command, words)
+    git(path, 'config', '--unset-all', key)
+  }
+  // The same in the settings of the system, which the git of an agent reads, like the gitconfig of Homebrew's git:
+  // the engine's own git leaves them out on macOS, and has to see them here all the same.
+  const system = join(temporaryFolder(), 'gitconfig')
+  writeFileSync(system, '[push]\n\tdefault = matching\n')
+  vi.stubEnv('GIT_CONFIG_SYSTEM', system)
+  onTestFinished(() => void vi.unstubAllEnvs())
+  await asked('git push -f', /every branch that the server has too/)
+  writeFileSync(system, '[push]\n\tfollowTags = true\n')
+  await asked(own, /tags too/)
+  writeFileSync(system, `[url "${join(temporaryFolder(), 'elsewhere')}/"]\n\tpushInsteadOf = ${server}\n`)
+  // Where its git would push instead is asked for what is there, and nothing is: no backup, so it is asked.
+  await asked(own, /server did not answer .*elsewhere/)
+  vi.unstubAllEnvs()
+  // To more than one server: only the first would be kept.
+  git(path, 'remote', 'set-url', '--add', '--push', 'origin', server)
+  git(path, 'remote', 'set-url', '--add', '--push', 'origin', join(temporaryFolder(), 'second.git'))
+  await asked(own, /pushes to more than one server/)
+  git(path, 'config', '--unset-all', 'remote.origin.pushurl')
+  expect(git(server, 'rev-parse', 'main')).toBe(main)
+  expect(await backups()).toEqual([])
+  // With settings that add nothing, both forms go without a question.
+  git(path, 'config', 'push.default', 'simple')
+  expect(await say('do git push -f')).toMatchObject({ text: 'ran', asked: [] })
+})
 
 notOnWindowsYet(
   'what a backup of git takes is counted as it is on the disk, and what a server has is measured when it is fetched',

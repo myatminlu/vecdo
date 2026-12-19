@@ -31,6 +31,18 @@ async function git(cwd: string, args: string[], env: Record<string, string> = {}
   return stdout.trim()
 }
 
+/**
+ * Git as the git of an agent reads its settings: with those of the system too, which the engine's own git leaves out on
+ * macOS (`gitEnv`), because a filter that they name would run outside the guard. Only for commands that read what the
+ * settings say and run nothing that they name, like `config --get`, `for-each-ref` and `remote get-url`: what a push
+ * of an agent writes is what its git reads there, like `push.default` in the gitconfig of Homebrew, and the engine has
+ * to see the same.
+ */
+async function gitAsAgents(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await exec(gitProgram(), [...unguardedGit(cwd), ...args], { env: process.env })
+  return stdout.trim()
+}
+
 /** Lists of a folder with many files are longer than the 1 MB that `git` takes. */
 const LISTS = 256 * 1024 * 1024
 
@@ -1068,7 +1080,7 @@ export class Backups {
       // As git itself says it: the remote, and the branch there by the name under which the folder follows it.
       const format = '--format=%(push:remotename)%09%(push)'
       const [to = '', ref = ''] = current
-        ? (await git(folder, ['for-each-ref', format, `refs/heads/${current}`])).split('\t')
+        ? (await gitAsAgents(folder, ['for-each-ref', format, `refs/heads/${current}`])).split('\t')
         : []
       const followed = `refs/remotes/${to}/`
       if (!to || !ref.startsWith(followed) || (remote !== null && remote !== to)) {
@@ -1094,7 +1106,8 @@ export class Backups {
         await onlyWhatItNames(folder, remote, goes.branches === null)
       }
     }
-    const addresses = (await git(folder, ['remote', 'get-url', '--push', '--all', remote]).catch(() => ''))
+    // As the git of the agent rewrites it, like with `pushInsteadOf` in the settings of the system.
+    const addresses = (await gitAsAgents(folder, ['remote', 'get-url', '--push', '--all', remote]).catch(() => ''))
       .split('\n')
       .filter(Boolean)
     const [address] = addresses
@@ -1178,7 +1191,7 @@ export class Backups {
 
   /** Where a kept push went, as the folder says now: only when it is still where it was. */
   async #addressOf(items: PushItems, cwd: string): Promise<string> {
-    const address = await git(cwd, ['remote', 'get-url', '--push', items.remote]).catch(() => '')
+    const address = await gitAsAgents(cwd, ['remote', 'get-url', '--push', items.remote]).catch(() => '')
     if (!address || shownAddress(address) !== items.address) {
       throw new RequestError('invalid', `The remote ${items.remote} is not ${items.address} any more.`)
     }
@@ -1476,11 +1489,11 @@ async function onServer(cwd: string, address: string, names: readonly string[]):
 
 /**
  * Fails with why, unless a push with force writes only the branch that the command names: the settings of the
- * repository, of the user and of the system can make git push more, like every branch of the same name, the main
+ * repository, of the user and of the system, read as the git of an agent reads them, can make git push more, like every branch of the same name, the main
  * branch too. `bare`: the command names no branch, so git takes what the settings say.
  */
 async function onlyWhatItNames(folder: string, remote: string, bare: boolean): Promise<void> {
-  const setting = (...args: string[]) => git(folder, ['config', ...args]).catch(() => '')
+  const setting = (...args: string[]) => gitAsAgents(folder, ['config', ...args]).catch(() => '')
   const more = (what: string) => new NotKept(`the settings of git make it push ${what}, so Vecdo cannot tell what goes`)
   if ((await setting('--type=bool', '--get', `remote.${remote}.mirror`)) === 'true') throw more('every branch and tag')
   if ((await setting('--type=bool', '--get', 'push.followTags')) === 'true') throw more('tags too')
