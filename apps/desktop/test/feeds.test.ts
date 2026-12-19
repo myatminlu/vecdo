@@ -17,6 +17,8 @@ afterEach(() => {
 const seqs = (events: ChatEvent[]) => events.map(({ seq }) => seq)
 const upTo = (n: number) => Array.from({ length: n }, (_, i) => i + 1)
 const isEnd = ({ event }: ChatEvent) => event.type === 'turn.finished'
+/** A turn takes its time where a computer is slow, like the one of the CI on Windows, on which a second was too short. */
+const SLOW = { timeout: 20_000 }
 
 test('a chat that nothing shows any more is not followed, and showing it again brings what was missed, once', async () => {
   const echo = echoAdapter({ delayMs: 0 })
@@ -37,7 +39,10 @@ test('a chat that nothing shows any more is not followed, and showing it again b
   const say = (text: string) =>
     client.request('turn.start', { id: crypto.randomUUID(), chatId: chat.id, accountId, model: 'echo', text })
   const turnsEnded = (turns: number) =>
-    vi.waitFor(() => expect(state.get().chats[0]).toMatchObject({ status: 'finished', lastTurn: { text: `${turns}` } }))
+    vi.waitFor(
+      () => expect(state.get().chats[0]).toMatchObject({ status: 'finished', lastTurn: { text: `${turns}` } }),
+      SLOW,
+    )
   /** Every event that the engine sent to this window, also what nothing listened to. */
   const received: number[] = []
   const watch = client.watch.bind(client)
@@ -53,7 +58,7 @@ test('a chat that nothing shows any more is not followed, and showing it again b
   const drawn = vi.fn()
   let hide = state.subscribeEvents(chat.id, drawn)
   await say('1')
-  await vi.waitFor(() => expect(state.events(chat.id).filter(isEnd)).toHaveLength(1))
+  await vi.waitFor(() => expect(state.events(chat.id).filter(isEnd)).toHaveLength(1), SLOW)
   const first = state.events(chat.id)
 
   // To another tab and back at once: the chat is still followed, nothing is asked of the engine.
@@ -65,7 +70,7 @@ test('a chat that nothing shows any more is not followed, and showing it again b
 
   // Not shown any more, like on "New conversation": after a moment the engine sends nothing of it.
   hide()
-  await vi.waitFor(() => expect(unwatched).toHaveBeenCalledWith(chat.id))
+  await vi.waitFor(() => expect(unwatched).toHaveBeenCalledWith(chat.id), SLOW)
   await Promise.all(unwatched.mock.results.map(({ value }) => value))
   const before = received.length
   drawn.mockClear()
@@ -81,12 +86,12 @@ test('a chat that nothing shows any more is not followed, and showing it again b
   // Shown again: only what was missed is asked for, and every event is there once and in order.
   state.subscribeEvents(chat.id, drawn)
   expect(watched).toHaveBeenLastCalledWith(chat.id, first.length, expect.any(Function))
-  await vi.waitFor(() => expect(state.events(chat.id).filter(isEnd)).toHaveLength(3))
+  await vi.waitFor(() => expect(state.events(chat.id).filter(isEnd)).toHaveLength(3), SLOW)
   expect(seqs(state.events(chat.id))).toEqual(upTo(state.events(chat.id).length))
   expect(state.events(chat.id).slice(0, first.length)).toEqual(first)
   expect(received).toEqual(upTo(received.length))
   await say('4')
-  await vi.waitFor(() => expect(state.events(chat.id).filter(isEnd)).toHaveLength(4))
+  await vi.waitFor(() => expect(state.events(chat.id).filter(isEnd)).toHaveLength(4), SLOW)
   expect(seqs(state.events(chat.id))).toEqual(upTo(state.events(chat.id).length))
 })
 

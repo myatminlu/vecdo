@@ -120,7 +120,9 @@ test('an engine from before chat.unwatch is asked once, and its events are only 
   await client.unwatch(chat.id)
   expect(asked.mock.calls.filter(([method]) => method === 'chat.unwatch')).toHaveLength(1)
   await client.request('turn.start', turn('second'))
-  await vi.waitFor(async () => expect((await client.request('chat.list', {}))[0]?.status).toBe('finished'))
+  await vi.waitFor(async () => expect((await client.request('chat.list', {}))[0]?.status).toBe('finished'), {
+    timeout: 20_000,
+  })
   await sleep(50)
   expect(shown).toHaveLength(before)
   // Watching again works with every engine.
