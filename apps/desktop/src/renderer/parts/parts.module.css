@@ -242,3 +242,10 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* An account that the user paused: a quiet icon after its name, which keeps its room. */
+.pauseMark {
+  flex: none;
+  display: grid;
+  place-items: center;
+}

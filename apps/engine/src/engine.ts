@@ -12,6 +12,7 @@ import {
   type Settings,
   type Turn,
 } from '@vecdo/protocol'
+import { AccountPauses } from './account-pauses.ts'
 import { Attachments } from './attachments.ts'
 import { Automations } from './automations.ts'
 import { Backups, type Keeping } from './backups.ts'
@@ -141,6 +142,8 @@ interface Options {
    * (`Decisions.keepFor`), which whoever answers for the user asks first. Tests ask it.
    */
   keepGate?: (keepFor: Decisions['keepFor']) => void
+  /** How often it looks whether the time of a pause of an account has come, see `AccountPauses`. Shorter in tests. */
+  accountPauseMs?: number
   /** How often automations look whether a time has come, and their clock. Shorter and pretended in tests. */
   automations?: { tickMs?: number; now?: () => number }
   /**
@@ -371,8 +374,14 @@ export async function startEngine(
     store,
     awake: options.awake ?? systemAwake(() => store.getSettings().keepAwake),
     check: (id) => runner.check(id),
-    start: (params) => runner.start(params, 'vecdo'),
+    start: (params, byHand) => runner.start(params, 'vecdo', '', [], null, byHand),
+    instead: (turn) => accountPauses.instead(turn),
     retryMs: options.goOnRetryMs,
+  })
+  // At the time that the user set, the agents of an account stop and their tasks go on with another login.
+  const accountPauses = new AccountPauses({
+    ...{ store, runner, pauses, tickMs: options.accountPauseMs },
+    waits: (chatId) => goingOn.goesOn(chatId) === 'yes',
   })
   // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.
   // Nothing wakes a chat that the user paused, nor any chat after "Pause all": what waits stays in the queue, and is
@@ -430,13 +439,7 @@ export async function startEngine(
   )
   // It goes on with the account, model and effort of the turn it answers.
   // Not while the task is held, like after "Pause all": then it goes on when the hold ends.
-  decider.useGoOn((ended, text) => {
-    try {
-      runner.goOnBy(ended, text, 'decider')
-    } catch (error) {
-      console.error(`The Decider could not go on in ${ended.chatId}`, error)
-    }
-  })
+  decider.useGoOn((ended, text) => runner.goOnBy(ended, text, 'decider'))
   // What the user wanted instead of an answer of the Decider: a message of theirs, which a running turn takes in.
   decider.useTell(({ chatId, accountId, model, effort }, text) => {
     try {
@@ -791,10 +794,12 @@ export async function startEngine(
     if (change.kind === 'settings') goingOn.refresh()
   })
   goingOn.begin()
+  accountPauses.begin()
   // After "Resume all": what waited for a limit or was cut off goes on, what is due starts, and the chats that have
   // news of their tasks are told. The wake queue after going on, which may have gone on with what a shutdown cut off.
   pauses.onReleased(() => {
     goingOn.begin()
+    accountPauses.move()
     wakes.begin()
     void automations.tick()
     void followUps.tick()
@@ -897,6 +902,7 @@ export async function startEngine(
       stopInstalls.abort()
       rmSync(file, { force: true })
       const shells = terminals.closeAll()
+      accountPauses.close()
       automations.close()
       followUps.close()
       wakes.close()

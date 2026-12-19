@@ -187,20 +187,26 @@ test('a time is skipped while the run before waits for the user, and "Run now" s
   expect(await runs(automation.id)).toHaveLength(3)
 })
 
-test('a paused account skips the times of its automations, which stay on', async () => {
+test('a paused account skips the times of its automations, which stay on, and "Run now" still runs', async () => {
   const { client, clock, save, runs, accountId } = await setup()
   const automation = await save()
-  await client.request('account.pause', { id: accountId, pause: { from: at(9, 8), until: null } })
-  clock.now = at(9, 9, 1)
+  const later = (days: number) => {
+    const day = new Date()
+    return new Date(day.getFullYear(), day.getMonth(), day.getDate() + days, 9, 1).getTime()
+  }
+  await client.request('account.pause', { id: accountId, pause: { from: Date.now(), until: null } })
+  clock.now = later(1)
   await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('skipped'), PATIENTLY)
   expect((await runs(automation.id))[0]?.reason).toMatch(/^You have paused /)
-  // "Run now" says why it cannot, and turns nothing off.
+  // "Run now" is the user's own choice, by hand, also with the account that they paused.
   const run = await client.request('automation.run', { id: automation.id, runId: randomUUID() })
-  expect(run).toMatchObject({ status: 'failed', reason: expect.stringContaining('is paused') })
+  expect(run).toMatchObject({ status: 'started', dueAt: null })
+  const ran = async () => (await client.request('chat.list', {})).find(({ id }) => id === run.chatId)?.status
+  await vi.waitFor(async () => expect(await ran()).toBe('finished'), PATIENTLY)
   const listed = async () => (await client.request('automation.list', {})).find(({ id }) => id === automation.id)
   expect(await listed()).toMatchObject({ on: true, stopped: null })
   await client.request('account.pause', { id: accountId, pause: null })
-  clock.now = at(10, 9, 1)
+  clock.now = later(2)
   await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('started'), PATIENTLY)
 })
 

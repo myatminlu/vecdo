@@ -192,6 +192,12 @@
   flex: 1;
 }
 
+/* What is left of an account stays whole: its name is cut first. */
+.account > .soft,
+.account > .low {
+  flex: none;
+}
+
 .noCheck {
   flex: none;
   width: 16px;

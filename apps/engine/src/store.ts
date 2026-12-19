@@ -26,6 +26,7 @@ import {
   type Family,
   type FollowUp,
   type FoundChat,
+  followReset,
   type Idea,
   isPaused,
   type LimitCheck,
@@ -50,6 +51,7 @@ import {
   type Usage,
   type Woke,
   type Workspace,
+  weekResetsAt,
 } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import {
@@ -173,7 +175,10 @@ function endStatus(event: TurnEvent): Turn['status'] | undefined {
 export type Wake = typeof wakes.$inferSelect
 
 /** Who writes a message: see `start` of the runner. */
-export type TurnBy = 'user' | 'task' | 'correction' | 'decider' | 'vecdo' | 'resume' | 'automation' | FollowUp
+export type TurnBy = 'user' | 'task' | 'correction' | 'decider' | 'vecdo' | 'resume' | 'moved' | 'automation' | FollowUp
+
+/** A time to pause an account at may be this long ago, for the way of the request and a clock that is a little behind. */
+const LATE_MS = 5 * 60_000
 
 /** All engine data. An event is on disk before anyone hears about it. */
 export class Store {
@@ -451,19 +456,40 @@ export class Store {
     return account
   }
 
-  /** An account that something new may start on: one that can be used, and that the user has not paused. */
-  startableAccount(id: string): Account {
+  /**
+   * An account that something new may start on. One that the user has paused only `byHand`, when the user chose it
+   * themselves: neither Vecdo nor an agent ever starts on it.
+   */
+  startableAccount(id: string, byHand = false): Account {
     const account = this.usableAccount(id)
-    if (isPaused(account))
-      throw new RequestError('busy', `"${account.label}" is paused. Resume it in Accounts, or choose another one.`)
+    if (!byHand && isPaused(account))
+      throw new RequestError(
+        'busy',
+        `"${account.label}" is paused, so nothing starts on it by itself. You can still choose it by hand, or another one.`,
+      )
     return account
   }
 
   /** Pauses an account, also from a time to come, or resumes it with `null`. */
-  pauseAccount(id: string, pause: Pause | null): Account {
-    this.usableAccount(id)
-    if (pause?.until && pause.until <= Math.max(pause.from, Date.now()))
+  pauseAccount(id: string, pause: Pause | null, now = Date.now()): Account {
+    const account = this.usableAccount(id)
+    if (pause && pause.from < now - LATE_MS)
+      throw new RequestError('invalid', 'That time has passed already. Pause it now, or at a time still to come.')
+    if (pause?.until && pause.until <= Math.max(pause.from, now))
       throw new RequestError('invalid', 'A pause has to end after it starts, and later than now')
+    if (!pause) return this.#setPause(id, null)
+    const from = Math.max(pause.from, now)
+    const set = { ...pause, from, stop: pause.stop ?? from > now }
+    return this.#setPause(id, followReset(set, weekResetsAt(account, now), now))
+  }
+
+  /** What the pause of an account still has to do, see `Pause.stop`. */
+  setPauseStop(id: string, stop: boolean): Account {
+    const { pause } = this.getAccount(id)
+    return pause ? this.#setPause(id, { ...pause, stop }) : this.getAccount(id)
+  }
+
+  #setPause(id: string, pause: Pause | null): Account {
     this.#db.update(accounts).set({ pause }).where(eq(accounts.id, id)).run()
     return this.#accountChanged(id)
   }
@@ -494,7 +520,13 @@ export class Store {
     const own = !email || !info.email || info.email === email
     const same = before.info?.signedIn === true && before.info.email === info.email
     const kept = withKnownLimits(info, same ? before.info : null, before.checkedAt)
-    const { changes } = this.#db.update(accounts).set({ info: kept, email, checkedAt: Date.now() }).where(usable).run()
+    // A pause that was chosen as a time before the reset of the week moves with it.
+    const pause = before.pause && own ? followReset(before.pause, weekResetsAt({ info: kept })) : before.pause
+    const { changes } = this.#db
+      .update(accounts)
+      .set({ info: kept, email, checkedAt: Date.now(), pause })
+      .where(usable)
+      .run()
     if (changes > 0 && info.signedIn && own) this.#noteLimits(id, info.limits)
     return changes > 0 ? this.#accountChanged(id) : this.getAccount(id)
   }
@@ -1317,7 +1349,8 @@ export class Store {
     woke: Woke | null = null,
   ): Turn {
     const byDecider = by === 'decider'
-    const { automationId } = this.getWorkspace(this.getChat(chatId).workspaceId)
+    const { workspaceId, lastTurn: before } = this.getChat(chatId)
+    const { automationId } = this.getWorkspace(workspaceId)
     const turn: Turn = {
       ...{ id, chatId, accountId, model, effort, text, about, status: 'running', createdAt: Date.now() },
       ...{ endedAt: null, head: null, result: null, failure: null, byDecider },
@@ -1333,8 +1366,11 @@ export class Store {
       const started = {
         ...{ type: 'turn.started' as const, accountId, model, effort, text },
         ...(byDecider ? { byDecider } : {}),
-        ...(by === 'vecdo' ? { byVecdo: true } : {}),
-        ...(by === 'resume' ? { resumed: true } : {}),
+        ...(by === 'vecdo' || by === 'moved' ? { byVecdo: true } : {}),
+        ...(by === 'resume' || (by === 'moved' && before?.status === 'paused') ? { resumed: true } : {}),
+        ...((by === 'moved' || by === 'resume') && before && before.accountId !== accountId
+          ? { movedFrom: before.accountId }
+          : {}),
         // Only Vecdo wakes a chat: never marked on what anybody else wrote.
         ...(by === 'vecdo' && woke ? { woke } : {}),
         ...(by === 'task' ? { byTask: true } : {}),
@@ -1351,7 +1387,7 @@ export class Store {
     })
     this.#publish(record)
     this.#chatChanged(chatId)
-    this.#projectUsed(this.getWorkspace(this.getChat(chatId).workspaceId).projectId)
+    this.#projectUsed(this.getWorkspace(workspaceId).projectId)
     return turn
   }
 

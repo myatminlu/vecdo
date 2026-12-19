@@ -148,7 +148,7 @@ test('a message to a task whose account is paused goes on with the account at wo
   const start = { id: randomUUID(), chatId: busy.chat.id, accountId: spare, model: 'echo', text: 'Build it' }
   await client.request('turn.start', start)
   await ended(busy.events)
-  await client.request('account.pause', { id: spare, pause: { from: 0, until: null } })
+  await client.request('account.pause', { id: spare, pause: { from: Date.now(), until: null } })
   const here = await task('Boss')
   await here.say(tool('message_task', { task: 'Busy', message: 'Go on' }), PERMISSION.once)
   const [asked] = await client.request('decision.list', { status: 'answered' })
