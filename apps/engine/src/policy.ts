@@ -8414,8 +8414,9 @@ function deletesBranch(args: string[]): boolean {
 }
 
 /**
- * The words of gh without -R and --repo and their values, which are no group or verb, as main found
- * gh pr -R owner/shop merge 3 -d judged by owner/shop like a change on GitHub (freedom fixes A4).
+ * The words of gh without the repository that -R or --repo names, also joined, like -Rowner/shop or --repo=owner/shop,
+ * which is no group or verb: it may stand before the verb, like in gh pr -R owner/shop merge 3 -d, which would hide the
+ * verb behind it, as main found (freedom fixes A4) and #248 too.
  */
 function withoutRepo(args: string[]): string[] {
   const words: string[] = []
@@ -8434,7 +8435,8 @@ function withoutRepo(args: string[]): string[] {
 const gh: Rule = (given, at) => {
   const args = withoutRepo(given)
   const [group = '', verb = ''] = args.filter((arg) => !arg.startsWith('-'))
-  const has = (...options: string[]) => args.some((arg) => options.includes(arg))
+  // What gh is given looks for options among all its words, also one after -R, so that it asks rather than miss one.
+  const has = (...options: string[]) => given.some((arg) => options.includes(arg))
   if (group === 'api') {
     const writes = args.some((arg) => /^(-f|-F|--field|--raw-field|--input)/.test(arg))
     const method = /(?:-X|--method)[ =]?(\w+)/.exec(args.join(' '))?.[1]?.toUpperCase()
@@ -8455,7 +8457,7 @@ const gh: Rule = (given, at) => {
   }
   // With --delete-branch, a merge or a close also deletes the branch of the pull request on the server, like
   // git push --delete: asked every time, so that a standing permission to merge, or Full access, never covers it.
-  if (group === 'pr' && (verb === 'merge' || verb === 'close') && deletesBranch(args)) {
+  if (group === 'pr' && (verb === 'merge' || verb === 'close') && deletesBranch(given)) {
     return data(
       verb === 'merge'
         ? 'Merge the pull request and delete its branch?'
@@ -8469,7 +8471,7 @@ const gh: Rule = (given, at) => {
   if (group === 'pr' && verb === 'merge')
     return {
       ...push('Merge the pull request?'),
-      rule: args.includes('--admin') ? 'gh pr merge --admin' : 'gh pr merge',
+      rule: given.includes('--admin') ? 'gh pr merge --admin' : 'gh pr merge',
     }
   if (group === 'release' && verb === 'create') return { ...publish('Publish a release?'), rule: 'gh release create' }
   if (group === 'repo' && verb === 'delete') return data('Delete the repository on GitHub?')
