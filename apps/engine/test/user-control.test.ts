@@ -206,6 +206,7 @@ test("the adapters name the places through which the user's own CLIs take orders
   expect(codex).toEqual(
     expect.arrayContaining([
       join(homedir(), '.codex', 'app-server-control'),
+      join(homedir(), '.codex', 'app-server-daemon'),
       join(homedir(), '.codex', 'ipc'),
       join('/tmp', 'codex-daemon-*'),
     ]),
