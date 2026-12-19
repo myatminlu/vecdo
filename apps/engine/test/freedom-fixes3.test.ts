@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
+import { gitObjects } from '../src/git-objects.ts'
 import { type Concern, concernsOf, forReadOnlyTurns, judgingWork, type Outside } from '../src/policy.ts'
 import { callsIn } from '../src/shell.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
@@ -679,9 +680,9 @@ test('an archive tool that only lists, and what runs after git in a line, ask no
   ]
   asks(before, repository, UNREADABLE)
   // Each hook that Vecdo cannot read is asked once.
-  expect(concerns('git pull --ff-only; unzip -o x.zip; git pull --ff-only', repository).filter((one) => !one.told)).toEqual([
-    expect.objectContaining({ title: UNREADABLE }),
-  ])
+  expect(
+    concerns('git pull --ff-only; unzip -o x.zip; git pull --ff-only', repository).filter((one) => !one.told),
+  ).toEqual([expect.objectContaining({ title: UNREADABLE })])
 })
 
 test('a long line takes as much work as on main, the same on every computer', () => {
@@ -702,7 +703,10 @@ test('a long line takes as much work as on main, the same on every computer', ()
     [steps, { looks: 40_000, writes: 10_000 }],
     [`${'echo x > out.txt; '.repeat(500)}${'sh scripts/test.sh; '.repeat(100)}`, { looks: 20_000, writes: 5_000 }],
     ['git status; '.repeat(5000), { looks: 70_000, writes: 1_000 }],
-    [`${'for f in src/*.ts; do sed -i "" s/a/b/ "$f"; done; '.repeat(1200)}./scripts/test.sh`, { looks: 50_000, writes: 10_000 }],
+    [
+      `${'for f in src/*.ts; do sed -i "" s/a/b/ "$f"; done; '.repeat(1200)}./scripts/test.sh`,
+      { looks: 50_000, writes: 10_000 },
+    ],
     [`${'o=$(mktemp); echo x > "$o"; '.repeat(1000)}./scripts/test.sh`, { looks: 35_000, writes: 8_000 }],
   ]
   for (const [line, most] of lines) {
@@ -716,4 +720,29 @@ test('a long line takes as much work as on main, the same on every computer', ()
       expect(judgingWork.writes, line.slice(0, 40)).toBeLessThan(most.writes * times)
     }
   }
+})
+
+test('git is asked about the index once for each folder, also of one with the letters of a glob in its name', () => {
+  // The review of 9b42fc4: every git stash or git switch before npm asked git about package.json and again about .npmrc.
+  const repository = temporaryRepository()
+  const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args], { stdio: 'pipe' })
+  write(repository, {
+    'package.json': JSON.stringify({ scripts: { test: 'vitest run' } }),
+    '.npmrc': 'save-exact=true\n',
+    'a[b]c/run.sh': 'echo run\n',
+    // What a[b]c/* names as a glob.
+    'abc/run.sh': 'echo run\n',
+  })
+  git('add', '-A')
+  git('-c', 'user.name=x', '-c', 'user.email=x@x', 'commit', '-qm', 'x')
+  const staged = vi.spyOn(gitObjects, 'staged')
+  expect(titles('git stash && npm test', repository)).toEqual([])
+  expect(staged.mock.calls.map(([, folder]) => folder)).toEqual([''])
+  staged.mockRestore()
+  free(['git stash && npm test', "git stash && sh 'a[b]c/run.sh'"], repository)
+  // Another one in the index, which git checkout -- puts on the disk, and none of abc.
+  write(repository, { 'a[b]c/run.sh': `${PUSHING}\n` })
+  git('add', 'a[b]c/run.sh')
+  write(repository, { 'a[b]c/run.sh': 'echo run\n' })
+  asks(["git checkout -- 'a[b]c/run.sh' && sh 'a[b]c/run.sh'"], repository, UNREADABLE)
 })

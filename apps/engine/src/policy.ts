@@ -1,4 +1,4 @@
-import { type Dirent, existsSync, lstatSync, readdirSync, readlinkSync, statSync } from 'node:fs'
+import { type Dirent, existsSync, lstatSync, readdirSync, readlinkSync, type Stats, statSync } from 'node:fs'
 import { homedir, tmpdir, userInfo } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { DecisionCategory } from '@vecdo/protocol'
@@ -834,7 +834,9 @@ interface Place {
 /** Whether cd may look in the folders of CDPATH, or cdpath of zsh: set by the line, around it, or for the engine. */
 function hasCdPath(at: Place): boolean {
   if (process.env.CDPATH) return true
-  return [at.line ?? '', ...(judgedNow()?.lines ?? [])].some((line) => touches('CDPATH', line) || touches('cdpath', line))
+  return [at.line ?? '', ...(judgedNow()?.lines ?? [])].some(
+    (line) => touches('CDPATH', line) || touches('cdpath', line),
+  )
 }
 
 /** What changes the folder of the next commands: cd of sh and cmd, and Set-Location of PowerShell. */
@@ -1252,7 +1254,8 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
   ].flatMap((line) => script(line, 'sh'))
   if (isGit && changesWhatGitRuns(call, at)) ofCommands.push({ ...data(CHANGED_GIT), rule: wordsShown(words) })
   // The hooks that it runs, like a script of its own (S6).
-  if (isGit) for (const text of hooksFor(call, () => gitHookScripts(args, at))) ofCommands.push(...script(text, 'sh', true))
+  if (isGit)
+    for (const text of hooksFor(call, () => gitHookScripts(args, at))) ofCommands.push(...script(text, 'sh', true))
   // What a job runs later, outside the data guard, so judged like with Full access at least (S5).
   const jobs = scheduled(program, args, call, at, dialect)
   if (jobs !== null) {
@@ -1446,9 +1449,13 @@ function otherScriptShell(at: Place): boolean {
   const system = (value: string) =>
     /^(\/(usr\/)?(local\/)?bin\/|\/opt\/homebrew\/bin\/)?(sh|bash|zsh|dash|ksh)$/.test(value) ||
     /^([a-z]:\\[^"$%]*\\)?(cmd|pwsh|powershell|bash|sh)(\.exe)?$/i.test(value)
-  for (const name of ['npm_config_script_shell', 'NPM_CONFIG_SCRIPT_SHELL', 'YARN_SCRIPT_SHELL']) {
-    const given = at.env?.[name]
-    if (given !== undefined && !system(given)) return true
+  const names = ['npm_config_script_shell', 'NPM_CONFIG_SCRIPT_SHELL', 'YARN_SCRIPT_SHELL']
+  // Values of the line only where it may give them, else that of the engine, which counts as the system's.
+  const given = mayGive(names, at)
+  for (const name of names) {
+    const value = at.env?.[name]
+    if (value !== undefined && !system(value)) return true
+    if (!given) continue
     const values = valuesFor(name, at)
     if (values === null || values.some((value) => value !== (process.env[name] ?? '') && !system(value))) return true
   }
@@ -3426,13 +3433,31 @@ const MAKES_ENVIRONMENT =
 
 /** Whether something is at a path, also a link that leads nowhere. */
 function exists(path: string): boolean {
-  return once('exists', path, () => {
+  return lstatOf(path) !== undefined
+}
+
+/** What is at a path itself, once for a line: `undefined` where nothing is, or where Vecdo may not look. */
+function lstatOf(path: string): Stats | undefined {
+  return once('lstat', path, () => {
     try {
       // Without an error for what is not there, which takes longer to make than the look itself.
-      return lstatSync(path, { throwIfNoEntry: false }) !== undefined
+      return lstatSync(path, { throwIfNoEntry: false })
     } catch {
-      return false
+      return undefined
     }
+  })
+}
+
+/**
+ * The place of a path that is there, through its links, like `realPath`, but each folder on the way once for a line,
+ * which the realpath of Node looked at again for each path in it, as the everyday lines of the review of 9b42fc4 took
+ * twice as long as on main. On Windows `realPath` itself, which also gives the long names of folders.
+ */
+function resolvedOf(path: string): string {
+  if (process.platform === 'win32' || path !== resolve(path)) return realPath(path)
+  return once('resolved', path, () => {
+    const up = dirname(path)
+    return up === path || isLink(path) ? realPath(path) : join(resolvedOf(up), basename(path))
   })
 }
 
@@ -4506,7 +4531,10 @@ function autostartWrites(call: Call, at: Place, program: string): Jobs | null {
   const places = words.map((word) => placeOf(word, at))
   const wholes = places.map((path) => `${real(path)}${sep}`)
   const folders = once('autostart folders', '', () =>
-    autostartFolders().map((each) => ({ ...each, parents: [each.folder, real(each.folder)].map((one) => `${one}${sep}`) })),
+    autostartFolders().map((each) => ({
+      ...each,
+      parents: [each.folder, real(each.folder)].map((one) => `${one}${sep}`),
+    })),
   )
   // Whether a word names a place there, whose writes depend on the other calls of the line.
   let there = false
@@ -4877,13 +4905,7 @@ function unpacksInto(program: string, args: string[], at: Place): string | null 
 
 /** Whether something at a path is a link, also one that leads nowhere. */
 function isLink(path: string): boolean {
-  return once('link', path, () => {
-    try {
-      return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true
-    } catch {
-      return false
-    }
-  })
+  return lstatOf(path)?.isSymbolicLink() === true
 }
 
 /**
@@ -4929,7 +4951,7 @@ function realOf(path: string): string {
       // Not where nothing is, without looking at each folder on the way, which the realpath of Node does.
       if (exists(place))
         try {
-          return join(realPath(place), ...rest)
+          return join(resolvedOf(place), ...rest)
         } catch {}
       const up = dirname(place)
       if (up === place) return path
@@ -5406,8 +5428,9 @@ function sameInSources(script: ScriptInGit, sources: GitSource[]): boolean {
       if (!/^100(644|755)$/.test(entry.mode) || entry.oid !== disk) return false
     }
   }
-  const staged = askGit(`staged\n${top}\n${path}`, (wait) => gitObjects.staged(top, path, anyCase, wait))
-  if (!staged) return false
+  const listed = askGit(`staged\n${top}\n${folder}`, (wait) => gitObjects.staged(top, folder, anyCase, wait))
+  if (!listed) return false
+  const staged = listed.filter((entry) => sameName(entry.path.slice(entry.path.lastIndexOf('/') + 1), file))
   return staged.every((entry) => entry.stage === '0' && /^100(644|755)$/.test(entry.mode) && entry.oid === disk)
 }
 
@@ -5454,9 +5477,7 @@ function mayGive(names: readonly string[], at: Place): boolean {
     linesAbout('') > 0 ||
     buildsNames(line) ||
     names.some((name) => linesAbout(name) > 0) ||
-    once(`names ${names.join(' ')}`, line, () =>
-      names.some((name) => new RegExp(`(?:^|\\W)${name}(?!\\w)`).test(line)),
-    )
+    once(`names ${names.join(' ')}`, line, () => names.some((name) => new RegExp(`(?:^|\\W)${name}(?!\\w)`).test(line)))
   )
 }
 
@@ -6543,7 +6564,7 @@ function real(path: string): string {
     // Where nothing is, without looking at each folder on the way, which the realpath of Node does.
     if (!exists(path)) return path
     try {
-      return realPath(path)
+      return resolvedOf(path)
     } catch {
       return path
     }
