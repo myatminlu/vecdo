@@ -25,6 +25,18 @@ export interface Selection {
 /** The selection, for the mark of each task of the sidebar, without a property through every row. */
 export const SelectionContext = createContext<Selection | null>(null)
 
+/** The row of the sidebar as it is now, for `PauseRow`. */
+export const PauseRowContext = createContext<ReactNode>(null)
+
+/**
+ * The row of the sidebar, where the sidebar puts it. It reads what it shows itself, so that the sidebar, which is drawn
+ * again only for what it shows (state/same.ts), gets one element that stays the same and is left alone while the row
+ * changes, like when a task begins to work.
+ */
+export function PauseRow() {
+  return useContext(PauseRowContext)
+}
+
 /**
  * In front of a task of the sidebar while tasks are selected to pause: a check box in the place of its mark, for a
  * task that works. Else `mark`, the mark it always has.

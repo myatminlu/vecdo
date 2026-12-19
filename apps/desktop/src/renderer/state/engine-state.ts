@@ -151,8 +151,13 @@ const CHECKED_MS = 60_000
 const BACK_MS = 2 * 60_000
 /** Events that come close together are drawn together, so that a long chat is not copied for each of them. */
 const DRAW_EVERY_MS = 16
+/**
+ * A chat that nothing shows any more is followed this much longer, so that going to another tab and back, or the moment
+ * between reading a chat early and showing it, does not stop and start it.
+ */
+export const REST_AFTER_MS = 3_000
 
-/** The events of one chat that this window follows. */
+/** The events of one chat that this window follows, or followed. */
 interface Feed {
   events: ChatEvent[]
   waiting: ChatEvent[]
@@ -160,6 +165,15 @@ interface Feed {
   timer: ReturnType<typeof setTimeout> | undefined
   problem: string | null
   ready: Promise<void>
+  /**
+   * Whether the engine sends its events now. A chat that nothing shows rests: its events so far are kept, the engine
+   * sends no more, and showing it again goes on after the last one. Before, every chat that was opened once kept
+   * streaming every letter of its agent into the window until the app closed.
+   */
+  live: boolean
+  rest: ReturnType<typeof setTimeout> | undefined
+  /** Takes the events that came, and tells those who show the chat. */
+  draw: () => void
 }
 
 const NO_EVENTS: ChatEvent[] = []
@@ -179,8 +193,12 @@ export class EngineState {
   /** The tasks whose browser an agent used while the user did not see it, for a dot on the tab Browser of their panel. */
   readonly browsed = new Browsed()
 
-  constructor(client: EngineClient) {
+  /** How long a chat that nothing shows is still followed. */
+  readonly #restAfterMs: number
+
+  constructor(client: EngineClient, restAfterMs = REST_AFTER_MS) {
     this.client = client
+    this.#restAfterMs = restAfterMs
     client.onTerminal((message) => {
       for (const listener of this.#terminalListeners.get(message.id) ?? []) listener(message)
     })
@@ -230,6 +248,7 @@ export class EngineState {
     this.#timer = undefined
     globalThis.removeEventListener?.('online', this.#online)
     globalThis.removeEventListener?.('focus', this.#back)
+    for (const feed of this.#feeds.values()) clearTimeout(feed.rest)
   }
 
   readonly #online = () => this.#checkOld(CHECKED_MS)
@@ -299,12 +318,21 @@ export class EngineState {
   subscribeEvents = (chatId: string, listener: () => void): (() => void) => {
     const feed = this.#feed(chatId)
     feed.listeners.add(listener)
-    return () => feed.listeners.delete(listener)
+    clearTimeout(feed.rest)
+    feed.rest = undefined
+    return () => {
+      feed.listeners.delete(listener)
+      this.#restLater(chatId, feed)
+    }
   }
 
+  /** The feed of a chat, followed: a new one from its first event, one that rested from where it stopped. */
   #feed(chatId: string): Feed {
     const known = this.#feeds.get(chatId)
-    if (known) return known
+    if (known) {
+      if (!known.live) this.#followChat(chatId, known)
+      return known
+    }
     const feed: Feed = {
       events: NO_EVENTS,
       waiting: [],
@@ -312,32 +340,65 @@ export class EngineState {
       timer: undefined,
       problem: null,
       ready: Promise.resolve(),
+      live: false,
+      rest: undefined,
+      draw: () => {
+        feed.timer = undefined
+        let newest = feed.events.at(-1)?.seq ?? 0
+        // An event is never shown twice, also not one that was on its way when the chat was followed again.
+        const fresh = feed.waiting.filter((event) => {
+          if (event.seq <= newest) return false
+          newest = event.seq
+          return true
+        })
+        feed.waiting = []
+        if (fresh.length === 0) return
+        feed.events = [...feed.events, ...fresh]
+        for (const listener of feed.listeners) listener()
+      },
     }
     this.#feeds.set(chatId, feed)
-    const draw = () => {
-      feed.timer = undefined
-      const newest = feed.events.at(-1)?.seq ?? 0
-      // A chat is followed once per connection, but an event is never shown twice.
-      const fresh = feed.waiting.filter((event) => event.seq > newest)
-      feed.waiting = []
-      if (fresh.length === 0) return
-      feed.events = [...feed.events, ...fresh]
+    this.#followChat(chatId, feed)
+    return feed
+  }
+
+  /** Asks the engine for the events of a chat after the last one that came, and for the new ones. */
+  #followChat(chatId: string, feed: Feed): void {
+    feed.live = true
+    if (feed.problem !== null) {
+      // Tried again: what went wrong before is not said any more.
+      feed.problem = null
       for (const listener of feed.listeners) listener()
     }
+    const after = Math.max(feed.events.at(-1)?.seq ?? 0, feed.waiting.at(-1)?.seq ?? 0)
     feed.ready = this.client
-      .watch(chatId, 0, (event) => {
+      .watch(chatId, after, (event) => {
         feed.waiting.push(event)
-        feed.timer ??= setTimeout(draw, DRAW_EVERY_MS)
+        feed.timer ??= setTimeout(feed.draw, DRAW_EVERY_MS)
       })
       .then(() => {
         clearTimeout(feed.timer)
-        draw()
+        feed.draw()
       })
       .catch((error: unknown) => {
         feed.problem = error instanceof Error ? error.message : String(error)
         for (const listener of feed.listeners) listener()
       })
-    return feed
+      // A chat that was only read early, and then never shown, rests too.
+      .finally(() => this.#restLater(chatId, feed))
+  }
+
+  /** Lets a chat that nothing shows rest after a moment: the engine stops sending its events, and those so far stay. */
+  #restLater(chatId: string, feed: Feed): void {
+    if (feed.listeners.size > 0 || !feed.live) return
+    clearTimeout(feed.rest)
+    feed.rest = setTimeout(() => {
+      feed.rest = undefined
+      if (feed.listeners.size > 0 || !feed.live) return
+      feed.live = false
+      // What is on its way is not needed: following again asks for all after the last event that was taken.
+      this.client.unwatch(chatId).catch(() => {})
+    }, this.#restAfterMs)
   }
 
   /** The id of the terminal of a task in this window. A task gets a new one after its shell has ended or was closed. */

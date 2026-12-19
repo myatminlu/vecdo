@@ -1,5 +1,5 @@
 import { ago, type Chat, type Project } from '@vecdo/protocol'
-import { type ReactNode, useRef, useState } from 'react'
+import { memo, type ReactNode, useRef, useState } from 'react'
 import { Logo } from '../appearance/Brand.tsx'
 import iconArchive from '../assets/icon-archive.svg'
 import iconChart from '../assets/icon-chart.svg'
@@ -26,9 +26,9 @@ import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
 import { accountColour, Dot, Icon, projectIcon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
-import type { EngineData } from '../state/engine-state.ts'
+import { type SidebarData, useEveryMinute } from '../state/same.ts'
 import { decisionBoxOf, familyQuestions, type Member } from './lead.ts'
-import { MarkOrCheck, type Selection, SelectionContext } from './Pause.tsx'
+import { MarkOrCheck } from './Pause.tsx'
 import {
   DEFAULT_VIEW,
   type Grouping,
@@ -87,23 +87,15 @@ function readClosed(): Set<string> {
   }
 }
 
-/** Sidebar of the design: the same on every screen. Its rows know which tasks are selected to pause, if any. */
-export function Sidebar(props: Parameters<typeof SidebarBody>[0]) {
-  return (
-    <SelectionContext.Provider value={props.pause?.selection ?? null}>
-      <SidebarBody {...props} />
-    </SelectionContext.Provider>
-  )
-}
-
-function SidebarBody({
+/** Sidebar of the design: the same on every screen. */
+export const Sidebar = memo(function Sidebar({
   data,
   tasks,
   route,
   macOS,
   seeingChatId = null,
   onMarkAllRead,
-  onRoute: route_,
+  onRoute,
   onAddProject,
   onSearch,
   onKeepIdea,
@@ -116,7 +108,7 @@ function SidebarBody({
   notice,
   pause,
 }: {
-  data: EngineData
+  data: SidebarData
   tasks: Task[]
   route: Route
   macOS: boolean
@@ -143,13 +135,14 @@ function SidebarBody({
   onCleanUp?: () => void
   /** A card above Settings, like a new version of Vecdo that is ready. */
   notice?: ReactNode
-  /** Pause all and Resume all: its row above the finished tasks, and the tasks that are selected to pause, if any. */
-  pause?: { row: ReactNode; selection: Selection | null }
+  /**
+   * Pause all and Resume all: its row above the finished tasks. An element that stays the same and draws itself again
+   * (`PauseRow`), so that the sidebar is not drawn again with it.
+   */
+  pause?: ReactNode
 }) {
-  // While tasks are selected to pause, a click on a task selects it.
-  const selection = pause?.selection ?? null
-  const onRoute = (route: Route) =>
-    selection && route.kind === 'task' ? selection.toggle(route.workspaceId) : route_(route)
+  // Drawn again only for what it shows (state/same.ts), and once a minute for words like "2m ago".
+  useEveryMinute()
   const [closed, setClosed] = useState(readClosed)
   const [projectsOpen, setProjectsOpen] = useState(true)
   const [kept, setKept] = useState(readView)
@@ -548,7 +541,7 @@ function SidebarBody({
       </section>
 
       {notice}
-      {pause?.row}
+      {pause}
       {finished > 0 && onCleanUp && (
         <button
           type="button"
@@ -583,7 +576,7 @@ function SidebarBody({
       </div>
     </nav>
   )
-}
+})
 
 /** Sidebar / Project of the design, Expanded or Collapsed, with its tasks (Sidebar / Task). */
 function ProjectRows({
