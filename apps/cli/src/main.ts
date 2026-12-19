@@ -55,7 +55,9 @@ import {
   defaultModel,
   findTask,
   listTasks,
+  pauseTasks,
   projectAt,
+  resumeTasks,
   startingChoice,
   taskName,
 } from './tasks.ts'
@@ -109,6 +111,12 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo watch <task>                      show a task from the start
   vecdo diff <task> [file]                what the task has changed, also what is not committed
   vecdo stop <task>
+  vecdo pause                             pause everything that works, at a safe point: each agent ends its step first.
+                                          Questions are kept, and follow-ups and automations are held until you resume
+  vecdo pause <task> [task...]            pause only these. With --anyway: also one with a command in the background
+  vecdo resume                            go on with everything that is paused. With --key: also what works with an
+                                          API key. With --anyway: also when the internet is not there
+  vecdo resume <task> [task...]
   vecdo undo <task>                       put the files back to before the last message
   vecdo apply <task>                      put the changes of a task into its folder without git
   vecdo apply <task> --undo               take what it put into the folder out again
@@ -384,6 +392,12 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const accounts = await client.request('account.list', {})
     if (name) {
       const { chat, workspace } = await findTask(client, name)
+      // A paused task goes on with what it waited for, like with "vecdo resume".
+      if (chat.status === 'paused') {
+        const how = { anyway: options.anyway === true, keys: options.key === true }
+        for (const line of await resumeTasks(client, [{ chat, workspace }], how)) console.log(line)
+        return
+      }
       const turn = { ...(await sameAgain(client, accounts, chat)), text: CONTINUE }
       return run(client, accounts, chat, workspace, turn)
     }
@@ -777,6 +791,17 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     console.log(`Stopped ${taskName(workspace)}.`)
   },
 
+  async pause(client, names) {
+    const chosen = names.length > 0 ? await Promise.all(names.map((name) => findTask(client, name))) : null
+    for (const line of await pauseTasks(client, chosen, { anyway: options.anyway === true })) console.log(line)
+  },
+
+  async resume(client, names) {
+    const chosen = names.length > 0 ? await Promise.all(names.map((name) => findTask(client, name))) : null
+    const how = { anyway: options.anyway === true, keys: options.key === true }
+    for (const line of await resumeTasks(client, chosen, how)) console.log(line)
+  },
+
   async undo(client, [name]) {
     const { chat, workspace } = await findTask(client, name)
     if (!chat.lastTurn) throw new Error(`Nothing was done in ${taskName(workspace)} yet.`)
@@ -949,6 +974,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     if (chats.some((chat) => chat.lastTurn?.status === 'interrupted')) {
       console.log(dim('\nGo on with what was interrupted: vecdo continue'))
     }
+    if (chats.some((chat) => chat.status === 'paused')) console.log(dim('\nGo on with what is paused: vecdo resume'))
   },
 }
 

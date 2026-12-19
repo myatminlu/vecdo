@@ -106,6 +106,11 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'folder.describe': 'read',
   'attachment.read': 'read',
   'turn.stop': 'work',
+  'pause.get': 'read',
+  'pause.look': 'read',
+  // Like stopping and starting a turn: by hand, from an app or a terminal.
+  'pause.start': 'work',
+  'pause.resume': 'work',
   'turn.switch': 'work',
   'turn.undo': 'work',
   'context.read': 'read',

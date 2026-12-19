@@ -587,6 +587,7 @@ test('NewConversation triggers project.prefetch on mount and window focus only f
     devices: [],
     confirmations: [],
     fromTerminal: [],
+    pause: { all: null, pausing: [], kept: 0 },
     backups: [],
   }
 

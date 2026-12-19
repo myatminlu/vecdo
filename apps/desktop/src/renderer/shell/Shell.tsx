@@ -75,6 +75,7 @@ import { CloneDialog } from './CloneDialog.tsx'
 import { OFFERED_FROM } from './clean-up-plan.ts'
 import { membersOf } from './lead.ts'
 import { useManage } from './manage.tsx'
+import { PauseRow, PauseRowContext, SelectionContext, usePause } from './Pause.tsx'
 import {
   type DraftTab,
   draftId,
@@ -524,7 +525,10 @@ export function Shell({ client }: { client: EngineClient }) {
     onProjectGone: projectGone,
     onCleanUp: (projectId) => setCleaningUp({ projectId }),
   })
-  const taskRows = (item: Task) => (pendingIds.has(item.workspace.id) ? [] : manage.taskRows(item))
+  // Pause all, Pause selected and Resume all: the row of the sidebar, the banner and what they ask first.
+  const pausing = usePause({ client, tasks, pause: data.pause, onProblem: setProblem })
+  const taskRows = (item: Task) =>
+    pendingIds.has(item.workspace.id) ? [] : [...pausing.taskRows(item), ...manage.taskRows(item)]
 
   const title: TitleBarProps =
     task && project
@@ -567,6 +571,7 @@ export function Shell({ client }: { client: EngineClient }) {
               onPick: () => go({ kind: 'project', projectId: project.id }),
             },
             { key: 'close', icon: iconClose, name: 'Close the tab', onPick: () => close(task.workspace.id) },
+            ...pausing.taskRows(task),
             ...manage.taskRows(task),
           ],
           // An archived task has no folder to look into.
@@ -977,7 +982,10 @@ export function Shell({ client }: { client: EngineClient }) {
   // same objects until a list would show them differently, and what they call stays the same functions. Before, every
   // change that the engine said, several a second while agents work, drew all of them again under the keys.
   const lists = useLists(data, tasks)
-  const onRoute = useStable(go)
+  // While tasks are selected to pause, a click on a task of the sidebar selects it.
+  const onRoute = useStable((to: Route) =>
+    pausing.selection && to.kind === 'task' ? pausing.selection.toggle(to.workspaceId) : go(to),
+  )
   const onMarkAllRead = useStable(markAllRead)
   const onAddProject = useStable(addProject)
   const onSearch = useStable(() => setSearching(true))
@@ -989,6 +997,8 @@ export function Shell({ client }: { client: EngineClient }) {
     void client.request('project.hide', { id, hidden: false }).catch((error: unknown) => setProblem(messageOf(error)))
   })
   const onCleanUp = useStable(() => setCleaningUp({ projectId: null }))
+  // The same element always: the row draws itself again, and the marks of the tasks read the selection themselves.
+  const pauseRow = useMemo(() => <PauseRow />, [])
   const goOnAfterRestart = data.settings?.goOnAfterRestart ?? true
   const notice = useMemo(() => <UpdateCard goOnAfterRestart={goOnAfterRestart} />, [goOnAfterRestart])
   const onStartTask = useStable(startTask)
@@ -1013,25 +1023,30 @@ export function Shell({ client }: { client: EngineClient }) {
               />
             ) : (
               <Slide open={sidebar && !wholeNow} side="left" width={SIDEBAR_WIDTH}>
-                <Sidebar
-                  data={lists.sidebar}
-                  tasks={lists.tasks}
-                  route={route}
-                  macOS={mac}
-                  seeingChatId={seeingId}
-                  onMarkAllRead={onMarkAllRead}
-                  onRoute={onRoute}
-                  onAddProject={onAddProject}
-                  onSearch={onSearch}
-                  onKeepIdea={onKeepIdea}
-                  onHide={onHideSidebar}
-                  taskActions={taskActions}
-                  projectActions={projectActions}
-                  onShowProject={onShowProject}
-                  finished={finishedTasks.length >= OFFERED_FROM ? finishedTasks.length : 0}
-                  onCleanUp={onCleanUp}
-                  notice={notice}
-                />
+                <SelectionContext.Provider value={pausing.selection}>
+                  <PauseRowContext.Provider value={pausing.row}>
+                    <Sidebar
+                      data={lists.sidebar}
+                      tasks={lists.tasks}
+                      route={route}
+                      macOS={mac}
+                      seeingChatId={seeingId}
+                      onMarkAllRead={onMarkAllRead}
+                      onRoute={onRoute}
+                      onAddProject={onAddProject}
+                      onSearch={onSearch}
+                      onKeepIdea={onKeepIdea}
+                      onHide={onHideSidebar}
+                      taskActions={taskActions}
+                      projectActions={projectActions}
+                      onShowProject={onShowProject}
+                      finished={finishedTasks.length >= OFFERED_FROM ? finishedTasks.length : 0}
+                      onCleanUp={onCleanUp}
+                      notice={notice}
+                      pause={pauseRow}
+                    />
+                  </PauseRowContext.Provider>
+                </SelectionContext.Provider>
               </Slide>
             )}
             <div className={styles.main}>
@@ -1043,6 +1058,7 @@ export function Shell({ client }: { client: EngineClient }) {
               />
               <main className={styles.panel}>
                 <DeviceNotes state={state} data={data} device={bridge?.device ?? null} />
+                {pausing.banner}
                 {problem && <p className={styles.problem}>{problem}</p>}
                 {note && (
                   <p className={styles.note}>
@@ -1053,6 +1069,7 @@ export function Shell({ client }: { client: EngineClient }) {
                   </p>
                 )}
                 {manage.dialog}
+                {pausing.dialog}
                 {route.kind === 'ideas' && data.loaded && (
                   <IdeasPage
                     state={state}
@@ -1235,6 +1252,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     mac={mac}
                     onOpenTask={openTab}
                     onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
+                    onResume={pausing.resumeTask}
                   />
                 )}
                 {route.kind === 'task' && !task && !activePending && data.loaded && (

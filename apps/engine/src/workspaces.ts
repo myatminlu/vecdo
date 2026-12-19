@@ -1091,6 +1091,20 @@ export class Workspaces {
     return stdout.split('\0').filter(Boolean)
   }
 
+  /**
+   * The files of each folder of a task as they were kept before a turn (`save`), for what has changed since then.
+   * `null` when those of its own folder are not there any more. A folder that the task got later is left out.
+   */
+  async saved(workspaceId: string, turnId: string): Promise<Trees | null> {
+    const trees: Trees = new Map()
+    for (const part of this.#parts(workspaceId)) {
+      const tree = await this.#alone(part.queue, () => this.#backups.treeOf(this.#kept(part), turnId))
+      if (tree) trees.set(part.repository, tree)
+      else if (part.repository === null) return null
+    }
+    return trees
+  }
+
   /** The trees of all folders of the task. */
   async trees(workspaceId: string): Promise<Trees> {
     const trees: Trees = new Map()

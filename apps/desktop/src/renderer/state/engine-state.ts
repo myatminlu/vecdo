@@ -14,6 +14,7 @@ import type {
   Idea,
   Level,
   McpServer,
+  PauseState,
   Preference,
   Project,
   Settings,
@@ -57,6 +58,8 @@ export interface EngineData {
   confirmations: Confirmation[]
   /** The decisions that were answered with `vecdo` in a terminal, which the chat marks. */
   fromTerminal: Decision[]
+  /** What the user paused: since when everything is held, which tasks are pausing, and how many questions are kept. */
+  pause: PauseState
   /** What Vecdo kept before a command took it away, for Undo, the newest first. `null` until known. */
   backups: Backup[] | null
 }
@@ -80,6 +83,7 @@ export const NO_DATA: EngineData = {
   devices: [],
   confirmations: [],
   fromTerminal: [],
+  pause: { all: null, pausing: [], kept: 0 },
   backups: null,
 }
 
@@ -149,6 +153,8 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       return { ...data, devices: change.devices }
     case 'confirmations':
       return { ...data, confirmations: change.confirmations }
+    case 'pause':
+      return { ...data, pause: change.pause }
     case 'backup': {
       // Until the list has come, which will have it.
       if (!data.backups) return data
@@ -338,6 +344,11 @@ export class EngineState {
       'fromTerminal',
       client.request('decision.list', { status: 'answered' }).then((all) => all.filter((each) => each.fromTerminal)),
     ).catch(() => {})
+    // An engine that is older than this app, like one on another computer, knows no pausing: then nothing is paused.
+    const paused = client
+      .request('pause.get', {})
+      .then((state) => (Array.isArray(state?.pausing) ? state : NO_DATA.pause))
+    void load('pause', paused).catch(() => {})
     this.#checkOld(CHECKED_MS)
   }
 

@@ -102,15 +102,19 @@ async function setup({
         return { events, stop() {} }
       }
       if (!JUDGES.includes(input.instructions) && input.text.includes('Vecdo woke you.') && plan.woke) {
-        const { say, file, limit } = plan.woke
+        const { say, file, limit, holds } = plan.woke
         plan.woke = null
         if (file) writeFileSync(join(input.cwd, 'woke.txt'), 'Changed after a wake-up\n')
+        let stop = () => {}
+        const stopped = new Promise<void>((resolve) => (stop = resolve))
         const events = (async function* () {
           if (say) yield { type: 'text.delta' as const, text: say }
+          // It works on until it is stopped, like by a pause, and ends without a result then.
+          if (holds) return void (await stopped)
           if (limit) yield { type: 'turn.failed' as const, reason: 'limit' as const, message: 'At the limit' }
           else yield { type: 'turn.finished' as const }
         })()
-        return { events, stop() {} }
+        return { events, stop }
       }
       if (input.text.endsWith('at the limit') && plan.limit) {
         const events = (async function* () {
@@ -308,6 +312,48 @@ test('nothing is told while nothing may start by itself, and all of it afterward
   ).toEqual(['One', 'Two'])
 })
 
+test('after Pause all no chat is woken, and Resume all tells it what happened meanwhile', async () => {
+  const { task, start, say, wakes, woken, waiting, client } = await setup()
+  const lead = await task('Lead')
+  await say(lead, 'Split the work')
+  // Something works, and the user pauses everything.
+  const busy = await task('Busy')
+  await start(busy, 'ask Which? | A | B')
+  await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), PATIENTLY)
+  await client().request('pause.start', { id: randomUUID(), chatIds: null, except: [] })
+  await vi.waitFor(() => expect(busy.events.at(-1)?.event.type).toBe('turn.paused'), PATIENTLY)
+  // A task that the user goes on with themselves finishes, and its lead rests: still nothing starts by itself.
+  const child = await task('One', lead.id)
+  await say(child, 'Done')
+  await settled()
+  expect(wakes(lead)).toEqual([])
+  await client().request('pause.resume', { id: randomUUID(), chatIds: null })
+  await woken(lead, 1)
+  expect(wakes(lead)[0]?.tasks.map(({ name, kind }) => ({ name, kind }))).toEqual([
+    { name: 'One', kind: 'task.finished' },
+  ])
+})
+
+test('a question that was kept while its task was paused is told when the task goes on, once', async () => {
+  // The lead is told late enough that the pause comes first.
+  const { task, start, say, wakes, woken, waiting, client } = await setup({ delays: { soonMs: 600 } })
+  const lead = await task('Lead')
+  await say(lead, 'Split the work')
+  const child = await task('One', lead.id)
+  await start(child, 'ask Which runner? | Vitest | Jest')
+  await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), PATIENTLY)
+  await client().request('pause.start', { id: randomUUID(), chatIds: [child.id], except: [] })
+  await vi.waitFor(() => expect(child.events.at(-1)?.event.type).toBe('turn.paused'), PATIENTLY)
+  // Nobody can answer it now, so the lead is not told of it.
+  await new Promise((resolve) => setTimeout(resolve, 1000))
+  expect(wakes(lead)).toEqual([])
+  await client().request('pause.resume', { id: randomUUID(), chatIds: [child.id] })
+  await woken(lead, 1)
+  expect(wakes(lead)[0]?.tasks).toMatchObject([{ name: 'One', kind: 'task.asks' }])
+  await settled()
+  expect(wakes(lead)).toHaveLength(1)
+})
+
 test('the task of a task wakes the chat at the top only', async () => {
   const { task, say, wakes, woken } = await setup()
   const lead = await task('Lead')
@@ -377,8 +423,13 @@ test('a task that failed is told, and one at a limit only when Vecdo does not go
   const broken = await task('Broken', lead.id)
   await say(broken, 'It breaks')
   await woken(lead, 1)
+  // After the tries of Vecdo itself, which an error of no known kind gets twice: the lead is told once, at the end.
   expect(wakes(lead)[0]?.tasks).toMatchObject([
-    { name: 'Broken', kind: 'task.failed', detail: 'The agent ended unexpectedly' },
+    {
+      ...{ name: 'Broken', kind: 'task.failed' },
+      detail:
+        'Tried again 2 times and it still fails, so Vecdo stopped trying. The last error: The agent ended unexpectedly',
+    },
   ])
   expect(wakes(lead)[0]?.text).toContain('failed, and Vecdo does not try it again')
 
@@ -401,14 +452,25 @@ test('a task that failed is told, and one at a limit only when Vecdo does not go
 })
 
 test('a lead is woken at most 20 times an hour, then Vecdo says so once and the user goes on', async () => {
-  const { task, say, wakes, woken } = await setup({ delays: { soonMs: 10, finishedMs: 20 } })
+  const { task, say, wakes, woken, plan, client } = await setup({ delays: { soonMs: 10, finishedMs: 20 } })
   const lead = await task('Lead')
   await say(lead, 'Split the work')
   const child = await task('Child', lead.id)
-  for (let time = 1; time <= WAKES_AN_HOUR; time++) {
+  for (let time = 1; time < WAKES_AN_HOUR; time++) {
     await say(child, `Step ${time}`)
     await woken(lead, time)
   }
+  // The user pauses the lead while it works on the last of them, and resumes it: Vecdo writes the words to go on, so
+  // the user has not written there, and the hour does not start again.
+  plan.woke = { say: 'Reading.', holds: true }
+  await say(child, `Step ${WAKES_AN_HOUR}`)
+  await vi.waitFor(() => expect(textOf(lead.events)).toContain('Reading.'), PATIENTLY)
+  await client().request('pause.start', { id: randomUUID(), chatIds: [lead.id], except: [] })
+  await vi.waitFor(() => expect(lead.events.at(-1)?.event.type).toBe('turn.paused'), PATIENTLY)
+  await client().request('pause.resume', { id: randomUUID(), chatIds: [lead.id] })
+  await vi.waitFor(() => expect(lead.events.at(-1)?.event.type).toBe('turn.finished'), PATIENTLY)
+  expect(lead.events.findLast(({ event }) => event.type === 'turn.started')?.event).toMatchObject({ resumed: true })
+  expect(wakes(lead)).toHaveLength(WAKES_AN_HOUR)
   const braked = () =>
     lead.events.flatMap(({ event }) => (event.type === 'notice' && event.needsYou ? [event.text] : []))
   await say(child, 'One too many')

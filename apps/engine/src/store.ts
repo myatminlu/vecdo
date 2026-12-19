@@ -39,6 +39,7 @@ import {
   type News,
   type Params,
   type Pause,
+  type PauseState,
   type Preference,
   type Project,
   type ProjectAccess,
@@ -102,6 +103,7 @@ import {
   mcpServers,
   nativeSessions,
   networkHosts,
+  pauseRequests,
   preferences,
   projects,
   proofs,
@@ -150,6 +152,14 @@ const ASK_BEFORE = { push: true, publish: true, branch: false, backedUp: false }
 const REMOVED_MCP = 'removedMcpServers'
 /** Where the skills came from that Vecdo added, by their folder. */
 const SKILL_ORIGINS = 'skillOrigins'
+/** The key of what is paused, beside the settings. */
+const PAUSE = 'pause'
+
+/**
+ * What is paused, as the engine keeps it: since when everything is held (`all`), and the chats that are pausing, whose
+ * agents still end a step, so that a turn that an end of the engine cuts off meanwhile is paused and not interrupted.
+ */
+export type Paused = { all: number | null; pausing: Record<string, { by: 'user' | 'account'; at: number }> }
 
 /** Events after which a chat looks different: another status, decision, account or fullness of the context window. */
 const CHANGES_CHAT = new Set<TurnEvent['type']>([
@@ -160,6 +170,7 @@ const CHANGES_CHAT = new Set<TurnEvent['type']>([
   'turn.finished',
   'turn.failed',
   'turn.stopped',
+  'turn.paused',
 ])
 
 /** The status of a turn after this event, when the event ends it. */
@@ -167,6 +178,7 @@ function endStatus(event: TurnEvent): Turn['status'] | undefined {
   if (event.type === 'turn.finished') return 'finished'
   if (event.type === 'turn.failed') return 'failed'
   if (event.type === 'turn.stopped') return event.by === 'user' ? 'stopped' : 'interrupted'
+  if (event.type === 'turn.paused') return 'paused'
   return undefined
 }
 
@@ -174,7 +186,7 @@ function endStatus(event: TurnEvent): Turn['status'] | undefined {
 export type Wake = typeof wakes.$inferSelect
 
 /** Who writes a message: see `start` of the runner. */
-export type TurnBy = 'user' | 'task' | 'correction' | 'decider' | 'vecdo' | 'automation' | FollowUp
+export type TurnBy = 'user' | 'task' | 'correction' | 'decider' | 'vecdo' | 'resume' | 'automation' | FollowUp
 
 /** All engine data. An event is on disk before anyone hears about it. */
 export class Store {
@@ -208,10 +220,15 @@ export class Store {
     this.#sqlite.pragma('foreign_keys = OFF')
     migrate(this.#db, { migrationsFolder: MIGRATIONS })
     this.#sqlite.pragma('foreign_keys = ON')
-    // No turn can be running yet, so these belong to an engine that died.
+    // No turn can be running yet, so these belong to an engine that died. One that the user had asked to pause is
+    // paused, with what it waited for kept: after a restart, nothing goes on with it by itself.
+    const { all, pausing } = this.getPause()
     for (const turn of this.#db.select().from(turns).where(eq(turns.status, 'running')).all()) {
-      this.append(turn, { type: 'turn.stopped', by: 'engine' })
+      const asked = pausing[turn.chatId]
+      if (asked) this.pauseTurn(turn, asked.by, true)
+      else this.append(turn, { type: 'turn.stopped', by: 'engine' })
     }
+    if (Object.keys(pausing).length > 0) this.setPause({ all, pausing: {} })
   }
 
   close(): void {
@@ -336,6 +353,64 @@ export class Store {
     return row?.value && typeof row.value === 'object' && !Array.isArray(row.value)
       ? (row.value as ReturnType<Store['skillOrigins']>)
       : {}
+  }
+
+  /** What is paused, as it was kept. */
+  getPause(): Paused {
+    const value = this.#db.select().from(settings).where(eq(settings.key, PAUSE)).get()?.value as
+      | Partial<Paused>
+      | undefined
+    const pausing = value?.pausing && typeof value.pausing === 'object' ? value.pausing : {}
+    return { all: typeof value?.all === 'number' ? value.all : null, pausing }
+  }
+
+  setPause(value: Paused): PauseState {
+    this.#db
+      .insert(settings)
+      .values({ key: PAUSE, value })
+      .onConflictDoUpdate({ target: settings.key, set: { value } })
+      .run()
+    return this.pauseChanged()
+  }
+
+  /**
+   * Whether nothing may start by itself now: anywhere, after "Pause all", or in this chat, which is paused or pausing.
+   * What the user starts themselves is not held.
+   */
+  held(chatId?: string): boolean {
+    const { all, pausing } = this.getPause()
+    if (all !== null) return true
+    if (!chatId) return false
+    return chatId in pausing || this.findChat(chatId)?.lastTurn?.status === 'paused'
+  }
+
+  /** What clients know of what is paused. */
+  pauseState(): PauseState {
+    const { all, pausing } = this.getPause()
+    const kept = this.#db
+      .select({ id: decisions.id })
+      .from(decisions)
+      .where(and(eq(decisions.status, 'held'), notInArray(decisions.chatId, this.#deletedChats())))
+      .all().length
+    // One whose turn has ended is paused already, also in the moment before it is taken off the list.
+    const working = Object.keys(pausing).filter((chatId) => this.findChat(chatId)?.lastTurn?.status === 'running')
+    return { all, pausing: working, kept }
+  }
+
+  /** Tells clients what is paused now, like after a question was kept. */
+  pauseChanged(): PauseState {
+    const pause = this.pauseState()
+    this.#changed({ kind: 'pause', pause })
+    return pause
+  }
+
+  /** What a request to pause or to resume answered when it was done, by the id of its client. */
+  findPauseRequest(id: string): { kind: 'pause' | 'resume'; result: unknown } | undefined {
+    return this.#db.select().from(pauseRequests).where(eq(pauseRequests.id, id)).get()
+  }
+
+  addPauseRequest(id: string, kind: 'pause' | 'resume', result: unknown): void {
+    this.#db.insert(pauseRequests).values({ id, kind, at: Date.now(), result }).onConflictDoNothing().run()
   }
 
   /** Remembers where a skill came from that Vecdo added, or forgets it when it is taken away. */
@@ -1342,6 +1417,7 @@ export class Store {
         ...{ type: 'turn.started' as const, accountId, model, effort, text },
         ...(byDecider ? { byDecider } : {}),
         ...(by === 'vecdo' ? { byVecdo: true } : {}),
+        ...(by === 'resume' ? { resumed: true } : {}),
         // Only Vecdo wakes a chat: never marked on what anybody else wrote.
         ...(by === 'vecdo' && woke ? { woke } : {}),
         ...(by === 'task' ? { byTask: true } : {}),
@@ -1435,9 +1511,17 @@ export class Store {
         const result = lastWords(this.readTurn(turn.id))
         const failure = event.type === 'turn.failed' ? { reason: event.reason, message: event.message } : null
         tx.update(turns).set({ status, endedAt: Date.now(), result, failure }).where(eq(turns.id, turn.id)).run()
-        const open = and(eq(decisions.turnId, turn.id), eq(decisions.status, 'waiting'))
+        // A paused turn keeps what it waited for. Any other end drops it, also what was kept while it was pausing.
+        const paused = status === 'paused'
+        const open = and(
+          eq(decisions.turnId, turn.id),
+          paused ? eq(decisions.status, 'waiting') : inArray(decisions.status, ['waiting', 'held']),
+        )
         for (const { id } of tx.select({ id: decisions.id }).from(decisions).where(open).all()) dropped.push(id)
-        tx.update(decisions).set({ status: 'dropped' }).where(open).run()
+        tx.update(decisions)
+          .set({ status: paused ? 'held' : 'dropped', deciding: false })
+          .where(open)
+          .run()
       }
       if (event.type === 'account.switched') {
         // With another model only when the user chose one. At a limit the model stays.
@@ -1480,6 +1564,69 @@ export class Store {
     for (const id of dropped) this.#publishDecision(id)
     if (charged) this.#accountChanged(charged)
     if (CHANGES_CHAT.has(event.type) || afterEnd) this.#chatChanged(turn.chatId)
+    if (event.type === 'turn.paused' || dropped.length > 0) this.pauseChanged()
+  }
+
+  /**
+   * Keeps what a turn waits for, because its task is being paused: nobody can answer it until the task goes on. Those of
+   * `except` are dropped instead, like a question of Vecdo itself, which it asks again when it comes to it. Gives how many
+   * are kept.
+   */
+  holdDecisions(turnId: string, except: readonly string[] = []): number {
+    const waiting = and(eq(decisions.turnId, turnId), eq(decisions.status, 'waiting'))
+    const ids = this.#db.select({ id: decisions.id }).from(decisions).where(waiting).all()
+    for (const { id } of ids) {
+      const status = except.includes(id) ? 'dropped' : 'held'
+      this.#db.update(decisions).set({ status, deciding: false }).where(eq(decisions.id, id)).run()
+      this.#publishDecision(id)
+    }
+    if (ids.length > 0) this.pauseChanged()
+    return this.#db
+      .select({ id: decisions.id })
+      .from(decisions)
+      .where(and(eq(decisions.turnId, turnId), eq(decisions.status, 'held')))
+      .all().length
+  }
+
+  /** What a paused chat waited for and keeps, oldest first. */
+  heldDecisions(chatId: string): Decision[] {
+    return this.listDecisions({ status: 'held', chatId })
+  }
+
+  /** A kept question waits again, in the turn that goes on with its task. `false` when it is not kept any more. */
+  reopenDecision(id: string, turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>): boolean {
+    const { changes } = this.#db
+      .update(decisions)
+      .set({ status: 'waiting', turnId: turn.id, accountId: this.findTurn(turn.id)?.accountId ?? turn.accountId })
+      .where(and(eq(decisions.id, id), eq(decisions.status, 'held'), eq(decisions.chatId, turn.chatId)))
+      .run()
+    if (changes === 0) return false
+    this.#publishDecision(id)
+    this.append(turn, { type: 'decision.asked', decisionId: id, title: this.getDecision(id).title })
+    this.pauseChanged()
+    return true
+  }
+
+  /** What a chat kept is dropped, like when the user writes something new instead of resuming it. */
+  dropHeld(chatId: string, ids?: readonly string[]): void {
+    const held = this.heldDecisions(chatId).filter(({ id }) => !ids || ids.includes(id))
+    for (const { id } of held) {
+      this.#db.update(decisions).set({ status: 'dropped' }).where(eq(decisions.id, id)).run()
+      this.#publishDecision(id)
+    }
+    if (held.length > 0) {
+      this.#chatChanged(chatId)
+      this.pauseChanged()
+    }
+  }
+
+  /**
+   * Ends a turn as paused, with what it waits for kept. `cut`: its step could not end first, like when the engine ended.
+   */
+  pauseTurn(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, by: 'user' | 'account', cut: boolean): void {
+    const waits = and(eq(decisions.turnId, turn.id), inArray(decisions.status, ['waiting', 'held']))
+    const kept = this.#db.select({ id: decisions.id }).from(decisions).where(waits).all().length
+    this.append(turn, { type: 'turn.paused', by, kept, ...(cut ? { cut } : {}) })
   }
 
   /** Clients hear about the decision before anything that names it. */
@@ -2125,7 +2272,8 @@ export class Store {
 
   /**
    * Whether the user wrote in a task themselves, also while it worked: then it is theirs too, and Vecdo does not put it
-   * away by itself. What Vecdo, the Decider or an automation sent does not count.
+   * away by itself. What Vecdo, the Decider or an automation sent does not count, nor the words with which Vecdo goes on
+   * when the user resumes what they paused, like every task at "Resume all".
    */
   userWrote(workspaceId: string): boolean {
     const type = sql`json_extract(${events.event}, '$.type')`
@@ -2135,6 +2283,7 @@ export class Store {
         sql`${type} = 'turn.started'`,
         sql`json_extract(${events.event}, '$.byDecider') is not 1`,
         sql`json_extract(${events.event}, '$.byVecdo') is not 1`,
+        sql`json_extract(${events.event}, '$.resumed') is not 1`,
         sql`json_extract(${events.event}, '$.automationId') is null`,
         sql`json_extract(${events.event}, '$.followUp') is null`,
       ),
@@ -2312,7 +2461,8 @@ export class Store {
 
   /**
    * When the user last wrote in a chat themselves, in a message or while it worked. Not what Vecdo, the Decider, an
-   * automation, a follow-up or the agent of another task wrote. `null`: never.
+   * automation, a follow-up or the agent of another task wrote, nor the words with which Vecdo goes on when the user
+   * resumes what they paused. `null`: never.
    */
   userWroteAt(chatId: string): number | null {
     const type = sql`json_extract(${events.event}, '$.type')`
@@ -2323,6 +2473,7 @@ export class Store {
         sql`${type} = 'turn.started'`,
         sql`${flag('byDecider')} is not 1`,
         sql`${flag('byVecdo')} is not 1`,
+        sql`${flag('resumed')} is not 1`,
         sql`${flag('byTask')} is not 1`,
         sql`${flag('automationId')} is null`,
         sql`${flag('followUp')} is null`,

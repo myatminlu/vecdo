@@ -10,6 +10,7 @@ import {
   RequestError,
   type Result,
   type Settings,
+  type Turn,
 } from '@vecdo/protocol'
 import { Attachments } from './attachments.ts'
 import { Automations } from './automations.ts'
@@ -38,6 +39,7 @@ import {
   keepOut,
   keepPrivate,
   keepPrograms,
+  keepUndeleted,
   keepUnmade,
   keepUnreadable,
   ownPrograms,
@@ -50,7 +52,9 @@ import { LimitWatch } from './limit-watch.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import type { Network } from './network.ts'
+import { networkProbe, type Online } from './online.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
+import { Pauses } from './pauses.ts'
 import { realPath, systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
 import { byTurns, setupFiles } from './policy.ts'
 import { Preferences } from './preferences.ts'
@@ -75,6 +79,11 @@ export interface Engine extends EngineInfo {
   /** Where it keeps everything, with the key of the terminal among its own files. */
   dataDir: string
   close(): Promise<void>
+  /**
+   * Pauses every task that an account works on, each at a safe point like "Pause all", and gives their turns when all
+   * have ended as paused: for an account that is paused at a time, whose tasks then go on with another one.
+   */
+  pauseAccount(accountId: string): Promise<Turn[]>
 }
 
 interface Options {
@@ -102,6 +111,12 @@ interface Options {
   confirmMs?: number
   /** What keeps the computer awake while agents work or wait. The program of the system by default. */
   awake?: Awake
+  /** Whether the internet is there, for tries after an error and before tasks are resumed. A fake in tests. */
+  online?: Online
+  /** How long a pause waits for the step that runs, and how long the tries after an error wait. Shorter in tests. */
+  pauseGraceMs?: number
+  retryWait?: (attempt: number) => number
+  networkPollMs?: number
   /** How long a task waits for a limit to reset when the CLI says no time. Shorter in tests. */
   goOnRetryMs?: number
   /** After how long nobody has used a task it counts as unused for the storage. 30 days but in tests. */
@@ -151,7 +166,8 @@ interface Options {
   trash?: Trash
   /**
    * How long a chat is told later about the tasks it started, how long its hour lasts, and its clock, which are others
-   * in tests. `held`: whether nothing may start by itself in a chat now, like while the user has paused everything.
+   * in tests. `held`: whether nothing may start by itself in a chat now for another reason than a pause of the user,
+   * which always holds it.
    */
   wakes?: Partial<WakeDelays> & { now?: () => number; held?: (chatId: string) => boolean }
 }
@@ -218,6 +234,8 @@ export async function startEngine(
   keepUnmade(...Object.values(adapters).flatMap((adapter) => adapter.projectSettings?.() ?? []))
   // Nor reaches what the user's own CLIs take orders through, like the sockets of the sessions of Claude Code (#207b).
   keepOut(...Object.values(adapters).flatMap((adapter) => adapter.userControl?.() ?? []))
+  // Nor deletes the user's own data that a turn writes beside, like the conversations of the user's own Claude Code.
+  keepUndeleted(...Object.values(adapters).flatMap((adapter) => adapter.userData?.() ?? []))
   // Nor the secrets that a CLI keeps for the user in a file, like the plugin secrets of Antigravity on Windows.
   const userSecrets = Object.values(adapters).flatMap((adapter) => adapter.userSecrets?.() ?? [])
   keepUnreadable(...userSecrets)
@@ -354,6 +372,7 @@ export async function startEngine(
   await hub.start()
   mcp.connectAll()
   const attachments = new Attachments(join(dataDir, 'attachments'), guard)
+  const online = options.online ?? networkProbe()
   const runner = new Runner({
     attachments,
     store,
@@ -368,7 +387,9 @@ export async function startEngine(
     logDir,
     dataDir,
     ...options,
+    online,
   })
+  const pauses = new Pauses({ store, runner, adapters, online })
   const preferences = new Preferences(store)
   const ideas = new Ideas({ store, attachments, describe: (path) => runner.describeFolder(path) })
   const followUps = new FollowUps({ store, workspaces, runner, ...options.automations })
@@ -381,13 +402,14 @@ export async function startEngine(
     retryMs: options.goOnRetryMs,
   })
   // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.
-  // `held` comes only from the options until pausing everything is part of the store: then it is
-  // `(chatId) => store.held(chatId)` here, and `wakes.begin()` where everything is released.
+  // Nothing wakes a chat that the user paused, nor any chat after "Pause all": what waits stays in the queue, and is
+  // looked at again where everything is released.
   const wakes = new Wakes({
     store,
     start: (params, woke) => void runner.start(params, 'vecdo', '', [], woke),
     goesOn: (chatId) => goingOn.goesOn(chatId),
-    ...{ held: options.wakes?.held, delays: options.wakes, now: options.wakes?.now },
+    held: (chatId) => store.held(chatId) || options.wakes?.held?.(chatId) === true,
+    ...{ delays: options.wakes, now: options.wakes?.now },
   })
   hub.useTasks(
     new TaskTools({
@@ -434,11 +456,12 @@ export async function startEngine(
     }),
   )
   // It goes on with the account, model and effort of the turn it answers.
-  decider.useGoOn(({ chatId, accountId, model, effort }, text) => {
+  // Not while the task is held, like after "Pause all": then it goes on when the hold ends.
+  decider.useGoOn((ended, text) => {
     try {
-      runner.start({ id: randomUUID(), chatId, accountId, model, effort, text }, 'decider')
+      runner.goOnBy(ended, text, 'decider')
     } catch (error) {
-      console.error(`The Decider could not go on in ${chatId}`, error)
+      console.error(`The Decider could not go on in ${ended.chatId}`, error)
     }
   })
   // What the user wanted instead of an answer of the Decider: a message of theirs, which a running turn takes in.
@@ -765,6 +788,7 @@ export async function startEngine(
       storage,
       automations,
       followUps,
+      pauses,
       ideas,
       preferences,
       backups,
@@ -796,7 +820,14 @@ export async function startEngine(
     if (change.kind === 'settings') goingOn.refresh()
   })
   goingOn.begin()
-  // After going on, which may have gone on with what a shutdown cut off.
+  // After "Resume all": what waited for a limit or was cut off goes on, what is due starts, and the chats that have
+  // news of their tasks are told. The wake queue after going on, which may have gone on with what a shutdown cut off.
+  pauses.onReleased(() => {
+    goingOn.begin()
+    wakes.begin()
+    void automations.tick()
+    void followUps.tick()
+  })
   wakes.begin()
   // Tasks that start by themselves at the times the user set. After going on, which may need the same folders.
   automations.begin()
@@ -884,6 +915,7 @@ export async function startEngine(
   engine = {
     ...info,
     dataDir,
+    pauseAccount: (accountId) => pauses.pauseAccount(accountId),
     async close() {
       await options.network?.closeAll()
       if (importing) clearInterval(importing)

@@ -142,6 +142,51 @@ test('work that was cut off goes on with one command', async () => {
   expect(again).not.toContain('cut off') // only the first time
 }, 150_000)
 
+test('everything that works is paused with one command, and goes on with another', async () => {
+  const { vecdo } = setup()
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  expect((await vecdo('pause')).output).toContain('No task works now.')
+  expect((await vecdo('resume')).output).toContain('Nothing is paused.')
+  const watching = [vecdo('new', 'ask One? | Yes'), vecdo('new', 'ask Two? | Yes')]
+  const bothWait = async () => expect((await vecdo('decisions')).output).toMatch(/One\?.*Two\?|Two\?.*One\?/s)
+  await vi.waitFor(bothWait, { timeout: SLOW_MS, interval: 300 })
+
+  const paused = (await vecdo('pause')).output
+  expect(paused).toMatch(
+    /Paused: ask-(one|two)-yes, ask-(one|two)-yes\. 2 questions are kept\. Follow-ups and automations/,
+  )
+  expect(paused).toContain('Go on with everything: vecdo resume')
+  // Who watched them hears that they are paused, and their questions wait for nobody meanwhile.
+  for (const { output } of await Promise.all(watching)) {
+    expect(output).toContain('Paused by you. Its question is kept and comes back when it goes on.')
+  }
+  expect((await vecdo('decisions')).output).toContain('Nobody waits for you')
+  expect((await vecdo('tasks')).output).toMatch(/ask-one-yes +paused.*Go on with what is paused: vecdo resume/s)
+
+  // One of them by its name: everything else stays held, until all of it is resumed.
+  const first = (await vecdo('resume', 'ask-one-yes')).output
+  expect(first).toContain('Going on: ask-one-yes.')
+  expect(first).toContain('Everything else is still held, like follow-ups and automations. End that: vecdo resume')
+  const rest = (await vecdo('resume')).output
+  expect(rest).toContain('Going on: ask-two-yes.')
+  expect(rest).not.toContain('still held')
+  // The questions are back, and the tasks go on with the answers.
+  await vi.waitFor(bothWait, { timeout: SLOW_MS, interval: 300 })
+  await vecdo('answer', 'ask-one-yes', '1')
+  await vecdo('answer', 'ask-two-yes', '1')
+  const bothDone = async () => expect((await vecdo('tasks')).output.match(/finished/g)).toHaveLength(2)
+  await vi.waitFor(bothDone, { timeout: SLOW_MS, interval: 300 })
+
+  // One task by its name: nothing else is held, and "continue" resumes it too.
+  const one = vecdo('say', 'ask-one-yes', 'ask Three? | Yes')
+  const asksThree = async () => expect((await vecdo('decisions')).output).toContain('Three?')
+  await vi.waitFor(asksThree, { timeout: SLOW_MS, interval: 300 })
+  expect((await vecdo('pause', 'ask-one-yes')).output).toMatch(/^Paused: ask-one-yes\. One question is kept\.\n/)
+  await one
+  expect((await vecdo('continue', 'ask-one-yes')).output).toContain('Going on: ask-one-yes.')
+  await vi.waitFor(asksThree, { timeout: SLOW_MS, interval: 300 })
+}, 150_000)
+
 test('rules and notes', async () => {
   const { vecdo, pipe } = setup()
   await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')

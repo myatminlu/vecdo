@@ -146,12 +146,38 @@ export class Decisions {
       RECOMMENDED.test(option.label) ? { ...option, recommended: true } : option,
     )
     const answered = this.#wait(turn, { category: 'question', ...question, options }, id)
+    this.#think(turn, id)
+    return answered
+  }
+
+  /**
+   * A question that was kept while its task was paused waits again, with the same id, in the turn that goes on with the
+   * task: nothing of it is lost. Fails when it is not kept any more, or when the turn is stopped.
+   */
+  again(turn: Turn, id: string): Promise<string> {
+    if (this.#store.findTurn(turn.id)?.status !== 'running') return Promise.reject(new TurnEnded())
+    const answered = new Promise<string>((resolve, reject) => {
+      this.#waiting.set(id, { turnId: turn.id, resolve, reject })
+      if (this.#store.reopenDecision(id, turn)) return
+      this.#waiting.delete(id)
+      reject(new Error('The question is not kept any more'))
+    })
+    this.#think(turn, id)
+    return answered
+  }
+
+  /**
+   * What happens to a question while it waits: the Decider thinks about it, when the user has turned it on, and when
+   * the user wants it, one that waits too long is answered with the option the agent recommends.
+   */
+  #think(turn: Turn, id: string): void {
     const waiting = this.#waiting.get(id)
-    if (!waiting) return answered // the turn has ended: nothing waits, for the Decider or the time either
-    this.#decider?.consider(turn, this.#store.getDecision(id))
-    const recommended = options.filter((option) => option.recommended).map(({ label }) => label)
+    if (!waiting) return // the turn has ended: nothing waits, for the Decider or the time either
+    const decision = this.#store.getDecision(id)
+    this.#decider?.consider(turn, decision)
+    const recommended = decision.options.filter((option) => option.recommended).map(({ label }) => label)
     const minutes = this.#store.getSettings().answerAfter
-    if (minutes && recommended.length > 0 && (question.multiple || recommended.length === 1)) {
+    if (minutes && recommended.length > 0 && (decision.multiple || recommended.length === 1)) {
       const answer = recommended.join(', ')
       waiting.timer = setTimeout(() => {
         try {
@@ -165,7 +191,6 @@ export class Decisions {
       }, minutes * this.#minuteMs)
       waiting.timer.unref()
     }
-    return answered
   }
 
   /**
