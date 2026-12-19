@@ -380,10 +380,35 @@ function ServerRow({
   )
 }
 
-/** Adds an MCP server: a program that the engine starts, or the address of one that runs elsewhere. */
+/**
+ * Google's own MCP servers for mail and calendar, which accept only an OAuth client of the user's own Google Cloud
+ * project, and the one scope that reads, which Vecdo asks for.
+ */
+const GOOGLE = {
+  gmail: {
+    name: 'gmail',
+    label: 'Gmail',
+    url: 'https://gmailmcp.googleapis.com/mcp/v1',
+    scope: 'https://www.googleapis.com/auth/gmail.readonly',
+  },
+  calendar: {
+    name: 'google-calendar',
+    label: 'Google Calendar',
+    url: 'https://calendarmcp.googleapis.com/mcp/v1',
+    scope: 'https://www.googleapis.com/auth/calendar.events.readonly',
+  },
+} as const
+
+/**
+ * Adds an MCP server: a program that the engine starts, the address of one that runs elsewhere, or Gmail or Google
+ * Calendar with an OAuth client of the user's own, as the owner decided on 2026-12-09.
+ */
 function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }) {
   const [name, setName] = useState('')
-  const [way, setWay] = useState<'program' | 'address'>('program')
+  const [way, setWay] = useState<'program' | 'address' | 'google'>('program')
+  const [google, setGoogle] = useState<keyof typeof GOOGLE>('gmail')
+  const [clientId, setClientId] = useState('')
+  const [clientSecret, setClientSecret] = useState('')
   const [command, setCommand] = useState('')
   const [address, setAddress] = useState('')
   const [header, setHeader] = useState('')
@@ -399,14 +424,23 @@ function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }
     if (header.trim() && !parsed) return setProblem('A header looks like "Name: value".')
     if (way === 'program' && words.length === 0) return setProblem('Say the command that starts the server.')
     if (way === 'address' && !address.trim()) return setProblem('Say the address of the server.')
+    if (way === 'google' && (!clientId.trim() || !clientSecret.trim())) {
+      return setProblem('Paste the client ID and the client secret of your OAuth client.')
+    }
+    const service = GOOGLE[google]
     setBusy(true)
     try {
       await state.client.request('mcp.add', {
         id: id.current,
-        name: name.trim(),
+        name: way === 'google' ? name.trim() || service.name : name.trim(),
         ...(way === 'program'
           ? { command: words }
-          : { url: address.trim(), ...(parsed ? { headers: Object.fromEntries([parsed]) } : {}) }),
+          : way === 'google'
+            ? {
+                url: service.url,
+                client: { id: clientId.trim(), secret: clientSecret.trim(), scopes: [service.scope] },
+              }
+            : { url: address.trim(), ...(parsed ? { headers: Object.fromEntries([parsed]) } : {}) }),
       })
       onDone()
     } catch (error) {
@@ -429,7 +463,7 @@ function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }
         <span className={styles.label}>Name</span>
         <input
           className={styles.input}
-          placeholder="browser"
+          placeholder={way === 'google' ? GOOGLE[google].name : 'browser'}
           value={name}
           // biome-ignore lint/a11y/noAutofocus: the form opens to be filled in
           autoFocus
@@ -437,7 +471,7 @@ function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }
         />
       </label>
       <fieldset className={styles.ways} aria-label="What it is">
-        {(['program', 'address'] as const).map((each) => (
+        {(['program', 'address', 'google'] as const).map((each) => (
           <button
             key={each}
             type="button"
@@ -445,11 +479,61 @@ function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }
             className={way === each ? styles.waySelected : styles.way}
             onClick={() => setWay(each)}
           >
-            {each === 'program' ? 'A program' : 'An address'}
+            {each === 'program' ? 'A program' : each === 'address' ? 'An address' : 'Gmail or Calendar'}
           </button>
         ))}
       </fieldset>
-      {way === 'program' ? (
+      {way === 'google' ? (
+        <>
+          <fieldset className={styles.ways} aria-label="Which">
+            {(['gmail', 'calendar'] as const).map((each) => (
+              <button
+                key={each}
+                type="button"
+                aria-pressed={google === each}
+                className={google === each ? styles.waySelected : styles.way}
+                onClick={() => setGoogle(each)}
+              >
+                {GOOGLE[each].label}
+              </button>
+            ))}
+          </fieldset>
+          <ol className={styles.steps}>
+            <li>
+              In the Google Cloud console, make a project, and turn on the {GOOGLE[google].label} API and its MCP
+              server.
+            </li>
+            <li>
+              In Google Auth Platform: Audience <b>Personal</b>, a name under Branding, and under Data access only{' '}
+              <code>{GOOGLE[google].scope.split('/').at(-1)}</code>.
+            </li>
+            <li>
+              Under Clients, make a <b>Desktop app</b> with "Use this client for an AI-powered agent" on, and paste its
+              ID and secret here.
+            </li>
+            <li>Add it, then Sign in, and allow Vecdo to read in your browser.</li>
+          </ol>
+          <label className={styles.field}>
+            <span className={styles.label}>Client ID</span>
+            <input
+              className={styles.inputCode}
+              placeholder="1234-abc.apps.googleusercontent.com"
+              value={clientId}
+              onChange={(event) => setClientId(event.target.value)}
+            />
+          </label>
+          <label className={styles.field}>
+            <span className={styles.label}>Client secret</span>
+            <input
+              className={styles.inputCode}
+              type="password"
+              placeholder="Kept in the keychain, never given to an agent"
+              value={clientSecret}
+              onChange={(event) => setClientSecret(event.target.value)}
+            />
+          </label>
+        </>
+      ) : way === 'program' ? (
         <label className={styles.field}>
           <span className={styles.label}>Command</span>
           <input
@@ -488,7 +572,7 @@ function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }
         <Button look="ghost" onClick={onDone} disabled={busy}>
           Cancel
         </Button>
-        <Button type="submit" disabled={busy || !name.trim()}>
+        <Button type="submit" disabled={busy || (way !== 'google' && !name.trim())}>
           {busy ? 'Adding…' : 'Add server'}
         </Button>
       </div>
