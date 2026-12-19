@@ -1,5 +1,14 @@
 import { type DeciderRun, type Decision, FULL_ACCESS, PERMISSION, type TrashItem, trashOnly } from '@vecdo/protocol'
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
@@ -339,28 +348,30 @@ export function DecisionCard({
       )}
 
       {(permission || look === 'spend' || note) && (
-        <div className={styles.footer} data-copy="skip">
-          {look === 'scoped' && (
-            <label className={styles.scope}>
-              <span className={styles.scopeLabel}>{offered.find((choice) => choice.answer === scope)?.label}</span>
-              <Icon src={iconChevronDown} size={12} />
-              <select
-                className={styles.scopeSelect}
-                aria-label="How long it lasts"
-                value={scope}
-                onChange={(event) => setScope(event.target.value)}
-              >
-                {offered.map((choice) => (
-                  <option key={choice.answer} value={choice.answer}>
-                    {choice.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <p className={styles.note} role={picks ? 'status' : undefined}>
-            {note}
-          </p>
+        <Footer
+          note={note}
+          status={picks}
+          lead={
+            look === 'scoped' && (
+              <label className={styles.scope}>
+                <span className={styles.scopeLabel}>{offered.find((choice) => choice.answer === scope)?.label}</span>
+                <Icon src={iconChevronDown} size={12} />
+                <select
+                  className={styles.scopeSelect}
+                  aria-label="How long it lasts"
+                  value={scope}
+                  onChange={(event) => setScope(event.target.value)}
+                >
+                  {offered.map((choice) => (
+                    <option key={choice.answer} value={choice.answer}>
+                      {choice.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )
+          }
+        >
           {picks && (
             <>
               {picked.length > 0 && (
@@ -403,7 +414,7 @@ export function DecisionCard({
                 {option.label}
               </Button>
             ))}
-        </div>
+        </Footer>
       )}
 
       {!picks && <OwnAnswer hint={ownAnswerHint(decision)} words={words} onWords={setWords} onAnswer={onAnswer} />}
@@ -786,8 +797,7 @@ function TrashCard({
           </li>
         ))}
       </ul>
-      <div className={styles.footer} data-copy="skip">
-        <p className={styles.note}>Vecdo measured the sizes itself.</p>
+      <Footer note="Vecdo measured the sizes itself.">
         <Button look="ghost" onClick={() => onAnswer(PERMISSION.no)}>
           Don’t allow
         </Button>
@@ -796,10 +806,76 @@ function TrashCard({
             ? 'Move to the Trash'
             : `Move ${going.length === items.length && items.length > 1 ? 'all ' : ''}${known ? formatBytes(total) : going.length} to the Trash`}
         </Button>
-      </div>
+      </Footer>
       <OwnAnswer hint="Or answer in your own words" words={words} onWords={setWords} onAnswer={onAnswer} />
     </Card>
   )
+}
+
+/** A note needs this much beside the pill and the buttons to be read. With less it gets a line of its own. */
+const NOTE_ROOM = 240
+
+/**
+ * The end of a card: the pill of how long it lasts, the note and the buttons. As the owner chose on 2026-12-19 (C1), the
+ * note has a line of its own over the whole width when it would be squeezed beside them, like in a narrow panel, where
+ * it broke after every word and pushed the buttons out of the card. Measured from what is in it, not from a width, as
+ * the buttons, their words and the size of the chat differ. While all fits, it is one row.
+ */
+function Footer({
+  note,
+  status = false,
+  lead,
+  children,
+}: {
+  note: ReactNode
+  /** The note changes while the user chooses, and is read out then. */
+  status?: boolean
+  /** Before the note, like the pill of how long it lasts. */
+  lead?: ReactNode
+  /** The buttons, which stay at the right. */
+  children: ReactNode
+}) {
+  const footer = useRef<HTMLDivElement>(null)
+  const words = useRef<HTMLParagraphElement>(null)
+  const [ownLine, setOwnLine] = useState(false)
+  const measure = useCallback(() => {
+    if (footer.current && words.current) setOwnLine(noteNeedsLine(footer.current, words.current))
+  }, [])
+  // After every render: the words of the note and of the buttons change without the footer changing its width.
+  useLayoutEffect(measure)
+  useLayoutEffect(() => {
+    if (!footer.current || typeof ResizeObserver === 'undefined') return
+    const watching = new ResizeObserver(measure)
+    watching.observe(footer.current)
+    return () => watching.disconnect()
+  }, [measure])
+  return (
+    <div ref={footer} className={styles.footer} data-note={ownLine ? 'line' : undefined} data-copy="skip">
+      {lead}
+      <p ref={words} className={styles.note} role={status ? 'status' : undefined}>
+        {note}
+      </p>
+      <span className={styles.actions}>{children}</span>
+    </div>
+  )
+}
+
+/**
+ * Whether the note has too little room beside the rest of its row. The rest is as wide as it is by itself: each button
+ * and the pill, which do not shrink, so that the answer is the same in one row and in several.
+ */
+function noteNeedsLine(row: HTMLElement, note: HTMLElement): boolean {
+  const lines = document.createRange()
+  lines.selectNodeContents(note)
+  // In one line it is as wide as its lines together.
+  const natural = [...(lines.getClientRects?.() ?? [])].reduce((sum, { width }) => sum + width, 0)
+  if (natural === 0) return false
+  const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0
+  const beside = [...row.children]
+    .filter((part) => part !== note)
+    .flatMap((part) => (part.classList.contains(styles.actions ?? '') ? [...part.children] : [part]))
+  const taken = beside.reduce((sum, part) => sum + (part as HTMLElement).offsetWidth + gap, 0)
+  return taken + Math.min(natural, NOTE_ROOM) > row.clientWidth
 }
 
 /**

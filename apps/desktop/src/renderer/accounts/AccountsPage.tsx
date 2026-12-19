@@ -26,8 +26,8 @@ import { SettingsHeading, SettingsList, SettingsRow } from '../settings/rows.tsx
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AccountsPage.module.css'
 import { AddAccount } from './AddAccount.tsx'
-import { CliProgramAction } from './CliProgramAction.tsx'
-import { useCliPrograms } from './cli-programs.ts'
+import { CliProgramAction, CliUpdateNote } from './CliProgramAction.tsx'
+import { updateNote, useCliPrograms } from './cli-programs.ts'
 import { KeepAccounts } from './KeepAccounts.tsx'
 import {
   BARS,
@@ -131,23 +131,27 @@ export function AccountsPage({
           )}
           {programs.agents?.map((agent) => {
             const { family, path, version } = agent
-            const error = programs.cliProblems[family]
+            const note = updateNote(agent, programs.maintenance[family], programs.cliProblems[family])
             return (
               <SettingsRow
                 key={family}
                 name={AGENT_NAMES[family]}
                 detail={
-                  error ??
-                  (path
-                    ? `${shortPath(path, bridge?.home ?? null)}${version ? `, version ${version}` : ''}`
-                    : 'Not installed')
+                  note ? (
+                    <CliUpdateNote note={note} />
+                  ) : path ? (
+                    `${shortPath(path, bridge?.home ?? null)}${version ? `, version ${version}` : ''}`
+                  ) : (
+                    'Not installed'
+                  )
                 }
-                wrap={!!error}
+                wrap={!!note}
                 control={
                   <CliProgramAction
                     agent={agent}
                     maintenance={programs.maintenance[family]}
                     onMaintain={(action) => family !== 'echo' && void programs.maintain(family, action)}
+                    onCancel={() => family !== 'echo' && void programs.cancel(family)}
                   />
                 }
               />
