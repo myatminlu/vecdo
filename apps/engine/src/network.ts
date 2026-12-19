@@ -65,12 +65,15 @@ type Reach = { socket: Socket; absolute: boolean } | { refused: string } | { fai
 
 export class Network {
   #options: NetworkOptions
+  /** The sign-in of the user's proxy, worked out once. */
+  readonly #sign: string[]
   readonly #gates = new Map<string, Promise<Gate>>()
   #keeping: NodeJS.Timeout | null = null
   readonly #sweeping: NodeJS.Timeout
 
   constructor(options: NetworkOptions = {}) {
     this.#options = options
+    this.#sign = upstreamAuth(options.upstream)
     this.#sweeping = setInterval(() => this.#sweep(), IDLE_MS / 4)
     this.#sweeping.unref()
   }
@@ -181,7 +184,11 @@ export class Network {
       socket.off('data', read)
       socket.pause()
       socket.setTimeout(0)
-      void this.#asked(gate, socket, head.subarray(0, end + 4), head.subarray(end + 4))
+      // Whatever a program asks, it never takes the engine down.
+      this.#asked(gate, socket, head.subarray(0, end + 4), head.subarray(end + 4)).catch((error) => {
+        console.error('The proxy of Vecdo could not answer a program', error)
+        socket.destroy()
+      })
     }
     socket.on('data', read)
   }
@@ -203,7 +210,7 @@ export class Network {
     // One request for each connection, so that the next one, maybe to another host, asks again.
     const kept = fields.filter((field) => field && !/^(proxy-[a-z-]*|connection|keep-alive)\s*:/i.test(field))
     const path = outcome.absolute ? target : `${web?.pathname ?? '/'}${web?.search ?? ''}`
-    const sign = outcome.absolute ? upstreamAuth(this.#options.upstream) : []
+    const sign = outcome.absolute ? this.#sign : []
     const request = [`${method} ${path} ${version}`, ...kept, ...sign, 'Connection: close', '', ''].join('\r\n')
     this.#join(gate, where, socket, outcome.socket, Buffer.concat([Buffer.from(request, 'latin1'), rest]))
   }
@@ -227,7 +234,7 @@ export class Network {
       try {
         // Plain http goes to the user's proxy as it is, which connects it itself; anything else through CONNECT.
         const socket = await connected(upstream.host, upstream.port)
-        if (!plain) await upstreamTunnel(socket, where, this.#options.upstream)
+        if (!plain) await upstreamTunnel(socket, where, this.#sign)
         return { socket, absolute: plain }
       } catch (error) {
         return { failed: `Vecdo could not reach ${where.host} through the proxy of this computer: ${messageOf(error)}` }
@@ -389,9 +396,9 @@ function connected(host: string, port: number): Promise<Socket> {
 }
 
 /** Asks the user's proxy for a tunnel to the host, and waits for its yes. */
-async function upstreamTunnel(socket: Socket, where: Target, upstream: string | null | undefined): Promise<void> {
+async function upstreamTunnel(socket: Socket, where: Target, sign: string[]): Promise<void> {
   const authority = where.host.includes(':') ? `[${where.host}]:${where.port}` : `${where.host}:${where.port}`
-  socket.write([`CONNECT ${authority} HTTP/1.1`, `Host: ${authority}`, ...upstreamAuth(upstream), '', ''].join('\r\n'))
+  socket.write([`CONNECT ${authority} HTTP/1.1`, `Host: ${authority}`, ...sign, '', ''].join('\r\n'))
   const head = await new Promise<string>((resolve, reject) => {
     let got = Buffer.alloc(0)
     const failed = (error?: Error) => reject(error ?? new Error('it closed the connection'))
@@ -411,11 +418,18 @@ async function upstreamTunnel(socket: Socket, where: Target, upstream: string | 
   if (status.split(' ')[1] !== '200') throw new Error(status)
 }
 
-/** The sign-in of the user's proxy, when its address has one. */
+/** The sign-in of the user's proxy, when its address has one. A % that starts no code stays as it is, as in curl. */
 function upstreamAuth(upstream: string | null | undefined): string[] {
   const url = upstream ? urlOf(upstream.includes('://') ? upstream : `http://${upstream}`) : null
   if (!url?.username) return []
-  const pair = `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`
+  const decoded = (text: string) => {
+    try {
+      return decodeURIComponent(text)
+    } catch {
+      return text
+    }
+  }
+  const pair = `${decoded(url.username)}:${decoded(url.password)}`
   return [`Proxy-Authorization: Basic ${Buffer.from(pair).toString('base64')}`]
 }
 

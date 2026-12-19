@@ -36,7 +36,7 @@ pub struct Policy {
     #[serde(default)]
     pub unreadable: Vec<String>,
     /// Variables that the program gets instead of those of this helper with the same name, whatever its letters, like
-    /// HTTPS_PROXY with the address of the proxy of the engine.
+    /// HTTPS_PROXY with the address of the proxy of the engine. One that is empty it does not get at all.
     #[serde(default)]
     pub environment: BTreeMap<String, String>,
     /// Folders that come first on PATH, like the one with the ssh of the guard (net.rs).
@@ -101,7 +101,7 @@ pub fn environment(
     let own = &policy.environment;
     let replaced = |key: &OsStr| own.keys().any(|name| key.eq_ignore_ascii_case(name));
     let kept = inherited.filter(|(key, _)| !replaced(key)).map(|(key, value)| (lossy(key), lossy(value)));
-    let given = own.iter().map(|(key, value)| (key.clone(), value.clone()));
+    let given = own.iter().filter(|(_, value)| !value.is_empty()).map(|(key, value)| (key.clone(), value.clone()));
     let mut found: Vec<(String, String)> = kept.chain(given).collect();
     if !found.iter().any(|(key, _)| key.eq_ignore_ascii_case("PATH")) {
         found.push(("Path".to_owned(), String::new()));
@@ -205,13 +205,21 @@ mod tests {
 
     #[test]
     fn the_variables_of_the_policy_take_the_place_of_those_with_the_same_name() {
-        let inherited = [("https_proxy", "http://corp:8080"), ("Path", "C:\\a"), ("HOME", "C:\\Users\\friend")]
+        let inherited = [
+            ("https_proxy", "http://corp:8080"),
+            ("Path", "C:\\a"),
+            ("HOME", "C:\\Users\\friend"),
+            ("GIT_SSH_COMMAND", "ssh -i key"),
+        ]
             .map(|(key, value)| (OsString::from(key), OsString::from(value)));
         let policy = Policy {
             writable: Vec::new(),
             closed: Vec::new(),
             unreadable: Vec::new(),
-            environment: BTreeMap::from([("HTTPS_PROXY".to_owned(), "http://127.0.0.1:5000".to_owned())]),
+            environment: BTreeMap::from([
+                ("HTTPS_PROXY".to_owned(), "http://127.0.0.1:5000".to_owned()),
+                ("git_ssh_command".to_owned(), String::new()),
+            ]),
             path: vec!["C:\\vecdo\\bin".to_owned()],
         };
         let mut found = environment(inherited.into_iter(), &policy, None);

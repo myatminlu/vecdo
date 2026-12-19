@@ -1089,8 +1089,8 @@ const HERE = 'localhost,127.0.0.1,::1'
 /**
  * The variables with which programs in the guard of Windows reach the network through the proxy of the engine: those
  * that most programs read, HTTPS_PROXY and the like, those of Node.js, yarn and Java, which read no other, and for git
- * the ssh of the guard, which the guard puts first on PATH as well. The user's own ssh command for git stays, with the
- * proxy added.
+ * the ssh of the guard, which the guard puts first on PATH as well. It runs the user's own ssh command for git, with
+ * the proxy added.
  */
 export function networkEnvironment(
   { proxy, bin }: GuardNetwork,
@@ -1122,11 +1122,37 @@ export function networkEnvironment(
   // the settings of curl in `bin` let it go on then. Not where the user has settings of their own, which curl reads
   // instead.
   if (!hasCurlSettings(env)) variables.CURL_HOME = bin
+  // git over ssh: the ssh of the guard, which runs the user's own ssh for git (VECDO_SSH) with the proxy. git starts it
+  // by itself, never through sh, which does not start in the guard before Git for Windows 2.98: by GIT_SSH_COMMAND,
+  // which goes before core.sshCommand of all settings, where its path has nothing for which git would take sh, else by
+  // GIT_SSH, which core.sshCommand goes before. Another program of the user's, like plink, knows no ProxyCommand: that
+  // one stays as it is.
   const theirs = gitSshCommand(env)
-  if (theirs) variables.GIT_SSH_COMMAND = `${theirs} -o ${shellQuoted(`ProxyCommand="${helper}" tunnel %h %p`)}`
-  // Not another program of the user's, like plink, which knows no ProxyCommand: that one stays as it is.
-  else if (!variable(env, 'GIT_SSH')) variables.GIT_SSH = join(bin, 'ssh.exe')
+  if (theirs && !isOpenSsh(theirs)) return variables
+  if (theirs) variables.VECDO_SSH = theirs
+  const ssh = join(longPath(bin), 'ssh.exe')
+  const direct = ssh.replaceAll('\\', '/')
+  if (!SHELL_LETTERS.test(direct)) variables.GIT_SSH_COMMAND = direct
+  else Object.assign(variables, { GIT_SSH: ssh, GIT_SSH_COMMAND: '' })
   return variables
+}
+
+/** What makes git run an ssh command through sh, as `prepare_shell_cmd` of git looks at it. */
+const SHELL_LETTERS = /[|&;<>()$`\\"' \t\n*?[#~=%]/
+
+/** A folder by its long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, whose ~ git would take sh for. */
+function longPath(folder: string): string {
+  try {
+    return realPath(folder)
+  } catch {
+    return folder
+  }
+}
+
+/** Whether an ssh command for git starts an ssh of OpenSSH, by the name of its program, which takes a ProxyCommand. */
+function isOpenSsh(command: string): boolean {
+  const first = /^\s*(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(command)
+  return /(^|[\\/])ssh(\.exe)?$/i.test(first?.[1] ?? first?.[2] ?? first?.[3] ?? '')
 }
 
 /** Whether the user has settings of their own for curl, in a folder where curl on Windows looks for them. */
@@ -1143,31 +1169,36 @@ function variable(env: NodeJS.ProcessEnv, name: string): string {
   return key ? (env[key] ?? '') : ''
 }
 
-/** A word for sh, which git runs its ssh command with. */
-const shellQuoted = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`
-
-let gitSsh: { at: number; command: string | null } | null = null
+let gitSsh: { at: number; from: string; command: string | null } | null = null
 
 /**
- * The user's own ssh command for git, as git takes it: GIT_SSH_COMMAND, else core.sshCommand of its global settings,
- * else the program of GIT_SSH. `null` for none. Asked again after a minute.
+ * The user's own ssh command for git, as git takes it: GIT_SSH_COMMAND, else core.sshCommand of the settings of git
+ * that are not those of one repository, else the program of GIT_SSH, in quotes where it has spaces. `null` for none.
+ * Asked again after a minute, or at once for other settings.
  */
 function gitSshCommand(env: NodeJS.ProcessEnv): string | null {
   const command = variable(env, 'GIT_SSH_COMMAND')
   if (command) return command
-  if (!gitSsh || Date.now() - gitSsh.at > 60_000) gitSsh = { at: Date.now(), command: globalSshCommand() }
+  const from = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'HOME', 'USERPROFILE']
+    .map((name) => variable(env, name))
+    .join('|')
+  if (!gitSsh || gitSsh.from !== from || Date.now() - gitSsh.at > 60_000) {
+    gitSsh = { at: Date.now(), from, command: configuredSshCommand(env) }
+  }
   if (gitSsh.command) return gitSsh.command
   const program = variable(env, 'GIT_SSH')
-  // An ssh of OpenSSH by another path, like that of Windows, takes the ProxyCommand as well.
-  return program && /(^|[\\/])ssh(\.exe)?$/i.test(program) ? shellQuoted(program) : null
+  return program && /\s/.test(program) ? `"${program}"` : program || null
 }
 
-function globalSshCommand(): string | null {
+/** core.sshCommand of the settings of git of the system and the user, with what they include. */
+function configuredSshCommand(env: NodeJS.ProcessEnv): string | null {
   try {
-    // By its whole path, never one that an agent put first on PATH (platform.ts).
-    const setting = execFileSync(gitProgram(), ['config', '--global', 'core.sshCommand'], {
+    // By its whole path, never one that an agent put first on PATH (platform.ts), and in a folder of no repository.
+    const setting = execFileSync(gitProgram(), ['config', '--get', 'core.sshCommand'], {
       encoding: 'utf8',
       timeout: 3_000,
+      cwd: tmpdir(),
+      env,
       stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,
     })

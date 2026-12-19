@@ -176,6 +176,65 @@ test('through the proxy of the user, with its sign-in, but not for the hosts of 
   expect(bypasses('db.internal.corp', 'internal.corp')).toBe(true)
 })
 
+test('a sign-in of the proxy of the user with a % that starts no code goes as it is, and never takes the engine down', async () => {
+  // The user's proxy: answers each question, and keeps it.
+  const asked: string[] = []
+  const upstream = createServer((socket) => {
+    socket.once('data', (chunk: Buffer) => {
+      asked.push(chunk.toString('latin1'))
+      socket.end(
+        chunk.toString('latin1').startsWith('CONNECT ') ? 'HTTP/1.1 200 OK\r\n\r\n' : 'HTTP/1.1 200 OK\r\n\r\nok',
+      )
+    })
+    socket.on('error', () => {})
+  })
+  const upstreamPort = await listen(upstream)
+  const { net } = network({ ...open, upstream: `http://me:50%off@127.0.0.1:${upstreamPort}` })
+  const address = await net.open('task-1')
+  const plain = await ask(address, 'GET http://example.test/a HTTP/1.1\r\nHost: example.test\r\n\r\n')
+  await vi.waitFor(() => expect(plain.said()).toContain('ok'))
+  const tunnel = await ask(address, 'CONNECT example.test:443 HTTP/1.1\r\n\r\n')
+  await vi.waitFor(() => expect(tunnel.said()).toBe('HTTP/1.1 200 Connection Established\r\n\r\n'))
+  const sign = `Proxy-Authorization: Basic ${Buffer.from('me:50%off').toString('base64')}\r\n`
+  expect(asked).toHaveLength(2)
+  for (const question of asked) expect(question).toContain(sign)
+})
+
+test('git runs the ssh of the guard without sh, also for the ssh of Windows in core.sshCommand, and never for plink', () => {
+  const home = temporaryFolder()
+  const settings = join(home, 'gitconfig')
+  writeFileSync(settings, '[core]\n\tsshCommand = C:/Windows/System32/OpenSSH/ssh.exe\n')
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...{ HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: settings, GIT_CONFIG_NOSYSTEM: '1' },
+  }
+  delete env.GIT_SSH_COMMAND
+  delete env.GIT_SSH
+  const network = { proxy: '127.0.0.1:4100', bin: 'C:\\Users\\friend\\vecdo\\bin' }
+  const windows = networkEnvironment(network, 'C:\\vecdo.exe', env)
+  // Nothing in it for which git would take sh: no space and no quote.
+  expect(windows.GIT_SSH_COMMAND).toBe('C:/Users/friend/vecdo/bin/ssh.exe')
+  expect(windows.VECDO_SSH).toBe('C:/Windows/System32/OpenSSH/ssh.exe')
+  // Where the folder of Vecdo has a space, GIT_SSH, which git starts without sh as well, and not the user's command.
+  const spaced = networkEnvironment({ ...network, bin: 'C:\\Users\\John Smith\\vecdo\\bin' }, 'C:\\vecdo.exe', env)
+  expect(spaced).toMatchObject({ GIT_SSH_COMMAND: '', VECDO_SSH: 'C:/Windows/System32/OpenSSH/ssh.exe' })
+  expect(spaced.GIT_SSH).toMatch(/John Smith/)
+  // plink knows no ProxyCommand: the user's own setting stays as it is.
+  const plink = networkEnvironment(network, 'C:\\vecdo.exe', { ...env, GIT_SSH: 'C:\\PuTTY\\plink.exe' })
+  const none = join(home, 'empty-gitconfig')
+  writeFileSync(none, '')
+  const plinkOnly = networkEnvironment(network, 'C:\\vecdo.exe', {
+    ...env,
+    GIT_CONFIG_GLOBAL: none,
+    GIT_SSH: 'C:\\PuTTY\\plink.exe',
+  })
+  expect(plinkOnly.GIT_SSH_COMMAND).toBeUndefined()
+  expect(plinkOnly.GIT_SSH).toBeUndefined()
+  expect(plinkOnly.VECDO_SSH).toBeUndefined()
+  // core.sshCommand goes before GIT_SSH, as in git.
+  expect(plink.VECDO_SSH).toBe('C:/Windows/System32/OpenSSH/ssh.exe')
+})
+
 test('a forwarded port leads to its host and counts for the task, but never to this computer', async () => {
   const echo = await echoServer()
   const { net, kept } = network(open)
@@ -290,8 +349,8 @@ test('programs in the guard of Windows get the proxy of their task, the ssh of t
     VECDO_PROXY: '127.0.0.1:4100',
     CURL_HOME: 'C:\\data\\bin',
   })
-  // The user's own ssh command for git stays, through Vecdo.
-  expect(variables.GIT_SSH_COMMAND).toBe(`ssh -i key -o 'ProxyCommand="C:\\vecdo.exe" tunnel %h %p'`)
+  // git runs the ssh of the guard by itself, without sh, which runs the user's own ssh command for git through Vecdo.
+  expect(variables).toMatchObject({ GIT_SSH_COMMAND: 'C:/data/bin/ssh.exe', VECDO_SSH: 'ssh -i key' })
   expect(variables.GIT_SSH).toBeUndefined()
   // Where the user has settings of their own for curl, curl reads them as before.
   writeFileSync(join(home, '_curlrc'), 'user = me\n')

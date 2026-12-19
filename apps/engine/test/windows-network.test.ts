@@ -4,7 +4,7 @@ import { createServer as createHttpServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
-import { type Guard, windowsGuard, windowsGuardState, windowsHasGuard } from '../src/guard.ts'
+import { type Guard, networkEnvironment, windowsGuard, windowsGuardState, windowsHasGuard } from '../src/guard.ts'
 import { Network, type Reached } from '../src/network.ts'
 import { findPrograms, gitProgram, systemProgram } from '../src/platform.ts'
 import { guardBin, windowsHelper } from '../src/windows-helper.ts'
@@ -128,6 +128,31 @@ test.runIf(guarded)(
     // git over ssh, with the ssh of the guard: GitHub answers, with its key or without ours.
     const gitSsh = await check('git ssh', [gitProgram(), 'ls-remote', 'git@github.com:git/git.git', 'HEAD'])
     expect.soft(gitSsh.said).toMatch(/Permission denied \(publickey\)|Host key verification failed/)
+
+    // With the ssh of Windows in core.sshCommand, as the guides of GitHub and 1Password set it: git starts the ssh of the
+    // guard without sh, which runs that one through Vecdo.
+    const settings = join(folder, 'gitconfig')
+    writeFileSync(settings, '[core]\n\tsshCommand = C:/Windows/System32/OpenSSH/ssh.exe\n')
+    const before = process.env.GIT_CONFIG_GLOBAL
+    process.env.GIT_CONFIG_GLOBAL = settings
+    try {
+      const given = networkEnvironment({ proxy: '127.0.0.1:1', bin: join(folder, 'bin') }, helper as string)
+      console.log(
+        `NETWORK git ssh settings: ${JSON.stringify([given.GIT_SSH_COMMAND, given.GIT_SSH, given.VECDO_SSH])}`,
+      )
+      expect.soft(given.GIT_SSH_COMMAND).not.toMatch(/[ '"\\]/)
+      expect.soft(given.VECDO_SSH).toBe('C:/Windows/System32/OpenSSH/ssh.exe')
+      const theirs = await check('git ssh, ssh of Windows', [
+        gitProgram(),
+        'ls-remote',
+        'git@github.com:git/git.git',
+        'HEAD',
+      ])
+      expect.soft(theirs.said).toMatch(/Permission denied \(publickey\)|Host key verification failed/)
+    } finally {
+      if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = before
+    }
 
     const cache = join(folder, 'npm-cache')
     mkdirSync(cache, { recursive: true })

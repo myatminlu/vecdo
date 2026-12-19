@@ -70,13 +70,20 @@ fn pass(from: &mut impl Read, to: &mut impl Write) -> std::io::Result<()> {
 }
 
 /// ssh.exe in the guard: this helper, which the engine copies as ssh.exe into a folder at the start of PATH there, and
-/// which git starts as its ssh. It runs the ssh that would have run, the first other one on PATH, with `tunnel` as its
-/// ProxyCommand, and ends as it ends.
+/// which git starts as its ssh. It runs the user's own ssh for git, which the engine gives in VECDO_SSH, else the ssh
+/// that would have run, the first other one on PATH, with `tunnel` as its ProxyCommand, and ends as it ends.
 pub fn ssh(arguments: &[OsString]) -> ! {
     let own = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
     let path = std::env::var_os("PATH").unwrap_or_default();
     let windows = std::env::var_os("SystemRoot").map(|root| Path::new(&root).join("System32\\OpenSSH\\ssh.exe"));
-    let Some(real) = other_ssh(&path, own.as_deref(), windows.as_deref()) else {
+    let chosen = std::env::var_os("VECDO_SSH").map(|command| words(&command.to_string_lossy())).unwrap_or_default();
+    let (program, options) = match chosen.split_first() {
+        // Not this one again, by its name on PATH or by its folder.
+        Some((program, options)) if !is_own(Path::new(program), own.as_deref()) => (Some(PathBuf::from(program)), options),
+        Some((_, options)) => (other_ssh(&path, own.as_deref(), windows.as_deref()), options),
+        None => (other_ssh(&path, own.as_deref(), windows.as_deref()), &[][..]),
+    };
+    let Some(real) = program else {
         eprintln!("ssh: there is no ssh on PATH");
         exit(127)
     };
@@ -84,13 +91,57 @@ pub fn ssh(arguments: &[OsString]) -> ! {
     if let Some(helper) = std::env::var_os("VECDO_HELPER") {
         command.arg("-o").arg(proxy_command(&helper));
     }
-    match command.args(arguments).status() {
+    match command.args(options).args(arguments).status() {
         Ok(status) => exit(status.code().unwrap_or(255)),
         Err(error) => {
             eprintln!("ssh: {error}");
             exit(255)
         }
     }
+}
+
+/// Whether `program` would start this ssh of the guard: ssh by its name only, which PATH leads here, or a path in `own`.
+pub fn is_own(program: &Path, own: Option<&Path>) -> bool {
+    let named = program.parent().is_none_or(|folder| folder.as_os_str().is_empty());
+    let stem = program.file_stem().map(|stem| stem.to_string_lossy().to_lowercase());
+    if named {
+        return stem.as_deref() == Some("ssh");
+    }
+    let plain = |path: &Path| path.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    own.zip(program.parent()).is_some_and(|(own, folder)| plain(own) == plain(folder))
+}
+
+/// The words of an ssh command for git, as sh splits them, but without sh: by spaces, with what is in '' or "" kept
+/// whole. A backslash stays as it is, as in the paths of Windows.
+pub fn words(command: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut word = String::new();
+    let mut started = false;
+    let mut quote: Option<char> = None;
+    for letter in command.chars() {
+        match quote {
+            Some(closing) if letter == closing => quote = None,
+            Some(_) => word.push(letter),
+            None if letter == '\'' || letter == '"' => {
+                quote = Some(letter);
+                started = true;
+            }
+            None if letter.is_whitespace() => {
+                if started {
+                    found.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            None => {
+                word.push(letter);
+                started = true;
+            }
+        }
+    }
+    if started {
+        found.push(word);
+    }
+    found
 }
 
 /// The ProxyCommand of ssh with `helper`, which ssh's of Windows and of Git both start, also from a path with spaces.
@@ -166,6 +217,27 @@ mod tests {
                 "ProxyCommand=\"C:\\Users\\A Friend\\AppData\\Local\\Programs\\Vecdo\\vecdo-windows.exe\" tunnel %h %p"
             )
         );
+    }
+
+    #[test]
+    fn the_ssh_command_of_the_user_is_split_like_sh_does_without_it() {
+        assert_eq!(words("C:/Windows/System32/OpenSSH/ssh.exe"), ["C:/Windows/System32/OpenSSH/ssh.exe"]);
+        assert_eq!(
+            words("\"C:\\Program Files\\OpenSSH\\ssh.exe\" -i  '~/.ssh/work key' -o IdentitiesOnly=yes"),
+            ["C:\\Program Files\\OpenSSH\\ssh.exe", "-i", "~/.ssh/work key", "-o", "IdentitiesOnly=yes"]
+        );
+        assert_eq!(words("ssh ''"), ["ssh", ""]);
+        assert!(words("   ").is_empty());
+    }
+
+    #[test]
+    fn the_ssh_of_the_guard_never_runs_itself() {
+        let own = Path::new("C:\\Users\\friend\\vecdo\\bin");
+        assert!(is_own(Path::new("ssh"), Some(own)));
+        assert!(is_own(Path::new("SSH.exe"), Some(own)));
+        assert!(is_own(Path::new("C:/Users/friend/vecdo/bin/ssh.exe"), Some(own)));
+        assert!(!is_own(Path::new("C:/Windows/System32/OpenSSH/ssh.exe"), Some(own)));
+        assert!(!is_own(Path::new("plink"), Some(own)));
     }
 
     #[test]
