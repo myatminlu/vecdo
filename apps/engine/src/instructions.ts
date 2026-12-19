@@ -54,6 +54,8 @@ export const TASK_TOOLS = {
     'Shows the user a page in the chat, which opens beside it, when something is easier to see than to read: a plan, a comparison, a diagram, a report, a design or a mock-up of a screen. Give a whole HTML page with its CSS and JavaScript inside it, which is shown in a frame that reaches nothing outside of it, or Markdown. It is kept in the notes of the project, where every agent of the project can read it later; the same name again replaces it. It is also how context goes to another agent: show it, then name it in new_task, new_tasks or message_task.',
   run_outside_guard:
     'Runs a shell command outside the data guard of Vecdo, as the user, in the folder of this task, and gives its output and exit code. Only for what the guard blocks, like changing a file outside the task, a sandbox inside the sandbox, ps, a simulator, brew, the keychain, or Docker and other container engines: never to get around a refusal of the user. Say why it is needed, in the language and the way that the user wants to be talked to. The user decides: once, or Full access for the whole project. It runs at most 10 minutes; for a server that stays running, start it in the background and say so.',
+  forward:
+    'Gives a port on 127.0.0.1 that leads to a host and port elsewhere, for a program in the data guard that takes no proxy, like the client of a database on another computer: connect the program to that port, and Vecdo connects it on. Never to this computer itself, whose servers the guard reaches directly. It asks nothing.',
   move_to_trash:
     'Moves files and folders of this computer to the Trash, from where the user can put them back: give their whole paths and why they can go. Vecdo measures each and asks the user with the list and the sizes, every time. Use it instead of rm or trash for what is outside your own folder, after the user chose what goes. It refuses the system, the folders of the user as a whole, like Documents, logins and keys, and the data and projects of Vecdo.',
   show_file:
@@ -255,6 +257,16 @@ const WINDOWS_IN_GUARD =
     : ''
 
 /**
+ * How programs reach the network in the data guard of Windows, which has none of its own: through the proxy of Vecdo,
+ * which most of them take from HTTPS_PROXY, and ssh, also for git, through the ssh of the guard (network.ts). One that
+ * takes no proxy finds no host, as if the computer were offline.
+ */
+const NETWORK =
+  process.platform === 'win32'
+    ? ` Programs in it reach the network only through the proxy of Vecdo in HTTPS_PROXY, which most tools take by themselves, like git, curl, npm, pip, cargo, Node.js and PowerShell 7; ssh, also for git, goes through it too. A tool that takes no proxy finds no host there, with words like "Could not resolve host", "No such host is known" or "getaddrinfo ENOTFOUND": the computer is not offline. Where curl says "CRYPT_E_REVOCATION_OFFLINE", add --ssl-revoke-best-effort. Then give a tool the proxy, like Invoke-WebRequest -Proxy $env:HTTPS_PROXY in Windows PowerShell, or for a client of a database on another computer use forward of ${HUB}, which gives it a port on 127.0.0.1; only when neither works, run it with run_outside_guard and say why.`
+    : ''
+
+/**
  * What git does in the data guard of Windows when it needs its shell, for a hook, a filter or an alias: a Git for Windows
  * before 2.98 cannot start it in a container of Windows, and says so in words that do not name the guard. Tried in the
  * guard (#242): 2.56.1 never started its shell, and 2.98.0-rc1 started it each time, also for a commit with a hook.
@@ -267,7 +279,7 @@ export const GIT_SHELL_IN_WINDOWS_GUARD =
  * never weakens tests to get around it, as the owner decided on 2026-12-09.
  */
 const GUARD_NOTE = `# The data guard
-Vecdo runs you in a data guard: you cannot change or delete files outside this task and its folders, start a sandbox inside it, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS}${UNMADE}${SOCKETS}${WINDOWS_IN_GUARD} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it, and never skip or weaken a test to get past it: run the command with run_outside_guard of ${HUB}, with why it is needed. The user decides, and may give the project Full access, after which you work without the guard.${
+Vecdo runs you in a data guard: you cannot change or delete files outside this task and its folders, start a sandbox inside it, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS}${UNMADE}${SOCKETS}${WINDOWS_IN_GUARD}${NETWORK} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it, and never skip or weaken a test to get past it: run the command with run_outside_guard of ${HUB}, with why it is needed. The user decides, and may give the project Full access, after which you work without the guard.${
   process.platform === 'win32'
     ? ` On Windows the guard is a container of Windows: Git Bash does not run in it, so use PowerShell, and where Remove-Item, del or Rename-Item are denied in the folders of the task, [System.IO.File]::Delete, [System.IO.Directory]::Delete and [System.IO.File]::Move do the same.${GIT_SHELL_IN_WINDOWS_GUARD}`
     : ''
@@ -275,7 +287,7 @@ Vecdo runs you in a data guard: you cannot change or delete files outside this t
 
 /** The data guard in a chat of This computer, where everything outside the agent's folder is the user's. */
 const COMPUTER_GUARD = `# The data guard
-Vecdo runs you in a data guard: you can read the files of this computer and make new ones, but you cannot change or delete existing files outside your own folder, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS}${UNMADE}${SOCKETS}${WINDOWS_IN_GUARD} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it: run the command with run_outside_guard of ${HUB}, with why it is needed, and when it deletes something, what and how big. The user decides, and may give This computer Full access.`
+Vecdo runs you in a data guard: you can read the files of this computer and make new ones, but you cannot change or delete existing files outside your own folder, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS}${UNMADE}${SOCKETS}${WINDOWS_IN_GUARD}${NETWORK} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it: run the command with run_outside_guard of ${HUB}, with why it is needed, and when it deletes something, what and how big. The user decides, and may give This computer Full access.`
 
 /** The same for This computer with Full access. */
 const COMPUTER_FULL_ACCESS = `# Full access

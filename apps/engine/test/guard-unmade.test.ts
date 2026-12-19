@@ -305,6 +305,7 @@ mac('the files of zsh in ZDOTDIR, also when only .zshenv sets it, as an app star
     expect(named, path).toContain(join(home, path))
   expect(sh(`echo x > "${zdotdir}/local.zsh"`)).toBe(false)
   expect(sh(`echo x > "${zdotdir}/.zlogin"`)).toBe(false)
+  expect(sh(`echo x > "${zdotdir}/.zshenv"`)).toBe(false)
   expect(sh(`mkdir -p "${home}/.secret-tools"`)).toBe(false)
 })
 
