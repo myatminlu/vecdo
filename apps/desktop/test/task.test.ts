@@ -653,6 +653,23 @@ test('a task that waits for a limit says until when, and the turn Vecdo starts t
   expect(blocks.filter((block) => block.type === 'user').map((block) => block.byVecdo ?? false)).toEqual([false, true])
 })
 
+test('a wake-up of Vecdo about the tasks of a chat keeps the tasks it tells of, for its own line', () => {
+  const woke = {
+    tasks: [
+      { kind: 'task.finished', workspaceId: work, chatId: work, name: 'One', detail: null },
+      { kind: 'task.asks', workspaceId: work, chatId: work, name: 'Two', detail: 'Which runner? — Vitest · Jest' },
+    ],
+  }
+  const blocks = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Split it' },
+      { type: 'turn.finished' },
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Vecdo woke you.', byVecdo: true, woke },
+    ),
+  )
+  expect(blocks.flatMap((block) => (block.type === 'user' ? [block.woke ?? null] : []))).toEqual([null, woke])
+})
+
 test('a card says what every kind of permission can bring about, the first line of its command, and what to write', () => {
   for (const category of ['push', 'publish', 'deploy', 'data', 'history', 'secret', 'tool'] as const) {
     expect(CONSEQUENCES[category]).toMatch(/\.$/)
@@ -893,6 +910,11 @@ test("only the user's own words close what is left to them: the Decider, Vecdo o
     true,
   ])
   expect(after({ type: 'turn.started', accountId: work, model: 'm1', text: 'Go on', byVecdo: true })).toEqual([true])
+  // Vecdo woke the chat about its tasks: not a reply of the user either.
+  const woke = { tasks: [{ kind: 'task.finished', workspaceId: work, chatId: work, name: 'One', detail: null }] }
+  expect(
+    after({ type: 'turn.started', accountId: work, model: 'm1', text: 'Vecdo woke you.', byVecdo: true, woke }),
+  ).toEqual([true])
   expect(
     after({
       ...{ type: 'turn.started', accountId: work, model: 'm1', text: 'Every morning' },
