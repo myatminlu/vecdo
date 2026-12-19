@@ -44,7 +44,7 @@ import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import { type Decisions, onlyLooking } from './decisions.ts'
 import { Delivery } from './delivered.ts'
-import type { Guard } from './guard.ts'
+import { type Guard, throughProxy } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
 import {
@@ -90,6 +90,7 @@ import {
   writtenMeanwhile,
 } from './instructions.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
+import type { Network } from './network.ts'
 import { soFar } from './reports.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
@@ -256,6 +257,8 @@ export class Runner {
   readonly #skills: Skills
   readonly #hub: Hub
   readonly #guard: Guard
+  /** The proxy of the engine on Windows, through which the guard of each task reaches the network (network.ts). */
+  readonly #network: Network | null
   readonly #attachments: Attachments
   /** What agents hand over at the end of their answers. */
   readonly #delivery: Delivery
@@ -302,6 +305,7 @@ export class Runner {
     hub: Hub
     /** For the checks, because an agent may have changed what they run. */
     guard: Guard
+    network?: Network
     attachments: Attachments
     logDir: string
     /** The data of Vecdo, which a folder added to a message must not hold. */
@@ -319,6 +323,7 @@ export class Runner {
     this.#skills = parts.skills
     this.#hub = parts.hub
     this.#guard = parts.guard
+    this.#network = parts.network ?? null
     this.#attachments = parts.attachments
     this.#delivery = new Delivery(parts)
     this.#logDir = parts.logDir
@@ -855,12 +860,31 @@ export class Runner {
     return (await this.#running.get(turnId)?.run?.reconnect?.(server)) ?? false
   }
 
+  /**
+   * The proxy through which the programs of a task reach the network in the guard of Windows, which keeps its hosts.
+   * `null` where there is none or it could not be opened: then that of the engine, which keeps none.
+   */
+  async #proxyOf(workspaceId: string): Promise<string | null> {
+    if (!this.#network) return null
+    try {
+      return await this.#network.open(workspaceId)
+    } catch (error) {
+      console.error('Vecdo could not open the proxy of a task', error)
+      return null
+    }
+  }
+
   /** Every turn gets exactly one end event, whatever the agents do. */
   async #work(turn: Turn, running: Running, input: TurnInput): Promise<void> {
     // Clients show what is left without asking all the time.
     const fresh = setInterval(() => this.#checkWorker(turn), CHECK_EVERY_MS)
     fresh.unref()
     try {
+      // Its programs reach the network through a proxy of their own, which keeps the hosts of this task. Without one,
+      // through that of the engine, which keeps none.
+      if (this.#network && !(input.unguarded && !input.readOnly)) {
+        input.network = await this.#proxyOf(this.#store.getChat(turn.chatId).workspaceId)
+      }
       await this.#workOn(turn, running, input)
     } finally {
       clearInterval(fresh)
@@ -1707,7 +1731,10 @@ export class Runner {
     step({ kind: 'local', state: 'running', text: `${names} ${commands.length === 1 ? 'runs' : 'run'} on ${short}` })
     const running = this.#runningFor(signal)
     // With Full access the checks run as the agents do, without the guard, like the tests of Vecdo itself need.
-    const guard = this.#store.getProject(projectId).access === 'full' ? (command: string[]) => command : this.#guard
+    const guard =
+      this.#store.getProject(projectId).access === 'full'
+        ? (command: string[]) => command
+        : throughProxy(this.#guard, await this.#proxyOf(workspaceId))
     for (const { name, command, container, image } of commands) {
       const shown = `${name} (CI here)`
       this.#store.append(turn, { type: 'check.started', name: shown, command })
@@ -1936,9 +1963,12 @@ export class Runner {
         let result: CheckResult
         try {
           // With Full access the checks run as the agents do, without the guard, like the tests of Vecdo itself need.
-          const { projectId } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
+          const { workspaceId } = this.#store.getChat(turn.chatId)
+          const { projectId } = this.#store.getWorkspace(workspaceId)
           const guard =
-            this.#store.getProject(projectId).access === 'full' ? (command: string[]) => command : this.#guard
+            this.#store.getProject(projectId).access === 'full'
+              ? (command: string[]) => command
+              : throughProxy(this.#guard, await this.#proxyOf(workspaceId))
           result = await runCheck(check.command, path, guard, [path, gitCommonDir(path)], running.check.signal)
         } catch (error) {
           // Like on a computer without the data guard.
