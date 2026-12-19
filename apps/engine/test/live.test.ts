@@ -785,6 +785,7 @@ test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'
       claude: new ClaudeAdapter({
         ...{ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') },
         checkDir: join(dataDir, 'cli'),
+        tmpDir: join(dataDir, 'claude-tmp'),
       }),
       codex: new CodexAdapter({ guard }),
       antigravity: new AntigravityAdapter({ guard, rootDir: join(dataDir, 'antigravity') }),

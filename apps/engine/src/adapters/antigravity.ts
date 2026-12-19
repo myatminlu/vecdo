@@ -94,10 +94,12 @@ const CHECK_TIMEOUT_MS = 20_000
  * What would make the user's own Antigravity start programs or follow instructions later, outside the guard: its
  * settings, its servers and skills in `config`, its skills, instructions, extensions, commands and hooks, and the
  * variables of a `.env`, which Gemini CLI sets for itself and every program it starts (L4, the review of 2026-12-11).
+ * And the folders of its programs and their data: agy itself in `bin`, and in the folders of agy, of the app and of its
+ * editor the programs of its plugins, its servers and its own bin, which they start (#207b).
  */
 const ANTIGRAVITY_SETTINGS = [
   ...['settings.json', 'config', 'skills', 'GEMINI.md', 'extensions', 'commands', 'hooks'],
-  ...['.env'],
+  ...['.env', 'bin', 'antigravity-cli', 'antigravity', 'antigravity-ide'],
 ]
 /**
  * How long a sign-in may wait for the browser, and on Windows how long agy may take to give its page, after which agy
@@ -356,6 +358,11 @@ export class AntigravityAdapter implements AgentAdapter {
    */
   userSettings(): string[] {
     return ANTIGRAVITY_SETTINGS.map((name) => join(this.#home(), name))
+  }
+
+  /** The folder of the daemon of the user's own Antigravity, through which it takes orders, outside the guard (#207b). */
+  userControl(): string[] {
+    return [join(this.#home(), 'antigravity', 'daemon')]
   }
 
   /**
