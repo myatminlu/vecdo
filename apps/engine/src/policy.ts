@@ -5578,8 +5578,9 @@ const ENGINE_VARIABLES = ['DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'CON
  * last value that the line gives that is not the engine's own, and one that no engine has where Vecdo cannot tell it.
  */
 function engineVariables(at: Place): Record<string, string> {
-  if (!mayGive(ENGINE_VARIABLES, at)) return {}
-  const set: Record<string, string> = {}
+  const used = contextUsed(at)
+  const set: Record<string, string> = used === undefined ? {} : { DOCKER_CONTEXT: used }
+  if (!mayGive(ENGINE_VARIABLES, at)) return set
   for (const name of ENGINE_VARIABLES) {
     const values = valuesFor(name, at)
     const own = process.env[name] ?? ''
@@ -5587,6 +5588,102 @@ function engineVariables(at: Place): Record<string, string> {
     if (other !== undefined) set[name] = other
   }
   return set
+}
+
+/** What a value that Vecdo cannot read counts as, see `exportedBy`: the address of a database elsewhere. */
+const UNREAD_ADDRESS = 'postgresql://vecdo-cannot-read-this.invalid/unknown'
+
+/**
+ * The variables that the line, or a line judged with it, exports to the programs after it: by export or declare -x, by
+ * export of a name that it set, every assignment after set -a, and those of the files that it sources, like
+ * . ./.env.test, as the review of #252 found prisma db push free after them. A value that Vecdo cannot read, like
+ * $(cat ./db-url), is UNREAD_ADDRESS, so that it never lets a change of a database elsewhere through.
+ */
+function exportedBy(at: Place): Record<string, string> {
+  const lines = [at.line ?? '', ...(judgedNow()?.lines ?? [])]
+  if (!lines.some((line) => /\b(export|declare|typeset|set|source)\b|(^|[\s;&|(])\.[ \t]/.test(line))) return {}
+  return once('exported', `${lines.length}\0${at.folder}\0${at.line ?? ''}`, () => {
+    const calls: Call[] = []
+    const read = (text: string, depth: number) => {
+      for (const call of callsIn(text, 'sh')) {
+        calls.push(call)
+        const [first = '', file] = call.words
+        if (depth < 3 && (first === '.' || first === 'source') && file !== undefined) {
+          const sourced = scriptFile(file, at)
+          if (sourced !== null) read(sourced, depth + 1)
+        }
+      }
+    }
+    for (const line of lines) read(line, 0)
+    const all = calls.some(({ words: [first, ...rest] }) => {
+      if (first !== 'set') return false
+      return rest.some((arg, n) => /^-[a-zA-Z]*a/.test(arg) || (arg === '-o' && rest[n + 1] === 'allexport'))
+    })
+    const assigned: Record<string, string> = {}
+    const exported = new Set<string>()
+    const set: Record<string, string> = {}
+    const give = (name: string, value: string) => {
+      set[name] = /[$`]/.test(value) ? UNREAD_ADDRESS : value
+    }
+    for (const { words } of calls) {
+      const { path, args, env } = runs(words)
+      const program = programOf(path)
+      if (path === '') {
+        for (const [name, value] of Object.entries(env)) {
+          assigned[name] = value
+          if (all || exported.has(name)) give(name, value)
+        }
+      } else if (
+        program === 'export' ||
+        (/^(declare|typeset)$/.test(program) && args.some((arg) => /^-\w*x/.test(arg)))
+      ) {
+        for (const arg of args) {
+          const assignment = ASSIGNMENT.exec(arg)
+          const name = assignment?.[1] ?? arg
+          if (!/^[A-Za-z_]\w*$/.test(name)) continue
+          exported.add(name)
+          if (assignment) give(name, assignment[2] ?? '')
+          else if (assigned[name] !== undefined) give(name, assigned[name] ?? '')
+        }
+      }
+    }
+    return set
+  })
+}
+
+/**
+ * Whether a call is docker context use, which changes a setting of this computer, with an engine here but for the
+ * context that the line switches to itself, which is that of the next commands, see `contextUsed`.
+ */
+function switchesContext(program: string, line: string, options: readonly string[], at: Place): boolean {
+  if (program !== 'docker' || !/^context use\b/.test(line)) return false
+  const env = { ...(at.env ?? {}) }
+  if (env.DOCKER_CONTEXT !== undefined && env.DOCKER_CONTEXT === contextUsed(at)) delete env.DOCKER_CONTEXT
+  return engineWhere('docker', options, env) === 'here'
+}
+
+/**
+ * The context of Docker that the line, or one judged with it, switches to with docker context use, which the next
+ * commands of docker use like DOCKER_CONTEXT: the last one, and ANY where Vecdo cannot read it, like "$CTX".
+ */
+function contextUsed(at: Place): string | undefined {
+  const lines = [at.line ?? '', ...(judgedNow()?.lines ?? [])]
+  if (!lines.some((line) => line.includes('context'))) return undefined
+  return once('context used', `${lines.length}\0${at.line ?? ''}`, () => {
+    let used: string | undefined
+    for (const line of lines) {
+      if (!/\bcontext\b/.test(line)) continue
+      for (const { words } of callsIn(line, 'sh')) {
+        const { path, args } = runs(words)
+        if (programOf(path) !== 'docker') continue
+        const start = args.findIndex((arg) => !arg.startsWith('-'))
+        if (args[start] !== 'context' || args[start + 1] !== 'use') continue
+        const name = args.slice(start + 2).find((arg) => !arg.startsWith('-'))
+        if (name !== undefined) used = /[$`]/.test(name) ? ANY : name
+      }
+    }
+    return used
+  })
 }
 
 /**
@@ -7752,7 +7849,8 @@ const containersOf =
       engine !== 'here' &&
       rest.length > 0 &&
       !looks.test(line) &&
-      !/^compose\b.*\b(ps|logs|config|ls|images|top|version)\b/.test(line)
+      !/^compose\b.*\b(ps|logs|config|ls|images|top|version)\b/.test(line) &&
+      !switchesContext(program, line, globals.options, at)
     ) {
       // Deleting data there is asked also with Full access, as deleting data always is, with where (C-1).
       const there = deploy('Run this on another computer?')
@@ -8060,8 +8158,17 @@ const databaseTool =
         return set ? [[set[1] ?? '', set[2] ?? '']] : []
       }),
     )
-    const found = () =>
+    const plainly = () =>
       toolWhere(tool, args, { ...(at.env ?? {}), ...assigned }, { folder: at.folder, task: at.workspace })
+    // Also with what the line exports, like . ./.env.test with export DATABASE_URL=…, which only ever adds doubt.
+    const found = (): Where => {
+      const plain = plainly()
+      const exported = exportedBy(at)
+      if (Object.keys(exported).length === 0 || plain === 'elsewhere') return plain
+      const place = { folder: at.folder, task: at.workspace }
+      const given = toolWhere(tool, args, { ...exported, ...(at.env ?? {}), ...assigned }, place)
+      return given === 'elsewhere' ? 'elsewhere' : plain === 'unknown' || given === 'unknown' ? 'unknown' : 'here'
+    }
     const where: Where = at.elsewhere ? 'elsewhere' : at.doubtful ? 'unknown' : found()
     if (drops) {
       if (where !== 'here' || at.computer === true) return sql
