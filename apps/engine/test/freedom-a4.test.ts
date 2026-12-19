@@ -307,6 +307,19 @@ test('what installers add to a startup file, whose text Vecdo knows, stays free,
   )
 })
 
+test('a crontab without jobs deletes the jobs that are there, so it is asked like crontab -r', () => {
+  const work = temporaryFolder()
+  const lines = [
+    "printf '%s' | crontab -",
+    "printf '%s\\n' '' | crontab -",
+    "printf '' | crontab -",
+    'echo -n | crontab -',
+  ]
+  asked(lines, work, MODES, 'Delete the jobs that cron runs?')
+  // What keeps the jobs that are there, with one less.
+  free(['(crontab -l | grep -v backup) | crontab -'], work)
+})
+
 test('every way to name a startup file or an alias of gh is judged, as the review of #267 found', () => {
   const work = temporaryFolder()
   write(work, {

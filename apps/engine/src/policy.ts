@@ -4757,7 +4757,11 @@ function scheduled(program: string, args: string[], call: Call, at: Place, diale
     if (text === null) return unread
     // cron runs the jobs with sh in the home folder.
     const jobs = cronLines(text)
-    return jobs === null ? unread : sh(jobs, home)
+    if (jobs === null) return unread
+    // A crontab without jobs deletes those that are there, like printf '' | crontab - or crontab /dev/null, unless the
+    // line keeps them, like (crontab -l | grep -v backup) | crontab -.
+    if (jobs.length === 0 && !/\bcrontab\b[^|;&]*\s-[a-zA-Z]*l/.test(at.line ?? '')) return { ...none, deletes: true }
+    return sh(jobs, home)
   }
   if (program === 'at' || program === 'batch') {
     let file: string | undefined
