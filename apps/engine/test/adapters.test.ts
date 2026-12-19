@@ -397,7 +397,13 @@ test('agents do not see variables that would change the account, only the key fo
   // On Windows also its PowerShell tool, since Git Bash does not run in the guard there.
   const windows = process.platform === 'win32' ? ['CLAUDE_CODE_USE_POWERSHELL_TOOL'] : []
   expect(names.sort()).toEqual(
-    ['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CODE_TMPDIR', 'CLAUDE_CONFIG_DIR', ...windows, 'VECDO_HUB_TOKEN'].sort(),
+    [
+      'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
+      'CLAUDE_CODE_TMPDIR',
+      'CLAUDE_CONFIG_DIR',
+      ...windows,
+      'VECDO_HUB_TOKEN',
+    ].sort(),
   )
 })
 
@@ -410,8 +416,19 @@ test('the guard opens the workspace, the commits of the project, the notes of th
   const notes = realpathSync(join(workspace.path, '.context/task'))
   expect(notes).toContain(join(folder, 'data/context'))
   // Its temporary files in a folder of the task's own, in the data folder of the engine, not in /tmp/claude-<uid> (#207b).
-  const scratch = join(folder, 'data/claude-tmp', createHash('sha256').update(`task\0${workspace.path}`).digest('hex').slice(0, 16))
-  expect(writable).toEqual([workspace.path, join(project.path, '.git'), notes, history, join(folder, 'claude-two'), scratch])
+  const scratch = join(
+    folder,
+    'data/claude-tmp',
+    createHash('sha256').update(`task\0${workspace.path}`).digest('hex').slice(0, 16),
+  )
+  expect(writable).toEqual([
+    workspace.path,
+    join(project.path, '.git'),
+    notes,
+    history,
+    join(folder, 'claude-two'),
+    scratch,
+  ])
   expect(lstatSync(scratch).isDirectory()).toBe(true)
 })
 
