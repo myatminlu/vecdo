@@ -85,7 +85,8 @@ export async function collect(client: EngineClient, chatId: string, afterSeq = 0
   return events
 }
 
-export const isEnd = (e: ChatEvent) => ['turn.finished', 'turn.failed', 'turn.stopped'].includes(e.event.type)
+export const isEnd = (e: ChatEvent) =>
+  ['turn.finished', 'turn.failed', 'turn.stopped', 'turn.paused'].includes(e.event.type)
 
 export const ended = (events: ChatEvent[], turns = 1, timeout = 20_000) =>
   vi.waitFor(() => expect(events.filter(isEnd)).toHaveLength(turns), { timeout })

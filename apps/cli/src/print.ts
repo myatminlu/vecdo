@@ -34,9 +34,12 @@ import {
   type Project,
   type ProjectBranch,
   type ProjectChecks,
+  pausedDetail,
   pausesAt,
   percentLeft,
   problemsIn,
+  retriesOf,
+  retryLine,
   runsOutAt,
   type Settings,
   type Skill,
@@ -584,7 +587,7 @@ export class Transcript {
     this.#accounts = new Map(accounts.map((account) => [account.id, account]))
   }
 
-  show({ event }: ChatEvent): void {
+  show({ event, at }: ChatEvent): void {
     if (event.type !== 'text.delta') this.#endSaid()
     switch (event.type) {
       case 'cost':
@@ -644,6 +647,9 @@ export class Transcript {
       case 'notice':
         this.#line(forUser(event) ? forUserWords(event, warn) : dim(event.text))
         break
+      case 'retry':
+        this.#line(warn(retryLine(event, at)))
+        break
       case 'delivered':
         this.#line(`\n${deliveredText(event.title, event.items, bold, dim)}`)
         break
@@ -693,6 +699,7 @@ export class Transcript {
       case 'turn.finished':
       case 'turn.failed':
       case 'turn.stopped':
+      case 'turn.paused':
         this.#line(`\n${describeEnd(event, this.#cost)}`)
     }
   }
@@ -748,16 +755,22 @@ export class Transcript {
 }
 
 function describeEnd(
-  event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' }>,
+  event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' | 'turn.paused' }>,
   cost: number,
 ): string {
   const spent = cost ? dim(` It cost ${dollars(cost)}.`) : ''
+  if (event.type === 'turn.paused') {
+    const who = event.by === 'user' ? 'Paused by you.' : 'Paused, because its account is paused.'
+    return `${warn(`${who} ${pausedDetail(event)}`.trim())}${spent}${dim('\nGo on: vecdo resume')}`
+  }
   if (event.type === 'turn.finished') return styleText('green', 'Done.') + spent
   if (event.type === 'turn.failed') {
     const hint = dim(
       '\nGo on with another account or agent: vecdo continue <task> -a <account>\nOr let Vecdo change between accounts of the same agent by itself: vecdo auto-switch on',
     )
-    return styleText('red', `Failed: ${event.message}`) + spent + (event.reason === 'limit' ? hint : '')
+    // An error that may pass, after which Vecdo tried again as often as it does: the user can go on when it has.
+    const again = retriesOf(event.reason) > 0 ? dim('\nGo on when it works again: vecdo continue <task>') : ''
+    return styleText('red', `Failed: ${event.message}`) + spent + (event.reason === 'limit' ? hint : again)
   }
   return warn(event.by === 'user' ? 'Stopped.' : 'Cut off, because the engine was stopped.') + spent
 }
@@ -808,7 +821,7 @@ export async function follow(
 
   await client.watch(chatId, afterSeq, ({ event, ...rest }) => {
     transcript.show({ event, ...rest })
-    const ends = ['turn.finished', 'turn.failed', 'turn.stopped', 'decision.asked'].includes(event.type)
+    const ends = ['turn.finished', 'turn.failed', 'turn.stopped', 'turn.paused', 'decision.asked'].includes(event.type)
     reading?.shown(chatId, rest.seq, ends && caughtUp)
     if (event.type === 'turn.started') running = true
     if (event.type === 'decision.asked') {
@@ -819,7 +832,12 @@ export async function follow(
       open.get(event.decisionId)?.abort()
       open.delete(event.decisionId)
     }
-    if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped') {
+    if (
+      event.type === 'turn.finished' ||
+      event.type === 'turn.failed' ||
+      event.type === 'turn.stopped' ||
+      event.type === 'turn.paused'
+    ) {
       for (const abort of open.values()) abort.abort()
       open.clear()
       running = false

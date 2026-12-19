@@ -1,0 +1,326 @@
+import type { EngineClient } from '@vecdo/client'
+import type { Chat, PauseLook, PauseState, Resumed } from '@vecdo/protocol'
+import { createContext, type ReactNode, useCallback, useContext, useState } from 'react'
+import iconPause from '../assets/icon-pause.svg'
+import iconResume from '../assets/icon-resume.svg'
+import { Confirm } from '../parts/Confirm.tsx'
+import type { MenuRow } from '../parts/Menu.tsx'
+import { Button } from '../parts/parts.tsx'
+import styles from './Pause.module.css'
+import { bannerWords, isPaused, isWorking, jobsWords, type PauseView, pausedWords, pauseView } from './pause-plan.ts'
+import type { Task } from './plan.ts'
+
+// Pause all, Pause selected and Resume all, as the owner decided on 2026-12-18 (design B1): a row at the bottom of the
+// sidebar, check boxes on the tasks while some are selected, and a banner at the top of the window while tasks are
+// paused. The engine pauses and resumes; a request carries an id, so that asking twice does nothing twice.
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** The tasks that are being selected to pause, for the rows of the sidebar. `null` while nothing is selected. */
+export interface Selection {
+  chosen: ReadonlySet<string>
+  toggle: (workspaceId: string) => void
+}
+
+/** The selection, for the mark of each task of the sidebar, without a property through every row. */
+export const SelectionContext = createContext<Selection | null>(null)
+
+/**
+ * In front of a task of the sidebar while tasks are selected to pause: a check box in the place of its mark, for a
+ * task that works. Else `mark`, the mark it always has.
+ */
+export function MarkOrCheck({ workspaceId, chat, mark }: { workspaceId: string; chat: Chat; mark: ReactNode }) {
+  const selection = useContext(SelectionContext)
+  if (!selection) return mark
+  if (!isWorking(chat)) return <span className={styles.noCheck}>{mark}</span>
+  const checked = selection.chosen.has(workspaceId)
+  return (
+    // Its row is the button that selects it: this only shows whether it is, like the dot of an unread task.
+    <span
+      role="img"
+      aria-label={checked ? 'Selected to pause' : 'Not selected'}
+      className={`${styles.check} ${checked ? styles.checked : ''}`}
+    />
+  )
+}
+
+/** What the user is asked before something happens. */
+type Asking =
+  /** Tasks whose agents run a command in the background, which a pause ends. */
+  | { kind: 'jobs'; chatIds: string[] | null; tasks: PauseLook[] }
+  /** The internet is not there. */
+  | { kind: 'offline'; id: string; chatIds: string[] | null; keys?: boolean }
+  /** Tasks that work with an API key, which costs money. */
+  | { kind: 'keys'; id: string; chatIds: string[] | null; tasks: Resumed['keys'] }
+
+export interface Pausing {
+  view: PauseView
+  /** The row of the sidebar, `null` when nothing works and nothing is paused. */
+  row: ReactNode
+  /** The banner at the top of the window, `null` while nothing is paused. */
+  banner: ReactNode
+  /** What it asks before it pauses or resumes. */
+  dialog: ReactNode
+  selection: Selection | null
+  /** Pause and Resume in the menu of a task. */
+  taskRows: (task: Task) => MenuRow[]
+  /** Goes on with one paused task, like Continue in its chat: the user chose it, also with an API key. */
+  resumeTask: (chatId: string) => void
+}
+
+/** Everything of pausing and resuming for the window. */
+export function usePause({
+  client,
+  tasks,
+  pause,
+  onProblem,
+}: {
+  client: EngineClient
+  tasks: readonly Task[]
+  pause: PauseState
+  onProblem: (problem: string | null) => void
+}): Pausing {
+  const view = pauseView(tasks, pause)
+  const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null)
+  const [asking, setAsking] = useState<Asking | null>(null)
+  const [busy, setBusy] = useState(false)
+  /** Only what still works can be paused: a task that ended meanwhile leaves the selection. */
+  const selected = chosen ? view.working.filter(({ workspace }) => chosen.has(workspace.id)) : []
+
+  const start = useCallback(
+    (chatIds: string[] | null, except: string[] = []) => {
+      onProblem(null)
+      setChosen(null)
+      return client.request('pause.start', { id: crypto.randomUUID(), chatIds, except })
+    },
+    [client, onProblem],
+  )
+
+  /** Pauses these chats, or all that work. Asks first when a command in the background would end. */
+  const pauseNow = async (chatIds: string[] | null) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      const { tasks: looked } = await client.request('pause.look', { chatIds })
+      const withJobs = looked.filter(({ jobs }) => jobs.length > 0)
+      if (withJobs.length > 0) setAsking({ kind: 'jobs', chatIds, tasks: withJobs })
+      else await start(chatIds)
+    } catch (error) {
+      onProblem(messageOf(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** One request to resume, which is asked again with the same id after the user has answered what it asks. */
+  const resume = async (id: string, chatIds: string[] | null, said: { keys?: boolean; offline?: boolean } = {}) => {
+    onProblem(null)
+    const answer = await client.request('pause.resume', { id, chatIds, ...said })
+    if (answer.offline) return setAsking({ kind: 'offline', id, chatIds, ...(said.keys === undefined ? {} : said) })
+    if (answer.keys.length > 0) return setAsking({ kind: 'keys', id, chatIds, tasks: answer.keys })
+    const failed = answer.failed.map(({ title, why }) => `${title} could not go on: ${why}`)
+    if (failed.length > 0) onProblem(failed.join(' '))
+  }
+  const resumeNow = (chatIds: string[] | null, said: { keys?: boolean } = {}) => {
+    if (busy) return
+    setBusy(true)
+    resume(crypto.randomUUID(), chatIds, said)
+      .catch((error: unknown) => onProblem(messageOf(error)))
+      .finally(() => setBusy(false))
+  }
+
+  const toggle = (workspaceId: string) => {
+    if (!view.working.some(({ workspace }) => workspace.id === workspaceId)) return
+    const next = new Set(chosen)
+    if (!next.delete(workspaceId)) next.add(workspaceId)
+    setChosen(next)
+  }
+
+  const row = (
+    <>
+      {isPaused(view) && (
+        <div className={styles.row} data-pause="paused">
+          <span className={`${styles.words} ${styles.paused}`}>{pausedWords(view)}</span>
+          <button
+            type="button"
+            className={`${styles.action} ${styles.primary}`}
+            disabled={busy}
+            onClick={() => resumeNow(null)}
+          >
+            Resume all
+          </button>
+        </div>
+      )}
+      {view.pausing.length > 0 && (
+        <div
+          className={styles.row}
+          data-pause="pausing"
+          title="Each agent ends the step that runs first, at most two minutes"
+        >
+          <span className={styles.words}>Pausing {view.pausing.length}…</span>
+        </div>
+      )}
+      {chosen ? (
+        <div className={styles.row} data-pause="selecting">
+          <span className={styles.words}>{selected.length} selected</span>
+          <button type="button" className={styles.action} onClick={() => setChosen(null)}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className={`${styles.action} ${styles.secondary}`}
+            disabled={selected.length === 0 || busy}
+            onClick={() => void pauseNow(selected.map(({ chat }) => chat.id))}
+          >
+            {selected.length > 0 ? `Pause ${selected.length}` : 'Pause'}
+          </button>
+        </div>
+      ) : (
+        view.working.length > 0 && (
+          <div className={styles.row} data-pause="working">
+            <span className={styles.words}>{view.working.length} working</span>
+            <button
+              type="button"
+              className={styles.action}
+              title="Choose which tasks to pause"
+              onClick={() => setChosen(new Set())}
+            >
+              Select
+            </button>
+            <button
+              type="button"
+              className={`${styles.action} ${styles.secondary}`}
+              title="Each agent ends the step that runs first. Questions are kept, and follow-ups and automations are held until you resume."
+              disabled={busy}
+              onClick={() => void pauseNow(null)}
+            >
+              Pause all
+            </button>
+          </div>
+        )
+      )}
+    </>
+  )
+
+  const words = bannerWords(view)
+  const banner = isPaused(view) ? (
+    <div className={styles.banner} role="status" data-pause="banner">
+      <span className={styles.bannerStrong}>{words.strong}</span>
+      <span className={styles.bannerRest}>{words.rest}</span>
+      <Button look="primary" disabled={busy} onClick={() => resumeNow(null)}>
+        Resume all
+      </Button>
+    </div>
+  ) : null
+
+  // Not what it asks next, like about API keys after the internet: only the question that was answered.
+  const close = () => setAsking((now) => (now === asking ? null : now))
+  let dialog: ReactNode = null
+  if (asking?.kind === 'jobs') {
+    const { chatIds, tasks: withJobs } = asking
+    const { title, lines } = jobsWords(withJobs)
+    const except = withJobs.map(({ chatId }) => chatId)
+    // Without them nothing is left to pause, when only such tasks were chosen.
+    const others = chatIds === null ? view.working.length > except.length : chatIds.some((id) => !except.includes(id))
+    dialog = (
+      <Confirm
+        key="jobs"
+        title={title}
+        action="Pause anyway"
+        look="primary"
+        onConfirm={() => start(chatIds)}
+        onClose={close}
+        {...(others
+          ? {
+              other: {
+                label: withJobs.length === 1 ? 'Leave it out' : 'Leave them out',
+                onClick: () => void start(chatIds, except).catch((error: unknown) => onProblem(messageOf(error))),
+              },
+            }
+          : {})}
+      >
+        A command that an agent runs in the background ends when its task is paused, like a server or a watcher. The
+        agent hears of it when the task goes on, and can start it again.
+        <ul className={styles.jobs}>
+          {lines.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      </Confirm>
+    )
+  } else if (asking?.kind === 'offline') {
+    const { id, chatIds, keys } = asking
+    dialog = (
+      // Each question is a dialog of its own, so that the one after it does not begin as busy as this one ended.
+      <Confirm
+        key="offline"
+        title="The internet is not there"
+        action="Resume anyway"
+        look="primary"
+        onConfirm={() => resume(id, chatIds, { offline: true, ...(keys === undefined ? {} : { keys }) })}
+        onClose={close}
+      >
+        Vecdo cannot reach the provider of the agents now, so they could not work. Nothing was resumed. When they go on
+        without the internet, they wait for the network and try then.
+      </Confirm>
+    )
+  } else if (asking?.kind === 'keys') {
+    const { id, chatIds, tasks: withKeys } = asking
+    const only = view.paused.length <= withKeys.length
+    dialog = (
+      <Confirm
+        key="keys"
+        title={withKeys.length === 1 ? 'A task works with an API key' : `${withKeys.length} tasks work with an API key`}
+        action={only ? 'Resume' : 'Resume them too'}
+        look="primary"
+        onConfirm={() => resume(id, chatIds, { keys: true, offline: true })}
+        onClose={close}
+        {...(only
+          ? {}
+          : {
+              other: {
+                label: 'Without them',
+                onClick: () =>
+                  void resume(id, chatIds, { keys: false, offline: true }).catch((error: unknown) =>
+                    onProblem(messageOf(error)),
+                  ),
+              },
+            })}
+      >
+        An API key costs money for what the agent uses. Its budget and the cap of the task still count.
+        <ul className={styles.jobs}>
+          {withKeys.map(({ chatId, title, account }) => (
+            <li key={chatId}>
+              {title}: {account}
+            </li>
+          ))}
+        </ul>
+      </Confirm>
+    )
+  }
+
+  const taskRows = ({ chat }: Task): MenuRow[] => {
+    if (chat.status === 'paused')
+      return [{ key: 'resume', icon: iconResume, name: 'Resume', onPick: () => resumeNow([chat.id], { keys: true }) }]
+    if (!isWorking(chat) || pause.pausing.includes(chat.id)) return []
+    return [
+      {
+        key: 'pause',
+        icon: iconPause,
+        name: 'Pause',
+        title: 'Its agent ends the step that runs first. What it waits for is kept.',
+        onPick: () => void pauseNow([chat.id]),
+      },
+    ]
+  }
+
+  return {
+    view,
+    row: isPaused(view) || view.pausing.length > 0 || view.working.length > 0 || chosen ? row : null,
+    banner,
+    dialog,
+    selection: chosen ? { chosen, toggle } : null,
+    taskRows,
+    resumeTask: (chatId) => resumeNow([chatId], { keys: true }),
+  }
+}

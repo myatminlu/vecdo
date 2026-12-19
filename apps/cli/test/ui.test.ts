@@ -544,6 +544,32 @@ test('/exit is one command that "quit" finds too, and the task keeps running', a
   await sees(/→ long-quit-one-two-three +running/)
 })
 
+test('/pause holds the open task at a safe point and /unpause goes on with it', async () => {
+  const { open, connect } = await setup({ delayMs: 20 })
+  const { sees, send } = await open()
+  await sees('Echo Parrot · Echo')
+  await send('work 40')
+  await sees('esc to stop')
+  await send('/pause')
+  await sees(/Paused: work-40\.\s+Go on with everything: \/unpause/)
+  await sees(/Paused by you after .*To go on: \/unpause/)
+  const client = await connect()
+  expect((await client.request('chat.list', {})).map((chat) => chat.status)).toEqual(['paused'])
+  // Only the one task was paused, so nothing else is held.
+  expect((await client.request('pause.get', {})).all).toBeNull()
+  await send('/unpause')
+  await sees(/Going on: work-40\./)
+  await sees('Done in')
+  expect((await client.request('chat.list', {})).map((chat) => chat.lastTurn?.status)).toEqual(['finished'])
+  // Paused with "/pause all", the screen says so when it opens again.
+  await send('work 40')
+  await sees('esc to stop')
+  await send('/pause all')
+  await sees(/Paused: work-40\. Follow-ups and automations are held too\./)
+  expect((await client.request('pause.get', {})).all).not.toBeNull()
+  await (await open()).sees('1 paused · /unpause')
+})
+
 test('the effort is chosen with a list or a word, shown, and sent with the message', async () => {
   const { open, connect } = await setup()
   const { terminal, sees, send } = await open()

@@ -71,6 +71,7 @@ import { CloneDialog } from './CloneDialog.tsx'
 import { OFFERED_FROM } from './clean-up-plan.ts'
 import { membersOf } from './lead.ts'
 import { useManage } from './manage.tsx'
+import { usePause } from './Pause.tsx'
 import {
   type DraftTab,
   draftId,
@@ -519,7 +520,10 @@ export function Shell({ client }: { client: EngineClient }) {
     onProjectGone: projectGone,
     onCleanUp: (projectId) => setCleaningUp({ projectId }),
   })
-  const taskRows = (item: Task) => (pendingIds.has(item.workspace.id) ? [] : manage.taskRows(item))
+  // Pause all, Pause selected and Resume all: the row of the sidebar, the banner and what they ask first.
+  const pausing = usePause({ client, tasks, pause: data.pause, onProblem: setProblem })
+  const taskRows = (item: Task) =>
+    pendingIds.has(item.workspace.id) ? [] : [...pausing.taskRows(item), ...manage.taskRows(item)]
 
   const title: TitleBarProps =
     task && project
@@ -562,6 +566,7 @@ export function Shell({ client }: { client: EngineClient }) {
               onPick: () => go({ kind: 'project', projectId: project.id }),
             },
             { key: 'close', icon: iconClose, name: 'Close the tab', onPick: () => close(task.workspace.id) },
+            ...pausing.taskRows(task),
             ...manage.taskRows(task),
           ],
           // An archived task has no folder to look into.
@@ -1000,6 +1005,7 @@ export function Shell({ client }: { client: EngineClient }) {
                   finished={finishedTasks.length >= OFFERED_FROM ? finishedTasks.length : 0}
                   onCleanUp={() => setCleaningUp({ projectId: null })}
                   notice={<UpdateCard goOnAfterRestart={data.settings?.goOnAfterRestart ?? true} />}
+                  pause={{ row: pausing.row, selection: pausing.selection }}
                 />
               </Slide>
             )}
@@ -1011,6 +1017,7 @@ export function Shell({ client }: { client: EngineClient }) {
                 }
               />
               <main className={styles.panel}>
+                {pausing.banner}
                 {problem && <p className={styles.problem}>{problem}</p>}
                 {note && (
                   <p className={styles.note}>
@@ -1021,6 +1028,7 @@ export function Shell({ client }: { client: EngineClient }) {
                   </p>
                 )}
                 {manage.dialog}
+                {pausing.dialog}
                 {route.kind === 'ideas' && data.loaded && (
                   <IdeasPage
                     state={state}
@@ -1196,6 +1204,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     mac={mac}
                     onOpenTask={openTab}
                     onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
+                    onResume={pausing.resumeTask}
                   />
                 )}
                 {route.kind === 'task' && !task && !activePending && data.loaded && (

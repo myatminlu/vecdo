@@ -5,6 +5,7 @@ import {
   type ChatEvent,
   type DeciderMerge,
   type Effort,
+  type FailureReason,
   findStatus,
   forUser,
   goesOnAt,
@@ -12,9 +13,11 @@ import {
   lastStatusJson,
   type News,
   OLD_LEFT,
+  pausedDetail,
   problemsIn,
   type ReviewOutcome,
   readStatus,
+  retryLine,
   type SharedFolder,
   type TextChip,
   type ToolKind,
@@ -193,9 +196,12 @@ export type Block =
       key: string
       note:
         | { kind: 'switched'; from: string; to: string; at: number; byUser?: { model: string; effort: Effort | null } }
-        | { kind: 'notice'; text: string }
-        | { kind: 'failed'; reason: string; message: string; ms?: number }
+        /** `retry`: Vecdo tries the turn again by itself at that time, or waits for the internet (`null`). */
+        | { kind: 'notice'; text: string; retry?: { at: number | null } }
+        | { kind: 'failed'; reason: FailureReason; message: string; ms?: number }
         | { kind: 'stopped'; by: 'user' | 'engine'; ms?: number }
+        /** The user paused the task, or its account was paused: it goes on when they resume. */
+        | { kind: 'paused'; by: 'user' | 'account'; at: number; detail: string; ms?: number }
         | { kind: 'undone' }
     }
 
@@ -269,7 +275,12 @@ export function transcript(events: ChatEvent[]): Block[] {
   /** Where each turn ended, by its id: a question of it that was not answered by then is no longer asked. */
   const endedAt = new Map<string, number>()
   for (const { chatId, seq, at, turnId, event } of events) {
-    if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped')
+    if (
+      event.type === 'turn.finished' ||
+      event.type === 'turn.failed' ||
+      event.type === 'turn.stopped' ||
+      event.type === 'turn.paused'
+    )
       endedAt.set(turnId, seq)
     const key = String(seq)
     work.add({ at, event })
@@ -480,6 +491,14 @@ export function transcript(events: ChatEvent[]): Block[] {
         ended()
         note(key, { kind: 'stopped', by: event.by, ...worked() })
         break
+      case 'turn.paused':
+        ended()
+        note(key, { kind: 'paused', by: event.by, at, detail: pausedDetail(event), ...worked() })
+        break
+      case 'retry':
+        // Vecdo tries the turn again by itself: which try it is, and why.
+        note(key, { kind: 'notice', text: retryLine(event, at), retry: { at: event.at } })
+        break
       case 'turn.undone':
         note(key, { kind: 'undone' })
         break
@@ -627,7 +646,8 @@ export function jobsOf(events: ChatEvent[]): { jobs: Job[]; waiting: boolean } |
   for (const { event } of events) {
     if (event.type === 'jobs')
       jobs = event.jobs.length > 0 || event.waiting ? { jobs: event.jobs, waiting: event.waiting } : null
-    else if (['turn.started', 'turn.finished', 'turn.failed', 'turn.stopped'].includes(event.type)) jobs = null
+    else if (['turn.started', 'turn.finished', 'turn.failed', 'turn.stopped', 'turn.paused'].includes(event.type))
+      jobs = null
   }
   return jobs
 }
@@ -908,6 +928,7 @@ const MAY_CHANGE_FILES = new Set<ChatEvent['event']['type']>([
   'turn.finished',
   'turn.failed',
   'turn.stopped',
+  'turn.paused',
   'turn.undone',
 ])
 

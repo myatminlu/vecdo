@@ -6,7 +6,10 @@ import {
   findStatus,
   forUser,
   goesOnAt,
+  pausedDetail,
   problemsIn,
+  retriesOf,
+  retryLine,
   shownSoFar,
   type TurnEvent,
   TurnReviews,
@@ -171,6 +174,9 @@ export class Transcript extends Container {
         if (forUser(event)) this.#add(new Text(forUserWords(event, amber), 2, 0))
         else this.say(event.text)
         break
+      case 'retry':
+        this.say(retryLine(event, at), amber)
+        break
       case 'delivered':
         // Under the status of the answer: what the agent handed over, with whole paths and addresses to click.
         this.#add(new Text(deliveredText(event.title, event.items, bold, quiet), 2, 0))
@@ -226,6 +232,7 @@ export class Transcript extends Container {
       case 'turn.finished':
       case 'turn.failed':
       case 'turn.stopped':
+      case 'turn.paused':
         this.#end(event)
     }
   }
@@ -277,8 +284,13 @@ export class Transcript extends Container {
     this.#who = who
   }
 
-  #end(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' }>): void {
+  #end(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' | 'turn.paused' }>): void {
     const took = duration(this.#work.worked?.ms ?? 0) + (this.#cost ? ` · ${dollars(this.#cost)}` : '')
+    if (event.type === 'turn.paused') {
+      const who = event.by === 'user' ? 'Paused by you' : 'Paused, because its account is paused'
+      this.say(`${who} after ${took}. ${pausedDetail(event)} To go on: /unpause`.replace('  ', ' '), amber)
+      return
+    }
     // What became of the problems that a review found, as the owner decided (A): fixed, or left to the user. Or that
     // nobody has reviewed the change, because its review gave no answer.
     const outcome = this.#reviews.outcome
@@ -297,6 +309,7 @@ export class Transcript extends Container {
     else if (event.type === 'turn.failed') {
       this.say(`Failed: ${event.message}`, red)
       if (event.reason === 'limit') this.say('Choose another account or agent with /account, then /continue')
+      else if (retriesOf(event.reason) > 0) this.say('To go on when it works again: /continue')
     } else if (event.by === 'user') this.say(`Stopped after ${took}`, amber)
     else this.say('Cut off, because the engine was stopped. To go on: /continue', amber)
   }

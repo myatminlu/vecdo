@@ -120,8 +120,11 @@ export class Automations {
     if (this.#closed) return
     const now = this.#now()
     this.#watchFolders()
+    // After "Pause all" no run starts by itself. The times that pass meanwhile make one run when the user resumes, and
+    // what the watchers would find is found then.
+    const held = this.#store.held()
     for (const automation of this.#store.listAutomations()) {
-      if (!automation.on || this.#starting.has(automation.id)) continue
+      if (held || !automation.on || this.#starting.has(automation.id)) continue
       if (automation.trigger.kind !== 'schedule') {
         const state = this.#store.getWatch(automation.id)
         if (!state || now - state.checkedAt >= WATCH_MS) await this.#watch(automation, state, now)

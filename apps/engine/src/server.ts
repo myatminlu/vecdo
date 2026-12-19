@@ -35,6 +35,7 @@ import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
 import { findGit } from './install.ts'
 import type { McpServers } from './mcp-servers.ts'
+import type { Pauses } from './pauses.ts'
 import type { Preferences } from './preferences.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Service } from './service.ts'
@@ -77,6 +78,7 @@ interface Parts {
   storage: StorageOfData
   automations: Automations
   followUps: FollowUps
+  pauses: Pauses
   ideas: Ideas
   preferences: Preferences
   service: Service
@@ -164,6 +166,7 @@ class Connection implements Viewer {
       storage,
       automations,
       followUps,
+      pauses,
       ideas,
       preferences,
       service,
@@ -310,6 +313,10 @@ class Connection implements Viewer {
       'attachment.read': ({ id }) => attachments.read(id),
       'folder.describe': ({ path }) => runner.describeFolder(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
+      'pause.get': () => pauses.state(),
+      'pause.look': ({ chatIds }) => ({ tasks: pauses.look(chatIds) }),
+      'pause.start': (params) => pauses.start(params),
+      'pause.resume': (params) => pauses.resume(params),
       'turn.switch': (params) => runner.switch(params),
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),

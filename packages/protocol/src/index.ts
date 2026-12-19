@@ -122,11 +122,88 @@ export const ToolKind = z.enum(['command', 'read', 'edit', 'search', 'web', 'oth
 export type ToolKind = z.infer<typeof ToolKind>
 
 /**
- * Why a turn failed. "limit" means the account has used up its plan for now. "checks": the checks of the project still
- * fail, and the user has decided to stop.
+ * Why a turn failed. `limit`: the account has used up its plan for now, or a key its budget. `checks`: the checks of the
+ * project still fail, and the user has decided to stop. `rate`: a short limit of requests that is not the usage limit,
+ * which passes by itself. `network`: no connection, or a stream that was cut. `overloaded`: the provider answered with
+ * an error of its own, like 500 or "overloaded". `crashed`: the CLI ended without a result. `invalid`: a request that
+ * trying again cannot fix, like a prompt that is too long. `other`: of no known kind.
  */
-export const FailureReason = z.enum(['limit', 'auth', 'model_unavailable', 'crashed', 'checks', 'other'])
+export const FailureReason = z.enum([
+  'limit',
+  'auth',
+  'model_unavailable',
+  'crashed',
+  'checks',
+  'other',
+  'network',
+  'overloaded',
+  'rate',
+  'invalid',
+])
 export type FailureReason = z.infer<typeof FailureReason>
+
+/** How often Vecdo tries a turn again by itself after an error that passes, like a lost connection. */
+export const RETRIES = 10
+/** How often after an error of no known kind, which may pass or may not: see `retriesOf`. */
+export const RETRIES_UNKNOWN = 2
+/**
+ * How often one turn is tried again in all, however often its agent got somewhere in between: an error that comes back
+ * after every step would else be tried without end, every few seconds, and use up the plan of the account.
+ */
+export const RETRIES_TURN = 30
+
+/**
+ * How often a turn that failed for this reason is tried again by itself, as the owner decided on 2026-12-18: errors that
+ * pass up to ten times, and never what trying again cannot fix. An error of no known kind is tried twice: it may pass,
+ * but ten tries with their waits would hold a task for half an hour for nothing, and could repeat what it did.
+ */
+export function retriesOf(reason: FailureReason): number {
+  if (reason === 'crashed' || reason === 'network' || reason === 'overloaded' || reason === 'rate') return RETRIES
+  return reason === 'other' ? RETRIES_UNKNOWN : 0
+}
+
+/** Why Vecdo tries a turn again, as every client says it. */
+const RETRY_WHY: Partial<Record<FailureReason, string>> = {
+  network: 'The connection to the provider was lost',
+  overloaded: 'The provider had an error of its own',
+  rate: 'The provider allowed no more requests for a moment',
+  crashed: 'The agent ended unexpectedly',
+}
+
+/**
+ * What a chat says when Vecdo tries a turn again by itself: why, when, and which try of how many it is. `since`: when
+ * the event was stored, so that the line says how long it waits. Without the internet it says that it waits for it.
+ */
+export function retryLine(
+  {
+    attempt,
+    of,
+    reason,
+    message,
+    at,
+  }: { attempt: number; of: number; reason: FailureReason; message: string; at: number | null },
+  since: number,
+): string {
+  const why = RETRY_WHY[reason] ?? 'An error stopped the agent'
+  const [first = ''] = message.trim().split('\n')
+  const said = first ? `: ${first.length > 200 ? `${first.slice(0, 200)}…` : first.replace(/[.:]$/, '')}` : ''
+  if (at === null)
+    return `${why}${said}. There is no internet now, so Vecdo waits for it and tries then. That uses none of the ${of} tries.`
+  const seconds = Math.max(1, Math.round((at - since) / 1000))
+  const wait = seconds < 90 ? `${seconds} s` : `${Math.round(seconds / 60)} min`
+  return `${why}${said}. Trying again in ${wait}, try ${attempt} of ${of}.`
+}
+
+/** What a chat says of a turn that was paused, after "Paused by you" and the time. */
+export function pausedDetail({ kept, cut }: { kept: number; cut?: boolean | undefined }): string {
+  return [
+    kept === 1 ? 'Its question is kept and comes back when it goes on.' : '',
+    kept > 1 ? `Its ${kept} questions are kept and come back when it goes on.` : '',
+    cut ? 'A step ran longer than two minutes and was cut off, so the agent looks at it first.' : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
 
 /** What an agent can report during a turn, the same for every agent family. */
 /** The name of an artifact, which is the name of its file in the notes of the project. */
@@ -304,6 +381,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byDecider: z.boolean().optional(),
     /** Written by Vecdo, to go on after a limit has reset or after a shutdown, while the user is away. */
     byVecdo: z.boolean().optional(),
+    /** Written by Vecdo when the user resumed the task that they had paused: it goes on where it stopped. */
+    resumed: z.boolean().optional(),
     /** Written by the agent of another task, like the one that split this task off. */
     byTask: z.boolean().optional(),
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
@@ -362,6 +441,28 @@ export const TurnEvent = z.discriminatedUnion('type', [
   }),
   // "engine" means the engine was shut down or crashed while the turn was running.
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
+  // The task was paused (`pause.start`): its agent ended the step that ran, and stopped. Nothing wakes it until it is
+  // resumed. `by`: the user, or an account that was paused at its time. `kept`: how many questions and permissions
+  // waited, which are kept and come back when it goes on. `cut`: the step did not end in time, so it was stopped.
+  z.object({
+    type: z.literal('turn.paused'),
+    by: z.enum(['user', 'account']),
+    kept: z.int().min(0),
+    cut: z.boolean().optional(),
+  }),
+  // The agent stopped for a reason that passes, like a lost connection, and Vecdo tries again in the same turn: try
+  // `attempt` of `of`, after `message`, the error. `at`: when it tries. `null`: the internet is not there, so it waits
+  // for the network and tries then, which uses none of the tries: `attempt` is how many are used so far.
+  z.object({
+    type: z.literal('retry'),
+    attempt: z.int().min(0),
+    of: z.int().min(1),
+    reason: FailureReason,
+    message: z.string(),
+    at: z.int().nullable(),
+    // Which try of the turn it is in all, of `RETRIES_TURN`: `attempt` starts again when the agent got somewhere.
+    total: z.int().min(0).optional(),
+  }),
   // The first account reached its limit, the second one goes on with the same turn. `by`: the user switched it while it
   // worked, also to another model of the same account or to another agent, with `model` and `effort` from then on.
   z.object({
@@ -498,8 +599,12 @@ export const Decision = z.object({
   options: z.array(DecisionOption),
   /** Several options can be chosen. The answer names them with commas between them. */
   multiple: z.boolean(),
-  /** `dropped`: the turn ended before anyone answered. */
-  status: z.enum(['waiting', 'answered', 'dropped']),
+  /**
+   * `dropped`: the turn ended before anyone answered. `held`: its task was paused before anyone answered, so it is kept
+   * and nobody can answer it until the task goes on: a question waits again then, and a permission is asked again when
+   * the agent does that step again.
+   */
+  status: z.enum(['waiting', 'answered', 'dropped', 'held']),
   answer: z.string().nullable(),
   createdAt: z.int(),
   answeredAt: z.int().nullable(),
@@ -786,7 +891,12 @@ export class WorkClock {
       this.#asked.add(event.decisionId)
     } else if (event.type === 'decision.answered') {
       if (this.#worked && this.#asked.delete(event.decisionId) && this.#asked.size === 0) this.#worked.since = at
-    } else if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped') {
+    } else if (
+      event.type === 'turn.finished' ||
+      event.type === 'turn.failed' ||
+      event.type === 'turn.stopped' ||
+      event.type === 'turn.paused'
+    ) {
       // The engine says that it was cut off only when it starts again, which can be hours later.
       this.#stop(event.type === 'turn.stopped' && event.by === 'engine' ? last : at)
       this.#asked.clear()
@@ -1927,8 +2037,11 @@ export const Turn = z.object({
   text: z.string(),
   /** The lines of a file that the message is about. */
   about: About.nullable(),
-  /** `stopped` by the user, `interrupted` by the end of the engine or the computer. */
-  status: z.enum(['running', 'finished', 'failed', 'stopped', 'interrupted']),
+  /**
+   * `stopped` by the user, `interrupted` by the end of the engine or the computer, `paused` by the user until they
+   * resume it: nothing goes on with a paused turn by itself.
+   */
+  status: z.enum(['running', 'finished', 'failed', 'stopped', 'interrupted', 'paused']),
   createdAt: z.int(),
   endedAt: z.int().nullable(),
   /** The commit the workspace was on before the turn. */
@@ -1961,7 +2074,16 @@ export type FoundChat = z.infer<typeof FoundChat>
  * Otherwise the status of its last turn. An account works on the chats that are `running` or `waiting` with its id in
  * `lastTurn`.
  */
-export const ChatStatus = z.enum(['new', 'running', 'waiting', 'finished', 'failed', 'stopped', 'interrupted'])
+export const ChatStatus = z.enum([
+  'new',
+  'running',
+  'waiting',
+  'finished',
+  'failed',
+  'stopped',
+  'interrupted',
+  'paused',
+])
 export type ChatStatus = z.infer<typeof ChatStatus>
 
 export const Chat = z.object({
@@ -2381,8 +2503,56 @@ export const FollowUp = z.object({
 export type FollowUp = z.infer<typeof FollowUp>
 
 /** Something that `engine.watch` tells about. Always the whole object as it is now, so a client can just replace it. */
+/**
+ * What is paused, as the owner decided on 2026-12-18: tasks that the user paused keep the status `paused` until they are
+ * resumed, and nothing wakes them meanwhile, also not their follow-ups, a limit that resets or a restart of the engine.
+ */
+export const PauseState = z.object({
+  /**
+   * Since when everything is held, after "Pause all": also what would start by itself in other tasks, like follow-ups,
+   * going on when a limit resets, and the runs of automations, until "Resume all". `null`: nothing is.
+   */
+  all: z.int().nullable(),
+  /** The chats whose agents end the step that runs before they pause, which takes two minutes at most. */
+  pausing: z.array(Id),
+  /** How many questions and permissions of paused tasks are kept until they go on. */
+  kept: z.int().min(0),
+})
+export type PauseState = z.infer<typeof PauseState>
+
+/** A task that works, for the user who is about to pause it. */
+export const PauseLook = z.object({
+  chatId: Id,
+  workspaceId: Id,
+  title: z.string(),
+  /** The commands that its agent runs in the background, which end when it pauses, because they end with its CLI. */
+  jobs: z.array(z.string()),
+})
+export type PauseLook = z.infer<typeof PauseLook>
+
+/** What `pause.resume` did, or what it has to know first. */
+export const Resumed = z.object({
+  pause: PauseState,
+  /** The chats that go on now. */
+  resumed: z.array(Id),
+  /**
+   * The internet does not seem to be there, so nothing went on. The same request with `offline` goes on all the same:
+   * a task then waits for the network itself, which uses none of its tries.
+   */
+  offline: z.boolean(),
+  /**
+   * Paused tasks that work with an API key, which costs money: nothing went on until the request says whether they go
+   * on too (`keys`). Empty when the request said it, or when there are none.
+   */
+  keys: z.array(z.object({ chatId: Id, title: z.string(), account: z.string() })),
+  /** Those that could not go on, with why, like an account that was removed. They stay paused. */
+  failed: z.array(z.object({ chatId: Id, title: z.string(), why: z.string() })),
+})
+export type Resumed = z.infer<typeof Resumed>
+
 export const Change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('settings'), settings: Settings }),
+  z.object({ kind: z.literal('pause'), pause: PauseState }),
   z.object({ kind: z.literal('account'), account: Account }),
   z.object({ kind: z.literal('project'), project: Project }),
   z.object({ kind: z.literal('workspace'), workspace: Workspace }),
@@ -2854,6 +3024,45 @@ export const methods = {
     result: z.object({ name: z.string(), mediaType: z.string(), data: z.string(), path: z.string().optional() }),
   },
   'turn.stop': { params: z.object({ id: Id }), result: Turn },
+  /** What is paused now. Its changes come as a `change` of the kind `pause`. */
+  'pause.get': { params: z.object({}), result: PauseState },
+  /**
+   * The tasks that work now and would pause, of `chatIds` or of all with `null`, each with the commands that its agent
+   * runs in the background: those end when it pauses, so the user is told first and can leave such a task out.
+   */
+  'pause.look': {
+    params: z.object({ chatIds: z.array(Id).nullable() }),
+    result: z.object({ tasks: z.array(PauseLook) }),
+  },
+  /**
+   * Pauses tasks, by hand only: the agent of each ends the step that runs, like a command, a file it writes or a git
+   * operation, at most two minutes, and stops, so that no lock and no half-written file is left. What runs of its checks
+   * and reviews stops at once and runs again when it goes on. A question or permission that waits is kept (`held`), and
+   * so are the messages that its agent has not read. The answer comes at once, with the chats that are `pausing`.
+   * `chatIds`: those tasks. `null`: every task that works, without `except`, and from then on nothing starts by itself
+   * until `pause.resume` of all (`PauseState.all`). The same `id` pauses once.
+   */
+  'pause.start': {
+    params: z.object({ id: Id, chatIds: z.array(Id).nullable(), except: z.array(Id).optional() }),
+    result: PauseState,
+  },
+  /**
+   * Goes on with paused tasks, each with the account, model and effort it had: of `chatIds`, or of all with `null`, which
+   * also ends the hold of "Pause all". It first looks whether the internet is there (`Resumed.offline`), and asks once
+   * before tasks with an API key go on (`Resumed.keys`): until the request says `offline` and `keys`, nothing happens,
+   * and the same `id` can be sent again with them. The same `id` resumes once.
+   */
+  'pause.resume': {
+    params: z.object({
+      id: Id,
+      chatIds: z.array(Id).nullable(),
+      /** Whether the tasks with an API key go on too. Without it, they are asked about first. */
+      keys: z.boolean().optional(),
+      /** Go on although the internet does not seem to be there. */
+      offline: z.boolean().optional(),
+    }),
+    result: Resumed,
+  },
   /**
    * Goes on with another account, model or effort while the turn runs: once the step that runs is done, so that no command
    * is cut off. Another agent does not have the conversation, and gets what was asked, said and done so far.

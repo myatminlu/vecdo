@@ -7,6 +7,7 @@ import {
   type Job,
   type News,
   problemsIn,
+  retriesOf,
   type SharedFolder,
   type TextChip,
   type Worked,
@@ -487,8 +488,29 @@ export function Conversation({
               const copy = <CopySaid said={said.get(block.key)} root={root} />
               if (note.kind === 'failed') {
                 return (
-                  <Ended key={block.key} ms={note.ms} problem copy={copy}>
+                  <Ended
+                    key={block.key}
+                    ms={note.ms}
+                    problem
+                    // An error that may pass, after which Vecdo tried again as often as it does: it can go on when it has.
+                    action={block.key === lastKey && retriesOf(note.reason) > 0 ? onContinue : null}
+                    copy={copy}
+                  >
                     {`Stopped: ${note.reason === 'limit' ? `${note.message} Choose another account and send again.` : note.message}`}
+                  </Ended>
+                )
+              }
+              if (note.kind === 'paused') {
+                const who = note.by === 'user' ? 'Paused by you' : 'Paused, because its account is paused,'
+                return (
+                  <Ended
+                    key={block.key}
+                    ms={note.ms}
+                    paused
+                    action={block.key === lastKey ? onContinue : null}
+                    copy={copy}
+                  >
+                    {`${who} at ${timeOfDay(note.at)}. ${note.detail || 'Nothing was lost.'}`}
                   </Ended>
                 )
               }
@@ -623,9 +645,18 @@ function Working({
       : last?.type === 'skill' && last.uses.some(({ ok }) => ok === null)
         ? `Activating the skill ${last.name}`
         : null
+  // After an error that passes, nothing works until Vecdo tries again: at its time, or when the internet is back.
+  const retry = last?.type === 'note' && last.note.kind === 'notice' ? last.note.retry : undefined
+  const trying = !retry
+    ? null
+    : retry.at === null
+      ? 'Waiting for the internet'
+      : Date.now() < retry.at
+        ? 'Waiting to try again'
+        : 'Trying again'
   const label = turn.waiting
     ? 'Waiting for you'
-    : turn.label || doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
+    : turn.label || trying || doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0
   const thought = turn.waiting ? null : currentThought(blocks)
   return (
@@ -1100,12 +1131,15 @@ function EndOfTurn({ block, copy }: { block: Extract<Block, { type: 'worked' }>;
 function Ended({
   ms,
   problem = false,
+  paused = false,
   action = null,
   copy = null,
   children,
 }: {
   ms: number | undefined
   problem?: boolean
+  /** The user paused it: two bars, not the square of a stop. */
+  paused?: boolean
   action?: (() => void) | null
   /** Copy of what the agent said in the turn. */
   copy?: ReactNode
@@ -1115,7 +1149,13 @@ function Ended({
     <div className={styles.ended} data-copy="skip">
       <span className={styles.endedLead}>
         <span className={styles.endedIcon}>
-          {problem ? <Icon src={iconProblem} size={12} /> : <span className={styles.stopped} />}
+          {problem ? (
+            <Icon src={iconProblem} size={12} />
+          ) : paused ? (
+            <span className={styles.pausedMark} />
+          ) : (
+            <span className={styles.stopped} />
+          )}
         </span>
         <span className={styles.endedText}>
           <span className={styles.endedHow}>
@@ -1664,7 +1704,12 @@ function MemberLine({
         <div className={styles.memberLine}>
           <TaskNumber member={line.member} tone={line.how === 'failed' ? 'failed' : 'quiet'} />
           <p className={styles.memberEnded}>
-            {line.title} {line.how === 'failed' ? `stopped by a problem: ${line.text}` : 'was stopped'}
+            {line.title}{' '}
+            {line.how === 'failed'
+              ? `stopped by a problem: ${line.text}`
+              : line.how === 'paused'
+                ? 'was paused'
+                : 'was stopped'}
           </p>
         </div>
       )

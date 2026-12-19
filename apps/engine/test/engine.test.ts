@@ -3,7 +3,7 @@ import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { setImmediate as immediate, setTimeout as sleep } from 'node:timers/promises'
 import { EngineClient } from '@vecdo/client'
-import { type AgentEvent, PROTOCOL_VERSION } from '@vecdo/protocol'
+import { type AgentEvent, PROTOCOL_VERSION, RETRIES } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -147,10 +147,14 @@ test.each([
   const failing = turn('x', 'other')
   await client.request('turn.start', failing)
   await ended(events)
-  expect(events.at(-1)?.event).toEqual({ type: 'turn.failed', reason: 'crashed', message })
+  // A crash may pass, so it was tried again ten times first, and the chat said so each time.
+  const tries = events.flatMap(({ event }) => (event.type === 'retry' ? [event.attempt] : []))
+  expect(tries).toEqual(countUpTo(RETRIES))
+  const failure = { reason: 'crashed', message: expect.stringContaining(message) }
+  expect(events.at(-1)?.event).toMatchObject({ type: 'turn.failed', ...failure })
   // The chat says why, for a client that does not read its events, like a notification.
   const [listed] = await client.request('chat.list', {})
-  expect(listed?.lastTurn).toMatchObject({ id: failing.id, status: 'failed', failure: { reason: 'crashed', message } })
+  expect(listed?.lastTurn).toMatchObject({ id: failing.id, status: 'failed', failure })
   expect((await client.request('turn.start', turn('still works'))).status).toBe('running')
 })
 

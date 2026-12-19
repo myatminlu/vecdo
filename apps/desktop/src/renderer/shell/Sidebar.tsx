@@ -28,6 +28,7 @@ import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import type { EngineData } from '../state/engine-state.ts'
 import { decisionBoxOf, familyQuestions, type Member } from './lead.ts'
+import { MarkOrCheck, type Selection, SelectionContext } from './Pause.tsx'
 import {
   DEFAULT_VIEW,
   type Grouping,
@@ -86,15 +87,23 @@ function readClosed(): Set<string> {
   }
 }
 
-/** Sidebar of the design: the same on every screen. */
-export function Sidebar({
+/** Sidebar of the design: the same on every screen. Its rows know which tasks are selected to pause, if any. */
+export function Sidebar(props: Parameters<typeof SidebarBody>[0]) {
+  return (
+    <SelectionContext.Provider value={props.pause?.selection ?? null}>
+      <SidebarBody {...props} />
+    </SelectionContext.Provider>
+  )
+}
+
+function SidebarBody({
   data,
   tasks,
   route,
   macOS,
   seeingChatId = null,
   onMarkAllRead,
-  onRoute,
+  onRoute: route_,
   onAddProject,
   onSearch,
   onKeepIdea,
@@ -105,6 +114,7 @@ export function Sidebar({
   finished = 0,
   onCleanUp,
   notice,
+  pause,
 }: {
   data: EngineData
   tasks: Task[]
@@ -133,7 +143,13 @@ export function Sidebar({
   onCleanUp?: () => void
   /** A card above Settings, like a new version of Vecdo that is ready. */
   notice?: ReactNode
+  /** Pause all and Resume all: its row above the finished tasks, and the tasks that are selected to pause, if any. */
+  pause?: { row: ReactNode; selection: Selection | null }
 }) {
+  // While tasks are selected to pause, a click on a task selects it.
+  const selection = pause?.selection ?? null
+  const onRoute = (route: Route) =>
+    selection && route.kind === 'task' ? selection.toggle(route.workspaceId) : route_(route)
   const [closed, setClosed] = useState(readClosed)
   const [projectsOpen, setProjectsOpen] = useState(true)
   const [kept, setKept] = useState(readView)
@@ -296,7 +312,11 @@ export function Sidebar({
                 onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
               >
                 <span className={styles.dot}>
-                  <Dot colour="var(--status-waiting)" size={7} />
+                  <MarkOrCheck
+                    workspaceId={workspace.id}
+                    chat={chat}
+                    mark={<Dot colour="var(--status-waiting)" size={7} />}
+                  />
                 </span>
                 <span className={styles.boxText}>
                   <span className={styles.boxTop}>
@@ -528,6 +548,7 @@ export function Sidebar({
       </section>
 
       {notice}
+      {pause?.row}
       {finished > 0 && onCleanUp && (
         <button
           type="button"
@@ -701,7 +722,11 @@ function ProjectRows({
                             onMenu(member.workspace.id, event.currentTarget)
                           }}
                         >
-                          <TaskMark status={member.chat.status} colour={colourOf(member.chat)} />
+                          <MarkOrCheck
+                            workspaceId={member.workspace.id}
+                            chat={member.chat}
+                            mark={<TaskMark status={member.chat.status} colour={colourOf(member.chat)} />}
+                          />
                           <span className={styles.memberNumber}>{number}</span>
                           <span className={styles.taskTitle}>{member.chat.title}</span>
                           <span className={isRunning(member.chat) ? styles.running : styles.time}>
@@ -772,7 +797,7 @@ function TaskRow({
           onMenu(event.currentTarget.parentElement ?? event.currentTarget)
         }}
       >
-        <TaskMark status={chat.status} colour={colour} />
+        <MarkOrCheck workspaceId={workspace.id} chat={chat} mark={<TaskMark status={chat.status} colour={colour} />} />
         <span className={styles.taskText}>
           <span className={styles.taskTitle}>{chat.title}</span>
           {project && <span className={styles.taskProject}>{project}</span>}

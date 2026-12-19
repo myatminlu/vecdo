@@ -58,7 +58,9 @@ import {
   defaultModel,
   listTasks,
   ONLY_KEYS,
+  pauseTasks,
   projectAt,
+  resumeTasks,
   startWith,
   type Task,
   taskName,
@@ -292,6 +294,7 @@ class App {
       this.#waiting.length > 0 && `${amber(`${this.#waiting.length} waiting for you`)}${quiet(' · /decisions')}`,
       open > 0 && `${blue(`${open} running`)}${quiet(' · /tasks')}`,
       count('interrupted') > 0 && `${amber(`${count('interrupted')} cut off`)}${quiet(' · /continue')}`,
+      count('paused') > 0 && `${amber(`${count('paused')} paused`)}${quiet(' · /unpause')}`,
     ].filter(Boolean)
     if (lines.length) this.#transcript.say(lines.join(quiet('   ')), (text) => text)
     // The first time: the work of before Vecdo.
@@ -569,7 +572,7 @@ class App {
     if (chatId !== this.#task?.chat.id) return
     this.#add(record)
     // At the end of a turn and at a question at once, else after a moment, so not after every word.
-    const now = ['turn.finished', 'turn.failed', 'turn.stopped', 'decision.asked'].includes(event.type)
+    const now = ['turn.finished', 'turn.failed', 'turn.stopped', 'turn.paused', 'decision.asked'].includes(event.type)
     this.#reading.shown(chatId, record.seq, now)
     // The next message goes on with the account that has taken over at a limit.
     if (event.type === 'account.switched' && this.#account?.id === event.from) {
@@ -591,8 +594,12 @@ class App {
     if (event.type === 'tool.started' && event.kind === 'command')
       this.#doing = `Running ${event.title.split('\n')[0]?.slice(0, 60)}`
     if (event.type === 'check.started') this.#doing = `Checking ${event.name}`
-    if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped')
-      this.#turn = null
+    const ended =
+      event.type === 'turn.finished' ||
+      event.type === 'turn.failed' ||
+      event.type === 'turn.stopped' ||
+      event.type === 'turn.paused'
+    if (ended) this.#turn = null
     this.#animate()
   }
 
@@ -702,6 +709,27 @@ class App {
       complete: async (prefix) => (await this.#changedFiles()).filter(({ value }) => value.includes(prefix)),
     },
     { name: 'stop', description: 'stop the agent, like esc', run: () => this.#stop() },
+    {
+      name: 'pause',
+      argument: '[all|anyway]',
+      description: 'pause this task at a safe point, "/pause all" everything that works',
+      run: (word) => this.#pause(word?.trim() ?? ''),
+      complete: () => [
+        { value: 'all', label: 'all', description: 'everything that works, and follow-ups and automations' },
+        { value: 'anyway', label: 'anyway', description: 'also with a command in the background, which ends' },
+      ],
+    },
+    {
+      // Not "/resume", which opens another task here, like in the CLIs of the agents.
+      name: 'unpause',
+      argument: '[key|anyway]',
+      description: 'go on with everything that is paused',
+      run: (word) => this.#unpause(word?.trim() ?? ''),
+      complete: () => [
+        { value: 'key', label: 'key', description: 'also what works with an API key, which costs money' },
+        { value: 'anyway', label: 'anyway', description: 'also when the internet is not there' },
+      ],
+    },
     { name: 'retry', description: 'send the last message again', run: () => this.#retry() },
     { name: 'continue', description: 'go on with what was cut off', run: () => this.#continue() },
     { name: 'undo', description: 'put the files back to before the last message', run: () => this.#undo() },
@@ -1066,6 +1094,24 @@ class App {
     this.#client.request('turn.stop', { id: this.#turn.id }).catch((error) => this.#complain(error))
   }
 
+  /** Pauses the open task, or with "all" everything that works. */
+  async #pause(word: string): Promise<void> {
+    const words = word.split(/\s+/)
+    const all = words.includes('all') || !this.#task
+    const how = { anyway: words.includes('anyway'), screen: true }
+    const lines = await pauseTasks(this.#client, all || !this.#task ? null : [this.#task], how)
+    this.#transcript.say(lines.join('\n'))
+    this.#tui.requestRender()
+  }
+
+  /** Goes on with everything that is paused. */
+  async #unpause(word: string): Promise<void> {
+    const words = word.split(/\s+/)
+    const how = { anyway: words.includes('anyway'), keys: words.includes('key'), screen: true }
+    this.#transcript.say((await resumeTasks(this.#client, null, how)).join('\n'))
+    this.#tui.requestRender()
+  }
+
   async #retry(): Promise<void> {
     if (this.#turn) return this.#transcript.say('It is still running.')
     if (!this.#task || !this.#last) return this.#transcript.say('There is nothing to send again.')
@@ -1116,7 +1162,16 @@ class App {
 
   async #continue(): Promise<void> {
     if (this.#turn) return this.#transcript.say('It is still running.')
-    if (this.#task) return this.#send(CONTINUE)
+    if (this.#task) {
+      // A paused task goes on with what it waited for, like with /unpause.
+      const { chat, workspace } = this.#task
+      const now = (await this.#client.request('chat.list', { workspaceId: workspace.id })).find(
+        ({ id }) => id === chat.id,
+      )
+      if (now?.status !== 'paused') return this.#send(CONTINUE)
+      const lines = await resumeTasks(this.#client, [this.#task], { anyway: false, keys: false, screen: true })
+      return this.#transcript.say(lines.join('\n'))
+    }
     const cutOff = (await listTasks(this.#client)).filter(({ chat }) => chat.lastTurn?.status === 'interrupted')
     if (cutOff.length === 0)
       return this.#transcript.say('Nothing was cut off. Open a task with /tasks to go on with it.')

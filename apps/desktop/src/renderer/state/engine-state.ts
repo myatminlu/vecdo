@@ -10,6 +10,7 @@ import type {
   FollowUp,
   Idea,
   McpServer,
+  PauseState,
   Preference,
   Project,
   Settings,
@@ -47,6 +48,8 @@ export interface EngineData {
   ideas: Idea[]
   /** How the user likes to work, also what was noticed once and what they took out. */
   preferences: Preference[]
+  /** What the user paused: since when everything is held, which tasks are pausing, and how many questions are kept. */
+  pause: PauseState
 }
 
 export const NO_DATA: EngineData = {
@@ -65,6 +68,7 @@ export const NO_DATA: EngineData = {
   followUps: [],
   ideas: [],
   preferences: [],
+  pause: { all: null, pausing: [], kept: 0 },
 }
 
 /** Puts `item` in place of the one with its id, or adds it at the end. */
@@ -127,6 +131,8 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       return { ...data, preferences: upsert(data.preferences, change.preference) }
     case 'followup':
       return { ...data, followUps: upsert(data.followUps, change.followUp) }
+    case 'pause':
+      return { ...data, pause: change.pause }
   }
 }
 
@@ -267,6 +273,11 @@ export class EngineState {
     // The MCP servers of the user's other agents come in by themselves as soon as the app opens. They come as changes.
     void client.request('mcp.importFound', {}).catch(() => {})
     void load('deciderRuns', client.request('decider.list', { limit: 300 })).catch(() => {})
+    // An engine that is older than this app, like one on another computer, knows no pausing: then nothing is paused.
+    const paused = client
+      .request('pause.get', {})
+      .then((state) => (Array.isArray(state?.pausing) ? state : NO_DATA.pause))
+    void load('pause', paused).catch(() => {})
     this.#checkOld(CHECKED_MS)
   }
 
