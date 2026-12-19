@@ -1,5 +1,15 @@
 import type { EngineClient } from '@vecdo/client'
-import { type Agent, FAMILY_NAMES, type Family, type FoundProject, type Project, type Settings } from '@vecdo/protocol'
+import {
+  type Account,
+  type Agent,
+  FAMILY_NAMES,
+  type Family,
+  type FoundProject,
+  type Project,
+  type Settings,
+} from '@vecdo/protocol'
+
+import { connectLogin } from '../accounts/connect.ts'
 
 // What the first launch shows and what "Start using Vecdo" does, without the screen, so that it can be tested.
 
@@ -13,7 +23,7 @@ export const SHOWN_PROJECTS = 5
 export const INSTALL_PAGES: Partial<Record<Family, string>> = {
   claude: 'https://code.claude.com/docs/en/setup',
   codex: 'https://developers.openai.com/codex/cli',
-  antigravity: 'https://antigravity.google/download',
+  antigravity: 'https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli',
 }
 
 /** Ready: signed in. Sign in or install: the button says what to do first. */
@@ -31,6 +41,7 @@ export interface AgentChoice {
   id: string
   /** Whether the account is there already, like after signing in on this screen. */
   added: boolean
+  installable?: boolean
 }
 
 export function agentChoices(agents: Agent[]): AgentChoice[] {
@@ -46,7 +57,18 @@ export function agentChoices(agents: Agent[]): AgentChoice[] {
         : login.signedIn
           ? `Signed in${login.plan ? `, ${login.plan} plan` : ''}`
           : 'Not signed in'
-    return [{ family, state, detail, use: state === 'ready', label: FAMILY_NAMES[family], id: newId(), added: false }]
+    return [
+      {
+        family,
+        state,
+        detail,
+        use: state === 'ready',
+        label: FAMILY_NAMES[family],
+        id: newId(),
+        added: false,
+        ...(agent.installable === undefined ? {} : { installable: agent.installable }),
+      },
+    ]
   })
 }
 
@@ -95,29 +117,74 @@ export type AskBefore = Settings['askBefore']
 /** What "Start using Vecdo" does: the ticked logins become accounts, the ticked folders projects. */
 export async function startUsing(
   client: EngineClient,
-  { agents, projects, askBefore }: { agents: AgentChoice[]; projects: ProjectChoice[]; askBefore: AskBefore },
+  {
+    agents,
+    projects,
+    askBefore,
+    onAgentAdded,
+    onAgentRemoved,
+    onProjectAdded,
+  }: {
+    agents: AgentChoice[]
+    projects: ProjectChoice[]
+    askBefore: AskBefore
+    onAgentAdded?: (id: string) => void
+    onAgentRemoved?: (id: string, nextId: string) => void
+    onProjectAdded?: (id: string) => void
+  },
 ): Promise<void> {
   for (const { family, state, use, label, id, added } of agents) {
-    if (added && !use) await client.request('account.remove', { id })
-    else if (added) await client.request('account.rename', { id, label: label.trim() || FAMILY_NAMES[family] })
+    if (added && !use) {
+      await client.request('account.remove', { id })
+      onAgentRemoved?.(id, newId())
+    } else if (added) await client.request('account.rename', { id, label: label.trim() || FAMILY_NAMES[family] })
     else if (use && state === 'ready') {
       await client.request('account.add', { id, family, label: label.trim() || FAMILY_NAMES[family], home: null })
+      onAgentAdded?.(id)
+      // Model/plan refresh is best-effort once the account exists so a transient CLI check failure cannot strand setup.
+      await client.request('account.check', { id }).catch(() => {})
     }
   }
   for (const { id, path } of projects.filter(({ use, added }) => use && !added)) {
     await client.request('project.add', { id, path })
+    onProjectAdded?.(id)
   }
-  await client.request('settings.set', { askBefore })
+  await client.request('settings.set', { askBefore, cliSetupDone: true })
+}
+
+/** Families whose local CLI login is already staged to be added on "Start using Vecdo". */
+export function reservedLocalFamilies(agents: AgentChoice[] | null): ReadonlySet<Family> {
+  return new Set((agents ?? []).filter((a) => a.state === 'ready' && a.use && !a.added).map((a) => a.family))
+}
+
+/** Reflects a local/primary login added from the dialog in the matching first-launch row. */
+export function withAddedLogin(agents: AgentChoice[], account: Account): AgentChoice[] {
+  if (account.kind !== 'login' || (account.home !== null && account.family !== 'antigravity')) return agents
+  const signedIn = account.info?.signedIn ?? false
+  const detail = signedIn ? `Signed in${account.info?.plan ? `, ${account.info.plan} plan` : ''}` : 'Not signed in'
+  return agents.map((row) =>
+    row.family === account.family
+      ? {
+          ...row,
+          id: account.id,
+          added: true,
+          state: signedIn ? 'ready' : 'sign-in',
+          detail,
+          use: signedIn,
+          label: account.label,
+        }
+      : row,
+  )
 }
 
 /** Signs in the login of an agent in its own CLI, which opens the browser. It is an account from then on. */
 export async function signIn(client: EngineClient, agent: AgentChoice): Promise<AgentChoice> {
   const label = agent.label.trim() || FAMILY_NAMES[agent.family]
-  if (!agent.added) await client.request('account.add', { id: agent.id, family: agent.family, label, home: null })
-  const { info } = await client.request('account.login', { id: agent.id })
+  const account = await connectLogin(client, agent.id, agent.family, label, 'local')
+  const { info } = account
   const signedIn = info?.signedIn ?? false
   const detail = signedIn ? `Signed in${info?.plan ? `, ${info.plan} plan` : ''}` : 'Not signed in'
-  return { ...agent, added: true, state: signedIn ? 'ready' : 'sign-in', detail, use: signedIn }
+  return { ...agent, id: account.id, added: true, state: signedIn ? 'ready' : 'sign-in', detail, use: signedIn }
 }
 
 /** "3 of 14 selected". */

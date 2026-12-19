@@ -45,7 +45,7 @@ import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
 import { copyOwn, makeOwnFolder, removeTree } from '../own-files.ts'
-import { linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
+import { isInside, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { secretInToolInput } from '../secret-paths.ts'
 import { withoutWay } from '../shell.ts'
@@ -163,7 +163,7 @@ export class ClaudeAdapter implements AgentAdapter {
         ...[
           '--settings',
           JSON.stringify({
-            ...{ ...SAFE, ...UNSIGNED, ...keySetting(input.key?.command) },
+            ...{ ...SAFE, ...UNSIGNED, ...THINKING, ...keySetting(input.key?.command) },
             ...(input.effort === 'ultracode' ? { ultracode: true } : {}),
             // Also the tools of the servers it connects to itself, which the hub cannot ask about. PowerShell is the tool
             // for commands on Windows.
@@ -421,8 +421,22 @@ export class ClaudeAdapter implements AgentAdapter {
    * page says how. Its address leads to downloads.claude.ai.
    */
   installScript() {
-    if (process.platform !== 'win32') return null
-    return { address: 'https://claude.ai/install.ps1', hosts: ['claude.ai', 'downloads.claude.ai'] }
+    const hosts = ['claude.ai', 'downloads.claude.ai']
+    return process.platform === 'win32'
+      ? { address: 'https://claude.ai/install.ps1', hosts }
+      : { address: 'https://claude.ai/install.sh', hosts, interpreter: 'bash' as const }
+  }
+
+  canUpdateCli(path: string): boolean {
+    if (process.platform === 'win32') return samePath(path, join(homedir(), '.local', 'bin', 'claude.exe'))
+    return (
+      samePath(path, join(homedir(), '.local', 'bin', 'claude')) &&
+      isInside(join(realPath(homedir()), '.local', 'share', 'claude', 'versions'), realPath(path))
+    )
+  }
+
+  updateCli(path: string): string[] {
+    return [path, 'update']
   }
 
   detect() {
@@ -635,6 +649,12 @@ const CHECKING = { disableAllHooks: true }
  * `includeCoAuthoredBy` for versions before `attribution`.
  */
 const UNSIGNED = { attribution: { commit: '', pr: '', sessionUrl: false }, includeCoAuthoredBy: false }
+
+/**
+ * Claude Code sums up what it thinks, for the line of now in the chat. Without it the thinking comes empty (2.1.346). A
+ * setting rather than `--thinking-display`, which an older CLI would not start with.
+ */
+const THINKING = { showThinkingSummaries: true }
 
 /** The key comes from the environment, because other programs can see the arguments. */
 /** The hub, and the servers that Claude connects to itself, like Figma, which lets only certain apps sign in. */
@@ -1115,6 +1135,8 @@ interface ClaudeQuestion {
   multiSelect?: boolean
 }
 
+const thought = (text: string): AgentEvent => ({ type: 'thinking', text })
+
 /** Translates the output of `claude --output-format stream-json`. */
 export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
   const blocks = new TextBlocks()
@@ -1163,6 +1185,10 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
         if (event.type === 'content_block_start' && event.content_block.type === 'text') blocks.start()
         if (event.type === 'content_block_delta' && event.delta.type === 'text_delta')
           return blocks.delta(event.delta.text)
+        // Each block of thinking is a thought of its own.
+        if (event.type === 'content_block_start' && event.content_block.type === 'thinking') return [thought('\n\n')]
+        if (event.type === 'content_block_delta' && event.delta.type === 'thinking_delta' && event.delta.thinking)
+          return [thought(event.delta.thinking)]
         return []
       }
 
@@ -1277,6 +1303,7 @@ export function claudeInfo({ account, models }: any, usage: any, settings?: any)
   type Json = any
   const standard = models.find((m: Json) => m.value === 'default')?.resolvedModel
   const workflows = settings?.applied?.ultracodeAvailable === true
+  const limits = usage?.rate_limits?.limits
   return {
     signedIn: Boolean(account) && account.tokenSource !== 'none',
     email: account?.email ?? null,
@@ -1289,7 +1316,9 @@ export function claudeInfo({ account, models }: any, usage: any, settings?: any)
         defaultEffort: null, // the CLI chooses one when there is no flag
         ...(m.overflow === true ? { older: true } : {}),
       })),
-    limits: (usage?.rate_limits?.limits ?? [])
+    // Without the internet the CLI answers without them, which does not mean that all is left.
+    limitsAt: Array.isArray(limits) || usage?.rate_limits_available === false ? Date.now() : null,
+    limits: (limits ?? [])
       .filter((l: Json) => !l.scope?.surface) // limits of other apps, not of the CLI
       .map((l: Json) => ({
         period: PERIODS[l.group] ?? 'other',

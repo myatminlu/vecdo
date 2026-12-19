@@ -17,6 +17,7 @@ import {
 } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import {
+  type Account,
   AGENT_NAMES,
   type Change,
   type Family,
@@ -30,6 +31,7 @@ import type { AgentAdapter, CliServer, DirectServer } from './adapter.ts'
 import { onlyReads } from './adapters/servers.ts'
 import { cleanEnv } from './agent-process.ts'
 import type { Guard } from './guard.ts'
+import { cliMaintenance, ensureCliReady } from './install.ts'
 import type { Secrets } from './secrets.ts'
 import type { Store, StoredMcpServer } from './store.ts'
 
@@ -171,6 +173,8 @@ interface Options {
   guard: Guard
   /** The folders of the programs, one each. */
   folder: string
+  /** Vecdo's data folder, to check whether a CLI is currently being updated. */
+  dataDir?: string
   /** Where the browser comes back to after a sign-in. */
   callbackUrl(): string
   openBrowser(url: string): Promise<void>
@@ -191,11 +195,17 @@ export class McpServers {
   readonly #signIns = new Map<string, SignIn>()
   /** Sign-ins of logins that run now, by server. */
   readonly #signing = new Map<string, Signing>()
+  /** CLI status or list checks currently running. */
+  #checkingCli = 0
   /** Goes up when a server is added or removed. */
   version = 0
 
   constructor(options: Options) {
     this.#options = options
+  }
+
+  get idle(): boolean {
+    return this.#signing.size === 0 && this.#checkingCli === 0
   }
 
   /** A server was added or removed, or what the engine knows about it has changed: its status, error or tools. */
@@ -328,8 +338,15 @@ export class McpServers {
     })
     const lists = await Promise.all(
       logins.map(async (account) => {
-        const servers = (await adapters[account.family].mcpServers?.(account, projects).catch(() => null)) ?? []
-        return servers.map((server) => ({ server: takeOver(server), from: AGENT_NAMES[account.family] }))
+        if (this.#options.dataDir && account.family !== 'echo' && cliMaintenance(this.#options.dataDir, account.family))
+          return []
+        this.#checkingCli++
+        try {
+          const servers = (await adapters[account.family].mcpServers?.(account, projects).catch(() => null)) ?? []
+          return servers.map((server) => ({ server: takeOver(server), from: AGENT_NAMES[account.family] }))
+        } finally {
+          this.#checkingCli--
+        }
       }),
     )
     const known = store.listMcpServers()
@@ -455,6 +472,7 @@ export class McpServers {
         throw new RequestError('invalid', `This login cannot sign in to ${server.name}`)
       for (const account of logins) {
         if (run.stopped) break
+        if (this.#options.dataDir) ensureCliReady(this.#options.dataDir, account.family)
         const direct = { name: server.name, url: server.url ?? '' }
         const adapter = this.#options.adapters[account.family]
         const current = new AbortController()
@@ -468,7 +486,7 @@ export class McpServers {
             if (!current.signal.aborted) error = short(failed)
           })
         run.current = null
-        const said = await adapter.mcpSignedIn?.(account, [direct]).catch(() => null)
+        const said = await this.#checkSignedIn(account, direct)
         const signIn = signInFrom(said?.[server.name] ?? null)
         this.#noteSignIn(server, account.id, { ...signIn, error: signIn.state === 'signedIn' ? null : error })
       }
@@ -476,6 +494,18 @@ export class McpServers {
       this.#signing.delete(server.id)
     }
     return this.#describe(server)
+  }
+
+  async #checkSignedIn(account: Account, direct: DirectServer) {
+    if (this.#options.dataDir && account.family !== 'echo' && cliMaintenance(this.#options.dataDir, account.family)) {
+      return null
+    }
+    this.#checkingCli++
+    try {
+      return await this.#options.adapters[account.family].mcpSignedIn?.(account, [direct]).catch(() => null)
+    } finally {
+      this.#checkingCli--
+    }
   }
 
   /**
@@ -487,7 +517,7 @@ export class McpServers {
     if (!server) return null
     const account = this.#options.store.getAccount(accountId)
     const direct = { name: server.name, url: server.url ?? '' }
-    const said = await this.#options.adapters[account.family].mcpSignedIn?.(account, [direct]).catch(() => null)
+    const said = await this.#checkSignedIn(account, direct)
     const signedIn = said?.[server.name] ?? null
     if (this.#signInOf(server.id, account.id).state !== 'signingIn')
       this.#noteSignIn(server, account.id, signInFrom(signedIn))
@@ -526,7 +556,7 @@ export class McpServers {
     const direct = { name: server.name, url: server.url ?? '' }
     await Promise.all(
       this.#capable().map(async (account) => {
-        const said = await this.#options.adapters[account.family].mcpSignedIn?.(account, [direct]).catch(() => null)
+        const said = await this.#checkSignedIn(account, direct)
         // A sign-in that is open in the browser now says more than an answer from before it.
         if (this.#signInOf(server.id, account.id).state === 'signingIn') return
         this.#noteSignIn(server, account.id, signInFrom(said?.[server.name] ?? null))
@@ -808,14 +838,15 @@ export class McpServers {
       mkdirSync(folder, { recursive: true, mode: 0o700 })
       const own = server.env.length > 0 ? await this.#options.secrets.readText(secretOf(server.id, 'env')) : null
       const env = Object.fromEntries(
-        Object.entries(cleanEnv({ ...BROWSER_ENV, ...(own ? JSON.parse(own) : {}) })).filter(
+        Object.entries(cleanEnv({ ...browserEnv(server.command), ...(own ? JSON.parse(own) : {}) })).filter(
           (entry): entry is [string, string] => entry[1] !== undefined,
         ),
       )
+      const settings = server.command.some(isChromeDevtools) ? chromeSettings(env) : null
       const [command = '', ...args] = this.#options.guard(
-        withOwnBrowserProfile(
-          withoutBrowserSandbox(server.command),
-          server.command.some(isChromeDevtools) && chromeChosenInSettings(env),
+        withoutBrowserWindow(
+          withOwnBrowserProfile(withoutBrowserSandbox(server.command), chromeChosenIn(settings)),
+          settings !== null && (settings === 'unreadable' || chromeChosenIn(settings) || 'headless' in settings),
         ),
         [folder, ...server.folders],
       )
@@ -1007,6 +1038,18 @@ function short(error: unknown, said = ''): string {
  */
 const BROWSER_ENV = { PLAYWRIGHT_MCP_SANDBOX: 'false' }
 
+/** The flags of Playwright's server for a browser of the user's choice, whose window may be wanted, like to sign in. */
+const CHOSEN_PLAYWRIGHT = /^--(user-data-dir|cdp-endpoint|endpoint|extension|config|headless)(=|$)/
+
+/**
+ * The environment of a server that may start a browser. Playwright's runs without a window, as `withoutBrowserWindow`
+ * says, unless its command chooses its browser; the environment that the user gave the server goes over this.
+ */
+export const browserEnv = (command: string[]): Record<string, string> =>
+  command.some((part) => CHOSEN_PLAYWRIGHT.test(part))
+    ? BROWSER_ENV
+    : { ...BROWSER_ENV, PLAYWRIGHT_MCP_HEADLESS: 'true' }
+
 /**
  * The program of chrome-devtools-mcp: `chrome-devtools-mcp@latest`, a path into its package, its bin file or the shim of
  * npm on Windows (`chrome-devtools-mcp.cmd`), never a wrapper with a similar name.
@@ -1032,19 +1075,18 @@ const CHOSEN_CHROME =
 const CHOSEN_IN_SETTINGS = ['userDataDir', 'browserUrl', 'u', 'wsEndpoint', 'w', 'autoConnect']
 
 /**
- * Whether the file of settings that chrome-devtools-mcp finds by itself, with the environment it runs in, chooses its
- * Chrome, like a profile or a Chrome that runs already, which `--isolated` must not meet: it would not start
- * ("Arguments userDataDir and isolated are mutually exclusive"). Found as chrome-devtools-mcp 1.16 finds it:
+ * The file of settings that chrome-devtools-mcp finds by itself, with the environment it runs in, `null` when there is
+ * none. Found as chrome-devtools-mcp 1.16 finds it:
  * `$PLUGIN_DATA/cd4a.config.json`, else `%LOCALAPPDATA%\Google\cd4a\config.json` on Windows or
  * `$XDG_CONFIG_HOME/cd4a/config.json` elsewhere, else `~/.config/cd4a/config.json`; the first that is there counts. Only
- * those keys are looked at, and nothing of it is kept.
+ * which Chrome it chooses is looked at, and nothing of it is kept.
  */
-export function chromeChosenInSettings(
+export function chromeSettings(
   env: Record<string, string | undefined>,
   platform: NodeJS.Platform = process.platform,
   home: string = platform === 'win32' ? homedir() : env.HOME || homedir(),
-): boolean {
-  if (env.CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY) return false
+): Record<string, unknown> | 'unreadable' | null {
+  if (env.CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY) return null
   const global =
     platform === 'win32' && env.LOCALAPPDATA
       ? join(env.LOCALAPPDATA, 'Google', 'cd4a', 'config.json')
@@ -1062,23 +1104,30 @@ export function chromeChosenInSettings(
     }
   }
   const file = places.find(isFile)
-  if (!file) return false
+  if (!file) return null
   // An agent may write where it lies, like a pipe that takes its place after the look above: what is then no small file,
   // read without waiting, counts as chosen, and the command stays as it is. A link is followed, as chrome-devtools-mcp
   // follows it, like the links that tools for dotfiles make.
   const text = smallFileOf(file)
-  if (text === null) return true
+  if (text === null) return 'unreadable'
   try {
     const settings: unknown = JSON.parse(text.replace(/^\uFEFF/, ''))
-    if (typeof settings !== 'object' || settings === null) return true
-    const chosen = settings as Record<string, unknown>
-    // As chrome-devtools-mcp counts it: every value but none and false, also "" and null.
-    const given = (value: unknown) => value !== undefined && value !== false
-    return 'isolated' in chosen || CHOSEN_IN_SETTINGS.some((key) => given(chosen[key]))
+    return typeof settings === 'object' && settings !== null ? (settings as Record<string, unknown>) : 'unreadable'
   } catch {
     // A file that it cannot read stops it anyway, with its own words; nothing is added to that.
-    return true
+    return 'unreadable'
   }
+}
+
+/**
+ * Whether its settings choose its Chrome, like a profile or a Chrome that runs already, which `--isolated` must not
+ * meet: it would not start ("Arguments userDataDir and isolated are mutually exclusive").
+ */
+export function chromeChosenIn(settings: ReturnType<typeof chromeSettings>): boolean {
+  if (settings === null || settings === 'unreadable') return settings !== null
+  // As chrome-devtools-mcp counts it: every value but none and false, also "" and null.
+  const given = (value: unknown) => value !== undefined && value !== false
+  return 'isolated' in settings || CHOSEN_IN_SETTINGS.some((key) => given(settings[key]))
 }
 
 /** The most that a file of settings may have: one that is larger is not read. */
@@ -1127,4 +1176,23 @@ export function withOwnBrowserProfile(command: string[], chosen = false): string
   if (at === -1 || chosen) return command
   if (command.slice(at + 1).some((part) => CHOSEN_CHROME.test(part))) return command
   return [...command, '--isolated']
+}
+
+/** What else says whether its Chrome has a window. */
+const CHOSEN_WINDOW = /^--(no-)?headless(=|$)/i
+
+/**
+ * chrome-devtools-mcp opens its Chrome as a window over whatever the user does, as the owner saw on 2026-12-17: one that
+ * the hub starts for an agent runs without a window, since the user watches an agent in the browser of Vecdo's panel.
+ * Not when the user chose which Chrome it uses, in its command or its file of settings (`chosen`), like a profile to
+ * sign in to or a Chrome that runs already, nor when the command says it itself: `--no-headless` brings the window back.
+ */
+export function withoutBrowserWindow(command: string[], chosen = false): string[] {
+  const at = command.findIndex(isChromeDevtools)
+  if (at === -1 || chosen) return command
+  const own = command.slice(at + 1)
+  // `--isolated` alone, of the user or of `withOwnBrowserProfile`, is a Chrome for this server, with nothing in it.
+  if (own.some((part) => CHOSEN_WINDOW.test(part) || (CHOSEN_CHROME.test(part) && !/^--isolated$/i.test(part))))
+    return command
+  return [...command, '--headless']
 }

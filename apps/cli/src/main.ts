@@ -17,6 +17,7 @@ import {
   newTaskModel,
   PERMISSION,
   type Workspace,
+  weekResetsAt,
 } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
 import { editText } from './edit.ts'
@@ -73,6 +74,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo accounts key <account>            replace the key
   vecdo accounts login <account>          sign in again
   vecdo accounts rename <account> "New"   give it another name
+  vecdo accounts pause <account> [week|date]  use it no more: now, when its week starts again, or from 2026-12-23
+  vecdo accounts resume <account>         use a paused account again
   vecdo accounts separate <account>       give the first login of your CLI a folder of its own (sign in once more)
   vecdo accounts remove <account>         remove it from Vecdo. Old chats keep its name, its login folder stays
   vecdo auto-switch on                    at a limit, go on with the account that has the most left
@@ -134,6 +137,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo nonstop                           what goes on while you are away: after a limit, after a restart, and awake
   vecdo nonstop reset off                 a task that a limit stopped waits for you. On: it goes on when the limit resets
   vecdo nonstop restart off               a task that a shutdown cut off waits for you. On: it goes on when Vecdo runs again
+  vecdo nonstop tell off                  a chat is not told about the tasks it split off. On: Vecdo wakes it when one finishes, asks or fails
   vecdo nonstop awake off                 the computer may sleep while agents work or wait. On: it stays awake
   vecdo nonstop login on                  Vecdo starts when you log in, and again after a crash. Off: when you use it
   vecdo automations                       the tasks that Vecdo starts by itself at the times you set. Made in the app
@@ -281,6 +285,27 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       if (!name) throw new Error(`Say the new name: vecdo accounts rename ${label} "New name"`)
       const renamed = await client.request('account.rename', { id, label: name })
       return console.log(`${label} is called ${renamed.label} now.`)
+    }
+    if (action === 'pause') {
+      const account = await pick()
+      const week = weekResetsAt(await client.request('account.check', { id: account.id }).catch(() => account))
+      const when = rest[1] ?? 'now'
+      const from = when === 'now' ? Date.now() : when === 'week' ? week : new Date(`${when}T00:00`).getTime()
+      if (from === null)
+        throw new Error(`${account.label} has not said when its week starts again. Say a date instead.`)
+      if (Number.isNaN(from))
+        throw new Error('Say when: now, week (when its week starts again) or a date like 2026-12-23')
+      await client.request('account.pause', { id: account.id, pause: { from, until: null } })
+      return console.log(
+        from > Date.now()
+          ? `${account.label} pauses on ${new Date(from).toLocaleString('en-GB')}. Until then it is used as before.`
+          : `${account.label} is paused. What works on it finishes, and nothing new starts on it.`,
+      )
+    }
+    if (action === 'resume') {
+      const { id, label } = await pick()
+      await client.request('account.pause', { id, pause: null })
+      return console.log(`${label} is used again.`)
     }
     if (action === 'separate') {
       const { id, label } = await pick()
@@ -503,10 +528,12 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   },
 
   async nonstop(client, [what, value]) {
-    const keys = { reset: 'goOnAtReset', restart: 'goOnAfterRestart', awake: 'keepAwake' } as const
+    const keys = { reset: 'goOnAtReset', restart: 'goOnAfterRestart', awake: 'keepAwake', tell: 'wakeLeads' } as const
     if (what) {
       if (!(Object.hasOwn(keys, what) || what === 'login') || (value !== 'on' && value !== 'off'))
-        throw new Error('Say "vecdo nonstop reset off", "restart off", "awake off" or "login on", or the other.')
+        throw new Error(
+          'Say "vecdo nonstop reset off", "restart off", "awake off", "tell off" or "login on", or the other.',
+        )
       if (what === 'login') await client.request('service.set', { on: value === 'on' })
       else await client.request('settings.set', { [keys[what as keyof typeof keys]]: value === 'on' })
     }

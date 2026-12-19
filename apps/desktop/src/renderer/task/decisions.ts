@@ -1,4 +1,5 @@
-import { type Decision, PERMISSION } from '@vecdo/protocol'
+import { type Decision, PERMISSION, withNote } from '@vecdo/protocol'
+import type { DeciderAdviceInfo } from '../decider/plan.ts'
 import { onMac, thisComputer } from '../where.ts'
 import { withoutFolder } from './transcript.ts'
 
@@ -49,9 +50,32 @@ export function firstLineOf(command: string): string {
   return first.length > 120 ? `${first.slice(0, 119)}…` : first
 }
 
-/** What the own answer of a card asks for. */
+/**
+ * What is sent for a question with choices: what was picked, the words of the user, or both, the words then as a note
+ * after the picks, so that the agent still reads which choice it is. `null` when there is nothing to send.
+ */
+export function answerOf(picked: readonly string[], words: string): string | null {
+  const picks = picked.join(', ')
+  const note = words.trim()
+  if (!picks || !note) return picks || note || null
+  return withNote(picks, note)
+}
+
+/** What the foot of a question with choices says: what Send will send, and that nothing went yet. */
+export function pickedNote(decision: Pick<Decision, 'multiple'>, picked: readonly string[], words: string): string {
+  const note = words.trim() !== ''
+  if (picked.length === 0)
+    return note
+      ? 'Your own words. Not sent yet.'
+      : `Pick ${decision.multiple ? 'one or more' : 'one'}, then Send. Nothing goes before that.`
+  const what = picked.length === 1 ? `“${picked[0]}”` : `${picked.length} picked`
+  return `${what}${note ? ' with your note' : ''}. Not sent yet.`
+}
+
+/** What the own answer of a card asks for. With choices, the words can also go with the one picked. */
 export function ownAnswerHint(decision: Decision): string {
-  if (decision.category === 'question') return 'Or write your own answer…'
+  if (decision.category === 'question')
+    return decision.options.length > 0 ? 'Add a note, or write your own answer…' : 'Write your answer…'
   if (decision.category === 'spend') return 'Or write another amount…'
   return 'Or tell it what to do instead…'
 }
@@ -87,4 +111,35 @@ export function lookOf(decision: Decision): 'question' | 'spend' | 'signIn' | 's
   // A sign-in in the browser, like to Figma, which only the user can do: its button opens the browser.
   if (decision.category === 'signIn') return 'signIn'
   return decision.options.some((option) => option.label === PERMISSION.always) ? 'scoped' : 'once'
+}
+
+/** Normalizes an option label for Decider recommendation matching (strips "(Recommended)", spaces, case). */
+const normalizeOptionLabel = (label: string) =>
+  label
+    .replace(/\(recommended\)/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+
+/**
+ * Finds the exact option labels in `decision.options` that match the Decider's advised answer or leaning options.
+ */
+export function deciderOptions(
+  decision: Pick<Decision, 'options' | 'multiple'>,
+  advice: DeciderAdviceInfo | null,
+): Set<string> {
+  if (advice?.status !== 'advised' || decision.options.length === 0) return new Set()
+  const candidates =
+    advice.leaningOptions && advice.leaningOptions.length > 0
+      ? advice.leaningOptions
+      : advice.answer
+        ? decision.multiple
+          ? advice.answer.split(',')
+          : [advice.answer]
+        : []
+  const wanted = new Set(candidates.map(normalizeOptionLabel).filter(Boolean))
+  if (wanted.size === 0) return new Set()
+  return new Set(
+    decision.options.filter(({ label }) => wanted.has(normalizeOptionLabel(label))).map(({ label }) => label),
+  )
 }

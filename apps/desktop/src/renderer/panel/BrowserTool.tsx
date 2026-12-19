@@ -1,15 +1,19 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { addressOf, type Bounds, type BrowserState, COVERS, overlaps, shownAddress } from '../../shared/browser.ts'
 import iconBack from '../assets/icon-arrow-left.svg'
 import iconForward from '../assets/icon-arrow-right.svg'
+import iconBrowser from '../assets/icon-browser-14.svg'
 import iconMore from '../assets/icon-more.svg'
+import iconPlus from '../assets/icon-plus-14.svg'
 import iconReload from '../assets/icon-reload.svg'
 import iconStop from '../assets/icon-stop.svg'
 import { bridge } from '../engine.ts'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Menu } from '../parts/Menu.tsx'
 import { Button, Icon } from '../parts/parts.tsx'
+import { ViewTab } from '../parts/ViewTab.tsx'
 import styles from './BrowserTool.module.css'
+import type { Browsed } from './browsed.ts'
 import { answerImportOffer, keepAddress, lastAddress, offersImport } from './browser.ts'
 import { ImportDialog, ImportedDialog } from './ImportDialog.tsx'
 
@@ -44,7 +48,82 @@ function inside(box: Bounds, room: Bounds): Bounds {
  * and sign-ins, kept when Vecdo quits. The page is drawn by the app over the window, so a picture of it stands in while a
  * menu or a dialog of the window covers it.
  */
-export function BrowserTool({ tab }: { tab: string }) {
+export function BrowserTool({ task, pages, unread }: { task: string; pages: Browsed; unread: boolean }) {
+  const { extra, selected } = useSyncExternalStore(pages.subscribe, () => pages.pages(task))
+  const active = selected ?? task
+  const [labels, setLabels] = useState<Record<string, string>>({})
+  const strip = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const browser = bridge?.browser
+    if (!browser) return
+    let gone = false
+    const ids = [task, ...extra]
+    const update = (id: string, state: BrowserState) => {
+      if (gone || !ids.includes(id)) return
+      const label = state.title || shownAddress(state.url)
+      setLabels((now) => (now[id] === label ? now : { ...now, [id]: label }))
+    }
+    const stop = browser.onState(update)
+    for (const id of ids)
+      void browser.state(id).then((state) => {
+        if (state) update(id, state)
+      })
+    return () => {
+      gone = true
+      stop()
+    }
+  }, [task, extra])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: bring the newly selected page into view
+  useEffect(() => {
+    strip.current
+      ?.querySelector('[aria-selected="true"]')
+      ?.closest('[data-tab]')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [active])
+
+  return (
+    <>
+      <div className={styles.tabs}>
+        <div className={styles.strip} ref={strip} role="tablist" aria-label="Browser tabs">
+          {[task, ...extra].map((id) => (
+            <ViewTab
+              key={id}
+              icon={iconBrowser}
+              scrolls
+              selected={active === id}
+              name={labels[id] || (id === task ? 'Task browser' : 'New tab')}
+              title={id === task ? 'The page shared with the agent' : labels[id] || 'New tab'}
+              {...(id === task && unread ? { dot: 'The agent used this page' } : {})}
+              onSelect={() => pages.select(task, id)}
+              {...(id === task
+                ? {}
+                : {
+                    onClose: () => {
+                      pages.close(task, id)
+                      bridge?.browser.close(id)
+                      setLabels(({ [id]: _closed, ...rest }) => rest)
+                    },
+                  })}
+            />
+          ))}
+        </div>
+        <button
+          type="button"
+          className={styles.button}
+          aria-label="New browser tab"
+          title="New browser tab"
+          onClick={() => pages.add(task)}
+        >
+          <Icon src={iconPlus} size={14} />
+        </button>
+      </div>
+      <BrowserPage key={active} tab={active} primary={active === task} />
+    </>
+  )
+}
+
+function BrowserPage({ tab, primary }: { tab: string; primary: boolean }) {
   const browser = bridge?.browser ?? null
   const [state, setState] = useState<BrowserState | null>(null)
   /** What the user types into the address field, `null` while they do not. */
@@ -72,20 +151,20 @@ export function BrowserTool({ tab }: { tab: string }) {
     browser.state(tab).then((known) => {
       if (gone) return
       if (known) return setState(known)
-      const last = lastAddress(tab)
+      const last = primary ? lastAddress(tab) : null
       if (last) browser.go(tab, last)
       else address.current?.focus()
     })
     const stop = browser.onState((which, next) => {
       if (which !== tab) return
       setState(next)
-      keepAddress(tab, next.url)
+      if (primary) keepAddress(tab, next.url)
     })
     return () => {
       gone = true
       stop()
     }
-  }, [browser, tab])
+  }, [browser, tab, primary])
 
   // The offer to bring in sign-ins, while none came in yet and the user has not said Not now.
   useEffect(() => {

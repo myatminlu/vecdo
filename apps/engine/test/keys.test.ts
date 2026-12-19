@@ -106,6 +106,7 @@ test('a key is only in the keychain, and the agent gets a command that reads it'
     includeCoAuthoredBy: false,
     permissions: { ask: ['Bash', 'PowerShell', 'Read', 'Grep', 'Glob', 'NotebookRead'] },
     apiKeyHelper: `echo ${GOOD}`,
+    showThinkingSummaries: true,
   })
   expect(words[words.indexOf('--max-budget-usd') + 1]).toBe('20')
   expect((await say(account.id, 'environment')).text).not.toContain('ANTHROPIC')

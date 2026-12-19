@@ -9,13 +9,6 @@ import { sharedLogins } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** Where "Later" is kept: the dialog comes again after a while. */
-const LATER_KEY = 'vecdo.keepAccounts.later'
-const LATER_MS = 3 * 24 * 60 * 60_000
-
-/** Whether the dialog may show now, after the user said "Later". */
-export const keepAccountsDue = (now = Date.now()) => now - Number(localStorage.getItem(LATER_KEY) ?? 0) > LATER_MS
-
 /**
  * Accounts of Vecdo that share the folder of the terminal's CLI change whenever the terminal signs in with another
  * login. Vecdo gives each a folder of its own, one after the other, so that they stay as they are whatever the terminal
@@ -98,15 +91,8 @@ export function KeepAccounts({
         <div className={dialog.buttons}>
           <span className={dialog.note} />
           {left.length > 0 && (
-            <Button
-              look="secondary"
-              disabled={busy !== null}
-              onClick={() => {
-                localStorage.setItem(LATER_KEY, String(Date.now()))
-                onClose()
-              }}
-            >
-              Later
+            <Button look="secondary" disabled={busy !== null} onClick={onClose}>
+              Cancel
             </Button>
           )}
           {left.length === 0 ? (

@@ -343,10 +343,11 @@ test('files come with a message: kept outside the project, named in it, and show
   const said = textOf(events)
   expect(said).toMatch(/^Look at these\n\nThe user attached these files, which are kept outside the project\./)
   expect(said).toMatch(/- screen shot\.png: \S+[\\/]attachments[\\/][\w-]+[\\/]screen shot\.png/)
-  expect(await client.request('attachment.read', { id: picture.id })).toEqual({
+  expect(await client.request('attachment.read', { id: picture.id })).toMatchObject({
     name: 'screen shot.png',
     mediaType: 'image/png',
     data: PIXEL,
+    path: expect.stringMatching(/screen shot\.png$/),
   })
   const tooLarge = { ...notes, id: randomUUID(), data: Buffer.alloc(11 * 1024 * 1024).toString('base64') }
   await expect(

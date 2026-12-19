@@ -1,6 +1,8 @@
 import type { Account, Chat, Family, LimitWindow, McpLogin, McpServer } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
+  checkedText,
+  dayStart,
   groupsOf,
   isLow,
   lineOf,
@@ -170,4 +172,41 @@ test('a new login is offered the sign-in to servers like Figma, unless its CLI c
   expect(signInsToOffer(servers, 'old')).toEqual([])
   // An API key is not a login of a server at all.
   expect(signInsToOffer(servers, 'key')).toEqual([])
+})
+
+/** A login whose CLI last said its limits this many minutes ago, `null` when it never did. */
+const said = (limits: LimitWindow[], minutes: number | null) => {
+  const account = login('Saya', 'claude', limits, { checkedAt: now })
+  if (account.info) account.info.limitsAt = minutes === null ? null : now - minutes * MINUTE
+  return account
+}
+
+test('what nobody knows is never 100%: the line says what it was and when', () => {
+  expect(lineOf(said([], null), [], now)).toMatchObject({
+    left: 'Not sure',
+    resets: 'Not checked yet',
+    bars: 0,
+    unsure: true,
+  })
+  // Two hours without the internet.
+  expect(lineOf(said([week(66)], 120), [], now)).toMatchObject({ left: 'Not sure', resets: '34% 2h ago', week: '34%' })
+  // It has reset a minute ago, and nobody has asked since.
+  const passed = said([session(66, -1), week(20)], 5)
+  expect(lineOf(passed, [], now)).toMatchObject({ left: 'Not sure', resets: '34% 5m ago', week: '80%' })
+  expect(lineOf(said([week(66)], 5), [], now).unsure).toBeUndefined()
+  expect(checkedText([said([week(66)], 0)], now)).toBe('Checked just now')
+  expect(checkedText([said([week(66)], 0), said([], null)], now)).toBe('Saya could not be checked')
+  expect(checkedText([said([week(66)], 3)], now)).toBe('Saya could not be checked')
+  expect(checkedText([], now)).toBe('')
+})
+
+test('a line says that its account is paused, or from when', () => {
+  const account = said([week(66)], 1)
+  expect(lineOf({ ...account, pause: { from: now - 1, until: null } }, [], now)).toMatchObject({ paused: '' })
+  const later = lineOf({ ...account, pause: { from: new Date(2026, 11, 23).getTime(), until: null } }, [], now)
+  expect(later.paused).toBeUndefined()
+  expect(planAndEmail(later)).toBe('Pauses Dec 23 · Max plan')
+  expect(dayStart('2026-12-23', now)).toBe(new Date(2026, 11, 23).getTime())
+  expect(dayStart('2026-12-06', now)).toBeNull()
+  expect(dayStart('', now)).toBeNull()
 })

@@ -104,13 +104,12 @@ export function UsagePage({ state }: { state: EngineState }) {
 
   const logins = data.accounts.filter((account) => account.kind === 'login')
   const keys = data.accounts.filter((account) => account.kind === 'key')
-  const checkedAt = Math.max(0, ...logins.map((account) => account.checkedAt ?? 0))
+  // Of the last answer with limits: a check without the internet says none.
+  const checkedAt = Math.max(0, ...logins.map(({ info, checkedAt }) => info?.limitsAt ?? checkedAt ?? 0))
   const checkAgain = () => {
     setChecking(true)
     setProblem(null)
-    Promise.all(logins.map(({ id }) => client.request('account.check', { id }).catch(() => null))).finally(() =>
-      setChecking(false),
-    )
+    void state.checkLogins().finally(() => setChecking(false))
   }
   const choose = (next: Period) => {
     setPeriod(next)
@@ -769,16 +768,17 @@ function Meter({ left, low }: { left: number; low: boolean }) {
 }
 
 /** One limit of a login: its name and what is left, the meter, and when it resets or runs out. */
-function Limit({ window }: { window: LimitWindow }) {
-  const row = limitRow(window)
+function Limit({ window, at }: { window: LimitWindow; at: number | null }) {
+  const row = limitRow(window, Date.now(), at)
+  const unsure = row.word === ''
   return (
     <span className={own.limit}>
       <span className={own.limitTop}>
         <span className={own.cut}>{row.name}</span>
         <b className={row.low ? own.limitLow : own.limitLeft}>{row.left}</b>
-        <span>left</span>
+        {!unsure && <span>left</span>}
       </span>
-      <Meter left={Math.max(0, 100 - window.usedPercent)} low={row.low} />
+      <Meter left={unsure ? 0 : Math.max(0, 100 - window.usedPercent)} low={row.low} />
       <span className={row.low ? own.limitWhenLow : own.limitWhen}>
         {row.low ? row.happens : row.when || row.happens}
       </span>
@@ -813,9 +813,17 @@ function LoginRow({
           ) : !account.info.signedIn ? (
             <span className={own.quiet}>Not signed in</span>
           ) : windows.length === 0 ? (
-            <span className={own.quiet}>The CLI has not said its limits yet.</span>
+            <span className={own.quiet}>
+              {account.info.limitsAt === null ? 'Its limits could not be read yet.' : 'It has no limits.'}
+            </span>
           ) : (
-            windows.map((window) => <Limit key={`${window.period}:${window.model ?? ''}`} window={window} />)
+            windows.map((window) => (
+              <Limit
+                key={`${window.period}:${window.model ?? ''}`}
+                window={window}
+                at={account.info?.limitsAt ?? null}
+              />
+            ))
           )}
         </span>
         <span className={open ? own.unfolded : own.folded}>

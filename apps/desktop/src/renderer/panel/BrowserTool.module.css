@@ -176,3 +176,23 @@
   margin: 0;
   padding: 8px;
 }
+
+.tabs,
+.strip {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+}
+
+.strip {
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+
+.strip > [data-tab] {
+  max-width: min(200px, 100%);
+}

@@ -172,9 +172,16 @@ test('a sign-in answers its thing by its place while another thing shows, and no
   // The second thing still shows, without an answer; nothing went.
   expect(view.text()).toContain(PRICE)
   expect(view.sent).toEqual([])
+  // Picking the last answer only picks it: nothing goes before Send, so a click by mistake can still be changed.
   click(button(view.container, 'Total ပဲ'))
   await settle()
-  expect(view.sent).toEqual([`${FIGMA} — Signed in to Figma\n${PRICE} — Total ပဲ`])
+  expect(view.sent).toEqual([])
+  expect(view.text()).toContain('Not sent yet.')
+  click(button(view.container, 'Change'))
+  click(button(view.container, 'Unit price × qty'))
+  click(button(view.container, 'Send the answers'))
+  await settle()
+  expect(view.sent).toEqual([`${FIGMA} — Signed in to Figma\n${PRICE} — Unit price × qty`])
 })
 
 test('a sign-in that ends while the user changes another answer sends nothing; the changed answer goes with it', async () => {
@@ -479,4 +486,37 @@ test('words written to change an answer, while the user writes elsewhere: the ca
   click(button(second, 'Change'))
   expect(field(second).value).toBe('မဝယ်ပါနဲ့၊ ခဏ')
   dom.document.body.removeChild(composer)
+})
+
+test('answers picked and not sent before another message stay, named, with their own Send and Discard', async () => {
+  const sent: string[] = []
+  const props = (id: string, open: boolean): Props => ({
+    ...{ id, left: deciderCard('Buy GitHub Pro?'), text: '', open, answered: null, source: 'agent' },
+    ...{ replyId: open ? null : crypto.randomUUID() },
+    onAnswers: async (words: string) => void sent.push(words),
+  })
+  const id = `unsent:${crypto.randomUUID()}`
+  store.keep(id, { answers: ['No'] })
+  const view = mount(card(props(id, true)))
+  view.render(card(props(id, false)))
+  expect(view.text()).toContain('Your answer was not sent')
+  expect(view.text()).toContain('No')
+  expect(sent).toEqual([])
+  click(button(view.container, 'Send the answer'))
+  await settle()
+  expect(sent).toEqual(['Buy GitHub Pro? — No'])
+  expect(view.text()).not.toContain('was not sent')
+
+  const other = `discarded:${crypto.randomUUID()}`
+  store.keep(other, { answers: ['No'] })
+  const second = mount(card(props(other, false)))
+  click(button(second.container, 'Discard'))
+  expect(second.text().trim()).toBe('')
+  expect(sent).toHaveLength(1)
+  // Only begun: as before, the points stay in the report of the agent.
+  expect(
+    mount(card(props(`open:${crypto.randomUUID()}`, false)))
+      .text()
+      .trim(),
+  ).toBe('')
 })

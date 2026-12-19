@@ -1,6 +1,7 @@
 import type {
   About,
   AccountInfo,
+  Attachment,
   AutomationTrigger,
   Check,
   CiCommand,
@@ -13,8 +14,12 @@ import type {
   FailureReason,
   FoundChat,
   News,
+  Pause,
+  Preference,
   Schedule,
+  SharedFolder,
   TaskRepository,
+  TextChip,
   TrashItem,
   TurnEvent,
 } from '@vecdo/protocol'
@@ -71,6 +76,8 @@ export const accounts = sqliteTable('account', {
   /** Who the account is, see `Account.email`. */
   email: text(),
   checkedAt: integer('checked_at'),
+  /** When the user pauses it, see `Account.pause`. */
+  pause: text({ mode: 'json' }).$type<Pause>(),
   /** Turns, costs and decisions keep referring to a removed account. */
   removedAt: integer('removed_at'),
 })
@@ -526,4 +533,86 @@ export const automationRuns = sqliteTable(
     uniqueIndex('automation_run_due').on(t.automationId, t.dueAt),
     index('automation_run_automation').on(t.automationId, t.createdAt),
   ],
+)
+
+/** What agents look at again later, once, in the chat where they planned it. */
+export const followUps = sqliteTable(
+  'follow_up',
+  {
+    id: text().primaryKey(),
+    chatId: text('chat_id')
+      .notNull()
+      .references(() => chats.id),
+    title: text().notNull(),
+    prompt: text().notNull(),
+    dueAt: integer('due_at').notNull(),
+    onlyReads: integer('only_reads', { mode: 'boolean' }).notNull(),
+    status: text({ enum: ['waiting', 'started', 'cancelled', 'failed'] }).notNull(),
+    reason: text(),
+    /** Made before the turn, so that one that an end of the engine cut off does not start twice. */
+    turnId: text('turn_id').notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [index('follow_up_chat').on(t.chatId), index('follow_up_due').on(t.status, t.dueAt)],
+)
+
+/** What the user keeps for later: words with files and folders, like a message that is not sent yet. */
+export const ideas = sqliteTable('idea', {
+  id: text().primaryKey(),
+  text: text().notNull(),
+  chips: text({ mode: 'json' }).$type<TextChip[]>().notNull(),
+  attachments: text({ mode: 'json' }).$type<Attachment[]>().notNull(),
+  folders: text({ mode: 'json' }).$type<SharedFolder[]>().notNull(),
+  projectId: text('project_id'),
+  createdAt: integer('created_at').notNull(),
+  changedAt: integer('changed_at').notNull(),
+  usedAt: integer('used_at'),
+})
+
+/** How the user likes to work, as agents noticed or the user wrote. */
+export const preferences = sqliteTable('preference', {
+  id: text().primaryKey(),
+  text: text().notNull(),
+  status: text({ enum: ['noticed', 'active', 'removed'] }).notNull(),
+  seen: text({ mode: 'json' }).$type<Preference['seen']>().notNull(),
+  byUser: integer('by_user', { mode: 'boolean' }).notNull(),
+  createdAt: integer('created_at').notNull(),
+  changedAt: integer('changed_at').notNull(),
+})
+
+/** What a row of the wake queue is about: the chat it happened in, its turn, and the question when it is one. */
+export interface WakeAbout {
+  chatId: string
+  turnId: string
+  decisionId?: string
+}
+
+/**
+ * The wake queue: what happened that a chat is told about, like a task that it started and that finished, asks or
+ * failed. A row is stored before anything is sent, so nothing is lost when the engine ends, and the chat is woken once
+ * for all that wait (`wakes.ts`). `id`: what happened, the same each time it is heard, so that it is stored once. `kind`
+ * is open text and `about` what it is about, so that more kinds can be told without another table: what is said of each
+ * is read from the database again when the chat is woken. `held`: the chat was woken too often in an hour, so it waits
+ * until the user writes there. `turnId`: the turn that told it, made before the turn, so that an end of the engine in
+ * between does not tell it twice.
+ */
+export const wakes = sqliteTable(
+  'wake',
+  {
+    id: text().primaryKey(),
+    chatId: text('chat_id')
+      .notNull()
+      .references(() => chats.id),
+    kind: text().notNull(),
+    about: text({ mode: 'json' }).$type<WakeAbout>().notNull(),
+    status: text({ enum: ['waiting', 'held', 'sent', 'dropped'] }).notNull(),
+    /** Why it was dropped or is held. */
+    reason: text(),
+    dueAt: integer('due_at').notNull(),
+    turnId: text('turn_id'),
+    createdAt: integer('created_at').notNull(),
+    /** When it was sent or dropped. */
+    endedAt: integer('ended_at'),
+  },
+  (t) => [index('wake_chat').on(t.chatId, t.status), index('wake_turn').on(t.turnId)],
 )

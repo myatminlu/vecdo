@@ -52,6 +52,8 @@ const engine = await startEngine(dataDir, adapters, {
   defaultLogins: true,
   titles: true,
   importTools: true,
+  watchLimits: true,
+  maintainClis: true,
   service,
   // engine.quit ends it like SIGTERM, which Windows does not have.
   quit: () => void stop(),

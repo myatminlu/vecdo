@@ -1,11 +1,30 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
+import { RequestError, type Result } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { startEngine } from '../src/engine.ts'
 import { findGit, type Installing, install } from '../src/install.ts'
+import {
+  DECIDER_INSTRUCTIONS,
+  DECIDER_NEXT_INSTRUCTIONS,
+  REVIEW_INSTRUCTIONS,
+  TITLE_INSTRUCTIONS,
+} from '../src/instructions.ts'
 import type { Adapters } from '../src/runner.ts'
-import { temporaryFolder } from './helpers.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  memorySecrets,
+  newChat,
+  temporaryFolder,
+  temporaryRepository,
+} from './helpers.ts'
 
 /** The scripts of the makers, as the adapters give them on Windows. */
 const SCRIPTS = {
@@ -66,12 +85,12 @@ async function installing(pages: Record<string, Page>, more: Partial<Installing>
   const adapters = Object.fromEntries(
     Object.entries(SCRIPTS).map(([family, found]) => [family, { installScript: () => found }]),
   ) as unknown as Adapters
-  const shell = (file: string) => {
+  const scriptCommand = (file: string) => {
     const text = readFileSync(file, 'utf8')
     ran.push({ file, text })
     return [process.execPath, '-e', text]
   }
-  const options: Installing = { adapters, dataDir, shell, get, ...more }
+  const options: Installing = { adapters, dataDir, scriptCommand, get, ...more }
   return { options, asked, ran, scripts: join(dataDir, 'installers') }
 }
 
@@ -79,6 +98,8 @@ async function installing(pages: Record<string, Page>, more: Partial<Installing>
 const yourself = (name: string, address: string) =>
   `You can install ${name} yourself: run  irm ${address} | iex  in PowerShell.`
 const ANTIVIRUS = 'The antivirus of this computer may have stopped it.'
+/** Windows CI runners under heavy load can need several seconds for git/worktree setup and spawned Node helpers. */
+const WAIT = { timeout: 20_000, interval: 25 } as const
 
 test("a CLI is installed with its maker's script, which Vecdo gets itself and runs as a file, once when asked twice", async () => {
   const runs = join(temporaryFolder(), 'runs')
@@ -140,7 +161,13 @@ test('(d) where a policy of Windows lets PowerShell run no script, despite Bypas
   for (const refusal of refusals) {
     const { options } = await installing(
       { [SCRIPTS.claude.address]: script("console.log('never runs')") },
-      { shell: (file) => [process.execPath, '-e', `console.error(${JSON.stringify(refusal(file))}); process.exit(1)`] },
+      {
+        scriptCommand: (file) => [
+          process.execPath,
+          '-e',
+          `console.error(${JSON.stringify(refusal(file))}); process.exit(1)`,
+        ],
+      },
     )
     const result = await install({ what: 'claude' }, options)
     expect(result).toMatchObject({
@@ -252,6 +279,119 @@ test('where its maker has no installer that runs by itself, its own page says ho
   await expect(install({ what: 'antigravity' }, options)).rejects.toThrow(/cannot install antigravity/)
 })
 
+test('a native shell installer uses the maker’s allowed redirect and a .sh file', async () => {
+  const address = 'https://chatgpt.com/codex/install.sh'
+  const destination = 'https://releases.openai.com/codex/install.sh'
+  const { options, asked, ran } = await installing({
+    [address]: movedTo(destination),
+    [destination]: script('console.log("Installed");'),
+  })
+  options.adapters.codex.installScript = () => ({
+    address,
+    hosts: ['chatgpt.com', 'releases.openai.com'],
+    interpreter: 'sh',
+  })
+  expect(await install({ what: 'codex' }, options)).toEqual({ ok: true, output: 'Installed' })
+  expect(asked).toEqual([address, destination])
+  expect(ran[0]?.file).toMatch(/codex-.*\.sh$/)
+})
+
+test('updating reuses the native updater, while an external binary is left to its installer', async () => {
+  const { options, asked } = await installing({})
+  const program = join(options.dataDir, 'claude')
+  options.adapters.claude.detect = async () => ({ path: program, version: '1.0.0' })
+  options.adapters.claude.canUpdateCli = (path) => path === program
+  options.adapters.claude.updateCli = () => [process.execPath, '-e', 'console.log("Updated")']
+  expect(await install({ what: 'claude', update: true }, options)).toEqual({ ok: true, output: 'Updated' })
+  options.adapters.claude.canUpdateCli = () => false
+  await expect(install({ what: 'claude', update: true }, options)).rejects.toThrow('package manager')
+  expect(asked).toEqual([])
+})
+
+test('the idle updater honors the setting and publishes the models from the updated CLI', async () => {
+  const folder = temporaryFolder()
+  const marker = join(folder, 'updated')
+  const updating = join(folder, 'updating')
+  const finishUpdate = join(folder, 'finish-update')
+  const refreshing = Promise.withResolvers<void>()
+  const finishRefresh = Promise.withResolvers<void>()
+  const echo = echoAdapter()
+  const codex = {
+    ...echo,
+    installScript: () => SCRIPTS.codex,
+    detect: async () => ({ path: join(folder, 'codex'), version: existsSync(marker) ? '2.0.0' : '1.0.0' }),
+    canUpdateCli: () => true,
+    updateCli: () => [
+      process.execPath,
+      '-e',
+      `const fs = require('node:fs')
+      const [updating, finishUpdate, updated] = process.argv.slice(1)
+      fs.writeFileSync(updating, '')
+      const timer = setInterval(() => {
+        if (!fs.existsSync(finishUpdate)) return
+        fs.writeFileSync(updated, '')
+        clearInterval(timer)
+      }, 10)`,
+      updating,
+      finishUpdate,
+      marker,
+    ],
+    check: async () => {
+      if (existsSync(marker)) {
+        refreshing.resolve()
+        await finishRefresh.promise
+      }
+      return {
+        signedIn: true,
+        email: null,
+        plan: 'Free',
+        limits: [],
+        models: [
+          {
+            id: existsSync(marker) ? 'new-model' : 'old-model',
+            name: 'Test model',
+            isDefault: true,
+            defaultEffort: null,
+            efforts: [],
+          },
+        ],
+      }
+    },
+  } satisfies Adapters['codex']
+  const engine = await startEngine(
+    join(folder, 'engine'),
+    { echo, claude: echo, antigravity: echo, codex },
+    { secrets: memorySecrets(), maintainClis: { idleCheckMs: 20 } },
+  )
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  await client.request('settings.set', { cliAutoUpdate: false })
+  const id = await addAccount(client, 'codex')
+  const { chat } = await newChat(client)
+  const turn = { id: crypto.randomUUID(), chatId: chat.id, accountId: id, text: 'Hello', model: 'new-model' }
+  await client.request('account.check', { id })
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  expect(existsSync(marker)).toBe(false)
+  try {
+    await client.request('settings.set', { cliAutoUpdate: true })
+    await vi.waitFor(() => expect(existsSync(updating)).toBe(true), WAIT)
+    await expect(client.request('turn.start', turn)).rejects.toThrow('Vecdo is updating Codex')
+    writeFileSync(finishUpdate, '')
+    await refreshing.promise
+    await expect(client.request('turn.start', turn)).rejects.toThrow('Vecdo is updating Codex')
+  } finally {
+    writeFileSync(finishUpdate, '')
+    finishRefresh.resolve()
+  }
+  await vi.waitFor(async () => {
+    const [account] = await client.request('account.list', {})
+    expect(account?.info?.models[0]?.id).toBe('new-model')
+  }, WAIT)
+  const programs = await client.request('agent.list', { programsOnly: true })
+  expect(programs.find((program) => program.family === 'codex')).toMatchObject({ version: '2.0.0', updateable: true })
+  await vi.waitFor(async () => expect(await client.request('turn.start', turn)).toMatchObject({ id: turn.id }), WAIT)
+})
+
 test.runIf(process.platform === 'win32')(
   'on Windows the script runs as a file in Windows PowerShell, not as a command made of its text',
   async () => {
@@ -272,7 +412,7 @@ test.runIf(process.platform === 'win32')(
       ),
       [SCRIPTS.codex.address]: script("Write-Error 'Checksum verification failed'\nexit 3\n"),
     })
-    const { shell: _, ...windows } = options
+    const { scriptCommand: _, ...windows } = options
     const done = await install({ what: 'claude' }, windows)
     expect(done.ok).toBe(true)
     const line = done.output.toLowerCase()
@@ -299,4 +439,582 @@ test.skipIf(process.platform === 'win32')(
 
 test('git is found where it is', () => {
   expect(findGit().path).toMatch(/git(\.exe)?$/i)
+})
+
+test('CLI updates wait for active checks, separations, titling, Decider runs and reviews, and those respect cliMaintenance', async () => {
+  const folder = temporaryFolder()
+  const program = join(folder, 'codex')
+  const updating = join(folder, 'updating')
+  const finishUpdate = join(folder, 'finish-update')
+  const checkStarted = Promise.withResolvers<void>()
+  const releaseCheck = Promise.withResolvers<void>()
+  const separateLoginStarted = Promise.withResolvers<void>()
+  const releaseSeparate = Promise.withResolvers<void>()
+  const titleStarted = Promise.withResolvers<void>()
+  const releaseTitle = Promise.withResolvers<void>()
+  const deciderStarted = Promise.withResolvers<void>()
+  const releaseDecider = Promise.withResolvers<void>()
+  const reviewStarted = Promise.withResolvers<void>()
+  const releaseReview = Promise.withResolvers<void>()
+
+  let holdCheck = false
+  let holdSeparate = false
+  let deciderCalls = 0
+  let reviewCalls = 0
+  let nextDeciderResponse = 'merge' as 'merge' | 'none'
+
+  const echo = echoAdapter({ delayMs: 0 })
+  const baseCheck = () => ({
+    signedIn: true,
+    email: null,
+    plan: 'Free',
+    limits: [],
+    models: [{ id: 'echo', name: 'Echo', isDefault: true, defaultEffort: null, efforts: [] }],
+  })
+  const codex: Adapters['codex'] = {
+    ...echo,
+    installScript: () => SCRIPTS.codex,
+    detect: async () => ({ path: program, version: '1.0.0' }),
+    canUpdateCli: () => true,
+    updateCli: () => [
+      process.execPath,
+      '-e',
+      `const fs = require('node:fs')
+      const [updating, finish] = process.argv.slice(1)
+      fs.writeFileSync(updating, '')
+      const t = setInterval(() => { if (fs.existsSync(finish)) clearInterval(t) }, 10)`,
+      updating,
+      finishUpdate,
+    ],
+    check: async () => {
+      if (holdCheck) {
+        checkStarted.resolve()
+        await releaseCheck.promise
+      }
+      return baseCheck()
+    },
+    login: async () => {
+      if (holdSeparate) {
+        separateLoginStarted.resolve()
+        await releaseSeparate.promise
+      }
+    },
+    run(input) {
+      if (input.instructions === TITLE_INSTRUCTIONS) {
+        return {
+          stop() {},
+          events: (async function* () {
+            titleStarted.resolve()
+            await releaseTitle.promise
+            yield { type: 'text.delta' as const, text: '"Short title"' }
+            yield { type: 'turn.finished' as const }
+          })(),
+        }
+      }
+      if (input.instructions === DECIDER_INSTRUCTIONS) {
+        deciderCalls++
+        return {
+          stop() {},
+          events: (async function* () {
+            deciderStarted.resolve()
+            await releaseDecider.promise
+            yield {
+              type: 'text.delta' as const,
+              text: JSON.stringify({
+                problem: 'p',
+                topic: 'approach',
+                options: [],
+                evidence: [],
+                assumptions: [],
+                questions: [],
+                answer: 'A',
+                confidence: 95,
+                reason: 'ok',
+                tripwire: '',
+              }),
+            }
+            yield { type: 'turn.finished' as const }
+          })(),
+        }
+      }
+      if (input.instructions === REVIEW_INSTRUCTIONS) {
+        reviewCalls++
+        return {
+          stop() {},
+          events: (async function* () {
+            reviewStarted.resolve()
+            await releaseReview.promise
+            yield { type: 'text.delta' as const, text: 'VERDICT: OK' }
+            yield { type: 'turn.finished' as const }
+          })(),
+        }
+      }
+      return echo.run(input)
+    },
+  }
+
+  const claude: Adapters['claude'] = {
+    ...echo,
+    run(input) {
+      if (input.instructions === DECIDER_NEXT_INSTRUCTIONS) {
+        const items =
+          nextDeciderResponse === 'merge'
+            ? [
+                {
+                  ask: 'Merge PR #12 into main',
+                  topic: 'merge',
+                  answer: 'yes',
+                  confidence: 95,
+                  reason: 'Ready',
+                  evidence: [{ claim: 'README exists', source: 'README.md:1' }],
+                  leave: null,
+                  merges: true,
+                },
+              ]
+            : []
+        return {
+          stop() {},
+          events: (async function* () {
+            yield { type: 'text.delta' as const, text: JSON.stringify({ items }) }
+            yield { type: 'turn.finished' as const }
+          })(),
+        }
+      }
+      if (input.instructions === REVIEW_INSTRUCTIONS) {
+        return {
+          stop() {},
+          events: (async function* () {
+            yield { type: 'text.delta' as const, text: 'VERDICT: OK' }
+            yield { type: 'turn.finished' as const }
+          })(),
+        }
+      }
+      return echo.run(input)
+    },
+  }
+
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim()
+  const repository = temporaryRepository()
+  git(repository, 'remote', 'add', 'origin', 'https://127.0.0.1:9/me/shop.git')
+  git(repository, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+  const ghFake = join(import.meta.dirname, 'fakes', 'gh.mjs')
+  const planFile = join(folder, 'gh-plan.json')
+  writeFileSync(planFile, JSON.stringify({ pr: null }))
+
+  const engine = await startEngine(
+    join(folder, 'engine'),
+    { echo, claude, antigravity: echo, codex },
+    {
+      secrets: memorySecrets(),
+      titles: true,
+      guard: (command: string[]) => command,
+      githubCommand: [process.execPath, ghFake, planFile],
+      merging: { pollMs: 20, waitMs: 2_000, noChecksMs: 300 },
+    },
+  )
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const accountId = await addAccount(client, 'codex', 'Main', null)
+  const claudeId = await addAccount(client, 'claude', 'Claude', temporaryFolder())
+
+  // 1. Active account.check blocks CLI update with busy.
+  holdCheck = true
+  const checking = client.request('account.check', { id: accountId })
+  await checkStarted.promise
+  await expect(client.request('agent.install', { what: 'codex', update: true })).rejects.toThrow(/when it is idle/)
+  releaseCheck.resolve()
+  holdCheck = false
+  await checking
+
+  // 2. Active account.separate blocks CLI update with busy.
+  holdSeparate = true
+  const separating = client.request('account.separate', { id: accountId })
+  await separateLoginStarted.promise
+  await expect(client.request('agent.install', { what: 'codex', update: true })).rejects.toThrow(/when it is idle/)
+  releaseSeparate.resolve()
+  holdSeparate = false
+  await separating
+
+  // 3. Active titling blocks CLI update with busy.
+  const { chat: titleChat } = await newChat(client)
+  const titleEvents = await collect(client, titleChat.id)
+  const separateOther = await addAccount(client, 'codex', 'Second', temporaryFolder())
+  await client.request('turn.start', {
+    id: crypto.randomUUID(),
+    chatId: titleChat.id,
+    accountId: separateOther,
+    text: 'Hello there',
+    model: 'echo',
+  })
+  await titleStarted.promise
+  await expect(client.request('agent.install', { what: 'codex', update: true })).rejects.toThrow(/when it is idle/)
+  releaseTitle.resolve()
+  await ended(titleEvents)
+  await vi.waitFor(async () => {
+    const found = (await client.request('chat.list', {})).find((c) => c.id === titleChat.id)
+    expect(found?.title).toBe('Short title')
+  }, WAIT)
+
+  // 4. Active Decider run blocks CLI update with busy.
+  const thirdId = await addAccount(client, 'codex', 'Third', null)
+  await client.request('settings.set', {
+    decider: {
+      mode: 'learn',
+      depth: 'quick',
+      sure: 80,
+      second: null,
+      thinker: { accountId: thirdId, model: 'echo' },
+      otherAgents: false,
+      merge: false,
+      dailyMax: null,
+    },
+  })
+  const { chat: decideChat } = await newChat(client)
+  const decideEvents = await collect(client, decideChat.id)
+  await client.request('turn.start', {
+    id: crypto.randomUUID(),
+    chatId: decideChat.id,
+    accountId: thirdId,
+    text: 'ask Which one? | A | B',
+    model: 'echo',
+  })
+  await deciderStarted.promise
+  await expect(client.request('agent.install', { what: 'codex', update: true })).rejects.toThrow(/when it is idle/)
+  const waitingDecision = (await client.request('decision.list', { status: 'waiting' })).find(
+    (d) => d.chatId === decideChat.id,
+  )
+  if (waitingDecision) await client.request('decision.answer', { id: waitingDecision.id, answer: 'A' })
+  releaseDecider.resolve()
+  await ended(decideEvents)
+  await vi.waitFor(async () => {
+    const runs = await client.request('decider.list', { chatId: decideChat.id })
+    expect(runs.every((r) => r.status !== 'thinking')).toBe(true)
+  }, WAIT)
+
+  // 5. Active merge review (greenForMerge) blocks CLI update with busy.
+  const mergeProject = await client.request('project.add', { id: crypto.randomUUID(), path: repository })
+  await client.request('checks.set', { projectId: mergeProject.id, checks: [{ name: 'test', command: 'true' }] })
+  await client.request('settings.set', {
+    review: true,
+    reviewer: { accountId: thirdId, model: 'echo' },
+    decider: {
+      mode: 'on',
+      depth: 'quick',
+      sure: 80,
+      second: null,
+      thinker: { accountId: claudeId, model: 'echo' },
+      otherAgents: false,
+      merge: true,
+      dailyMax: 100,
+    },
+  })
+  const mergeWorkspace = await client.request('workspace.create', {
+    id: crypto.randomUUID(),
+    projectId: mergeProject.id,
+    name: 'Merge Check',
+  })
+  writeFileSync(join(mergeWorkspace.path, 'change.ts'), 'export const x = 1\n')
+  git(mergeWorkspace.path, 'add', '-A')
+  git(mergeWorkspace.path, 'commit', '--quiet', '-m', 'Change')
+  const sha = git(mergeWorkspace.path, 'rev-parse', 'HEAD')
+  writeFileSync(
+    planFile,
+    JSON.stringify({
+      login: 'me',
+      defaultBranch: 'main',
+      pr: {
+        number: 12,
+        title: 'Merge Check',
+        url: 'https://github.com/me/shop/pull/12',
+        state: 'OPEN',
+        isDraft: false,
+        author: { login: 'me' },
+        isCrossRepository: false,
+        baseRefName: 'main',
+        headRefName: mergeWorkspace.branch,
+        headRefOid: sha,
+        mergeable: 'MERGEABLE',
+        mergeStateStatus: 'CLEAN',
+      },
+      checkRuns: [
+        { id: 1, name: 'check', status: 'completed', conclusion: 'success', app: { slug: 'github-actions' } },
+      ],
+    }),
+  )
+  const mergeChat = await client.request('chat.create', {
+    id: crypto.randomUUID(),
+    workspaceId: mergeWorkspace.id,
+    title: 'Merge Check',
+  })
+  const mergeEvents = await collect(client, mergeChat.id)
+  await client.request('turn.start', {
+    id: crypto.randomUUID(),
+    chatId: mergeChat.id,
+    accountId: claudeId,
+    text: '1. Merge PR #12 into main?',
+    model: 'echo',
+  })
+  await ended(mergeEvents)
+  await reviewStarted.promise
+  await expect(client.request('agent.install', { what: 'codex', update: true })).rejects.toThrow(/when it is idle/)
+  releaseReview.resolve()
+  await ended(mergeEvents, 2)
+  await vi.waitFor(async () => {
+    const runs = await client.request('decider.list', { chatId: mergeChat.id })
+    expect(runs.length).toBeGreaterThan(0)
+    expect(runs.every((r) => r.status !== 'thinking')).toBe(true)
+    const chats = await client.request('chat.list', {})
+    expect(chats.every((c) => c.status !== 'running')).toBe(true)
+  }, WAIT)
+  // 6. While Codex maintenance is active, external check/separate reject and Decider + merge review skip running Codex CLI.
+  rmSync(updating, { force: true })
+  rmSync(finishUpdate, { force: true })
+  await client.request('settings.set', {
+    decider: {
+      mode: 'learn',
+      depth: 'quick',
+      sure: 80,
+      second: null,
+      thinker: { accountId: thirdId, model: 'echo' },
+      otherAgents: false,
+      merge: false,
+      dailyMax: null,
+    },
+  })
+
+  // Wait for post-turn context.refresh / cleanup to leave cliIdle() === true, retrying only on expected 'busy'.
+  let maint: Promise<Result<'agent.install'>> | undefined
+  let settledError: unknown = null
+  let passed = false
+  try {
+    await vi.waitFor(
+      async () => {
+        let rejected: { error: unknown } | null = null
+        const attempt = client.request('agent.install', { what: 'codex', update: true })
+        attempt.then(
+          () => {},
+          (error: unknown) => {
+            rejected = { error }
+          },
+        )
+        await Promise.race([
+          attempt.catch(() => {}),
+          vi.waitFor(() => expect(existsSync(updating)).toBe(true), { timeout: 300, interval: 10 }).catch(() => {}),
+        ])
+        if (!rejected) {
+          await vi.waitFor(() => expect(existsSync(updating) || rejected !== null).toBe(true), {
+            timeout: 15_000,
+            interval: 10,
+          })
+        }
+        const caught = rejected as { error: unknown } | null
+        if (caught) {
+          if (caught.error instanceof RequestError && caught.error.code === 'busy') throw caught.error
+          settledError = caught.error
+          return
+        }
+        maint = attempt
+      },
+      { timeout: 25_000, interval: 25 },
+    )
+    if (settledError) throw settledError
+    if (!maint) throw new Error('Maintenance install did not start')
+
+    await expect(client.request('account.check', { id: thirdId })).rejects.toThrow('Vecdo is updating Codex')
+    await expect(client.request('account.separate', { id: thirdId })).rejects.toThrow('Vecdo is updating Codex')
+
+    const deciderBefore = deciderCalls
+    const reviewBefore = reviewCalls
+    // Claude turn asks a question -> Decider tries to think with codex (thinker), must skip without calling codex.run.
+    const { chat: claudeChat } = await newChat(client)
+    const claudeEvents = await collect(client, claudeChat.id)
+    nextDeciderResponse = 'none'
+    await client.request('turn.start', {
+      id: crypto.randomUUID(),
+      chatId: claudeChat.id,
+      accountId: claudeId,
+      text: 'ask Which one? | A | B',
+      model: 'echo',
+    })
+    await vi.waitFor(async () => {
+      const runs = await client.request('decider.list', { chatId: claudeChat.id })
+      expect(runs[0]?.status).toBe('failed')
+    }, WAIT)
+    const claudeWaiting = (await client.request('decision.list', { status: 'waiting' })).find(
+      (d) => d.chatId === claudeChat.id,
+    )
+    if (claudeWaiting) await client.request('decision.answer', { id: claudeWaiting.id, answer: 'A' })
+    await ended(claudeEvents)
+
+    // Merge review with reviewer = codex must fail cleanly without calling codex.run while Codex updates.
+    await client.request('settings.set', {
+      decider: {
+        mode: 'on',
+        depth: 'quick',
+        sure: 80,
+        second: null,
+        thinker: { accountId: claudeId, model: 'echo' },
+        otherAgents: false,
+        merge: true,
+        dailyMax: 100,
+      },
+    })
+    const mergeChat2 = await client.request('chat.create', {
+      id: crypto.randomUUID(),
+      workspaceId: mergeWorkspace.id,
+      title: 'Merge Blocked',
+    })
+    const mergeEvents2 = await collect(client, mergeChat2.id)
+    writeFileSync(join(mergeWorkspace.path, 'change2.ts'), 'export const y = 2\n')
+    git(mergeWorkspace.path, 'add', '-A')
+    git(mergeWorkspace.path, 'commit', '--quiet', '-m', 'Change 2')
+    const sha2 = git(mergeWorkspace.path, 'rev-parse', 'HEAD')
+    writeFileSync(
+      planFile,
+      JSON.stringify({
+        login: 'me',
+        defaultBranch: 'main',
+        pr: {
+          number: 13,
+          title: 'Merge Blocked',
+          url: 'https://github.com/me/shop/pull/13',
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'me' },
+          isCrossRepository: false,
+          baseRefName: 'main',
+          headRefName: mergeWorkspace.branch,
+          headRefOid: sha2,
+          mergeable: 'MERGEABLE',
+          mergeStateStatus: 'CLEAN',
+        },
+        checkRuns: [
+          { id: 1, name: 'check', status: 'completed', conclusion: 'success', app: { slug: 'github-actions' } },
+        ],
+      }),
+    )
+    nextDeciderResponse = 'merge'
+    await client.request('turn.start', {
+      id: crypto.randomUUID(),
+      chatId: mergeChat2.id,
+      accountId: claudeId,
+      text: '1. Merge PR #13 into main?',
+      model: 'echo',
+    })
+    await ended(mergeEvents2)
+    await vi.waitFor(async () => {
+      const runs = await client.request('decider.list', { chatId: mergeChat2.id })
+      expect(runs[0]?.status).toBe('advised')
+      expect(runs[0]?.items?.[0]?.leftToUser).toContain('Vecdo is updating Codex')
+    }, WAIT)
+
+    expect(deciderCalls).toBe(deciderBefore)
+    expect(reviewCalls).toBe(reviewBefore)
+    passed = true
+  } finally {
+    writeFileSync(finishUpdate, '')
+    if (passed) await maint
+    else await maint?.catch(() => {})
+  }
+})
+
+test('agent.list tracks detect in cliIdle and reuses cached version without spawning the CLI while maintenance runs', async () => {
+  const folder = temporaryFolder()
+  const program = join(folder, 'codex')
+  const updating = join(folder, 'updating')
+  const finishUpdate = join(folder, 'finish-update')
+  let holdDetect = false
+  const detectStarted = Promise.withResolvers<void>()
+  const releaseDetect = Promise.withResolvers<void>()
+  let detects = 0
+  let checks = 0
+
+  const echo = echoAdapter({ delayMs: 0 })
+  const codex: Adapters['codex'] = {
+    ...echo,
+    installScript: () => SCRIPTS.codex,
+    detect: async () => {
+      detects++
+      if (holdDetect) {
+        detectStarted.resolve()
+        await releaseDetect.promise
+      }
+      return { path: program, version: '1.0.0' }
+    },
+    canUpdateCli: () => true,
+    updateCli: () => [
+      process.execPath,
+      '-e',
+      `const fs = require('node:fs')
+      const [updating, finish] = process.argv.slice(1)
+      fs.writeFileSync(updating, '')
+      const t = setInterval(() => { if (fs.existsSync(finish)) clearInterval(t) }, 10)`,
+      updating,
+      finishUpdate,
+    ],
+    check: async () => {
+      checks++
+      return {
+        signedIn: true,
+        email: null,
+        plan: 'Free',
+        limits: [],
+        models: [{ id: 'echo', name: 'Echo', isDefault: true, defaultEffort: null, efforts: [] }],
+      }
+    },
+  }
+  const engine = await startEngine(
+    join(folder, 'engine'),
+    { echo, claude: echo, antigravity: echo, codex },
+    { secrets: memorySecrets() },
+  )
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+
+  // Initial scan caches detected CLI info.
+  const initial = await client.request('agent.list', { programsOnly: true })
+  expect(initial.find((a) => a.family === 'codex')).toMatchObject({ path: program, version: '1.0.0' })
+
+  // While detect() is running inside agent.list, cliIdle() is false and manual update is refused.
+  holdDetect = true
+  const slowList = client.request('agent.list', { programsOnly: true })
+  await detectStarted.promise
+  await expect(client.request('agent.install', { what: 'codex', update: true })).rejects.toThrow(
+    'Vecdo will update the CLI when it is idle',
+  )
+  releaseDetect.resolve()
+  holdDetect = false
+  await slowList
+
+  // While maintenance is active, agent.list must not call detect() or check(), and returns cached info + maintenance.
+  const detectsBefore = detects
+  const checksBefore = checks
+  const maint = client.request('agent.install', { what: 'codex', update: true })
+  let finished = false
+  try {
+    await vi.waitFor(() => expect(existsSync(updating)).toBe(true), WAIT)
+    const detectsAfterStart = detects
+
+    const duringPrograms = await client.request('agent.list', { programsOnly: true })
+    const duringFull = await client.request('agent.list', {})
+    expect(detects).toBe(detectsAfterStart)
+    expect(detectsAfterStart).toBeGreaterThanOrEqual(detectsBefore)
+    expect(checks).toBe(checksBefore)
+    expect(duringPrograms.find((a) => a.family === 'codex')).toMatchObject({
+      path: program,
+      version: '1.0.0',
+      maintenance: 'update',
+    })
+    expect(duringFull.find((a) => a.family === 'codex')).toMatchObject({
+      path: program,
+      version: '1.0.0',
+      maintenance: 'update',
+    })
+    finished = true
+  } finally {
+    writeFileSync(finishUpdate, '')
+    if (finished) await maint
+    else await maint.catch(() => {})
+  }
 })

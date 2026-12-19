@@ -1,4 +1,12 @@
 import type { ArtifactKind } from '@vecdo/protocol'
+import { kindOfFile } from '../parts/viewer.ts'
+import type { ChatPreview } from '../task/file-preview.ts'
+import type { TaskFile } from './files.ts'
+
+export type FileTab = { name: string; title: string } & (
+  | { kind: 'attachment'; preview: ChatPreview }
+  | { kind: 'workspace'; file: TaskFile }
+)
 
 // The pages opened beside the chat, as tabs of the tool panel, without React, so that tests can check them.
 
@@ -19,15 +27,31 @@ export interface PageTab {
  * just opened, and slides in.
  */
 export interface TaskPages {
-  list: PageTab[]
+  list: (PageTab | FileTab)[]
   shown: string | null
   arriving: string | null
 }
 
 export const NO_PAGES: TaskPages = { list: [], shown: null, arriving: null }
 
+/**
+ * The tab of files previewed beside the chat. Files that were shown together, like the pictures of one answer, are one
+ * tab, by their first one, whose name stays the same while the user goes through them, as the owner asked on
+ * 2026-12-17: the tabs above never change or move on the way. The name of each file is over its picture.
+ */
+export function attachmentTab(preview: ChatPreview): FileTab | null {
+  const [first] = preview.files
+  const file = preview.files[preview.start]?.file
+  if (!first || !file) return null
+  const count = preview.files.length
+  if (count === 1) return { name: `attachment:${file.id}`, title: file.name, kind: 'attachment', preview }
+  const pictures = preview.files.every(({ file: { mediaType, name } }) => kindOfFile(mediaType, name) === 'picture')
+  const title = `${count} ${pictures ? 'pictures' : 'files'}`
+  return { name: `attachments:${first.file.id}`, title, kind: 'attachment', preview }
+}
+
 /** Opens a page beside the chat as the tab shown, or shows it where it is, with what it is called now. */
-export function openPage(pages: TaskPages, page: PageTab): TaskPages {
+export function openPage(pages: TaskPages, page: PageTab | FileTab): TaskPages {
   const at = pages.list.findIndex(({ name }) => name === page.name)
   const list = at === -1 ? [...pages.list, page] : pages.list.with(at, page)
   // One that is shown already stays where it is.

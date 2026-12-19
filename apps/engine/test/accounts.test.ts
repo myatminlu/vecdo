@@ -191,3 +191,30 @@ test('the login, model and effort of the last message are kept for each agent, a
   const { lastUsed } = await client.request('settings.get', {})
   expect(lastUsed).toEqual({ echo: { accountId: login, model: 'echo', effort: 'low', at: expect.any(Number) } })
 })
+
+test('a paused account finishes its work and starts nothing new until it is resumed', async () => {
+  const { client, changes } = await setup({ delayMs: 60_000 })
+  const id = await addAccount(client, 'echo', 'Parrot')
+  const { chat } = await newChat(client)
+  const say = (chatId: string, text: string) =>
+    client.request('turn.start', { id: randomUUID(), chatId, accountId: id, model: 'echo', text })
+  await say(chat.id, 'Long work')
+  const paused = await client.request('account.pause', { id, pause: { from: Date.now(), until: null } })
+  expect(changes.at(-1)).toEqual({ kind: 'account', account: paused })
+  // What works goes on, and still hears the user.
+  await say(chat.id, 'One more thing')
+  expect((await client.request('chat.list', {}))[0]?.status).toBe('running')
+  const { chat: other } = await newChat(client)
+  const refused = { code: 'busy', message: '"Parrot" is paused. Resume it in Accounts, or choose another one.' }
+  await expect(say(other.id, 'New work')).rejects.toMatchObject(refused)
+  // Its limits are still asked, so that the user sees when it is whole again.
+  await client.request('account.check', { id })
+  // A pause that is still to come changes nothing yet.
+  await client.request('account.pause', { id, pause: { from: Date.now() + 60_000, until: null } })
+  await say(other.id, 'New work')
+  const { pause } = await client.request('account.pause', { id, pause: null })
+  expect(pause).toBeNull()
+  const now = Date.now()
+  const backwards = { id, pause: { from: now + 60_000, until: now + 30_000 } }
+  await expect(client.request('account.pause', backwards)).rejects.toMatchObject({ code: 'invalid' })
+})
