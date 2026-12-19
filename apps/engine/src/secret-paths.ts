@@ -39,7 +39,9 @@ const SECRET_PATTERNS: RegExp[] = [
   /\/serviceaccount\/token$/,
   /^\/etc\/(shadow|gshadow|master\.passwd|sudoers)$/,
   /^\/etc\/ssh\/ssh_host_[^/]*_key$/,
-  /(^|\/)vecdo\/(engine\.json|data\.db(-wal|-shm)?)$/,
+  // Vecdo's own: the key of the engine, also while it is written, the key that seals its secrets, the database with its
+  // copies, and what it keeps of keys for the turns.
+  /(^|\/)vecdo\/(engine\.json(\.new)?|seal\.key|data\.db[^/]*|(private|turn-keys)\/.+)$/,
 ]
 
 /**

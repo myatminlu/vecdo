@@ -6542,6 +6542,19 @@ const RULES: Record<string, Rule> = {
   fly: (args, at) => keys('Show a key of Fly?', /^auth token\b/)(args, at) ?? FLY(args, at),
   flyctl: (args, at) => keys('Show a key of Fly?', /^auth token\b/)(args, at) ?? FLY(args, at),
 
+  // `vecdo` in a command of an agent talks to the engine as the user: an answer to a question, also to its own, and the
+  // settings of what agents, the Decider and Vecdo may do are the user's. Asked like a key, also with Full access, and
+  // never answered by the Decider. This catches what an agent forgets, not what it hides.
+  vecdo: keys(
+    'Answer or decide as you, through vecdo?',
+    /^(answer|edit)\b/,
+    /^(ask|decider|review|checks|ci|nonstop|automations|auto-switch)\s+(?!log\b)\S/,
+    /^allowed\s+remove\b/,
+    /^accounts\s+(add|budget|key|login|pause|resume|separate|remove)\b/,
+    /^agents\s+use\b/,
+    /^mcp\s+(add|import|login|trust|folders|remove)\b/,
+    /^skills\s+(off|on|add|update|remove)\b/,
+  ),
   vault: keys('Show a secret of Vault?', /^(read|kv get|print token|token lookup)\b/),
   // doppler run gives a program its variables without showing them, like the user's own terminal.
   doppler: keys('Show the secrets of Doppler?', /^secrets(\s+(get|download))?(\s|$)/),
