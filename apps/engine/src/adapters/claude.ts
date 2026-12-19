@@ -490,6 +490,15 @@ export class ClaudeAdapter implements AgentAdapter {
     ]
   }
 
+  /**
+   * The conversations of the user's own Claude Code, in the folder that the turns of the first login share with it: they
+   * write their own beside them, through a link to Vecdo's data folder (`shareHistory`), but never delete or replace one
+   * of the user's (#258b).
+   */
+  userData(): string[] {
+    return [join(homedir(), '.claude', 'projects')]
+  }
+
   /** The temporary folders of all tasks (`tmpDir`): a turn opens only that of its own task. */
   privateFolders(): string[] {
     return [this.#options.tmpDir]
@@ -1416,12 +1425,15 @@ function lastChange(folder: string, { left }: { left: number }): number {
 
 /**
  * The files of the first login of Claude Code: its token on Linux and Windows (macOS keeps it in the keychain), and its
- * settings with their copies, which hold the keys of the user's MCP servers too.
+ * settings with their copies, which hold the keys of the user's MCP servers too, as may the variables of its settings for
+ * every session (#258b).
  */
 function defaultLogins(): string[] {
   const home = homedir()
   return [
     join(home, '.claude', '.credentials.json'),
+    join(home, '.claude', 'settings.json'),
+    join(home, '.claude', 'settings.local.json'),
     join(home, '.claude.json*'),
     join(home, '.claude', '.claude.json*'),
     join(home, '.claude', 'backups'),

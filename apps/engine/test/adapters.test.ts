@@ -930,8 +930,28 @@ test.each(['claude', 'codex'] as const)(
 )
 
 test.each([
-  ['claude', ['.claude/.credentials.json', '.claude.json*', '.claude/.claude.json*', '.claude/backups']],
-  ['codex', ['.codex/auth.json', '.codex/.credentials.json']],
+  [
+    'claude',
+    [
+      '.claude/.credentials.json',
+      '.claude/settings.json',
+      '.claude/settings.local.json',
+      '.claude.json*',
+      '.claude/.claude.json*',
+      '.claude/backups',
+    ],
+  ],
+  [
+    'codex',
+    [
+      '.codex/auth.json',
+      '.codex/.credentials.json',
+      '.codex/config.toml*',
+      '.codex/.env',
+      '.codex/.codex-global-state.json*',
+      '.codex/..codex-global-state.json*',
+    ],
+  ],
 ] as const)(
   '%s: only an agent of the first login may read its login outside the data of Vecdo',
   async (family, names) => {
@@ -959,6 +979,11 @@ test('every agent of Antigravity may read its one login, which is the same for t
     join(gemini, 'antigravity-cli', 'antigravity-oauth-token'),
     join(gemini, 'oauth_creds.json'),
     join(gemini, 'mcp-oauth-tokens.json'),
+    join(gemini, 'settings.json'),
+    join(gemini, '.env'),
+    join(gemini, 'config', 'mcp_config.json'),
+    join(gemini, 'antigravity', 'mcp_config.json'),
+    join(gemini, 'antigravity-ide', 'mcp_config.json'),
   ])
 })
 

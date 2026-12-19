@@ -198,6 +198,12 @@ export interface AgentAdapter {
    */
   userControl?(): string[]
   /**
+   * The folders where the user's own CLI keeps the user's own data, like its conversations, which a turn of the login
+   * that shares the folder writes beside them: nothing in the guard deletes, moves or replaces what is in them (#258b).
+   * The engine names them when it starts (`keepUndeleted`).
+   */
+  userData?(): string[]
+  /**
    * Removes what the CLI left in the folders of the engine that only its turns use, when no turn has used it for days.
    * Runs when the engine starts, before any turn, and never fails.
    */
