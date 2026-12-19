@@ -1228,11 +1228,22 @@ function socketsByPlace(own: string[], home: string): string {
 
 /**
  * Folders of apps directly in the temporary folders, which hold their sockets: those with the names of apps, like
- * com.google.Chrome.… or .org.chromium.Chromium.…, which have a point at least twice, those of tmux and those of other
- * tasks (`ownTemporary`). Not those of `mktemp -d`, like tmp.… or name.…. The profile takes no count like {8}: such a
- * part never matches.
+ * com.google.Chrome.… or .org.chromium.Chromium.…, whose first two parts begin with a letter, those of tmux, Neovim,
+ * Emacs, zellij and screen, which run commands as the user, those of Chromium's scoped_dir, and those of other tasks
+ * (`ownTemporary`). Not those of `mktemp -d`, like tmp.… or name.…, nor of a release, like node-v20.11.0-darwin-arm64 or
+ * Python-3.12.1, which a task unpacks there and removes again. The profile takes no count like {8}: such a part never
+ * matches.
  */
-const APP_FOLDERS = ['\\.?[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[^/]+', 'tmux-[^/]+', `vecdo-${'[0-9a-f]'.repeat(8)}`]
+const APP_FOLDERS = [
+  '\\.?[A-Za-z][A-Za-z0-9_-]*\\.[A-Za-z][A-Za-z0-9_-]*\\.[^/]+',
+  'tmux-[^/]+',
+  `vecdo-${'[0-9a-f]'.repeat(8)}`,
+  'nvim\\.[^/]+',
+  'emacs[0-9]+',
+  'zellij-[^/]+',
+  '\\.screen',
+  'scoped_dir[^/]*',
+]
 
 /**
  * macOS: nor may it take the socket of another app away, or put its own in that place, also in the temporary folders,

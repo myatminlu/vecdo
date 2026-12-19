@@ -222,9 +222,13 @@ mac('a command moves no folder of an app in the temporary folders into a place o
     podman: join(system, 'podman', 'podman-machine-default-api.sock'),
     // An engine that CONTAINER_HOST names, in a folder without the name of an app.
     engine: join(system, 'engine', 'docker.sock'),
+    // Editors and terminals that run commands as the user, like tmux.
+    nvim: join(short(system, 'nvim.vecdo'), 's'),
+    emacs: join(system, `emacs${process.pid}`, 'server'),
+    zellij: join(short(system, 'zellij-vecdo'), 's'),
+    screen: join(system, '.screen', 's'),
   }
-  mkdirSync(join(system, 'podman'))
-  mkdirSync(join(system, 'engine'))
+  for (const name of ['podman', 'engine', `emacs${process.pid}`, '.screen']) mkdirSync(join(system, name))
   process.env.CONTAINER_HOST = `unix://${sockets.engine}`
   // Another task, with an agent of ssh in a folder of its own in its temporary folder, as ssh-agent makes it.
   const other = short('/tmp', 'vx-')
@@ -255,7 +259,11 @@ mac('a command moves no folder of an app in the temporary folders into a place o
 mac('a command still removes its folders in the temporary folders, also those of mktemp -d', async () => {
   const { task } = place()
   const plain = `/tmp/vecdo-plain-${process.pid}-${Date.now()}`
-  onTestFinished(() => rmSync(plain, { recursive: true, force: true }))
+  // What a task unpacks there, like a release of Node or Python, with points in its name.
+  const node = `/tmp/node-v20.11.0-darwin-arm64-${process.pid}`
+  const python = `/tmp/Python-3.12.1-${process.pid}`
+  for (const path of [plain, node, `${node}-moved`, python, `${python}-moved`])
+    onTestFinished(() => rmSync(path, { recursive: true, force: true }))
   const said = await shell(
     `d=$(mktemp -d) && mkdir "$d/sub" && touch "$d/sub/f" && rm -rf "$d" && test ! -e "$d" &&
      mkdir -p ${plain}/a && rm -rf ${plain} && test ! -e ${plain} &&
@@ -263,6 +271,13 @@ mac('a command still removes its folders in the temporary folders, also those of
     [task],
   )
   expect(said).toBe('removed')
+  for (const release of [node, python]) {
+    const unpacked = await shell(
+      `mkdir -p ${release}/bin && touch ${release}/bin/x && mv ${release} ${release}-moved && rm -rf ${release}-moved && test ! -e ${release}-moved && echo removed`,
+      [task],
+    )
+    expect(unpacked, release).toBe('removed')
+  }
 })
 
 mac('a command reaches the agents of keys of gpg and of apps where they keep their socket', async () => {
