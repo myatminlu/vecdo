@@ -63,6 +63,7 @@ import { SkillsPage } from '../settings/SkillsPage.tsx'
 import { StoragePage } from '../settings/StoragePage.tsx'
 import { UsagePage } from '../settings/UsagePage.tsx'
 import { EngineState, useEngineData } from '../state/engine-state.ts'
+import { useLists, useStable } from '../state/same.ts'
 import { FollowUps } from '../task/follow-ups.ts'
 import { NewTab } from '../task/NewTab.tsx'
 import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
@@ -965,6 +966,30 @@ export function Shell({ client }: { client: EngineClient }) {
   }
   const editModels = () => go({ kind: 'settings', page: 'models' })
 
+  // The sidebar and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay the
+  // same objects until a list would show them differently, and what they call stays the same functions. Before, every
+  // change that the engine said, several a second while agents work, drew all of them again under the keys.
+  const lists = useLists(data, tasks)
+  const onRoute = useStable(go)
+  const onMarkAllRead = useStable(markAllRead)
+  const onAddProject = useStable(addProject)
+  const onSearch = useStable(() => setSearching(true))
+  const onKeepIdea = useStable(keepDropped)
+  const onHideSidebar = useStable(toggleSidebar)
+  const taskActions = useStable(taskRows)
+  const projectActions = useStable(manage.projectRows)
+  const onShowProject = useStable((id: string) => {
+    void client.request('project.hide', { id, hidden: false }).catch((error: unknown) => setProblem(messageOf(error)))
+  })
+  const onCleanUp = useStable(() => setCleaningUp({ projectId: null }))
+  const goOnAfterRestart = data.settings?.goOnAfterRestart ?? true
+  const notice = useMemo(() => <UpdateCard goOnAfterRestart={goOnAfterRestart} />, [goOnAfterRestart])
+  const onStartTask = useStable(startTask)
+  const onOpenTask = useStable((workspaceId: string) => go({ kind: 'task', workspaceId }))
+  const onAddAccount = useStable(() => go({ kind: 'accounts', adding: true }))
+  const onOpenAccounts = useStable(() => go({ kind: 'accounts', adding: false }))
+  const onCommand = useStable(command)
+
   return (
     <EditModels value={editModels}>
       <FollowUps value={followUps}>
@@ -982,27 +1007,23 @@ export function Shell({ client }: { client: EngineClient }) {
             ) : (
               <Slide open={sidebar && !wholeNow} side="left" width={SIDEBAR_WIDTH}>
                 <Sidebar
-                  data={data}
-                  tasks={tasks}
+                  data={lists.sidebar}
+                  tasks={lists.tasks}
                   route={route}
                   macOS={mac}
                   seeingChatId={seeingId}
-                  onMarkAllRead={markAllRead}
-                  onRoute={go}
-                  onAddProject={addProject}
-                  onSearch={() => setSearching(true)}
-                  onKeepIdea={keepDropped}
-                  onHide={toggleSidebar}
-                  taskActions={taskRows}
-                  projectActions={manage.projectRows}
-                  onShowProject={(id) =>
-                    void client
-                      .request('project.hide', { id, hidden: false })
-                      .catch((error: unknown) => setProblem(messageOf(error)))
-                  }
+                  onMarkAllRead={onMarkAllRead}
+                  onRoute={onRoute}
+                  onAddProject={onAddProject}
+                  onSearch={onSearch}
+                  onKeepIdea={onKeepIdea}
+                  onHide={onHideSidebar}
+                  taskActions={taskActions}
+                  projectActions={projectActions}
+                  onShowProject={onShowProject}
                   finished={finishedTasks.length >= OFFERED_FROM ? finishedTasks.length : 0}
-                  onCleanUp={() => setCleaningUp({ projectId: null })}
-                  notice={<UpdateCard goOnAfterRestart={data.settings?.goOnAfterRestart ?? true} />}
+                  onCleanUp={onCleanUp}
+                  notice={notice}
                 />
               </Slide>
             )}
@@ -1068,7 +1089,7 @@ export function Shell({ client }: { client: EngineClient }) {
                 {(route.kind === 'new' || (route.kind === 'draft' && !shown)) && data.loaded && (
                   <NewConversation
                     state={state}
-                    data={data}
+                    data={lists.start}
                     projectId={route.kind === 'new' ? route.projectId : null}
                     initialPlace={
                       route.kind === 'new' && restoredNew?.projectId === route.projectId ? restoredNew.place : undefined
@@ -1076,11 +1097,11 @@ export function Shell({ client }: { client: EngineClient }) {
                     initialAlso={
                       route.kind === 'new' && restoredNew?.projectId === route.projectId ? restoredNew.also : undefined
                     }
-                    onStart={startTask}
-                    onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
-                    onAddAccount={() => go({ kind: 'accounts', adding: true })}
-                    onOpenAccounts={() => go({ kind: 'accounts', adding: false })}
-                    onCommand={command}
+                    onStart={onStartTask}
+                    onOpen={onOpenTask}
+                    onAddAccount={onAddAccount}
+                    onOpenAccounts={onOpenAccounts}
+                    onCommand={onCommand}
                   />
                 )}
                 {route.kind === 'accounts' && data.loaded && (
@@ -1168,13 +1189,13 @@ export function Shell({ client }: { client: EngineClient }) {
                     initialPlace={draft.initialPlace}
                     initialAlso={draft.initialAlso}
                     state={state}
-                    data={data}
+                    data={lists.start}
                     projectId={project.id}
                     tabBar={tabBar}
-                    onStart={startTask}
-                    onAddAccount={() => go({ kind: 'accounts', adding: true })}
-                    onOpenAccounts={() => go({ kind: 'accounts', adding: false })}
-                    onCommand={command}
+                    onStart={onStartTask}
+                    onAddAccount={onAddAccount}
+                    onOpenAccounts={onOpenAccounts}
+                    onCommand={onCommand}
                   />
                 )}
                 {route.kind === 'task' && activePending && project && (

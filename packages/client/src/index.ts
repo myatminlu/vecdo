@@ -33,6 +33,8 @@ export class EngineClient {
   readonly #socket: WebSocket
   readonly #pending = new Map<number, Pending>()
   readonly #listeners = new Map<string, (event: ChatEvent) => void>()
+  /** Whether the engine knows `chat.unwatch`. One from before it is asked once. */
+  #unwatches = true
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
   readonly #changeListeners = new Set<(change: Change) => void>()
   readonly #terminalListeners = new Set<(message: TerminalMessage) => void>()
@@ -180,6 +182,22 @@ export class EngineClient {
   async watch(chatId: string, afterSeq: number, listener: (event: ChatEvent) => void): Promise<void> {
     this.#listeners.set(chatId, listener)
     await this.request('chat.watch', { chatId, afterSeq })
+  }
+
+  /**
+   * Stops the events of a chat: `listener` is not called any more, and the engine does not send them. To follow the chat
+   * again, `watch` it after the last `seq` you handled. An engine from before `chat.unwatch` goes on sending, which is
+   * then only not listened to.
+   */
+  async unwatch(chatId: string): Promise<void> {
+    this.#listeners.delete(chatId)
+    if (!this.#unwatches) return
+    try {
+      await this.request('chat.unwatch', { chatId })
+    } catch (error) {
+      if (!(error instanceof RequestError) || error.code !== 'invalid') throw error
+      this.#unwatches = false
+    }
   }
 
   /** Calls `listener` for every decision of any chat that is asked, answered or dropped from now on. */

@@ -100,8 +100,11 @@ interface Options {
   goOnRetryMs?: number
   /** After how long nobody has used a task it counts as unused for the storage. 30 days but in tests. */
   unusedMs?: number
-  /** After how long a finished task is cleaned up by itself, and how often Vecdo looks for them. Shorter in tests. */
-  finished?: { afterMs?: number; everyMs?: number }
+  /**
+   * After how long a finished task is cleaned up by itself, how often Vecdo looks for them, and how long a look waits
+   * for the server of a project. Shorter in tests.
+   */
+  finished?: { afterMs?: number; everyMs?: number; fetchMs?: number }
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
   /** What `engine.quit` does: the program of the engine ends. Only the engine closes in tests. */
@@ -115,6 +118,8 @@ interface Options {
   watchLimits?: boolean
   /** Let the production engine maintain installed CLIs. Tests use their own installer fixtures. */
   maintainClis?: boolean | { idleCheckMs: number }
+  /** How often an update of a CLI that waits looks whether its CLI rests now. Shorter in tests. */
+  cliWaitMs?: number
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
   githubCommand?: string[]
   /** How often automations look whether a time has come, and their clock. Shorter and pretended in tests. */
@@ -144,6 +149,8 @@ const IMPORT_EVERY_MS = 15 * 60_000
 const CLEAN_UP_EVERY_MS = 60 * 60_000
 const CLI_IDLE_CHECK_MS = 60_000
 const CLI_UPDATE_EVERY_MS = 24 * 60 * 60_000
+/** How often an update that waits for its CLI looks whether it rests now. */
+const CLI_WAIT_MS = 2_000
 
 /** The last 4 letters of an API key, which the screens show. Never more of it leaves the keychain. */
 const hintOf = (secret: string) => secret.slice(-4)
@@ -446,7 +453,8 @@ export async function startEngine(
    * A first login of the computer shares the folder of the user's own CLI. With a sign-in of its own in a folder of its
    * own, its agents never reach the user's settings. Its conversations come along.
    */
-  let separating = 0
+  /** The kinds of agent whose CLI signs an account in in a folder of its own now. */
+  const separating: Family[] = []
   const separateAccount = async ({ id }: Params<'account.separate'>): Promise<Account> => {
     const account = store.usableAccount(id)
     if (account.home) return account // a repeated request
@@ -462,7 +470,7 @@ export async function startEngine(
     const folder = join(dataDir, 'accounts', id)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const moved = { ...account, home: folder }
-    separating++
+    separating.push(account.family)
     let info: Awaited<ReturnType<typeof adapter.check>>
     try {
       try {
@@ -472,7 +480,7 @@ export async function startEngine(
       }
       info = await adapter.check(moved, null)
     } finally {
-      separating--
+      separating.splice(separating.indexOf(account.family), 1)
     }
     if (!info.signedIn) throw new RequestError('unauthorized', `${account.label} is not signed in in its own folder`)
     // Whoever signs in is who it is from now on: the email Vecdo had for a login of the terminal may be the terminal's
@@ -484,22 +492,127 @@ export async function startEngine(
   }
   const token = randomBytes(32).toString('base64url')
   const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
-  const cliIdle = () => runner.agentsIdle && separating === 0 && mcp.idle && importer.idle
+  /**
+   * What runs the CLI of a kind of agent now. An update of it waits only for that, as the owner chose on 2026-12-19 (E1),
+   * and no longer for an engine that does nothing at all, which one with agents nearly all the time never is, nor for
+   * what runs another CLI. `turns`: how many of its agents work on a turn that the update waits for (`counted`).
+   * `other`: something short runs it: a sign-in, a check, a review, a title or the Decider with an agent of it, or Vecdo
+   * asking this CLI for its version and MCP servers.
+   */
+  type Counted = ReadonlySet<string> | null
+  const cliWork = (family: CliFamily, counted: Counted): { turns: number; other: boolean } => {
+    const { turns, other } = runner.cliWork(family)
+    return {
+      turns: counted ? turns.filter((id) => counted.has(id)).length : turns.length,
+      other: other || separating.includes(family) || mcp.busyWith(family) || importer.busyWith(family),
+    }
+  }
+  const cliBusy = (family: CliFamily, counted: Counted) => {
+    const { turns, other } = cliWork(family, counted)
+    return turns > 0 || other
+  }
+  /**
+   * The turns that an update of this CLI waits for when it is asked for now. Where the update leaves a program that
+   * runs as it is (`updatesBesideRunning` of the adapter, looked at for each installer), only those that work now:
+   * with agents that take turns all day, one always begins before the last has ended, and an update that waited for
+   * all of them at once would never get its turn. `null`, where that is not known: every turn of the CLI, also later.
+   */
+  const countedNow = (family: CliFamily): Counted =>
+    adapters[family].updatesBesideRunning?.() ? new Set(runner.cliWork(family).turns) : null
   const stopInstalls = new AbortController()
   const installing = new Map<Params<'agent.install'>['what'], Promise<Result<'agent.install'>>>()
-  const manageCli = (params: Params<'agent.install'>, automatic = false): Promise<Result<'agent.install'>> => {
+  /**
+   * The updates that wait until the turns that they count have ended (`counted`, see `countedNow`), and since when.
+   * While an update runs, new turns of that CLI wait for it and start on the new version (`#cliReady` of the runner),
+   * and so do its reviews and the Decider. `automatic`: Vecdo asked for it itself, which it does only while automatic
+   * updates are on.
+   *
+   * The files of the three CLIs are safe to replace while a program of them still runs, like one in the user's own
+   * terminal, as looked at on 2026-12-19 on macOS: Claude Code and Codex keep each version in a file or folder of its
+   * own and only change a link (`~/.local/share/claude/versions`, `~/.codex/packages/standalone/releases`), and remove
+   * an old one only when nothing uses it; `agy update` puts a new file in the place of the old one, which a running
+   * program keeps until it ends. Each adapter says so where it was looked at (`updatesBesideRunning`), and only there
+   * an update leaves the turns out that began after it was asked for. Not known for Linux, and on Windows a running
+   * program cannot be replaced: there an update never begins while Vecdo itself runs a turn of that CLI.
+   */
+  const waitingUpdates = new Map<CliFamily, { automatic: boolean; since: number; counted: Counted }>()
+  /** How the last update of each CLI ended, for its row, until the next one waits or begins. */
+  const endedUpdates = new Map<CliFamily, { ok: boolean; said: string | null; at: number }>()
+  /** Automatic updates were turned off while one of Vecdo's own waited or began: it is not done, and nothing failed. */
+  const turnedOff = new RequestError('busy', 'Automatic updates of the CLIs are off.')
+  let waitingTimer: NodeJS.Timeout | null = null
+  const wait = (family: CliFamily, automatic: boolean, counted: Counted): Result<'agent.install'> => {
+    const already = waitingUpdates.get(family)
+    // One that the user asked for stays theirs, also when Vecdo asks for the same, and it waits for what it waited for.
+    waitingUpdates.set(family, {
+      automatic: automatic && (already?.automatic ?? true),
+      since: already?.since ?? Date.now(),
+      counted: already ? already.counted : counted,
+    })
+    endedUpdates.delete(family)
+    waitingTimer ??= setInterval(beginWaiting, options.cliWaitMs ?? CLI_WAIT_MS)
+    waitingTimer.unref()
+    return { ok: true, output: '', waiting: true }
+  }
+  /** Begins each update whose turns have ended. Asked at once when a turn ends, and now and then for the rest. */
+  const beginWaiting = () => {
+    for (const [family, { automatic, counted }] of waitingUpdates) {
+      if (stopInstalls.signal.aborted) break
+      if (automatic && store.getSettings().cliAutoUpdate === false) waitingUpdates.delete(family)
+      else if (!cliBusy(family, counted))
+        void manageCli({ what: family, update: true }, automatic, counted).catch(() => {})
+    }
+    if (waitingUpdates.size > 0 || !waitingTimer) return
+    clearInterval(waitingTimer)
+    waitingTimer = null
+  }
+  // The moment its last turn ends is the one an update waits for: it begins then, before the next turn does.
+  runner.whenTurnEnds(beginWaiting)
+  const cancelUpdate = ({ what }: Params<'agent.cancelUpdate'>): Result<'agent.cancelUpdate'> => {
+    waitingUpdates.delete(what)
+    return {}
+  }
+  /** `waited`: the turns that an update that waited counted, which it goes on with; without it, those of now. */
+  const manageCli = (
+    params: Params<'agent.install'>,
+    automatic = false,
+    waited?: Counted,
+  ): Promise<Result<'agent.install'>> => {
     const { what, update } = params
     const existing = installing.get(what)
     if (existing) return existing
+    const counted = !update || what === 'git' ? null : waited !== undefined ? waited : countedNow(what)
     const beforeChange = () => {
       stopInstalls.signal.throwIfAborted()
       const settings = store.getSettings()
       if (what !== 'git' && settings.cliPaths[what]) {
         throw new RequestError('invalid', 'This CLI uses a custom path. Use automatic detection to manage it here.')
       }
-      if (update && (!cliIdle() || (automatic && settings.cliAutoUpdate === false))) {
-        throw new RequestError('busy', 'Vecdo will update the CLI when it is idle and updates are enabled.')
+      if (!update || what === 'git') return
+      if (automatic && settings.cliAutoUpdate === false) throw turnedOff
+      if (cliBusy(what, counted))
+        throw new RequestError('busy', `${FAMILY_NAMES[what]} works now. Its update waits for it.`)
+    }
+    // An update whose CLI works now waits for it, instead of failing: the answer says so, and `agent.list` what for.
+    if (
+      update &&
+      what !== 'git' &&
+      !stopInstalls.signal.aborted &&
+      !store.getSettings().cliPaths[what] &&
+      cliBusy(what, counted)
+    ) {
+      return Promise.resolve(wait(what, automatic, counted))
+    }
+    if (what !== 'git') {
+      waitingUpdates.delete(what)
+      endedUpdates.delete(what)
+    }
+    const ended = (result: Result<'agent.install'>) => {
+      if (update && what !== 'git' && !stopInstalls.signal.aborted) {
+        const said = result.ok ? null : (result.output.split('\n').filter(Boolean).at(-1) ?? null)
+        endedUpdates.set(what, { ok: result.ok, said, at: Date.now() })
       }
+      return result
     }
     const work = Promise.resolve()
       .then(() => {
@@ -524,9 +637,40 @@ export async function startEngine(
           },
         })
       })
+      .then(ended, (error: unknown) => {
+        if (error === turnedOff) return { ok: true, output: '' }
+        // Its CLI began to work just before the installer would have started: it waits again.
+        const busy = error instanceof RequestError && error.code === 'busy'
+        if (busy && update && what !== 'git' && !stopInstalls.signal.aborted) return wait(what, automatic, counted)
+        if (update && what !== 'git' && !stopInstalls.signal.aborted) {
+          endedUpdates.set(what, {
+            ok: false,
+            said: error instanceof Error ? error.message : String(error),
+            at: Date.now(),
+          })
+        }
+        throw error
+      })
       .finally(() => installing.delete(what))
     installing.set(what, work)
     return work
+  }
+  /** The CLIs with what an update of each waits for, or how its last one ended. */
+  const agents = async (params: Params<'agent.list'>): Promise<Result<'agent.list'>> => {
+    const found = await importer.agents(params)
+    return found.map((agent) => {
+      if (agent.family === 'echo') return agent
+      const waiting = waitingUpdates.get(agent.family)
+      const ended = endedUpdates.get(agent.family)
+      if (waiting)
+        return {
+          ...agent,
+          update: { state: 'waiting', ...cliWork(agent.family, waiting.counted), said: null, at: waiting.since },
+        }
+      if (!ended || agent.maintenance) return agent
+      const state = ended.ok ? ('done' as const) : ('failed' as const)
+      return { ...agent, update: { state, turns: 0, other: false, said: ended.said, at: ended.at } }
+    })
   }
   const terminals = new Terminals(store, options.terminals)
   // The shells of a task end before its folders go. A deleted task takes its notes and the files of its chats along,
@@ -544,6 +688,7 @@ export async function startEngine(
   const storage = new StorageOfData(dataDir, store, workspaces, {
     ...(options.unusedMs === undefined ? {} : { unusedMs: options.unusedMs }),
     ...(options.finished?.afterMs === undefined ? {} : { finishedMs: options.finished.afterMs }),
+    ...(options.finished?.fetchMs === undefined ? {} : { fetchMs: options.finished.fetchMs }),
     terminalRuns: (workspaceId) => terminals.busyTask(workspaceId),
   })
   let engine: Engine | null = null
@@ -572,7 +717,7 @@ export async function startEngine(
       confirmations,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
-    install: manageCli,
+    ...{ install: manageCli, cancelUpdate, agents },
     service: options.service ?? noService,
     github,
     finder: new FileFinder(store, workspaces),
@@ -601,29 +746,24 @@ export async function startEngine(
   automations.begin()
   followUps.begin()
 
-  // Busy engines try again at the next idle check. A failed download can be retried immediately from Accounts.
+  // Once a day, each CLI by itself: one that works now waits until it rests, like an update that the user asked for. A
+  // failed download can be retried immediately from Accounts.
   let nextCliUpdate = 0
   const updateClis = async () => {
-    if (Date.now() < nextCliUpdate || !cliIdle() || stopInstalls.signal.aborted) return
+    if (Date.now() < nextCliUpdate || stopInstalls.signal.aborted) return
     const settings = store.getSettings()
     const hasAccount = store.listAccounts().some(({ family }) => family !== 'echo')
     if (settings.cliAutoUpdate === false || (!settings.cliSetupDone && !hasAccount)) return
     nextCliUpdate = Date.now() + CLI_UPDATE_EVERY_MS
-    const agents = await importer.agents({ programsOnly: true })
-    if (!cliIdle()) {
-      nextCliUpdate = 0
-      return
-    }
-    for (const { family } of agents.filter((agent) => agent.updateable && !agent.maintenance)) {
+    const found = await importer.agents({ programsOnly: true })
+    for (const { family } of found.filter((agent) => agent.updateable && !agent.maintenance)) {
       if (stopInstalls.signal.aborted) break
+      // One that waits already is the user's, or of the day before.
+      if (waitingUpdates.has(family as CliFamily)) continue
       try {
         const result = await manageCli({ what: family as CliFamily, update: true }, true)
         if (!result.ok && !stopInstalls.signal.aborted) console.warn(`${FAMILY_NAMES[family]} could not be updated.`)
-      } catch (error) {
-        if (error instanceof RequestError && error.code === 'busy') {
-          nextCliUpdate = 0
-          break
-        }
+      } catch {
         if (!stopInstalls.signal.aborted) console.warn(`${FAMILY_NAMES[family]} could not be updated.`)
       }
     }
@@ -686,6 +826,7 @@ export async function startEngine(
       if (importing) clearInterval(importing)
       limitWatch?.close()
       if (cliUpdates) clearInterval(cliUpdates)
+      if (waitingTimer) clearInterval(waitingTimer)
       clearInterval(cleaningUp)
       stopInstalls.abort()
       rmSync(file, { force: true })

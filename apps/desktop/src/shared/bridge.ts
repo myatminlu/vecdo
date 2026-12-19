@@ -130,6 +130,11 @@ export interface Bridge {
   lidAwake(on?: boolean): Promise<boolean | null>
   /** The theme the user chose, for what macOS draws itself: the menus, the dialogs and the window behind the page. */
   theme(choice: ThemeChoice): void
+  /**
+   * Whether Vecdo comes in front again when an app that one of its agents started, like an emulator, takes the keyboard
+   * while the user types. Only macOS does this; elsewhere it says nothing.
+   */
+  keepKeyboard(on: boolean): void
   browser: BrowserBridge
   /** The updates of Vecdo itself. */
   updates: {

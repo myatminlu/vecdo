@@ -162,6 +162,12 @@ export interface AgentAdapter {
   canUpdateCli?(path: string): boolean
   /** The native updater when it is a CLI command. Otherwise use the native installation script again. */
   updateCli?(path: string): string[]
+  /**
+   * Whether its update leaves a program of it that still runs as it is, so that an update needs to wait only for the
+   * turns that worked when it was asked for, and not for those that began after it (engine.ts). Only where that was
+   * looked at: without it, an update waits until no turn of the CLI works at all.
+   */
+  updatesBesideRunning?(): boolean
   /** Uses this program as the CLI from now on. `null` looks for it again. */
   useCli?(path: string | null): void
   /**
