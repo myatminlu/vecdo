@@ -102,6 +102,11 @@
   composes: uiMedium main cut from "../type.module.css";
 }
 
+/* A row that opens a menu beside it, like "Filter by account": what is chosen there is cut when it is long, not its name. */
+.row[aria-haspopup="menu"] .name {
+  flex: none;
+}
+
 /* A row that cannot be undone, like Delete. */
 .dangerName {
   composes: uiMedium cut from "../type.module.css";

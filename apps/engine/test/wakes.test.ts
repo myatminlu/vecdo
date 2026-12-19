@@ -476,8 +476,7 @@ test('a lead is woken at most 20 times an hour, then Vecdo says so once and the 
       .sort(),
   ).toEqual(['Child', 'Other'])
   expect(lead.events.map(({ seq }) => seq)).toEqual(lead.events.map((_, n) => n + 1))
-  // More than forty turns of agents, one after the other: twelve seconds on a computer that does nothing else, and more
-  // than a minute beside the checks of other tasks.
+  // Twenty and more turns of two chats: a runner of CI under load needs more than the 60 s of a test.
 }, 180_000)
 
 test('the words of a wake-up are never counted as words of the user', async () => {

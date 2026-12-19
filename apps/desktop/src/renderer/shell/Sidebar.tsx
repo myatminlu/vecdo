@@ -1,4 +1,4 @@
-import { ago, type Chat, type Project } from '@vecdo/protocol'
+import { ago, type Chat, FAMILY_NAMES, type Project } from '@vecdo/protocol'
 import { memo, type ReactNode, useRef, useState } from 'react'
 import { Logo } from '../appearance/Brand.tsx'
 import iconArchive from '../assets/icon-archive.svg'
@@ -23,7 +23,7 @@ import iconShow from '../assets/icon-show.svg'
 import iconUsers from '../assets/icon-users.svg'
 import { canDrop, ideasOf } from '../ideas/plan.ts'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
-import { accountColour, Dot, Icon, projectIcon } from '../parts/parts.tsx'
+import { accountColour, Dot, Icon, projectIcon, Tile } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { type SidebarData, useEveryMinute } from '../state/same.ts'
@@ -31,11 +31,13 @@ import { decisionBoxOf, familyQuestions, type Member } from './lead.ts'
 import { MarkOrCheck } from './Pause.tsx'
 import {
   DEFAULT_VIEW,
+  filteredTasks,
   type Grouping,
   isDefaultView,
   isRunning,
   isUnreadChat,
   keptView,
+  movedTabs,
   orderedProjects,
   type ProjectSort,
   type Route,
@@ -46,6 +48,8 @@ import {
   sidebarOf,
   sidebarProjects,
   type Task,
+  type TaskFilters,
+  taskFiltersOf,
   taskGroups,
   unreadTasksOf,
   viewOf,
@@ -159,18 +163,28 @@ export const Sidebar = memo(function Sidebar({
   // What questions wait for comes from every task, also of a hidden project.
   const waiting = decisionBoxOf(tasks, data.chats, data.waiting)
   // Hidden projects and archived tasks are out of the lists, until the user wants them again.
-  const { listed, hidden, tasks: inSidebar } = sidebarOf(data.projects, tasks)
+  const { listed, hidden, tasks: unfiltered } = sidebarOf(data.projects, tasks)
   /** The colour of the agent of a chat's last turn, for Pixel V while it works. */
   const colourOf = (chat: Chat) => {
     const account = data.accounts.find(({ id }) => id === chat.lastTurn?.accountId)
     return account ? accountColour(account) : 'var(--status-running)'
   }
-  const view = viewOf(kept, listed)
+  const filters = taskFiltersOf(unfiltered, data.accounts)
+  const view = viewOf(kept, listed, filters)
+  // Only the tasks of the account and the model that are chosen. The Decision Box keeps every question, like for a project.
+  const inSidebar = filteredTasks(unfiltered, view)
+  const byAccount = filters.accounts.find(({ id }) => id === view.account) ?? null
+  const byModel = filters.models.find(({ id }) => id === view.model) ?? null
   const byProject = view.group === 'project'
   const projects = sidebarProjects(listed, inSidebar, view, data.chats, seeingChatId)
   const groups = byProject ? [] : taskGroups(inSidebar, view)
   const filtered = listed.find(({ id }) => id === view.project) ?? null
   const scopedUnread = unreadTasksOf(inSidebar, seeingChatId, filtered?.id ?? null, view)
+  /** Said when an account or a model is chosen and none of the tasks has all that is chosen. */
+  const noMatch =
+    byAccount || byModel
+      ? `No tasks match ${[filtered, byAccount, byModel].filter(Boolean).length > 1 ? 'these filters' : 'this filter'}`
+      : null
   const keepView = (next: SidebarView) => {
     if (next.unreadOnly && !view.unreadOnly) setProjectsOpen(true)
     setKept(next)
@@ -180,7 +194,11 @@ export const Sidebar = memo(function Sidebar({
   const sortable = useSortable({
     axis: 'y',
     keys: projects.map(({ project }) => project.id),
-    onMove: (manual) => keepView({ ...view, sort: 'manual', reversed: false, manual }),
+    // Projects that a filter leaves out keep their places among the dragged ones.
+    onMove: (moved) => {
+      const order = orderedProjects(listed, view).map(({ id }) => id)
+      keepView({ ...view, sort: 'manual', reversed: false, manual: movedTabs(order, moved) })
+    },
   })
   // MCP and skills are in Settings: the menu has Automations in their place, as the owner planned on 2026-12-09.
   const automationsOn = data.automations.filter(({ on }) => on).length
@@ -409,9 +427,36 @@ export const Sidebar = memo(function Sidebar({
               onShowProject,
               scopedUnread.length,
               onMarkAllRead ? () => onMarkAllRead(scopedUnread) : undefined,
+              filters,
             )}
             onClose={() => setViewing(false)}
           />
+        )}
+        {(byAccount || byModel) && (
+          <div className={styles.taskFilters}>
+            {byAccount && (
+              <button
+                type="button"
+                className={styles.filter}
+                title="Show the tasks of all accounts again"
+                onClick={() => keepView({ ...view, account: null })}
+              >
+                <span className={styles.filterName}>{byAccount.label}</span>
+                <Icon src={iconClose} size={12} />
+              </button>
+            )}
+            {byModel && (
+              <button
+                type="button"
+                className={styles.filter}
+                title="Show the tasks of all models again"
+                onClick={() => keepView({ ...view, model: null })}
+              >
+                <span className={styles.filterName}>{byModel.name}</span>
+                <Icon src={iconClose} size={12} />
+              </button>
+            )}
+          </div>
         )}
         {projectsOpen && view.unreadOnly && (
           <div className={styles.unreadBar}>
@@ -534,8 +579,11 @@ export const Sidebar = memo(function Sidebar({
               onClose={() => setRowMenu(null)}
             />
           )}
-          {projectsOpen && !view.unreadOnly && !byProject && groups.length === 0 && (
+          {projectsOpen && !view.unreadOnly && !byProject && groups.length === 0 && !noMatch && (
             <p className={styles.noTasks}>{filtered ? `No tasks in ${filtered.name} yet` : 'No tasks yet'}</p>
+          )}
+          {projectsOpen && !view.unreadOnly && noMatch && (byProject ? projects : groups).length === 0 && (
+            <p className={styles.noTasks}>{noMatch}</p>
           )}
         </div>
       </section>
@@ -817,8 +865,8 @@ function TaskRow({
 }
 
 /**
- * The menu of the heading, like the sidebars of Claude and Conductor: Group by, Sort by and Filter by project open a
- * menu beside it with a check at what is chosen, then New project and Reset to defaults.
+ * The menu of the heading, like the sidebars of Claude and Conductor: Group by, Sort by and Filter by project, account
+ * and model open a menu beside it with a check at what is chosen, then New project and Reset to defaults.
  */
 function viewMenu(
   view: SidebarView,
@@ -828,7 +876,8 @@ function viewMenu(
   hidden: Project[],
   onShow: (projectId: string) => void,
   unreadCount: number,
-  onMarkAllRead?: () => void,
+  onMarkAllRead: (() => void) | undefined,
+  filters: TaskFilters,
 ): MenuSection[] {
   const byProject = view.group === 'project'
   const groupedByProject = byProject && !view.unreadOnly
@@ -842,6 +891,8 @@ function viewMenu(
     onPick: () => keep({ ...view, group }),
   })
   const filtered = projects.find(({ id }) => id === view.project)
+  const byAccount = filters.accounts.find(({ id }) => id === view.account)
+  const byModel = filters.models.find(({ id }) => id === view.model)
   return [
     {
       key: 'view',
@@ -935,6 +986,76 @@ function viewMenu(
                   name: project.name,
                   selected: filtered?.id === project.id,
                   onPick: () => keep({ ...view, project: project.id }),
+                })),
+              },
+            ],
+          },
+        },
+        {
+          key: 'account',
+          name: 'Filter by account',
+          detail: byAccount?.label ?? 'All',
+          opens: {
+            width: 240,
+            search: 'Search accounts',
+            sections: [
+              {
+                key: 'all',
+                searched: false,
+                rows: [
+                  {
+                    key: 'all',
+                    name: 'All accounts',
+                    selected: !byAccount,
+                    onPick: () => keep({ ...view, account: null }),
+                  },
+                ],
+              },
+              {
+                key: 'accounts',
+                searched: true,
+                note: 'No task has run on an account yet',
+                rows: filters.accounts.map((account) => ({
+                  key: account.id,
+                  lead: <Tile name={account.label} family={account.family} />,
+                  name: account.label,
+                  detail: FAMILY_NAMES[account.family],
+                  selected: byAccount?.id === account.id,
+                  onPick: () => keep({ ...view, account: account.id }),
+                })),
+              },
+            ],
+          },
+        },
+        {
+          key: 'model',
+          name: 'Filter by model',
+          detail: byModel?.name ?? 'All',
+          opens: {
+            width: 240,
+            search: 'Search models',
+            sections: [
+              {
+                key: 'all',
+                searched: false,
+                rows: [
+                  {
+                    key: 'all',
+                    name: 'All models',
+                    selected: !byModel,
+                    onPick: () => keep({ ...view, model: null }),
+                  },
+                ],
+              },
+              {
+                key: 'models',
+                searched: true,
+                note: 'No task has run with a model yet',
+                rows: filters.models.map((model) => ({
+                  key: model.id,
+                  name: model.name,
+                  selected: byModel?.id === model.id,
+                  onPick: () => keep({ ...view, model: model.id }),
                 })),
               },
             ],
