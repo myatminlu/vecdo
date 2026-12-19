@@ -37,6 +37,7 @@ import {
   keepData,
   keepUnreadable,
   macGuard,
+  ownBranch,
   program,
   UNGUARDED_GIT,
   unguardedGit,
@@ -390,7 +391,8 @@ function taskFolders() {
     notes,
     history,
     gitFolder,
-    writable: [workspace, gitFolder, notes, history],
+    // As the runner gives it, with the task's own branch, the one ref of the project that it may change.
+    writable: [workspace, gitFolder, ownBranch(gitFolder, 't-1'), notes, history],
     env,
     identity,
   }
@@ -1056,8 +1058,10 @@ onMac(
     expect(
       await inGuard('cd / && mv "$W" "$O" && echo "gitdir: $O/x" > "$O/.git" && mv "$O" "$W"', writable, env),
     ).toBe(false)
-    // HEAD away in one turn, so that the guard of the next turn would see no git folder there.
-    expect(await inGuard('mv "$G/HEAD" "$G/HEAD.away"', writable, env)).toBe(true)
+    // HEAD away in one turn, so that the guard of the next turn would see no git folder there: the guard keeps the HEAD
+    // of the project's checkout itself where it is now, so as an agent of a project with Full access could.
+    expect(await inGuard('mv "$G/HEAD" "$G/HEAD.away"', writable, env)).toBe(false)
+    renameSync(join(gitFolder, 'HEAD'), join(gitFolder, 'HEAD.away'))
     expect(await inGuard(fsmonitorInto('$G/config'), writable, env)).toBe(false)
     expect(await inGuard('mv "$G/worktrees/t-1" "$O"', writable, env)).toBe(false)
     renameSync(join(gitFolder, 'HEAD.away'), join(gitFolder, 'HEAD'))
@@ -1071,9 +1075,11 @@ onMac(
   async () => {
     const { base, gitFolder, writable, env: named } = taskFolders()
     const env = { ...named, O: join(base, 'out') }
-    // What an agent can do in one turn (the dry run of 0.1.1): a link named .git that leads to itself in the git folder
-    // of its project, and in a folder of its task a .git file that names one.
-    expect(await inGuard('ln -s .git "$G/.git"', writable, env)).toBe(true)
+    // What an agent could do in one turn (the dry run of 0.1.1): a link named .git that leads to itself in the git folder
+    // of its project, which the guard no longer lets it make there, as an agent of a project with Full access can, and in
+    // a folder of its task a .git file that names one.
+    expect(await inGuard('ln -s .git "$G/.git"', writable, env)).toBe(false)
+    symlinkSync('.git', join(gitFolder, '.git'))
     expect(await inGuard('ln -s loop "$T/loop" && echo "gitdir: $T/loop" > "$T/.git"', writable, env)).toBe(true)
     expect(() => statSync(join(gitFolder, '.git'))).toThrow('ELOOP')
     // The next guard is still made, keeps the settings of git closed, and the links where they are.

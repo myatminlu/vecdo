@@ -749,9 +749,12 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
   // with no link on the way from the home folder: something in the guard may have made it, or a missing folder above it,
   // like ~/go of go/pkg, as a link to a folder of the user. The temporary folders are the system's.
   const caches = CACHES.map((cache) => join(home, cache))
-  const opened = [...writable.flatMap((path) => asFound(path)), ...caches.flatMap((path) => asFound(path, home))]
+  const found = [...writable.flatMap((path) => asFound(path)), ...caches.flatMap((path) => asFound(path, home))]
+  const gits = gitFolders(found)
+  // The task's own branches in them, which only `keptHistory` opens.
+  const branches = found.filter((path) => gits.some((git) => isInside(join(git, 'refs', 'heads'), path)))
+  const opened = found.filter((path) => !branches.includes(path))
   const open = [...opened, ...[tmpdir(), '/tmp', '/var/tmp', '/dev'].map(real)]
-  const gits = gitFolders(opened)
   const closed = [
     ...AUTORUN.map((path) => join(home, path)),
     ...SYSTEM_AUTORUN,
@@ -772,6 +775,8 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     closedData(opened),
     // The open folders themselves stay where they are, after the lines that open them.
     pinned(open, gits),
+    // What the open git folders keep of the history of their repositories.
+    ...keptHistory(gits, opened, branches),
     // Last, so that it wins in the open folders too.
     `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
     // And the folders above those of the home folder, like ~/.config, and above the closed places, like ~/.codex.
@@ -1020,6 +1025,185 @@ function worktreeAdmins(git: string): string[] {
 }
 
 /**
+ * The branch of a task in a git folder, as a writable path of a guard: the one ref of the history of a repository that
+ * its task may change and delete (`keptHistory`). From the engine, which made it, never from what the worktree says.
+ */
+export function ownBranch(git: string, branch: string): string {
+  return join(git, 'refs', 'heads', ...branch.split('/'))
+}
+
+/** How many entries `refsOf` reads in the refs of a git folder, and how many refs a profile names one by one. */
+const REF_ENTRIES = 8192
+const NAMED_REFS = 100
+
+/** Ways of changing a folder or a file that is there, but not of making one: for the places where git makes new ones. */
+const CHANGES = 'file-write-unlink file-write-mode file-write-acl file-write-owner file-write-flags'
+
+/**
+ * macOS: the history of the repositories of the open folders, as the owner decided on 2026-12-19. The worktrees of a
+ * repository share its git folder, which a task and its checks write: they may add to it, but never take away what was
+ * there when the guard was made, nor change it, also not in a way after which the user's own `git gc` would delete it:
+ *
+ * - objects and packs: new ones may be made, as git does with temporary files that it renames, but none that is there
+ *   deleted, renamed or changed. Nor the alternates, the commit-graph or the multi-pack-index, by which git would take
+ *   commits for gone that are still there;
+ * - refs and their logs: only the task's own branch (`ownBranch`), the remote-tracking branches, which the next fetch
+ *   makes again, the stash, which `git stash` itself needs, and the refs made since. Not those of packed-refs, nor
+ *   packed-refs itself;
+ * - the HEAD, index, shallow and grafts of the repository's own checkout, and the admin folders of the other worktrees.
+ *
+ * Nothing in the git folder is made a link, through which git would read a place outside it. Where the repository's own
+ * checkout is open itself, like a folder of an MCP server, its history stays as open as the checkout.
+ */
+function keptHistory(gits: string[], opened: string[], branches: string[]): string[] {
+  return gits
+    .filter((git) => !(basename(git) === '.git' && opened.includes(dirname(git))))
+    .map((git) => historyRules(git, opened, branches))
+}
+
+function historyRules(git: string, opened: string[], branches: string[]): string {
+  const at = escaped(git)
+  const regex = (pattern: string) => `(regex ${JSON.stringify(pattern)})`
+  const ownPaths = branches.filter((path) => isInside(join(git, 'refs', 'heads'), path))
+  const own = ownPaths.map((path) => relative(git, path).split(sep).join('/'))
+  // The folder of the task's own branch, which the user's `git gc` removes when it packs the refs in it: one that is
+  // missing could not be made in the guard where a packed ref of another task is in it, as the folders on the way to
+  // the kept refs are not (below).
+  for (const path of ownPaths) {
+    try {
+      if (kindOf(join(git, 'refs'), false) === 'folder') mkdirSync(dirname(path), { recursive: true })
+    } catch {
+      // A commit says so itself.
+    }
+  }
+  const { names, complete } = refsOf(git)
+  const kept = names.filter((name) => !own.includes(name) && name !== 'refs/stash' && !isRemote(name))
+  // Refs one by one up to NAMED_REFS, the most of a kind, like the tags of a long history, as a whole.
+  const groups = new Map<string, number>()
+  for (const name of kept) groups.set(kindOfRef(name), (groups.get(kindOfRef(name)) ?? 0) + 1)
+  const whole: string[] = complete ? [] : ['refs']
+  let named = complete ? kept : []
+  for (const [kind] of [...groups].sort((a, b) => b[1] - a[1])) {
+    if (named.length <= NAMED_REFS) break
+    whole.push(kind)
+    named = named.filter((name) => kindOfRef(name) !== kind)
+  }
+  const above = new Set(['refs', 'info', 'objects/info'])
+  for (const name of [...named, ...whole]) {
+    const parts = name.split('/')
+    for (let end = 1; end < parts.length; end++) above.add(parts.slice(0, end).join('/'))
+  }
+  const ownRefs = own.map(escaped).join('|')
+  const notOwn = own.length > 0 ? ` (require-not ${regex(`^${at}/(logs/)?(${ownRefs})(\\.lock)?$`)})` : ''
+  const admins = ownAdmins(git, opened).map((admin) => ` (require-not (subpath ${JSON.stringify(admin)}))`)
+  const fixed = ['HEAD(\\.lock)?', 'index(\\.lock)?', 'shallow(\\.lock)?', 'commondir', 'packed-refs']
+  return [
+    // Objects and packs: new ones, but not those that are there, but for the temporary ones of git, like those of a
+    // repack and of `update-server-info`, its locks, and the .keep that a fetch makes and removes.
+    `(deny file-write-data file-write-unlink (require-all ${regex(`^${at}/objects(/|$)`)} (require-not ${regex(`^${at}/objects/([^/]+/)*(tmp_|\\.tmp-|packs_)`)}) (require-not ${regex('\\.(keep|lock)$')})))`,
+    `(deny ${WRITES} ${regex(`^${at}/(${[...fixed.map(anyCase), anyCase('info/grafts'), `${anyCase('logs/HEAD')}(\\.lock)?`].join('|')})$`)} ${regex(`^${at}/objects/info/(${['alternates', 'http-alternates', 'commit-graph'].map(anyCase).join('|')})`)} ${regex(`^${at}/objects/pack/${anyCase('multi-pack-index')}`)})`,
+    `(deny ${WRITES} (require-all ${regex(`^${at}/worktrees/[^/]+/`)}${admins.join('')}))`,
+    ...(whole.length > 0
+      ? [
+          `(deny ${WRITES} (require-all ${regex(`^${at}/(logs/)?(${whole.map(anyCase).join('|')})(/|$)`)}${notOwn}${whole.includes('refs') ? ` (require-not ${regex(`^${at}/(logs/)?refs/(remotes(/|$)|stash(\\.lock)?$)`)})` : ''}))`,
+        ]
+      : []),
+    ...inParts(named.flatMap(spellings).map(anyCase)).map(
+      (part) => `(deny ${WRITES} ${regex(`^${at}/(logs/)?(${part})(\\.lock)?$`)})`,
+    ),
+    // The folders on the way to them, which would take them along: as no link or other folder either, where one is
+    // missing. Those of their logs only where they are, so that the log of a new branch can be made beside them.
+    ...inParts([...above].flatMap(spellings).map(anyCase)).map(
+      (part) => `(deny file-write-create ${CHANGES} ${regex(`^${at}/(${part})$`)})`,
+    ),
+    ...inParts(
+      ['logs', 'logs/refs', ...[...above].filter((path) => path.startsWith('refs/')).map((path) => `logs/${path}`)].map(
+        escaped,
+      ),
+    ).map((part) => `(deny ${CHANGES} ${regex(`^${at}/(${part})$`)})`),
+    `(deny file-write-create (require-all (vnode-type SYMLINK) (subpath ${JSON.stringify(git)})))`,
+  ].join('\n')
+}
+
+/** The kind of a ref, like `refs/tags`, or the ref itself when it has no kind, like `refs/stash`. */
+const kindOfRef = (name: string) => name.split('/').slice(0, 2).join('/')
+
+const isRemote = (name: string) => name.startsWith('refs/remotes/')
+
+/**
+ * The refs of a git folder but the remote-tracking ones, loose and packed: `complete` when all could be read, within
+ * REF_ENTRIES, so that refs that an agent made in an earlier turn never keep the guard from being made.
+ */
+function refsOf(git: string): { names: string[]; complete: boolean } {
+  const names = new Set<string>()
+  let seen = 0
+  let complete = true
+  const visit = (folder: string, name: string): void => {
+    let entries: Dirent[]
+    try {
+      entries = readdirSync(folder, { withFileTypes: true })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') complete = false
+      return
+    }
+    for (const entry of entries) {
+      const child = `${name}/${entry.name}`
+      if (child === 'refs/remotes') continue
+      if (++seen > REF_ENTRIES) {
+        complete = false
+        return
+      }
+      if (entry.isDirectory()) visit(join(folder, entry.name), child)
+      else names.add(child)
+    }
+  }
+  visit(join(git, 'refs'), 'refs')
+  const packed = join(git, 'packed-refs')
+  if (kindOf(packed, false) !== null) {
+    const text = readItself(packed, { limit: 16 * 1024 * 1024 })?.toString('utf8')
+    if (text === undefined) complete = false
+    for (const line of text?.split('\n') ?? []) {
+      const name = /^[0-9a-f]+ (refs\/.+)$/.exec(line.trimEnd())?.[1]
+      if (name && !isRemote(name)) names.add(name)
+    }
+  }
+  return { names: [...names], complete }
+}
+
+/** The admin folders of the worktrees of `git` that are open, as their `.git` files name them. */
+function ownAdmins(git: string, opened: string[]): string[] {
+  return opened.flatMap((folder) => {
+    const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+    return admin !== null && isInside(join(git, 'worktrees'), real(admin)) ? [real(admin)] : []
+  })
+}
+
+/** A name as a pattern that finds it in every case of its letters, which a folder of macOS does not tell apart. */
+const anyCase = (pattern: string) =>
+  pattern.replace(/[a-zA-Z]/g, (letter) => `[${letter.toLowerCase()}${letter.toUpperCase()}]`)
+
+/** A name as escaped patterns, in both forms of Unicode, which a folder of macOS does not tell apart either. */
+const spellings = (name: string) => [...new Set([name.normalize('NFC'), name.normalize('NFD')])].map(escaped)
+
+/** Patterns joined by `|` in parts that a profile takes: it reads no string longer than about 1000 characters. */
+function inParts(patterns: string[]): string[] {
+  const parts: string[] = []
+  let part: string[] = []
+  let length = 0
+  for (const pattern of patterns) {
+    if (part.length > 0 && length + pattern.length > 700) {
+      parts.push(part.join('|'))
+      part = []
+      length = 0
+    }
+    part.push(pattern)
+    length += pattern.length + 1
+  }
+  if (part.length > 0) parts.push(part.join('|'))
+  return parts
+}
+
+/**
  * What is at `path`: a file, a folder, something else, nothing (`null`), or `unknown` when it cannot even be looked
  * at, like a link that leads to itself. Through a link at its end, unless `follow` is false.
  */
@@ -1090,14 +1274,19 @@ export function windowsGuard(helper: string, folder: string, home = homedir()): 
     // The data folders of the engine too, which matters only where they are in an open folder, like TEMP: its own folders
     // there are more specific, and stay open.
     const closed = [
-      ...WINDOWS_AUTORUN.map((path) => join(home, path)),
-      ...writable.flatMap(gitSettings),
-      ...DATA,
-      ...CLOSED,
-      ...more,
+      ...[
+        ...WINDOWS_AUTORUN.map((path) => join(home, path)),
+        ...writable.flatMap(gitSettings),
+        ...DATA,
+        ...CLOSED,
+        ...more,
+      ]
+        .flatMap(expanded)
+        .map(realPath),
+      // Also what is not there yet, like the shallow file or a loose ref over one in packed-refs: MXC keeps closed a path
+      // that is not there.
+      ...windowsHistory(writable).map(realAsFar),
     ]
-      .flatMap(expanded)
-      .map(realPath)
       // Only what lies in an open folder: the rest of every drive can only be read anyway.
       .filter((path) => open.some((parent) => isInside(parent, path)))
     // The key of the engine, the folders of the accounts, of which the open folder of its own account wins, as the more
@@ -1150,6 +1339,93 @@ function expanded(path: string): string[] {
 }
 
 const literally = (part: string) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * How many loose objects and refs of a git folder the guard of Windows keeps, the first of them, branches before tags: a
+ * long policy slows every start.
+ */
+const WINDOWS_LOOSE_OBJECTS = 2048
+const WINDOWS_REFS = 1024
+
+/** A path by the long names of the folders of it that are there, for a file that is not there yet. */
+function realAsFar(path: string): string {
+  try {
+    return realPath(path)
+  } catch {
+    const parent = dirname(path)
+    return parent === path ? path : join(realAsFar(parent), basename(path))
+  }
+}
+
+/**
+ * Windows: what `keptHistory` keeps on macOS, as far as MXC can, which only knows paths that may be read and not
+ * changed: the objects and packs that are there when the guard is made, the refs but the task's own branch, the stash and
+ * the remote-tracking branches, with their logs, also as a loose ref over one in packed-refs, packed-refs, the HEAD,
+ * index, shallow and grafts of the repository's own checkout, the alternates, commit-graph and the like in
+ * `objects/info`, and the admin folders of the other worktrees. New objects, refs and packs can still be made.
+ */
+function windowsHistory(writable: string[]): string[] {
+  const same = (a: string, b: string) => isInside(a, b) && isInside(b, a)
+  const gits = [...new Set(writable.flatMap(gitFoldersOf))]
+  const branches = writable.filter((path) => gits.some((git) => isInside(join(git, 'refs', 'heads'), path)))
+  const found = (path: string) => {
+    try {
+      return realPath(path)
+    } catch {
+      return path
+    }
+  }
+  const admins = writable.flatMap((folder) => {
+    const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+    return admin === null ? [] : [found(admin)]
+  })
+  const entries = (folder: string) => {
+    try {
+      return readdirSync(folder, { withFileTypes: true })
+    } catch {
+      return []
+    }
+  }
+  return gits
+    .filter((git) => !(basename(git) === '.git' && writable.some((path) => same(path, dirname(git)))))
+    .flatMap((git) => {
+      const own = branches
+        .filter((path) => isInside(join(git, 'refs', 'heads'), path))
+        .map((path) => relative(git, path).split(sep).join('/').toLowerCase())
+      const kept = refsOf(git)
+        .names.filter((name) => !own.includes(name.toLowerCase()) && name !== 'refs/stash' && !isRemote(name))
+        .sort((a, b) => Number(!a.startsWith('refs/heads/')) - Number(!b.startsWith('refs/heads/')))
+        .slice(0, WINDOWS_REFS)
+      const loose = entries(join(git, 'objects'))
+        .filter((entry) => entry.isDirectory() && /^[0-9a-f]{2}$/.test(entry.name))
+        .flatMap((entry) =>
+          entries(join(git, 'objects', entry.name))
+            .filter((object) => object.isFile() && /^[0-9a-f]+$/.test(object.name))
+            .map((object) => join(git, 'objects', entry.name, object.name)),
+        )
+        .slice(0, WINDOWS_LOOSE_OBJECTS)
+      return [
+        ...[
+          'HEAD',
+          'index',
+          'shallow',
+          'commondir',
+          'packed-refs',
+          'info',
+          join('logs', 'HEAD'),
+          join('objects', 'info'),
+        ].map((name) => join(git, name)),
+        ...entries(join(git, 'objects', 'pack'))
+          .filter(({ name }) => !/^(tmp_|\.tmp-)|\.keep$/.test(name))
+          .map(({ name }) => join(git, 'objects', 'pack', name)),
+        ...loose,
+        ...entries(join(git, 'worktrees'))
+          .map(({ name }) => join(git, 'worktrees', name))
+          .filter((admin) => !admins.some((own) => same(own, found(admin)))),
+        ...kept.flatMap((name) => [join(git, ...name.split('/')), join(git, 'logs', ...name.split('/'))]),
+      ]
+    })
+}
 
 function isFolder(path: string): boolean {
   try {

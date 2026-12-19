@@ -17,7 +17,7 @@ import { expect, onTestFinished, test } from 'vitest'
 import { guardFor } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { type Guard, hostGuard, keepLogins, keepUnreadable, macGuard, sshAgent } from '../src/guard.ts'
+import { type Guard, hostGuard, keepLogins, keepUnreadable, macGuard, ownBranch, sshAgent } from '../src/guard.ts'
 import { memorySecrets } from './helpers.ts'
 
 // Temporary folders are always writable, so the files to protect have to be somewhere else.
@@ -61,10 +61,11 @@ test.runIf(process.platform === 'darwin')('the settings and hooks of git stay cl
   git('init', '--quiet', '--initial-branch=main')
   git('-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '--allow-empty', '-m', 'First')
   git('worktree', 'add', '--quiet', '-b', 'task', worktree)
-  // What an agent gets: its worktree and the git folder with the commits.
+  // What an agent gets: its worktree and the git folder with the commits, of which it may change its own branch.
   const common = join(repository, '.git')
   const sh = (script: string) => {
-    const [file = '', ...args] = macGuard(['/bin/sh', '-c', script, 'sh', common], [worktree, common])
+    const writable = [worktree, common, ownBranch(common, 'task')]
+    const [file = '', ...args] = macGuard(['/bin/sh', '-c', script, 'sh', common], writable)
     return spawnSync(file, args, { cwd: worktree }).status === 0
   }
 

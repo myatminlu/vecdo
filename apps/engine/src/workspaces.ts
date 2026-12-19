@@ -153,6 +153,8 @@ export interface TaskFolder {
   /** The name of the project, or of the other repository. */
   name: string
   path: string
+  /** The task's branch there. */
+  branch: string
 }
 
 /** The files of each folder of a task as git trees: its own under `null`, the others under their repositories. */
@@ -174,7 +176,6 @@ type Fetched = Pick<BranchSync, 'at' | 'problem' | 'said'>
 /** A folder of a task, with what the engine needs to work with it. */
 interface Part extends TaskFolder {
   workspace: Workspace
-  branch: string
   base: string | null
   /** What waits for the work before it, because git locks the repository. */
   queue: string
@@ -924,7 +925,7 @@ export class Workspaces {
 
   /** The folders of a task: its own first, then those of the other repositories it may change that are there. */
   folders(workspaceId: string): TaskFolder[] {
-    return this.#parts(workspaceId).map(({ repository, name, path }) => ({ repository, name, path }))
+    return this.#parts(workspaceId).map(({ repository, name, path, branch }) => ({ repository, name, path, branch }))
   }
 
   /** A folder of a task: its own without `repository`, else its folder of that other repository. */

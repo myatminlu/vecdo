@@ -44,7 +44,7 @@ import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import { type Decisions, onlyLooking } from './decisions.ts'
 import { Delivery } from './delivered.ts'
-import type { Guard } from './guard.ts'
+import { type Guard, ownBranch } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
 import {
@@ -177,10 +177,14 @@ type Place = {
 
 type Failure = Extract<TurnEvent, { type: 'turn.failed' }>
 
-/** A folder of the task in another repository, with the repository that holds its commits, when it is not broken. */
-function openFolder({ path }: TaskFolder): string[] {
+/**
+ * A folder of the task in another repository, with the repository that holds its commits and the task's branch there,
+ * when it is not broken.
+ */
+function openFolder({ path, branch }: TaskFolder): string[] {
   try {
-    return [path, gitCommonDir(path)]
+    const git = gitCommonDir(path)
+    return [path, git, ownBranch(git, branch)]
   } catch {
     return []
   }
@@ -506,7 +510,7 @@ export class Runner {
     if (added) return added
     const account = this.#mayWork(params)
     const { workspaceId } = this.#store.getChat(params.chatId)
-    const { path: cwd } = this.#store.getWorkspace(workspaceId)
+    const { path: cwd, branch } = this.#store.getWorkspace(workspaceId)
     const folders = this.#workspaces.folders(workspaceId)
     const byUser = by === 'user' || by === 'task' || by === 'correction'
     // What a run of an automation may do counts for what Vecdo sends in its task, not for what the user writes there.
@@ -521,10 +525,12 @@ export class Runner {
     const mode = followUp?.onlyReads ? 'report' : run && automation.mode !== 'ask' ? automation.mode : null
     // A run that only reports works in the data guard with its folders closed, also in a project with Full access.
     const readOnly = mode === 'report'
-    // With the repositories that hold their commits. A broken folder of another repository stays closed.
+    // With the repositories that hold their commits, of whose history only the task's branch may change. A broken
+    // folder of another repository stays closed.
+    const git = readOnly ? '' : gitCommonDir(cwd)
     const writable = readOnly
       ? []
-      : [gitCommonDir(cwd), ...folders.filter(({ repository }) => repository).flatMap(openFolder)]
+      : [git, ownBranch(git, branch), ...folders.filter(({ repository }) => repository).flatMap(openFolder)]
     const paths = folders.map(({ path }) => path)
     // A chat that continues one of a CLI takes over that conversation, until it has one of its own.
     const session =
