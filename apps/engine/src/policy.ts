@@ -361,7 +361,7 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
       if (named && shellAlias(cwd, named)) return true
       // What the settings of the repository and its hooks run (S6).
       if (repositoryCommands(gitParts(rest, at).at.folder).some((line) => line === null || inner(line))) return true
-      if (gitHookScripts(rest, at).some((text) => text === null || inner(text))) return true
+      if (hooksFor(call, () => gitHookScripts(rest, at)).some((text) => text === null || inner(text))) return true
     }
     const client = clientIn(call)
     if (client) {
@@ -553,6 +553,8 @@ let judging: {
   about: Map<string, { seen: number; count: number }>
   /** What the words of a call name, see `namingOf`, for each place, with the `versionOf` they were found for. */
   naming: WeakMap<Place, Map<string, { version: string; naming: Naming }>>
+  /** Where each call is in its line, and whether that line runs its calls once and in their order, see `runsAfter`. */
+  order: WeakMap<Call, { line: { straight: boolean }; index: number }>
   /** The words of calls that write nothing where launchd or systemd start it, see `autostartWrites`, for each place. */
   autostart: WeakMap<Place, Set<string>>
   /** What each call judged so far writes to each file, and whether that read what grows, see `writesTo`. */
@@ -570,6 +572,7 @@ let judging: {
 function once<T>(kind: string, key: string, find: () => T): T {
   const memo = judging?.memo
   if (!memo) return find()
+  judgingWork.looks++
   let kept = memo.get(kind)
   if (!kept) {
     kept = new Map()
@@ -581,6 +584,7 @@ function once<T>(kind: string, key: string, find: () => T): T {
     if (hit.reads) readsJudged = true
     return hit.found
   }
+  judgingWork.found++
   const before = readsJudged
   readsJudged = false
   try {
@@ -591,6 +595,13 @@ function once<T>(kind: string, key: string, find: () => T): T {
     readsJudged ||= before
   }
 }
+
+/**
+ * How much work the lines judged so far took, which the tests of their speed count, the same on every computer, as
+ * the review of 9b42fc4 found every command ten times slower, while a test in the time of a short line did not see
+ * it, which was as slower: how often `once` was asked, how often it found something, and the writes found.
+ */
+export const judgingWork = { looks: 0, found: 0, writes: 0 }
 
 /**
  * How many of the lines judged so far may change what Vecdo reads of a variable: those that name it as a word, like
@@ -656,9 +667,13 @@ function withCalls<T>(placed: Placed[], judge: (each: <U>(call: Call, run: () =>
     places: new WeakMap<Place, Map<string, string>>(),
     written: new Map<string, { placed: Placed; write: Write | undefined; varies: boolean }[]>(),
     autostart: new WeakMap<Place, Set<string>>(),
+    order: new WeakMap<Call, { line: { straight: boolean }; index: number }>(),
   }
   judging = context
   context.calls.push(...placed)
+  const first = placed[0]?.at
+  const order = { straight: first !== undefined && first.dialect === 'sh' && runsInOrder(first.line ?? '') }
+  for (const [index, { call }] of placed.entries()) context.order.set(call, { line: order, index })
   for (const { at } of placed) {
     const line = at.line ?? ''
     if (context.lines.has(line)) continue
@@ -678,6 +693,48 @@ function withCalls<T>(placed: Placed[], judge: (each: <U>(call: Call, run: () =>
     })
   } finally {
     if (outermost) judging = null
+  }
+}
+
+/**
+ * Whether a line of sh runs each of its calls once and after those before it: none again or later, like a loop or a
+ * function, nor at the same time, like & or |, or a program that goes on in the background, like nohup or sudo -b, nor
+ * inside a word, like $(…), which runs before the call around it.
+ */
+function runsInOrder(line: string): boolean {
+  const bare = line.replace(/&&|\|\||[0-9]*[<>]&[0-9-]*|&>>?/g, ' ')
+  return (
+    !/[`|&]|\$\(|[<>]\(|\(\s*\)/.test(bare) &&
+    !/(^|[\s;(){}])(for|while|until|select|function|coproc|alias|nohup|setsid|disown|daemonize|start-stop-daemon|screen|tmux)(?=[\s;(){}]|$)/.test(
+      bare,
+    ) &&
+    !/(^|[\s;(){}])sudo\s(?:[^;\n]*\s)?-[a-zA-Z]*b/.test(bare)
+  )
+}
+
+/**
+ * Whether a call runs after another, as both are calls of one line that runs them in their order, see `runsInOrder`:
+ * then what it writes cannot change what git runs for the other, as the review of 9b42fc4 found
+ * git branch -a; tar -xf x.tar asked of the hooks of git (2).
+ */
+function runsAfter(call: Call, other: Call | null): boolean {
+  if (other === null) return false
+  const order = judging?.order
+  const [one, two] = [order?.get(call), order?.get(other)]
+  return one !== undefined && two !== undefined && one.line === two.line && one.line.straight && one.index > two.index
+}
+
+/** The git call whose hooks are read now: what runs after it does not count, see `runsAfter`. */
+let readFor: Call | null = null
+
+/** What `find` finds of the hooks of a git call, without what runs after it. */
+function hooksFor<T>(call: Call, find: () => T): T {
+  const outer = readFor
+  readFor = call
+  try {
+    return find()
+  } finally {
+    readFor = outer
   }
 }
 
@@ -1195,7 +1252,7 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
   ].flatMap((line) => script(line, 'sh'))
   if (isGit && changesWhatGitRuns(call, at)) ofCommands.push({ ...data(CHANGED_GIT), rule: wordsShown(words) })
   // The hooks that it runs, like a script of its own (S6).
-  if (isGit) for (const text of gitHookScripts(args, at)) ofCommands.push(...script(text, 'sh', true))
+  if (isGit) for (const text of hooksFor(call, () => gitHookScripts(args, at))) ofCommands.push(...script(text, 'sh', true))
   // What a job runs later, outside the data guard, so judged like with Full access at least (S5).
   const jobs = scheduled(program, args, call, at, dialect)
   if (jobs !== null) {
@@ -3697,7 +3754,7 @@ function writtenText(path: string): { text: string | null; built: boolean } | un
     return undefined
   }
   const writes = writesTo(path, context)
-    .filter(({ call }) => !context.running.includes(call))
+    .filter(({ call }) => !context.running.includes(call) && !runsAfter(call, readFor))
     .map(({ write }) => write)
   const [first] = writes
   if (!first) return undefined
@@ -3802,9 +3859,32 @@ function changesFiles(program: string, args: string[]): boolean {
   if (/^(gzip|xz|zstd|bzip2|lz4|brotli)$/.test(program))
     return args.some((arg) => /^(-[a-zA-Z]*d|--decompress)/.test(arg))
   if (program === 'hg' || program === 'svn') return /^(update|up|pull|checkout|co|export|revert|import)$/.test(verb)
+  if (program === 'unzip' && unzipOnlyShows(args)) return false
   return /^(unzip|unar|unrar|gunzip|bunzip2|unxz|unzstd|uncompress|cpio|patch|expand-archive|degit|tiged)$/.test(
     program,
   )
+}
+
+/**
+ * Whether unzip only lists, tests or shows what an archive holds, like tar -t, as the review of 9b42fc4 found
+ * git pull --ff-only && unzip -l x.zip asked (2): -l, -v, -t, -Z or -z, or -c and -p, which write to its output, in
+ * the options before the archive, letter by letter, as -dout is -d out.
+ */
+function unzipOnlyShows(args: string[]): boolean {
+  for (let n = 0; n < args.length; n++) {
+    const arg = args[n] ?? ''
+    // The archive: what comes after it may be names, like those of -x.
+    if (!/^-[^-]/.test(arg)) return false
+    for (const [at, letter] of [...arg.slice(1)].entries()) {
+      if ('lvtZzcp'.includes(letter)) return true
+      // A folder, a character set or a password, the rest of the word or the next one.
+      if ('dOIP'.includes(letter)) {
+        if (at === arg.length - 2) n++
+        break
+      }
+    }
+  }
+  return false
 }
 
 /**
@@ -4754,6 +4834,7 @@ function unpacksInto(program: string, args: string[], at: Place): string | null 
     return into === undefined ? here : into
   }
   if (program === 'unzip') {
+    if (!changesFiles(program, args)) return undefined
     let into: string | null | undefined
     for (let n = 0; n < args.length; n++) {
       const arg = args[n] ?? ''
@@ -6096,6 +6177,7 @@ function writeOf(
   { call, at }: Placed,
   path: string,
 ): { text: string | null; append: boolean; built?: boolean } | undefined {
+  judgingWork.writes++
   const { own, ran } = ownWords(call)
   const named = once('named', path, () => {
     const name = basename(path).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -6766,7 +6848,8 @@ function gitHookScripts(args: string[], at: Place): (string | null)[] {
     if (!present(path)) continue
     scripts.push(...hookScripts(path, name, repository.top))
   }
-  return scripts
+  // Each once, as nine hooks that Vecdo cannot read asked the same nine times, as the review of 9b42fc4 found.
+  return [...new Set(scripts)]
 }
 
 /**
@@ -6786,6 +6869,7 @@ function writtenByOthers(path: string): boolean {
   return (context?.calls ?? []).some(
     (placed) =>
       !context?.running.includes(placed.call) &&
+      !runsAfter(placed.call, readFor) &&
       nameOfProgram(runs(placed.call.words).path, placed.at.dialect) !== 'git' &&
       writeOf(placed, path) !== undefined,
   )
@@ -6939,7 +7023,9 @@ function changesWhatGitRuns(call: Call, at: Place): boolean {
     const always = placed && mayChangeWhatGitRuns(placed)
     if (placed && always !== false) writers.found.push({ placed, always: always === true })
   }
-  const others = writers.found.filter(({ placed }) => placed.call !== call && !context.running.includes(placed.call))
+  const others = writers.found.filter(
+    ({ placed }) => placed.call !== call && !context.running.includes(placed.call) && !runsAfter(placed.call, call),
+  )
   if (others.some(({ always }) => always)) return true
   if (others.length === 0) return false
   const repository = gitFolders(at.folder)

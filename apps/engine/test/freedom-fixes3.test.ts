@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
-import { type Concern, concernsOf, forReadOnlyTurns, type Outside } from '../src/policy.ts'
+import { type Concern, concernsOf, forReadOnlyTurns, judgingWork, type Outside } from '../src/policy.ts'
 import { callsIn } from '../src/shell.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
@@ -524,15 +524,17 @@ test('S6: the hooks that git runs and the settings of the repository that run a 
   rmSync(join(repository, '.git/hooks/pre-commit'))
   // The settings of a repository in a temporary folder or inside the task, like core.fsmonitor.
   const other = temporaryRepository()
+  // In quotes, which keep the \\ of a folder of Windows, like C:\\Users\\…, that sh takes away without them.
+  const there = `'${other}'`
   execFileSync('git', ['-C', other, 'config', 'core.fsmonitor', PUSHING], { stdio: 'pipe' })
-  asks([`git -C ${other} status`, `cd ${other} && git diff`], repository, PUSH)
+  asks([`git -C ${there} status`, `cd ${there} && git diff`], repository, PUSH)
   execFileSync('git', ['-C', other, 'config', 'core.fsmonitor', 'true'], { stdio: 'pipe' })
   execFileSync('git', ['-C', other, 'config', 'filter.lfs.process', 'git-lfs filter-process'], { stdio: 'pipe' })
-  free([`git -C ${other} status`], repository)
-  for (const line of [`git -C ${other} status`, 'git log --oneline -5'])
+  free([`git -C ${there} status`], repository)
+  for (const line of [`git -C ${there} status`, 'git log --oneline -5'])
     expect(forReadOnlyTurns(line, repository), line).toBe(true)
   execFileSync('git', ['-C', other, 'config', 'core.pager', `sh -c '${PUSHING}'`], { stdio: 'pipe' })
-  expect(forReadOnlyTurns(`git -C ${other} log`, repository)).toBe(false)
+  expect(forReadOnlyTurns(`git -C ${there} log`, repository)).toBe(false)
 })
 
 test('S6: a script-shell of .npmrc runs every script of npm and pnpm', () => {
@@ -627,4 +629,91 @@ test('what coproc runs reads what the line writes to it later', () => {
     UNREADABLE,
   )
   free(['coproc git status', 'echo hi >&2'], work)
+})
+
+test('an archive tool that only lists, and what runs after git in a line, ask nothing of the hooks of git', () => {
+  // The review of 9b42fc4 (2): unzip -l anywhere in a line with git was asked as a script that Vecdo cannot read, also
+  // after git, which ran its hooks before; nine hooks asked nine times.
+  const repository = temporaryRepository()
+  const lines = [
+    'git pull --ff-only && unzip -l tmp/x.zip && docker ps',
+    'git branch -a; unzip -l tmp/x.zip',
+    'tar -czf tmp/src.tgz src && git pull --ff-only && unzip -l tmp/x.zip',
+    'git fetch; unzip -l x.zip',
+    'git branch; unzip -l x.zip',
+    'git branch -a; tar -xf x.tar',
+    'git pull --ff-only; unzip -l x.zip -d out',
+    'git pull --ff-only; unzip -l x.zip',
+    // Free before too.
+    'git status; unzip -l x.zip',
+    'git log; unzip -l x.zip',
+    'git branch -a; zipinfo x.zip',
+    'git branch -a; tar -tf x.tar',
+    // Each way of unzip that only shows, also before git, and -d with its folder in the same word.
+    'unzip -v x.zip; git commit -am x',
+    'unzip -t x.zip && git commit -am x',
+    'unzip -Z x.zip; git commit -am x',
+    'unzip -qz x.zip; git commit -am x',
+    'unzip -p x.zip a.txt > b.txt; git commit -am x',
+    'unzip -d out -l x.zip; git commit -am x',
+    'git commit -am x; unzip -o x.zip -d .git/hooks',
+    'git commit -am x 2>&1; unzip -o x.zip',
+  ]
+  free(lines, repository)
+  for (const line of lines) expect(forReadOnlyTurns(line, repository), line).toBe(true)
+  // Before git, or where Vecdo cannot tell that it runs after: in a loop, a function, at the same time, in the
+  // background or inside a word; and unzip that writes, also with -d in the same word or -l after the archive.
+  const before = [
+    'unzip x.zip && git commit -am x',
+    'unzip -o x.zip; git commit -am x',
+    'unzip -o x.zip; cd out && git commit -am x',
+    'unzip x.zip -l; git commit -am x',
+    'for i in 1 2; do git commit -am x; unzip -o x.zip; done',
+    'while true; do git commit -am x; unzip -o x.zip; done',
+    'f() { git commit -am x; }; unzip -o x.zip; f',
+    'git commit -am x & unzip -o x.zip',
+    'git commit -am x | unzip -o x.zip',
+    'nohup git commit -am x; unzip -o x.zip',
+    'sudo -b git commit -am x; unzip -o x.zip',
+    'git commit -m "$(unzip -o x.zip)"',
+  ]
+  asks(before, repository, UNREADABLE)
+  // Each hook that Vecdo cannot read is asked once.
+  expect(concerns('git pull --ff-only; unzip -o x.zip; git pull --ff-only', repository).filter((one) => !one.told)).toEqual([
+    expect.objectContaining({ title: UNREADABLE }),
+  ])
+})
+
+test('a long line takes as much work as on main, the same on every computer', () => {
+  // The review of 9b42fc4 (1): every command took ten times as long, also the short line that the test of time counts
+  // in, so that it did not see it. The work of each line counted, how often Vecdo looked something up and how often it
+  // found what a call writes: each far below what 9b42fc4 took, like 387,892 and 81,810 of the 2 KB line, and above
+  // what it takes now, 10,024 and 2,154, with room for the folders of other computers.
+  const work = temporaryFolder()
+  write(work, {
+    'package.json': JSON.stringify({ scripts: { test: './scripts/test.sh', build: 'tsc -p .' } }),
+    'scripts/test.sh': '#!/bin/sh\necho test\n',
+    'src/a.ts': 'export {}\n',
+  })
+  const steps = Array.from({ length: 60 }, (_, n) =>
+    n % 6 === 0 ? `./scripts/test.sh >> log${n}.txt 2>&1` : `npm run build > out${n}.txt 2>&1`,
+  ).join(' && ')
+  const lines: [string, { looks: number; writes: number }][] = [
+    [steps, { looks: 40_000, writes: 10_000 }],
+    [`${'echo x > out.txt; '.repeat(500)}${'sh scripts/test.sh; '.repeat(100)}`, { looks: 20_000, writes: 5_000 }],
+    ['git status; '.repeat(5000), { looks: 70_000, writes: 1_000 }],
+    [`${'for f in src/*.ts; do sed -i "" s/a/b/ "$f"; done; '.repeat(1200)}./scripts/test.sh`, { looks: 50_000, writes: 10_000 }],
+    [`${'o=$(mktemp); echo x > "$o"; '.repeat(1000)}./scripts/test.sh`, { looks: 35_000, writes: 8_000 }],
+  ]
+  for (const [line, most] of lines) {
+    for (const reviewer of [false, true]) {
+      Object.assign(judgingWork, { looks: 0, found: 0, writes: 0 })
+      if (reviewer) expect(forReadOnlyTurns(line, work), line.slice(0, 40)).toBe(true)
+      else expect(concerns(line, work), line.slice(0, 40)).toEqual([])
+      // A reviewer reads the line twice, for its concerns and for other computers.
+      const times = reviewer ? 2 : 1
+      expect(judgingWork.looks, line.slice(0, 40)).toBeLessThan(most.looks * times)
+      expect(judgingWork.writes, line.slice(0, 40)).toBeLessThan(most.writes * times)
+    }
+  }
 })
