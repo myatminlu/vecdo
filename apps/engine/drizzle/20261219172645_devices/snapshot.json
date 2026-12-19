@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "9a9113ba-fb3b-4305-bdd1-15960c0945e2",
+  "id": "1cfd1f59-623e-4518-b58f-85e4b972faac",
   "prevIds": [
-    "dc845b90-2097-4286-81b1-d3efa9f38dba"
+    "e8aa6093-2b9c-4d00-9ed5-82d3d207bb51"
   ],
   "ddl": [
     {
@@ -79,6 +79,10 @@
       "entityType": "tables"
     },
     {
+      "name": "made_branch",
+      "entityType": "tables"
+    },
+    {
       "name": "mcp_server",
       "entityType": "tables"
     },
@@ -88,6 +92,10 @@
     },
     {
       "name": "network_host",
+      "entityType": "tables"
+    },
+    {
+      "name": "pause_request",
       "entityType": "tables"
     },
     {
@@ -1983,6 +1991,36 @@
       "entityType": "columns"
     },
     {
+      "table": "made_branch",
+      "name": "workspace_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "made_branch",
+      "name": "path",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "made_branch",
+      "name": "branch",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "mcp_server",
       "name": "id",
       "type": "text",
@@ -2196,6 +2234,46 @@
       "table": "network_host",
       "name": "refused",
       "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "pause_request",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "pause_request",
+      "name": "kind",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "pause_request",
+      "name": "at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "pause_request",
+      "name": "result",
+      "type": "text",
       "notNull": true,
       "autoincrement": false,
       "default": null,
@@ -3701,6 +3779,21 @@
       "entityType": "fks"
     },
     {
+      "table": "made_branch",
+      "name": "fk_made_branch_workspace_id_workspace_id_fk",
+      "columns": [
+        "workspace_id"
+      ],
+      "tableTo": "workspace",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "native_session",
       "name": "fk_native_session_chat_id_chat_id_fk",
       "columns": [
@@ -3841,6 +3934,17 @@
       "columns": [
         "chat_id",
         "seq"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "made_branch",
+      "name": "made_branch_pk",
+      "columns": [
+        "workspace_id",
+        "path",
+        "branch"
       ],
       "nameExplicit": false,
       "entityType": "pks"
@@ -4004,6 +4108,15 @@
     {
       "table": "mcp_server",
       "name": "mcp_server_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "pause_request",
+      "name": "pause_request_pk",
       "columns": [
         "id"
       ],
