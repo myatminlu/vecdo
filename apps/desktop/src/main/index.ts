@@ -1,4 +1,6 @@
-// First: a build for the test of updates has a data folder of its own.
+// First of all: no signal opens a debugger in the app, which holds the key of the engine.
+import '@vecdo/engine/no-debugger-signal'
+// Then: a build for the test of updates has a data folder of its own.
 import './test-home.ts'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'

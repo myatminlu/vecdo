@@ -7,6 +7,7 @@ import { type DeviceSigner, EngineInfo, RequestError } from '@vecdo/protocol'
 import { codeOf } from './code.ts'
 import { dataDir } from './data-dir.ts'
 import { terminalSigner } from './device-key.ts'
+import { withoutDebugger } from './no-debugger.ts'
 import { spawn } from './processes.ts'
 
 // How the clients on this computer, the terminal command and the desktop app, find the engine or start it. Several
@@ -94,7 +95,7 @@ export async function openEngine({
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
   const logFile = join(dataDir, 'engine.log')
   const log = openSync(logFile, 'a', 0o600)
-  const engine = spawn(node, [fileURLToPath(import.meta.resolve('@vecdo/engine/main'))], {
+  const engine = spawn(node, withoutDebugger(node, fileURLToPath(import.meta.resolve('@vecdo/engine/main'))).slice(1), {
     // Not the folder of whoever starts it, like a terminal in a folder that agents may write: what the engine starts
     // without a folder of its own starts there too (H3, the review of 2026-12-11).
     cwd: dataDir,

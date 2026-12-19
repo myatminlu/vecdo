@@ -26,7 +26,7 @@ import {
 } from '../adapter.ts'
 import { cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
-import type { Guard } from '../guard.ts'
+import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { builtinSkills } from '../instructions.ts'
 import { copyOwn, makeOwnFolder, readItself } from '../own-files.ts'
@@ -244,6 +244,22 @@ export class CodexAdapter implements AgentAdapter {
   /** What would start programs later in the user's own Codex, in the folder of its first login (`CODEX_SETTINGS`). */
   userSettings(): string[] {
     return codexSettings({ home: null })
+  }
+
+  /**
+   * What the user's own Codex takes orders through, outside the guard: the control socket of its app server, through
+   * which `codex app-server proxy` starts threads in the user's Codex app, which is a link to the socket in
+   * /tmp/codex-daemon-<uid> with the files of its shells, and the socket through which it talks to the editors. Codex
+   * keeps that folder closed for its own commands too. `codex app-server` with stdio, as Vecdo starts it, uses none of
+   * them (the source of Codex 0.174), only that folder for a copy of the shell, without which it starts the shell as
+   * usual (#207b). And the folder of its daemon, with the socket of its updater and its locks, which `codex app-server`
+   * uses only as that daemon (the source of Codex 0.179). And the sockets of the Codex app in /tmp: of its browser, which
+   * it steers through them without a token, and of its own tools, like starting a thread (the review of #258).
+   */
+  userControl(): string[] {
+    const home = codexHome({ home: null })
+    const folders = ['app-server-control', 'app-server-daemon', 'ipc'].map((name) => join(home, name))
+    return [...folders, ...inTemporary('codex-daemon-*', 'codex-browser-use*', 'codex-app-tools-*')]
   }
 
   moveSessions(from: Account, to: Account, sessionIds: string[]): void {

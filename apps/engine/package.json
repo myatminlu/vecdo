@@ -9,6 +9,7 @@
     "./data-dir": "./src/data-dir.ts",
     "./device-key": "./src/device-key.ts",
     "./launch": "./src/launch.ts",
+    "./no-debugger-signal": "./src/no-debugger-signal.ts",
     "./processes": "./src/processes.ts"
   },
   "scripts": {

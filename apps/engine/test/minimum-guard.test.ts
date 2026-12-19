@@ -22,6 +22,7 @@ import {
   fullAccessGuard,
   keepData,
   keepLogins,
+  keepOut,
   keepPrivate,
   keepPrograms,
   keepUnreadable,
@@ -371,6 +372,52 @@ test.runIf(onMac)('in the minimum guard nothing asks another program outside it 
 })
 
 // Each way of asking has a test of its own: the tools of macOS that they start take long on a busy computer.
+test.runIf(onMac)(
+  'in the minimum guard nothing reaches a program of the user that takes orders, where Vecdo knows its place',
+  async () => {
+    const at = world()
+    // Sockets are short: macOS allows at most 104 bytes for their paths.
+    const short = mkdtempSync('/tmp/vm-')
+    onTestFinished(() => rmSync(short, { recursive: true, force: true }))
+    const known = join(short, 'known')
+    keepOut(known)
+    // A program of the user outside every guard, which reads for whoever asks, as a session of a CLI would do work.
+    const takesOrders = async (path: string) => {
+      mkdirSync(dirname(path), { recursive: true })
+      const server = createServer((socket) => socket.end(readFileSync(at.file, 'utf8')))
+      await new Promise<void>((resolve) => server.listen(path, resolve))
+      onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())))
+    }
+    const closed = join(known, 'orders.sock')
+    const other = join(short, 'other.sock')
+    await takesOrders(closed)
+    await takesOrders(other)
+    writeFileSync(join(known, 'key.lock'), MARK)
+
+    // Asynchronously: the program that is asked is this test.
+    const asks = (path: string, guarded: boolean) =>
+      new Promise<string>((resolve) => {
+        const ask = `const s = require('node:net').connect(process.argv[1]); s.on('data', (d) => process.stdout.write(d)); s.on('error', () => process.exit(3))`
+        const command = [process.execPath, '-e', ask, path]
+        const [file = '', ...args] = guarded
+          ? minimumGuard(command, [at.workspace, at.account], [], [at.ownLogin])
+          : command
+        execFile(file, args, { timeout: 60_000 }, (_error, said) => resolve(said))
+      })
+    expect(await asks(closed, false)).toContain(MARK)
+    expect(await asks(closed, true)).not.toContain(MARK)
+    // Nor what holds the key for it, nor a socket in its place.
+    tryEach(at, [
+      [`cat ${join(known, 'key.lock')}`, false],
+      [`echo x > ${join(known, 'new')}`, false],
+      [`echo x > ${join(short, 'free.txt')} && cat ${join(short, 'free.txt')}`, true],
+    ])
+    // What the minimum guard cannot close, and says so: a program whose place Vecdo does not know. So an answer as the
+    // user needs more than the key of the engine.
+    expect(await asks(other, true)).toContain(MARK)
+  },
+)
+
 test.runIf(onMac)('in the minimum guard the tools of macOS read nothing of the memory of a process outside it', () => {
   const at = world()
   // Like the engine with its key.
