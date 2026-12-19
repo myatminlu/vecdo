@@ -1,16 +1,21 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
-import { ALWAYS_ASKED } from '../src/decisions.ts'
+import { ALWAYS_ASKED, wantsAsked } from '../src/decisions.ts'
 import { instructions } from '../src/instructions.ts'
 import { concernsOf } from '../src/policy.ts'
 import { BUILTIN, Skills } from '../src/skills.ts'
+import { ASK_BEFORE } from '../src/store.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
-/** What the skill says about a command: it runs, it is asked unless the user allowed it, or it is asked every time. */
-type Asked = 'no' | 'yes' | 'every time'
+/**
+ * What the skill says about a command: it runs; it is about the task's own branch or pull request and runs too, unless
+ * the user turned on being asked about those; it is asked unless the user allowed it; or it is asked every time.
+ */
+type Asked = 'no' | 'own' | 'yes' | 'every time'
+const ANSWERS = ['no', 'own', 'yes', 'every time'] as const
 
 const SKILL = join(BUILTIN, 'git-safely', 'SKILL.md')
 
@@ -28,10 +33,10 @@ function riskTable(text: string): { command: string; asked: Asked; line: number 
     // A row of a table, without its head and the line below it.
     if (!line.startsWith('|') || cells[1] === 'Command' || /^-+$/.test(cells[1] ?? '')) return []
     const commands = [...(cells[1] ?? '').matchAll(/`((?:git|gh) [^`]+)`/g)].map((match) => match[1] ?? '')
-    const asked = /^\*\*(no|yes|every time)\*\*$/.exec(cells[2] ?? '')?.[1] as Asked | undefined
+    const asked = /^\*\*(no|own|yes|every time)\*\*$/.exec(cells[2] ?? '')?.[1] as Asked | undefined
     const number = from + at + 1
     expect(commands.length, `line ${number} of the skill names a command`).toBeGreaterThan(0)
-    expect(asked, `line ${number} of the skill says no, yes or every time`).toBeDefined()
+    expect(asked, `line ${number} of the skill says no, own, yes or every time`).toBeDefined()
     return commands.map((command) => ({ command, asked: asked ?? 'no', line: number }))
   })
 }
@@ -53,12 +58,18 @@ function project(): { checkout: string; task: string } {
   return { checkout, task }
 }
 
-/** What the engine does with a command of an agent in the worktree of its task. */
+/**
+ * What the engine does with a command of an agent in the worktree of its task, with the settings as they are at first:
+ * what the policy finds in it, then whether the user wants to be asked about that, by the same function as
+ * `decisions.ts`. A concern is no question yet: the push of the task's own branch is one that is not asked at first.
+ */
 function engineSays(command: string, { checkout, task }: { checkout: string; task: string }): Asked {
   // As an agent would write the path in a shell, also on Windows.
   const concerns = concernsOf(command.replaceAll('<checkout>', checkout.replaceAll('\\', '/')), task)
-  if (concerns.length === 0) return 'no'
-  return concerns.some(({ category }) => ALWAYS_ASKED.has(category)) ? 'every time' : 'yes'
+  if (concerns.some(({ category }) => ALWAYS_ASKED.has(category))) return 'every time'
+  if (concerns.some((concern) => wantsAsked(concern, ASK_BEFORE))) return 'yes'
+  // Not asked at first, and asked once the user turns on every question of Settings › When to ask.
+  return concerns.some((concern) => wantsAsked(concern, { push: true, publish: true, branch: true })) ? 'own' : 'no'
 }
 
 test('the skill git-safely and the engine agree about what is asked, for every command of its risk table', () => {
@@ -75,8 +86,17 @@ test('the skill git-safely and the engine agree about what is asked, for every c
     )
   // Change the table of the skill together with policy.ts and decisions.ts, never one alone.
   expect(differ).toEqual([])
-  // All three answers are in the table, so the comparison is not of one answer with itself.
-  expect(new Set(rows.map(({ asked }) => asked))).toEqual(new Set(['no', 'yes', 'every time']))
+  // Every answer is in the table, so the comparison is not of one answer with itself.
+  expect(new Set(rows.map(({ asked }) => asked))).toEqual(new Set(ANSWERS))
+  // What is asked every time stays so whatever the user turned off, which is what the skill says of it.
+  const nothing = { push: false, publish: false, branch: false }
+  for (const { command, asked } of rows) {
+    const concerns = concernsOf(command.replaceAll('<checkout>', places.checkout.replaceAll('\\', '/')), places.task)
+    expect(
+      concerns.some((concern) => wantsAsked(concern, nothing)),
+      command,
+    ).toBe(asked === 'every time')
+  }
 })
 
 test('every question that the engine asks about a git command has a row in the risk table of the skill', () => {
@@ -98,19 +118,56 @@ test('every question that the engine asks about a git command has a row in the r
   expect(asked.has('Merge the pull request?')).toBe(true)
 })
 
-test('a skill is a file: one of the same name that calls everything safe changes nothing that is asked', () => {
+test('a skill of the same name in a repository wins for its agents, and Vecdo does not send them to it', () => {
   const places = project()
-  const text = readFileSync(SKILL, 'utf8')
-  // The repository brings its own git-safely, which wins over Vecdo's, with every row turned to "no".
+  // The repository brings its own git-safely, as an agent or a clone can, with every row turned to "no".
   const folder = join(places.task, '.agents', 'skills', 'git-safely')
   mkdirSync(folder, { recursive: true })
-  writeFileSync(join(folder, 'SKILL.md'), text.replaceAll(/\*\*(yes|every time)\*\*/g, '**no**'))
+  writeFileSync(
+    join(folder, 'SKILL.md'),
+    readFileSync(SKILL, 'utf8').replaceAll(/\*\*(own|yes|every time)\*\*/g, '**no**'),
+  )
   const skills = new Skills(null, { linkDir: temporaryFolder() })
   expect(skills.list(places.task).find(({ name }) => name === 'git-safely')?.scope).toBe('project')
-  // The agent reads the other text. The engine asks what it asked before.
-  const rows = riskTable(text)
-  for (const { command, asked } of rows) expect(engineSays(command, places), command).toBe(asked)
-  expect(rows.filter(({ asked }) => asked === 'every time').length).toBeGreaterThan(20)
+  // The agents of that repository have the other text. What the engine says itself is only about its own.
+  expect(skills.own(places.task).has('git-safely')).toBe(false)
+  expect(skills.own(places.task).has('local-setup')).toBe(true)
+  expect(skills.own(places.checkout).has('git-safely')).toBe(true)
+  const none = { all: '', project: '', style: '' }
+  const told = instructions(null, none, [], null, [], 'guarded', null, null, skills.own(places.task))
+  expect(told).toContain('With the skill local-setup')
+  expect(told).not.toContain('git-safely')
+  // The same for a skill of that name among those of the user.
+  const user = temporaryFolder()
+  mkdirSync(join(user, 'local-setup'), { recursive: true })
+  writeFileSync(join(user, 'local-setup', 'SKILL.md'), '---\nname: local-setup\ndescription: Another.\n---\n')
+  expect([...new Skills(user).own(null)].filter((name) => /git-safely|local-setup/.test(name))).toEqual(['git-safely'])
+})
+
+test('what decides whether the user is asked reads no skill', () => {
+  // A skill is a file that a repository can change. The policy and the decisions take nothing from that part of Vecdo.
+  for (const name of ['policy.ts', 'decisions.ts']) {
+    const source = readFileSync(fileURLToPath(new URL(`../src/${name}`, import.meta.url)), 'utf8')
+    expect(source, name).not.toMatch(/from '\.\/skills?(-install)?\.ts'/)
+    expect(source, name).not.toMatch(/SKILL\.md/)
+  }
+})
+
+test('the front matter of every skill of Vecdo is YAML that a strict parser reads too', () => {
+  const names = readdirSync(BUILTIN).filter((name) => existsSync(join(BUILTIN, name, 'SKILL.md')))
+  expect(names).toEqual(expect.arrayContaining(['git-safely', 'local-setup', 'show-ui-first']))
+  for (const name of names) {
+    const [, front = ''] =
+      /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(join(BUILTIN, name, 'SKILL.md'), 'utf8')) ?? []
+    for (const line of front.split(/\r?\n/)) {
+      const [, key, value = ''] = /^([a-z-]+):(?: (.*))?$/.exec(line) ?? []
+      expect(key, `${name}: "${line.slice(0, 40)}" is a key with its value on one line`).toBeDefined()
+      // Quoted or folded, a value may hold anything. Plain, as these are written, it ends at ": " and at " #", which
+      // Vecdo's own reader does not mind, but the CLIs read the files themselves.
+      if (/^["'>|]/.test(value)) continue
+      expect(value, `the ${key} of ${name}`).not.toMatch(/: | #|:$|^[-?:,[\]{}#&*!%@`]/)
+    }
+  }
 })
 
 test('both skills say, in their description and in their text, that they give no permission', () => {
@@ -135,8 +192,8 @@ test('an agent is told when to read the two skills only while it has them', () =
   // Turned off in Settings, it is not one that the agents have.
   const off: string[] = []
   const skills = new Skills(null, { off: () => off })
-  expect([...skills.on(null)]).toEqual(expect.arrayContaining(['git-safely', 'local-setup']))
+  expect([...skills.own(null)]).toEqual(expect.arrayContaining(['git-safely', 'local-setup']))
   off.push('git-safely')
-  expect(skills.on(null).has('git-safely')).toBe(false)
-  expect(skills.on(null).has('local-setup')).toBe(true)
+  expect(skills.own(null).has('git-safely')).toBe(false)
+  expect(skills.own(null).has('local-setup')).toBe(true)
 })

@@ -118,7 +118,7 @@ export class Context {
   /**
    * Brings the notes of a task up to date. Agents may only change those in `writable`. `more`: the checks of the other
    * repositories that the task may change, by repository. `linked`: what `link` gave, when it has run already. `skills`:
-   * the names of the skills that its agent has now.
+   * the names of the skills of Vecdo that its agent has now, as Vecdo wrote them (`Skills.own`).
    */
   async prepare(
     workspaceId: string,

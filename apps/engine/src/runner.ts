@@ -990,8 +990,9 @@ export class Runner {
     // made, writing the notes says why.
     const linked = await this.#context.link(workspaceId).catch(() => null)
     const failed = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
-    // The skills that this agent has, so that it is told when to read those of Vecdo, and not about one turned off.
-    const skills = this.#skills.on(input.cwd)
+    // The skills of Vecdo that this agent has, so that it is told when to read them: not one that is turned off, and not
+    // one of the same name that the repository or the user brought, whose text Vecdo does not vouch for.
+    const skills = this.#skills.own(input.cwd)
     const [, prepared, saved] = await Promise.all([
       this.#workspaces.head(workspaceId).then(
         (head) => this.#store.setHead(turn.id, head),

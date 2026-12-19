@@ -1,6 +1,6 @@
 ---
 name: git-safely
-description: Read this before a git command that deletes, moves or overwrites something: deleting, renaming or moving a branch, dropping or clearing a stash, removing or pruning a worktree, deleting a branch on the server, a forced push, a reset, rebase, amend, clean or restore, a switch to the main branch, a merge, or tidying up after a merged or closed pull request. Also when a merge or rebase has conflicts, and when work seems lost. It tells what each command destroys and what really brings it back: how to read the state first (merged, pushed, pull request, clean tree, whose branch), a table of every action with what is lost, the way back and whether Vecdo asks the user, the form that can be undone, what is special about Vecdo's worktrees, shared stash and main branch, and which facts belong in a question. It gives knowledge, never permission, and what is asked is decided by Vecdo alone.
+description: Read this before a git command that deletes, moves or overwrites something, like deleting, renaming or moving a branch, dropping or clearing a stash, removing or pruning a worktree, deleting a branch on the server, a forced push, a reset, rebase, amend, clean or restore, a switch to the main branch, a merge, or tidying up after a merged or closed pull request. Also when a merge or rebase has conflicts, and when work seems lost. It tells what each command destroys and what really brings it back, with how to read the state first (merged, pushed, pull request, clean tree, whose branch), a table of every action with what is lost, the way back and whether Vecdo asks the user, the form that can be undone, what is special about Vecdo's worktrees, shared stash and main branch, and which facts belong in a question. It gives knowledge, never permission, and what is asked is decided by Vecdo alone.
 ---
 
 # Git, safely
@@ -45,7 +45,7 @@ Five answers come out of it, and each changes what is right:
 
 ## 2. The risk of each action
 
-**Asked** is what Vecdo does today when the command runs in the worktree of your task: **no**, it runs; **yes**, the user is asked unless they already allowed this kind of action; **every time**, the user is asked each time, and no earlier yes, no setting and no Full access covers it. In the examples `old` is another branch, `vecdo/task` the branch of your task, `origin` the server, and `<checkout>` the user's own folder of the project.
+**Asked** is what Vecdo does today when the command runs in the worktree of your task: **no**, it runs; **own**, it is about the branch or the pull request of your own task and runs too, unless the user turned on being asked about those in Settings, which is off at first; **yes**, the user is asked unless they already allowed this kind of action or turned that question off; **every time**, the user is asked each time, and no earlier yes, no setting and no Full access covers it. In the examples `old` is another branch, `vecdo/task` the branch of your task, `origin` the server, and `<checkout>` the user's own folder of the project.
 
 ### Branches
 
@@ -77,7 +77,7 @@ Five answers come out of it, and each changes what is right:
 
 | Command | Asked | What goes, and the way back | Before it, or instead |
 |---|---|---|---|
-| `git push`, `git push -u origin vecdo/task` | **yes** | Nothing. It adds commits to your own branch. | |
+| `git push`, `git push -u origin vecdo/task` | **own** | Nothing. It adds commits to your own branch. | |
 | `git push origin main` | **yes** | Nothing is lost, but the commits are on a branch that others share. Back only with a revert. | Not yours. Section 5. |
 | `git push --force-with-lease` | **every time** | The commits the server had and your push does not. Back: the old tip is in `git reflog show origin/vecdo/task`; push it again. It refuses when the server moved since your last fetch. | Your own branch only. On a branch others have, add a commit instead of rewriting. |
 | `git push --force` | **every time** | The same, and it refuses nothing: also commits of others that you never fetched, which no reflog of yours has. | Never. `--force-with-lease`. |
@@ -93,7 +93,8 @@ Five answers come out of it, and each changes what is right:
 | `git reset --hard HEAD~1` | **no** | Uncommitted changes of tracked files, for good: no reflog has them. The commits left behind come back with `git reset --hard HEAD@{1}`. | Commit first. `git reset --keep HEAD~1` refuses instead of overwriting a change. On a branch others have: `git revert`. |
 | `git restore .`, `git checkout -- .` | **no** | Uncommitted changes, for good. | Read `git diff` first, or commit and revert. |
 | `git clean -fd`, `git clean -fdx` | **no** | Untracked files, for good. With `-x` also what git ignores, like `.env` and local data. | `git clean -nd` first, and name the paths. |
-| `git rebase origin/main`, `git commit --amend` | **no** | Nothing at once: the earlier commits are in the reflog, `git reset --hard ORIG_HEAD` right after. Once pushed, the next push has to be forced. | Not pushed: fine. Pushed or shared: `git merge origin/main`. |
+| `git rebase origin/main` | **no** | Nothing at once: the earlier commits are in the reflog. Back, right after it: `git reset --keep ORIG_HEAD`, which refuses instead of overwriting a change. Later: the tip before it is in `git reflog show vecdo/task`. Once pushed, the next push has to be forced. | Not pushed: fine. Pushed or shared: `git merge origin/main`. |
+| `git commit --amend` | **no** | Nothing at once: the commit it replaces is in the reflog. Back, right after it: `git reset --soft HEAD@{1}`, which leaves your files as they are. Not `ORIG_HEAD`: an amend does not set it, so it still points at some earlier rebase, merge or reset. Once pushed, the next push has to be forced. | Not pushed: fine. Pushed or shared: a new commit. |
 | `git merge origin/main`, `git revert HEAD` | **no** | Nothing. They add commits. | `git merge --abort` while it has conflicts. |
 
 ### The way back itself
@@ -112,7 +113,7 @@ Five answers come out of it, and each changes what is right:
 | `git fetch . vecdo/task:main`, `git branch -f main HEAD` | **every time** | The work of the task is put on main. | Never. A pull request. |
 | `git -C <checkout> reset --hard`, `git -C <checkout> checkout old`, `git -C <checkout> stash`, `git -C <checkout> merge vecdo/task` | **every time** | The user's own files and what they have not committed. | Do not. Reading there is free: `git -C <checkout> status`. |
 | `git -C <checkout> pull --ff-only` | **no** | Nothing. It only moves forward to its own branch of the server. | |
-| `gh pr create --fill` | **yes** | Nothing. It can be closed again. | |
+| `gh pr create --fill` | **own** | Nothing. It can be closed again. | |
 | `gh pr merge 12 --merge` | **yes** | The branch it merges into changes. Back: a revert. | Into the main branch it is the user's decision or Vecdo's own, never yours. Without `--delete-branch`: a branch is deleted as a step of its own, with its own facts. |
 | `gh pr close 12` | **yes** | Nothing. It can be opened again while its branch exists. | |
 

@@ -46,6 +46,7 @@ With `diff3` markers each conflict shows three parts: what you have, what both s
 | In a cherry-pick or a revert | `git cherry-pick --abort`, `git revert --abort` | The state before |
 | A merge that is committed, not pushed | `git reset --keep ORIG_HEAD` | The tip before the merge. `--keep` refuses instead of overwriting a change that is not committed |
 | A rebase that finished | `git reset --keep <branch>@{1}`, or the kept branch | The commits before the rebase. `ORIG_HEAD` works only right after it |
+| An amend, not pushed | `git reset --soft HEAD@{1}` | The commit before the amend, with your files as they are. Not `ORIG_HEAD`: an amend does not set it, so it points at some earlier rebase, merge or reset |
 | A merge that is pushed, on a branch others have | `git revert -m 1 <merge>` | A new commit that takes the merge back, with no history rewritten |
 
 Aborting loses the solutions you already made in that merge or rebase. When they took effort, copy the solved files aside first.

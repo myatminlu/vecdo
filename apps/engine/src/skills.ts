@@ -128,13 +128,18 @@ export class Skills {
     return [...all.values()].sort((a, b) => a.name.localeCompare(b.name))
   }
 
-  /** The names of the skills that the agents of a workspace or repository have now: those of `list` that are not off. */
-  on(root: string | null): Set<string> {
+  /**
+   * The names of the skills Vecdo brings along that the agents of a workspace or repository have now, as Vecdo wrote
+   * them: not turned off, and not replaced by one of the same name of the repository, of the user or of another agent.
+   * What the engine itself says about a skill, it says only about these: the text of the others is not Vecdo's, and one
+   * of a repository can be written by an agent or come with a clone.
+   */
+  own(root: string | null): Set<string> {
     const off = new Set(this.#off())
     return new Set(
       this.list(root)
-        .map(({ name }) => name)
-        .filter((name) => !off.has(name)),
+        .filter(({ name, scope }) => scope === 'builtin' && !off.has(name))
+        .map(({ name }) => name),
     )
   }
 
