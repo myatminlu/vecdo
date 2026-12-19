@@ -470,7 +470,7 @@ export class ClaudeAdapter implements AgentAdapter {
     // Also where the user's sessions keep them when the engine was started with the same settings.
     const roots = [process.env.CLAUDE_CODE_TMPDIR, process.env.XDG_RUNTIME_DIR].filter((root) => root?.startsWith('/'))
     return [
-      ...['ide', 'daemon', 'bridge-spawn', 'seed-admin', join('remote', 'run')].map((name) => join(home, name)),
+      ...['ide', 'daemon', 'bridge-spawn', 'seed-admin', 'remote'].map((name) => join(home, name)),
       ...inTemporary(...names),
       ...roots.flatMap((root) => names.map((name) => join(root ?? '', name))),
     ]
@@ -486,19 +486,27 @@ export class ClaudeAdapter implements AgentAdapter {
    * gone, with the outputs of their commands in the background. A folder of a task as a whole, never a part of it: an
    * agent may still change what is in it, like a process of it that outlived its turn, but not the folder itself
    * (`pinned`), nor anything in the folder above it (`keepData`), and `removeTree` never follows a link in it.
+   *
+   * Only in the engine's own folder, never through a link: something outside the guard, like an agent of a project with
+   * Full access, may have put a link in its place, or in the place of the folder of a task, to a folder of the user,
+   * whose old files Vecdo would then delete without asking (B1, the review of #258). Such a link is removed itself, as
+   * `makeOwnFolder` heals it, and a folder of a task is looked at again right before it goes.
    */
   async tidy(): Promise<void> {
     const root = this.#options.tmpDir
     const before = Date.now() - TIDY_AFTER_MS
     let names: string[]
     try {
+      if (!makeOwnFolder(root, dirname(root), { heal: true })) return
       names = readdirSync(root)
-    } catch {
-      return // none yet
+    } catch (error) {
+      console.error(`${root} could not be tidied`, error)
+      return
     }
     for (const name of names) {
       const folder = join(root, name)
-      if (lastChange(folder, { left: TIDY_LOOKS }) >= before) continue
+      if (!isRealFolder(folder) || lastChange(folder, { left: TIDY_LOOKS }) >= before) continue
+      if (!isRealFolder(root) || !isRealFolder(folder)) continue
       await removeTree(folder).catch((error) => console.error(`${folder} could not be removed`, error))
     }
   }
@@ -1368,6 +1376,9 @@ function describeTool(name: string, input: Record<string, unknown>, cwd: string)
 function claudeHome(account: Pick<Account, 'home'>): string {
   return account.home ?? join(homedir(), '.claude')
 }
+
+/** Whether `path` is a folder itself, not a link to one, nor anything else. */
+const isRealFolder = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true
 
 /**
  * When anything in `folder` last changed, by the times of the files and folders themselves, never through a link. Now,
