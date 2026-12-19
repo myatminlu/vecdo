@@ -29,6 +29,7 @@ import {
   isPaused,
   type LimitCheck,
   type LimitWindow,
+  type NetworkHost,
   type News,
   type Params,
   type Pause,
@@ -90,6 +91,7 @@ import {
   madeBranches,
   mcpServers,
   nativeSessions,
+  networkHosts,
   preferences,
   projects,
   settings,
@@ -980,6 +982,44 @@ export class Store {
     return workspace
   }
 
+  /** Adds what the programs of a task did with hosts since the last time (network.ts). */
+  addNetwork(workspaceId: string, reached: (Omit<NetworkHost, 'firstAt' | 'lastAt'> & { at: number })[]): void {
+    const there = this.#db.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).get()
+    if (reached.length === 0 || !there) return
+    this.#db.transaction((tx) => {
+      for (const { host, port, connections, sent, received, refused, at } of reached) {
+        tx.insert(networkHosts)
+          .values({ workspaceId, host, port, firstAt: at, lastAt: at, connections, sent, received, refused })
+          .onConflictDoUpdate({
+            target: [networkHosts.workspaceId, networkHosts.host, networkHosts.port],
+            set: {
+              lastAt: at,
+              connections: sql`${networkHosts.connections} + ${connections}`,
+              sent: sql`${networkHosts.sent} + ${sent}`,
+              received: sql`${networkHosts.received} + ${received}`,
+              refused: sql`${networkHosts.refused} + ${refused}`,
+            },
+          })
+          .run()
+      }
+    })
+  }
+
+  /** The hosts that the programs of a task reached, the last one first. */
+  listNetwork(workspaceId: string): NetworkHost[] {
+    this.getWorkspace(workspaceId)
+    return this.#db
+      .select({
+        ...{ host: networkHosts.host, port: networkHosts.port, firstAt: networkHosts.firstAt },
+        ...{ lastAt: networkHosts.lastAt, connections: networkHosts.connections, sent: networkHosts.sent },
+        ...{ received: networkHosts.received, refused: networkHosts.refused },
+      })
+      .from(networkHosts)
+      .where(eq(networkHosts.workspaceId, workspaceId))
+      .orderBy(desc(networkHosts.lastAt))
+      .all()
+  }
+
   /**
    * Deletes a task with its chats: what they said goes, the rows of their turns stay for what they cost, without their
    * words.
@@ -990,6 +1030,7 @@ export class Store {
     this.#db.transaction((tx) => {
       tx.update(workspaces).set({ deletedAt: Date.now() }).where(eq(workspaces.id, id)).run()
       tx.delete(events).where(inArray(events.chatId, ofTask)).run()
+      tx.delete(networkHosts).where(eq(networkHosts.workspaceId, id)).run()
       // Nobody is told any more what waited for its chats.
       tx.delete(wakes).where(inArray(wakes.chatId, ofTask)).run()
       tx.update(turns).set({ text: '', result: null }).where(inArray(turns.chatId, ofTask)).run()

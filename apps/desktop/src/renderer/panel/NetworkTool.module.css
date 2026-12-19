@@ -1,0 +1,39 @@
+/* Tool=Network of Panel */
+.tool {
+  composes: scrollFade from "../fade.module.css";
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.about {
+  composes: meta soft from "../type.module.css";
+  padding: 6px 8px 8px;
+  text-wrap: pretty;
+}
+
+/* One host: its name and port, and how much went to it, on one line. */
+.row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+}
+
+.host {
+  composes: ui main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}

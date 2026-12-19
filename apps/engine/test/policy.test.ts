@@ -16,6 +16,8 @@ test.each([
   ['data', 'git push origin +main'],
   ['data', 'git push origin --delete old'],
   ['data', 'git push origin :old'],
+  ['data', 'gh pr merge 3 --squash --delete-branch'],
+  ['data', 'gh pr close 3 -d'],
   ['push', 'git -C /somewhere -c user.name=x push origin HEAD:main'],
   ['push', 'GIT_SSH_COMMAND="ssh -i key" sudo -E git push'],
   ['push', 'if git diff --quiet; then git push; fi'],
@@ -214,6 +216,42 @@ test('its own branch is the one its worktree is on, unless others work on it too
     title: 'Merge the pull request?',
     rule: 'gh pr merge',
   })
+})
+
+test('a merge or a close that also deletes the branch of the pull request is asked like deleting it on the server', () => {
+  const merging = { category: 'data', title: 'Merge the pull request and delete its branch?' }
+  const closing = { category: 'data', title: 'Close the pull request and delete its branch?' }
+  // As data it is asked every time: nothing that is allowed for good covers it, which the test of what is allowed holds.
+  for (const command of [
+    'gh pr merge 3 --squash --delete-branch',
+    'gh pr merge --delete-branch=true',
+    'gh pr merge 3 -d',
+    'gh pr merge 3 -sd',
+    'gh pr merge 3 -dm',
+    'gh pr merge 3 --auto --squash -d -R owner/shop',
+    'cd app && gh pr merge 3 --merge --delete-branch 2>&1 | tail -3',
+  ]) {
+    expect(concernOf(command, '/'), command).toMatchObject(merging)
+  }
+  for (const command of ['gh pr close 3 --delete-branch', 'gh pr close 3 -d', 'gh pr close -d -c "Not needed"']) {
+    expect(concernOf(command, '/'), command).toMatchObject(closing)
+  }
+  // Without it, as before: a merge can be allowed for good, and a close changes something on GitHub.
+  for (const command of [
+    'gh pr merge 3 --squash',
+    'gh pr merge 3 --delete-branch=false',
+    'gh pr merge 3 -s -b "It is done"',
+    'gh pr merge 3 -bdone',
+    'gh pr merge 3 -R owner/shop-d',
+  ]) {
+    expect(concernOf(command, '/'), command).toEqual({
+      ...{ category: 'push', title: 'Merge the pull request?' },
+      rule: 'gh pr merge',
+    })
+  }
+  for (const command of ['gh pr close 3', 'gh pr close 3 -c "A duplicate"', 'gh pr close 3 -cdone']) {
+    expect(concernOf(command, '/'), command).toMatchObject({ category: 'push', title: 'Change something on GitHub?' })
+  }
 })
 
 test('"Always" allows a kind of action, or else exactly this part of the line', () => {
