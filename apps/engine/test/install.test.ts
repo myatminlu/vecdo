@@ -1162,6 +1162,14 @@ test('where that is not known, an update waits until no turn of its CLI works at
   await finishFirst()
   await new Promise((resolve) => setTimeout(resolve, 150))
   expect(existsSync(join(folder, 'claude-updated'))).toBe(false)
+  // The engine counts a turn until all its work after the end is done, which a busy computer needs a moment for.
+  await vi.waitFor(
+    async () => expect(await row('claude')).toMatchObject({ version: '1.0.0', update: { state: 'waiting', turns: 1 } }),
+    WAIT,
+  )
+  // With one turn left, it still waits.
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  expect(existsSync(join(folder, 'claude-updated'))).toBe(false)
   expect(await row('claude')).toMatchObject({ version: '1.0.0', update: { state: 'waiting', turns: 1 } })
   await finishLater()
   await vi.waitFor(
