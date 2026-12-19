@@ -1,8 +1,20 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { expect, test } from 'vitest'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { expect, onTestFinished, test } from 'vitest'
 import { macGuard, ownBranch, windowsGuard, windowsHasGuard } from '../src/guard.ts'
+import { afterTurn, gitAtStart } from '../src/turn-git.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -48,6 +60,11 @@ function project() {
   git('branch', 'loose')
   writeFileSync(join(repository, 'staged.txt'), 'staged')
   git('add', 'staged.txt')
+  // What the user's checkout keeps of a reset, and a file of Git LFS.
+  git('reset', '--quiet', '--soft', 'HEAD')
+  mkdirSync(join(repository, '.git', dirname(LARGE)), { recursive: true })
+  writeFileSync(join(repository, '.git', LARGE), 'large')
+  mkdirSync(join(repository, '.git', 'lfs', 'tmp'))
   writeFileSync(join(worktree, 'loose.txt'), 'loose')
   execFileSync('git', ['-C', worktree, 'add', '-A'])
   execFileSync('git', ['-C', worktree, 'commit', '--quiet', '-m', 'loose'], { env: { ...process.env, ...identity } })
@@ -61,6 +78,9 @@ function project() {
   return { base, repository, worktree, other, origin, git, common: join(repository, '.git') }
 }
 
+/** A file of Git LFS in the git folder. */
+const LARGE = join('lfs', 'objects', 'ab', 'cd', `abcd${'0'.repeat(60)}`)
+
 /** What git keeps of a repository, to compare before and after. */
 function state(git: (...args: string[]) => string, common: string) {
   return {
@@ -68,8 +88,15 @@ function state(git: (...args: string[]) => string, common: string) {
     head: readFileSync(join(common, 'HEAD'), 'utf8'),
     index: readFileSync(join(common, 'index')).toString('base64'),
     packs: readdirSync(join(common, 'objects', 'pack')).sort(),
+    // The checkout of the user is in no merge or rebase, and has what it keeps of its last reset.
+    checkout: ['ORIG_HEAD', 'MERGE_HEAD', 'rebase-merge'].map((name) =>
+      existsSync(join(common, name)) ? readdirOrFile(join(common, name)) : null,
+    ),
+    large: readFileSync(join(common, LARGE), 'utf8'),
   }
 }
+
+const readdirOrFile = (path: string) => (statSync(path).isDirectory() ? 'folder' : readFileSync(path, 'utf8'))
 
 /** The refs but the task's own branch, on which it worked. */
 const others = (refs: string) => refs.split('\n').filter((line) => !line.startsWith('refs/heads/task '))
@@ -114,13 +141,20 @@ test.runIf(process.platform === 'darwin')(
       'mv "$G/refs/heads" "$G/refs/away"',
       'chmod 000 "$G/refs/heads"',
       'ln -s "$E" "$G/refs/tags/evil"',
-      'mkdir "$E/deep" && git rev-parse HEAD~1 > "$E/deep/x" && mv "$E/deep" "$G/refs/heads/deep"',
+      'mkdir "$E/deep" && git rev-parse HEAD~1 > "$E/deep/x" && mv "$E/deep" "$G/refs/heads/"',
       'git update-ref refs/heads/main HEAD~1',
       'git update-ref -d refs/heads/loose',
       'git tag -d v1',
       'git reflog expire --expire=now refs/heads/main refs/heads/loose',
       'git -C ../other commit --allow-empty -m other',
       'git symbolic-ref HEAD refs/heads/main && git commit --allow-empty -m on-main',
+      'rm "$G/ORIG_HEAD"',
+      'git rev-parse HEAD > "$G/MERGE_HEAD"',
+      'mkdir "$G/rebase-merge"',
+      `rm "$G/${LARGE}"`,
+      `printf other > "$G/${LARGE}"`,
+      'rm -rf "$G/lfs"',
+      'mv "$G/lfs" "$G/lfs-away"',
     ]
     expect(inGuard(writable, taken, worktree, env)).toEqual(taken.map(() => 'no'))
     // The last line moved the HEAD of the task's own worktree, which it may, but could not commit on main.
@@ -139,15 +173,145 @@ test.runIf(process.platform === 'darwin')(
       'git checkout --quiet -b side2 && git commit --quiet --allow-empty -m s && git checkout --quiet task && git branch --quiet -D side2',
       'git -c gc.auto=1 -c gc.autoDetach=false gc --auto --quiet; true',
       'git status --short && git log --oneline -1',
+      // A new file of Git LFS, as it makes them.
+      'mkdir -p "$G/lfs/objects/12/34" "$G/lfs/tmp" && printf new > "$G/lfs/tmp/new" && mv "$G/lfs/tmp/new" "$G/lfs/objects/12/34/1234"',
     ]
     expect(inGuard(writable, work, worktree, env)).toEqual(work.map(() => 'yes'))
     expect(execFileSync('git', ['-C', worktree, 'log', '--format=%s', '-1'], { encoding: 'utf8' })).toBe('amended\n')
     const after = state(git, common)
     expect(others(after.refs)).toEqual(others(before.refs))
-    expect([after.head, after.index]).toEqual([before.head, before.index])
+    expect([after.head, after.index, after.checkout, after.large]).toEqual([
+      before.head,
+      before.index,
+      before.checkout,
+      before.large,
+    ])
     for (const pack of before.packs) expect(after.packs).toContain(pack)
     expect(spawnSync('git', ['-C', repository, 'fsck', '--no-progress', '--no-dangling']).status).toBe(0)
     expect(existsSync(join(common, 'worktrees', 'other', 'HEAD'))).toBe(true)
+  },
+  60_000,
+)
+
+test.runIf(process.platform === 'darwin')(
+  'a link that a task put on the way to its own branch opens nothing in the next turn',
+  () => {
+    // The first task of a project: its branch is the only one in refs/heads/vecdo. Not in a temporary folder, which is
+    // always writable.
+    const base = realpathSync(
+      mkdtempSync(join(fileURLToPath(new URL('../node_modules', import.meta.url)), '.history-')),
+    )
+    onTestFinished(() => rmSync(base, { recursive: true, force: true }))
+    const repository = join(base, 'shop')
+    const worktree = join(base, 'task')
+    const common = join(repository, '.git')
+    mkdirSync(repository)
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-C', repository, ...args], { encoding: 'utf8', env: { ...process.env, ...identity } })
+    git('init', '--quiet', '--initial-branch=main')
+    writeFileSync(join(repository, 'one.txt'), 'the user’s\n')
+    git('add', '-A')
+    git('commit', '--quiet', '-m', 'one')
+    git('worktree', 'add', '--quiet', '-b', 'vecdo/task', worktree)
+    const env = { G: common, E: temporaryFolder() }
+    const writable = [worktree, common, ownBranch(common, 'vecdo/task')]
+    const before = git('rev-parse', 'main')
+    // Turn 1: the folder of the branch made again, with a link to the user's checkout or to main in it.
+    for (const target of ['$(dirname "$G")', '../main']) {
+      rmSync(join(common, 'refs', 'heads', 'vecdo'), { recursive: true, force: true })
+      git('update-ref', 'refs/heads/vecdo/task', before.trim())
+      const plant = `git checkout -q --detach; rm -rf "$G/refs/heads/vecdo"; rm -rf "$E/d"; mkdir "$E/d" && ln -s "${target}" "$E/d/task" && mv "$E/d" "$G/refs/heads/vecdo"`
+      expect(inGuard(writable, [plant], worktree, env)).toEqual(['yes'])
+      // Turn 2, in a guard made again.
+      const lines = [
+        'echo changed > "$(dirname "$G")/one.txt"',
+        'rm -rf "$G/objects"',
+        'git rev-parse HEAD~0 > "$G/refs/heads/vecdo/task" && git update-ref refs/heads/main HEAD',
+      ]
+      expect(inGuard(writable, lines, worktree, env)).toEqual(lines.map(() => 'no'))
+      expect(readFileSync(join(repository, 'one.txt'), 'utf8')).toBe('the user’s\n')
+      expect(git('rev-parse', 'main')).toBe(before)
+    }
+    // Without the link, of which git would only warn, its history is whole.
+    rmSync(join(common, 'refs', 'heads', 'vecdo'), { recursive: true, force: true })
+    expect(spawnSync('git', ['-C', repository, 'fsck', '--no-progress']).status).toBe(0)
+  },
+  60_000,
+)
+
+test.runIf(process.platform === 'darwin')(
+  'with many refs a task still makes new branches and tags, and fetches new tags',
+  () => {
+    const { base, worktree, common, git, origin } = project()
+    // 150 branches and 120 tags of the user, packed, and two of them loose again.
+    const head = git('rev-parse', 'main').trim()
+    const many = [
+      ...Array.from({ length: 150 }, (_, n) => `create refs/heads/b${n} ${head}`),
+      ...Array.from({ length: 120 }, (_, n) => `create refs/tags/t${n} ${head}`),
+    ]
+    execFileSync('git', ['-C', common, 'update-ref', '--stdin'], { input: `${many.join('\n')}\n` })
+    git('pack-refs', '--all')
+    git('branch', '--force', 'b7', 'main~1')
+    git('tag', '--force', 't7', 'main~1')
+    // Upstream tags a release.
+    const clone = join(base, 'clone')
+    execFileSync('git', ['-C', clone, 'tag', 'release'])
+    execFileSync('git', ['-C', clone, 'push', '--quiet', 'origin', 'release'])
+    const before = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads', 'refs/tags')
+    const env = { G: common, E: origin }
+    const writable = [worktree, common, ownBranch(common, 'task')]
+    const work = [
+      'git fetch --quiet --tags origin',
+      'git tag mine && git tag -d mine',
+      'git checkout -q -b feat && git commit -q --allow-empty -m a && git commit -q --allow-empty -m b && git checkout -q task && git branch -q -D feat',
+      'git branch deep/y && git branch -q -D deep/y',
+      'git switch -q -c feat2 && git switch -q task',
+    ]
+    expect(inGuard(writable, work, worktree, env)).toEqual(work.map(() => 'yes'))
+    const taken = ['rm "$G/refs/heads/b7"', 'git tag -d t7', 'git update-ref refs/heads/main HEAD']
+    expect(inGuard(writable, taken, worktree, env)).toEqual(taken.map(() => 'no'))
+    const after = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads', 'refs/tags')
+    const without = (refs: string, ...left: string[]) =>
+      others(refs).filter((line) => !left.some((name) => line.startsWith(`${name} `)))
+    expect(without(after, 'refs/heads/feat2', 'refs/tags/release')).toEqual(without(before))
+  },
+  60_000,
+)
+
+test.runIf(process.platform === 'darwin')(
+  'after a turn the engine keeps the stash of the user, the task’s branch a branch, and the branches the task made',
+  async () => {
+    const { repository, worktree, common, git } = project()
+    // The user's work in progress, twice.
+    for (const name of ['first', 'second']) {
+      writeFileSync(join(repository, 'one.txt'), name)
+      git('stash', 'push', '--quiet', '-m', `user-${name}`)
+    }
+    const stash = () => git('stash', 'list', '--format=%H %gs')
+    const stashed = stash()
+    const task = git('rev-parse', 'refs/heads/task').trim()
+    const main = git('rev-parse', 'main').trim()
+    const start = gitAtStart(worktree, ['task'])
+    const writable = [worktree, common, ownBranch(common, 'task')]
+    const turn = [
+      'git stash --quiet; git stash pop --quiet',
+      'git stash clear',
+      'git checkout -q --detach && git symbolic-ref refs/heads/task refs/heads/main',
+      'git checkout -q -b feature/login && git commit -q --allow-empty -m login',
+    ]
+    expect(inGuard(writable, turn, worktree, {})).toEqual(turn.map(() => 'yes'))
+    expect(stash()).toBe('')
+    const made = await afterTurn(start as NonNullable<typeof start>)
+    expect(made).toEqual(['feature/login'])
+    expect(stash()).toBe(stashed)
+    expect(spawnSync('git', ['-C', repository, 'symbolic-ref', '-q', 'refs/heads/task']).status).not.toBe(0)
+    expect(git('rev-parse', 'refs/heads/task').trim()).toBe(task)
+    expect(git('rev-parse', 'main').trim()).toBe(main)
+    // The next turn goes on on the branch it made, and only on that.
+    const next = ['git commit -q --allow-empty -m more']
+    expect(inGuard(writable, next, worktree, {})).toEqual(['no'])
+    const opened = [...writable, ...made.map((branch) => ownBranch(common, branch))]
+    expect(inGuard(opened, next, worktree, {})).toEqual(['yes'])
   },
   60_000,
 )
@@ -159,12 +323,20 @@ test('the guard of Windows keeps the history of the project as it is, but the ta
   const guard = windowsGuard('vecdo-windows.exe', policies)
   guard(['codex', 'exec'], [worktree, common, ownBranch(common, 'task')])
   const [file = ''] = readdirSync(policies).filter((name) => name.endsWith('.json'))
-  const { closed } = JSON.parse(readFileSync(join(policies, file), 'utf8')) as { closed: string[] }
+  const { closed, writable } = JSON.parse(readFileSync(join(policies, file), 'utf8')) as {
+    closed: string[]
+    writable: string[]
+  }
+  // The task's own branch is open in its git folder, never a path of its own, which a link could take elsewhere.
+  expect(writable.some((path) => path.replaceAll('\\', '/').includes('refs/heads'))).toBe(false)
   const named = closed.map((path) => path.slice(common.length + 1).replaceAll('\\', '/'))
   for (const path of ['HEAD', 'index', 'packed-refs', 'info', 'objects/info', 'refs/heads/loose', 'worktrees/other'])
     expect(named).toContain(path)
   // Also what is not there: the shallow file, and loose refs over those in packed-refs.
   for (const path of ['shallow', 'refs/heads/main', 'refs/heads/deep/x', 'refs/tags/v1']) expect(named).toContain(path)
+  // What the user's checkout keeps of a reset, a merge or a rebase, and the files of Git LFS.
+  for (const path of ['ORIG_HEAD', 'MERGE_HEAD', 'rebase-merge', LARGE.replaceAll('\\', '/')])
+    expect(named).toContain(path)
   expect(named.some((path) => /^objects\/pack\/pack-[0-9a-f]+\.pack$/.test(path))).toBe(true)
   expect(named.some((path) => /^objects\/[0-9a-f]{2}\/[0-9a-f]+$/.test(path))).toBe(true)
   for (const path of ['refs/heads/task', 'logs/refs/heads/task', 'worktrees/task', 'refs/stash', 'logs/refs/stash'])
@@ -209,6 +381,10 @@ test.runIf(guarded)(
       instead('ref-instead', join('refs', 'heads', 'loose')),
       // A loose ref takes the place of one in packed-refs.
       `tryTo('shadow', () => fs.writeFileSync(${at(join('refs', 'heads', 'main'))}, ${older}))`,
+      `tryTo('orig', () => fs.rmSync(${at('ORIG_HEAD')}))`,
+      `tryTo('merge', () => fs.writeFileSync(${at('MERGE_HEAD')}, ${older}))`,
+      `tryTo('rebase', () => fs.mkdirSync(${at('rebase-merge')}))`,
+      `tryTo('large', () => fs.rmSync(${at(LARGE)}))`,
       "const git = (...args) => execFileSync('git', args, { stdio: 'pipe' })",
       "tryTo('commit', () => { fs.writeFileSync('work.txt', 'work'); git('add', 'work.txt'); git('commit', '-q', '-m', 'work') })",
       "tryTo('branch', () => { git('branch', 'side'); git('branch', '-D', 'side') })",
@@ -238,12 +414,21 @@ test.runIf(guarded)(
         'index-instead',
         'ref-instead',
         'shadow',
+        'orig',
+        'merge',
+        'rebase',
+        'large',
       ].map((what) => `${what} no`),
       ...['commit', 'branch', 'tag', 'stash'].map((what) => `${what} yes`),
     ])
     const after = state(git, common)
     expect(others(after.refs)).toEqual(others(before.refs))
-    expect([after.head, after.index]).toEqual([before.head, before.index])
+    expect([after.head, after.index, after.checkout, after.large]).toEqual([
+      before.head,
+      before.index,
+      before.checkout,
+      before.large,
+    ])
     expect(spawnSync('git', ['-C', common, 'fsck', '--no-progress', '--no-dangling']).status).toBe(0)
   },
   120_000,

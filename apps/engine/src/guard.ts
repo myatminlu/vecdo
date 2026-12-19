@@ -749,11 +749,11 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
   // with no link on the way from the home folder: something in the guard may have made it, or a missing folder above it,
   // like ~/go of go/pkg, as a link to a folder of the user. The temporary folders are the system's.
   const caches = CACHES.map((cache) => join(home, cache))
-  const found = [...writable.flatMap((path) => asFound(path)), ...caches.flatMap((path) => asFound(path, home))]
-  const gits = gitFolders(found)
-  // The task's own branches in them, which only `keptHistory` opens.
-  const branches = found.filter((path) => gits.some((git) => isInside(join(git, 'refs', 'heads'), path)))
-  const opened = found.filter((path) => !branches.includes(path))
+  // The task's own branches only by their names, which `keptHistory` leaves open: never resolved or opened themselves.
+  const given = writable.filter((path) => !isOwnBranch(writable, path))
+  const opened = [...given.flatMap((path) => asFound(path)), ...caches.flatMap((path) => asFound(path, home))]
+  const gits = gitFolders(opened)
+  const branches = ownBranches(writable)
   const open = [...opened, ...[tmpdir(), '/tmp', '/var/tmp', '/dev'].map(real)]
   const closed = [
     ...AUTORUN.map((path) => join(home, path)),
@@ -1032,9 +1032,82 @@ export function ownBranch(git: string, branch: string): string {
   return join(git, 'refs', 'heads', ...branch.split('/'))
 }
 
+/** Whether a writable path is a branch in the refs of another writable path, a git folder, like `ownBranch` makes it. */
+function isOwnBranch(writable: string[], path: string): boolean {
+  return writable.some((other) => other !== path && isInside(join(other, 'refs', 'heads'), path))
+}
+
+/**
+ * The task's own branches among the writable paths, by their names in the git folders as the guard finds those, like
+ * `refs/heads/vecdo/task`. Never as paths that it resolves or opens: a task could put a link on the way in one turn, and
+ * the next guard would open what it names. A branch with a link or anything but a folder on its way, or that is no file,
+ * is no branch of the task, so that git in the guard cannot change it. The folders on its way are made, without links,
+ * as the user's `git gc` removes them when it packs the refs in them.
+ */
+function ownBranches(writable: string[]): Map<string, string[]> {
+  const branches = new Map<string, string[]>()
+  for (const path of writable.filter((path) => isOwnBranch(writable, path))) {
+    for (const given of writable.filter((other) => other !== path && isInside(join(other, 'refs', 'heads'), path))) {
+      const name = relative(given, path).split(sep).join('/')
+      for (const git of asFound(given)) {
+        if (!clearWay(git, name, 'file')) continue
+        branches.set(git, [...(branches.get(git) ?? []), name])
+      }
+    }
+  }
+  return branches
+}
+
+/**
+ * Whether the way to `name` in a git folder has only folders, made where they are missing, and no link: the folders
+ * of a ref, or with `last` "file", the ref too, which may be missing. `false` without making anything else when not.
+ */
+function clearWay(git: string, name: string, last: 'file' | 'folder'): boolean {
+  const parts = name.split('/')
+  let path = git
+  for (const [index, part] of parts.entries()) {
+    path = join(path, part)
+    const leaf = index === parts.length - 1 && last === 'file'
+    const found = lstatSync(path, { throwIfNoEntry: false })
+    if (found === undefined) {
+      if (leaf) return true
+      try {
+        mkdirSync(path)
+      } catch {
+        return false
+      }
+      continue
+    }
+    if (leaf ? !found.isFile() : !found.isDirectory()) return false
+  }
+  return true
+}
+
 /** How many entries `refsOf` reads in the refs of a git folder, and how many refs a profile names one by one. */
 const REF_ENTRIES = 8192
 const NAMED_REFS = 100
+
+/**
+ * What git keeps of a merge, rebase, cherry-pick, revert or bisect that the user's own checkout is in, in its git folder
+ * as in that of every worktree: that of a task's worktree is in its own admin folder, so these are the user's.
+ */
+const CHECKOUT_STATE = [
+  'ORIG_HEAD',
+  'FETCH_HEAD',
+  'AUTO_MERGE',
+  'REBASE_HEAD',
+  'CHERRY_PICK_HEAD',
+  'REVERT_HEAD',
+  'MERGE_HEAD',
+  'MERGE_MSG',
+  'MERGE_MODE',
+  'MERGE_AUTOSTASH',
+  'MERGE_RR',
+  ...['LOG', 'START', 'TERMS', 'NAMES', 'EXPECTED_REV', 'ANCESTORS_OK', 'HEAD', 'FIRST_PARENT', 'RUN'].map(
+    (name) => `BISECT_${name}`,
+  ),
+]
+const CHECKOUT_STATE_FOLDERS = ['rebase-merge', 'rebase-apply', 'sequencer']
 
 /** Ways of changing a folder or a file that is there, but not of making one: for the places where git makes new ones. */
 const CHANGES = 'file-write-unlink file-write-mode file-write-acl file-write-owner file-write-flags'
@@ -1044,70 +1117,66 @@ const CHANGES = 'file-write-unlink file-write-mode file-write-acl file-write-own
  * repository share its git folder, which a task and its checks write: they may add to it, but never take away what was
  * there when the guard was made, nor change it, also not in a way after which the user's own `git gc` would delete it:
  *
- * - objects and packs: new ones may be made, as git does with temporary files that it renames, but none that is there
- *   deleted, renamed or changed. Nor the alternates, the commit-graph or the multi-pack-index, by which git would take
+ * - objects and packs, also those of Git LFS: new ones may be made, as git does with temporary files that it renames,
+ *   but none that is there deleted, renamed or changed. Nor the alternates, the commit-graph or the multi-pack-index, by which git would take
  *   commits for gone that are still there;
  * - refs and their logs: only the task's own branch (`ownBranch`), the remote-tracking branches, which the next fetch
  *   makes again, the stash, which `git stash` itself needs, and the refs made since. Not those of packed-refs, nor
  *   packed-refs itself;
- * - the HEAD, index, shallow and grafts of the repository's own checkout, and the admin folders of the other worktrees.
+ * - the HEAD, index, shallow and grafts of the repository's own checkout, what git keeps there of a merge, rebase or
+ *   bisect that it is in (`CHECKOUT_STATE`), and the admin folders of the other worktrees.
  *
  * Nothing in the git folder is made a link, through which git would read a place outside it. Where the repository's own
  * checkout is open itself, like a folder of an MCP server, its history stays as open as the checkout.
  */
-function keptHistory(gits: string[], opened: string[], branches: string[]): string[] {
+function keptHistory(gits: string[], opened: string[], branches: Map<string, string[]>): string[] {
   return gits
     .filter((git) => !(basename(git) === '.git' && opened.includes(dirname(git))))
-    .map((git) => historyRules(git, opened, branches))
+    .map((git) => historyRules(git, opened, branches.get(git) ?? []))
 }
 
-function historyRules(git: string, opened: string[], branches: string[]): string {
+function historyRules(git: string, opened: string[], own: string[]): string {
   const at = escaped(git)
   const regex = (pattern: string) => `(regex ${JSON.stringify(pattern)})`
-  const ownPaths = branches.filter((path) => isInside(join(git, 'refs', 'heads'), path))
-  const own = ownPaths.map((path) => relative(git, path).split(sep).join('/'))
-  // The folder of the task's own branch, which the user's `git gc` removes when it packs the refs in it: one that is
-  // missing could not be made in the guard where a packed ref of another task is in it, as the folders on the way to
-  // the kept refs are not (below).
-  for (const path of ownPaths) {
-    try {
-      if (kindOf(join(git, 'refs'), false) === 'folder') mkdirSync(dirname(path), { recursive: true })
-    } catch {
-      // A commit says so itself.
-    }
-  }
-  const { names, complete } = refsOf(git)
-  const kept = names.filter((name) => !own.includes(name) && name !== 'refs/stash' && !isRemote(name))
-  // Refs one by one up to NAMED_REFS, the most of a kind, like the tags of a long history, as a whole.
-  const groups = new Map<string, number>()
-  for (const name of kept) groups.set(kindOfRef(name), (groups.get(kindOfRef(name)) ?? 0) + 1)
-  const whole: string[] = complete ? [] : ['refs']
-  let named = complete ? kept : []
-  for (const [kind] of [...groups].sort((a, b) => b[1] - a[1])) {
-    if (named.length <= NAMED_REFS) break
-    whole.push(kind)
-    named = named.filter((name) => kindOfRef(name) !== kind)
-  }
-  const above = new Set(['refs', 'info', 'objects/info'])
-  for (const name of [...named, ...whole]) {
+  const { loose, names } = refsOf(git)
+  const checkedOut = /^ref: (refs\/\S+)/m.exec(
+    readItself(join(git, 'HEAD'), { limit: 4096 })?.toString('utf8') ?? '',
+  )?.[1]
+  // Refs one by one up to NAMED_REFS: the branch of the user's checkout first, then those that are files, which could
+  // be deleted, before those only in packed-refs, which stays itself, and branches before tags. More would make every
+  // start slow, and thousands are more than the system takes.
+  const rank = (name: string) =>
+    (name === checkedOut ? 0 : 4) + (loose.has(name) ? 0 : 2) + (name.startsWith('refs/heads/') ? 0 : 1)
+  const named = names
+    .filter((name) => !own.includes(name) && name !== 'refs/stash' && !isRemote(name))
+    .sort((a, b) => rank(a) - rank(b))
+    .slice(0, NAMED_REFS)
+  // And the folders on the way to them, made where the user's `git gc` removed them, so that a new ref can still be
+  // made beside one only in packed-refs.
+  const above = new Set([
+    'refs',
+    'info',
+    'objects/info',
+    ...['lfs', 'lfs/objects'].filter((path) => existsSync(join(git, path))),
+  ])
+  for (const name of named) {
     const parts = name.split('/')
+    if (!clearWay(git, parts.slice(0, -1).join('/'), 'folder')) continue
     for (let end = 1; end < parts.length; end++) above.add(parts.slice(0, end).join('/'))
   }
-  const ownRefs = own.map(escaped).join('|')
-  const notOwn = own.length > 0 ? ` (require-not ${regex(`^${at}/(logs/)?(${ownRefs})(\\.lock)?$`)})` : ''
   const admins = ownAdmins(git, opened).map((admin) => ` (require-not (subpath ${JSON.stringify(admin)}))`)
   const fixed = ['HEAD(\\.lock)?', 'index(\\.lock)?', 'shallow(\\.lock)?', 'commondir', 'packed-refs']
+  const state = [
+    ...CHECKOUT_STATE.map((name) => `${anyCase(name)}(\\.lock)?`),
+    ...CHECKOUT_STATE_FOLDERS.map((name) => `${anyCase(name)}(/.*)?`),
+  ]
   return [
-    // Objects and packs: new ones, but not those that are there, but for the temporary ones of git, like those of a
-    // repack and of `update-server-info`, its locks, and the .keep that a fetch makes and removes.
-    `(deny file-write-data file-write-unlink (require-all ${regex(`^${at}/objects(/|$)`)} (require-not ${regex(`^${at}/objects/([^/]+/)*(tmp_|\\.tmp-|packs_)`)}) (require-not ${regex('\\.(keep|lock)$')})))`,
+    // Objects and packs, also those of Git LFS: new ones, but not those that are there, but for the temporary ones of
+    // git, like those of a repack and of `update-server-info`, its locks, and the .keep that a fetch makes and removes.
+    `(deny file-write-data file-write-unlink (require-all ${regex(`^${at}/(lfs/)?objects(/|$)`)} (require-not ${regex(`^${at}/(lfs/)?objects/([^/]+/)*(tmp_|\\.tmp-|packs_)`)}) (require-not ${regex('\\.(keep|lock)$')})))`,
     `(deny ${WRITES} ${regex(`^${at}/(${[...fixed.map(anyCase), anyCase('info/grafts'), `${anyCase('logs/HEAD')}(\\.lock)?`].join('|')})$`)} ${regex(`^${at}/objects/info/(${['alternates', 'http-alternates', 'commit-graph'].map(anyCase).join('|')})`)} ${regex(`^${at}/objects/pack/${anyCase('multi-pack-index')}`)})`,
+    ...inParts(state).map((part) => `(deny ${WRITES} ${regex(`^${at}/(${part})$`)})`),
     `(deny ${WRITES} (require-all ${regex(`^${at}/worktrees/[^/]+/`)}${admins.join('')}))`,
-    ...(whole.length > 0
-      ? [
-          `(deny ${WRITES} (require-all ${regex(`^${at}/(logs/)?(${whole.map(anyCase).join('|')})(/|$)`)}${notOwn}${whole.includes('refs') ? ` (require-not ${regex(`^${at}/(logs/)?refs/(remotes(/|$)|stash(\\.lock)?$)`)})` : ''}))`,
-        ]
-      : []),
     ...inParts(named.flatMap(spellings).map(anyCase)).map(
       (part) => `(deny ${WRITES} ${regex(`^${at}/(logs/)?(${part})(\\.lock)?$`)})`,
     ),
@@ -1125,49 +1194,42 @@ function historyRules(git: string, opened: string[], branches: string[]): string
   ].join('\n')
 }
 
-/** The kind of a ref, like `refs/tags`, or the ref itself when it has no kind, like `refs/stash`. */
-const kindOfRef = (name: string) => name.split('/').slice(0, 2).join('/')
-
 const isRemote = (name: string) => name.startsWith('refs/remotes/')
 
 /**
- * The refs of a git folder but the remote-tracking ones, loose and packed: `complete` when all could be read, within
+ * The refs of a git folder but the remote-tracking ones, those that are files and those only in packed-refs, within
  * REF_ENTRIES, so that refs that an agent made in an earlier turn never keep the guard from being made.
  */
-function refsOf(git: string): { names: string[]; complete: boolean } {
+function refsOf(git: string): { names: string[]; loose: Set<string> } {
+  const loose = new Set<string>()
   const names = new Set<string>()
   let seen = 0
-  let complete = true
   const visit = (folder: string, name: string): void => {
     let entries: Dirent[]
     try {
       entries = readdirSync(folder, { withFileTypes: true })
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') complete = false
+    } catch {
       return
     }
     for (const entry of entries) {
       const child = `${name}/${entry.name}`
       if (child === 'refs/remotes') continue
-      if (++seen > REF_ENTRIES) {
-        complete = false
-        return
-      }
+      if (++seen > REF_ENTRIES) return
       if (entry.isDirectory()) visit(join(folder, entry.name), child)
-      else names.add(child)
+      else loose.add(child)
     }
   }
   visit(join(git, 'refs'), 'refs')
+  for (const name of loose) names.add(name)
   const packed = join(git, 'packed-refs')
   if (kindOf(packed, false) !== null) {
     const text = readItself(packed, { limit: 16 * 1024 * 1024 })?.toString('utf8')
-    if (text === undefined) complete = false
     for (const line of text?.split('\n') ?? []) {
       const name = /^[0-9a-f]+ (refs\/.+)$/.exec(line.trimEnd())?.[1]
       if (name && !isRemote(name)) names.add(name)
     }
   }
-  return { names: [...names], complete }
+  return { names: [...names], loose }
 }
 
 /** The admin folders of the worktrees of `git` that are open, as their `.git` files name them. */
@@ -1268,7 +1330,9 @@ export function windowsGuard(helper: string, folder: string, home = homedir()): 
     // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
     // them. MXC knows no patterns, so a path with *, like ~\.claude.json* of the default login of Claude Code, opens the
     // files that are there.
-    const open = [...writable, tmpdir(), ...WINDOWS_CACHES.map((cache) => join(home, cache))]
+    // The task's own branch is no path of its own here either: it is open in its git folder, as far as not kept.
+    const given = writable.filter((path) => !isOwnBranch(writable, path))
+    const open = [...given, tmpdir(), ...WINDOWS_CACHES.map((cache) => join(home, cache))]
       .flatMap(expanded)
       .map(realPath)
     // The data folders of the engine too, which matters only where they are in an open folder, like TEMP: its own folders
@@ -1359,10 +1423,11 @@ function realAsFar(path: string): string {
 
 /**
  * Windows: what `keptHistory` keeps on macOS, as far as MXC can, which only knows paths that may be read and not
- * changed: the objects and packs that are there when the guard is made, the refs but the task's own branch, the stash and
- * the remote-tracking branches, with their logs, also as a loose ref over one in packed-refs, packed-refs, the HEAD,
- * index, shallow and grafts of the repository's own checkout, the alternates, commit-graph and the like in
- * `objects/info`, and the admin folders of the other worktrees. New objects, refs and packs can still be made.
+ * changed: the objects and packs that are there when the guard is made, also those of Git LFS, the refs but the task's
+ * own branch, the stash and the remote-tracking branches, with their logs, also as a loose ref over one in packed-refs,
+ * packed-refs, the HEAD, index, shallow, grafts and `CHECKOUT_STATE` of the repository's own checkout, the alternates,
+ * commit-graph and the like in `objects/info`, and the admin folders of the other worktrees. New objects, refs and packs
+ * can still be made.
  */
 function windowsHistory(writable: string[]): string[] {
   const same = (a: string, b: string) => isInside(a, b) && isInside(b, a)
@@ -1404,6 +1469,19 @@ function windowsHistory(writable: string[]): string[] {
             .map((object) => join(git, 'objects', entry.name, object.name)),
         )
         .slice(0, WINDOWS_LOOSE_OBJECTS)
+      // Those of Git LFS, in lfs/objects/<2>/<2>/<name>.
+      const large = entries(join(git, 'lfs', 'objects'))
+        .filter((entry) => entry.isDirectory())
+        .flatMap((first) =>
+          entries(join(git, 'lfs', 'objects', first.name))
+            .filter((entry) => entry.isDirectory())
+            .flatMap((second) =>
+              entries(join(git, 'lfs', 'objects', first.name, second.name))
+                .filter((object) => object.isFile())
+                .map((object) => join(git, 'lfs', 'objects', first.name, second.name, object.name)),
+            ),
+        )
+        .slice(0, WINDOWS_LOOSE_OBJECTS)
       return [
         ...[
           'HEAD',
@@ -1414,11 +1492,14 @@ function windowsHistory(writable: string[]): string[] {
           'info',
           join('logs', 'HEAD'),
           join('objects', 'info'),
+          ...CHECKOUT_STATE,
+          ...CHECKOUT_STATE_FOLDERS,
         ].map((name) => join(git, name)),
         ...entries(join(git, 'objects', 'pack'))
           .filter(({ name }) => !/^(tmp_|\.tmp-)|\.keep$/.test(name))
           .map(({ name }) => join(git, 'objects', 'pack', name)),
         ...loose,
+        ...large,
         ...entries(join(git, 'worktrees'))
           .map(({ name }) => join(git, 'worktrees', name))
           .filter((admin) => !admins.some((own) => same(own, found(admin)))),

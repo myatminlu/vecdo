@@ -87,6 +87,7 @@ import {
   ideas,
   keyAllowances,
   limitChecks,
+  madeBranches,
   mcpServers,
   nativeSessions,
   preferences,
@@ -843,6 +844,26 @@ export class Store {
     const workspace = this.getWorkspace(id)
     this.#changed({ kind: 'workspace', workspace })
     return workspace
+  }
+
+  /** The branches that a task made itself in a folder of it (`madeBranches`). */
+  madeBranches(workspaceId: string, path: string): string[] {
+    return this.#db
+      .select({ branch: madeBranches.branch })
+      .from(madeBranches)
+      .where(and(eq(madeBranches.workspaceId, workspaceId), eq(madeBranches.path, path)))
+      .all()
+      .map(({ branch }) => branch)
+  }
+
+  /** Keeps these as the branches that a task made itself in a folder of it, instead of those before. */
+  keepMadeBranches(workspaceId: string, path: string, branches: string[]): void {
+    this.#db.transaction((tx) => {
+      tx.delete(madeBranches)
+        .where(and(eq(madeBranches.workspaceId, workspaceId), eq(madeBranches.path, path)))
+        .run()
+      for (const branch of new Set(branches)) tx.insert(madeBranches).values({ workspaceId, path, branch }).run()
+    })
   }
 
   /** A task that goes on on another branch. What it started from no longer counts. */

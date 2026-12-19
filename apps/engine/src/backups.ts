@@ -267,6 +267,9 @@ export class Backups {
       throw new RequestError('not_found', 'Nothing was kept for this turn')
     }
     const commit = await git(path, ['rev-parse', 'FETCH_HEAD'])
+    // The branch itself on that commit first: a task could have made it name another branch, like main, which checkout
+    // and reset would then move instead.
+    await git(path, ['update-ref', '--no-deref', `refs/heads/${kept.branch}`, commit])
     await git(path, ['checkout', '--quiet', '--force', kept.branch])
     await git(path, ['reset', '--quiet', '--hard', commit])
     await git(path, ['clean', '--quiet', '-d', '--force'])
