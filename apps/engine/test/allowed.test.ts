@@ -96,6 +96,10 @@ test('what is always allowed runs without asking in its project, also with other
   await shop.say('run gh pr merge 1 --squash', PERMISSION.always)
   expect((await shop.say('run gh pr checks 2 | tail -1; gh pr merge 2 --squash --subject "Two"')).asked).toBeNull()
   expect((await shop.say('run gh pr merge 3 --admin', PERMISSION.no)).asked?.title).toBe('Merge the pull request?')
+  // With --delete-branch it also deletes a branch on the server: asked every time, and never offered for good.
+  const deleting = await shop.say('run gh pr merge 5 --squash --delete-branch', PERMISSION.no)
+  expect(deleting.asked).toMatchObject({ category: 'data', title: 'Merge the pull request and delete its branch?' })
+  expect(labels(deleting.asked)).not.toContain(PERMISSION.always)
   // Another branch is another command.
   expect((await shop.say('run git push origin dev', PERMISSION.once)).asked?.title).toBe('Push to the server?')
   // Another project has its own.
