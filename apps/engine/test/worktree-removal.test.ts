@@ -31,6 +31,11 @@ async function setup() {
   onTestFinished(() => engine.close())
   const client = await connect(engine)
   const accountId = await addAccount(client, 'echo')
+  // A worktree of the task that would lose something is kept by Vecdo first and then goes without a question, as the
+  // owner decided on 2026-12-19 (kept.test.ts). These tests are about the question and its exact words, as it is asked
+  // where nothing is kept first: with that turned off in "When to ask", like on Windows.
+  const settings = await client.request('settings.get', {})
+  await client.request('settings.set', { askBefore: { ...settings.askBefore, backedUp: true } })
   const { chat, project, workspace } = await newChat(client)
   /** Runs command lines as the agent of a chat; answers a question with `answer`, and tells what was asked and told. */
   const runner = async (chatId: string) => {

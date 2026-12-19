@@ -6,6 +6,7 @@ import { Button, Icon, projectIcon, Toggle } from '../parts/parts.tsx'
 import { CleanUpTasks } from '../shell/CleanUpTasks.tsx'
 import { tasksOf } from '../shell/plan.ts'
 import { type EngineState, useEngineData } from '../state/engine-state.ts'
+import { KeptForUndo } from './KeptForUndo.tsx'
 import page from './page.module.css'
 import { shortPath } from './plan.ts'
 import { SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -197,6 +198,17 @@ export function StoragePage({
                 control={button('backups', 'Compact', 'backups', backups > 0)}
               />
             </SettingsList>
+
+            <KeptForUndo
+              state={state}
+              titleOf={titleOf}
+              measured={storage.kept}
+              busy={cleaning !== null || measuring}
+              onFreed={(freed) => {
+                setNote(freed > 0 ? `${formatBytes(freed)} freed.` : 'Nothing was left to free.')
+                measure()
+              }}
+            />
 
             <SettingsHeading title="By project" note="Tasks, backups and history" />
             <SettingsList label="By project">
