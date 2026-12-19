@@ -456,6 +456,11 @@ export class ClaudeAdapter implements AgentAdapter {
     this.#chosen = path
   }
 
+  /** The settings, instructions and servers of a project that Claude Code follows in its folder (`keepUnmade`). */
+  projectSettings(): string[] {
+    return ['.claude/', 'CLAUDE.md', 'CLAUDE.local.md', '.mcp.json']
+  }
+
   /** What would start programs later in the user's own Claude Code, in the folder of its first login (`CLAUDE_SETTINGS`). */
   userSettings(): string[] {
     return claudeSettings({ home: null })

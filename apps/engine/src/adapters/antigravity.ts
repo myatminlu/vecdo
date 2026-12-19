@@ -353,6 +353,11 @@ export class AntigravityAdapter implements AgentAdapter {
     this.#chosen = path
   }
 
+  /** The settings and instructions of a project that Antigravity follows in its folder (`keepUnmade`). */
+  projectSettings(): string[] {
+    return ['.gemini/', 'GEMINI.md']
+  }
+
   /**
    * What would start programs or give instructions later in the user's own Antigravity (`ANTIGRAVITY_SETTINGS`). A turn
    * of Vecdo has a folder of its own (`rootDir`), so Antigravity writes none of them in a turn.
