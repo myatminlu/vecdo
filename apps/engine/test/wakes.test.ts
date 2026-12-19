@@ -428,7 +428,8 @@ test('a lead is woken at most 20 times an hour, then Vecdo says so once and the 
       .sort(),
   ).toEqual(['Child', 'Other'])
   expect(lead.events.map(({ seq }) => seq)).toEqual(lead.events.map((_, n) => n + 1))
-})
+  // More than forty turns, one after the other: a busy computer needs longer for them than for another test.
+}, 240_000)
 
 test('the words of a wake-up are never counted as words of the user', async () => {
   const { task, say, wakes, woken, client } = await setup()
@@ -558,7 +559,8 @@ test('what waits for the Decider keeps the time for which finished tasks are gat
   // It breaks first: its failure is told soon, while the other still works, however long a turn takes on this computer.
   await say(breaks as Chat, 'It breaks')
   await say(asks as Chat, 'Done. Shall I go on with the rest?')
-  const finishedAt = Date.now()
+  // When its turn ended, as the engine wrote it down: the test itself hears of it a moment later on a busy computer.
+  const finishedAt = (asks as Chat).events.findLast(isEnd)?.at ?? Number.POSITIVE_INFINITY
   // The failure is told alone, and not with what finished, which the Decider still thinks about and which is gathered
   // for its time: two wake-ups, in this order. Looked at when both happened, because the second can come while a slow
   // computer still works on the first.
@@ -566,7 +568,7 @@ test('what waits for the Decider keeps the time for which finished tasks are gat
   expect(wakes(lead)[0]?.tasks.map(({ name }) => name)).toEqual(['Breaks'])
   expect(wakes(lead)[1]?.tasks.map(({ name }) => name)).toEqual(['Asks'])
   const toldAt = lead.events.findLast(({ event }) => event.type === 'turn.started')?.at ?? 0
-  expect(toldAt - finishedAt).toBeGreaterThanOrEqual(finishedMs - 100)
+  expect(toldAt - finishedAt).toBeGreaterThanOrEqual(finishedMs)
 })
 
 test('nobody is woken while the user has it turned off, and an agent is told only what is so', async () => {
