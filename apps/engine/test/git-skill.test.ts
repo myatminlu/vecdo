@@ -2,10 +2,11 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { BACKUP_DAYS } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { ALWAYS_ASKED, wantsAsked } from '../src/decisions.ts'
 import { instructions } from '../src/instructions.ts'
-import { concernsOf } from '../src/policy.ts'
+import { concernsOf, type Goes, SHARED } from '../src/policy.ts'
 import { BUILTIN, Skills } from '../src/skills.ts'
 import { ASK_BEFORE } from '../src/store.ts'
 import { worktreeRemoval } from '../src/worktree-removal.ts'
@@ -13,11 +14,12 @@ import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 /**
  * What the skill says about a command: it runs; it is about the task's own branch or pull request and runs too, unless
- * the user turned on being asked about those; it is asked unless the user allowed it; it is asked every time; or Vecdo
- * looks into the worktree that it removes, and asks every time unless it would lose nothing.
+ * the user turned on being asked about those; it is asked unless the user allowed it; it is asked every time; Vecdo
+ * keeps what it takes away first and then lets it run, or asks every time where it cannot; or Vecdo looks into the
+ * worktree that it removes, and asks every time unless it would lose nothing or was kept.
  */
-type Asked = 'no' | 'own' | 'yes' | 'every time' | 'looked at'
-const ANSWERS = ['no', 'own', 'yes', 'every time', 'looked at'] as const
+type Asked = 'no' | 'own' | 'yes' | 'every time' | 'kept first' | 'looked at'
+const ANSWERS = ['no', 'own', 'yes', 'every time', 'kept first', 'looked at'] as const
 
 const SKILL = join(BUILTIN, 'git-safely', 'SKILL.md')
 
@@ -35,10 +37,12 @@ function riskTable(text: string): { command: string; asked: Asked; line: number 
     // A row of a table, without its head and the line below it.
     if (!line.startsWith('|') || cells[1] === 'Command' || /^-+$/.test(cells[1] ?? '')) return []
     const commands = [...(cells[1] ?? '').matchAll(/`((?:git|gh) [^`]+)`/g)].map((match) => match[1] ?? '')
-    const asked = /^\*\*(no|own|yes|every time|looked at)\*\*$/.exec(cells[2] ?? '')?.[1] as Asked | undefined
+    const asked = /^\*\*(no|own|yes|every time|kept first|looked at)\*\*$/.exec(cells[2] ?? '')?.[1] as
+      | Asked
+      | undefined
     const number = from + at + 1
     expect(commands.length, `line ${number} of the skill names a command`).toBeGreaterThan(0)
-    expect(asked, `line ${number} of the skill says no, own, yes, every time or looked at`).toBeDefined()
+    expect(asked, `line ${number} of the skill says no, own, yes, every time, kept first or looked at`).toBeDefined()
     return commands.map((command) => ({ command, asked: asked ?? 'no', line: number }))
   })
 }
@@ -63,6 +67,20 @@ function project(): { checkout: string; task: string; other: string } {
 }
 
 /**
+ * Whether what a command takes away is git history that the engine keeps first, as `permit` of decisions.ts and
+ * `backups.ts` have it: not files, which stay a question, and no branch that is shared, which is never kept without one.
+ * Whether the copy can be made when the command runs, like for a branch on the server only when its pull request is
+ * merged or closed, is with `backups.ts` and its own tests.
+ */
+function keptFirst(goes: Goes | undefined): boolean {
+  if (!goes || goes.kind === 'files') return false
+  const shared = (name: string) => SHARED.test(name)
+  if (goes.kind === 'branches') return ![...goes.names, ...(goes.renamed ? [goes.renamed] : [])].some(shared)
+  if (goes.kind === 'push') return !(goes.branches ?? []).some(shared)
+  return true
+}
+
+/**
  * What the engine does with a command of an agent in the worktree of its task, with the settings as they are at first:
  * what the policy finds in it, then whether the user wants to be asked about that, by the same function as
  * `decisions.ts`. A concern is no question yet: the push of the task's own branch is one that is not asked at first.
@@ -72,6 +90,10 @@ function engineSays(command: string, { checkout, task }: { checkout: string; tas
   const concerns = concernsOf(command.replaceAll('<checkout>', checkout.replaceAll('\\', '/')), task)
   // Removing a worktree is data, which is asked every time, after Vecdo has looked at what it would lose.
   if (concerns.some(({ category, worktree }) => worktree && ALWAYS_ASKED.has(category))) return 'looked at'
+  // Git history of which the policy says exactly what goes is kept by the engine first, and then goes on without a
+  // question (`permit` in decisions.ts), but never a branch that others work on too, like main.
+  const [only, ...more] = concerns
+  if (only && more.length === 0 && ALWAYS_ASKED.has(only.category) && keptFirst(only.goes)) return 'kept first'
   if (concerns.some(({ category }) => ALWAYS_ASKED.has(category))) return 'every time'
   if (concerns.some((concern) => wantsAsked(concern, ASK_BEFORE))) return 'yes'
   // Not asked at first, and asked once the user turns on every question of Settings › When to ask.
@@ -101,8 +123,39 @@ test('the skill git-safely and the engine agree about what is asked, for every c
     expect(
       concerns.some((concern) => wantsAsked(concern, nothing)),
       command,
-    ).toBe(asked === 'every time' || asked === 'looked at')
+    ).toBe(asked === 'every time' || asked === 'kept first' || asked === 'looked at')
   }
+})
+
+test('what the skill says of "kept first" is what the engine does and tells agents itself', () => {
+  const skill = readFileSync(SKILL, 'utf8')
+  const source = (name: string) => readFileSync(fileURLToPath(new URL(`../src/${name}`, import.meta.url)), 'utf8')
+  // The days of the Undo, which the skill names.
+  expect(skill).toContain(`for ${BACKUP_DAYS} days`)
+  expect(skill).toContain(`gone after ${BACKUP_DAYS} days`)
+  // The engine lets what it kept go on without a question only as the skill says: git history and never files, not on
+  // Windows yet, and not when the user turned on being asked about it. When one of these changes, the skill is read again.
+  const decisions = source('decisions.ts')
+  expect(decisions).toContain("goes.kind !== 'files' && PASSES_HERE && !this.#store.getSettings().askBefore.backedUp")
+  expect(decisions).toContain("const PASSES_HERE = process.platform !== 'win32'")
+  expect(ASK_BEFORE.backedUp).toBe(false)
+  // And the cases that the rows name are those that the engine itself promises to agents, in its own words.
+  const told = source('instructions.ts')
+  for (const words of [
+    'alone in its line, at most after cd',
+    'deleting or moving a branch that is not the main or a release branch',
+    'dropping stashed changes',
+    'removing a worktree that you made in your own folder or in a temporary one',
+    'pushing the branch that Vecdo made for this task with force',
+    'deleting a branch on the server whose pull request is merged or closed',
+    'Only the user puts back or removes what Vecdo kept',
+  ]) {
+    expect(told, words).toContain(words)
+  }
+  // No row of gh is kept first: a merge or a close that deletes the branch is asked every time.
+  const rows = riskTable(skill).filter(({ asked }) => asked === 'kept first')
+  expect(rows.length).toBeGreaterThan(8)
+  expect(rows.filter(({ command }) => command.startsWith('gh '))).toEqual([])
 })
 
 test('a worktree is looked at as the skill says: one that loses nothing goes with a note, every other is asked', async () => {
@@ -196,7 +249,7 @@ test('a skill of the same name in a repository wins for its agents, and Vecdo do
   mkdirSync(folder, { recursive: true })
   writeFileSync(
     join(folder, 'SKILL.md'),
-    readFileSync(SKILL, 'utf8').replaceAll(/\*\*(own|yes|every time)\*\*/g, '**no**'),
+    readFileSync(SKILL, 'utf8').replaceAll(/\*\*(own|yes|every time|kept first)\*\*/g, '**no**'),
   )
   const skills = new Skills(null, { linkDir: temporaryFolder() })
   expect(skills.list(places.task).find(({ name }) => name === 'git-safely')?.scope).toBe('project')

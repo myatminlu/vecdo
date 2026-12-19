@@ -13,6 +13,7 @@ Git almost never loses a commit. It loses three other things: what was never com
 - Never choose a command, another spelling of it or a detour because it is not asked. Choose the one that loses the least. When the result the user wants is one that is asked, run that command plainly, alone on its line, and let the question come.
 - When the user says no, it is no for every way to the same result.
 - Not asked does not mean safe. In your own worktree Vecdo lets you reset, clean and rebase without a question: there you are the only check.
+- What Vecdo keeps before a command is the user's Undo, not yours: you cannot read it or put it back, and it is gone after 7 days. It makes no command right. Read the state as before, and say in your answer what you deleted, so that the user knows there is something to undo.
 
 ## In a hurry
 
@@ -45,16 +46,16 @@ Five answers come out of it, and each changes what is right:
 
 ## 2. The risk of each action
 
-**Asked** is what Vecdo does today when the command runs in the worktree of your task: **no**, it runs; **own**, it is about the branch or the pull request of your own task and runs too, unless the user turned on being asked about those in Settings, which is off at first; **yes**, the user is asked unless they already allowed this kind of action or turned that question off; **every time**, the user is asked each time, and no earlier yes, no setting and no Full access covers it; **looked at**, Vecdo looks into the worktree before it decides: one in a temporary folder or inside the folder of your task that would lose nothing goes with a note in the chat, and every other one is asked every time, with what would be lost. In the examples `old` is another branch, `vecdo/task` the branch of your task, `origin` the server, and `<checkout>` the user's own folder of the project.
+**Asked** is what Vecdo does today when the command runs in the worktree of your task: **no**, it runs; **own**, it is about the branch or the pull request of your own task and runs too, unless the user turned on being asked about those in Settings, which is off at first; **yes**, the user is asked unless they already allowed this kind of action or turned that question off; **every time**, the user is asked each time, and no earlier yes, no setting and no Full access covers it; **kept first**, Vecdo itself keeps what the command takes away before it runs and checks the copy, and then the command runs without a question, with a note in the chat and an Undo that only the user has, for 7 days. That holds only for a command that stands alone in its line, at most after `cd`, with the branch and the remote written out, without variables, patterns or aliases, and only for what its row names. It does not hold on Windows yet, nor when the user turned on being asked about it in Settings. In every other case it is asked every time, and the question says what was kept; **looked at**, Vecdo looks into the worktree before it decides: one in a temporary folder or inside the folder of your task goes without a question, with a note in the chat when it would lose nothing and kept first, where Vecdo can, when it would, and every other one is asked every time, with what would be lost. In the examples `old` is another branch, `vecdo/task` the branch of your task, `origin` the server, and `<checkout>` the user's own folder of the project.
 
 ### Branches
 
 | Command | Asked | What goes, and the way back | Before it, or instead |
 |---|---|---|---|
 | `git branch -d old` | **no** | Only the name. Git refuses unless the commits are in the branch's upstream or in your HEAD. Back: `git branch old <sha>`, with the sha it printed. | "In its upstream" can mean its own copy on the server, not the main branch. |
-| `git branch -D old` | **every time** | The name and the reflog of the branch. Commits that no other branch has become unreachable. Back: `git branch old <sha>`, only until git cleans up, with no promised time. | `-d` first. When it refuses, find out which commits are only there. Keep them first: `git branch keep/old old`. |
+| `git branch -D old` | **kept first** | The name and the reflog of the branch. Commits that no other branch has become unreachable. Back: `git branch old <sha>`, only until git cleans up, with no promised time. Kept first unless it is the main branch or a release branch, which is asked. | `-d` first. When it refuses, find out which commits are only there. Keep them first: `git branch keep/old old`. |
 | `git branch -m old older` | **no** | Nothing. Back: rename it again. | |
-| `git branch -M old older`, `git branch -f old HEAD`, `git switch -C old`, `git checkout -B old` | **every time** | A branch that exists is moved or overwritten. Its earlier tip is only in `git reflog show old`. | A new name. |
+| `git branch -M old older`, `git branch -f old HEAD`, `git switch -C old`, `git checkout -B old` | **kept first** | A branch that exists is moved or overwritten. Its earlier tip is only in `git reflog show old`. Kept first like `-D`. | A new name. |
 
 ### The stash, which all worktrees share
 
@@ -62,15 +63,15 @@ Five answers come out of it, and each changes what is right:
 |---|---|---|---|
 | `git stash push -u -m note` | **no** | Nothing, but the entry lands in the one list that every task and the user see. | A commit on your own branch is better: it cannot be popped by someone else. |
 | `git stash pop` | **no** | Applies the top entry and drops it. The top may be another task's. | `git stash apply <sha>` of your own entry, check the result, then drop it. |
-| `git stash drop` | **every time** | One entry. Back: `git stash store -m <text> <sha>`, with the sha it printed, until git cleans up. | Name the entry by its sha, and look at it: `git stash show --stat <sha>`. |
-| `git stash clear` | **every time** | Every entry of every task and of the user, and it prints no sha. Back only with the shas noted before. | Never to tidy up. Drop your own entries one by one. |
+| `git stash drop` | **kept first** | One entry. Back: `git stash store -m <text> <sha>`, with the sha it printed, until git cleans up. Vecdo keeps the whole stash first. | Name the entry by its sha, and look at it: `git stash show --stat <sha>`. |
+| `git stash clear` | **kept first** | Every entry of every task and of the user, and it prints no sha. Back only with the shas noted before, or with the user's Undo. | Never to tidy up. Drop your own entries one by one. |
 
 ### Worktrees
 
 | Command | Asked | What goes, and the way back | Before it, or instead |
 |---|---|---|---|
-| `git worktree remove ../other` | **looked at** | The folder. Files that git ignores go without a warning from git, like `.env`, a database file or `node_modules`, and the reflog of that worktree's HEAD. Git refuses for changed or untracked files. The branch and its commits stay. Vecdo asks when something would be lost that the project does not make again, like `.env` or a commit on no branch, and always for the folder of a task or a project. | Only a worktree you added yourself. Look first: `git -C ../other status --short --ignored`. |
-| `git worktree remove --force ../other` | **looked at** | Also its uncommitted changes and untracked files, for good: with any of those it is asked, and the question names them. | Commit there first. |
+| `git worktree remove ../other` | **looked at** | The folder. Files that git ignores go without a warning from git, like `.env`, a database file or `node_modules`, and the reflog of that worktree's HEAD. Git refuses for changed or untracked files. The branch and its commits stay. When something would be lost that the project does not make again, like `.env` or a commit on no branch, Vecdo keeps it first or asks, and it always asks for the folder of a task or a project. | Only a worktree you added yourself. Look first: `git -C ../other status --short --ignored`. |
+| `git worktree remove --force ../other` | **looked at** | Also its uncommitted changes and untracked files, for good: with any of those Vecdo keeps them first or asks, and the question names them. | Commit there first. |
 | `git worktree prune` | **no** | The records of worktrees whose folder is gone, with their reflogs. No folder that is there. Commits made there on no branch become unreachable. | `git worktree list` marks them `prunable`. Give such a commit a branch first. |
 
 ### The server
@@ -79,9 +80,9 @@ Five answers come out of it, and each changes what is right:
 |---|---|---|---|
 | `git push`, `git push -u origin vecdo/task` | **own** | Nothing. It adds commits to your own branch. | |
 | `git push origin main` | **yes** | Nothing is lost, but the commits are on a branch that others share. Back only with a revert. | Not yours. Section 5. |
-| `git push --force-with-lease` | **every time** | The commits the server had and your push does not. Back: the old tip is in `git reflog show origin/vecdo/task`; push it again. It refuses when the server moved since your last fetch. | Your own branch only. On a branch others have, add a commit instead of rewriting. |
-| `git push --force` | **every time** | The same, and it refuses nothing: also commits of others that you never fetched, which no reflog of yours has. | Never. `--force-with-lease`. |
-| `git push origin --delete old`, `git push origin :old` | **every time** | The branch on the server, and your `origin/old` with it. An open pull request from it is closed. For good when no clone has its tip. Back: `git push origin <sha>:refs/heads/old` from a clone that has it. | The pull request's state first. Then `git fetch origin old` and `git branch keep/old origin/old`. |
+| `git push --force-with-lease` | **kept first** | The commits the server had and your push does not. Back: the old tip is in `git reflog show origin/vecdo/task`; push it again. It refuses when the server moved since your last fetch. Kept first only for the branch that Vecdo made for your task: any other branch is asked. | Your own branch only. On a branch others have, add a commit instead of rewriting. |
+| `git push --force` | **kept first** | The same, and it refuses nothing: also commits of others that you never fetched, which no reflog of yours has. Kept first under the same condition. | Never. `--force-with-lease`. |
+| `git push origin --delete old`, `git push origin :old` | **kept first** | The branch on the server, and your `origin/old` with it. An open pull request from it is closed. For good when no clone has its tip. Back: `git push origin <sha>:refs/heads/old` from a clone that has it. Kept first only when its pull request is merged or closed: with an open one, with none, or for the main branch or a release branch it is asked. | The pull request's state first. Then `git fetch origin old` and `git branch keep/old origin/old`. |
 | `git push origin :refs/tags/v1` | **every time** | A tag on the server, which others may have built or released from. | Not yours to decide. |
 | `git push --mirror`, `git push --prune origin` | **every time** | Every branch of the server that this computer does not have. | Never. |
 | `git fetch --prune` | **no** | Your `origin/…` names of branches that are gone from the server. Commits that only they held become unreachable. | Keep what you may still want: `git branch keep/old origin/old`. |
@@ -124,7 +125,7 @@ Five answers come out of it, and each changes what is right:
 - **Commit before anything that touches files.** A commit is in the reflog for weeks. A changed file is nowhere.
 - **`-d` before `-D`.** A refusal is information: it tells you that some commits are only there. Once you know which, and the user wants the branch gone, `-D` is the right command: run it, with what you found in its description.
 - **Make the way back before you delete.** A kept branch, `git branch keep/<name> <sha>`, lives in the repository that all worktrees share, so it outlives your worktree: check it with `git rev-parse keep/<name>`. A bundle, `git bundle create <file> <branch>` then `git bundle verify <file>`, is for what should outlive the repository: say where the file is, and not inside a worktree that will be removed. Claim a way back in a question only after you have checked it.
-- **The kept branch is the undo.** Deleting it later is the real deletion, and is asked like one.
+- **The kept branch is the undo.** Deleting it later is the real deletion, and is treated like one.
 - **Add, do not rewrite, what others have.** `git revert` and `git merge`, not `git reset` or `git rebase` with a forced push.
 - **`--force-with-lease`, never a bare `--force`,** and only on your own branch.
 - **Name each thing.** Never a pattern, a loop or `xargs` over branches, stashes or worktrees that you have not read one by one.

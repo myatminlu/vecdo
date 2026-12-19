@@ -68,7 +68,7 @@ git branch keep/<name> <sha-or-branch>
 git rev-parse keep/<name>                   # check it
 ```
 
-It lives in the repository that all worktrees share, so it is still there when your worktree is not. Deleting it later needs `-D`, which is asked: that is the moment the work is really given up.
+It lives in the repository that all worktrees share, so it is still there when your worktree is not. Deleting it later needs `-D`: that is the moment the work is really given up, whether Vecdo asks about it or keeps it first for the user's Undo.
 
 **A bundle** is a file with the commits in it, for what should outlive the repository or travel to another computer:
 

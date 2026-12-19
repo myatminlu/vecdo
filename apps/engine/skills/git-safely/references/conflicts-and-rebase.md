@@ -55,7 +55,7 @@ Aborting loses the solutions you already made in that merge or rebase. When they
 
 ## After a rebase of a branch that was pushed
 
-The server has the old commits, you have the new ones. The only way to push is a forced one, and Vecdo asks about it every time.
+The server has the old commits, you have the new ones. The only way to push is a forced one. For the branch that Vecdo made for your task, Vecdo keeps what the server had first and lets it run; for any other branch it asks every time.
 
 - Compare what changed before you push: `git range-diff origin/<branch>...<branch>` shows commit by commit whether the rebase kept the content.
 - `git push --force-with-lease` refuses when the server has commits that you have not fetched. A fetch in between, also one that a tool did for you, makes the lease pass: fetch, look at what came in, then push.
