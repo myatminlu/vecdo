@@ -243,6 +243,11 @@ export class CodexAdapter implements AgentAdapter {
     this.#chosen = path
   }
 
+  /** The settings and instructions of a project that Codex follows in its folder, with its skills in `.agents`. */
+  projectSettings(): string[] {
+    return ['.codex/', '.agents/', 'AGENTS.md', 'AGENTS.override.md']
+  }
+
   /** What would start programs later in the user's own Codex, in the folder of its first login (`CODEX_SETTINGS`). */
   userSettings(): string[] {
     return codexSettings({ home: null })

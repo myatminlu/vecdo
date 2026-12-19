@@ -8,7 +8,7 @@ import {
   type Resumed,
   type Turn,
 } from '@vecdo/protocol'
-import type { Online } from './network.ts'
+import type { Online } from './online.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Store } from './store.ts'
 

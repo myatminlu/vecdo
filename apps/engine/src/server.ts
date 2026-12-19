@@ -276,6 +276,7 @@ class Connection implements Viewer {
       'workspace.addRepository': ({ id, repository }) => workspaces.addRepository(id, repository),
       'workspace.list': ({ projectId }) => store.listWorkspaces(projectId),
       'workspace.changes': ({ id, repository }) => workspaces.changes(id, repository),
+      'workspace.network': ({ id }) => store.listNetwork(id),
       'workspace.update': ({ id, repository }) => workspaces.update(id, repository),
       'workspace.diff': ({ id, path, repository }) => workspaces.diff(id, path, repository),
       'workspace.files': ({ id, path, repository }) => workspaces.files(id, path, repository),

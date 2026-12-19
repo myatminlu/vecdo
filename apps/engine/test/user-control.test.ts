@@ -158,7 +158,10 @@ test.runIf(darwin)(
       expect(sh('echo planted > "$1"', join(home, name))).toBe(false)
     }
     expect(readFileSync(join(home, 'CLAUDE.md'), 'utf8')).toBe('mine')
-    expect(sh('echo x > "$1"', join(home, 'notes.txt'))).toBe(true) // new files elsewhere, as before
+    // New files elsewhere, as before, but not directly in the home folder (guard-unmade.test.ts).
+    mkdirSync(join(home, 'Documents'))
+    expect(sh('echo x > "$1"', join(home, 'Documents', 'notes.txt'))).toBe(true)
+    expect(sh('echo x > "$1"', join(home, 'notes.txt'))).toBe(false)
   },
 )
 

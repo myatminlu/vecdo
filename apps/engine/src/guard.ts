@@ -5,6 +5,7 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   statSync,
   writeFileSync,
@@ -28,13 +29,23 @@ import { sealClosed } from './windows-helper.ts'
  * `looked`: the folders that the command works in without writing them, like the worktree of a task for its reviewer.
  * On macOS, where a new file may be made outside the open folders, none is made in their git folders (`gitElsewhere`).
  */
-export type Guard = (
+export type Guard = ((
   command: string[],
   writable: string[],
   closed?: string[],
   logins?: string[],
   looked?: string[],
-) => string[]
+) => string[]) & {
+  /**
+   * The same guard, whose programs reach the network through `proxy`, the proxy of the engine for one task, which keeps
+   * the list of the hosts that it reached (network.ts). Only the guard of Windows has one.
+   */
+  through?: (proxy: string) => Guard
+}
+
+/** `guard`, through the proxy of a task when it has one. */
+export const throughProxy = (guard: Guard, proxy: string | null | undefined): Guard =>
+  proxy && guard.through ? guard.through(proxy) : guard
 
 /**
  * What the engine adds to every git command that it runs itself, outside the guard, so that nothing an agent has put in
@@ -713,6 +724,313 @@ function gitElsewhere(looked: string[]): string {
 }
 
 /**
+ * The names of what git and the CLIs run or follow later where they find them: a folder with everything below it when
+ * the name ends with `/`, else a file. Like a hook of husky in `.husky`, the settings of a project in `.claude`, the
+ * instructions in `AGENTS.md`, or a `HEAD` beside the user's files, which git takes for a repository without the name
+ * `.git` (the folders named `.git` are those of `gitElsewhere`). Outside the open folders nothing in the guard may make
+ * one (`unmade`): the git of the user, an editor or the next agent there would run or follow it, outside the guard (L1,
+ * 2026-12-11). Those of git are here, those of each CLI come from its adapter when the engine starts (`keepUnmade`).
+ */
+const UNMADE = new Set(['HEAD', '.husky/', '.githooks/'])
+
+/** Keeps everything in the guard from making these names outside its folders, from now on. See `UNMADE`. */
+export function keepUnmade(...names: string[]): void {
+  for (const name of names) UNMADE.add(name)
+}
+
+/**
+ * The folders of the user's own projects that Vecdo knows, with their other repositories, which the engine names when it
+ * starts (`keepKnown`). Its tasks work in worktrees and copies of their own, so nothing new is made in these outside the
+ * open folders: also no folder with a `.git` in it moved there, which the sandbox cannot tell from a folder that is made,
+ * and which an editor of the user that has the project open would take for a repository and run its settings.
+ */
+let known: () => string[] = () => []
+
+/** Where the folders of `known` come from, asked each time a guard is made, so that a project added later counts. */
+export function keepKnown(folders: () => string[]): void {
+  known = folders
+}
+
+/** The pattern of a profile for a path that is, or lies below, a name of `UNMADE` right after `start`. */
+function unmadePattern(start = ''): string {
+  const folders = [...UNMADE].filter((name) => name.endsWith('/')).map((name) => escaped(name.slice(0, -1)))
+  const files = [...UNMADE].filter((name) => !name.endsWith('/')).map(escaped)
+  return [
+    ...(folders.length > 0 ? [`${start}/(${folders.join('|')})(/|$)`] : []),
+    ...(files.length > 0 ? [`${start}/(${files.join('|')})$`] : []),
+  ].join('|')
+}
+
+/**
+ * The rules of a profile that go before the open folders, which win over them, so that only outside those nothing in the
+ * guard makes a name of `UNMADE`, a file or a link directly in the home folder, nor anything in the projects of `known`.
+ * Directly in the home folder, a missing file is often one that the user's startup files or tools would read, like the
+ * `~/.fzf.zsh` that `.zshrc` runs when it is there or a `~/.yarnrc.yml` that names a program for yarn; a folder may still
+ * be made, like the `~/.tool` of the first run of a tool, and the login of the turn's own CLI there is an open folder.
+ * Always three lines, so that a profile has as many lines on every computer.
+ */
+function unmade(home: string): string {
+  const homes = [...new Set([home, real(home)])]
+  const inHome = homes.map((folder) => `(regex ${JSON.stringify(`^${escaped(folder)}/[^/]+$`)})`).join(' ')
+  // Never the home folder itself or one above it, in which nothing new could be made at all.
+  let folders: string[] = []
+  try {
+    folders = known()
+  } catch {} // an engine that has closed its database, in the tests
+  const projects = [...new Set(folders.flatMap((folder) => [folder, real(folder)]))].filter(
+    (folder) => !homes.some((home) => home === folder || isInside(folder, home)),
+  )
+  return [
+    `(deny file-write-create (regex ${JSON.stringify(unmadePattern())}))`,
+    `(deny file-write-create (require-all (require-any ${inHome}) (require-not (vnode-type DIRECTORY))))`,
+    projects.length > 0 ? `(deny file-write-create ${projects.map(filter).join(' ')})` : '',
+  ].join('\n')
+}
+
+/**
+ * The rule of a profile for the temporary folders, which are open: no `.git` and no name of `UNMADE` directly in them,
+ * from where git would take them for every folder below, and a CLI for every project there.
+ */
+function unmadeInTemporary(): string {
+  const roots = [...new Set([tmpdir(), '/tmp', '/var/tmp'].map(real))].map((root) => `^${escaped(root)}`)
+  const pattern = roots.flatMap((root) => [unmadePattern(root), `${root}/\\.git(/|$)`]).join('|')
+  return `(deny file-write-create (regex ${JSON.stringify(pattern)}))`
+}
+
+/**
+ * The startup files of the user's shells, of `AUTORUN`, that name what they run. Those of zsh in `ZDOTDIR` when it is
+ * set, also `.zshenv` there: set in `.zshenv` of the home folder, every zsh started below reads that one too.
+ */
+const STARTUP = [
+  '.zshenv',
+  '.zprofile',
+  '.zshrc',
+  '.zlogin',
+  '.zlogout',
+  '.bash_profile',
+  '.bash_login',
+  '.bashrc',
+  '.bash_logout',
+  '.profile',
+  '.config/fish/config.fish',
+]
+
+/** What is read of them: the startup files themselves, and smaller files that they name, a level or two down. */
+const READ = { most: 256 * 1024, named: 32 * 1024, files: 24, levels: 2 }
+
+/** A character of a glob, after which a path is a pattern. */
+const GLOB = /[*?[]/
+
+/**
+ * Whether a file is one that the guard keeps from being read, which the engine then does not read for it either: what is
+ * in ~/.ssh, the secrets of tools and browsers, the files of `keepUnreadable`, the folders of the accounts, the logins of
+ * the CLIs and the places of `keepOut`. Also through a link.
+ */
+function keptSecret(home: string): (file: string) => boolean {
+  const pattern = (path: string) => `^${path.split('*').map(escaped).join('[^/]*')}(/|$)`
+  const places = [
+    join(home, '.ssh'),
+    ...SECRET_READS.map((path) => join(home, path)),
+    ...UNREADABLE,
+    ...PRIVATE,
+    ...LOGINS,
+    ...OUT,
+  ]
+  const rules = [
+    ...[...new Set(places.flatMap((path) => [path, real(path)]))].map((path) => new RegExp(pattern(path))),
+    ...[home, real(home)].flatMap((base) =>
+      SECRET_READ_PATTERNS.map((found) => new RegExp(`^${escaped(base)}/${found.slice(1)}`)),
+    ),
+  ]
+  return (file) => {
+    let found = file
+    try {
+      found = realpathSync(file)
+    } catch {} // not there
+    return rules.some((rule) => rule.test(file) || rule.test(found))
+  }
+}
+
+/**
+ * The paths below `home` that the user's startup files name, and the settings of git that the user's settings of git
+ * include, which nothing in the guard may make (L-4, the review of #180). A line like `[ -f ~/.fzf.zsh ] && source
+ * ~/.fzf.zsh`, for a tool that is gone or never came, runs at the next terminal what something in the guard would put
+ * there, outside the guard. Every missing path that is named is given, with the missing folders above it: a folder could
+ * be made as a link, or moved there with the file in it. And a folder of a glob, like `~/.zsh` of `~/.zsh/*.zsh`, with
+ * all that is in it.
+ *
+ * Only paths are taken: `~/…`, `$HOME/…`, `${HOME}/…`, the home folder written out, and a variable set to one in the same
+ * files, like `NVM_DIR="$HOME/.nvm"` of `$NVM_DIR/nvm.sh`. Nothing of the files is kept or written anywhere, as a startup
+ * file may hold a key. Not the caches and the folders that the engine makes, nor the folders above them, which tools make
+ * at their first run, like ~/.cargo of ~/.cargo/registry: there a file that is named stays closed by itself.
+ */
+export function namedByStartup(home: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const fishes: string[] = []
+  const fish = join(home, '.config', 'fish', 'conf.d')
+  try {
+    for (const name of readdirSync(fish).sort()) if (name.endsWith('.fish')) fishes.push(join(fish, name))
+  } catch {} // none
+  const secret = keptSecret(home)
+  const named = new Set<string>()
+  const globbed = new Set<string>()
+  const read = new Set<string>()
+  const variables = new Map<string, string>()
+  const visit = (file: string, level: number, most: number) => {
+    // Never what the guard keeps from being read, like a key that `ssh-add ~/.ssh/id_ed25519` names.
+    if (read.has(file) || read.size >= READ.files || secret(file)) return
+    let text: string
+    try {
+      const stat = statSync(file)
+      if (!stat.isFile() || stat.size > most) return
+      read.add(file)
+      text = readFileSync(file, 'utf8')
+    } catch {
+      return
+    }
+    const found: string[] = []
+    for (const line of text.split('\n')) {
+      if (line.trimStart().startsWith('#')) continue
+      const plain = writtenOut(line, home, variables)
+      remember(plain, home, variables)
+      for (const path of pathsIn(plain, home)) {
+        const glob = path.search(GLOB)
+        if (glob !== -1) globbed.add(dirname(path.slice(0, glob + 1)))
+        else if (!named.has(path)) {
+          named.add(path)
+          found.push(path)
+        }
+      }
+    }
+    if (level < READ.levels) for (const path of found) visit(path, level + 1, READ.named)
+  }
+  // ZDOTDIR as zsh finds it: from the environment of a terminal, or else as .zshenv in the home folder sets it, which an
+  // app started from the Dock never has in its own.
+  const given = env.ZDOTDIR && isAbsolute(env.ZDOTDIR) ? env.ZDOTDIR : null
+  visit(join(given ?? home, '.zshenv'), 0, READ.most)
+  const zsh = given ?? variables.get('ZDOTDIR') ?? home
+  // Like a pane of tmux, a script of zsh or `zsh -c`, which have ZDOTDIR from the terminal.
+  if (zsh !== home) named.add(join(zsh, '.zshenv'))
+  for (const name of STARTUP) {
+    if (name === '.zshenv') continue
+    const file = join(name.startsWith('.z') ? zsh : home, name)
+    // A missing one in the home folder is closed already (`unmade`), but not one in ZDOTDIR.
+    if (zsh !== home && name.startsWith('.z')) named.add(file)
+    visit(file, 0, READ.most)
+  }
+  for (const file of fishes) visit(file, 0, READ.most)
+  for (const path of gitIncludes(home, env)) named.add(path)
+  // A cache and what is in it (the caches are open, and their hooks are a finding of their own, L5), and the folders that
+  // tools or the engine make above one, but what is in the folders of the engine, like ~/.config/zsh.
+  const caches = CACHES.map((name) => join(home, name))
+  const above = [...caches, ...HOME_FOLDERS.map((name) => join(home, name))]
+  const near = (path: string) =>
+    caches.some((cache) => cache === path || isInside(cache, path)) ||
+    above.some((folder) => folder === path || isInside(path, folder))
+  const there = (path: string) => {
+    try {
+      lstatSync(path)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const closed = new Set<string>()
+  for (const path of [...named, ...globbed]) {
+    if (path === home || !isInside(home, path)) continue
+    // A folder of a glob that is there: nothing new in it.
+    if (globbed.has(path) && there(path) && !near(path)) closed.add(path)
+    for (let up = path; up !== home && !there(up); up = dirname(up)) if (!near(up)) closed.add(up)
+  }
+  return [...closed]
+}
+
+/**
+ * `line` with the home folder and the variables set to a place in it written out, also with a default, like
+ * `${ZDOTDIR:-$HOME}`, and without the quotes around a variable that a path goes on after, like `"$ZSH"/lib/*.zsh`.
+ */
+function writtenOut(line: string, home: string, variables: Map<string, string>): string {
+  return line
+    .replace(/\$\{([A-Za-z_]\w*):?[-=]((?:[^{}]|\$\{[^{}]*\})*)\}/g, (_, name: string, fallback: string) => {
+      return variables.get(name) ?? (name === 'HOME' ? home : fallback)
+    })
+    .replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, () => home)
+    .replace(/(^|[\s"'=:(])~(?=\/)/g, (_, before: string) => `${before}${home}`)
+    .replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (all, braced?: string, bare?: string) => {
+      return variables.get(braced ?? bare ?? '') ?? all
+    })
+    .replace(/["'](?=\/)/g, '')
+}
+
+/** Remembers the variables that `line` sets to a place in the home folder, as sh and fish set them. */
+function remember(line: string, home: string, variables: Map<string, string>): void {
+  const sets = [
+    ...line.matchAll(
+      /(?:^|[\s;&|])(?:export\s+|typeset\s+(?:-\w+\s+)*|declare\s+(?:-\w+\s+)*|local\s+|readonly\s+)?([A-Za-z_]\w*)=(["']?)([^\s"';|&]*)/g,
+    ),
+    ...line.matchAll(/(?:^|[\s;])set\s+(?:-\w+\s+)*([A-Za-z_]\w*)\s+(["']?)([^\s"';|&]+)/g),
+  ]
+  for (const [, name = '', , value = ''] of sets) {
+    const path = value.replace(/\/+$/, '')
+    if (path === home || isInside(home, path)) variables.set(name, path)
+  }
+}
+
+/** The paths below `home` written out in `line`. */
+function pathsIn(line: string, home: string): string[] {
+  const paths: string[] = []
+  for (const match of line.matchAll(new RegExp(`${escaped(home)}(/[^\\s"'\`;|&<>(){}$:\\\\]*)`, 'g'))) {
+    // Only where the path starts, not in the middle of another one.
+    const before = line[(match.index ?? 0) - 1] ?? ''
+    if (/[\w./-]/.test(before)) continue
+    const path = resolve(home + (match[1] ?? '')).replace(/\/+$/, '')
+    if (path !== home && isInside(home, path)) paths.push(path)
+  }
+  return paths
+}
+
+/**
+ * The files that the user's settings of git include, `include.path` and `includeIf.<condition>.path`, as git itself says
+ * them, with the home folder of `env` like git: a missing one would be read by every git of the user, outside the guard.
+ */
+function gitIncludes(home: string, env: NodeJS.ProcessEnv): string[] {
+  let listed: string
+  try {
+    // By its whole path, never one that an agent put first on PATH (platform.ts).
+    listed = execFileSync(
+      gitProgram(),
+      ['config', '--global', '--show-origin', '--get-regexp', '^include(if\\..*)?\\.path$'],
+      {
+        encoding: 'utf8',
+        timeout: 3_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: { ...gitEnv(env), HOME: home, XDG_CONFIG_HOME: join(home, '.config') },
+        windowsHide: true,
+      },
+    )
+  } catch {
+    return [] // none, or no git
+  }
+  return listed.split('\n').flatMap((line) => {
+    // `file:<settings>\t<key> <path>`
+    const tab = line.indexOf('\t')
+    const settings = line.startsWith('file:') && tab !== -1 ? line.slice('file:'.length, tab) : home
+    const value = line.slice(tab + 1).replace(/^\S+\s+/, '')
+    if (!value) return []
+    const path = value.startsWith('~/') ? join(home, value.slice(2)) : resolve(dirname(settings), value)
+    return [path]
+  })
+}
+
+/** The rule of a profile that keeps the paths of `namedByStartup` from being made, but in the turn's own folders. */
+function unmadeByStartup(home: string, own: string[]): string {
+  // Also as the system finds them: dotfiles are often kept as links into a folder of their own, like with stow.
+  const paths = [...new Set(namedByStartup(home).flatMap((path) => [path, real(path)]))].filter(
+    (path) => !own.some((folder) => folder === path || isInside(folder, path)),
+  )
+  return paths.length > 0 ? `(deny file-write-create ${paths.map(filter).join(' ')})` : ''
+}
+
+/**
  * macOS: what a command asks the system to do for it runs outside the guard: an app that the system opens for it, like
  * with `open`, an app that it sends an event to, like with `osascript`, a job that launchd starts, and a login item or
  * a background item, which the system starts at the next login (its services, as the lists of the system name them).
@@ -749,7 +1067,8 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
   // with no link on the way from the home folder: something in the guard may have made it, or a missing folder above it,
   // like ~/go of go/pkg, as a link to a folder of the user. The temporary folders are the system's.
   const caches = CACHES.map((cache) => join(home, cache))
-  const opened = [...writable.flatMap((path) => asFound(path)), ...caches.flatMap((path) => asFound(path, home))]
+  const own = writable.flatMap((path) => asFound(path))
+  const opened = [...own, ...caches.flatMap((path) => asFound(path, home))]
   const open = [...opened, ...[tmpdir(), '/tmp', '/var/tmp', '/dev'].map(real)]
   const gits = gitFolders(opened)
   const closed = [
@@ -765,6 +1084,8 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     '(allow default)',
     '(deny file-write-data file-write-unlink (subpath "/"))',
     gitElsewhere(looked),
+    // Nor what git or a CLI would run or follow later, directly in the home folder, or in the user's own projects.
+    unmade(home),
     // The operations have to be named again. "file-write*" would not win against the lines above.
     `(allow file-write-data file-write-unlink file-write-create ${open.map(filter).join(' ')})`,
     // The data folder of the engine, but its own folders there: after the open folders, so that it wins also when the
@@ -772,6 +1093,10 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     closedData(opened),
     // The open folders themselves stay where they are, after the lines that open them.
     pinned(open, gits),
+    // Nothing that git or a CLI would take for every folder below, directly in the temporary folders.
+    unmadeInTemporary(),
+    // Nor what the user's startup files would run if it were there, but in a cache, which is open.
+    unmadeByStartup(home, own),
     // Last, so that it wins in the open folders too.
     `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
     // And the folders above those of the home folder, like ~/.config, and above the closed places, like ~/.codex.
@@ -1073,14 +1398,40 @@ const WINDOWS_CACHES = [
 ]
 
 /**
+ * How programs in the guard of Windows reach the network, which they have none of their own: through `proxy`, the proxy
+ * of the engine for what runs for no task, and ssh through the ssh of the guard in `bin` (`guardBin`).
+ */
+export interface GuardNetwork {
+  proxy: string
+  bin: string | null
+}
+
+/**
  * Windows 11 24H2 and later, with vecdo-windows.exe and Microsoft Execution Containers (apps/engine/native/windows), as
  * the owner chose on 2026-12-10: every local drive can be read, only the writable folders and caches can be changed, and
  * the settings and hooks of git and the places that start programs stay closed, also in the writable folders. Unlike on
  * macOS, new files cannot be made anywhere else. The policy goes to the helper in a file of `folder`, which it removes.
+ * Its programs reach the network only through the proxy of the engine in `network`, and without one not at all.
  */
-export function windowsGuard(helper: string, folder: string, home = homedir()): Guard {
-  let sealed = false
-  return (command, writable, more = [], logins = []) => {
+export function windowsGuard(
+  helper: string,
+  folder: string,
+  home = homedir(),
+  network: GuardNetwork | null = null,
+): Guard {
+  const sealed = { done: false }
+  const guard: Guard = windowsGuardThrough(helper, folder, home, network, sealed)
+  return guard
+}
+
+function windowsGuardThrough(
+  helper: string,
+  folder: string,
+  home: string,
+  network: GuardNetwork | null,
+  sealed: { done: boolean },
+): Guard {
+  const guard: Guard = (command, writable, more = [], logins = []) => {
     // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
     // them. MXC knows no patterns, so a path with *, like ~\.claude.json* of the default login of Claude Code, opens the
     // files that are there.
@@ -1118,13 +1469,143 @@ export function windowsGuard(helper: string, folder: string, home = homedir()): 
       .filter((path) => existsSync(dirname(path)))
       .map((path) => (existsSync(path) ? realEntry(path) : join(realPath(dirname(path)), basename(path))))
     mkdirSync(folder, { recursive: true, mode: 0o700 })
-    if (!sealed) {
+    if (!sealed.done) {
       sealClosed([folder], helper)
-      sealed = true
+      sealed.done = true
     }
     const file = join(folder, `${randomUUID()}.json`)
-    writeFileSync(file, JSON.stringify({ writable: open, closed, unreadable }), { mode: 0o600 })
+    const reach = network
+      ? { environment: networkEnvironment(network, helper), path: network.bin ? [network.bin] : [] }
+      : {}
+    writeFileSync(file, JSON.stringify({ writable: open, closed, unreadable, ...reach }), { mode: 0o600 })
     return [helper, 'run', '--guard', file, '--', ...command]
+  }
+  if (network) guard.through = (proxy) => windowsGuardThrough(helper, folder, home, { ...network, proxy }, sealed)
+  return guard
+}
+
+/** Where the programs of this computer itself are, which the proxy of Vecdo leaves to the programs. */
+const HERE = 'localhost,127.0.0.1,::1'
+
+/**
+ * The variables with which programs in the guard of Windows reach the network through the proxy of the engine: those
+ * that most programs read, HTTPS_PROXY and the like, those of Node.js, yarn and Java, which read no other, and for git
+ * the ssh of the guard, which the guard puts first on PATH as well. It runs the user's own ssh command for git, with
+ * the proxy added.
+ */
+export function networkEnvironment(
+  { proxy, bin }: GuardNetwork,
+  helper: string,
+  env = process.env,
+): Record<string, string> {
+  const url = `http://${proxy}`
+  const [host = '', port = ''] = proxy.split(':')
+  const java = [
+    ...[
+      `-Dhttp.proxyHost=${host}`,
+      `-Dhttp.proxyPort=${port}`,
+      `-Dhttps.proxyHost=${host}`,
+      `-Dhttps.proxyPort=${port}`,
+    ],
+    '-Dhttp.nonProxyHosts=localhost|127.*|[::1]',
+  ]
+  const variables: Record<string, string> = {
+    ...{ HTTPS_PROXY: url, HTTP_PROXY: url, NO_PROXY: HERE },
+    // The tools of Git for Windows, like its curl, look only for these.
+    ...{ https_proxy: url, http_proxy: url, no_proxy: HERE },
+    ...{ ALL_PROXY: '', all_proxy: '' },
+    ...{ NODE_USE_ENV_PROXY: '1', YARN_HTTPS_PROXY: url, YARN_HTTP_PROXY: url },
+    JAVA_TOOL_OPTIONS: [variable(env, 'JAVA_TOOL_OPTIONS'), ...java].filter(Boolean).join(' '),
+    ...{ VECDO_PROXY: proxy, VECDO_HELPER: helper },
+  }
+  if (!bin) return variables
+  // Windows' own curl asks the servers of the certificates whether one was revoked, which it cannot reach in the guard:
+  // the settings of curl in `bin` let it go on then. Not where the user has settings of their own, which curl reads
+  // instead.
+  if (!hasCurlSettings(env)) variables.CURL_HOME = bin
+  // git over ssh: the ssh of the guard, which runs the user's own ssh for git (VECDO_SSH) with the proxy. git starts it
+  // by itself, never through sh, which does not start in the guard before Git for Windows 2.98: by GIT_SSH_COMMAND,
+  // which goes before core.sshCommand of all settings, where its path has nothing for which git would take sh, else by
+  // GIT_SSH, which core.sshCommand goes before. Another program of the user's, like plink, knows no ProxyCommand: that
+  // one stays as it is.
+  const theirs = gitSshCommand(env)
+  if (theirs && !isOpenSsh(theirs)) return variables
+  if (theirs) variables.VECDO_SSH = theirs
+  const ssh = join(longPath(bin), 'ssh.exe')
+  const direct = ssh.replaceAll('\\', '/')
+  if (!SHELL_LETTERS.test(direct)) variables.GIT_SSH_COMMAND = direct
+  else Object.assign(variables, { GIT_SSH: ssh, GIT_SSH_COMMAND: '' })
+  return variables
+}
+
+/** What makes git run an ssh command through sh, as `prepare_shell_cmd` of git looks at it. */
+const SHELL_LETTERS = /[|&;<>()$`\\"' \t\n*?[#~=%]/
+
+/** A folder by its long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, whose ~ git would take sh for. */
+function longPath(folder: string): string {
+  try {
+    return realPath(folder)
+  } catch {
+    return folder
+  }
+}
+
+/** Whether an ssh command for git starts an ssh of OpenSSH, by the name of its program, which takes a ProxyCommand. */
+function isOpenSsh(command: string): boolean {
+  const first = /^\s*(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(command)
+  return /(^|[\\/])ssh(\.exe)?$/i.test(first?.[1] ?? first?.[2] ?? first?.[3] ?? '')
+}
+
+/** Whether the user has settings of their own for curl, in a folder where curl on Windows looks for them. */
+function hasCurlSettings(env: NodeJS.ProcessEnv): boolean {
+  return ['CURL_HOME', 'XDG_CONFIG_HOME', 'HOME', 'USERPROFILE', 'APPDATA']
+    .map((name) => variable(env, name))
+    .filter(Boolean)
+    .some((folder) => ['.curlrc', '_curlrc'].some((name) => existsSync(join(folder, name))))
+}
+
+/** A variable of the environment, whatever its letters, as on Windows. */
+function variable(env: NodeJS.ProcessEnv, name: string): string {
+  const key = Object.keys(env).find((key) => key.toUpperCase() === name)
+  return key ? (env[key] ?? '') : ''
+}
+
+let gitSsh: { at: number; from: string; command: string | null } | null = null
+
+/**
+ * The user's own ssh command for git, as git takes it: GIT_SSH_COMMAND, else core.sshCommand of the settings of git
+ * that are not those of one repository, else the program of GIT_SSH, in quotes where it has spaces. `null` for none.
+ * Asked again after a minute, or at once for other settings.
+ */
+function gitSshCommand(env: NodeJS.ProcessEnv): string | null {
+  const command = variable(env, 'GIT_SSH_COMMAND')
+  if (command) return command
+  const from = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'HOME', 'USERPROFILE']
+    .map((name) => variable(env, name))
+    .join('|')
+  if (!gitSsh || gitSsh.from !== from || Date.now() - gitSsh.at > 60_000) {
+    gitSsh = { at: Date.now(), from, command: configuredSshCommand(env) }
+  }
+  if (gitSsh.command) return gitSsh.command
+  const program = variable(env, 'GIT_SSH')
+  return program && /\s/.test(program) ? `"${program}"` : program || null
+}
+
+/** core.sshCommand of the settings of git of the system and the user, with what they include. */
+function configuredSshCommand(env: NodeJS.ProcessEnv): string | null {
+  try {
+    // By its whole path, never one that an agent put first on PATH (platform.ts), and in a folder of no repository.
+    const setting = execFileSync(gitProgram(), ['config', '--get', 'core.sshCommand'], {
+      encoding: 'utf8',
+      timeout: 3_000,
+      cwd: tmpdir(),
+      env,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    })
+    return setting.trim() || null
+  } catch {
+    return null // not set, or no git
   }
 }
 

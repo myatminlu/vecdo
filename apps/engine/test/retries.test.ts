@@ -14,7 +14,7 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { kindOf } from '../src/adapters/failures.ts'
 import { startEngine } from '../src/engine.ts'
-import { probeOf } from '../src/network.ts'
+import { probeOf } from '../src/online.ts'
 import {
   addAccount,
   collect,

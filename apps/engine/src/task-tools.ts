@@ -25,6 +25,7 @@ import type { Context } from './context.ts'
 import { type Decisions, TurnEnded } from './decisions.ts'
 import type { FollowUps } from './follow-ups.ts'
 import { handedArtifacts, repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
+import type { Network } from './network.ts'
 import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
 import type { Preferences } from './preferences.ts'
 import { spawn } from './processes.ts'
@@ -316,6 +317,18 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     annotations: CHANGES,
   },
   {
+    name: 'forward',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host: words('The host of the server, like db.example.com'),
+        port: { type: 'integer', description: 'Its port, like 5432', minimum: 1, maximum: 65535 },
+      },
+      required: ['host', 'port'],
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
     name: 'change_repository',
     inputSchema: {
       type: 'object',
@@ -400,7 +413,9 @@ const parseEffort = (text: string): Effort | null => {
  * permission. Starting, messaging and stopping a task ask the user first, with the account and model it would use.
  */
 export class TaskTools {
-  readonly tools = TOOLS
+  /** `forward` only where the guard reaches the network through the proxy of the engine, on Windows. */
+  readonly tools: Tool[]
+  readonly #network: Network | null
   readonly #store: Store
   readonly #workspaces: Workspaces
   readonly #runner: Runner
@@ -426,7 +441,10 @@ export class TaskTools {
     followUps: FollowUps
     wakes: Pick<Wakes, 'tells'>
     preferences: Preferences
+    network?: Network | undefined
   }) {
+    this.#network = parts.network ?? null
+    this.tools = this.#network ? TOOLS : TOOLS.filter(({ name }) => name !== 'forward')
     this.#store = parts.store
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
@@ -441,7 +459,7 @@ export class TaskTools {
   }
 
   has(name: string): boolean {
-    return TOOLS.some((tool) => tool.name === name)
+    return this.tools.some((tool) => tool.name === name)
   }
 
   /** What the agent can do something about fails as a whole, and the hub gives it the reason. */
@@ -495,6 +513,8 @@ export class TaskTools {
         return this.#changeRepository(caller, text('repository'))
       case 'run_outside_guard':
         return this.#outsideGuard(caller, text('command'), text('why'))
+      case 'forward':
+        return this.#forward(caller, text('host'), args.port)
       case 'move_to_trash':
         return this.#trash(caller, args.paths, text('why'))
       case 'switch_branch':
@@ -802,6 +822,26 @@ export class TaskTools {
    * with Full access for the project, which then never asks again. A turn keeps its guard until its next message, so
    * after Full access this runs without asking for the rest of the turn.
    */
+  /**
+   * A port on 127.0.0.1 that leads to a host, for a program of the task in the guard of Windows that takes no proxy,
+   * like the client of a database: it reaches the same hosts as through the proxy, so nobody is asked.
+   */
+  async #forward(caller: Caller, host: string, port: unknown): Promise<string> {
+    if (!this.#network) throw new Refused('Programs here reach the network themselves: connect to the host directly.')
+    if (!host) throw new Refused('Say which host to forward to.')
+    if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65_535) {
+      throw new Refused('Say the port of the host, a number from 1 to 65535.')
+    }
+    const { workspaceId } = this.#store.getChat(caller.turn.chatId)
+    let local: number
+    try {
+      local = await this.#network.forward(workspaceId, host, port)
+    } catch (error) {
+      throw new Refused((error as Error).message)
+    }
+    return `127.0.0.1:${local} leads to ${host} port ${port} while this task lasts. Connect the program there, and keep checking the certificate of ${host} where it can, like psql with "host=${host} hostaddr=127.0.0.1 port=${local} sslmode=verify-full".`
+  }
+
   async #outsideGuard(caller: Caller, command: string, why: string): Promise<string> {
     if (!command) throw new Refused('Say which command to run.')
     if (!why) throw new Refused('Say why it has to run outside the data guard.')

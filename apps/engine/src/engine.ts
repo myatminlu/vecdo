@@ -31,9 +31,11 @@ import {
   hostGuard,
   keepClosed,
   keepData,
+  keepKnown,
   keepLogins,
   keepOut,
   keepPrivate,
+  keepUnmade,
   keepUnreadable,
 } from './guard.ts'
 import { Hub } from './hub.ts'
@@ -43,7 +45,8 @@ import { type CliFamily, ensureCliReady, install } from './install.ts'
 import { LimitWatch } from './limit-watch.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
-import { networkProbe, type Online } from './network.ts'
+import type { Network } from './network.ts'
+import { networkProbe, type Online } from './online.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
 import { Pauses } from './pauses.ts'
 import { systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
@@ -63,7 +66,6 @@ import { Terminals } from './terminals.ts'
 import type { Trash } from './trash.ts'
 import { type WakeDelays, Wakes } from './wakes.ts'
 import { sealClosed, sealPrivate } from './windows-helper.ts'
-
 import { Workspaces } from './workspaces.ts'
 
 export interface Engine extends EngineInfo {
@@ -86,6 +88,8 @@ interface Options {
   openBrowser?: (url: string) => Promise<void>
   /** The data guard for the checks of projects. The adapters have it as well. */
   guard?: Guard
+  /** The proxy through which the guard of Windows reaches the network, which keeps the hosts of each task. */
+  network?: Network
   /** Also look for chats in the CLIs' own folders, for logins that are not accounts yet. Not in tests. */
   defaultLogins?: boolean
   /** The shell of the terminals of the tool panel, and how long one stays without a client. The user's own by default. */
@@ -196,6 +200,9 @@ export async function startEngine(
   // Nor makes or changes what the user's own CLIs would run later, like their settings with hooks, in a turn of any
   // account (H2).
   keepClosed(...Object.values(adapters).flatMap((adapter) => adapter.userSettings?.() ?? []))
+  // Nor, outside its own folders, what a CLI would follow or run later in a folder of the user, like the instructions of
+  // a project (L1).
+  keepUnmade(...Object.values(adapters).flatMap((adapter) => adapter.projectSettings?.() ?? []))
   // Nor reaches what the user's own CLIs take orders through, like the sockets of the sessions of Claude Code (#207b).
   keepOut(...Object.values(adapters).flatMap((adapter) => adapter.userControl?.() ?? []))
   // Nor the secrets that a CLI keeps for the user in a file, like the plugin secrets of Antigravity on Windows.
@@ -232,6 +239,14 @@ export async function startEngine(
   }
   sealPrivate([accountsDir])
   const store = new Store(join(dataDir, 'data.db'))
+  // Nor anything new in the user's own folders of the projects, where no task works (L1).
+  keepKnown(() =>
+    store
+      .listProjects()
+      .filter((project) => !project.computer)
+      .flatMap((project) => [project.path, ...project.repositories]),
+  )
+  options.network?.keepWith((workspaceId, reached) => store.addNetwork(workspaceId, reached))
   // What the CLIs left in folders of the engine that no turn has used for days, like the temporary files of Claude Code:
   // only now, as the one engine of this folder, before any turn of it runs.
   await Promise.all(Object.values(adapters).map((adapter) => adapter.tidy?.()))
@@ -355,7 +370,7 @@ export async function startEngine(
   hub.useTasks(
     new TaskTools({
       ...{ store, workspaces, runner, decisions, context, attachments, dataDir, followUps, preferences, wakes },
-      trash: options.trash,
+      ...{ trash: options.trash, network: options.network },
     }),
   )
   hub.useRunner(runner)
@@ -828,6 +843,7 @@ export async function startEngine(
     ...info,
     pauseAccount: (accountId) => pauses.pauseAccount(accountId),
     async close() {
+      await options.network?.closeAll()
       if (importing) clearInterval(importing)
       limitWatch?.close()
       if (cliUpdates) clearInterval(cliUpdates)
