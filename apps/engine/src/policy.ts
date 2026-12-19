@@ -8769,11 +8769,32 @@ const USES_KEYS = new Set([
 const ENVCHAIN_SHOWS = 'Show or change the secrets of envchain?'
 
 /**
+ * Programs of the cloud and of servers that use the variables that envchain gives them as their logins and never print
+ * them, like terraform plan or aws s3 ls. What they do with them is judged by their own rules, like aws configure
+ * export-credentials.
+ */
+const ENVCHAIN_QUIET = new Set([
+  'terraform',
+  'tofu',
+  'terragrunt',
+  'aws',
+  'gcloud',
+  'gsutil',
+  'bq',
+  'az',
+  'kubectl',
+  'helm',
+  'pulumi',
+  'packer',
+  'eksctl',
+  'doctl',
+])
+
+/**
  * Whether envchain shows or changes the secrets of its namespace, which it gives the command as variables, as the review
- * of #264 found envchain aws sh -c 'echo $AWS_SECRET_ACCESS_KEY' free: what writes or deletes them in the keychain,
- * --set and --unset, and a command that can print them: a shell with code of its own, a language with code in its words,
- * env, printenv, set, export, declare and typeset in any form, or any word with $. A program with its words, like
- * terraform plan, only gets them.
+ * of #264 found envchain aws sh -c 'echo $AWS_SECRET_ACCESS_KEY' and awk with ENVIRON free: what writes or deletes them
+ * in the keychain, --set and --unset, and every command but one of the programs that only use them, `ENVCHAIN_QUIET`,
+ * with no word with $ and not through env, printenv, set, export, declare or typeset.
  */
 function envchainShows(args: string[]): boolean {
   const first = args.findIndex((arg) => arg === '--' || !arg.startsWith('-'))
@@ -8785,16 +8806,7 @@ function envchainShows(args: string[]): boolean {
   const ran = runs(command)
   const programs = [programOf(command[0] ?? ''), programOf(ran.path)]
   if (programs.some((program) => /^(env|printenv|export|set|declare|typeset)$/.test(program))) return true
-  const program = programOf(ran.path)
-  if (SHELLS.has(program))
-    return (
-      ran.args.some((arg) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg) || /^--command(=|$)/.test(arg)) ||
-      // Without a script it runs what it reads.
-      !ran.args.some((arg) => !arg.startsWith('-'))
-    )
-  if (!INTERPRETERS.test(program)) return false
-  if (program === 'deno' && ran.args[0] === 'eval') return true
-  return ran.args.some((arg) => givesCode(program, arg) || (/^-[a-zA-Z]+$/.test(arg) && /[ceE]/.test(arg.slice(1))))
+  return !ENVCHAIN_QUIET.has(programOf(ran.path))
 }
 
 const RULES: Record<string, Rule> = {
