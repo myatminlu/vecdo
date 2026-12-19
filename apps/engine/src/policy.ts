@@ -953,7 +953,8 @@ function passedOn(words: readonly string[], outer: Record<string, string>): Reco
   const clears =
     programs.some((program) => program === 'doas' || program === 'su') ||
     (programs.includes('sudo') && !wrappers.some((word) => /^-[a-zA-Z]*E|^--preserve-env/.test(word))) ||
-    (programs.includes('env') && wrappers.some((word) => /^-[a-zA-Z]*i[a-zA-Z]*$|^--ignore-environment$|^-$/.test(word)))
+    (programs.includes('env') &&
+      wrappers.some((word) => /^-[a-zA-Z]*i[a-zA-Z]*$|^--ignore-environment$|^-$/.test(word)))
   if (!clears && Object.keys(env).length === 0) return outer
   return { ...(clears ? {} : outer), ...env }
 }
@@ -1193,7 +1194,8 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
 
   const here = {
     ...at,
-    env: { ...engineVariables(at), ...passed, ...withoutWrappers(words).env },
+    // What the line itself may set, like export DOCKER_HOST=$X, over what the calls around it pass on.
+    env: { ...passed, ...engineVariables(at), ...withoutWrappers(words).env },
     piped: piped ?? false,
     stdin: stdin !== '',
     fed: fedOf(call, path, at),
@@ -1475,9 +1477,7 @@ function packageReaches(program: string, args: string[], cwd: string, depth: num
   if (!ran && EXEC_COMMANDS.has(name)) return inner(execLine(extra)) || (program !== 'npm' && inner(script))
   if (unread && runsScripts(program, args, at)) return true
   if (script) return inner(extra.length > 0 ? `${script} ${wordsShown(extra)}` : script)
-  return (
-    runsProgram(program, ran, name) && (ran || !PACKAGE_COMMANDS.has(name)) && inner(wordsShown([name, ...extra]))
-  )
+  return runsProgram(program, ran, name) && (ran || !PACKAGE_COMMANDS.has(name)) && inner(wordsShown([name, ...extra]))
 }
 
 /**

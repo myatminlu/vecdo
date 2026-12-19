@@ -101,7 +101,12 @@ test('the engine of docker and the server of psql reach the scripts of a line to
   writeFileSync(
     join(project, 'package.json'),
     JSON.stringify({
-      scripts: { 'db:down': 'docker compose down -v', 'db:drop': "psql -c 'DROP TABLE users'" },
+      scripts: {
+        'db:down': 'docker compose down -v',
+        'db:down:there': 'export DOCKER_HOST=$REMOTE && docker compose down -v',
+        'db:down:each': 'for DOCKER_HOST in ssh://a ssh://b; do docker compose down -v; done',
+        'db:drop': "psql -c 'DROP TABLE users'",
+      },
     }),
   )
   writeFileSync(join(project, 'compose.yaml'), 'services:\n  db:\n    image: postgres:17\n')
@@ -109,6 +114,14 @@ test('the engine of docker and the server of psql reach the scripts of a line to
     all('DOCKER_HOST=ssh://server pnpm db:down', project).map(({ title }) => title),
     'DOCKER_HOST',
   ).toContain('Delete Docker data on ssh://server?')
+  // What the script sets itself wins over what the line passes on: an engine elsewhere, not this computer.
+  const there = (command: string) =>
+    expect(
+      all(command, project).some(({ title }) => title.startsWith('Delete Docker data on ')),
+      command,
+    ).toBe(true)
+  there('DOCKER_HOST=unix:///var/run/docker.sock pnpm db:down:there')
+  there('DOCKER_HOST=unix:///var/run/docker.sock pnpm db:down:each')
   asked('PGHOST=db.example.com pnpm db:drop', project)
 })
 
