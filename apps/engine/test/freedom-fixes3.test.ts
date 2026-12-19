@@ -342,8 +342,6 @@ test('B7: values split at the letters of IFS, programs and commands by a glob, a
     [
       'IFS=,; X=push,--force,origin,main; git $X',
       "bash -c 'IFS=,; X=push,--force,origin,main; git $X'",
-      '/usr/bin/gi? push --force origin main',
-      '/usr/bin/g[i]t push --force origin main',
       'X=--force; git push $X origin main',
       'O="--force"; git push "$O" origin main',
     ],
@@ -352,6 +350,16 @@ test('B7: values split at the letters of IFS, programs and commands by a glob, a
   )
   asks(['touch push; git pu?h --force origin main', 'IFS="$(cat sep)"; X=push; git $X'], work, UNREADABLE)
   free(['[ -f x ] && echo ok', '[[ -f x ]] && echo ok', 'X=README.md; cat $X', 'N=3; git log -n $N'], work)
+  // A program by a glob is the one file that it names, like git of /usr/bin/gi? on a Mac, here a script that pushes;
+  // where it names more than one, like gio and git of Linux, sh runs the first with the others as its words, which Vecdo
+  // does not read. In folders of their own, so that it is the same on every computer; Windows has no such paths.
+  if (process.platform === 'win32') return
+  const one = temporaryFolder()
+  write(one, { git: `${PUSHING}\n` })
+  asks([`${one}/gi? push --force origin main`, `${one}/g[i]t push --force origin main`], work, PUSH)
+  const two = temporaryFolder()
+  write(two, { gio: '', git: `${PUSHING}\n` })
+  asks([`${two}/gi? push --force origin main`], work, UNREADABLE)
 })
 
 test('B2: a name that the line builds, which its text does not spell, like HO""ME or one from another variable, is not one Vecdo knows', () => {
