@@ -23,6 +23,18 @@ export interface Call {
    * HOME, which the policy looks at.
    */
   literal?: Map<string, boolean>
+  /**
+   * The calls of the group ( … ) or { …; } that it ends or follows, whose output its > and >> get, like the echo calls
+   * of ( echo; echo 'export PATH=…' ) >> ~/.zshrc; only on such a call.
+   */
+  group?: Call[]
+  /** The calls of the group whose output a pipe gives it, like (crontab -l; echo '…') | crontab -. */
+  fromGroup?: Call[]
+  /**
+   * Its output goes elsewhere than where the line takes it: into a file with > or >>, or into another stream, like >&2
+   * or >&-; not with 2> alone, like crontab -l 2>/dev/null.
+   */
+  redirected?: boolean
 }
 
 /** $HOME and ${HOME}, see `Call.literal`. */
@@ -88,6 +100,8 @@ function readSh(text: string): Call[] {
   const groups: { kind: '(' | '{' | 'k'; pipe: { producer?: Call } | null; start: number }[] = []
   /** The group that the call ends, by its }, fi, done or esac: what goes into it with <, <<< or << goes to each call. */
   let closing: { start: number } | undefined
+  /** The group ( … ) or { …; } that the call ends or follows: what it writes with > or >>, or into a pipe, see `group`. */
+  let writing: { start: number } | undefined
   /** The calls of those groups with the call that ends them, which has their input. */
   const feeds: { from: Call; to: Call[] }[] = []
   /** The pipe of the group that a new call is in, unless a pipe of its own goes into it. */
@@ -111,7 +125,7 @@ function readSh(text: string): Call[] {
         // The calls of coproc { …; } or coproc NAME { …; } read what the line writes to the coproc later, like
         // >&"${COPROC[1]}" or print -p, which Vecdo does not follow: as from a pipe that Vecdo cannot read.
         if (word === '{' && redirect === null && atCoproc()) groups.push({ kind: '{', pipe: {}, start: calls.length })
-        if (first && word === '}' && groups.at(-1)?.kind === '{') closing = groups.pop()
+        if (first && word === '}' && groups.at(-1)?.kind === '{') writing = closing = groups.pop()
         if (first && /^(if|while|until|for|case|select)$/.test(word))
           groups.push({ kind: 'k', pipe: pipeOf(), start: calls.length })
         if (first && /^(fi|done|esac)$/.test(word) && groups.at(-1)?.kind === 'k') closing = groups.pop()
@@ -150,12 +164,18 @@ function readSh(text: string): Call[] {
       (ended.inputs?.length ?? 0) > 0 || ended.stdin !== '' || heredocs.some((heredoc) => heredoc.call === ended)
     if (closing && fed) feeds.push({ from: ended, to: calls.slice(closing.start) })
     closing = undefined
+    // The calls of the group that it ends or follows, whose output goes where its > or >> or its pipe takes it, like
+    // ( echo; echo '…' ) >> ~/.zshrc, as the re-check of #267 found such lines asked as if their text were unknown.
+    const group = writing ? calls.slice(writing.start) : undefined
+    writing = undefined
+    if (group && (ended.outputs?.length ?? 0) > 0) ended.group = group
     // The } that ends a group is no program.
     if (call.words.length && !(call.words.length === 1 && call.words[0] === '}')) calls.push(call)
     call = { words: [], stdin: '' }
     if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
     else if (ended.words.length === 0 && ended.piped) call = carried(ended)
     else inherit()
+    if (piped && group) call.fromGroup = group
   }
   /** The text added last came from quotes or after a \, where the name of a variable before it ends. */
   let quoted = false
@@ -240,11 +260,17 @@ function readSh(text: string): Call[] {
       }
       heredocs = []
     } else if (c === '>' || c === '<') {
-      if (word !== null && /^\d+$/.test(word)) word = null
+      // The number of the stream, like 2 of 2>/dev/null, see `redirected`.
+      const stream = word !== null && /^\d+$/.test(word) ? word : ''
+      if (stream !== '') word = null
       endWord()
       const duplicate = /^>?&[\d-]*/.exec(text.slice(i + 1))?.[0] // like 2>&1, which names no file
-      if (duplicate && duplicate.replace(/^>/, '').length > 1) i += duplicate.length
-      else {
+      const output = c === '>' && (stream === '' || stream === '1')
+      if (duplicate && duplicate.replace(/^>/, '').length > 1) {
+        if (output && !/^>?&1$/.test(duplicate)) call.redirected = true
+        i += duplicate.length
+      } else {
+        if (output) call.redirected = true
         redirect = c === '<' ? 'in' : 'out'
         appending = c === '>' && next === '>'
         if (c === '>') {
@@ -275,10 +301,11 @@ function readSh(text: string): Call[] {
       inherit()
     } else if (c === ')') {
       endCall()
-      if (groups.at(-1)?.kind === '(') groups.pop()
+      const group = groups.at(-1)?.kind === '(' ? groups.pop() : undefined
       // The call after the group gets no pipe of it.
       call = { words: [], stdin: '' }
       inherit()
+      writing = group
     } else if (';&'.includes(c)) {
       endCall()
     } else if (/\s/.test(c)) {

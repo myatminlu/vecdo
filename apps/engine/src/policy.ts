@@ -4784,14 +4784,17 @@ function scheduled(program: string, args: string[], call: Call, at: Place, diale
     if (/[lTV]/.test(flags)) return null
     if (flags.includes('r')) return { ...none, deletes: true }
     if (flags.includes('e')) return unread
-    const text = file === undefined || file === '-' ? crontabInput(call, at, dialect) : scriptFile(file, at)
+    const { text, keeps } =
+      file === undefined || file === '-'
+        ? crontabInput(call, at, dialect)
+        : { text: scriptFile(file, at), keeps: false }
     if (text === null) return unread
     // cron runs the jobs with sh in the home folder.
     const jobs = cronLines(text)
     if (jobs === null) return unread
-    // A crontab without jobs deletes those that are there, like printf '' | crontab - or crontab /dev/null, unless the
-    // line keeps them, like (crontab -l | grep -v backup) | crontab -.
-    if (jobs.length === 0 && !/\bcrontab\b[^|;&]*\s-[a-zA-Z]*l/.test(at.line ?? '')) return { ...none, deletes: true }
+    // A crontab without jobs deletes those that are there, like printf '' | crontab - or crontab /dev/null, unless what
+    // it gets keeps them, like (crontab -l | grep -v backup) | crontab -.
+    if (jobs.length === 0 && !keeps) return { ...none, deletes: true }
     return sh(jobs, home)
   }
   if (program === 'at' || program === 'batch') {
@@ -5115,6 +5118,12 @@ function startupWrites(call: Call, at: Place, program: string): Jobs | null {
   // Its words whose $ and ` are text, like echo 'export PATH=$HOME/bin:$PATH' >> ~/.zshrc, as they are written.
   const own = withTextWords(call, at)
   for (const path of paths) {
+    // What a group writes, like ( echo; echo 'eval "$(…)"' ) >> ~/.zprofile: what its calls print, as the re-check of
+    // #267 found such lines asked.
+    if (call.group) {
+      add(asText(groupText(call.group, at)))
+      continue
+    }
     if (grouped) {
       add(null)
       continue
@@ -5124,6 +5133,31 @@ function startupWrites(call: Call, at: Place, program: string): Jobs | null {
     add(write.text === null && copied ? scriptText(placeOf(copied, at)) : asText(write.text))
   }
   return jobs
+}
+
+/**
+ * What the calls of a group print, one after the other: echo, printf and cat of a heredoc whose words say it all, with
+ * the new line that echo and cat end with. `null` when one prints what Vecdo cannot read, or is another program, whose
+ * output it does not know. Each call counts, also one whose output goes elsewhere, like >&2, which 2>> of the group
+ * may write too.
+ */
+function groupText(group: Call[], at: Place): string | null {
+  let text = ''
+  for (const member of group) {
+    // A group inside it, whose calls are among these.
+    if (member.group) continue
+    const own = withTextWords(member, at)
+    const words = ownWords(own).own
+    const printed = literalOf({ ...own, words }, at.dialect, at)
+    if (printed === null) return null
+    const [name = '', ...args] = words
+    const program = nameOfProgram(name, at.dialect)
+    const start = args.findIndex((arg) => !/^-[neE]+$/.test(arg))
+    const flags = start < 0 ? args : args.slice(0, start)
+    const line = program === 'cat' || (program === 'echo' && !flags.some((flag) => flag.includes('n')))
+    text += line ? `${printed}\n` : printed
+  }
+  return text
 }
 
 /** Letters for $ and ` that are text, see `withTextWords`. */
@@ -5217,7 +5251,10 @@ function ghAliases(args: string[], call: Call, at: Place): Jobs | null {
     const [name, expansion] = given
     if (name === undefined || expansion === undefined) return null
     // What the shell puts in when the line runs, like "$X" or "!$(cat push.txt)", is not known (2g).
-    const known = !/[$`]/.test(expansion) || call.literal?.get(expansion) === true
+    // Nor $HOME where the line sets HOME, as the re-check of #267 found.
+    const known =
+      !/[$`]/.test(expansion) ||
+      (call.literal?.get(expansion) === true && !(setsHome(at) && new RegExp(HOME_WORD.source).test(expansion)))
     add(expansion === '-' ? input('-') : known ? expansion : null, shell)
     return jobs
   }
@@ -5256,35 +5293,42 @@ function yamlPairs(text: string): [string, string][] | null {
 
 /**
  * What crontab gets as its input: also of a group that keeps the jobs that are there, like (crontab -l; echo '…') |
- * crontab - or { crontab -l | grep -v x; echo '…'; } | crontab -, by what the group adds. `null` when Vecdo cannot read
- * it, like a variable or a file.
+ * crontab - or crontab -l | { cat; echo '…'; } | crontab -, by what the group adds, and whether it keeps them. Its text
+ * is `null` when Vecdo cannot read it, like a variable or a file.
  */
-function crontabInput(call: Call, at: Place, dialect: Dialect): string | null {
+function crontabInput(call: Call, at: Place, dialect: Dialect): { text: string | null; keeps: boolean } {
   const input = inputOf(call, dialect, at)
-  if (input !== null || dialect !== 'sh' || (call.producer !== undefined && call.producer.words[0] !== '}'))
-    return input
-  const found =
-    /(crontab\s+-l(?:\s+2>\s*\/dev\/null)?\s*\|\s*)?[({]([^(){}]*)[)}]\s*\|\s*(?:[\w./-]*\/)?crontab(?:\s+-)?\s*(?:$|[;&|)])/.exec(
-      at.line ?? '',
-    )
-  const group = found?.[2]
-  const fed = found?.[1] !== undefined
-  if (group === undefined) return null
-  const added: string[] = []
-  for (const each of callsIn(group, 'sh')) {
+  const group = call.fromGroup
+  if (input !== null || dialect !== 'sh' || group === undefined) return { text: input, keeps: false }
+  // crontab -l, which prints the jobs that are there.
+  const lists = (each: Call) =>
+    programOf(each.words[0] ?? '') === 'crontab' && each.words.slice(1).some((arg) => /^-[a-zA-Z]*l/.test(arg))
+  // What filters them: piped from crontab -l, or from a filter of it, in the group or into it.
+  const filters = (each: Call): boolean => {
     const [name = '', ...rest] = each.words
     const program = programOf(name)
-    // The jobs that are there, as they are or with fewer lines.
-    if (program === 'crontab' && rest.some((arg) => /^-[a-zA-Z]*l/.test(arg))) continue
-    // What filters them: piped in the group, or fed by crontab -l before it.
-    const filters = /^(grep|egrep|fgrep|sort|uniq|head|tail)$/.test(program) || (program === 'cat' && rest.length === 0)
-    if (filters && (each.piped || fed)) continue
+    const filter = /^(grep|egrep|fgrep|sort|uniq|head|tail)$/.test(program) || (program === 'cat' && rest.length === 0)
+    const from = each.producer
+    return filter && from !== undefined && !from.redirected && (lists(from) || filters(from))
+  }
+  // Only what goes on to crontab keeps the jobs: not what goes into a file or another stream, like crontab -l >
+  // /dev/null or >&2, nor into another call of the group, as the re-check of #267 found printf "" | crontab - &&
+  // crontab -l let through when the whole line was looked at.
+  const onward = (each: Call) => !each.redirected && !group.some((other) => other.producer === each)
+  let keeps = false
+  const added: string[] = []
+  for (const each of group) {
+    const program = programOf(each.words[0] ?? '')
+    if (lists(each) || filters(each)) {
+      if (onward(each)) keeps = true
+      continue
+    }
     if (program === 'true' || program === ':') continue
-    const text = /^(echo|printf|cat)$/.test(program) ? literalOf(each, 'sh') : null
-    if (text === null) return null
+    const text = /^(echo|printf|cat)$/.test(program) ? literalOf(each, 'sh', at) : null
+    if (text === null) return { text: null, keeps: false }
     added.push(text)
   }
-  return added.join('\n')
+  return { text: added.join('\n'), keeps }
 }
 
 /**
@@ -7005,7 +7049,10 @@ function writeOf(
     const place = placeOf(output, at)
     // Also through a link that is there, like out.txt made a link to the script by a turn before, or a hard link.
     if (place === path || (!unknown.test(output) && sameFile(place, path)))
-      return { text: literalOf({ ...call, words: own }, at.dialect), append: call.appends?.includes(output) === true }
+      return {
+        text: literalOf({ ...call, words: own }, at.dialect, at),
+        append: call.appends?.includes(output) === true,
+      }
     // A place that Vecdo cannot tell, which names the file, like "$PWD/x.sh", "${D:-.}/x.sh" or "$(echo x.sh)", or $()
     // whose text is in the line: what is there after it is not known.
     if (unknown.test(output) && (named.test(output) || (output.includes('$()') && named.test(at.line ?? ''))))
@@ -7157,19 +7204,19 @@ const ownWordsOf = new WeakMap<Call, { own: string[]; ran: ReturnType<typeof run
  */
 function inputOf({ stdin, piped, producer, inputs = [], expands }: Call, dialect: Dialect, at: Place): string | null {
   // A heredoc that expands, like tee -a ~/.zshrc <<EOF with $X in it, as the review of #267 found (A4).
-  if (stdin !== '') return heredocText(stdin, expands)
+  if (stdin !== '') return heredocText(stdin, expands, at)
   // A file after <, like sh -s < deploy.sh, which runs it like sh deploy.sh.
   const file = inputs.at(-1)
   if (file !== undefined) return scriptFile(file, at)
   if (!piped) return ''
-  return producer ? literalOf(producer, dialect) : null
+  return producer ? literalOf(producer, dialect, at) : null
 }
 
 /**
  * What echo or printf print, or cat of a heredoc, when their words say it all: no variable, $(…), escape or file, which
  * would only be known when the line runs.
  */
-function literalOf({ words, stdin, expands }: Call, dialect: Dialect): string | null {
+function literalOf({ words, stdin, expands }: Call, dialect: Dialect, at: Place): string | null {
   const [name = '', ...args] = words
   const program = nameOfProgram(name, dialect)
   const unknown = dialect === 'cmd' ? /[%!]/ : dialect === 'powershell' ? /[$`]|\(\)|\{\}/ : /[$`]/
@@ -7200,7 +7247,7 @@ function literalOf({ words, stdin, expands }: Call, dialect: Dialect): string | 
     } while (used < more.length)
     return text
   }
-  if (program === 'cat' && args.length === 0 && stdin !== '') return heredocText(stdin, expands)
+  if (program === 'cat' && args.length === 0 && stdin !== '') return heredocText(stdin, expands, at)
   return null
 }
 
@@ -7211,12 +7258,14 @@ function escaped(text: string): string {
 
 /**
  * The text of a heredoc as the shell gives it. One without quotes around its word, `expands`, runs its $(…) and
- * variables when the line runs: `null` then, but for $HOME and ${HOME}, the home folder either way, which stay as they
- * are, and \$, \` and \\, which are their letters, as the review of #267 asked (A4).
+ * variables when the line runs: `null` then, but for $HOME and ${HOME}, the home folder either way unless the line sets
+ * HOME, as the re-check of #267 found HOME='x; git push --force …'; cat <<EOF | sh with cd $HOME let through, which stay
+ * as they are, and \$, \` and \\, which are their letters, as the review of #267 asked (A4).
  */
-function heredocText(stdin: string, expands: boolean | undefined): string | null {
+function heredocText(stdin: string, expands: boolean | undefined, at: Place): string | null {
   if (!expands) return stdin
-  if (/[$`]/.test(stdin.replace(/\\[\\$`\n]/g, '').replace(HOME_WORD, ''))) return null
+  const known = stdin.replace(/\\[\\$`\n]/g, '')
+  if (/[$`]/.test(setsHome(at) ? known : known.replace(HOME_WORD, ''))) return null
   return stdin.replace(/\\\n/g, '').replace(/\\([\\$`])/g, '$1')
 }
 

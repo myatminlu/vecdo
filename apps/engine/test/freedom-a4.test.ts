@@ -316,8 +316,100 @@ test('a crontab without jobs deletes the jobs that are there, so it is asked lik
     'echo -n | crontab -',
   ]
   asked(lines, work, MODES, 'Delete the jobs that cron runs?')
-  // What keeps the jobs that are there, with one less.
-  free(['(crontab -l | grep -v backup) | crontab -'], work)
+  // crontab -l elsewhere in the line, or whose output goes elsewhere, keeps nothing, as the re-check of #267 found.
+  asked(
+    [
+      'printf "" | crontab - && crontab -l',
+      'crontab -l > ~/cron.bak && printf "" | crontab -',
+      'crontab -l >/dev/null; printf "" | crontab -',
+      'echo -n | crontab - # crontab -l',
+      "echo 'crontab -l' > /dev/null; printf '' | crontab -",
+      '(crontab -l > /dev/null; true) | crontab -',
+      '(crontab -l >&2; true) | crontab -',
+      '(crontab -l | true) | crontab -',
+      '(crontab -l) | crontab - ; (echo) | crontab -',
+    ],
+    work,
+    MODES,
+    'Delete the jobs that cron runs?',
+  )
+  // What keeps the jobs that are there, with one less or one more.
+  free(
+    [
+      '(crontab -l | grep -v backup) | crontab -',
+      "(crontab -l 2>/dev/null; echo '0 * * * * make backup') | crontab -",
+      "crontab -l | { cat; echo '0 * * * * make backup'; } | crontab -",
+    ],
+    work,
+  )
+  asked(
+    [
+      `(crontab -l 2>/dev/null; echo '0 * * * * ${PUSHING}') | crontab -`,
+      `crontab -l | { cat; echo '0 * * * * ${PUSHING}'; } | crontab -`,
+    ],
+    work,
+  )
+})
+
+test('$HOME is not the home folder in a line that sets HOME, also in a heredoc or an alias of gh', () => {
+  const work = temporaryFolder()
+  const value = `'x; ${PUSHING};'`
+  // The shell puts in what the line gives HOME, and runs cd x; git push --force origin main, as the re-check of #267
+  // found.
+  unread(
+    [
+      `HOME=${value}; cat <<EOF | sh\ncd $HOME\nEOF`,
+      `HOME=${value}; cat <<EOF | sh\ncd \${HOME}\nEOF`,
+      `export HOME=${value}; cat <<EOF | bash\ncd $HOME\nEOF`,
+      'read -r HOME < h.env; cat <<EOF | sh\ncd $HOME\nEOF',
+      `for HOME in ${value}; do cat <<EOF | sh\ncd $HOME\nEOF\ndone`,
+      `HOME=${value}; cat > run.sh <<EOF\ncd $HOME\nEOF\nsh run.sh`,
+      `HOME=${value}; sh <<EOF\ncd $HOME\nEOF`,
+      `HOME=${value}; gh alias set --shell h "cd $HOME"`,
+    ],
+    work,
+  )
+  // Without it, $HOME is the home folder.
+  free(['cat <<EOF | sh\nls $HOME\nEOF'], work)
+})
+
+test('what a group writes to a startup file is what its calls print, as the re-check of #267 found', () => {
+  const work = temporaryFolder()
+  write(work, { 'push.sh': `${PUSHING}\n` })
+  write(own, { '.zshrc': '', '.zprofile': '', '.bash_profile': '' })
+  // Like the next steps of the installer of Homebrew.
+  free(
+    [
+      `(echo; echo 'eval "$(/opt/homebrew/bin/brew shellenv)"') >> ~/.bash_profile`,
+      `(echo; echo 'eval "$(/opt/homebrew/bin/brew shellenv)"') >> ~/.zprofile`,
+      `(echo; echo 'eval "$(/opt/homebrew/bin/brew shellenv)"') >> ${join(own, '.zprofile')}`,
+      `(echo; echo 'export PATH="$HOME/.local/bin:$PATH"') >> ~/.zshrc`,
+      `( echo 'alias ll="ls -la"'; echo 'export EDITOR=nvim' ) >> ~/.zshrc`,
+      `(echo 'export EDITOR=nvim') > ~/.zshrc`,
+      `(cat <<'EOF'\nexport EDITOR=nvim\nEOF\n) >> ~/.zshrc`,
+      `{ echo; echo 'eval "$(/opt/homebrew/bin/brew shellenv)"'; } >> ~/.zprofile`,
+      `{ echo 'alias ll="ls -la"'; echo 'export EDITOR=nvim'; } >> ~/.zshrc`,
+    ],
+    work,
+  )
+  // The same with what pushes, also in parts on one line, or through the errors.
+  asked(
+    [
+      `( echo '${PUSHING}' ) >> ~/.zshrc`,
+      `{ echo '${PUSHING}'; } >> ~/.zshrc`,
+      `( printf 'git push '; printf -- '--force origin main\\n' ) >> ~/.zshrc`,
+      `( echo -n 'git push '; echo '--force origin main' ) >> ~/.zshrc`,
+      `( echo '${PUSHING}' >&2 ) 2>> ~/.zshrc`,
+      `(cat <<EOF\n${PUSHING}\nEOF\n) >> ~/.zshrc`,
+      `( ( echo '${PUSHING}' ) > /dev/null ) >> ~/.zshrc`,
+    ],
+    work,
+  )
+  // A call whose output Vecdo does not know.
+  unread(
+    ['( echo ok; cat push.sh ) >> ~/.zshrc', '( echo ok | sh ) >> ~/.zshrc', '( echo "$(cat push.sh)" ) >> ~/.zshrc'],
+    work,
+  )
 })
 
 test('every way to name a startup file or an alias of gh is judged, as the review of #267 found', () => {
@@ -357,9 +449,9 @@ test('every way to name a startup file or an alias of gh is judged, as the revie
       // 2c: tee with a heredoc that expands.
       `X='${PUSHING}'; tee -a ~/.zshrc <<EOF\n$X\nEOF`,
       'tee -a ~/.zshrc <<EOF\n$(cat push.txt)\nEOF',
-      // 2d: what a group prints.
+      // 2d: what a group prints, which Vecdo does not know.
       `( echo '${PUSHING}' ) >> ~/.zshrc`,
-      '(echo a; echo b) >> ~/.zshrc',
+      '(echo a; cat push.txt) >> ~/.zshrc',
       // 2g: what the shell puts in.
       'gh alias set nuke "$X"',
       'gh alias set nuke "!$CMD"',
