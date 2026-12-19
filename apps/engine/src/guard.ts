@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   type Dirent,
   existsSync,
@@ -930,11 +930,111 @@ const ASKED_OUTSIDE = [
 ].join('\n')
 
 /**
+ * macOS: the sockets of databases where their servers keep them by default, in /tmp. Their data is on this computer
+ * (`databases.ts`), so a command may connect to them, start such a server itself and take the place of a socket that a
+ * stopped one left.
+ */
+const DATABASE_SOCKETS = `^/private/tmp/(\\.s\\.PGSQL\\.[0-9]+|mysqlx?\\.sock|mongodb-[0-9]+\\.sock|redis[^/]*\\.sock)$`
+
+/**
+ * macOS: the sockets that hold the keys with which git, ssh and gpg sign in and sign, by the places where their agents
+ * keep them: ssh-agent of the system and the agent that `SSH_AUTH_SOCK` names when the engine starts, gpg-agent, the
+ * agent of 1Password and the cache of git's logins. A command only connects to them. Never in a way that stops git over
+ * ssh, as AGENTS.md says.
+ */
+function keySockets(home: string): string[] {
+  const named = [
+    process.env.SSH_AUTH_SOCK ?? '',
+    join(home, '.gnupg/S.gpg-agent'),
+    join(home, '.gnupg/S.gpg-agent.ssh'),
+    join(home, 'Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock'),
+    join(home, '.cache/git/credential/socket'),
+    join(home, '.git-credential-cache/socket'),
+  ].filter((path) => isAbsolute(path))
+  const paths = [...new Set(named.flatMap((path) => [path, real(path)]))]
+  return [
+    ...paths.map((path) => `(literal ${JSON.stringify(path)})`),
+    `(regex ${JSON.stringify('^/private/(tmp|var/run)/com\\.apple\\.launchd\\.[^/]+/Listeners$')})`,
+  ]
+}
+
+/**
+ * macOS: the socket with which Chrome, Chromium and the apps of Electron make sure that only one of them runs with a
+ * profile, which they put in a folder of their own in the temporary folder of the system for the user, whatever
+ * `TMPDIR` says. A browser of a test listens there; only listening, because the user's own browser keeps its socket in
+ * the same place and takes orders through it.
+ */
+const SINGLETON_SOCKET = '^/private/var/folders/[^/]+/[^/]+/T/[^/]+/SingletonSocket$'
+
+/**
+ * The temporary folder of a command of its own, for its `TMPDIR`: the one of the system is shared with the user's apps,
+ * whose sockets are there. One for each set of open folders, so that a task finds again what it left there, with a
+ * short name, because the path of a socket has at most 104 bytes. `null` when it has no open folder, like a reviewer,
+ * or when another program of the user has the name.
+ */
+export function ownTemporary(writable: string[]): string | null {
+  if (process.platform !== 'darwin' || writable.length === 0) return null
+  const hash = createHash('sha256')
+    .update([...writable].sort().join('\0'))
+    .digest('hex')
+  const folder = join(tmpdir(), `vecdo-${hash.slice(0, 8)}`)
+  try {
+    mkdirSync(folder, { mode: 0o700 })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return null
+  }
+  try {
+    const found = lstatSync(folder)
+    return found.isDirectory() && found.uid === process.getuid?.() ? folder : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * macOS: through the socket of another app, a command could make that app do work outside the guard, as the user: the
+ * user's browser opens a page with its sign-ins, an editor or tmux runs a command, a daemon starts one (L7). So a
+ * command in the guard connects to a socket only in its own folders and temporary folder, to the services of the system
+ * in /private/var/run, and to the databases and agents of keys by their names; it listens only there and under the
+ * names of the databases and of the singleton of a browser. Each place has a filter of its own: with several in one,
+ * macOS takes only the first. Ports are not places: a server of the task listens on one like any other.
+ */
+function socketsByPlace(own: string[], home: string): string {
+  const places = own.map(filter)
+  const database = `(regex ${JSON.stringify(DATABASE_SOCKETS)})`
+  const connect = [...places, filter('/private/var/run'), database, ...keySockets(home)]
+  const listen = [...places, database, `(regex ${JSON.stringify(SINGLETON_SOCKET)})`]
+  return [
+    '(deny network-outbound (remote unix-socket))',
+    `(allow network-outbound ${connect.map((place) => `(remote unix-socket ${place})`).join(' ')})`,
+    '(deny network-bind (local unix-socket))',
+    `(allow network-bind ${listen.map((place) => `(local unix-socket ${place})`).join(' ')})`,
+  ].join('\n')
+}
+
+/**
+ * macOS: nor may it take the socket of another app away, or put its own in that place, also in the temporary folders,
+ * which are open: only its own and those of the databases. Plain files there stay free.
+ */
+function socketsKept(own: string[]): string {
+  const theirs = [...own.map(filter), `(regex ${JSON.stringify(DATABASE_SOCKETS)})`]
+  return `(deny file-write-unlink (require-all (vnode-type SOCKET) (require-not (require-any ${theirs.join(' ')}))))`
+}
+
+/** A command with its own temporary folder: env takes a first word with `=` for a variable, so then it is run by sh. */
+function withTemporary(command: string[], folder: string | null): string[] {
+  if (folder === null) return command
+  const program = (command[0] ?? '').includes('=') ? ['/bin/sh', '-c', 'exec "$0" "$@"'] : []
+  return ['/usr/bin/env', `TMPDIR=${folder}/`, ...program, ...command]
+}
+
+/**
  * macOS: new files may be created anywhere but in a git folder (`gitElsewhere`), but existing files outside the list
  * cannot be changed, replaced or deleted. The settings and hooks of git and the places that start programs stay closed,
  * also in the open folders, and so do the container engines, through which a container could change every file, and
- * the key of the engine. Nothing in it can ask the system to open an app, send an event to one or start a job. The
- * system enforces it for every process the command starts, also one that leaves it.
+ * the key of the engine. Nothing in it can ask the system to open an app, send an event to one or start a job, nor
+ * reach another app through its socket (`socketsByPlace`), and it has a temporary folder of its own (`ownTemporary`).
+ * The system enforces it for every process the command starts, also one that leaves it.
  */
 export const macGuard: Guard = (command, writable, more = [], logins = [], looked = []) => {
   const home = homedir()
@@ -947,6 +1047,9 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
   const opened = [...own, ...caches.flatMap((path) => asFound(path, home))]
   const open = [...opened, ...[tmpdir(), '/tmp', '/var/tmp', '/dev'].map(real)]
   const gits = gitFolders(opened)
+  // Its own temporary folder, where its sockets may be, but not those of the user's apps in the shared one.
+  const temporary = ownTemporary(writable)
+  const sockets = [...own, ...(temporary === null ? [] : [real(temporary)])]
   const closed = [
     ...AUTORUN.map((path) => join(home, path)),
     ...SYSTEM_AUTORUN,
@@ -959,6 +1062,8 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     '(version 1)',
     '(allow default)',
     '(deny file-write-data file-write-unlink (subpath "/"))',
+    // The sockets of other apps, before the container engines, whose own rule closes theirs also in /private/var/run.
+    socketsByPlace(sockets, home),
     gitElsewhere(looked),
     // Nor what git or a CLI would run or follow later, directly in the home folder, or in the user's own projects.
     unmade(home),
@@ -969,6 +1074,8 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     closedData(opened),
     // The open folders themselves stay where they are, after the lines that open them.
     pinned(open, gits),
+    // Nor a socket of another app taken away, also in the temporary folders.
+    socketsKept(sockets),
     // Nothing that git or a CLI would take for every folder below, directly in the temporary folders.
     unmadeInTemporary(),
     // Nor what the user's startup files would run if it were there, also in a cache.
@@ -993,7 +1100,7 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     // The logins of the other accounts: last, so that the folder of the agent's own account stays open.
     privateFolders(open),
   ].join('\n')
-  return ['/usr/bin/sandbox-exec', '-p', profile, ...command]
+  return ['/usr/bin/sandbox-exec', '-p', profile, ...withTemporary(command, temporary)]
 }
 
 /**

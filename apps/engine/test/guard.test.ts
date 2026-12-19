@@ -167,11 +167,11 @@ async function listeningOnPort(): Promise<number> {
   return (server.address() as AddressInfo).port
 }
 
-/** Whether a program connects to a socket or a port, in the guard or without it. */
-const reaches = (target: string | number, guarded: boolean): Promise<boolean> => {
+/** Whether a program connects to a socket or a port, in the guard with `writable` open or without it. */
+const reaches = (target: string | number, guarded: boolean, writable: string[] = []): Promise<boolean> => {
   const script = `const s = require('node:net').connect(${JSON.stringify(target)}${typeof target === 'number' ? ", '127.0.0.1'" : ''}); s.on('data', () => process.exit(0)); s.on('error', () => process.exit(3))`
   const command = [process.execPath, '-e', script]
-  const [file = '', ...args] = guarded ? macGuard(command, []) : command
+  const [file = '', ...args] = guarded ? macGuard(command, writable) : command
   return new Promise((resolve) => execFile(file, args, { timeout: 20_000 }, (error) => resolve(error === null)))
 }
 
@@ -216,8 +216,12 @@ test.runIf(process.platform === 'darwin')(
       expect(await reaches(path, false)).toBe(true)
       expect(await reaches(path, true)).toBe(false)
     }
-    // Only those: other sockets and ports stay open, like the hub of Vecdo or a dev server.
-    expect(await reaches(elsewhere, true)).toBe(true)
+    // Also where the command's own sockets may be, in its own folder.
+    for (const path of [own, context, link]) expect(await reaches(path, true, [short])).toBe(false)
+    // Only those: its own sockets and ports stay open, like a dev server. The socket of another app is closed too, since
+    // the rules of the sockets by their places (guard-sockets.test.ts).
+    expect(await reaches(elsewhere, true, [short])).toBe(true)
+    expect(await reaches(elsewhere, true)).toBe(false)
     expect(await reaches(port, true)).toBe(true)
     process.env.DOCKER_HOST = `tcp://localhost:${port}`
     expect(await reaches(port, true)).toBe(false)
