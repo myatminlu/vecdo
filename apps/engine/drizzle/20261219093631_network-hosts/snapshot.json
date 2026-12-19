@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "5f14a4d2-8382-4293-9620-4bfdd92f1784",
+  "id": "eabdebdc-e7a7-4a34-a011-0fca78a29989",
   "prevIds": [
-    "53800b3a-5438-441d-898d-8ca55ac0c8b6"
+    "45885dfb-389c-4b99-919b-271cf5e3d200"
   ],
   "ddl": [
     {
@@ -1263,6 +1263,16 @@
       "notNull": true,
       "autoincrement": false,
       "default": "'[]'",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "decision",
+      "name": "consequence",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
       "generated": null,
       "entityType": "columns"
     },
