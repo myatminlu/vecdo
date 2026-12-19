@@ -35,6 +35,7 @@ const bridge: Bridge = {
   },
   lidAwake: (on) => ipcRenderer.invoke('vecdo:lid-awake', on),
   theme: (choice) => ipcRenderer.send('vecdo:theme', choice),
+  keepKeyboard: (on) => ipcRenderer.send('vecdo:keep-keyboard', on),
   browser: {
     go: (tab, url) => ipcRenderer.send('vecdo:browser-go', tab, url),
     act: (tab, action) => ipcRenderer.send('vecdo:browser-act', tab, action),

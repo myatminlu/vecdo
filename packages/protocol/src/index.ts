@@ -3005,6 +3005,12 @@ export const methods = {
   /** Sends every event after `afterSeq`, then keeps sending new ones. */
   'chat.watch': { params: z.object({ chatId: Id, afterSeq: z.int().min(0) }), result: z.object({}) },
   /**
+   * Stops sending the events of a chat to this connection, also the old ones that a `chat.watch` still sends: a window
+   * that does not show a chat any more does not read all that its agent writes. Nothing is lost: the events are stored,
+   * and `chat.watch` after the last `seq` that came goes on without a gap. An engine from before this says `invalid`.
+   */
+  'chat.unwatch': { params: z.object({ chatId: Id }), result: z.object({}) },
+  /**
    * Starts a turn. When the chat has a running turn, the message goes to its agent instead, which takes it in at its next
    * step without being stopped (`message.added` with this id), and the result is that turn. It goes on with its own
    * account, model and effort then.

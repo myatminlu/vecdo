@@ -2,9 +2,13 @@ import type { ReactNode } from 'react'
 import type { Command } from '../composer/commands.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import type { Place } from '../new-conversation/plan.ts'
-import type { EngineData, EngineState } from '../state/engine-state.ts'
+import type { EngineState } from '../state/engine-state.ts'
+import type { StartData } from '../state/same.ts'
 import type { PendingTask } from './StartingTaskView.tsx'
 import styles from './TaskView.module.css'
+
+/** Nothing to do, as one function, so that the composer is not drawn again for a new one. */
+const NOTHING = () => {}
 
 /**
  * A new conversation in a tab beside the open tasks of its project, like a new tab of a browser: the tabs stay, the chat
@@ -26,7 +30,7 @@ export function NewTab({
   onCommand,
 }: {
   state: EngineState
-  data: EngineData
+  data: StartData
   projectId: string
   draftId?: string | null
   storageKey: string
@@ -56,7 +60,7 @@ export function NewTab({
               initialAlso={initialAlso}
               inTab
               onStart={onStart}
-              onOpen={onSent ?? (() => {})}
+              onOpen={onSent ?? NOTHING}
               onAddAccount={onAddAccount}
               onOpenAccounts={onOpenAccounts}
               onCommand={onCommand}

@@ -9,6 +9,7 @@ import { Button, logoColour, Toggle } from '../parts/parts.tsx'
 import { useUpdateRestart, WhatsNew } from '../shell/UpdateCard.tsx'
 import { updateRow } from '../shell/update-plan.ts'
 import type { EngineState } from '../state/engine-state.ts'
+import { setKeepKeyboard, useKeepKeyboard } from './keyboard.ts'
 import page from './page.module.css'
 import { ANSWER_AFTER, answerAfterLabel, reviewerChoices, reviewerLabel } from './plan.ts'
 import { Choice, FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -80,6 +81,9 @@ export function GeneralPage({
       .request('service.set', { on })
       .then(setService, (error: unknown) => setServiceProblem(messageOf(error)))
   }
+  /** Only a Mac lets an app that an agent started take the keyboard this way. */
+  const macOS = (bridge?.platform ?? 'darwin') === 'darwin'
+  const keepsKeyboard = useKeepKeyboard()
   const { reviewer } = settings
   const sections: MenuSection[] = [
     {
@@ -128,6 +132,20 @@ export function GeneralPage({
             }
           />
         </SettingsList>
+        {macOS && (
+          <>
+            <SettingsHeading title="While you type" />
+            <SettingsList>
+              <SettingsRow
+                name="Keep the keyboard"
+                detail="When an app that an agent started, like an emulator, takes the keys while you type, Vecdo comes back in front."
+                control={
+                  <Toggle on={keepsKeyboard} label="Keep the keyboard while you type" onChange={setKeepKeyboard} />
+                }
+              />
+            </SettingsList>
+          </>
+        )}
         <SettingsHeading title="While you are away" />
         <SettingsList>
           <SettingsRow
