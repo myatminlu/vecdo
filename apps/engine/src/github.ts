@@ -206,6 +206,16 @@ export class GitHub {
       .map(({ state }) => (state === 'OPEN' ? 'open' : state === 'MERGED' ? 'merged' : 'closed'))
   }
 
+  /**
+   * How many open pull requests of a repository would merge into its branch `base`, also those of forks: GitHub closes
+   * them when the branch is deleted, and no Undo opens them again (`Backups`).
+   */
+  async pullRequestsInto(repo: string, base: string): Promise<number> {
+    const list = ['pr', 'list', '--repo', repo, '--base', base, '--state', 'open', '--limit', '100']
+    const found = JSON.parse(await this.#gh([...list, '--json', 'baseRefName'])) as { baseRefName?: string }[]
+    return found.filter((request) => request.baseRefName === base).length
+  }
+
   /** A pull request of a repository on GitHub, by its branch or number, as the merges of the Decider need it. `null` when there is none. */
   async pullRequestOf(repo: string, which: string | number): Promise<PullRequest | null> {
     let data: Record<string, unknown>

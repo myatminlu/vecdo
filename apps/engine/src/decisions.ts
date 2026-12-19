@@ -87,7 +87,8 @@ export class Decisions {
   /**
    * For a question that waits about a command that deletes files or git history: keeps what the command takes away
    * and proves the copy, once, and gives the backup. `null` when there is none: the engine could not tell from the
-   * command exactly what goes, it does not fit, or it could not be proven. Whoever may answer the question for the user
+   * command exactly what goes, it does not fit, it could not be proven, or it is the user's to answer whatever is kept,
+   * like a worktree that no task made. Whoever may answer the question for the user
    * asks this first, like the gate of the Main Bot (rule R4, as the owner decided on 2026-12-19): it goes by what the
    * engine made and proved, never by what an agent says. Answering stays the caller's.
    */
@@ -99,7 +100,8 @@ export class Decisions {
     if (!waiting || !backups) return Promise.resolve(null)
     const making =
       this.#keeping.get(decisionId) ??
-      backups.keep(waiting.goes, waiting.taking).then((made) => ('backup' in made ? made.backup : null))
+      // Never for what is the user's to answer whatever is kept (`unasked`).
+      backups.keep(waiting.goes, waiting.taking, true).then((made) => ('backup' in made ? made.backup : null))
     this.#keeping.set(decisionId, making)
     return making
   }
@@ -258,7 +260,7 @@ export class Decisions {
     if (backups && goes && goes.kind !== 'files' && PASSES_HERE && !this.#store.getSettings().askBefore.backedUp) {
       // Git history that the engine kept and proved before the command runs goes on without a question, with Undo, as
       // the owner decided on 2026-12-19, until the user turns that off in "When to ask". Files stay a question.
-      const made = await backups.keep(goes, taking)
+      const made = await backups.keep(goes, taking, true)
       if ('backup' in made) {
         if (this.#store.findTurn(turn.id)?.status !== 'running') {
           await backups.drop(made.backup.id)
@@ -267,7 +269,8 @@ export class Decisions {
         this.#kept(turn, made.backup, false)
         return allowedWith(line.ran())
       }
-      backup = { kept: false, text: `${sentence(made.why)}.` }
+      // What is the user's to answer whatever is kept, like a worktree that no task made: kept when they allow it.
+      backup = 'asked' in made ? { kept: true, text: made.asked } : { kept: false, text: `${sentence(made.why)}.` }
     } else if (backups && goes) backup = await backups.look(goes, taking)
     else if (ALWAYS_ASKED.has(first.category)) {
       const why = first.never ? `${sentence(first.never)}.` : first.notAlone || first.goes ? NOT_ALONE : NOT_EXACT
@@ -653,7 +656,6 @@ export class Decisions {
   }
 }
 
-/** Why Vecdo keeps nothing of what a command takes away, in the words of its question. */
 /**
  * Whether git history that was kept goes on without a question on this system. Not on Windows yet: the tests of the
  * backups do not run there (`notOnWindowsYet`), and nothing passes on a proof that nobody tried. There it is still
@@ -661,6 +663,7 @@ export class Decisions {
  */
 const PASSES_HERE = process.platform !== 'win32'
 
+/** Why Vecdo keeps nothing of what a command takes away, in the words of its question. */
 const NOT_EXACT = 'Vecdo cannot tell from the command itself exactly what goes, so it keeps nothing first.'
 const NOT_ALONE =
   'The line does more than this one command, so Vecdo cannot tell what is there when it runs. Alone in its line, Vecdo keeps what it takes away first.'

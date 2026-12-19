@@ -563,7 +563,7 @@ export function WhenToAskPage({ state, settings }: { state: EngineState; setting
           />
           <SettingsRow
             name="Git history that Vecdo kept first"
-            detail="Deleting or moving a branch, dropping a stash, removing a worktree, a forced push of a task's own branch and deleting a merged branch on the server. Off: Vecdo keeps what goes, checks that it can be put back, and goes on without asking. Undo for 7 days. Never the main branch, release branches or tags."
+            detail="Deleting or moving a branch, dropping a stash, removing a worktree of the task, a forced push of a task's own branch and deleting a merged branch on the server. Off: Vecdo keeps what goes, checks that it can be put back, and goes on without asking. Undo for 7 days. Never the main branch, release branches or tags."
             wrap
             control={
               <Toggle

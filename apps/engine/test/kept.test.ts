@@ -81,6 +81,7 @@ interface Keeping {
   free?: (folder: string) => Promise<number | null>
   now?: () => number
   pullRequests?: (address: string, branch: string) => Promise<('open' | 'merged' | 'closed')[] | null>
+  pullRequestsInto?: (address: string, branch: string) => Promise<number | null>
 }
 
 /**
@@ -674,6 +675,155 @@ notOnWindowsYet(
 )
 
 notOnWindowsYet(
+  'a push with force goes without a question only for the branch that Vecdo made for the task',
+  async () => {
+    const { client, task, backups, gate } = await setup()
+    const { say, path, server, workspace } = await task()
+    // A branch of someone else, which the agent switched the folder of the task to: that is never asked.
+    git(path, 'fetch', '--quiet', 'origin')
+    git(path, 'checkout', '--quiet', '-b', 'feature/alice')
+    writeFileSync(join(path, 'alice.txt'), 'of Alice\n')
+    git(path, 'add', '-A')
+    git(path, 'commit', '--quiet', '-m', 'Of Alice')
+    git(path, 'push', '--quiet', '-u', 'origin', 'feature/alice')
+    const theirs = git(path, 'rev-parse', 'HEAD')
+    git(path, 'commit', '--quiet', '--amend', '-m', 'Rewritten')
+    const mine = git(path, 'rev-parse', 'HEAD')
+
+    for (const command of ['git push --force origin feature/alice', 'git push -f']) {
+      const refused = await say(`do ${command}`, async (asked) => {
+        // Whoever answers for the user gets no backup to go by: it is the user's to answer.
+        expect(await gate(asked.id)).toBeNull()
+        return PERMISSION.no
+      })
+      expect(refused.asked, command).toHaveLength(1)
+      expect(refused.asked[0], command).toMatchObject({
+        ...{ category: 'data', title: 'Push and overwrite what is on the server?' },
+        backup: { kept: true, text: expect.stringMatching(/not the one that Vecdo made for this task/) },
+      })
+      expect(refused.kept).toEqual([])
+      expect(git(server, 'rev-parse', 'feature/alice')).toBe(theirs)
+    }
+    expect(await backups()).toEqual([])
+    // Allowed by the user, it is kept first all the same, and Undo puts it back.
+    const allowed = await say('do git push --force origin feature/alice', PERMISSION.once)
+    expect(allowed.text).toBe('ran')
+    expect(git(server, 'rev-parse', 'feature/alice')).toBe(mine)
+    const [backup] = await backups()
+    expect(allowed.kept).toEqual([expect.objectContaining({ id: backup?.id, asked: true })])
+    await client.request('backup.undo', { id: backup?.id ?? '' })
+    expect(git(server, 'rev-parse', 'feature/alice')).toBe(theirs)
+
+    // Back on its own branch, the settings of git can make a push write more than the command names: every branch
+    // that the server has too, the main branch with them. Then Vecdo cannot tell what goes, and it is asked.
+    git(path, 'checkout', '--quiet', workspace.branch)
+    writeFileSync(join(path, 'work.txt'), 'first\n')
+    git(path, 'add', '-A')
+    git(path, 'commit', '--quiet', '-m', 'Work')
+    git(path, 'push', '--quiet', '-u', 'origin', workspace.branch)
+    git(path, 'commit', '--quiet', '--amend', '-m', 'Work, again')
+    const main = git(server, 'rev-parse', 'main')
+    const asked = async (command: string, words: RegExp) => {
+      const said = await say(`do ${command}`, PERMISSION.no)
+      expect(said.asked, command).toHaveLength(1)
+      expect(said.asked[0]?.backup, command).toMatchObject({ kept: false, text: expect.stringMatching(words) })
+      expect(said.kept, command).toEqual([])
+    }
+    const own = `git push --force origin ${workspace.branch}`
+    for (const [key, value, command, words] of [
+      ['push.default', 'matching', 'git push -f', /every branch that the server has too/],
+      ['push.default', 'matching', 'git push --force origin', /every branch that the server has too/],
+      ['remote.origin.push', '+refs/heads/*:refs/heads/*', 'git push -f', /other branches too/],
+      ['remote.origin.mirror', 'true', 'git push -f', /every branch and tag/],
+      ['remote.origin.mirror', 'true', own, /every branch and tag/],
+      ['push.followTags', 'true', own, /tags too/],
+    ] as const) {
+      git(path, 'config', key, value)
+      await asked(command, words)
+      git(path, 'config', '--unset-all', key)
+    }
+    // To more than one server: only the first would be kept.
+    git(path, 'remote', 'set-url', '--add', '--push', 'origin', server)
+    git(path, 'remote', 'set-url', '--add', '--push', 'origin', join(temporaryFolder(), 'second.git'))
+    await asked(own, /pushes to more than one server/)
+    git(path, 'config', '--unset-all', 'remote.origin.pushurl')
+    expect(git(server, 'rev-parse', 'main')).toBe(main)
+    expect(await backups()).toHaveLength(2) // of the push that was allowed, and of its Undo
+    // With settings that add nothing, both forms go without a question.
+    git(path, 'config', 'push.default', 'simple')
+    expect(await say('do git push -f')).toMatchObject({ text: 'ran', asked: [] })
+  },
+)
+
+notOnWindowsYet(
+  'what a backup of git takes is counted as it is on the disk, and what a server has is measured when it is fetched',
+  async () => {
+    let free = 1_000_000_000
+    const limits = { each: 100_000, all: 1_000_000_000, spare: 1_000_000 }
+    const { task, backups, dataDir } = await setup({ free: async () => free, limits })
+    const { say, path, server, workspace, project } = await task()
+    const big = (name: string, bytes: number) => {
+      git(path, 'checkout', '--quiet', '-b', name)
+      writeFileSync(join(path, `${name}.bin`), randomBytes(bytes))
+      git(path, 'add', '-A')
+      git(path, 'commit', '--quiet', '-m', name)
+      git(path, 'checkout', '--quiet', '-')
+    }
+    const notKept = async (command: string, words: RegExp) => {
+      const said = await say(`do ${command}`, PERMISSION.no)
+      expect(said.asked, command).toHaveLength(1)
+      expect(said.asked[0]?.backup, command).toMatchObject({ kept: false, text: expect.stringMatching(words) })
+      expect(await backups()).toEqual([])
+      expect(keptIn(dataDir)).toEqual([])
+    }
+    // Its commits are in the copy of the repository and in the bundle: 60 KB of them take more than 100 KB.
+    big('sixty', 60_000)
+    await notKept('git branch -D sixty', /bigger than the/)
+    // The same for the room of the disk: what is written must leave free what has to stay free.
+    big('thirty', 30_000)
+    free = limits.spare + 50_000
+    await notKept('git branch -D thirty', /The disk has only 1\.1 MB free\./)
+    free = limits.spare + 70_000
+    expect((await say('do git branch -D thirty')).asked).toEqual([])
+    const [kept] = await backups()
+    expect(kept).toMatchObject({ kind: 'branches', status: 'kept' })
+
+    // What someone else pushed is not here to be measured: without room for the most that a backup may take, nothing
+    // is fetched.
+    const { branch } = workspace
+    writeFileSync(join(path, 'work.txt'), 'first\n')
+    git(path, 'add', '-A')
+    git(path, 'commit', '--quiet', '-m', 'Work')
+    git(path, 'push', '--quiet', '-u', 'origin', branch)
+    const other = join(temporaryFolder(), 'other')
+    execFileSync('git', ['clone', '--quiet', '--branch', branch, server, other])
+    git(other, 'config', 'user.name', 'Other')
+    git(other, 'config', 'user.email', 'other@example.com')
+    writeFileSync(join(other, 'theirs.bin'), randomBytes(80_000))
+    git(other, 'add', '-A')
+    git(other, 'commit', '--quiet', '-m', 'Theirs')
+    git(other, 'push', '--quiet', 'origin', branch)
+    const theirs = git(other, 'rev-parse', 'HEAD')
+    git(path, 'commit', '--quiet', '--amend', '-m', 'Work, again')
+    free = limits.spare + limits.each - 1
+    const unmeasured = await say(`do git push --force origin ${branch}`, PERMISSION.no)
+    expect(unmeasured.asked[0]?.backup).toMatchObject({
+      kept: false,
+      text: expect.stringMatching(/cannot be measured before it is fetched/),
+    })
+    // With the room, it is fetched, measured, and too big for one backup: nothing of it stays, and it is asked.
+    free = 1_000_000_000
+    const fetched = await say(`do git push --force origin ${branch}`, PERMISSION.no)
+    expect(fetched.asked[0]?.backup).toMatchObject({ kept: false, text: expect.stringMatching(/bigger than the/) })
+    expect(git(server, 'rev-parse', branch)).toBe(theirs)
+    expect(await backups()).toEqual([kept])
+    expect(keptIn(dataDir)).toEqual([kept?.id])
+    const copy = join(dataDir, 'backups', `${project.id}.git`)
+    expect(git(copy, 'for-each-ref', '--format=%(refname)', 'refs/vecdo/kept/')).toBe(`refs/vecdo/kept/${kept?.id}/0`)
+  },
+)
+
+notOnWindowsYet(
   'a branch on the server is deleted without a question only when its pull request is merged or closed',
   async () => {
     const requests: Record<string, ('open' | 'merged' | 'closed')[] | null> = {
@@ -682,9 +832,14 @@ notOnWindowsYet(
       open: ['merged', 'open'],
       none: [],
       unknown: null,
+      base: ['merged'],
+      stacked: ['closed'],
     }
+    // Open pull requests that would merge into a branch, which GitHub closes with it: `null` when nobody can tell.
+    const into: Record<string, number | null> = { base: 2, stacked: null }
     const { client, task, backups } = await setup({
       pullRequests: async (_address, branch) => requests[branch] ?? null,
+      pullRequestsInto: async (_address, branch) => (branch in into ? (into[branch] ?? null) : 0),
     })
     const { say, path, server } = await task()
     const tips: Record<string, string> = {}
@@ -714,7 +869,10 @@ notOnWindowsYet(
     await asked('git push origin --delete main', /others work on too/)
     await asked('git push origin --delete merged', /has no such branch/)
     await asked('git push origin --delete merged open', /has an open pull request/)
-    for (const name of ['open', 'none', 'unknown', 'main'])
+    // Its own pull request is merged, but others are open into it: deleting it closes them, and no Undo opens them.
+    await asked('git push origin --delete base', /2 open pull requests would merge into the branch base/)
+    await asked('git push origin :stacked', /could not find out whether a pull request is open into the branch stacked/)
+    for (const name of ['open', 'none', 'unknown', 'main', 'base', 'stacked'])
       expect(git(server, 'rev-parse', '--verify', name)).toBeTruthy()
 
     // Undo puts the branch back on the server, on the commit it was on.
@@ -831,6 +989,43 @@ notOnWindowsYet(
     ])
     await expect(client.request('backup.undo', { id: second?.id ?? '' })).rejects.toThrow(/Something is at/)
     expect(readdirSync(worktree)).toEqual([])
+  },
+)
+
+notOnWindowsYet(
+  "a worktree outside the folder of the task may be the user's: it is kept first, and asked",
+  async () => {
+    // Nothing here is in a temporary folder, where a worktree is surely one that the task made.
+    const { client, task, backups, gate } = await setup({}, join(lastingFolder(), 'data'))
+    const { say, path, repository } = await task({ lasting: true })
+    const yours = join(lastingFolder(), 'hotfix')
+    git(repository, 'worktree', 'add', '--quiet', '-b', 'hotfix', yours)
+    writeFileSync(join(yours, 'half-done.txt'), 'work of the user, never committed\n')
+    const refused = await say(`do git worktree remove --force ${yours}`, async (asked) => {
+      expect(await gate(asked.id)).toBeNull()
+      return PERMISSION.no
+    })
+    expect(refused.asked).toHaveLength(1)
+    expect(refused.asked[0]).toMatchObject({
+      ...{ category: 'history', title: 'Delete a worktree?' },
+      backup: { kept: true, text: expect.stringMatching(/Worktree hotfix: .* which may be yours, so it is asked\.$/) },
+    })
+    expect(existsSync(join(yours, 'half-done.txt'))).toBe(true)
+    expect(await backups()).toEqual([])
+    // Allowed, it is kept first, and Undo brings the work back.
+    const allowed = await say(`do git worktree remove --force ${yours}`, PERMISSION.once)
+    expect(allowed.text).toBe('ran')
+    expect(existsSync(yours)).toBe(false)
+    const [backup] = await backups()
+    expect(allowed.kept).toEqual([expect.objectContaining({ id: backup?.id, asked: true })])
+    await client.request('backup.undo', { id: backup?.id ?? '' })
+    expect(readFileSync(join(yours, 'half-done.txt'), 'utf8')).toBe('work of the user, never committed\n')
+
+    // One in the folder of the task itself is the task's own: nobody is asked.
+    const own = join(path, 'try-out')
+    git(path, 'worktree', 'add', '--quiet', '-b', 'try-out', own)
+    expect(await say(`do git worktree remove --force ${own}`)).toMatchObject({ text: 'ran', asked: [] })
+    expect(existsSync(own)).toBe(false)
   },
 )
 

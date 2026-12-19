@@ -47,7 +47,7 @@ export interface Concern {
   told?: string
   /**
    * What the command takes away, exactly as its own words name it, so that the engine can keep it first
-   * (`Backups.plan`): only of a command that stands alone in its line, with nothing in it that Vecdo cannot tell.
+   * (`Backups.keep`): only of a command that stands alone in its line, with nothing in it that Vecdo cannot tell.
    */
   goes?: Goes
   /** It would have said what goes, but its line does more than this one command, so what is there when it runs is open. */
@@ -3138,7 +3138,7 @@ function ownScript(path: string, at: Place): string | null | undefined {
 }
 
 /** Whether a path is in a temporary folder of the computer, like /tmp. */
-function isTemporary(path: string): boolean {
+export function isTemporary(path: string): boolean {
   return [tmpdir(), '/tmp', '/private/tmp', '/var/folders', '/private/var/folders'].some((folder) =>
     isInside(path, folder),
   )

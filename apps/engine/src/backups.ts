@@ -8,7 +8,7 @@ import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { copyTree, digestOf, lookAtTree, NotKept, readTree, sameTree, type TreeEntry, tooBig } from './kept-files.ts'
 import { copyOwn, readOwn, removeTree, writeOwn } from './own-files.ts'
 import { isInside, sshCommand } from './platform.ts'
-import { type Goes, SHARED, sharedWhy } from './policy.ts'
+import { type Goes, isTemporary, SHARED, sharedWhy } from './policy.ts'
 import { execFile } from './processes.ts'
 import { backupOf, type KeptRow, type Store } from './store.ts'
 import { bytesInWords } from './trash.ts'
@@ -328,11 +328,8 @@ export class Backups {
   async look(goes: Goes, taking: Taking): Promise<{ kept: boolean; text: string }> {
     try {
       const prepared = await this.#prepare(goes, taking)
-      await this.#fits(prepared.bytes)
-      // The size of files is what the user weighs; of git history it is small and says little.
-      const size = goes.kind === 'files' ? bytesInWords(prepared.bytes) : ''
-      const about = [prepared.detail, size].filter(Boolean).join(', ')
-      return { kept: true, text: `${prepared.what}: ${about}. Undo puts it back, for ${BACKUP_DAYS} days.` }
+      await this.#fits(prepared)
+      return { kept: true, text: wordsOf(prepared) }
     } catch (error) {
       return { kept: false, text: `${sentence(whyOf(error))}.` }
     }
@@ -340,22 +337,28 @@ export class Backups {
 
   /**
    * Keeps what a command takes away and proves the copy, before the command runs. Gives the backup only when it is
-   * proven; else why there is none, and nothing of it stays.
+   * proven; else why there is none, and nothing of it stays. `unasked`: for whoever lets the command go on without the
+   * user, like what is kept instead of a question. What is the user's to answer whatever is kept, like a worktree
+   * that no task made, is not made then: `asked` says in the words of its question what would be kept, and why it is
+   * asked all the same.
    */
-  keep(goes: Goes, taking: Taking): Promise<{ backup: Backup } | { why: string }> {
-    return this.#alone(() => this.#keep(goes, taking))
+  keep(goes: Goes, taking: Taking): Promise<Made>
+  keep(goes: Goes, taking: Taking, unasked: true): Promise<Made | { asked: string }>
+  keep(goes: Goes, taking: Taking, unasked = false): Promise<Made | { asked: string }> {
+    return this.#alone(() => this.#keep(goes, taking, false, unasked))
   }
 
-  async #keep(goes: Goes, taking: Taking, ours = false): Promise<{ backup: Backup } | { why: string }> {
+  async #keep(goes: Goes, taking: Taking, ours = false, unasked = false): Promise<Made | { asked: string }> {
     const keeping = this.#keeping
     if (!keeping) return { why: 'Vecdo keeps nothing here' }
     let prepared: Prepared
     try {
       prepared = await this.#prepare(goes, taking, ours)
-      await this.#fits(prepared.bytes)
+      await this.#fits(prepared)
     } catch (error) {
       return { why: whyOf(error) }
     }
+    if (unasked && prepared.asked) return { asked: `${wordsOf(prepared)} ${sentence(prepared.asked)}.` }
     const id = randomUUID()
     const now = this.#now()
     const row: KeptRow = {
@@ -370,7 +373,8 @@ export class Backups {
       const folder = this.#folderOf(id)
       await mkdir(folder, { recursive: true, mode: 0o700 })
       const made = await prepared.make(id, realpathSync(folder))
-      if (made.bytes > this.#limits.each) throw new NotKept(tooBig(this.#limits.each))
+      // Measured again as it is now: what came from a server could not be measured before it was fetched.
+      await this.#fits({ kind: prepared.kind, bytes: made.bytes }, true)
       return { backup: keeping.store.saveKept({ ...row, items: made.items, bytes: made.bytes, status: 'kept' }) }
     } catch (error) {
       // What was half made goes, also the commits that the copy of the repository got.
@@ -555,19 +559,63 @@ export class Backups {
     return next
   }
 
-  /** Fails with why, unless a backup of `bytes` fits: in what one may take, in what all take, and on the disk. */
-  async #fits(bytes: number): Promise<void> {
+  /**
+   * Fails with why, unless a backup fits: in what one may take, in what all take, and on the disk, counted as what it
+   * really takes there (`onDisk`), with what making it writes besides (`besides`). What is not measured yet, like what
+   * a server has, counts on the disk as the most that one backup may take. `made`: it is on the disk already.
+   */
+  async #fits({ kind, bytes, besides = 0, unmeasured = false }: Sized, made = false): Promise<void> {
     const { each, all, spare } = this.#limits
-    if (bytes > each) throw new NotKept(tooBig(each))
-    const kept = this.#store.keptRows().reduce((sum, row) => sum + row.bytes, 0)
-    if (kept + bytes > all) {
+    const takes = onDisk(kind, bytes)
+    if (takes > each) throw new NotKept(tooBig(each))
+    const rows = this.#store.keptRows().filter((row) => row.status !== 'making')
+    const kept = rows.reduce((sum, row) => sum + onDisk(row.kind, row.bytes), 0)
+    if (kept + takes > all) {
       const why = `Vecdo already keeps ${bytesInWords(kept)} for Undo, and keeps ${bytesInWords(all)} at most`
       throw new NotKept(`${why}. You can remove some in Settings › Storage`)
     }
     await mkdir(this.#root, { recursive: true, mode: 0o700 })
-    const free = await (this.#keeping?.free ?? freeOn)(this.#root)
+    const free = await this.#free()
     if (free === null) throw new NotKept('Vecdo cannot tell how much room the disk has')
-    if (free - bytes < spare) throw new NotKept(`the disk has only ${bytesInWords(free)} free`)
+    const writes = made ? 0 : unmeasured ? each : takes + besides
+    if (free - writes < spare) {
+      const open = unmeasured && !made ? ', and what the server has cannot be measured before it is fetched' : ''
+      throw new NotKept(`the disk has only ${bytesInWords(free)} free${open}`)
+    }
+  }
+
+  #free(): Promise<number | null> {
+    return (this.#keeping?.free ?? freeOn)(this.#root)
+  }
+
+  /**
+   * Fetches from a server into the copy of a repository, and stops when the disk has less room left than must stay
+   * free: nobody can tell how much a server sends before it has sent it. What was half fetched goes.
+   */
+  async #fetch(backup: string, args: string[]): Promise<void> {
+    const stop = new AbortController()
+    let full = false
+    const watch = setInterval(() => {
+      void this.#free().then((free) => {
+        if (free === null || free >= this.#limits.spare) return
+        full = true
+        stop.abort()
+      })
+    }, FETCH_WATCH_MS)
+    const began = Date.now()
+    try {
+      await exec(gitProgram(), [...unguardedGit(backup), 'fetch', ...args], {
+        env: gitEnv({ ...process.env, ...serverEnv() }),
+        timeout: SERVER_MS,
+        signal: stop.signal,
+      })
+    } catch (error) {
+      removeHalfPacks(backup, began)
+      if (full) throw new NotKept('the disk ran out of room while Vecdo fetched it from the server')
+      throw new NotKept(`the server did not give it (${firstLine(error)})`)
+    } finally {
+      clearInterval(watch)
+    }
   }
 
   /** Removes what a backup holds: its folder, and its commits in the copy of the repository, which go when git cleans up. */
@@ -901,6 +949,9 @@ export class Backups {
     if (keeping.taskFolders().some((folder) => realOf(folder) === path)) {
       throw new NotKept('it is the folder of a task, and that is always asked')
     }
+    // Only a worktree that the task surely made itself goes without a question: one in its own folder, or in a
+    // temporary one. Any other may be one that the user made, with work of theirs in it.
+    const own = isInside(realOf(repository.path) ?? repository.path, path) || isTemporary(path)
     const { head, branch } = found
     const changed = (await gitWith(path, ['status', '--porcelain', '-z', '--untracked-files=all'], ''))
       .split('\0')
@@ -913,9 +964,12 @@ export class Backups {
       .filter(Boolean)
       .map((name) => name.replace(/\/$/, ''))
       .filter((name) => !name.split('/').some((part) => keeping.madeAgain(part)))
-    let bytes = 0
+    // The commits that it is on, as far as the copy does not have them, and the files that are not committed: those
+    // become objects of git in the repository first, which is what making it writes besides.
+    let bytes = await onlyBytes(path, [head], await this.#known(repository, path))
+    let besides = 0
     let entries = 0
-    for (const name of [...changed, ...ignored]) {
+    for (const [n, name] of [...changed, ...ignored].entries()) {
       const file = join(path, name)
       if (!lstatSync(file, { throwIfNoEntry: false })) continue // deleted, which the commit before it has
       const looked = await lookAtTree(file, {
@@ -923,6 +977,7 @@ export class Backups {
         entries: this.#limits.entries - entries,
       })
       bytes += looked.bytes
+      if (n < changed.length) besides += looked.bytes
       entries += looked.entries
     }
     const open =
@@ -938,6 +993,8 @@ export class Backups {
       detail: `on ${branch ?? head.slice(0, 7)}, with ${open}${left}`,
       where: path,
       bytes,
+      besides,
+      ...(own ? {} : { asked: 'it is a worktree outside the folder of this task, which may be yours, so it is asked' }),
       make: async (id, kept) => {
         // The files as they are now, also those that were never committed, as a commit after the one it is on.
         const tree = await currentTree(path, join(kept, 'index'))
@@ -1020,21 +1077,29 @@ export class Backups {
       remote = to
       branches = [ref.slice(followed.length)]
     }
+    let asked: string | undefined
     if (!ours) {
       for (const name of branches) if (isShared(name, repository)) throw new NotKept(sharedWhy(name))
-      // A forced push only of the branch that the folder of the task is on.
-      const own = await git(repository.path, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => '')
-      if (
-        !deletes &&
-        (branches.length !== 1 ||
-          branches[0] !== own ||
-          !isInside(realOf(repository.path) ?? '', realOf(folder) ?? folder))
-      ) {
-        throw new NotKept("it is not the task's own branch")
+      if (!deletes) {
+        const [name] = branches
+        if (branches.length !== 1 || !isInside(realOf(repository.path) ?? '', realOf(folder) ?? folder)) {
+          throw new NotKept("it is not the task's own branch")
+        }
+        // Without a question only the task's own branch: the one that Vecdo made for the task, as its database has
+        // it, never whatever branch the folder is on now, which an agent can switch to one of someone else.
+        if (name !== repository.branch) {
+          asked = `the branch ${name} is not the one that Vecdo made for this task, and may be of someone else, so it is asked`
+        }
+        // What git pushes besides what the command names, as the settings of the repository say.
+        await onlyWhatItNames(folder, remote, goes.branches === null)
       }
     }
-    const address = await git(folder, ['remote', 'get-url', '--push', remote]).catch(() => '')
+    const addresses = (await git(folder, ['remote', 'get-url', '--push', '--all', remote]).catch(() => ''))
+      .split('\n')
+      .filter(Boolean)
+    const [address] = addresses
     if (!address) throw new NotKept(`there is no remote ${remote}`)
+    if (addresses.length > 1) throw new NotKept(`the remote ${remote} pushes to more than one server`)
     const there = await onServer(folder, address, branches).catch((error) => {
       throw new NotKept(`the server did not answer (${firstLine(error)})`)
     })
@@ -1048,6 +1113,16 @@ export class Backups {
           throw new NotKept(`the branch ${name} has an open pull request, which this would close`)
         }
         if (requests.length === 0) throw new NotKept(`the branch ${name} has no pull request that is merged or closed`)
+        // A pull request into the branch is closed with it too, and no Undo opens it again.
+        const into = await keeping.pullRequestsInto(address, name).catch(() => null)
+        if (into === null) {
+          throw new NotKept(`Vecdo could not find out whether a pull request is open into the branch ${name}`)
+        }
+        if (into > 0) {
+          throw new NotKept(
+            `${plural(into, 'open pull request')} would merge into the branch ${name}, which this closes`,
+          )
+        }
       }
     }
     // What of it is here already says how much it is. What is not is fetched when it is kept, and measured then.
@@ -1073,23 +1148,16 @@ export class Backups {
             : `${plural(taken, 'commit')} that the push takes away`,
       where: shown,
       bytes,
+      unmeasured: here.length < kept.length,
+      ...(asked ? { asked } : {}),
       make: async (id, folderOfBackup) => {
         const backup = await this.#repository(repository)
         // Fetched now, from the server itself: also what someone else pushed there since the folder last looked.
         const fetched: { name: string; sha: string }[] = []
         for (const [n, { name }] of kept.entries()) {
           const ref = `${KEPT_REFS}${id}/${n}`
-          const fetch = [
-            'fetch',
-            '--quiet',
-            '--no-tags',
-            '--no-write-fetch-head',
-            address,
-            `+refs/heads/${name}:${ref}`,
-          ]
-          await git(backup, fetch, serverEnv(), SERVER_MS).catch((error) => {
-            throw new NotKept(`the server did not give it (${firstLine(error)})`)
-          })
+          const what = ['--quiet', '--no-tags', '--no-write-fetch-head', address, `+refs/heads/${name}:${ref}`]
+          await this.#fetch(backup, what)
           fetched.push({ name, sha: await git(backup, ['rev-parse', '--verify', ref]) })
         }
         const items: PushItems = {
@@ -1207,7 +1275,7 @@ export const KEEP_LIMITS: KeepLimits = {
 }
 
 /** A repository of a task, as the backups know it (`Kept`), with its main branch and the task's folder of it. */
-export interface KeptRepository extends Pick<Kept, 'backup' | 'source' | 'plain' | 'path'> {
+export interface KeptRepository extends Pick<Kept, 'backup' | 'source' | 'plain' | 'path' | 'branch'> {
   /** The name of its main branch, `null` when it has none. */
   main: string | null
 }
@@ -1233,6 +1301,11 @@ export interface Keeping {
    * like for a server that is not GitHub.
    */
   pullRequests: (address: string, branch: string) => Promise<('open' | 'merged' | 'closed')[] | null>
+  /**
+   * How many open pull requests would merge into a branch of the repository at an address, which close when the branch
+   * is deleted: `null` when nobody can tell.
+   */
+  pullRequestsInto: (address: string, branch: string) => Promise<number | null>
   now?: () => number
   /** The free bytes of the disk of a folder, `null` when nobody can tell. */
   free?: (folder: string) => Promise<number | null>
@@ -1251,14 +1324,26 @@ export interface Taking {
   undoOf?: string
 }
 
-/** What is kept, as the engine found it, with how it is made. */
-interface Prepared {
+type Made = { backup: Backup } | { why: string }
+
+/** How big a backup is, for whether it fits. */
+interface Sized {
   kind: Backup['kind']
+  /** What its folder holds, as far as that can be told before it is made. */
+  bytes: number
+  /** What making it writes besides, like the objects of git that files become which were never committed. */
+  besides?: number
+  /** Not all of it is here to be measured: it is fetched from a server when it is kept. */
+  unmeasured?: boolean
+}
+
+/** What is kept, as the engine found it, with how it is made. */
+interface Prepared extends Sized {
   what: string
   detail: string
   where: string
-  /** What it takes on the disk, as far as that can be told before it is made. */
-  bytes: number
+  /** Why it is the user's to answer although it is kept, like for a worktree that no task made. */
+  asked?: string
   /** The repository whose copy gets its commits, which go again when it cannot be proven. */
   repository?: KeptRepository
   /** Makes it in `folder` and proves it. Throws when it cannot. */
@@ -1387,6 +1472,46 @@ async function onServer(cwd: string, address: string, names: readonly string[]):
     if (refs.includes(ref)) there.set(ref.slice('refs/heads/'.length), sha)
   }
   return there
+}
+
+/**
+ * Fails with why, unless a push with force writes only the branch that the command names: the settings of the
+ * repository, of the user and of the system can make git push more, like every branch of the same name, the main
+ * branch too. `bare`: the command names no branch, so git takes what the settings say.
+ */
+async function onlyWhatItNames(folder: string, remote: string, bare: boolean): Promise<void> {
+  const setting = (...args: string[]) => git(folder, ['config', ...args]).catch(() => '')
+  const more = (what: string) => new NotKept(`the settings of git make it push ${what}, so Vecdo cannot tell what goes`)
+  if ((await setting('--type=bool', '--get', `remote.${remote}.mirror`)) === 'true') throw more('every branch and tag')
+  if ((await setting('--type=bool', '--get', 'push.followTags')) === 'true') throw more('tags too')
+  if (!bare) return
+  if ((await setting('--get', 'push.default')) === 'matching') throw more('every branch that the server has too')
+  if (await setting('--get-all', `remote.${remote}.push`)) throw more('other branches too')
+}
+
+/** What a backup takes on the disk: what is of git is in the copy of the repository and in its bundle, so twice. */
+const onDisk = (kind: Backup['kind'], bytes: number): number => (kind === 'files' ? bytes : bytes * 2)
+
+/** What is kept and for how long, in the words of a question. */
+function wordsOf({ kind, what, detail, bytes }: Prepared): string {
+  // The size of files is what the user weighs; of git history it is small and says little.
+  const size = kind === 'files' ? bytesInWords(bytes) : ''
+  const about = [detail, size].filter(Boolean).join(', ')
+  return `${what}: ${about}. Undo puts it back, for ${BACKUP_DAYS} days.`
+}
+
+/** How often the room of the disk is looked at while a server sends. */
+const FETCH_WATCH_MS = 500
+
+/** Removes the packs that a fetch which was stopped left half written in a repository of Vecdo's own. */
+function removeHalfPacks(repository: string, since: number): void {
+  const packs = join(repository, 'objects', 'pack')
+  for (const name of existsSync(packs) ? readdirSync(packs) : []) {
+    if (!name.startsWith('tmp_')) continue
+    const file = join(packs, name)
+    const seen = lstatSync(file, { throwIfNoEntry: false })
+    if (seen && seen.mtimeMs >= since - 1000) rmSync(file, { force: true })
+  }
 }
 
 /** An address of a server without the name and the password that it may have in it. */

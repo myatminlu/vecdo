@@ -109,7 +109,7 @@ interface Options {
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
   githubCommand?: string[]
   /** How much is kept of what commands take away, the room of the disk and the clock for it. Other in tests. */
-  keeping?: Partial<Pick<Keeping, 'limits' | 'free' | 'now' | 'pullRequests'>>
+  keeping?: Partial<Pick<Keeping, 'limits' | 'free' | 'now' | 'pullRequests' | 'pullRequestsInto'>>
   /**
    * Gets what says for a waiting question whether the engine kept what its command takes away and proved it
    * (`Decisions.keepFor`), which whoever answers for the user asks first. Tests ask it.
@@ -331,6 +331,10 @@ export async function startEngine(
     pullRequests: async (address, branch) => {
       const repository = repositoryOf(address)
       return repository ? github.pullRequestsFrom(repository, branch).catch(() => null) : null
+    },
+    pullRequestsInto: async (address, branch) => {
+      const repository = repositoryOf(address)
+      return repository ? github.pullRequestsInto(repository, branch).catch(() => null) : null
     },
     ...options.keeping,
   })

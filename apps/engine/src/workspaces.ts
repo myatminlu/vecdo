@@ -979,9 +979,9 @@ export class Workspaces {
     const common = real(resolve(folder, await git(folder, 'rev-parse', '--git-common-dir')))
     for (const part of this.#parts(workspaceId)) {
       if (isPlain(part)) continue
-      const { backup, source, plain, path } = this.#kept(part)
+      const { backup, source, plain, path, branch } = this.#kept(part)
       if (real(source) !== common) continue
-      return { backup, source, plain, path, main: (await mainOf(path))?.name ?? null }
+      return { backup, source, plain, path, branch, main: (await mainOf(path))?.name ?? null }
     }
     return null
   }
