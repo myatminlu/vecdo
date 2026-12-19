@@ -242,7 +242,7 @@ const UNMADE =
  */
 const SOCKETS =
   process.platform === 'darwin'
-    ? ' It also cannot connect to or listen on a socket of another app, like those of a browser, an editor, tmux or a daemon of the user, outside your folders and your own $TMPDIR, which it gives you; ports, the services of the system, databases in /tmp, ssh-agent and gpg-agent work. Put a socket of yours in your folder or in $TMPDIR, like tmux -S "$TMPDIR/tmux", and keep $TMPDIR as it is; only when the user asked for one of their running apps, run that command with run_outside_guard and say why.'
+    ? ' It also cannot connect to or listen on a socket of another app, like those of a browser, an editor, tmux or a daemon of the user, outside your folders and your own $TMPDIR, which it gives you; ports, the services of the system, databases in /tmp, ssh-agent and gpg-agent work. Put a socket of yours in your folder or in $TMPDIR, like tmux -S "$TMPDIR/tmux" or ssh-agent -a "$TMPDIR/agent", and keep $TMPDIR as it is; only when the user asked for one of their running apps, run that command with run_outside_guard and say why.'
     : ''
 
 /**
