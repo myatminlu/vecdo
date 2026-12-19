@@ -1,0 +1,192 @@
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
+import { expect, onTestFinished, test } from 'vitest'
+import { type Guard, windowsGuard, windowsGuardState, windowsHasGuard } from '../src/guard.ts'
+import { Network, type Reached } from '../src/network.ts'
+import { findPrograms, gitProgram, systemProgram } from '../src/platform.ts'
+import { guardBin, windowsHelper } from '../src/windows-helper.ts'
+import { temporaryFolder } from './helpers.ts'
+
+// The guard of Windows reaches the network only through Vecdo (network.ts): what works through it, what does not, and
+// that each task gets the list of the hosts that its programs reached. Only where the guard is, like on windows-11-arm.
+
+findPrograms()
+const helper = windowsHelper()
+const guarded = helper !== null && (await windowsHasGuard(helper))
+
+/**
+ * Runs `command` in `guard` without blocking this process, whose servers, like the proxy, have to answer meanwhile. The
+ * exit code and all it said.
+ */
+function inGuard(
+  guard: Guard,
+  command: string[],
+  writable: string[] = [],
+): Promise<{ code: number | null; said: string }> {
+  const [file = '', ...args] = guard(command, writable)
+  return new Promise((resolve) => {
+    const child = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    let said = ''
+    child.stdout.on('data', (chunk: Buffer) => {
+      said += chunk.toString('utf8')
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      said += chunk.toString('utf8')
+    })
+    const timer = setTimeout(() => child.kill(), 120_000)
+    child.once('close', (code) => {
+      clearTimeout(timer)
+      resolve({ code, said: said.trim() })
+    })
+    child.once('error', (error) => {
+      clearTimeout(timer)
+      resolve({ code: null, said: error.message })
+    })
+  })
+}
+
+/** A guard whose programs reach the network through a proxy of a task of their own, and what that task reached. */
+async function guardWithNetwork(): Promise<{ guard: Guard; network: Network; kept: Reached[]; folder: string }> {
+  const folder = temporaryFolder()
+  const kept: Reached[] = []
+  const network = new Network({ keep: (_, rows) => kept.push(...rows) })
+  onTestFinished(() => network.closeAll())
+  const bin = guardBin(helper as string, join(folder, 'bin'))
+  expect(bin).not.toBeNull()
+  const engine = windowsGuard(helper as string, join(folder, 'policies'), undefined, {
+    proxy: await network.open(null),
+    bin,
+  })
+  const guard = engine.through?.(await network.open('task-1'))
+  expect(guard).toBeDefined()
+  return { guard: guard as Guard, network, kept, folder }
+}
+
+const curl = () => systemProgram('curl.exe')
+const status = ['-sS', '-o', 'NUL', '-w', '%{http_code}', '--max-time', '60']
+
+test.runIf(guarded)(
+  'the check of the guard of Windows finds that its programs reach the network only through Vecdo',
+  async () => {
+    const state = await windowsGuardState(helper as string)
+    console.log(`guard-check: ${JSON.stringify(state)}`)
+    expect(state.ok).toBe(true)
+    // Outside the guard the same check finds a network of its own.
+    let outside = 0
+    try {
+      execFileSync(helper as string, ['network-check'], { windowsHide: true, stdio: 'ignore' })
+    } catch (error) {
+      outside = (error as { status?: number }).status ?? -1
+    }
+    expect(outside).toBe(1)
+    const engine = windowsGuard(helper as string, join(temporaryFolder(), 'policies'))
+    const inside = await inGuard(engine, [helper as string, 'network-check'])
+    console.log(`network-check in the guard: ${JSON.stringify(inside)}`)
+    expect(inside.code).toBe(0)
+  },
+  180_000,
+)
+
+test.runIf(guarded)(
+  'in the guard of Windows curl, Node.js, git over https and ssh, and npm reach the network through Vecdo, and the task keeps its hosts',
+  async () => {
+    const { guard, kept, folder } = await guardWithNetwork()
+    const lines: Record<string, string> = {}
+    const check = async (name: string, command: string[], writable: string[] = []) => {
+      const { code, said } = await inGuard(guard, command, writable)
+      lines[name] = `${code}: ${said.slice(-400)}`
+      console.log(`NETWORK ${name}: ${lines[name]}`)
+      return { code, said }
+    }
+
+    expect.soft((await check('curl', [curl(), ...status, 'https://api.github.com/zen'])).said).toBe('200')
+    // Not without Vecdo: there is not even a name of a host there.
+    const without = await check('curl without the proxy', [
+      curl(),
+      ...status,
+      '--noproxy',
+      '*',
+      'https://api.github.com/zen',
+    ])
+    expect.soft(without.code).toBe(6)
+
+    const fetchScript =
+      "fetch('https://api.github.com/zen').then((r) => console.log('status ' + r.status), (e) => console.log('error ' + (e.cause?.code ?? e.message)))"
+    expect.soft((await check('node fetch', [process.execPath, '-e', fetchScript])).said).toBe('status 200')
+
+    const git = await check('git https', [gitProgram(), 'ls-remote', 'https://github.com/git/git', 'HEAD'])
+    expect.soft(git.said).toMatch(/^[0-9a-f]{40}\s+HEAD$/m)
+
+    // ssh by its name in a shell, as an agent types it: the ssh of the guard, through Vecdo. GitHub answers, and has no
+    // key of ours.
+    const sshLine = 'ssh -T -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL git@github.com'
+    const ssh = await check('ssh', [systemProgram('cmd.exe'), '/d', '/c', sshLine])
+    expect.soft(ssh.said).toMatch(/Permission denied \(publickey\)/)
+    // git over ssh, with the ssh of the guard: GitHub answers, with its key or without ours.
+    const gitSsh = await check('git ssh', [gitProgram(), 'ls-remote', 'git@github.com:git/git.git', 'HEAD'])
+    expect.soft(gitSsh.said).toMatch(/Permission denied \(publickey\)|Host key verification failed/)
+
+    const cache = join(folder, 'npm-cache')
+    mkdirSync(cache, { recursive: true })
+    const npm = await check(
+      'npm',
+      [systemProgram('cmd.exe'), '/d', '/c', `npm view left-pad version --cache ${cache}`],
+      [cache],
+    )
+    expect.soft(npm.said).toMatch(/^\d+\.\d+\.\d+$/m)
+
+    // What the task reached, once its connections are closed and kept.
+    await new Promise((resolve) => setTimeout(resolve, 2_500))
+    const hosts = new Set(kept.map(({ host, port }) => `${host}:${port}`))
+    console.log(`NETWORK kept: ${[...hosts].join(' ')}`)
+    for (const host of ['api.github.com:443', 'github.com:443', 'github.com:22', 'registry.npmjs.org:443']) {
+      expect.soft(hosts).toContain(host)
+    }
+  },
+  600_000,
+)
+
+test.runIf(guarded)(
+  'in the guard of Windows the servers of this computer are reached directly, and a forwarded port leads to its host',
+  async () => {
+    const { guard, network } = await guardWithNetwork()
+    const server = createHttpServer((_, response) => response.end('here'))
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    onTestFinished(() => void server.close())
+    const { port } = server.address() as AddressInfo
+    const here = await inGuard(guard, [curl(), '-sS', '--max-time', '30', `http://127.0.0.1:${port}/`])
+    console.log(`NETWORK here: ${JSON.stringify(here)}`)
+    expect(here.said).toBe('here')
+
+    // Like a client of a database, which knows no proxy: it connects to 127.0.0.1, and Vecdo on to the host.
+    const forwarded = await network.forward('task-1', 'github.com', 443)
+    const resolve = `github.com:${forwarded}:127.0.0.1`
+    const through = await inGuard(guard, [
+      ...[curl(), ...status, '--noproxy', '*', '--resolve', resolve],
+      `https://github.com:${forwarded}/`,
+    ])
+    console.log(`NETWORK forward: ${JSON.stringify(through)}`)
+    expect(through.said).toMatch(/^(200|301|302)$/)
+  },
+  300_000,
+)
+
+test.runIf(guarded)(
+  'the ssh of the guard of Windows is copied again when the helper changes, beside the settings of its curl',
+  () => {
+    const folder = temporaryFolder()
+    const bin = join(folder, 'bin')
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(join(bin, 'ssh.exe'), 'old')
+    expect(guardBin(helper as string, bin)).toBe(bin)
+    expect(readFileSync(join(bin, '_curlrc'), 'utf8')).toBe('ssl-revoke-best-effort\n')
+    // Outside the guard it is the ssh that would have run, as it is.
+    const version = spawnSync(join(bin, 'ssh.exe'), ['-V'], { encoding: 'utf8', windowsHide: true })
+    console.log(`ssh of the guard: ${version.status} ${version.stdout}${version.stderr}`)
+    expect(version.status).toBe(0)
+    expect(`${version.stdout}${version.stderr}`).toMatch(/OpenSSH/)
+  },
+)

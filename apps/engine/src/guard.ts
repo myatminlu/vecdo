@@ -28,13 +28,23 @@ import { sealClosed } from './windows-helper.ts'
  * `looked`: the folders that the command works in without writing them, like the worktree of a task for its reviewer.
  * On macOS, where a new file may be made outside the open folders, none is made in their git folders (`gitElsewhere`).
  */
-export type Guard = (
+export type Guard = ((
   command: string[],
   writable: string[],
   closed?: string[],
   logins?: string[],
   looked?: string[],
-) => string[]
+) => string[]) & {
+  /**
+   * The same guard, whose programs reach the network through `proxy`, the proxy of the engine for one task, which keeps
+   * the list of the hosts that it reached (network.ts). Only the guard of Windows has one.
+   */
+  through?: (proxy: string) => Guard
+}
+
+/** `guard`, through the proxy of a task when it has one. */
+export const throughProxy = (guard: Guard, proxy: string | null | undefined): Guard =>
+  proxy && guard.through ? guard.through(proxy) : guard
 
 /**
  * What the engine adds to every git command that it runs itself, outside the guard, so that nothing an agent has put in
@@ -989,14 +999,40 @@ const WINDOWS_CACHES = [
 ]
 
 /**
+ * How programs in the guard of Windows reach the network, which they have none of their own: through `proxy`, the proxy
+ * of the engine for what runs for no task, and ssh through the ssh of the guard in `bin` (`guardBin`).
+ */
+export interface GuardNetwork {
+  proxy: string
+  bin: string | null
+}
+
+/**
  * Windows 11 24H2 and later, with vecdo-windows.exe and Microsoft Execution Containers (apps/engine/native/windows), as
  * the owner chose on 2026-12-10: every local drive can be read, only the writable folders and caches can be changed, and
  * the settings and hooks of git and the places that start programs stay closed, also in the writable folders. Unlike on
  * macOS, new files cannot be made anywhere else. The policy goes to the helper in a file of `folder`, which it removes.
+ * Its programs reach the network only through the proxy of the engine in `network`, and without one not at all.
  */
-export function windowsGuard(helper: string, folder: string, home = homedir()): Guard {
-  let sealed = false
-  return (command, writable, more = [], logins = []) => {
+export function windowsGuard(
+  helper: string,
+  folder: string,
+  home = homedir(),
+  network: GuardNetwork | null = null,
+): Guard {
+  const sealed = { done: false }
+  const guard: Guard = windowsGuardThrough(helper, folder, home, network, sealed)
+  return guard
+}
+
+function windowsGuardThrough(
+  helper: string,
+  folder: string,
+  home: string,
+  network: GuardNetwork | null,
+  sealed: { done: boolean },
+): Guard {
+  const guard: Guard = (command, writable, more = [], logins = []) => {
     // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
     // them. MXC knows no patterns, so a path with *, like ~\.claude.json* of the default login of Claude Code, opens the
     // files that are there.
@@ -1032,13 +1068,112 @@ export function windowsGuard(helper: string, folder: string, home = homedir()): 
       .filter((path) => existsSync(dirname(path)))
       .map((path) => (existsSync(path) ? realEntry(path) : join(realPath(dirname(path)), basename(path))))
     mkdirSync(folder, { recursive: true, mode: 0o700 })
-    if (!sealed) {
+    if (!sealed.done) {
       sealClosed([folder], helper)
-      sealed = true
+      sealed.done = true
     }
     const file = join(folder, `${randomUUID()}.json`)
-    writeFileSync(file, JSON.stringify({ writable: open, closed, unreadable }), { mode: 0o600 })
+    const reach = network
+      ? { environment: networkEnvironment(network, helper), path: network.bin ? [network.bin] : [] }
+      : {}
+    writeFileSync(file, JSON.stringify({ writable: open, closed, unreadable, ...reach }), { mode: 0o600 })
     return [helper, 'run', '--guard', file, '--', ...command]
+  }
+  if (network) guard.through = (proxy) => windowsGuardThrough(helper, folder, home, { ...network, proxy }, sealed)
+  return guard
+}
+
+/** Where the programs of this computer itself are, which the proxy of Vecdo leaves to the programs. */
+const HERE = 'localhost,127.0.0.1,::1'
+
+/**
+ * The variables with which programs in the guard of Windows reach the network through the proxy of the engine: those
+ * that most programs read, HTTPS_PROXY and the like, those of Node.js, yarn and Java, which read no other, and for git
+ * the ssh of the guard, which the guard puts first on PATH as well. The user's own ssh command for git stays, with the
+ * proxy added.
+ */
+export function networkEnvironment(
+  { proxy, bin }: GuardNetwork,
+  helper: string,
+  env = process.env,
+): Record<string, string> {
+  const url = `http://${proxy}`
+  const [host = '', port = ''] = proxy.split(':')
+  const java = [
+    ...[
+      `-Dhttp.proxyHost=${host}`,
+      `-Dhttp.proxyPort=${port}`,
+      `-Dhttps.proxyHost=${host}`,
+      `-Dhttps.proxyPort=${port}`,
+    ],
+    '-Dhttp.nonProxyHosts=localhost|127.*|[::1]',
+  ]
+  const variables: Record<string, string> = {
+    ...{ HTTPS_PROXY: url, HTTP_PROXY: url, NO_PROXY: HERE },
+    // The tools of Git for Windows, like its curl, look only for these.
+    ...{ https_proxy: url, http_proxy: url, no_proxy: HERE },
+    ...{ ALL_PROXY: '', all_proxy: '' },
+    ...{ NODE_USE_ENV_PROXY: '1', YARN_HTTPS_PROXY: url, YARN_HTTP_PROXY: url },
+    JAVA_TOOL_OPTIONS: [variable(env, 'JAVA_TOOL_OPTIONS'), ...java].filter(Boolean).join(' '),
+    ...{ VECDO_PROXY: proxy, VECDO_HELPER: helper },
+  }
+  if (!bin) return variables
+  // Windows' own curl asks the servers of the certificates whether one was revoked, which it cannot reach in the guard:
+  // the settings of curl in `bin` let it go on then. Not where the user has settings of their own, which curl reads
+  // instead.
+  if (!hasCurlSettings(env)) variables.CURL_HOME = bin
+  const theirs = gitSshCommand(env)
+  if (theirs) variables.GIT_SSH_COMMAND = `${theirs} -o ${shellQuoted(`ProxyCommand="${helper}" tunnel %h %p`)}`
+  // Not another program of the user's, like plink, which knows no ProxyCommand: that one stays as it is.
+  else if (!variable(env, 'GIT_SSH')) variables.GIT_SSH = join(bin, 'ssh.exe')
+  return variables
+}
+
+/** Whether the user has settings of their own for curl, in a folder where curl on Windows looks for them. */
+function hasCurlSettings(env: NodeJS.ProcessEnv): boolean {
+  return ['CURL_HOME', 'XDG_CONFIG_HOME', 'HOME', 'USERPROFILE', 'APPDATA']
+    .map((name) => variable(env, name))
+    .filter(Boolean)
+    .some((folder) => ['.curlrc', '_curlrc'].some((name) => existsSync(join(folder, name))))
+}
+
+/** A variable of the environment, whatever its letters, as on Windows. */
+function variable(env: NodeJS.ProcessEnv, name: string): string {
+  const key = Object.keys(env).find((key) => key.toUpperCase() === name)
+  return key ? (env[key] ?? '') : ''
+}
+
+/** A word for sh, which git runs its ssh command with. */
+const shellQuoted = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`
+
+let gitSsh: { at: number; command: string | null } | null = null
+
+/**
+ * The user's own ssh command for git, as git takes it: GIT_SSH_COMMAND, else core.sshCommand of its global settings,
+ * else the program of GIT_SSH. `null` for none. Asked again after a minute.
+ */
+function gitSshCommand(env: NodeJS.ProcessEnv): string | null {
+  const command = variable(env, 'GIT_SSH_COMMAND')
+  if (command) return command
+  if (!gitSsh || Date.now() - gitSsh.at > 60_000) gitSsh = { at: Date.now(), command: globalSshCommand() }
+  if (gitSsh.command) return gitSsh.command
+  const program = variable(env, 'GIT_SSH')
+  // An ssh of OpenSSH by another path, like that of Windows, takes the ProxyCommand as well.
+  return program && /(^|[\\/])ssh(\.exe)?$/i.test(program) ? shellQuoted(program) : null
+}
+
+function globalSshCommand(): string | null {
+  try {
+    // By its whole path, never one that an agent put first on PATH (platform.ts).
+    const setting = execFileSync(gitProgram(), ['config', '--global', 'core.sshCommand'], {
+      encoding: 'utf8',
+      timeout: 3_000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    })
+    return setting.trim() || null
+  } catch {
+    return null // not set, or no git
   }
 }
 
