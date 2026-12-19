@@ -509,6 +509,8 @@ test('the sidebar keeps how it was set up, also the order of before, and a proje
     reversed: true,
     manual: [],
     project: 'gone',
+    account: null,
+    model: null,
     unreadOnly: false,
   })
   expect(keptView({ unreadOnly: true })).toEqual({ ...DEFAULT_VIEW, unreadOnly: true })
