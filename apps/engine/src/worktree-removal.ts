@@ -10,11 +10,25 @@ import { bytesInWords, measure } from './trash.ts'
 
 // What `git worktree remove` of an agent loses, as Vecdo finds it itself before it asks, as the owner decided on
 // 2026-12-10 (a temporary worktree of a pull request was asked as if it changed the history of git, while it lost
-// nothing): a worktree in a temporary folder or in the task's own folder that loses nothing, no file that is not
-// committed, none that git ignores, and no commit, goes without a question, and the chat tells it. Otherwise, and always
-// in a chat of This computer, the question says exactly what would be lost, as the review of #252 asked.
+// nothing but node_modules and the like): a worktree in a temporary folder or in the task's own folder that loses
+// nothing, no file that is not committed, of what git ignores only what the project makes again, and no commit, goes
+// without a question, and the chat tells it. Otherwise, and always in a chat of This computer, the question says exactly
+// what would be lost, as the review of #252 asked.
 
 const exec = promisify(execFile)
+
+/**
+ * What git ignores that a project makes again, which a worktree may take away without a question, as the owner decided
+ * for the 804 MB of node_modules and build of 2026-12-10: folders by their name, anywhere in it, and files by their
+ * name. Anything else that git ignores, like .env, .context/, a key or a database file, is asked about by its name.
+ */
+const REBUILT = {
+  folders: new Set([
+    ...['node_modules', 'dist', 'build', 'out', '.next', '.nuxt', '.turbo', '.cache', 'coverage', 'target'],
+    ...['__pycache__', '.venv', 'venv', '.pytest_cache', '.gradle', 'Pods', 'DerivedData'],
+  ]),
+  files: /^(.+\.log|\.DS_Store)$/,
+}
 
 /** How long Vecdo waits for git at most, before it asks without knowing. */
 const WAIT_MS = 15_000
@@ -69,30 +83,45 @@ export async function worktreeRemoval(
   // Without --force git deletes no worktree with changes that are not committed: it keeps it and says why.
   if (facts.changed > 0 && !removal.force && !always) return null
   const [size] = await measure([found.path]).catch(() => [{ bytes: null }])
+  const output = facts.ignored.filter(rebuilt)
+  const other = facts.ignored.filter((entry) => !rebuilt(entry))
   const folder = `${shown}${size?.bytes == null ? '' : ` (${bytesInWords(size.bytes)})`}`
   const lost = [
     // Without --force git keeps a worktree with changes or submodules itself.
     ...(removal.force && facts.changed > 0
       ? [`${count(facts.changed, 'file')} not committed would be lost: ${names(facts.files)}.`]
       : []),
-    ...(facts.ignored.length > 0 ? [`What git ignores in it would be lost: ${names(facts.ignored)}.`] : []),
+    ...(other.length > 0 ? [`What git ignores in it would be lost: ${names(other)}.`] : []),
     ...(removal.force && facts.submodules ? ['What is not committed in its submodules would be lost.'] : []),
     ...(facts.lost > 0 ? [`${count(facts.lost, 'commit')} on no branch would be lost.`] : []),
   ]
   const where = facts.branch ? `stays on the branch ${facts.branch}` : `is on ${facts.ref}`
+  const holds =
+    output.length > 0
+      ? `it holds no file that is not committed, and of what git ignores only what the project makes again: ${names(output)}`
+      : 'it holds no file that is not committed and none that git ignores'
   const mine = temporary(real(found.path)) || own.some((folder) => isInside(real(folder), real(found.path)))
   if (lost.length === 0 && !always && !computer && mine) {
     return {
       ...concern,
-      told: `Deletes the worktree ${folder} without asking: it holds no file that is not committed and none that git ignores, and its commit ${facts.commit} ${where}.`,
+      told: `Deletes the worktree ${folder} without asking: ${holds}, and its commit ${facts.commit} ${where}.`,
     }
   }
   const whose = always ? ' It is a folder of a task or a project of Vecdo.' : ''
   const nothing =
     lost.length === 0 && facts.changed === 0
-      ? ` It holds no file that is not committed and none that git ignores, and its commit ${facts.commit} ${where}.`
+      ? ` ${holds[0]?.toUpperCase()}${holds.slice(1)}, and its commit ${facts.commit} ${where}.`
       : ''
   return asked(`Deletes the folder ${folder}.${lost.length > 0 ? ` ${lost.join(' ')}` : ''}${nothing}${whose}`)
+}
+
+/** Whether what git ignores, as `ls-files --directory` names it, is made again by the project, like node_modules/. */
+function rebuilt(entry: string): boolean {
+  const parts = entry.replaceAll('\\', '/').split('/')
+  const name = parts.at(-1) ?? ''
+  // A folder ends with /, so that the last part is empty: every part before the last is a folder.
+  const folders = parts.slice(0, -1)
+  return folders.some((part) => REBUILT.folders.has(part)) || (name !== '' && REBUILT.files.test(name))
 }
 
 /** Whether a folder is in a temporary folder of the computer, like /tmp, with the case of Windows. */

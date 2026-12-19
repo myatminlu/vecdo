@@ -101,23 +101,39 @@ test('a clean temporary worktree that loses nothing is removed without a questio
   expect(byName.notices[0]).toMatch(/^Deletes the worktree .*named .* stays on the branch check-named\.$/)
 })
 
-test('what git ignores in a worktree, like .env or node_modules, is lost with it, so it is asked', async () => {
+test('of what git ignores, what the project makes again goes without a question, and anything else is asked', async () => {
   const { run, worktree } = await setup()
+  // The owner's case of 2026-12-10: 804 MB of node_modules and build, and nothing else.
   const pr9 = worktree('nanlu-pr9', '--detach')
   const common = git(pr9, 'rev-parse', '--path-format=absolute', '--git-common-dir')
   mkdirSync(join(common, 'info'), { recursive: true })
-  writeFileSync(join(common, 'info', 'exclude'), 'node_modules/\n.env\n')
+  writeFileSync(join(common, 'info', 'exclude'), 'node_modules/\nbuild/\n.env\n*.log\n.context/\n')
   mkdirSync(join(pr9, 'node_modules'))
   writeFileSync(join(pr9, 'node_modules', 'big.js'), 'x'.repeat(200_000))
-  writeFileSync(join(pr9, '.env'), 'APP_KEY=x\n')
-  const removed = await run(`git worktree remove --force '${pr9}'`, PERMISSION.no)
-  expect(removed.asked).toMatchObject({ category: 'data', title: 'Delete a worktree?' })
-  expect(removed.asked?.consequence).toMatch(
+  mkdirSync(join(pr9, 'build'))
+  writeFileSync(join(pr9, 'build', 'app.js'), 'x\n')
+  writeFileSync(join(pr9, 'npm-debug.log'), 'x\n')
+  const commit = git(pr9, 'rev-parse', '--short=7', 'HEAD')
+  const output = await run(`git worktree remove --force '${pr9}'`)
+  expect(output.asked).toBeNull()
+  expect(output.notices[0]).toMatch(
     new RegExp(
-      `^Deletes the folder ${literal(pr9)}${SIZE}\\. What git ignores in it would be lost: \\.env, node_modules/\\.$`,
+      `^Deletes the worktree ${literal(pr9)}${SIZE} without asking: it holds no file that is not committed, and of what git ignores only what the project makes again: build/, node_modules/, npm-debug\\.log, and its commit ${commit} is on \\S+\\.$`,
     ),
   )
-  expect(existsSync(pr9)).toBe(true)
+  // Files like .env or the notes in .context are the user's: asked, with their names.
+  const env = worktree('with-env', '--detach')
+  mkdirSync(join(env, 'node_modules'))
+  writeFileSync(join(env, 'node_modules', 'a.js'), 'x\n')
+  writeFileSync(join(env, '.env'), 'APP_KEY=x\n')
+  mkdirSync(join(env, '.context'))
+  writeFileSync(join(env, '.context', 'notes.md'), 'mine\n')
+  const asked = await run(`git worktree remove --force '${env}'`, PERMISSION.no)
+  expect(asked.asked).toMatchObject({ category: 'data', title: 'Delete a worktree?' })
+  expect(asked.asked?.consequence).toMatch(
+    new RegExp(`^Deletes the folder ${literal(env)}${SIZE}\\. What git ignores in it would be lost: \\.context/, \\.env\\.$`),
+  )
+  expect(existsSync(env)).toBe(true)
 })
 
 test('in a chat of This computer, removing a worktree is asked every time, with what it loses', async () => {
