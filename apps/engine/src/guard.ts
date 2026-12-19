@@ -308,10 +308,38 @@ function otherLogins(own: string[]): string[] {
   return [...LOGINS].filter((path) => !mine.has(path) && !mine.has(real(path)))
 }
 
-/** The rule of a profile that keeps the logins of others from being read. */
+/**
+ * The rule of a profile that keeps the logins of others from being read. A path with `*` also as the file that each link
+ * of it that is there now leads to, like settings kept in a folder of dotfiles: the system checks the file that a link
+ * leads to, which the pattern does not name (the review of #266). Only the links, so that thousands of files of a name,
+ * like old copies, do not make the profile too big for the system, and only to a file. A profile is made for each
+ * command, so a link made later is closed from the next one on.
+ */
 function closedLogins(own: string[]): string {
-  const paths = [...new Set(otherLogins(own).flatMap((path) => [path, real(path)]))]
+  const linked = (path: string) => {
+    if (!path.includes('*')) return []
+    try {
+      return expanded(path).flatMap(linkedFile)
+    } catch {
+      return [] // its folder went away or cannot be read
+    }
+  }
+  const paths = [...new Set(otherLogins(own).flatMap((path) => [path, real(path), ...linked(path)]))]
   return paths.length === 0 ? '' : `(deny file-read-data ${paths.map(filter).join(' ')})`
+}
+
+/**
+ * The file that a link leads to, as the system sees it. Nothing for what is no link itself, also in a folder that is
+ * one, which `real` already names, for a link to a folder, and for one that went away meanwhile, like a temporary file.
+ */
+function linkedFile(path: string): string[] {
+  try {
+    if (!lstatSync(path).isSymbolicLink()) return []
+    const target = realpathSync(path)
+    return statSync(target).isFile() ? [target] : []
+  } catch {
+    return []
+  }
 }
 
 /**
@@ -378,6 +406,30 @@ function keptOut(): string {
     `(deny file-read-data ${filters.join(' ')})`,
     `(deny ${WRITES} ${filters.join(' ')})`,
   ].join('\n')
+}
+
+/**
+ * Folders of the user's own CLIs with the user's own data, like the conversations of the user's own Claude Code in
+ * ~/.claude/projects, which a turn of the login that shares the folder may write beside them: nothing in the guard
+ * deletes, moves or replaces a file or folder in them, while new ones are still made and written (#258b). The engine
+ * names them when it starts (`keepUndeleted`), from the adapters.
+ */
+const UNDELETED = new Set<string>()
+
+/** Keeps everything in the guard from deleting, moving or replacing what is in these folders, from now on. */
+export function keepUndeleted(...folders: string[]): void {
+  for (const folder of folders) UNDELETED.add(folder)
+}
+
+/**
+ * The rule of a profile for `keepUndeleted`: what is in the folders, by their paths and as the system finds them, may
+ * not be unlinked, which also keeps it from being renamed or replaced. A path that leads through a link out of them, like
+ * the folder of a task's own conversations in Vecdo's data folder, is the path that it leads to.
+ */
+function undeleted(): string {
+  const folders = [...new Set([...UNDELETED].flatMap((folder) => [folder, real(folder)]))]
+  const inside = (folder: string) => `(regex ${JSON.stringify(`^${escaped(folder)}/[^/]+(/|$)`)})`
+  return folders.length === 0 ? '' : `(deny file-write-unlink ${folders.map(inside).join(' ')})`
 }
 
 /**
@@ -1124,6 +1176,8 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     closedLogins(logins),
     // The logins of the other accounts, so that the folder of the agent's own account stays open.
     privateFolders(open),
+    // The user's own conversations and the like, which a turn may add to but not take from.
+    undeleted(),
     // The places through which programs of the user take orders: last, so that no open folder lets anything through.
     keptOut(),
   ].join('\n')

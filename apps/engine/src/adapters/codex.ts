@@ -35,6 +35,7 @@ import { execFile } from '../processes.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
 import { skillsOf } from '../skills.ts'
+import { kindOf, kindOfStatus } from './failures.ts'
 import { onlyReads, textsOf } from './servers.ts'
 import { skillOfFile, skillRoots } from './skill-use.ts'
 import { TextBlocks } from './text.ts'
@@ -77,6 +78,7 @@ const OWN_THREADS = ['cli', 'vscode', 'exec', 'appServer', 'unknown']
 const TOOL_TIMEOUT_SECONDS = 24 * 60 * 60
 
 export class CodexAdapter implements AgentAdapter {
+  readonly reaches = 'chatgpt.com'
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
@@ -850,14 +852,34 @@ export function codexParser(cwd: string, skillFolders: string[] = []): (message:
   }
 }
 
-function failureReason(error: Json): Extract<AgentEvent, { type: 'turn.failed' }>['reason'] {
+/** The kinds of errors that Codex names (`codexErrorInfo`, 0.177.4), by whether trying again can help. */
+const CODEX_FAILURES: Record<string, Extract<AgentEvent, { type: 'turn.failed' }>['reason']> = {
+  usageLimitExceeded: 'limit',
+  modelNotFound: 'model_unavailable',
+  unauthorized: 'auth',
+  // Trying again cannot fix these.
+  contextWindowExceeded: 'invalid',
+  badRequest: 'invalid',
+  cyberPolicy: 'invalid',
+  // The provider had an error of its own, which passes.
+  internalServerError: 'overloaded',
+  serverOverloaded: 'overloaded',
+  // No connection, or a stream that was cut: Codex gave up after its own tries.
+  httpConnectionFailed: 'network',
+  responseStreamConnectionFailed: 'network',
+  responseStreamDisconnected: 'network',
+  responseTooManyFailedAttempts: 'network',
+}
+
+export function failureReason(error: Json): Extract<AgentEvent, { type: 'turn.failed' }>['reason'] {
   const info = error?.codexErrorInfo
-  if (info === 'usageLimitExceeded') return 'limit'
-  if (info === 'modelNotFound') return 'model_unavailable'
-  if (info === 'unauthorized') return 'auth'
   // Connection problems come as an object, like { httpConnectionFailed: { httpStatusCode: 401 } }.
-  const details = info && typeof info === 'object' ? Object.values<Json>(info)[0] : null
-  return details?.httpStatusCode === 401 ? 'auth' : 'other'
+  const [name, details] = info && typeof info === 'object' ? (Object.entries<Json>(info)[0] ?? []) : [info, null]
+  // The status says more than the name: a connection that "failed" with 429 is a short limit, with 503 an overload.
+  const byStatus = kindOfStatus(details?.httpStatusCode)
+  if (byStatus) return byStatus
+  if (typeof name === 'string' && CODEX_FAILURES[name]) return CODEX_FAILURES[name]
+  return (typeof error?.message === 'string' && kindOf(error.message)) || 'other'
 }
 
 /**
@@ -900,8 +922,20 @@ function codexHome(account: Pick<Account, 'home'>): string {
   return account.home ?? join(homedir(), '.codex')
 }
 
-/** The files of the first login of Codex, in its own folder: its tokens, and those of MCP servers when not in a keyring. */
-const defaultLogins = () => ['auth.json', '.credentials.json'].map((name) => join(homedir(), '.codex', name))
+/**
+ * The files of the first login of Codex, in its own folder: its tokens, and those of MCP servers when not in a keyring,
+ * its settings with their copies, which hold the tokens and headers of the user's MCP servers, the variables that it
+ * sets for itself (`.env`), and the state of its app, which holds tokens too (#258b).
+ */
+const defaultLogins = () =>
+  [
+    'auth.json',
+    '.credentials.json',
+    'config.toml*',
+    '.env',
+    '.codex-global-state.json*',
+    '..codex-global-state.json*',
+  ].map((name) => join(homedir(), '.codex', name))
 
 /**
  * What would make Codex start programs or follow instructions later, outside the guard: its settings with their

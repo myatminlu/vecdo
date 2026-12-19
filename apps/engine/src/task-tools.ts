@@ -696,6 +696,9 @@ export class TaskTools {
 
   async #message(caller: Caller, { workspace, chat }: Task, said: string, artifacts: string[] = []): Promise<string> {
     if (!said) throw new Refused('Say what to tell the task.')
+    // Nothing wakes a task that the user paused, but the user.
+    if (chat.status === 'paused')
+      throw new Refused(`The user paused the task "${workspace.name}". It goes on when they resume it, so tell them.`)
     const message = said + this.#handed(caller, artifacts)
     const turn = chat.lastTurn
     const own = this.#store.findTurn(caller.turn.id) ?? caller.turn

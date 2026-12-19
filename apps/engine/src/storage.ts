@@ -229,7 +229,7 @@ export class StorageOfData {
     ])
     const own = chats.filter(({ workspaceId }) => workspaceId === workspace.id)
     const leads = live.filter(({ leadChatId }) => own.some(({ id }) => id === leadChatId)).length
-    const cutOff = own.some(({ status }) => status === 'failed' || status === 'interrupted')
+    const cutOff = own.some(({ status }) => status === 'failed' || status === 'interrupted' || status === 'paused')
     const usedAt = Math.max(lastUse(workspace, chats), this.#madeAt(workspace))
     const { read = false, ...found } = left ?? { changed: false, commits: 0, files: 0, onlyHere: [] }
     const nothingLeft = read && found.commits === 0 && found.files === 0 && found.onlyHere.length === 0

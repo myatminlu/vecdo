@@ -1,0 +1,118 @@
+/* The row above "finished tasks": what works, with Select and Pause all, or what is paused, with Resume all. */
+.row {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 4px 0 10px;
+}
+
+.words {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paused {
+  color: var(--status-waiting);
+}
+
+/* The buttons of the row, smaller than those of a page. */
+.action {
+  composes: meta main from "../type.module.css";
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.action:disabled {
+  opacity: 0.4;
+}
+
+.action:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}
+
+.action:hover:enabled {
+  background: var(--bg-hover);
+}
+
+/* Two classes, so that they count more than what the sidebar says about every button of its. */
+.action.secondary,
+.action.secondary:hover:enabled {
+  background: var(--bg-control);
+}
+
+.action.primary,
+.action.primary:hover:enabled {
+  background: var(--action-fill);
+  color: var(--action-text);
+}
+
+/* The check box of a task while tasks are selected, where its mark is otherwise: the same 12 square. */
+.check {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--line-focus);
+  border-radius: 3px;
+}
+
+.checked {
+  border-color: var(--text-main);
+  background: var(--text-main);
+}
+
+.checked::after {
+  content: "";
+  width: 6px;
+  height: 3px;
+  margin-top: -1px;
+  border-left: 1.5px solid var(--bg-window);
+  border-bottom: 1.5px solid var(--bg-window);
+  transform: rotate(-45deg);
+}
+
+/* A task that does not work cannot be paused. */
+.noCheck {
+  opacity: 0.35;
+}
+
+/* The banner at the top of the window while tasks are paused. */
+.banner {
+  composes: meta from "../type.module.css";
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--line-waiting);
+  background: color-mix(in srgb, var(--status-waiting) 9%, var(--bg-panel));
+}
+
+.bannerStrong {
+  font-weight: 600;
+  color: var(--status-waiting);
+}
+
+.bannerRest {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--text-soft);
+}
+
+.jobs {
+  margin: 8px 0 0;
+  padding: 0 0 0 18px;
+  overflow-wrap: anywhere;
+}
