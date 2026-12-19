@@ -9,6 +9,7 @@ import {
   type Attachment,
   type Automation,
   type AutomationRun,
+  type Backup,
   type Change,
   type Chat,
   type ChatEvent,
@@ -29,6 +30,7 @@ import {
   isPaused,
   type LimitCheck,
   type LimitWindow,
+  type NetworkHost,
   type News,
   type Params,
   type Pause,
@@ -85,10 +87,12 @@ import {
   events,
   followUps,
   ideas,
+  keptBackups,
   keyAllowances,
   limitChecks,
   mcpServers,
   nativeSessions,
+  networkHosts,
   preferences,
   projects,
   settings,
@@ -127,7 +131,7 @@ type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
 
 /** Agents ask before they push, merge, deploy or publish, until the user turns it off. */
 /** Its own branch can be deleted and a pull request closed, so they are not asked at first. */
-export const ASK_BEFORE = { push: true, publish: true, branch: false }
+export const ASK_BEFORE = { push: true, publish: true, branch: false, backedUp: false }
 
 /** The key of the servers that the user removed, beside the settings, which `Settings` leaves out. */
 const REMOVED_MCP = 'removedMcpServers'
@@ -311,7 +315,13 @@ export class Store {
         throw new RequestError('not_found', `There is no program at ${path}`)
       }
     }
-    const merged = decider ? { ...changes, decider: { ...this.getSettings().decider, ...decider } } : changes
+    const set = this.getSettings()
+    const merged = {
+      ...changes,
+      ...(decider ? { decider: { ...set.decider, ...decider } } : {}),
+      // A client that does not know a question of "When to ask" leaves it as the user set it.
+      ...(changes.askBefore ? { askBefore: { ...set.askBefore, ...changes.askBefore } } : {}),
+    }
     for (const [key, value] of Object.entries(merged)) {
       if (value === undefined) continue
       // Gone is the same as the default.
@@ -959,6 +969,44 @@ export class Store {
     return workspace
   }
 
+  /** Adds what the programs of a task did with hosts since the last time (network.ts). */
+  addNetwork(workspaceId: string, reached: (Omit<NetworkHost, 'firstAt' | 'lastAt'> & { at: number })[]): void {
+    const there = this.#db.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, workspaceId)).get()
+    if (reached.length === 0 || !there) return
+    this.#db.transaction((tx) => {
+      for (const { host, port, connections, sent, received, refused, at } of reached) {
+        tx.insert(networkHosts)
+          .values({ workspaceId, host, port, firstAt: at, lastAt: at, connections, sent, received, refused })
+          .onConflictDoUpdate({
+            target: [networkHosts.workspaceId, networkHosts.host, networkHosts.port],
+            set: {
+              lastAt: at,
+              connections: sql`${networkHosts.connections} + ${connections}`,
+              sent: sql`${networkHosts.sent} + ${sent}`,
+              received: sql`${networkHosts.received} + ${received}`,
+              refused: sql`${networkHosts.refused} + ${refused}`,
+            },
+          })
+          .run()
+      }
+    })
+  }
+
+  /** The hosts that the programs of a task reached, the last one first. */
+  listNetwork(workspaceId: string): NetworkHost[] {
+    this.getWorkspace(workspaceId)
+    return this.#db
+      .select({
+        ...{ host: networkHosts.host, port: networkHosts.port, firstAt: networkHosts.firstAt },
+        ...{ lastAt: networkHosts.lastAt, connections: networkHosts.connections, sent: networkHosts.sent },
+        ...{ received: networkHosts.received, refused: networkHosts.refused },
+      })
+      .from(networkHosts)
+      .where(eq(networkHosts.workspaceId, workspaceId))
+      .orderBy(desc(networkHosts.lastAt))
+      .all()
+  }
+
   /**
    * Deletes a task with its chats: what they said goes, the rows of their turns stay for what they cost, without their
    * words.
@@ -969,6 +1017,7 @@ export class Store {
     this.#db.transaction((tx) => {
       tx.update(workspaces).set({ deletedAt: Date.now() }).where(eq(workspaces.id, id)).run()
       tx.delete(events).where(inArray(events.chatId, ofTask)).run()
+      tx.delete(networkHosts).where(eq(networkHosts.workspaceId, id)).run()
       // Nobody is told any more what waited for its chats.
       tx.delete(wakes).where(inArray(wakes.chatId, ofTask)).run()
       tx.update(turns).set({ text: '', result: null }).where(inArray(turns.chatId, ofTask)).run()
@@ -1354,13 +1403,13 @@ export class Store {
   addDecision(
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
     decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'> &
-      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'consequence'>>,
+      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence'>>,
   ): void {
     // At a limit, another account may have gone on with the turn.
     const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
     const { about = null, trash = null, also = [], consequence = null } = decision
     const row = {
-      ...{ ...decision, about, trash, also, consequence },
+      ...{ ...decision, about, trash, also, consequence, backup: decision.backup ?? null },
       ...{ chatId: turn.chatId, turnId: turn.id, accountId, status: 'waiting' as const },
     }
     this.#db
@@ -1988,6 +2037,35 @@ export class Store {
       .all()
   }
 
+  /** What the engine kept before commands took it away and proved, the newest first. Never one that is still made. */
+  listBackups(): Backup[] {
+    return this.keptRows()
+      .filter(({ status }) => status !== 'making')
+      .map(backupOf)
+  }
+
+  /** Every row of the backups, also one that is still made, with what only the engine reads, the newest first. */
+  keptRows(): KeptRow[] {
+    return this.#db.select().from(keptBackups).orderBy(desc(keptBackups.createdAt)).all()
+  }
+
+  findKept(id: string): KeptRow | undefined {
+    return this.#db.select().from(keptBackups).where(eq(keptBackups.id, id)).get()
+  }
+
+  /** Writes a backup down, or how it is now. Clients hear of it once it is proven. */
+  saveKept(row: KeptRow): Backup {
+    this.#db.insert(keptBackups).values(row).onConflictDoUpdate({ target: keptBackups.id, set: row }).run()
+    const backup = backupOf(row)
+    if (row.status !== 'making') this.#changed({ kind: 'backup', backup })
+    return backup
+  }
+
+  dropKept(id: string): void {
+    const { changes } = this.#db.delete(keptBackups).where(eq(keptBackups.id, id)).run()
+    if (changes > 0) this.#changed({ kind: 'removed', what: 'backup', id })
+  }
+
   /**
    * Stores something that a chat is to be told, before anything is sent. The same `id` is stored once. `again`: one that
    * was dropped waits again, like a task that Vecdo was going to go on with and then could not. Whether it waits now.
@@ -2295,4 +2373,12 @@ export function withKnownLimits(
   // What older engines have kept has no time of its own: the one of its check. Without limits it said nothing.
   const at = before.limitsAt === undefined && before.limits.length > 0 ? checkedAt : before.limitsAt
   return { ...info, limits: before.limits, limitsAt: at ?? null }
+}
+
+/** A backup as the engine keeps it, with what exactly it holds (`items`). */
+export type KeptRow = typeof keptBackups.$inferSelect
+
+/** A backup as clients see it: one that is proven. */
+export function backupOf({ items: _, decisionId: __, status, ...row }: KeptRow): Backup {
+  return { ...row, status: status === 'undone' ? 'undone' : 'kept' }
 }

@@ -54,6 +54,8 @@ export const TASK_TOOLS = {
     'Shows the user a page in the chat, which opens beside it, when something is easier to see than to read: a plan, a comparison, a diagram, a report, a design or a mock-up of a screen. Give a whole HTML page with its CSS and JavaScript inside it, which is shown in a frame that reaches nothing outside of it, or Markdown. It is kept in the notes of the project, where every agent of the project can read it later; the same name again replaces it. It is also how context goes to another agent: show it, then name it in new_task, new_tasks or message_task.',
   run_outside_guard:
     'Runs a shell command outside the data guard of Vecdo, as the user, in the folder of this task, and gives its output and exit code. Only for what the guard blocks, like changing a file outside the task, a sandbox inside the sandbox, ps, a simulator, brew, the keychain, or Docker and other container engines: never to get around a refusal of the user. Say why it is needed, in the language and the way that the user wants to be talked to. The user decides: once, or Full access for the whole project. It runs at most 10 minutes; for a server that stays running, start it in the background and say so.',
+  forward:
+    'Gives a port on 127.0.0.1 that leads to a host and port elsewhere, for a program in the data guard that takes no proxy, like the client of a database on another computer: connect the program to that port, and Vecdo connects it on. Never to this computer itself, whose servers the guard reaches directly. It asks nothing.',
   move_to_trash:
     'Moves files and folders of this computer to the Trash, from where the user can put them back: give their whole paths and why they can go. Vecdo measures each and asks the user with the list and the sizes, every time. Use it instead of rm or trash for what is outside your own folder, after the user chose what goes. It refuses the system, the folders of the user as a whole, like Documents, logins and keys, and the data and projects of Vecdo.',
   show_file:
@@ -117,7 +119,9 @@ Your MCP tools come from Vecdo, through ${HUB}, the same for every agent and acc
 
 Reading needs no permission, also outside your folders: files anywhere on this computer and, with commands that only read, on servers over ssh, git and its remotes, what cloud and other command line tools show, and databases here and elsewhere with queries that only read. Only passwords, keys and tokens stay closed: never read, print or copy them, like the keychain, the keys in ~/.ssh, the credentials of cloud tools and CLIs, the tokens in ~/.netrc or ~/.config, or the logins of agents and browsers. Let the tools that hold them use them, like git, gh, npm or aws, and when the work needs a key that the project does not have, ask the user. In the data guard the files of Vecdo itself, like engine.json and its database, cannot be read either.
 
-The user is asked automatically before a command pushes, publishes, deploys, deletes data, changes a database that may be elsewhere or deletes git history. Before a command that is asked, and before every question of yours, find out the facts with commands that only read, and put them into the question, or into the description of the command, in the language and the way that the user wants to be talked to: what exactly, where, how big or how many rows, whether it can be undone and how to make it again. Then the user decides at a glance. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.`
+The user is asked automatically before a command pushes, publishes, deploys, deletes data, changes a database that may be elsewhere or deletes git history. Before a command that is asked, and before every question of yours, find out the facts with commands that only read, and put them into the question, or into the description of the command, in the language and the way that the user wants to be talked to: what exactly, where, how big or how many rows, whether it can be undone and how to make it again. Then the user decides at a glance. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.
+
+Before a command takes files or git history away, Vecdo itself keeps what goes, when it can tell from the command exactly what that is, and the user can undo it for 7 days. So run such a command alone in its line, at most after cd, with the paths, the branches and the remote written out, without variables, patterns or aliases. A git command of which Vecdo kept everything first may then go on without a question: deleting or moving a branch that is not the main or a release branch, dropping stashed changes, removing a worktree that you made in your own folder or in a temporary one, pushing the branch that Vecdo made for this task with force, and deleting a branch on the server whose pull request is merged or closed. Only the user puts back or removes what Vecdo kept: you cannot, and you cannot read it.`
 
 /**
  * A database provably on this computer, as the owner decided on 2026-12-10, for the agents of a project: not for a chat of
@@ -250,6 +254,25 @@ const OTHER_APPS =
     : ''
 
 /**
+ * What the data guard of a Mac keeps from being made outside the agent's folders, and what to do (L1, `unmade` of
+ * guard.ts): what git, a CLI or the user's shell would run or follow there later, outside the guard.
+ */
+const UNMADE =
+  process.platform === 'darwin'
+    ? " Outside your folders it also cannot make a file directly in the home folder, anything new in the user's own folders of the projects of Vecdo, or what git, a CLI or the user's shell would follow or run there later: a .git or HEAD, .husky, .githooks, .claude, .codex, .agents, .gemini, CLAUDE.md, AGENTS.md, GEMINI.md, .mcp.json, or a file that the user's startup files name and that is not there. Make such a file in your own folder; only when the user asked for it in that place, run that command with run_outside_guard and say why."
+    : ''
+
+/**
+ * How programs reach the network in the data guard of Windows, which has none of its own: through the proxy of Vecdo,
+ * which most of them take from HTTPS_PROXY, and ssh, also for git, through the ssh of the guard (network.ts). One that
+ * takes no proxy finds no host, as if the computer were offline.
+ */
+const NETWORK =
+  process.platform === 'win32'
+    ? ` Programs in it reach the network only through the proxy of Vecdo in HTTPS_PROXY, which most tools take by themselves, like git, curl, npm, pip, cargo, Node.js and PowerShell 7; ssh, also for git, goes through it too. A tool that takes no proxy finds no host there, with words like "Could not resolve host", "No such host is known" or "getaddrinfo ENOTFOUND": the computer is not offline. Where curl says "CRYPT_E_REVOCATION_OFFLINE", add --ssl-revoke-best-effort. Then give a tool the proxy, like Invoke-WebRequest -Proxy $env:HTTPS_PROXY in Windows PowerShell, or for a client of a database on another computer use forward of ${HUB}, which gives it a port on 127.0.0.1; only when neither works, run it with run_outside_guard and say why.`
+    : ''
+
+/**
  * What git does in the data guard of Windows when it needs its shell, for a hook, a filter or an alias: a Git for Windows
  * before 2.98 cannot start it in a container of Windows, and says so in words that do not name the guard. Tried in the
  * guard (#242): 2.56.1 never started its shell, and 2.98.0-rc1 started it each time, also for a commit with a hook.
@@ -262,7 +285,7 @@ export const GIT_SHELL_IN_WINDOWS_GUARD =
  * never weakens tests to get around it, as the owner decided on 2026-12-09.
  */
 const GUARD_NOTE = `# The data guard
-Vecdo runs you in a data guard: you cannot change or delete files outside this task and its folders, start a sandbox inside it, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it, and never skip or weaken a test to get past it: run the command with run_outside_guard of ${HUB}, with why it is needed. The user decides, and may give the project Full access, after which you work without the guard.${
+Vecdo runs you in a data guard: you cannot change or delete files outside this task and its folders, start a sandbox inside it, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS}${UNMADE}${NETWORK} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it, and never skip or weaken a test to get past it: run the command with run_outside_guard of ${HUB}, with why it is needed. The user decides, and may give the project Full access, after which you work without the guard.${
   process.platform === 'win32'
     ? ` On Windows the guard is a container of Windows: Git Bash does not run in it, so use PowerShell, and where Remove-Item, del or Rename-Item are denied in the folders of the task, [System.IO.File]::Delete, [System.IO.Directory]::Delete and [System.IO.File]::Move do the same.${GIT_SHELL_IN_WINDOWS_GUARD}`
     : ''
@@ -270,11 +293,11 @@ Vecdo runs you in a data guard: you cannot change or delete files outside this t
 
 /** The data guard in a chat of This computer, where everything outside the agent's folder is the user's. */
 const COMPUTER_GUARD = `# The data guard
-Vecdo runs you in a data guard: you can read the files of this computer and make new ones, but you cannot change or delete existing files outside your own folder, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it: run the command with run_outside_guard of ${HUB}, with why it is needed, and when it deletes something, what and how big. The user decides, and may give This computer Full access.`
+Vecdo runs you in a data guard: you can read the files of this computer and make new ones, but you cannot change or delete existing files outside your own folder, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS}${UNMADE}${NETWORK} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it: run the command with run_outside_guard of ${HUB}, with why it is needed, and when it deletes something, what and how big. The user decides, and may give This computer Full access.`
 
 /** The same for This computer with Full access. */
 const COMPUTER_FULL_ACCESS = `# Full access
-The user gave This computer Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Change only what the user asked for, and say what you changed. Vecdo still asks the user before you delete something, rewrite the history of git, spend money or show a password, a key or a token.`
+The user gave This computer Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Change only what the user asked for, and say what you changed. Vecdo still asks the user before you delete something, rewrite history of git that it could not keep first, spend money or show a password, a key or a token.`
 
 /**
  * This computer, as the owner asked on 2026-12-10: a chat about no project, about anything and about this computer
@@ -294,7 +317,7 @@ What the next chat should know about this computer, like what takes space or wha
 
 /** The same for an agent of a project with Full access, which works without the guard. */
 const FULL_ACCESS_NOTE = `# Full access
-The user gave this project Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Nothing stops you from changing files outside this task, so stay inside it unless the work needs more, and say what you changed outside it. Vecdo still asks the user before you delete data, also any file or folder outside this task, rewrite the history of git, spend money or show a password, a key or a token.`
+The user gave this project Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Nothing stops you from changing files outside this task, so stay inside it unless the work needs more, and say what you changed outside it. Vecdo still asks the user before you delete data, also any file or folder outside this task, rewrite history of git that it could not keep first, spend money or show a password, a key or a token.`
 
 /**
  * How every final answer ends, so that the user always knows where the task stands: what is done, what still runs,

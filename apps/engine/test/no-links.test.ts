@@ -24,7 +24,7 @@ import {
 } from 'node:fs'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { guardFor } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -172,19 +172,30 @@ withLinks(
       rmSync(join(here.taskNotes, name), { force: true })
       symlinkSync(target, join(here.taskNotes, name))
     }
+    // The notes of a turn are written after its end is told, with git asked for its commits and for what changed, which
+    // takes a moment on a busy computer. progress.md is the last of them: only once it says that the turn finished
+    // have all of them been written, and only then does it count where to.
+    const written = async (text: string) => {
+      const finished = (wrote: string) => new RegExp(`^## .*, finished\\n\\n?${wrote} ${text}$`, 'm')
+      await vi.waitFor(
+        () => expect(readFileSync(join(here.taskNotes, 'progress.md'), 'utf8')).toMatch(finished('Asked:')),
+        { timeout: 20_000 },
+      )
+      expect(readFileSync(join(here.taskNotes, 'conversation.md'), 'utf8')).toMatch(finished('\\*\\*User:\\*\\*'))
+    }
     await here.say('next')
+    await written('next')
     expect(readFileSync(target, 'utf8')).toBe('ORIGINAL CONTENT OF A FILE OF THE USER\n')
     expect(lstatSync(join(here.taskNotes, 'conversation.md')).isFile()).toBe(true)
-    expect(readFileSync(join(here.taskNotes, 'conversation.md'), 'utf8')).toContain('next')
 
     // The whole folder of the notes as a link to another folder, like ~/Library/LaunchAgents: healed, never written into.
     const elsewhere = temporaryFolder()
     renameSync(here.taskNotes, `${here.taskNotes}-moved`)
     symlinkSync(elsewhere, here.taskNotes)
     await here.say('and again')
+    await written('and again')
     expect(readdirSync(elsewhere)).toEqual([])
     expect(lstatSync(here.taskNotes).isDirectory()).toBe(true)
-    expect(readFileSync(join(here.taskNotes, 'conversation.md'), 'utf8')).toContain('and again')
   },
 )
 

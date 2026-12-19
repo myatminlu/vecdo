@@ -125,7 +125,11 @@ test('starting turns the ticked logins into accounts and the ticked folders into
     { id: claude.id, family: 'claude', label: 'Work', home: null },
   ])
   expect(await client.request('project.list', {})).toMatchObject([{ id: shop.id, git: true }])
-  expect((await client.request('settings.get', {})).askBefore).toEqual({ push: false, publish: true, branch: false })
+  expect((await client.request('settings.get', {})).askBefore).toEqual({
+    ...{ push: false, publish: true, branch: false },
+    // What the first launch does not ask about stays as it is.
+    backedUp: false,
+  })
 })
 
 test('signing in makes an account of the login, which goes away again when it is unticked', async () => {

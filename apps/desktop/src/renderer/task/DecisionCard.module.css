@@ -241,6 +241,12 @@
   margin-top: -4px;
 }
 
+/* Whether Vecdo keeps what goes, said first. */
+.backup {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
 /* The command, folded under what the agent says it does: its first line. */
 .folded {
   composes: ui quiet from "../type.module.css";
