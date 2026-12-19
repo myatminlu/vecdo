@@ -30,9 +30,11 @@ import {
   hostGuard,
   keepClosed,
   keepData,
+  keepKnown,
   keepLogins,
   keepOut,
   keepPrivate,
+  keepUnmade,
   keepUnreadable,
 } from './guard.ts'
 import { Hub } from './hub.ts'
@@ -195,6 +197,9 @@ export async function startEngine(
   // Nor makes or changes what the user's own CLIs would run later, like their settings with hooks, in a turn of any
   // account (H2).
   keepClosed(...Object.values(adapters).flatMap((adapter) => adapter.userSettings?.() ?? []))
+  // Nor, outside its own folders, what a CLI would follow or run later in a folder of the user, like the instructions of
+  // a project (L1).
+  keepUnmade(...Object.values(adapters).flatMap((adapter) => adapter.projectSettings?.() ?? []))
   // Nor reaches what the user's own CLIs take orders through, like the sockets of the sessions of Claude Code (#207b).
   keepOut(...Object.values(adapters).flatMap((adapter) => adapter.userControl?.() ?? []))
   // Nor the secrets that a CLI keeps for the user in a file, like the plugin secrets of Antigravity on Windows.
@@ -233,6 +238,13 @@ export async function startEngine(
   }
   sealPrivate([accountsDir])
   const store = new Store(join(dataDir, 'data.db'))
+  // Nor anything new in the user's own folders of the projects, where no task works (L1).
+  keepKnown(() =>
+    store
+      .listProjects()
+      .filter((project) => !project.computer)
+      .flatMap((project) => [project.path, ...project.repositories]),
+  )
   options.network?.keepWith((workspaceId, reached) => store.addNetwork(workspaceId, reached))
   // What the CLIs left in folders of the engine that no turn has used for days, like the temporary files of Claude Code:
   // only now, as the one engine of this folder, before any turn of it runs.
