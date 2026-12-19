@@ -59,7 +59,17 @@ async function setup({
     woke: null as { say?: string; file?: boolean; limit?: boolean } | null,
     /** What every agent was given, in order. */
     inputs: [] as Pick<TurnInput, 'instructions' | 'text' | 'readOnly' | 'writable'>[],
+    /**
+     * Turns that end together: the agent of each that is given one of these texts answers only when all of them were
+     * given, however long this computer needs to start that many turns.
+     */
+    together: [] as string[],
   }
+  const given = new Set<string>()
+  let allGiven = () => {}
+  const untilAllGiven = new Promise<void>((resolve) => {
+    allGiven = resolve
+  })
   const echo = echoAdapter({ delayMs: 0 })
   const said = (text: string) =>
     (async function* () {
@@ -112,6 +122,18 @@ async function setup({
       if (input.text.endsWith('breaks') && plan.fail) {
         const events = (async function* () {
           yield { type: 'turn.failed' as const, reason: 'other' as const, message: 'The agent ended unexpectedly' }
+        })()
+        return { events, stop() {} }
+      }
+      const one = JUDGES.includes(input.instructions)
+        ? undefined
+        : plan.together.find((text) => input.text.endsWith(text))
+      if (one !== undefined) {
+        given.add(one)
+        if (plan.together.every((text) => given.has(text))) allGiven()
+        const events = (async function* () {
+          await untilAllGiven
+          yield* echo.run(input).events
         })()
         return { events, stop() {} }
       }
@@ -178,10 +200,13 @@ async function setup({
 
 test('five tasks that finish close together wake their lead once, with what Vecdo knows of each', async () => {
   // Five agents at once need a moment on a busy computer: the time in which what finished is gathered is longer here.
-  const { task, say, wakes, woken } = await setup({ delays: { finishedMs: 3000 } })
+  const { task, say, wakes, woken, plan } = await setup({ delays: { finishedMs: 3000 } })
   const lead = await task('Lead')
   await say(lead, 'Split the work')
   const children = await Promise.all(['One', 'Two', 'Three', 'Four', 'Five'].map((name) => task(name, lead.id)))
+  // They finish close together, as the test says, also when starting five turns takes this computer longer than the
+  // time in which what finished is gathered: every agent answers once all five were started.
+  plan.together = children.map((_, n) => `The answer of task ${n + 1}`)
   await Promise.all(children.map((child, n) => say(child, `The answer of task ${n + 1}`)))
   await woken(lead, 1)
   await settled()
@@ -530,13 +555,15 @@ test('what waits for the Decider keeps the time for which finished tasks are gat
   await say(lead, 'Split the work')
   const [asks, breaks] = await Promise.all([task('Asks', lead.id), task('Breaks', lead.id)])
   plan.fail = true
+  // It breaks first: its failure is told soon, while the other still works, however long a turn takes on this computer.
+  await say(breaks as Chat, 'It breaks')
   await say(asks as Chat, 'Done. Shall I go on with the rest?')
   const finishedAt = Date.now()
-  // A failure is told soon, while the Decider still thinks about the other.
-  await say(breaks as Chat, 'It breaks')
-  await woken(lead, 1)
-  expect(wakes(lead)[0]?.tasks.map(({ name }) => name)).toEqual(['Breaks'])
+  // The failure is told alone, and not with what finished, which the Decider still thinks about and which is gathered
+  // for its time: two wake-ups, in this order. Looked at when both happened, because the second can come while a slow
+  // computer still works on the first.
   await woken(lead, 2)
+  expect(wakes(lead)[0]?.tasks.map(({ name }) => name)).toEqual(['Breaks'])
   expect(wakes(lead)[1]?.tasks.map(({ name }) => name)).toEqual(['Asks'])
   const toldAt = lead.events.findLast(({ event }) => event.type === 'turn.started')?.at ?? 0
   expect(toldAt - finishedAt).toBeGreaterThanOrEqual(finishedMs - 100)
