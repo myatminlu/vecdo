@@ -88,6 +88,10 @@ interface Parts {
   separateAccount(params: Params<'account.separate'>): Promise<Account>
   /** Installs a CLI, or git on Windows, with the installer of its maker (install.ts). */
   install(params: Params<'agent.install'>): Promise<Result<'agent.install'>>
+  /** Takes back an update of a CLI that waits for its agents. */
+  cancelUpdate(params: Params<'agent.cancelUpdate'>): Result<'agent.cancelUpdate'>
+  /** The CLIs on this computer, with what an update of each waits for. */
+  agents(params: Params<'agent.list'>): Promise<Result<'agent.list'>>
   /** Ends the engine, after the answer has gone out. */
   quit(): void
   /** What helps to find out why something does not work, as one text without secrets (diagnostics.ts). */
@@ -142,6 +146,11 @@ class Connection implements Viewer {
   readonly #store: Store
   readonly #handlers: Handlers
   readonly #live = new Set<string>()
+  /**
+   * The number of the newest `chat.watch` or `chat.unwatch` of each chat. A watch that still sends old events stops when
+   * another one or an unwatch came meanwhile, so that it neither goes on sending nor turns the chat live again.
+   */
+  readonly #watches = new Map<string, number>()
   #trusted = false
   /** Whether the client wants to hear about every change. */
   #watching = false
@@ -254,7 +263,9 @@ class Connection implements Viewer {
       'workspace.restore': ({ id }) => workspaces.restore(id),
       'workspace.delete': ({ id }) => workspaces.delete(id),
       'storage.get': () => storage.measure(),
-      'storage.finished': ({ projectId, quick }) => storage.finished(projectId, { quick }),
+      'storage.finished': ({ projectId, quick, workspaceIds, sizes }) =>
+        storage.finished(projectId, { quick, workspaceIds, ...(sizes === undefined ? {} : { sizes }) }),
+      'storage.sizes': async ({ workspaceIds }) => ({ sizes: await storage.sizes(workspaceIds) }),
       'storage.clean': async ({ what, workspaceIds }) => ({ freed: await storage.clean(what, workspaceIds) }),
       'usage.get': (params) => store.usage(params),
       'limits.history': ({ accountId }) => store.limitHistory(accountId),
@@ -306,6 +317,12 @@ class Connection implements Viewer {
             text: excerpt(text, searchWords(query)),
           })),
       'chat.watch': (params) => this.#watch(params),
+      'chat.unwatch': ({ chatId }) => {
+        // Also for a chat that is gone: there is nothing to send of it.
+        this.#live.delete(chatId)
+        this.#watches.set(chatId, (this.#watches.get(chatId) ?? 0) + 1)
+        return {}
+      },
       'turn.start': (params) => runner.start(params),
       'attachment.read': ({ id }) => attachments.read(id),
       'folder.describe': ({ path }) => runner.describeFolder(path),
@@ -316,8 +333,9 @@ class Connection implements Viewer {
       'context.write': (params) => context.write(params),
       'context.memoryDays': ({ projectId }) => context.memoryDays(projectId),
       'context.readMemoryDay': ({ projectId, day }) => context.readMemoryDay(projectId, day),
-      'agent.list': (params) => importer.agents(params),
+      'agent.list': (params) => engine.agents(params),
       'agent.install': (params) => engine.install(params),
+      'agent.cancelUpdate': (params) => engine.cancelUpdate(params),
       'git.find': () => findGit(),
       'import.scan': () => importer.scan(),
       'import.chats': ({ projectId }) => importer.chats(projectId),
@@ -474,8 +492,12 @@ class Connection implements Viewer {
   async #watch({ chatId, afterSeq }: Params<'chat.watch'>): Promise<Result<'chat.watch'>> {
     this.#store.getChat(chatId)
     this.#live.delete(chatId)
+    const watch = (this.#watches.get(chatId) ?? 0) + 1
+    this.#watches.set(chatId, watch)
     let seq = afterSeq
     for (;;) {
+      // Unwatched, or watched again, while the last page was sent: that one decides now.
+      if (this.#watches.get(chatId) !== watch) return {}
       const page = this.#store.readEvents(chatId, seq, PAGE)
       const last = page.at(-1)
       if (!last) {

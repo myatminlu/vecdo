@@ -41,8 +41,10 @@ export function MergeCard({ merge, run, onRate }: { merge: DeciderMerge; run: De
         {run?.council && <span className={styles.badge}>Questioned by its council</span>}
       </div>
       <div className={styles.pull}>
-        <span className={styles.pullNumber}>#{merge.number}</span>
-        <span className={styles.pullTitle}>{merge.title}</span>
+        <span className={styles.pullName}>
+          <span className={styles.pullNumber}>#{merge.number}</span>
+          <span className={styles.pullTitle}>{merge.title}</span>
+        </span>
         <span className={styles.pullInto}>
           <Icon src={iconBranch} size={12} />
           {merge.head} → {merge.base}
