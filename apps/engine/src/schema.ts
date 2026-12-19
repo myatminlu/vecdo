@@ -334,6 +334,8 @@ export const decisions = sqliteTable(
     trash: text({ mode: 'json' }).$type<TrashItem[]>(),
     /** What else the same command line does, which the answer allows too, the most severe first. */
     also: text({ mode: 'json' }).$type<Decision['also']>().notNull().default([]),
+    /** Whether Vecdo keeps what the command takes away first, with what or why not, in words. */
+    backup: text({ mode: 'json' }).$type<Decision['backup']>(),
     /** What its answer brings about, in exact words, where those of its category would be wrong. */
     consequence: text(),
   },
@@ -603,6 +605,34 @@ export const preferences = sqliteTable('preference', {
   createdAt: integer('created_at').notNull(),
   changedAt: integer('changed_at').notNull(),
 })
+
+/**
+ * What the engine kept before a command took it away, see `Backups.keep`. `making`: not proven yet, which never counts
+ * and goes when the engine starts again. `items`: what exactly it holds, which only the engine reads.
+ */
+export const keptBackups = sqliteTable(
+  'backup',
+  {
+    id: text().primaryKey(),
+    projectId: text('project_id').notNull(),
+    workspaceId: text('workspace_id'),
+    chatId: text('chat_id'),
+    decisionId: text('decision_id'),
+    kind: text({ enum: ['files', 'branches', 'stash', 'worktree', 'push'] }).notNull(),
+    what: text().notNull(),
+    detail: text().notNull(),
+    command: text().notNull(),
+    where: text().notNull(),
+    bytes: integer().notNull(),
+    status: text({ enum: ['making', 'kept', 'undone'] }).notNull(),
+    items: text({ mode: 'json' }).$type<unknown>().notNull(),
+    undoOf: text('undo_of'),
+    createdAt: integer('created_at').notNull(),
+    expiresAt: integer('expires_at').notNull(),
+    undoneAt: integer('undone_at'),
+  },
+  (t) => [index('backup_decision').on(t.decisionId)],
+)
 
 /** What a row of the wake queue is about: the chat it happened in, its turn, and the question when it is one. */
 export interface WakeAbout {

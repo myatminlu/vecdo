@@ -188,6 +188,34 @@ export class GitHub {
     return JSON.parse(await this.#gh(args))
   }
 
+  /**
+   * How the pull requests of a repository stand that come from its own branch `head`, also those that are merged or
+   * closed: for whether deleting the branch on the server would close one (`Backups`). Not those of a fork, whose
+   * branch of the same name is another one.
+   */
+  async pullRequestsFrom(repo: string, head: string): Promise<('open' | 'merged' | 'closed')[]> {
+    const fields = 'state,headRefName,isCrossRepository'
+    const list = ['pr', 'list', '--repo', repo, '--head', head, '--state', 'all', '--limit', '100', '--json', fields]
+    const found = JSON.parse(await this.#gh(list)) as {
+      state?: string
+      headRefName?: string
+      isCrossRepository?: boolean
+    }[]
+    return found
+      .filter((request) => request.headRefName === head && request.isCrossRepository !== true)
+      .map(({ state }) => (state === 'OPEN' ? 'open' : state === 'MERGED' ? 'merged' : 'closed'))
+  }
+
+  /**
+   * How many open pull requests of a repository would merge into its branch `base`, also those of forks: GitHub closes
+   * them when the branch is deleted, and no Undo opens them again (`Backups`).
+   */
+  async pullRequestsInto(repo: string, base: string): Promise<number> {
+    const list = ['pr', 'list', '--repo', repo, '--base', base, '--state', 'open', '--limit', '100']
+    const found = JSON.parse(await this.#gh([...list, '--json', 'baseRefName'])) as { baseRefName?: string }[]
+    return found.filter((request) => request.baseRefName === base).length
+  }
+
   /** A pull request of a repository on GitHub, by its branch or number, as the merges of the Decider need it. `null` when there is none. */
   async pullRequestOf(repo: string, which: string | number): Promise<PullRequest | null> {
     let data: Record<string, unknown>
