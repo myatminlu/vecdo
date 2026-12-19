@@ -192,6 +192,7 @@ async function setup() {
       claude: new ClaudeAdapter({
         ...{ guard, historyDir: join(folder, 'data/history'), linkDir: join(folder, 'data/links') },
         checkDir: join(folder, 'data/cli'),
+        tmpDir: join(folder, 'data/claude-tmp'),
         command: fake('claude'),
       }),
       codex: new CodexAdapter({ guard, command: fake('codex') }),
