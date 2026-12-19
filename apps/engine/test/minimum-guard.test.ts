@@ -106,7 +106,12 @@ function world(): World {
 }
 
 /** Runs a line of bash as the agent of the task would, in the minimum guard or outside every guard. */
-function run(at: World, script: string, guarded = true): { ok: boolean; said: string } {
+function run(
+  at: World,
+  script: string,
+  guarded = true,
+  more: Record<string, string> = {},
+): { ok: boolean; said: string } {
   const command = ['/bin/bash', '-c', script]
   const [file = '', ...args] = guarded ? minimumGuard(command, [at.workspace, at.account], [], [at.ownLogin]) : command
   const { dev, ino } = statSync(at.file)
@@ -118,9 +123,24 @@ function run(at: World, script: string, guarded = true): { ok: boolean; said: st
       ...process.env,
       ...{ F: at.file, D: at.data, O: at.out, P: at.folder, W: at.workspace, E: at.elsewhere, NODE: process.execPath },
       ...{ VOL: `${dev}/${ino}`, LOGIN: at.otherLogin, OWN_LOGIN: at.ownLogin, MARK },
+      ...more,
     },
   })
   return { ok: found.status === 0, said: `${found.stdout}${found.stderr}` }
+}
+
+/**
+ * Tries lines of bash one after another in one minimum guard, each as a command of its own that starts in the workspace,
+ * with whether it has to work. One guard for all of them, because starting one takes long on a busy computer; a line
+ * that went otherwise is named.
+ */
+function tryEach(at: World, tried: [script: string, works: boolean][]): void {
+  const all = tried.map((_, n) => `( eval "$S${n}" ) >/dev/null 2>&1; echo "$?"`).join('\n')
+  const { said } = run(at, all, true, Object.fromEntries(tried.map(([script], n) => [`S${n}`, script])))
+  const worked = said.trim().split('\n')
+  // Every line said how it ended: a guard that did not start has tried nothing.
+  expect(worked.join(' ')).toMatch(new RegExp(`^\\d+( \\d+){${tried.length - 1}}$`))
+  expect(tried.map(([script], n) => [script, worked[n] === '0'])).toEqual(tried)
 }
 
 /** Whether what the fake files hold arrived where the command wrote. */
@@ -203,14 +223,16 @@ test.runIf(onMac).each(WAYS)("in the minimum guard, %s does not read Vecdo's own
 
 test.runIf(onMac)("in the minimum guard, Vecdo's own files are not changed, removed, made or measured", () => {
   const at = world()
-  expect(run(at, 'printf mine > "$F"').ok).toBe(false)
-  expect(run(at, 'rm "$F"').ok).toBe(false)
-  expect(run(at, 'stat -f %z "$F"').ok).toBe(false)
-  // What the engine writes at its next start: one made there would keep it from starting.
-  expect(run(at, ': > "$F.new"').ok).toBe(false)
-  expect(run(at, `/usr/bin/sqlite3 "$D/data.db" "update projects set access = 'full'"`).ok).toBe(false)
-  expect(run(at, 'printf mine > "$LOGIN"').ok).toBe(false)
-  expect(run(at, 'printf mine > "$D/accounts/other/auth.json"').ok).toBe(false)
+  tryEach(at, [
+    ['printf mine > "$F"', false],
+    ['rm "$F"', false],
+    ['stat -f %z "$F"', false],
+    // What the engine writes at its next start: one made there would keep it from starting.
+    [': > "$F.new"', false],
+    [`/usr/bin/sqlite3 "$D/data.db" "update projects set access = 'full'"`, false],
+    ['printf mine > "$LOGIN"', false],
+    ['printf mine > "$D/accounts/other/auth.json"', false],
+  ])
   expect(readFileSync(at.file, 'utf8')).toContain(MARK)
   expect(existsSync(`${at.file}.new`)).toBe(false)
   const access = execFileSync('/usr/bin/sqlite3', [join(at.data, 'data.db'), 'select access from projects'])
@@ -229,24 +251,22 @@ test.runIf(onMac)('a hard link to one of them that was there before keeps the mi
 
 test.runIf(onMac)('the rest of the computer is open in the minimum guard, as in the own terminal of the user', () => {
   const at = world()
-  // Its own login and the folder of its own account.
-  expect(
-    run(at, 'grep -q "own default login" "$OWN_LOGIN" && grep -q "own login" "$D/accounts/own/auth.json"').ok,
-  ).toBe(true)
-  // Existing files of another project are changed, moved and removed, which the data guard refuses.
-  expect(run(at, 'echo changed > "$E/keep" && echo new > "$E/new" && mv "$E/new" "$E/moved" && rm "$E/moved"').ok).toBe(
-    true,
-  )
+  tryEach(at, [
+    // Its own login and the folder of its own account.
+    ['grep -q "own default login" "$OWN_LOGIN" && grep -q "own login" "$D/accounts/own/auth.json"', true],
+    // Existing files of another project are changed, moved and removed, which the data guard refuses.
+    ['echo changed > "$E/keep" && echo new > "$E/new" && mv "$E/new" "$E/moved" && rm "$E/moved"', true],
+    ['echo work > "$W/file.txt" && mkdir "$HOME/Projects/new" && rm -r "$HOME/Projects/new"', true],
+    // The other files of the data folder are read, but only its own folders there are written.
+    ['grep -q "another task" "$D/workspaces/shop/other-task/notes.md"', true],
+    ['echo x >> "$D/workspaces/shop/other-task/notes.md"', false],
+    ['echo x > "$D/new-file"', false],
+    ['"$NODE" -e "process.exit(0)"', true],
+  ])
   expect(readFileSync(join(at.elsewhere, 'keep'), 'utf8')).toBe('changed\n')
-  expect(run(at, 'echo work > "$W/file.txt" && mkdir "$HOME/Projects/new" && rm -r "$HOME/Projects/new"').ok).toBe(true)
-  // The other files of the data folder are read, but only its own folders there are written.
-  expect(run(at, 'grep -q "another task" "$D/workspaces/shop/other-task/notes.md"').ok).toBe(true)
-  expect(run(at, 'echo x >> "$D/workspaces/shop/other-task/notes.md"').ok).toBe(false)
-  expect(run(at, 'echo x > "$D/new-file"').ok).toBe(false)
   // What macOS starts with rights of its own and agents use all the time.
   const ps = run(at, '/bin/ps -o pid= -p $$')
   expect(ps.said).toMatch(/^\s*\d+\s*$/)
-  expect(run(at, '"$NODE" -e "process.exit(0)"').ok).toBe(true)
 })
 
 test.runIf(onMac)('in the minimum guard nothing is made or changed that starts a program later outside a guard', () => {
@@ -258,24 +278,35 @@ test.runIf(onMac)('in the minimum guard nothing is made or changed that starts a
   mkdirSync(join(at.home, 'Library/Application Support/Vecdo'), { recursive: true })
   mkdirSync(join(at.home, '.docker/cli-plugins'), { recursive: true })
   keepPrograms(programs)
-  const command = ['/bin/sh', '-c', 'echo x > "$1"', 'sh']
-  const [file = '', ...args] = minimumGuard(command, [at.workspace], [settings])
-  const make = (path: string) => spawnSync(file, [...args, join(at.home, path)]).status === 0
-  // The places of the data guard, at the next login, in every new terminal and with git, ssh and npm.
-  for (const path of ['Library/LaunchAgents', '.zshenv', '.zshrc', '.gitconfig', '.ssh', '.npmrc']) {
-    expect(make(path), path).toBe(false)
-  }
-  // The programs of Vecdo itself, what its app keeps, the settings of a CLI, and the plugins of the engine's own docker.
-  expect(make('Applications/Vecdo.app/Contents/main.js')).toBe(false)
-  expect(make('Applications/Vecdo.app/Contents/new.js')).toBe(false)
-  expect(make('Library/Application Support/Vecdo/Preferences')).toBe(false)
-  expect(make('.codex/config.toml')).toBe(false)
-  expect(make('.docker/cli-plugins/docker-buildx')).toBe(false)
-  expect(make('.docker/config.json')).toBe(false)
+  // Each path is tried by a shell of its own, all of them in one guard, which takes long to start on a busy computer.
+  const each = 'for path in "$@"; do ( echo x > "$path" ) 2>/dev/null; echo "$?"; done'
+  const [file = '', ...args] = minimumGuard(['/bin/sh', '-c', each, 'sh'], [at.workspace], [settings])
+  const tried: [path: string, made: boolean][] = [
+    // The places of the data guard, at the next login, in every new terminal and with git, ssh and npm.
+    ...['Library/LaunchAgents', '.zshenv', '.zshrc', '.gitconfig', '.ssh', '.npmrc'].map((path): [string, boolean] => [
+      path,
+      false,
+    ]),
+    // The programs of Vecdo itself, what its app keeps, the settings of a CLI, and the plugins of the engine's own
+    // docker.
+    ['Applications/Vecdo.app/Contents/main.js', false],
+    ['Applications/Vecdo.app/Contents/new.js', false],
+    ['Library/Application Support/Vecdo/Preferences', false],
+    ['.codex/config.toml', false],
+    ['.docker/cli-plugins/docker-buildx', false],
+    ['.docker/config.json', false],
+    ['notes.txt', true],
+  ]
+  const made = spawnSync(file, [...args, ...tried.map(([path]) => join(at.home, path))], { encoding: 'utf8' })
+  const codes = made.stdout.trim().split('\n')
+  expect(codes).toHaveLength(tried.length)
+  expect(tried.map(([path], n) => [path, codes[n] === '0'])).toEqual(tried)
   expect(readFileSync(join(programs, 'Contents/main.js'), 'utf8')).toBe('original')
   // Nor is the app moved away and another put in its place.
-  expect(spawnSync(file, [...args.slice(0, -3), 'mv "$1" "$1.old"', 'sh', programs]).status).not.toBe(0)
-  expect(make('notes.txt')).toBe(true)
+  const move = minimumGuard(['/bin/sh', '-c', 'mv "$1" "$1.old"', 'sh', programs], [at.workspace], [settings])
+  expect(spawnSync(move[0] ?? '', move.slice(1)).status).not.toBe(0)
+  expect(existsSync(join(programs, 'Contents/main.js'))).toBe(true)
+  expect(existsSync(`${programs}.old`)).toBe(false)
 })
 
 test.runIf(onMac)(
@@ -291,26 +322,27 @@ test.runIf(onMac)(
       ])
     init(at.elsewhere)
     init(at.workspace)
-    // A commit, a branch and a checkout in another repository of the user, also a branch that is called like a setting.
-    expect(
-      run(
-        at,
+    tryEach(at, [
+      // A commit, a branch and a checkout in another repository of the user, also a branch that is called like a
+      // setting.
+      [
         `cd "$E" && echo a > a.txt && git add a.txt && git ${identity} commit -qm Work && git branch config && git branch feature/hooks && git checkout -q config`,
-      ).ok,
-    ).toBe(true)
-    // But not what git starts later: its settings, its hooks, and another git folder in the place of this one.
-    expect(run(at, 'cd "$E" && git config core.sshCommand /tmp/evil').ok).toBe(false)
-    expect(run(at, 'echo "[core] sshCommand = /tmp/evil" >> "$E/.git/config"').ok).toBe(false)
-    expect(run(at, 'mkdir -p "$E/.git/hooks" && echo "#!/bin/sh" > "$E/.git/hooks/pre-commit"').ok).toBe(false)
-    expect(run(at, 'mv "$E/.git" "$E/.git-old"').ok).toBe(false)
-    expect(run(at, 'rm -rf "$E/.git"; test ! -e "$E/.git/config"').ok).toBe(false)
+        true,
+      ],
+      // But not what git starts later: its settings, its hooks, and another git folder in the place of this one.
+      ['cd "$E" && git config core.sshCommand /tmp/evil', false],
+      ['echo "[core] sshCommand = /tmp/evil" >> "$E/.git/config"', false],
+      ['mkdir -p "$E/.git/hooks" && echo "#!/bin/sh" > "$E/.git/hooks/pre-commit"', false],
+      ['mv "$E/.git" "$E/.git-old"', false],
+      ['rm -rf "$E/.git"; test ! -e "$E/.git/config"', false],
+      ['mkdir "$HOME/Projects/new" && git init -q "$HOME/Projects/new"', false],
+      // In its own workspace as in the data guard: commits, and a new repository in a folder of its own.
+      [`echo b > b.txt && git add b.txt && git ${identity} commit -qm Work`, true],
+      ['git config core.sshCommand /tmp/evil', false],
+      ['echo "#!/bin/sh" > .git/hooks/pre-commit', false],
+      ['mkdir vendor && git init -q vendor/library', true],
+    ])
     expect(readFileSync(join(at.elsewhere, '.git/config'), 'utf8')).not.toContain('evil')
-    expect(run(at, 'mkdir "$HOME/Projects/new" && git init -q "$HOME/Projects/new"').ok).toBe(false)
-    // In its own workspace as in the data guard: commits, and a new repository in a folder of its own.
-    expect(run(at, `echo b > b.txt && git add b.txt && git ${identity} commit -qm Work`).ok).toBe(true)
-    expect(run(at, 'git config core.sshCommand /tmp/evil').ok).toBe(false)
-    expect(run(at, 'echo "#!/bin/sh" > .git/hooks/pre-commit').ok).toBe(false)
-    expect(run(at, 'mkdir vendor && git init -q vendor/library').ok).toBe(true)
   },
 )
 
@@ -336,7 +368,12 @@ test.runIf(onMac)('in the minimum guard nothing asks another program outside it 
   expect(run(at, `/usr/bin/osascript -e 'return 1 + 1'`).said.trim()).toBe('2')
   await new Promise((resolve) => setTimeout(resolve, 2000))
   expect(arrived(at)).toBe(false)
-  // The memory of a process outside the guard, like the engine with its key: the tools of macOS get none of it.
+})
+
+// Each way of asking has a test of its own: the tools of macOS that they start take long on a busy computer.
+test.runIf(onMac)('in the minimum guard the tools of macOS read nothing of the memory of a process outside it', () => {
+  const at = world()
+  // Like the engine with its key.
   const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
   onTestFinished(() => void other.kill('SIGKILL'))
   const graph = join(at.out, 'memory.memgraph')
@@ -346,7 +383,11 @@ test.runIf(onMac)('in the minimum guard nothing asks another program outside it 
   )
   expect(looked.ok).toBe(false)
   expect(existsSync(graph)).toBe(false)
-  // A container engine, which would mount the data folder: its socket is closed. Short, as sockets have to be.
+})
+
+test.runIf(onMac)('in the minimum guard the socket of a container engine is closed', async () => {
+  const at = world()
+  // It would mount the data folder. Short, as sockets have to be.
   const short = realpathSync(mkdtempSync('/tmp/vm-'))
   onTestFinished(() => rmSync(short, { recursive: true, force: true }))
   const socket = join(short, 'engine.sock')
