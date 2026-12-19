@@ -27,8 +27,25 @@ const BYPASS_ANSWERS = new Set<string>([PERMISSION.everything, 'Allow everything
 
 import type { Store } from './store.ts'
 
-/** Never allowed for good, because they can lose data. */
-const ALWAYS_ASKED = new Set<Decision['category']>(['data', 'history'])
+/**
+ * Never allowed for good, because they can lose data. The skill git-safely tells agents what is asked, and a test holds
+ * its table to this and to `wantsAsked`.
+ */
+export const ALWAYS_ASKED = new Set<Decision['category']>(['data', 'history'])
+
+/**
+ * Whether the user wants to be asked about this, by what Settings › When to ask says. The task's own branch and pull
+ * request only when they turned that on; deleting and spending money always.
+ */
+export function wantsAsked(
+  concern: Pick<Concern, 'category' | 'own'>,
+  askBefore: { push: boolean; publish: boolean; branch: boolean },
+): boolean {
+  if (concern.own) return askBefore.branch
+  if (concern.category === 'push' || concern.category === 'deploy') return askBefore.push
+  if (concern.category === 'publish') return askBefore.publish
+  return true
+}
 /**
  * The most severe first: what cannot be undone, money and keys, then what goes live or public. A command line that does
  * several things is asked once, about the most severe of them, and the question names the others.
@@ -535,11 +552,7 @@ export class Decisions {
 
   /** Whether the user wants to be asked about this. Deleting and spending money are always asked. */
   #asks(concern: Concern): boolean {
-    const { askBefore } = this.#store.getSettings()
-    if (concern.own) return askBefore.branch
-    if (concern.category === 'push' || concern.category === 'deploy') return askBefore.push
-    if (concern.category === 'publish') return askBefore.publish
-    return true
+    return wantsAsked(concern, this.#store.getSettings().askBefore)
   }
 
   /**

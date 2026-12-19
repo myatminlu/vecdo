@@ -254,6 +254,48 @@ test('a merge or a close that also deletes the branch of the pull request is ask
   }
 })
 
+test('the repository that -R names before the verb of gh hides neither the verb nor what it deletes', () => {
+  // The review of #248: with the repository as the second plain word, a merge that deletes the branch was asked like
+  // any change on GitHub, which a setting can turn off.
+  for (const command of [
+    'gh pr -R owner/shop merge 3 -d',
+    'gh pr --repo owner/shop merge 3 --squash --delete-branch',
+    'gh pr --repo=owner/shop merge 3 -sd',
+    'gh pr -Rowner/shop merge 3 --delete-branch',
+  ]) {
+    expect(concernOf(command, '/'), command).toMatchObject({
+      category: 'data',
+      title: 'Merge the pull request and delete its branch?',
+    })
+  }
+  for (const command of ['gh pr -R owner/shop close 3 -d', 'gh pr --repo owner/shop close 3 --delete-branch']) {
+    expect(concernOf(command, '/'), command).toMatchObject({
+      category: 'data',
+      title: 'Close the pull request and delete its branch?',
+    })
+  }
+  // Without it the verb is found as well: a merge is a merge, a release is published, a repository is deleted.
+  for (const command of ['gh pr -R owner/shop merge 3 --squash', 'gh pr --repo owner/shop merge 3']) {
+    expect(concernOf(command, '/'), command).toEqual({
+      ...{ category: 'push', title: 'Merge the pull request?' },
+      rule: 'gh pr merge',
+    })
+  }
+  expect(concernOf('gh pr -R owner/shop merge 3 --admin', '/')?.rule).toBe('gh pr merge --admin')
+  expect(concernOf('gh release -R owner/shop create v2', '/')).toMatchObject({
+    category: 'publish',
+    title: 'Publish a release?',
+  })
+  expect(concernOf('gh pr -R owner/shop close 3', '/')).toMatchObject({
+    category: 'push',
+    title: 'Change something on GitHub?',
+    rule: 'gh pr close',
+  })
+  // A repository named merge is no verb, and one after the verb changes nothing.
+  expect(concernOf('gh pr -R owner/merge comment 3 -b Done', '/')?.rule).toBe('gh pr comment')
+  expect(concernOf('gh pr merge 3 -R owner/shop', '/')?.rule).toBe('gh pr merge')
+})
+
 test('"Always" allows a kind of action, or else exactly this part of the line', () => {
   const rule = (command: string) => concernOf(command, '/')?.rule
   expect(rule('gh pr merge 4 --squash --subject "Four"')).toBe('gh pr merge')
