@@ -55,6 +55,14 @@ async function setup({
     ...{ limit: false, fail: false, decide: null as string | null, decideAfterMs: 0, held: false },
     /** All that the Decider says about the end of a turn. */
     decideSays: null as string | null,
+    /**
+     * What the Decider waits for before it says that, instead of a time, and what the agents of chats wait for before
+     * they answer: the test says when, so that what it looks at between does not depend on how busy the computer is.
+     */
+    decideWhen: null as Promise<void> | null,
+    answerWhen: null as Promise<void> | null,
+    /** How many agents of chats wait for `answerWhen`. */
+    answering: 0,
     /** What the agent of a chat does with the next wake-up, once: else it repeats it. */
     woke: null as { say?: string; file?: boolean; limit?: boolean } | null,
     /** What every agent was given, in order. */
@@ -73,8 +81,9 @@ async function setup({
       if (input.instructions === REVIEW_INSTRUCTIONS) return { events: said('VERDICT: OK\nAll fine.'), stop() {} }
       if (input.instructions === DECIDER_NEXT_INSTRUCTIONS && plan.decideSays !== null) {
         const says = plan.decideSays
+        const when = plan.decideWhen
         const events = (async function* () {
-          await new Promise((resolve) => setTimeout(resolve, plan.decideAfterMs))
+          await (when ?? new Promise((resolve) => setTimeout(resolve, plan.decideAfterMs)))
           yield* said(says)
         })()
         return { events, stop() {} }
@@ -115,7 +124,15 @@ async function setup({
         })()
         return { events, stop() {} }
       }
-      return echo.run(input)
+      // An agent of a chat, not who judges a turn or names a task in a clean session.
+      const when = input.readOnly ? null : plan.answerWhen
+      if (!when) return echo.run(input)
+      plan.answering++
+      const events = (async function* () {
+        await when
+        yield* echo.run(input).events
+      })()
+      return { events, stop() {} }
     },
   }
   const open = (more: Partial<WakeDelays> & { now?: () => number } = {}) =>
@@ -177,12 +194,17 @@ async function setup({
 }
 
 test('five tasks that finish close together wake their lead once, with what Vecdo knows of each', async () => {
-  // Five agents at once need a moment on a busy computer: the time in which what finished is gathered is longer here.
-  const { task, say, wakes, woken } = await setup({ delays: { finishedMs: 3000 } })
+  const { task, say, start, wakes, woken, plan } = await setup({ delays: { finishedMs: 3000 } })
   const lead = await task('Lead')
   await say(lead, 'Split the work')
   const children = await Promise.all(['One', 'Two', 'Three', 'Four', 'Five'].map((name) => task(name, lead.id)))
-  await Promise.all(children.map((child, n) => say(child, `The answer of task ${n + 1}`)))
+  // Close together, however busy the computer is: all five work before the first of them answers. Starting five
+  // agents alone took longer than the time in which what finished is gathered, where every core was taken.
+  const { promise: together, resolve: answer } = Promise.withResolvers<void>()
+  plan.answerWhen = together
+  await Promise.all(children.map((child, n) => start(child, `The answer of task ${n + 1}`)))
+  await vi.waitFor(() => expect(plan.answering).toBe(children.length), PATIENTLY)
+  answer()
   await woken(lead, 1)
   await settled()
   const [wake, ...more] = wakes(lead)
@@ -403,7 +425,7 @@ test('a lead is woken at most 20 times an hour, then Vecdo says so once and the 
       .sort(),
   ).toEqual(['Child', 'Other'])
   expect(lead.events.map(({ seq }) => seq)).toEqual(lead.events.map((_, n) => n + 1))
-})
+}, 240_000)
 
 test('the words of a wake-up are never counted as words of the user', async () => {
   const { task, say, wakes, woken, client } = await setup()
@@ -523,19 +545,25 @@ test('what waits for the Decider keeps the time for which finished tasks are gat
   await client().request('settings.set', {
     decider: { mode: 'on', depth: 'quick', dailyMax: 100, otherAgents: false, sure: 80 },
   })
-  // It thinks about the end of a task for a while, and then leaves it.
+  // It thinks about the end of a task until the lead has heard of the task that broke, and then leaves it. Not for a
+  // time: on a busy computer that task took longer to break than any time that is short enough for a test.
+  const { promise: heard, resolve: leave } = Promise.withResolvers<void>()
   plan.decideSays = 'I cannot tell.'
-  plan.decideAfterMs = 600
+  plan.decideWhen = heard
+  const thinks = () => plan.inputs.filter(({ instructions }) => instructions === DECIDER_NEXT_INSTRUCTIONS).length
   const lead = await task('Lead')
   await say(lead, 'Split the work')
   const [asks, breaks] = await Promise.all([task('Asks', lead.id), task('Breaks', lead.id)])
   plan.fail = true
+  const before = thinks()
   await say(asks as Chat, 'Done. Shall I go on with the rest?')
   const finishedAt = Date.now()
+  await vi.waitFor(() => expect(thinks()).toBeGreaterThan(before), PATIENTLY)
   // A failure is told soon, while the Decider still thinks about the other.
   await say(breaks as Chat, 'It breaks')
   await woken(lead, 1)
   expect(wakes(lead)[0]?.tasks.map(({ name }) => name)).toEqual(['Breaks'])
+  leave()
   await woken(lead, 2)
   expect(wakes(lead)[1]?.tasks.map(({ name }) => name)).toEqual(['Asks'])
   const toldAt = lead.events.findLast(({ event }) => event.type === 'turn.started')?.at ?? 0
