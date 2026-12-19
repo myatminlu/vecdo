@@ -12,7 +12,7 @@ import { type Goes, isTemporary, SHARED, sharedWhy } from './policy.ts'
 import { execFile } from './processes.ts'
 import { backupOf, type KeptRow, type Store } from './store.ts'
 import { bytesInWords } from './trash.ts'
-import { vecdoChanges } from './turn-git.ts'
+import { refsWayIsOwn, stashEntry, vecdoChanges, writeRefs } from './turn-git.ts'
 
 const exec = promisify(execFile)
 
@@ -42,6 +42,24 @@ async function git(cwd: string, args: string[], env: Record<string, string> = {}
 async function gitAsAgents(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await exec(gitProgram(), [...unguardedGit(cwd), ...args], { env: process.env })
   return stdout.trim()
+}
+
+/**
+ * Git of the engine that writes `refs` of a repository of the user, only where git keeps them, never through a link that
+ * something in the guard put on the way: in the box of `writeRefs`. A command that writes more, like the index, the files
+ * or the settings, which that box would close (`more`), only when the way to them is clean before and after it.
+ */
+async function gitOnRefs(cwd: string, refs: string[], args: string[], more = false): Promise<void> {
+  const named = refs.map((ref) =>
+    ref === 'refs/stash' ? 'the stash' : `the branch ${ref.replace(/^refs\/heads\//, '')}`,
+  )
+  const notOwn = () => new NotKept(`a link is on the way to ${named.join(' and ')} in the git folder`)
+  if (!(await refsWayIsOwn(cwd, refs))) throw notOwn()
+  if (more) await git(cwd, args)
+  else if (!(await writeRefs(cwd, refs, args))) {
+    throw (await refsWayIsOwn(cwd, refs)) ? new NotKept(`git could not change ${named.join(' and ')}`) : notOwn()
+  }
+  if (!(await refsWayIsOwn(cwd, refs))) throw notOwn()
 }
 
 /** Lists of a folder with many files are longer than the 1 MB that `git` takes. */
@@ -291,12 +309,19 @@ export class Backups {
     const commit = await git(path, ['rev-parse', 'FETCH_HEAD'])
     // The branch itself on that commit first: a task could have made it name another branch, like main, which checkout
     // and reset would then move instead.
-    await vecdoChanges(path, `refs/heads/${kept.branch}`)
-    await git(path, ['update-ref', '--no-deref', `refs/heads/${kept.branch}`, commit])
-    await git(path, ['checkout', '--quiet', '--force', kept.branch])
-    await git(path, ['reset', '--quiet', '--hard', commit])
-    await git(path, ['clean', '--quiet', '-d', '--force'])
-    await git(path, ['reset', '--quiet', '--mixed', `${commit}^`]) // what was not committed then is not committed now
+    const ref = `refs/heads/${kept.branch}`
+    await vecdoChanges(path, ref)
+    try {
+      await gitOnRefs(path, [ref], ['update-ref', '--no-deref', ref, commit])
+      await gitOnRefs(path, [ref], ['checkout', '--quiet', '--force', kept.branch], true)
+      await gitOnRefs(path, [ref], ['reset', '--quiet', '--hard', commit], true)
+      await git(path, ['clean', '--quiet', '-d', '--force'])
+      // What was not committed then is not committed now.
+      await gitOnRefs(path, [ref], ['reset', '--quiet', '--mixed', `${commit}^`], true)
+    } catch (error) {
+      if (error instanceof NotKept) throw new RequestError('invalid', `It could not be put back: ${error.message}`)
+      throw error
+    }
   }
 
   /** The commit the folder was on when `save` kept this name, `null` when nothing was kept under it. */
@@ -862,6 +887,10 @@ export class Backups {
       bytes,
       make: async (id, kept) => {
         const { bundle, bytes } = await this.#commits(id, kept, repository, folder, shas)
+        // Kept, so the command goes on: no turn puts these branches back after it (turn-git.ts).
+        for (const name of [...names, ...(renamed ? [renamed.name] : [])]) {
+          await vecdoChanges(folder, `refs/heads/${name}`)
+        }
         const items: BranchItems = {
           kind: 'branches',
           repository: refOfRepository(repository),
@@ -885,8 +914,9 @@ export class Backups {
       const there = await shaOf(cwd, `refs/heads/${renamed.to}`)
       const back = await shaOf(cwd, `refs/heads/${renamed.name}`)
       if (there === renamed.sha && !back) {
-        for (const name of [renamed.to, renamed.name]) await vecdoChanges(cwd, `refs/heads/${name}`)
-        await git(cwd, ['branch', '-m', renamed.to, renamed.name])
+        const refs = [renamed.to, renamed.name].map((name) => `refs/heads/${name}`)
+        await vecdoChanges(cwd, ...refs)
+        await gitOnRefs(cwd, refs, ['branch', '-m', renamed.to, renamed.name], true) // and its settings
       }
     }
     const inTheWay: string[] = []
@@ -904,8 +934,9 @@ export class Backups {
     for (const { name, sha, remote, merge } of kept) {
       const now = await shaOf(cwd, `refs/heads/${name}`)
       if (now === sha) continue
-      await vecdoChanges(cwd, `refs/heads/${name}`)
-      await git(cwd, ['update-ref', '-m', 'vecdo: undo', `refs/heads/${name}`, sha, now || '0'.repeat(sha.length)])
+      const ref = `refs/heads/${name}`
+      await vecdoChanges(cwd, ref)
+      await gitOnRefs(cwd, [ref], ['update-ref', '-m', 'vecdo: undo', ref, sha, now || '0'.repeat(sha.length)])
       if (now) continue
       // A branch that is deleted loses what it follows on the server.
       if (remote) await git(cwd, ['config', `branch.${name}.remote`, remote])
@@ -938,6 +969,8 @@ export class Backups {
       bytes,
       make: async (id, kept) => {
         const { bundle, bytes } = await this.#commits(id, kept, repository, folder, shas)
+        // Kept, so the command goes on: no turn puts these entries back after it (turn-git.ts).
+        await vecdoChanges(folder, ...taken.flatMap((n) => (list[n] ? [stashEntry(list[n].sha)] : [])))
         const entries = list.map((entry, n) => ({ ...entry, taken: taken.includes(n) }))
         const items: StashItems = { kind: 'stash', repository: refOfRepository(repository), folder, entries, bundle }
         return { items, bytes }
@@ -954,7 +987,7 @@ export class Backups {
     // The oldest first, so that they are in the order they were in.
     for (const { sha, message, n } of back.toReversed()) {
       await this.#bring(row, items.repository, cwd, n, sha)
-      await git(cwd, ['update-ref', '--create-reflog', '-m', message, 'refs/stash', sha])
+      await gitOnRefs(cwd, ['refs/stash'], ['update-ref', '--create-reflog', '-m', message, 'refs/stash', sha])
     }
   }
 
@@ -1067,7 +1100,7 @@ export class Backups {
     await git(cwd, ['worktree', 'add', '--quiet', '--detach', path, head])
     // On its branch again, when that is where it was and no other folder is on it.
     const at = branch ? await shaOf(cwd, `refs/heads/${branch}`) : ''
-    if (branch && !at) await git(path, ['checkout', '--quiet', '-b', branch])
+    if (branch && !at) await gitOnRefs(path, [`refs/heads/${branch}`], ['checkout', '--quiet', '-b', branch], true)
     else if (branch && at === head && !(await checkedOutIn(cwd, branch)))
       await git(path, ['checkout', '--quiet', branch])
     // The files as they were, and what was not committed then is not committed now.

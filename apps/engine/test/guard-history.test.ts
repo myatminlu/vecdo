@@ -8,13 +8,14 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
 import { macGuard, ownBranch, windowsGuard, windowsHasGuard } from '../src/guard.ts'
-import { afterTurn, gitAtStart, toldAfterTurn, vecdoChanges } from '../src/turn-git.ts'
+import { afterTurn, asTheUserLet, gitAtStart, onlyThere, toldAfterTurn, vecdoChanges } from '../src/turn-git.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -376,6 +377,80 @@ test.runIf(process.platform === 'darwin')(
   },
   60_000,
 )
+
+test.runIf(process.platform === 'darwin')(
+  'what the engine puts back after a turn goes only where git keeps it, never through a link that the task put there',
+  async () => {
+    const { worktree, common, git } = project()
+    const writable = [worktree, common, ownBranch(common, 'task')]
+    const turn = async (lines: string[]) => {
+      const start = gitAtStart(worktree, ['task']) as NonNullable<ReturnType<typeof gitAtStart>>
+      const did = inGuard(writable, lines, worktree, { G: common })
+      return { did, done: await afterTurn(start) }
+    }
+    const main = git('rev-parse', 'main').trim()
+    // A hundred tags of its own, which push the next one out of those that the guard names, and that one in a folder,
+    // on a commit that the task made up.
+    const first = await turn([
+      'for n in $(seq 1 100); do git tag junk$n || exit 1; done',
+      'git tag zz/L/main "$(git commit-tree -m made-up "HEAD^{tree}")"',
+    ])
+    expect(first.did).toEqual(['yes', 'yes'])
+    // Then in the place of that folder one whose L is a link to the branches, which the guard lets it move in.
+    const second = await turn([
+      'rm -rf "$G/refs/tags/zz"',
+      'T=$(mktemp -d) && mkdir "$T/zz" && ln -s "$G/refs/heads" "$T/zz/L" && mv "$T/zz" "$G/refs/tags/zz"',
+      'git update-ref refs/heads/main HEAD',
+    ])
+    expect(second.did).toEqual(['yes', 'yes', 'no'])
+    // Git would put the tag back on main, through the link: the engine leaves it to the user.
+    expect(git('rev-parse', 'main').trim()).toBe(main)
+    expect(second.done.notPutBack).toEqual(['refs/tags/zz/L/main'])
+    expect(toldAfterTurn(second.done)).toEqual({
+      text: 'This task changed in git what is not its own, and Vecdo could not put it back:\n- the tag zz/L/main',
+      needsYou: true,
+    })
+  },
+  60_000,
+)
+
+// Also when a link comes on the way after the engine looked, while a program of the turn still runs.
+test.runIf(process.platform === 'darwin')('git of the engine that writes a ref writes nothing else', () => {
+  const { repository, common, git } = project()
+  const main = git('rev-parse', 'main').trim()
+  const earlier = git('rev-parse', 'main~1').trim()
+  mkdirSync(join(common, 'refs', 'tags', 'zz'))
+  symlinkSync(join(common, 'refs', 'heads'), join(common, 'refs', 'tags', 'zz', 'L'))
+  const write = () => {
+    const box = onlyThere(realpathSync(common), ['refs/tags/zz/L/main'])
+    const command = [...box, 'git', '-C', repository, 'update-ref', '--no-deref', 'refs/tags/zz/L/main', earlier]
+    const [file = '', ...args] = command
+    return spawnSync(file, args, { encoding: 'utf8' }).status
+  }
+  expect(write()).not.toBe(0)
+  expect(git('rev-parse', 'main').trim()).toBe(main)
+  // Where git keeps it, it writes.
+  rmSync(join(common, 'refs', 'tags', 'zz', 'L'))
+  expect(write()).toBe(0)
+  expect(git('rev-parse', 'zz/L/main').trim()).toBe(earlier)
+  expect(git('rev-parse', 'main').trim()).toBe(main)
+})
+
+test('what the user let run outside the guard in a turn stays after it', async () => {
+  const { worktree, git } = project()
+  git('stash', 'push', '--quiet', '--message', 'user-wip')
+  const start = gitAtStart(worktree, ['task']) as NonNullable<ReturnType<typeof gitAtStart>>
+  await asTheUserLet([worktree], async () => {
+    git('tag', '--delete', 'v1')
+    git('branch', '--delete', '--force', 'loose')
+    git('stash', 'drop', '--quiet')
+  })
+  const done = await afterTurn(start)
+  expect(done).toMatchObject({ putBack: [], notPutBack: [], stash: [] })
+  expect(git('tag', '--list', 'v1')).toBe('')
+  expect(git('branch', '--list', 'loose')).toBe('')
+  expect(git('stash', 'list')).toBe('')
+})
 
 // The policy of Windows is only written here, so this runs everywhere.
 test('the guard of Windows keeps the history of the project as it is, but the task’s own branch', () => {

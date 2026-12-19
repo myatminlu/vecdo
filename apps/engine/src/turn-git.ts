@@ -3,10 +3,11 @@
 // repository share with the user's own checkout, so that `git stash` works: entries that were there before a turn are
 // there after it. The refs that are not the task's own, of which the guard names only the first ones: those that a turn
 // changed or deleted are as they were after it, but those that a checkout has, which their own work moves meanwhile and
-// which the guard always names, and those that Vecdo itself changed meanwhile (`vecdoChanges`). The task's own branch, which a task could make name another branch, like main, which the
-// engine would then move on undo: it is a branch again after the turn. And the branches that the task makes itself,
-// which the next guard leaves open like its own: only new ones, never the default branch, nor one that another worktree
-// has.
+// which the guard always names, and those that Vecdo itself changed meanwhile, or let a command change after it kept
+// them (`vecdoChanges`). The task's own branch, which a task could make name another branch, like main, which the engine
+// would then move on undo: it is a branch again after the turn. And the branches that the task makes itself, which the
+// next guard leaves open like its own: only new ones, never the default branch, nor one that another worktree has.
+// Every ref that the engine writes in a folder of a task goes only where git keeps it (`writeRefs`).
 
 import { lstatSync, readFileSync, realpathSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
@@ -45,8 +46,9 @@ export interface AfterTurn {
   /** The refs that it put back as they were, by their full names, and those that it could not. */
   putBack: string[]
   notPutBack: string[]
-  /** The subjects of the entries of the stash that it put back. */
+  /** The subjects of the entries of the stash that it put back, and of those that it could not. */
   stash: string[]
+  stashNotBack: string[]
 }
 
 /** Each a line of what git said, without the empty ones. */
@@ -109,22 +111,151 @@ const changing = (common: string, ref: string) => {
   byVecdo.set(`${common}\0${ref}`, now)
 }
 
-/** Said by Vecdo before it changes or deletes `ref` of the repository of `folder` itself, outside the turns. */
-export async function vecdoChanges(folder: string, ref: string): Promise<void> {
+/**
+ * Said by Vecdo before it changes or deletes refs of the repository of `folder` itself, or lets a command do it that it
+ * kept first (backups.ts): `stashEntry` for an entry of the stash.
+ */
+export async function vecdoChanges(folder: string, ...refs: string[]): Promise<void> {
   const { ok, out } = await git(folder, COMMON)
-  if (ok && out.trim()) changing(realOrSelf(out.trim()), ref)
+  if (ok && out.trim()) for (const ref of refs) changing(realOrSelf(out.trim()), ref)
 }
 
-function git(folder: string, args: string[]): Promise<{ ok: boolean; out: string }> {
+/** An entry of the stash, by its commit, for `vecdoChanges`. */
+export const stashEntry = (commit: string) => `stash ${commit}`
+
+/**
+ * Runs what the user let run outside the guard in a turn, like `git branch -D old`: what it changes in git in `folders`
+ * is the user's, so `afterTurn` leaves it as it is.
+ */
+export async function asTheUserLet<T>(folders: string[], run: () => Promise<T>): Promise<T> {
+  const before = await Promise.all(folders.map(gitNow))
+  try {
+    return await run()
+  } finally {
+    for (const [n, folder] of folders.entries()) {
+      const was = before[n]
+      const now = was ? await gitNow(folder) : null
+      if (!was || !now) continue
+      const same = (a?: Ref, b?: Ref) => a?.commit === b?.commit && a?.symref === b?.symref
+      const names = new Set([...was.refs.keys(), ...now.refs.keys()])
+      const refs = [...names].filter((ref) => !same(was.refs.get(ref), now.refs.get(ref)))
+      const there = new Set(now.stash.map(({ commit }) => commit))
+      const gone = was.stash.filter(({ commit }) => !there.has(commit)).map(({ commit }) => stashEntry(commit))
+      await vecdoChanges(folder, ...refs, ...gone)
+    }
+  }
+}
+
+/** The refs and the entries of the stash of the repository of `folder` now, `null` where git cannot read them. */
+async function gitNow(folder: string): Promise<{ refs: Map<string, Ref>; stash: StashEntry[] } | null> {
+  try {
+    const [refs, stash] = await Promise.all([git(folder, REFS), git(folder, STASH)])
+    return refs.ok ? { refs: refsOf(refs.out), stash: stash.ok ? stashOf(stash.out) : [] } : null
+  } catch {
+    return null
+  }
+}
+
+/** Git of the engine in `folder`, in `box` when it has one (`onlyThere`). */
+function git(folder: string, args: string[], box: string[] = []): Promise<{ ok: boolean; out: string }> {
   return new Promise((resolve) => {
-    execFile(
-      gitProgram(),
-      [...unguardedGit(folder), ...args],
-      { encoding: 'utf8', env: gitEnv(), maxBuffer: 64 * 1024 * 1024 },
-      (error, stdout) => resolve({ ok: !error, out: String(stdout ?? '') }),
+    const [file = '', ...rest] = [...box, gitProgram(), ...unguardedGit(folder), ...args]
+    execFile(file, rest, { encoding: 'utf8', env: gitEnv(), maxBuffer: 64 * 1024 * 1024 }, (error, stdout) =>
+      resolve({ ok: !error, out: String(stdout ?? '') }),
     )
   })
 }
+
+/** The git folder that the worktrees of the repository of `folder` share, as the system finds it. */
+async function commonOf(folder: string): Promise<string | null> {
+  const { ok, out } = await git(folder, COMMON)
+  return ok && out.trim() ? realOrSelf(out.trim()) : null
+}
+
+/**
+ * Whether git writes `ref` of the git folder `common` there itself, and its log: every folder on the way to them is a
+ * folder and no link, and the ref, its log and packed-refs are no links either. Past the refs that the guard names,
+ * something in it can put a folder with a link in it where a folder of refs was, and git, which follows links, would
+ * then write a ref that the engine sets elsewhere, like on main, or in a file outside the repository (the review of
+ * #265).
+ */
+export function wayIsOwn(common: string, ref: string): boolean {
+  const parts = ref.split('/')
+  if (parts[0] !== 'refs' || parts.some((part) => part === '' || part === '.' || part === '..')) return false
+  return plainWay(common, ['packed-refs']) && plainWay(common, parts) && plainWay(common, ['logs', ...parts])
+}
+
+/**
+ * Whether `parts` below the folder `top` are folders and at the end a file, as far as they are there, and none of them
+ * a link. Git makes what is not there.
+ */
+function plainWay(top: string, parts: string[]): boolean {
+  try {
+    const way = [top, ...parts.map((_, n) => join(top, ...parts.slice(0, n + 1)))]
+    for (const [n, path] of way.entries()) {
+      const found = lstatSync(path, { throwIfNoEntry: false })
+      if (!found) return n > 0
+      if (n < way.length - 1 ? !found.isDirectory() : !found.isFile()) return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * On macOS, the start of a command that may write only `refs` of the git folder `common`, their locks and logs and the
+ * folders on the way to them: the system refuses it every other write, also one that a link put on the way after
+ * `wayIsOwn` looked would lead elsewhere. A program of a turn can still run after it on macOS: until its group is ended,
+ * a few seconds after the CLI, and one that left its group (agent-process.ts). On Windows nothing of a turn runs after
+ * it, because the job of its helper ends all of it.
+ */
+export function onlyThere(common: string, refs: string[], admin = common): string[] {
+  if (process.platform !== 'darwin') return []
+  // And the log of the HEAD of the worktree, which git writes too when HEAD names the ref.
+  const places = new Set([
+    '/dev/null',
+    join(common, 'logs'),
+    ...['HEAD.lock', 'logs', 'logs/HEAD'].map((name) => join(admin, name)),
+  ])
+  for (const ref of refs) {
+    const parts = ref.split('/')
+    for (const top of [common, join(common, 'logs')]) {
+      for (let n = 1; n <= parts.length; n++) places.add(join(top, ...parts.slice(0, n)))
+      places.add(join(top, `${ref}.lock`))
+    }
+  }
+  const allowed = [...places].map((path) => `(literal ${JSON.stringify(path)})`).join(' ')
+  return [
+    '/usr/bin/sandbox-exec',
+    '-p',
+    `(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write* ${allowed})`,
+  ]
+}
+
+/**
+ * Runs `args`, a git command of the engine in `folder` that writes the refs `refs` of its repository and nothing else:
+ * only when `wayIsOwn` finds the way to each of them clean, and in the box of `onlyThere`. Whether it ran, and the way is
+ * still clean after it, with each ref where the engine wrote it. Never through a link: a way that is not clean is told
+ * to the user.
+ */
+export async function writeRefs(folder: string, refs: string[], args: string[], common?: string): Promise<boolean> {
+  const where = common ?? (await commonOf(folder))
+  const head = await git(folder, ['rev-parse', '--absolute-git-dir'])
+  const admin = head.ok && head.out.trim() ? realOrSelf(head.out.trim()) : null
+  if (!where || !admin || !plainWay(admin, ['logs', 'HEAD']) || !refs.every((ref) => wayIsOwn(where, ref))) return false
+  if (!(await git(folder, args, onlyThere(where, refs, admin))).ok) return false
+  return plainWay(admin, ['logs', 'HEAD']) && refsAreWhereTheyBelong(where, refs)
+}
+
+/** Whether `refs` of the git folder of `folder` are only where git keeps them, for a command that `writeRefs` cannot box. */
+export async function refsWayIsOwn(folder: string, refs: string[]): Promise<boolean> {
+  const common = await commonOf(folder)
+  return common !== null && refsAreWhereTheyBelong(common, refs)
+}
+
+const refsAreWhereTheyBelong = (common: string, refs: string[]) =>
+  refs.every((ref) => wayIsOwn(common, ref) && realOrSelf(join(common, ref)) === join(common, ref))
 
 /**
  * After a turn: the task's own branches branches again, the entries of the stash that went back, the refs that are not
@@ -133,22 +264,27 @@ function git(folder: string, args: string[]): Promise<{ ok: boolean; out: string
  */
 export async function afterTurn(start: GitAtStart): Promise<AfterTurn> {
   const { folder, own } = start
-  const done: AfterTurn = { made: own.slice(1), putBack: [], notPutBack: [], stash: [] }
+  const done: AfterTurn = { made: own.slice(1), putBack: [], notPutBack: [], stash: [], stashNotBack: [] }
+  const { common } = start
+  const changedByVecdo = (ref: string) => (byVecdo.get(`${common}\0${ref}`) ?? -1) >= start.at
   for (const branch of own) {
     const ref = `refs/heads/${branch}`
     if (!(await git(folder, ['symbolic-ref', '--quiet', ref])).ok) continue
     // It names another branch now: as a branch of its own again, on the commit it had, or on the one it names.
     const commit =
       start.refs.get(ref)?.commit ?? (await git(folder, ['rev-parse', '--verify', '--quiet', ref])).out.trim()
-    if (commit) await git(folder, ['update-ref', '--no-deref', ref, commit])
+    if (commit && !(await writeRefs(folder, [ref], ['update-ref', '--no-deref', ref, commit], common))) {
+      done.notPutBack.push(ref)
+    }
   }
   const stash = await git(folder, STASH)
   if (stash.ok) {
     const there = new Set(stashOf(stash.out).map(({ commit }) => commit))
     // The oldest first, as each goes on top. Their commits are still there: the guard keeps the objects.
     for (const { commit, subject } of [...start.stash].reverse()) {
-      if (there.has(commit)) continue
-      if ((await git(folder, ['stash', 'store', '--quiet', '--message', subject, commit])).ok) done.stash.push(subject)
+      if (there.has(commit) || changedByVecdo(stashEntry(commit))) continue
+      const store = ['stash', 'store', '--quiet', '--message', subject, commit]
+      done[(await writeRefs(folder, ['refs/stash'], store, common)) ? 'stash' : 'stashNotBack'].push(subject)
     }
   }
   const now = await git(folder, REFS)
@@ -158,19 +294,21 @@ export async function afterTurn(start: GitAtStart): Promise<AfterTurn> {
   const mine = new Set(own.map((branch) => `refs/heads/${branch}`))
   // Those that a checkout had, before or after, which their own work moves meanwhile, and which the guard always names.
   const kept = new Set([...start.checkedOut, ...others].map((branch) => `refs/heads/${branch}`))
-  const changedByVecdo = (ref: string) => (byVecdo.get(`${start.common}\0${ref}`) ?? -1) >= start.at
   for (const [ref, before] of start.refs) {
     const after = refs.get(ref)
     // One that names another ref is the same while it names that one, wherever that is now.
     if (before.symref ? after?.symref === before.symref : after?.commit === before.commit && !after.symref) continue
     if (mine.has(ref) || kept.has(ref) || changedByVecdo(ref)) continue
     // Its commit is still there: the guard keeps the objects.
-    changing(start.common, ref)
+    changing(common, ref)
     const put = () =>
-      before.symref
-        ? git(folder, ['symbolic-ref', ref, before.symref])
-        : git(folder, ['update-ref', '--no-deref', ref, before.commit])
-    const back = (await put()).ok || (clearRef(start.common, ref) && (await put()).ok)
+      writeRefs(
+        folder,
+        [ref],
+        before.symref ? ['symbolic-ref', ref, before.symref] : ['update-ref', '--no-deref', ref, before.commit],
+        common,
+      )
+    const back = (await put()) || (clearRef(common, ref) && (await put()))
     done[back ? 'putBack' : 'notPutBack'].push(ref)
   }
   const taken = new Set([...others, ...(await defaultBranch(folder))])
@@ -184,7 +322,8 @@ export async function afterTurn(start: GitAtStart): Promise<AfterTurn> {
 
 /**
  * Takes away what keeps git from setting a ref again, which a task could leave in its place: a file that is no ref, and a
- * lock that no git holds any more. Only in folders themselves, never behind a link. Whether it took something away.
+ * lock that no git holds any more. Only in folders themselves, never behind a link, and never a link itself, which
+ * `writeRefs` leaves to the user. Whether it took something away.
  */
 function clearRef(common: string, ref: string): boolean {
   try {
@@ -203,7 +342,7 @@ function clearRef(common: string, ref: string): boolean {
     }
     const there = lstatSync(file, { throwIfNoEntry: false })
     const isRef = (text: string) => /^([0-9a-f]{40}|[0-9a-f]{64}|ref: refs\/\S+)\s*$/.test(text)
-    if (there?.isSymbolicLink() || (there?.isFile() && (there.size > 4096 || !isRef(readFileSync(file, 'latin1'))))) {
+    if (there?.isFile() && (there.size > 4096 || !isRef(readFileSync(file, 'latin1')))) {
       unlinkSync(file)
       cleared = true
     }
@@ -217,23 +356,24 @@ function clearRef(common: string, ref: string): boolean {
 const STALE_LOCK_MS = 10_000
 
 /** What the chat says of what the engine put back after a turn, or nothing. */
-export function toldAfterTurn({ putBack, notPutBack, stash }: AfterTurn): { text: string; needsYou: boolean } | null {
+export function toldAfterTurn(done: AfterTurn): { text: string; needsYou: boolean } | null {
+  const { putBack, notPutBack, stash, stashNotBack } = done
   const named = (ref: string) =>
     ref.startsWith('refs/heads/')
       ? `the branch ${ref.slice('refs/heads/'.length)}`
       : ref.startsWith('refs/tags/')
         ? `the tag ${ref.slice('refs/tags/'.length)}`
         : ref
-  const back = [...putBack.map(named), ...stash.map((subject) => `the stash entry "${subject}"`)]
+  const entry = (subject: string) => `the stash entry "${subject}"`
+  const back = [...putBack.map(named), ...stash.map(entry)]
+  const notBack = [...notPutBack.map(named), ...stashNotBack.map(entry)]
   const parts = [
     ...(back.length ? [`Put back what this task changed in git that is not its own:\n- ${back.join('\n- ')}`] : []),
-    ...(notPutBack.length
-      ? [
-          `This task changed in git what is not its own, and Vecdo could not put it back:\n- ${notPutBack.map(named).join('\n- ')}`,
-        ]
+    ...(notBack.length
+      ? [`This task changed in git what is not its own, and Vecdo could not put it back:\n- ${notBack.join('\n- ')}`]
       : []),
   ]
-  return parts.length ? { text: parts.join('\n\n'), needsYou: notPutBack.length > 0 } : null
+  return parts.length ? { text: parts.join('\n\n'), needsYou: notBack.length > 0 } : null
 }
 
 /** The branches that the other worktrees of the repository have, the user's own checkout too. */
