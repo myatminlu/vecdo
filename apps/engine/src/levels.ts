@@ -161,6 +161,11 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'preference.list': 'read',
   'preference.save': 'authority',
   'preference.remove': 'authority',
+  'backup.list': 'read',
+  'backup.inTheWay': 'read',
+  // Only the user puts back or removes what Vecdo kept: an Undo writes over what is there now, and removing deletes.
+  'backup.undo': 'authority',
+  'backup.remove': 'authority',
   'followup.list': 'read',
   'followup.change': 'work',
   'followup.start': 'work',

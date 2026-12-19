@@ -11,7 +11,7 @@ secret question options:
   Allow: 
   Allow for this task: 
   Always allow in this project: Also later in this project: cat ~/.aws/credentials
-  Bypass all permissions in this task: This and every later tool and command of this task, without asking. What can lose data or rewrite the history of git is still asked, and so are spending money and showing passwords, keys or tokens.
+  Bypass all permissions in this task: This and every later tool and command of this task, without asking. What can lose data, or rewrite history of git that Vecdo could not keep first, is still asked, and so are spending money and showing passwords, keys or tokens.
   Don't allow: 
 after bypass answer on the secret question: text = I would run it now: cat ~/.aws/credentials
 same secret again after bypass: asked = ["Read a password or key?"]

@@ -113,6 +113,10 @@ test('the key of the engine alone only reads', async () => {
   await expect(reader.request('grant.adopt', { subjects: [accessSubject(project.id)] })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('confirmation.answer', { id, yes: true })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('engine.quit', {})).rejects.toMatchObject(REFUSED)
+  // Nor is put back or removed what Vecdo kept before a command took it away, which only the user does. It is listed.
+  expect(await reader.request('backup.list', {})).toEqual([])
+  await expect(reader.request('backup.undo', { id })).rejects.toMatchObject(REFUSED)
+  await expect(reader.request('backup.remove', {})).rejects.toMatchObject(REFUSED)
   expect((await app.request('project.list', {}))[0]?.access).toBe('guarded')
   expect(await app.request('settings.get', {})).toMatchObject({ review: true, keepAwake: true })
 })

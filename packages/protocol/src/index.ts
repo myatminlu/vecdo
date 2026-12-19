@@ -400,6 +400,19 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('followup'), id: Id, title: z.string(), dueAt: z.int(), onlyReads: z.boolean() }),
   /** Vecdo remembers how the user likes to work, as the agent noticed. How it stands now is in `preference.list`. */
   z.object({ type: z.literal('preference'), id: Id, text: z.string() }),
+  /**
+   * Vecdo kept what the next command takes away (`Backup`), where it happened. `asked`: the user allowed the command;
+   * else nobody was asked, because it was kept first. How it stands now is in `backup.list`.
+   */
+  z.object({
+    type: z.literal('backup'),
+    id: Id,
+    what: z.string(),
+    detail: z.string(),
+    bytes: z.int(),
+    expiresAt: z.int(),
+    asked: z.boolean(),
+  }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
   z.object({
@@ -594,6 +607,12 @@ export const Decision = z.object({
    */
   also: z.array(z.object({ category: DecisionCategory, title: z.string() })).default([]),
   /**
+   * A permission for a command that deletes files or git history: whether Vecdo keeps what goes first, so that Undo
+   * puts it back (`kept`), with what it keeps, or why it cannot, in words. `null` for every other decision, and from
+   * older engines.
+   */
+  backup: z.object({ kept: z.boolean(), text: z.string() }).nullable().optional(),
+  /**
    * A permission: what its answer brings about, in exact words, where the words of its category would be wrong, like
    * the folder and the files that deleting a worktree loses. `null`: those of its category. Older engines do not say it.
    */
@@ -611,6 +630,45 @@ export const Decision = z.object({
   lasting: z.record(z.string(), z.array(Subject)).optional(),
 })
 export type Decision = z.infer<typeof Decision>
+
+/** For how long Vecdo keeps what a command took away, for Undo. */
+export const BACKUP_DAYS = 7
+
+/**
+ * What Vecdo kept before a command took it away, as the owner decided on 2026-12-19: made and proven by the engine
+ * itself, never by an agent, and put back only by the user (`backup.undo`).
+ */
+export const Backup = z.object({
+  id: Id,
+  projectId: Id,
+  /** The task whose command it was, and where the chat says it. `null` when they are gone. */
+  workspaceId: Id.nullable(),
+  chatId: Id.nullable(),
+  /**
+   * `files`: files and folders. `branches`: branches that were deleted or put elsewhere. `stash`: entries of the stash.
+   * `worktree`: a folder of a worktree with what was not committed. `push`: what a branch was on the server.
+   */
+  kind: z.enum(['files', 'branches', 'stash', 'worktree', 'push']),
+  /** What was kept, like "Branch feature/login". */
+  what: z.string(),
+  /** More about it, like "3 commits that are only on it". */
+  detail: z.string(),
+  /** The command that took it away, or "Undo" for what an Undo wrote over. */
+  command: z.string(),
+  /** Where it was: the folder, the repository, or the server. */
+  where: z.string(),
+  /** What it takes on the disk. */
+  bytes: z.int(),
+  /** `kept`: proven, and Undo puts it back. `undone`: put back. */
+  status: z.enum(['kept', 'undone']),
+  /** The backup whose Undo wrote over this, so that the Undo can be undone. */
+  undoOf: Id.nullable(),
+  createdAt: z.int(),
+  /** When Vecdo removes it. */
+  expiresAt: z.int(),
+  undoneAt: z.int().nullable(),
+})
+export type Backup = z.infer<typeof Backup>
 
 /**
  * The answer of what was picked with a note of the user after it, like "Try again — only the login test": the pick comes
@@ -1412,7 +1470,18 @@ export const Settings = z.object({
    * before they push their own `branch` or open a pull request for it, which can be undone and is not asked at first.
    * Deleting files, data or git history and spending money are always asked.
    */
-  askBefore: z.object({ push: z.boolean(), publish: z.boolean(), branch: z.boolean() }),
+  askBefore: z.object({
+    push: z.boolean(),
+    publish: z.boolean(),
+    branch: z.boolean(),
+    /**
+     * Before a git command that takes history away of which the engine itself made a backup and proved it, as the owner
+     * decided on 2026-12-19: off at first, so that it goes on without a question, with Undo. Never the main branch,
+     * release branches or tags, and never files. Older engines do not say it, and a client that does not say it leaves
+     * it as it is.
+     */
+    backedUp: z.boolean().optional(),
+  }),
   /**
    * After how many minutes an unanswered question of an agent is answered with the option it recommends. `null`: never.
    * Never for a permission.
@@ -1836,6 +1905,8 @@ export const Storage = z.object({
   logs: z.int(),
   /** Of that, the logs older than a week. */
   oldLogs: z.int(),
+  /** What Vecdo kept before commands took it away, for Undo (`backup.list`). Older engines do not say it. */
+  kept: z.int().optional(),
   /** The rest, like the folders of accounts, the conversations of the CLIs, skills and MCP servers. */
   other: z.int(),
   measuredAt: z.int(),
@@ -2523,7 +2594,7 @@ export const Change = z.discriminatedUnion('kind', [
   /** Gone for good: a project that Vecdo forgot, or a task that was deleted, with its chats. */
   z.object({
     kind: z.literal('removed'),
-    what: z.enum(['account', 'mcp', 'allowed', 'project', 'workspace', 'automation', 'idea']),
+    what: z.enum(['account', 'mcp', 'allowed', 'project', 'workspace', 'automation', 'idea', 'backup']),
     id: Id,
   }),
   z.object({ kind: z.literal('decider'), run: DeciderRun }),
@@ -2536,6 +2607,7 @@ export const Change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('devices'), devices: z.array(Device) }),
   /** Only for a connection that proved a device: everything of the terminal that waits for a yes in an app. */
   z.object({ kind: z.literal('confirmations'), confirmations: z.array(Confirmation) }),
+  z.object({ kind: z.literal('backup'), backup: Backup }),
 ])
 export type Change = z.infer<typeof Change>
 
@@ -2777,7 +2849,7 @@ export const methods = {
   },
   /**
    * How freely the agents of a project work. `full`: as in the user's own terminal, without the data guard and without
-   * the usual questions, also for its checks; deleting data, rewriting git history and spending money are still asked.
+   * the usual questions, also for its checks; deleting data, rewriting git history that the engine could not keep first and spending money are still asked.
    * Reviewers and the Decider always only look, in the guard. A turn that runs keeps how it started until its next
    * message.
    */
@@ -3356,6 +3428,20 @@ export const methods = {
   },
   /** Takes one out, and no agent learns it again. */
   'preference.remove': { params: z.object({ id: Id }), result: Preference },
+  /** What Vecdo kept before commands took it away, the newest first, also what was put back and is still shown. */
+  'backup.list': { params: z.object({}), result: z.array(Backup) },
+  /**
+   * What is in the way of an Undo now, like a branch of the same name with other commits, each in words: Undo keeps it
+   * first, so that it can be undone too. Empty when nothing is.
+   */
+  'backup.inTheWay': { params: z.object({ id: Id }), result: z.object({ lines: z.array(z.string()) }) },
+  /**
+   * Puts back what a backup kept. Only a client can: no agent has a tool for it. What it writes over is kept first, as
+   * a backup of its own. Again for one that was put back changes nothing.
+   */
+  'backup.undo': { params: z.object({ id: Id }), result: Backup },
+  /** Removes a backup for good, or all of them without an `id`. Returns how many bytes it freed. */
+  'backup.remove': { params: z.object({ id: Id.optional() }), result: z.object({ freed: z.int() }) },
   /** What agents look at again later, the first due first: what waits or could not start, and the newest that ran. */
   'followup.list': { params: z.object({}), result: z.array(FollowUp) },
   /** Changes one that waits or could not start, which then waits for its time, or cancels it. */

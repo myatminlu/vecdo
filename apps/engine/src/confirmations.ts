@@ -133,6 +133,10 @@ const SWITCHES: Record<string, [on: string, off: string]> = {
   'askBefore.push': ['ask before a push to other branches', 'stop asking before a push to other branches'],
   'askBefore.publish': ['ask before publishing', 'stop asking before publishing'],
   'askBefore.branch': ['ask before agents push their own branch', 'stop asking before agents push their own branch'],
+  'askBefore.backedUp': [
+    'ask before git history goes that Vecdo kept first',
+    'stop asking before git history goes that Vecdo kept first',
+  ],
   'decider.merge': ['let the Decider merge when everything is green', 'stop the Decider from merging'],
 }
 
