@@ -16,7 +16,7 @@ import {
   wokeTasks,
   workedUntil,
 } from '@vecdo/protocol'
-import { describeAbout, dollars, forUserWords, lastLines, thoughtLine, VERBS, whenWords } from '../print.ts'
+import { describeAbout, dollars, forUserWords, keptWords, lastLines, thoughtLine, VERBS, whenWords } from '../print.ts'
 import { deliveredText, STATUS_COLOURS, statusText } from '../status.ts'
 import { Lines, spokenText } from './parts.ts'
 import { amber, blue, bold, colored, green, markdownTheme, quiet, red } from './theme.ts'
@@ -169,6 +169,9 @@ export class Transcript extends Container {
         break
       case 'preference':
         this.say(`Remembered for all agents: ${event.text}`, quiet)
+        break
+      case 'backup':
+        this.say(keptWords(event), quiet)
         break
       case 'followup':
         this.say(`Looks again ${whenWords(event.dueAt)}: ${event.title}`, quiet)

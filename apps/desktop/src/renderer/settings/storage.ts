@@ -56,6 +56,12 @@ export function storageLines(storage: Storage): StorageLine[] {
       detail: `Chats, decisions and settings${storage.copies > 0 ? `, with ${formatBytes(storage.copies)} of copies` : ''}`,
       bytes: storage.database + storage.copies,
     },
+    {
+      key: 'kept',
+      name: 'Kept for Undo',
+      detail: 'What commands deleted, for 7 days',
+      bytes: storage.kept ?? 0,
+    },
     { key: 'logs', name: 'Logs', detail: 'What agents said in each turn', bytes: storage.logs },
     {
       key: 'other',
