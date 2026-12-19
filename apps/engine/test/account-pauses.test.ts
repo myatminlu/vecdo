@@ -129,11 +129,15 @@ async function setup({ more = [] as string[], settings = {} as Partial<Settings>
     const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name })
     const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: name })
     const events: ChatEvent[] = await collect(client, chat.id)
-    const start = (text: string, script: Script | null = null, who = by) => {
+    /** Until its agent runs, because what the next one does may be another script by then. */
+    const start = async (text: string, script: Script | null = null, who = by) => {
       agent.script = script
-      return client.request('turn.start', {
+      const before = inputs.length
+      const turn = await client.request('turn.start', {
         ...{ id: randomUUID(), chatId: chat.id, accountId: idOf(who), model: 'echo', effort: 'high' as const, text },
       })
+      await vi.waitFor(() => expect(inputs.length).toBeGreaterThan(before), PATIENTLY)
+      return turn
     }
     return {
       ...{ id: chat.id, workspace, events, start },
