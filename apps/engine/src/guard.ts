@@ -296,9 +296,15 @@ function otherLogins(own: string[]): string[] {
   return [...LOGINS].filter((path) => !mine.has(path) && !mine.has(real(path)))
 }
 
-/** The rule of a profile that keeps the logins of others from being read. */
+/**
+ * The rule of a profile that keeps the logins of others from being read. A path with `*` also as each file that is there
+ * now, as the system sees it: one may be a link, like settings kept in a folder of dotfiles, and the system checks the
+ * file that a link leads to, which the pattern does not name (the review of #266). A profile is made for each command,
+ * so a link made later is closed from the next one on.
+ */
 function closedLogins(own: string[]): string {
-  const paths = [...new Set(otherLogins(own).flatMap((path) => [path, real(path)]))]
+  const now = (path: string) => (path.includes('*') ? expanded(path).map(real) : [])
+  const paths = [...new Set(otherLogins(own).flatMap((path) => [path, real(path), ...now(path)]))]
   return paths.length === 0 ? '' : `(deny file-read-data ${paths.map(filter).join(' ')})`
 }
 

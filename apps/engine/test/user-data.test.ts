@@ -81,6 +81,47 @@ test.runIf(darwin)("only the turns of the user's own login read the settings wit
   expect(sh('cat "$1"', {}, join(home, '.codex', 'version.json'))).toBe(true)
 })
 
+test.runIf(darwin)(
+  'settings with tokens kept as links, like in a folder of dotfiles, are closed where they lead',
+  () => {
+    const home = realpathSync(mkdtempSync(join(outsideTemporary, '.guard-dotfiles-')))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+    const { HOME } = process.env
+    process.env.HOME = home
+    onTestFinished(() => {
+      process.env.HOME = HOME
+    })
+    const folder = temporaryFolder()
+    const codex = new CodexAdapter({ guard: (command) => command }).loginFiles()
+    const claude = new ClaudeAdapter({
+      ...{ guard: (command) => command, historyDir: folder, linkDir: folder, checkDir: folder, tmpDir: folder },
+    }).loginFiles()
+    keepLogins(...codex, ...claude)
+    const dotfiles = join(home, 'dotfiles')
+    mkdirSync(dotfiles)
+    mkdirSync(join(home, '.codex'))
+    // Each is named with `*`, which the system does not follow into the file that a link leads to.
+    const linked = [
+      ['.codex/config.toml', codex],
+      ['.codex/.codex-global-state.json', codex],
+      ['.claude.json', claude],
+    ] as const
+    for (const [name] of linked) {
+      const target = join(dotfiles, name.replaceAll('/', '-'))
+      writeFileSync(target, 'token = "x"\n')
+      symlinkSync(target, join(home, name))
+    }
+    for (const [name, own] of linked) {
+      const file = join(home, name)
+      // A turn of another account or family, by the link and by where it leads.
+      expect(sh('cat "$1"', {}, file)).toBe(false)
+      expect(sh('cat "$1"', {}, realpathSync(file))).toBe(false)
+      // A turn of the login whose settings they are.
+      expect(sh('cat "$1"', { logins: [...own] }, file)).toBe(true)
+    }
+  },
+)
+
 test.runIf(darwin)("a turn adds to the user's conversations, but never deletes, moves or replaces one", () => {
   const home = realpathSync(mkdtempSync(join(outsideTemporary, '.guard-projects-')))
   onTestFinished(() => rmSync(home, { recursive: true, force: true }))
@@ -122,5 +163,6 @@ test.runIf(darwin)('the engine keeps the data of the adapters from being deleted
   onTestFinished(() => engine.close())
   const [, , profile = ''] = macGuard(['/usr/bin/true'], [])
   expect(profile).toMatch(/^\(deny file-write-unlink .*\)$/m)
-  expect(profile).toContain(`(regex ${JSON.stringify(`^${data}/[^/]+(/|$)`)})`)
+  const escaped = data.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  expect(profile).toContain(`(regex ${JSON.stringify(`^${escaped}/[^/]+(/|$)`)})`)
 })
