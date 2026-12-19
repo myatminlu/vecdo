@@ -2,6 +2,7 @@ import type { BrowserCommand, BrowserReply } from '@vecdo/protocol'
 import type { ThemeChoice } from './appearance.ts'
 import type { Bounds, BrowserAction, BrowserState, PressedKey } from './browser.ts'
 import type { ImportedSite, ImportProfile, ImportResult, ImportSite } from './cookies.ts'
+import type { DeviceBridge } from './device.ts'
 
 /**
  * The sign-ins of the user's own browsers, brought into the browser of Vecdo site by site. On a Mac for now; elsewhere
@@ -66,6 +67,8 @@ export interface Bridge {
    * `restart` starts it again.
    */
   engine(restart?: boolean): Promise<{ url: string; token: string } | { otherVersion: number | null }>
+  /** The device of this app, whose key proves that an answer comes from the user. */
+  device: DeviceBridge
   /** A folder the user picks, `null` when they cancel. */
   pickFolder(): Promise<string | null>
   /** A file the user picks, of one of these extensions like "zip", `null` when they cancel. */

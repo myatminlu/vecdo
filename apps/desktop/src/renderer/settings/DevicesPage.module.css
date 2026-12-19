@@ -1,0 +1,16 @@
+/* What says something about a device next to its name, like "this one": a quiet chip. */
+.chip {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-control);
+  white-space: nowrap;
+}
+
+/* Something to know before trusting a device, like a key that is not tied to the app: the colour of what waits. */
+.chipWarn {
+  composes: chip;
+  background: color-mix(in oklab, var(--status-waiting) 14%, transparent);
+  color: var(--status-waiting);
+}

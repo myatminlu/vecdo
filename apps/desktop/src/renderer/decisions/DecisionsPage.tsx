@@ -9,7 +9,7 @@ import { timeOfDay } from '../task/transcript.ts'
 import { DeciderLearned } from './DeciderLearned.tsx'
 import { DeciderLog } from './DeciderLog.tsx'
 import styles from './DecisionsPage.module.css'
-import { byDay, decidedAt, resultOf } from './plan.ts'
+import { byDay, decidedAt, FROM_TERMINAL, resultOf } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -139,6 +139,7 @@ export function DecisionsPage({
                     )}
                     {/* What the agent said its command does, when it said it, else the question. */}
                     <span className={styles.what}>{decision.about ?? decision.title}</span>
+                    {decision.fromTerminal && <span className={styles.fromTerminal}>{FROM_TERMINAL}</span>}
                     <span className={styles.result}>{resultOf(decision)}</span>
                     <span className={styles.time}>{timeOfDay(decidedAt(decision))}</span>
                   </button>
