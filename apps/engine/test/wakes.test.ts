@@ -577,10 +577,11 @@ test('what waits for the Decider keeps the time for which finished tasks are gat
   await say(lead, 'Split the work')
   const [asks, breaks] = await Promise.all([task('Asks', lead.id), task('Breaks', lead.id)])
   plan.fail = true
+  // It breaks first: Vecdo tries an error again before the turn fails, which takes as long as the computer needs.
+  await say(breaks as Chat, 'It breaks')
   await say(asks as Chat, 'Done. Shall I go on with the rest?')
   const finishedAt = Date.now()
-  // A failure is told soon, while the Decider still thinks about the other.
-  await say(breaks as Chat, 'It breaks')
+  // A failure is told soon, and not with what finished, which the Decider still thinks about and which is gathered.
   await woken(lead, 1)
   expect(wakes(lead)[0]?.tasks.map(({ name }) => name)).toEqual(['Breaks'])
   await woken(lead, 2)
