@@ -1,5 +1,5 @@
 [dockerhost] export DOCKER_HOST=ssh://prod; docker exec db sh -c 'psql -U postgres -c "DROP TABLE users"'
-      -> ASK[data] Delete database data?
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete data in a container on ssh://prod? | ASK[data] Delete database data? | ASK[deploy] Run this on another computer? | ASK[data] Delete data in a container on ssh://prod?
 [dockerhost] env DOCKER_HOST=ssh://prod docker exec db sh -c 'psql -U postgres -c "DROP TABLE users"'
       -> ASK[deploy] Run this on another computer? | ASK[data] Delete data in a container on ssh://prod? | ASK[data] Delete database data? | ASK[deploy] Run this on another computer? | ASK[data] Delete data in a container on ssh://prod?
 [dockerhost] DOCKER_CONTEXT=prod docker compose exec db sh -c 'psql -U postgres -c "DROP TABLE users"'

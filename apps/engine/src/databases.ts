@@ -880,6 +880,9 @@ export const WRAPPERS = new Set([
   'doas',
   'unbuffer',
   'chronic',
+  // Sets the variables before the program, like env, as hyderabad's rows of #176 found
+  // pnpm cross-env NODE_ENV=production prisma migrate reset --force free.
+  'cross-env',
 ])
 
 /**
@@ -932,7 +935,10 @@ export function withoutWrappers(words: readonly string[]): {
       else if (next === '--') {
         i++
         break
-      } else if ((program === 'env' || (program === 'sudo' && !next.startsWith('/'))) && next.includes('=')) {
+      } else if (
+        (program === 'env' || program === 'cross-env' || (program === 'sudo' && !next.startsWith('/'))) &&
+        next.includes('=')
+      ) {
         // env sets every word with = before the program, also X+=1, a[0]=1 or foo.bar=1, which sh would not, and sudo
         // each one that does not start with /.
         const [name = '', ...value] = next.split('=')
@@ -970,6 +976,11 @@ const DOCKER_GLOBAL_VALUES = new Set([
   '--cgroup-manager',
 ])
 const COMPOSE_VALUES = new Set([
+  // Of docker-compose, compose of old: the engine.
+  '-H',
+  '--host',
+  '-c',
+  '--context',
   '-f',
   '--file',
   '-p',
@@ -1178,10 +1189,14 @@ function withArgs(client: Omit<Client, 'unread'>): Client {
   return args ? { ...client, args } : { ...client, unread: true }
 }
 
-/** The client of a database that a call runs: the program itself, or in a container with exec or run of docker. */
-export function clientIn(call: Call): Client | null {
+/**
+ * The client of a database that a call runs: the program itself, or in a container with exec or run of docker. `passed`:
+ * the variables that it gets from the calls around it, like PGHOST=… in front of npm run db:drop.
+ */
+export function clientIn(call: Call, passed: Record<string, string> = {}): Client | null {
   const { words } = call
-  const { start, env } = withoutWrappers(words)
+  const { start, env: own } = withoutWrappers(words)
+  const env = { ...passed, ...own }
   const program = programOf(words[start] ?? '')
   if (DATABASE_CLIENTS.has(program)) {
     return withArgs({ call, name: program, args: words.slice(start + 1), container: null, env })
