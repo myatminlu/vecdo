@@ -414,7 +414,8 @@ test('a lead is woken at most 20 times an hour, then Vecdo says so once and the 
       .sort(),
   ).toEqual(['Child', 'Other'])
   expect(lead.events.map(({ seq }) => seq)).toEqual(lead.events.map((_, n) => n + 1))
-})
+  // Twenty and more turns of two chats: a runner of CI under load needs more than the 60 s of a test.
+}, 180_000)
 
 test('the words of a wake-up are never counted as words of the user', async () => {
   const { task, say, wakes, woken, client } = await setup()

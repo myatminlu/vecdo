@@ -594,6 +594,11 @@ export const Decision = z.object({
    */
   also: z.array(z.object({ category: DecisionCategory, title: z.string() })).default([]),
   /**
+   * A permission: what its answer brings about, in exact words, where the words of its category would be wrong, like
+   * the folder and the files that deleting a worktree loses. `null`: those of its category. Older engines do not say it.
+   */
+  consequence: z.string().nullable().default(null),
+  /**
    * Answered with `vecdo` in a terminal while an app of the user is known: such an answer counts once, whatever was
    * picked, and is never the user's for what the Decider learns (`devices.ts`). Older engines do not say it.
    */

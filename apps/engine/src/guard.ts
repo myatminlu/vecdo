@@ -665,10 +665,34 @@ function gitElsewhere(looked: string[]): string {
 }
 
 /**
+ * macOS: what a command asks the system to do for it runs outside the guard: an app that the system opens for it, like
+ * with `open`, an app that it sends an event to, like with `osascript`, a job that launchd starts, and a login item or
+ * a background item, which the system starts at the next login (its services, as the lists of the system name them).
+ * So the guard refuses the requests themselves, and a command that needs one runs outside the guard, when the user
+ * says yes. A program that a command starts itself, like the Electron of a project or the browser of a test, stays in
+ * the guard and needs none of them. The jobs of cron and at are files, closed with `SYSTEM_AUTORUN`.
+ */
+const ASKED_OUTSIDE = [
+  '(deny lsopen)',
+  '(deny appleevent-send)',
+  '(deny job-creation)',
+  `(deny mach-lookup ${[
+    'com.apple.xpc.smd',
+    'com.apple.backgroundtaskmanagement',
+    'com.apple.backgroundtaskmanagement.registrar',
+    'com.apple.backgroundtaskmanagement.responses',
+    'com.apple.backgroundtaskmanagement.sfl',
+  ]
+    .map((name) => `(global-name ${JSON.stringify(name)})`)
+    .join(' ')})`,
+].join('\n')
+
+/**
  * macOS: new files may be created anywhere but in a git folder (`gitElsewhere`), but existing files outside the list
  * cannot be changed, replaced or deleted. The settings and hooks of git and the places that start programs stay closed,
  * also in the open folders, and so do the container engines, through which a container could change every file, and
- * the key of the engine. The system enforces it for every process the command starts, also one that leaves it.
+ * the key of the engine. Nothing in it can ask the system to open an app, send an event to one or start a job. The
+ * system enforces it for every process the command starts, also one that leaves it.
  */
 export const macGuard: Guard = (command, writable, more = [], logins = [], looked = []) => {
   const home = homedir()
@@ -709,6 +733,8 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     closedPrograms(),
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
     closedEngines(),
+    // Nor an app or a job that the system would start for it, outside the guard.
+    ASKED_OUTSIDE,
     // The key of the engine, with which a task could do what only the user may.
     unreadable(),
     // Passwords, keys and tokens of tools, browsers and the keychain.
@@ -1317,8 +1343,9 @@ export class NoMinimumGuard extends Error {}
  *   those of AUTORUN, the folders of PATH, the settings of the CLIs (`keepClosed`), the settings and hooks of git, the
  *   programs of Vecdo itself (`keepPrograms`) and the data of its app, and the settings of the container engines, whose
  *   plugins the engine's own docker would run.
- * - The container engines stay closed, because a container reads those files through a mount, and no app is started
- *   or steered outside the guard, through LaunchServices or with an Apple event, which would read them as the user.
+ * - The container engines stay closed, because a container reads those files through a mount, and the system is not
+ *   asked to run something outside the guard (`ASKED_OUTSIDE`), which would read them as the user: an app through
+ *   LaunchServices, an Apple event to one, a job of launchd or a login item.
  *   Nor is the memory of another process looked into, where the engine has its key, so no debugger attaches in it.
  *
  * A program that brings a sandbox of its own, like Chrome, Electron or `swift build`, does not start in it, as in the
@@ -1362,10 +1389,10 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = []) =
     '(version 1)',
     '(allow default)',
     `(allow process-exec (with no-sandbox) ${WITH_OWN_RIGHTS.map((path) => `(literal ${JSON.stringify(path)})`).join(' ')})`,
-    // No app is started through LaunchServices, like with `open`, which would run outside the guard and read what it
-    // closes, and none that runs outside is told what to do with an Apple event (measured on 2026-12-19).
-    '(deny lsopen)',
-    '(deny appleevent-send)',
+    // Nothing asks the system to run something outside the guard, which would read what it closes, as in the data
+    // guard: an app through LaunchServices, like with `open`, an Apple event to one that runs, a job of launchd or a
+    // login item (measured on 2026-12-19).
+    ASKED_OUTSIDE,
     // Nor is the memory of another process looked into, like that of the engine, where its key is: the tools of
     // macOS for that, like leaks and vmmap, get it of a process of the user also from a sandbox (measured on 2026-12-19).
     '(deny mach-priv-task-port)',

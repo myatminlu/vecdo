@@ -1437,12 +1437,13 @@ export class Store {
   addDecision(
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
     decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'> &
-      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'lasting'>>,
+      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'consequence' | 'lasting'>>,
   ): void {
     // At a limit, another account may have gone on with the turn.
     const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
+    const { about = null, trash = null, also = [], consequence = null } = decision
     const row = {
-      ...{ ...decision, about: decision.about ?? null, trash: decision.trash ?? null, also: decision.also ?? [] },
+      ...{ ...decision, about, trash, also, consequence },
       ...{ chatId: turn.chatId, turnId: turn.id, accountId, status: 'waiting' as const },
       lasting: decision.lasting ?? {},
     }

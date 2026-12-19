@@ -303,6 +303,16 @@
   min-width: 0;
 }
 
+/* The account and the model the sidebar is filtered to, under the heading; each shows all again. */
+.taskFilters {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 8px 4px 10px;
+}
+
 .folded {
   transform: rotate(-90deg);
 }

@@ -98,6 +98,9 @@ function readSh(text: string): Call[] {
         // echo '…' | if true; then sh; fi free (S-11).
         const first = call.words.length === 0 && redirect === null
         if (first && word === '{') groups.push({ kind: '{', pipe: pipeOf(), start: calls.length })
+        // The calls of coproc { …; } or coproc NAME { …; } read what the line writes to the coproc later, like
+        // >&"${COPROC[1]}" or print -p, which Vecdo does not follow: as from a pipe that Vecdo cannot read.
+        if (word === '{' && redirect === null && atCoproc()) groups.push({ kind: '{', pipe: {}, start: calls.length })
         if (first && word === '}' && groups.at(-1)?.kind === '{') closing = groups.pop()
         if (first && /^(if|while|until|for|case|select)$/.test(word))
           groups.push({ kind: 'k', pipe: pipeOf(), start: calls.length })
@@ -113,9 +116,17 @@ function readSh(text: string): Call[] {
     }
     word = null
   }
+  /** The words of the call so far are coproc, or coproc NAME, before what it runs. */
+  const atCoproc = () => call.words[0] === 'coproc' && files[0] !== true && call.words.length <= 2
   const endCall = (piped = false) => {
     endWord()
     redirect = null
+    // What coproc runs reads what the line writes to it later, like echo … >&"${COPROC[1]}", as the re-check of
+    // 66e82127 found coproc sh free once >& was read as a file of the call (B4).
+    if (call.words[0] === 'coproc' && files[0] !== true) {
+      call.piped = true
+      delete call.producer
+    }
     call.words = asRun(call.words, files, (call.inputs?.length ?? 0) > 0, true)
     files = []
     const ended = call
@@ -131,25 +142,41 @@ function readSh(text: string): Call[] {
     else if (ended.words.length === 0 && ended.piped) call = carried(ended)
     else inherit()
   }
-  const add = (more: string) => {
+  /** The text added last came from quotes or after a \, where the name of a variable before it ends. */
+  let quoted = false
+  const add = (more: string, fromQuotes = false) => {
+    // The name of a variable ends where quotes or a \ start or end, like f of "$f"test, $f'test' or $f\x, which the shell
+    // reads as ${f}test, as the review of c8796fd found scripts/"$f"test.sh read as $ftest, one never tried as empty.
+    if (word !== null && (fromQuotes || quoted) && /^\w/.test(more)) word = word.replace(/\$([A-Za-z_]\w*)$/, '$${$1}')
     word = (word ?? '') + more
+    quoted = fromQuotes
   }
+  /** The word so far ends with a $, like $$ before '…', the number of the shell. */
+  const afterDollar = () => word?.endsWith('$') === true
 
   for (let i = 0; i < text.length; i++) {
     const c = text.charAt(i)
     const next = text.charAt(i + 1)
     if (c === '\\') {
-      if (next !== '\n') add(next)
+      if (next !== '\n') add(next, true)
       i++
+    } else if (c === '$' && next === "'" && !afterDollar()) {
+      // $'…' of bash and zsh, with escapes like \x74 for t: what Vecdo cannot read so is like the output of $(…). Not
+      // after a $, like $$'…', the number of the shell before '…'.
+      const end = endOfAnsiQuotes(text, i + 1)
+      add(ansiText(text.slice(i + 2, end)) ?? '$()', true)
+      i = end
+    } else if (c === '$' && next === '"' && !afterDollar()) {
+      // $"…" of bash, text in the language of the user, is that of the quotes after it.
     } else if (c === "'") {
       const end = indexOrEnd(text, "'", i + 1)
-      add(text.slice(i + 1, end))
+      add(text.slice(i + 1, end), true)
       i = end
     } else if (c === '"') {
       const end = endOfDoubleQuotes(text, i)
       const inside = text.slice(i + 1, end)
       for (const inner of substitutionsIn(inside)) calls.push(...callsInSh(inner))
-      add(inside.replace(/\\(["\\$`])/g, '$1'))
+      add(inside.replace(/\\(["\\$`])/g, '$1'), true)
       i = end
     } else if (c === '$' && next === '(') {
       const end = endOfParentheses(text, i + 1)
@@ -199,7 +226,13 @@ function readSh(text: string): Call[] {
       else {
         redirect = c === '<' ? 'in' : 'out'
         appending = c === '>' && next === '>'
-        if (c === '>' && (next === '>' || next === '|')) i++ // >>, and >| past noclobber
+        if (c === '>') {
+          // >>, >& and >>& of a file, which bash and zsh write both outputs to, and >|, >! and >>! past noclobber, as the
+          // review of c8796fd found echo … >& c.sh read as a call of c.sh (B4).
+          if (text.charAt(i + 1) === '>') i++
+          if (text.charAt(i + 1) === '&') i++
+          if (text.charAt(i + 1) === '|' || text.charAt(i + 1) === '!') i++
+        }
       }
     } else if (c === '&' && next === '>') {
       endWord()
@@ -210,7 +243,12 @@ function readSh(text: string): Call[] {
       endCall(true)
       if (next === '&') i++ // |& gives the errors through the pipe too
     } else if (c === '(') {
-      const pipe = call.words.length === 0 && word === null ? pipeOf() : (groups.at(-1)?.pipe ?? null)
+      const pipe =
+        word === null && atCoproc()
+          ? {}
+          : call.words.length === 0 && word === null
+            ? pipeOf()
+            : (groups.at(-1)?.pipe ?? null)
       endCall()
       groups.push({ kind: '(', pipe, start: calls.length })
       inherit()
@@ -292,6 +330,68 @@ function asRun(all: string[], allFiles: boolean[], reads: boolean, sh: boolean):
 function indexOrEnd(text: string, what: string, from: number): number {
   const index = text.indexOf(what, from)
   return index === -1 ? text.length : index
+}
+
+/** The index of the ' that ends $'…', whose ' at `start`, where \' does not end it. */
+function endOfAnsiQuotes(text: string, start: number): number {
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === '\\') i++
+    else if (text[i] === "'") return i
+  }
+  return text.length
+}
+
+/** Simple escapes of $'…', like \n. */
+const ANSI_ESCAPES: Record<string, string> = {
+  a: '\x07',
+  b: '\b',
+  e: '\x1b',
+  E: '\x1b',
+  f: '\f',
+  n: '\n',
+  r: '\r',
+  t: '\t',
+  v: '\v',
+  '\\': '\\',
+  "'": "'",
+  '"': '"',
+  '?': '?',
+}
+
+/**
+ * The text of $'…' as bash and zsh make it, with its escapes, like \n, \101 and \x74: `null` for one that Vecdo
+ * does not read so, like \c of a control letter, or a letter 0, at which bash ends the text.
+ */
+function ansiText(inside: string): string | null {
+  let text = ''
+  for (let n = 0; n < inside.length; n++) {
+    if (inside[n] !== '\\') {
+      text += inside[n]
+      continue
+    }
+    const letter = inside[n + 1] ?? ''
+    const simple = ANSI_ESCAPES[letter]
+    if (simple !== undefined) {
+      text += simple
+      n++
+      continue
+    }
+    const code = /^(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8}))/.exec(
+      inside.slice(n + 1),
+    )
+    if (code) {
+      const [whole, octal, hex, short, long] = code
+      const value = octal !== undefined ? Number.parseInt(octal, 8) : Number.parseInt(hex ?? short ?? long ?? '', 16)
+      if (value === 0 || value > 0x10ffff) return null
+      text += String.fromCodePoint(value)
+      n += whole.length
+      continue
+    }
+    if (letter === 'c' || letter === '') return null
+    text += `\\${letter}`
+    n++
+  }
+  return text
 }
 
 function endOfDoubleQuotes(text: string, start: number): number {

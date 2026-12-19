@@ -1160,6 +1160,9 @@ test('where that is not known, an update waits until no turn of its CLI works at
   const finishLater = await works()
   expect(await row('claude')).toMatchObject({ update: { state: 'waiting', turns: 2 } })
   await finishFirst()
+  // Once the engine has seen the first end, which on a busy runner of CI takes a while, one turn still works, and the
+  // update still waits for it.
+  await vi.waitFor(async () => expect((await row('claude'))?.update).toMatchObject({ turns: 1 }), WAIT)
   await new Promise((resolve) => setTimeout(resolve, 150))
   expect(existsSync(join(folder, 'claude-updated'))).toBe(false)
   expect(await row('claude')).toMatchObject({ version: '1.0.0', update: { state: 'waiting', turns: 1 } })
