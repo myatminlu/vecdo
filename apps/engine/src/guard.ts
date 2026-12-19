@@ -13,6 +13,7 @@ import {
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { readItself, wayIsClear } from './own-files.ts'
 import { cliFolders, gitProgram, isInside, realPath, systemProgram } from './platform.ts'
 import { execFile, execFileSync } from './processes.ts'
@@ -672,12 +673,19 @@ export function windowsSshAgentInGuard(guard: Guard): Promise<boolean> {
   })
 }
 
-/** The rule of a profile that keeps the files of `keepUnreadable` from being read, by their path and their real path. */
+/**
+ * The rule of a profile that keeps the files of `keepUnreadable` from being read, by their path and their real path. One
+ * with `*` by its pattern, like the copies of the database that are kept beside it.
+ */
 function unreadable(): string {
   const paths = [...new Set([...UNREADABLE].flatMap((path) => [path, real(path)]))]
-  return paths.length === 0
-    ? ''
-    : `(deny file-read* ${paths.map((path) => `(literal ${JSON.stringify(path)})`).join(' ')})`
+  return paths.length === 0 ? '' : `(deny file-read* ${paths.map(exactly).join(' ')})`
+}
+
+/** A path for the sandbox that names only itself, not what is in it, with `*` for any part of a name. */
+function exactly(path: string): string {
+  if (!path.includes('*')) return `(literal ${JSON.stringify(path)})`
+  return `(regex ${JSON.stringify(`^${path.split('*').map(escaped).join('[^/]*')}$`)})`
 }
 
 /** The API of Docker over TCP on this computer, without and with TLS. */
@@ -1289,10 +1297,13 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
   // with no link on the way from the home folder: something in the guard may have made it, or a missing folder above it,
   // like ~/go of go/pkg, as a link to a folder of the user. The temporary folders are the system's.
   const caches = CACHES.map((cache) => join(home, cache))
-  const own = writable.flatMap((path) => asFound(path))
+  // The task's own branches only by their names, which `keptHistory` leaves open: never resolved or opened themselves.
+  const given = writable.filter((path) => !isOwnBranch(writable, path))
+  const own = given.flatMap((path) => asFound(path))
   const opened = [...own, ...caches.flatMap((path) => asFound(path, home))]
-  const open = [...opened, ...[tmpdir(), '/tmp', '/var/tmp', '/dev'].map(real)]
   const gits = gitFolders(opened)
+  const branches = ownBranches(writable)
+  const open = [...opened, ...[tmpdir(), '/tmp', '/var/tmp', '/dev'].map(real)]
   // Its own temporary folder, where its sockets may be, but not those of the user's apps in the shared one.
   const temporary = temporaryOf(writable)
   const sockets = [...own, ...(temporary === null ? [] : [temporary.real])]
@@ -1321,6 +1332,8 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     closedData(opened),
     // The open folders themselves stay where they are, after the lines that open them.
     pinned(open, gits),
+    // What the open git folders keep of the history of their repositories.
+    ...keptHistory(gits, opened, branches),
     // Nor a socket of another app taken away, nor the folder of an app with its sockets, also in the temporary folders.
     socketsKept(sockets, engines.sockets),
     // Nothing that git or a CLI would take for every folder below, directly in the temporary folders.
@@ -1577,6 +1590,267 @@ function worktreeAdmins(git: string): string[] {
 }
 
 /**
+ * The branch of a task in a git folder, as a writable path of a guard: the one ref of the history of a repository that
+ * its task may change and delete (`keptHistory`). From the engine, which made it, never from what the worktree says.
+ */
+export function ownBranch(git: string, branch: string): string {
+  return join(git, 'refs', 'heads', ...branch.split('/'))
+}
+
+/** Whether a writable path is a branch in the refs of another writable path, a git folder, like `ownBranch` makes it. */
+function isOwnBranch(writable: string[], path: string): boolean {
+  return writable.some((other) => other !== path && isInside(join(other, 'refs', 'heads'), path))
+}
+
+/**
+ * The task's own branches among the writable paths, by their names in the git folders as the guard finds those, like
+ * `refs/heads/vecdo/task`. Never as paths that it resolves or opens: a task could put a link on the way in one turn, and
+ * the next guard would open what it names. A branch with a link or anything but a folder on its way, or that is no file,
+ * is no branch of the task, so that git in the guard cannot change it. The folders on its way are made, without links,
+ * as the user's `git gc` removes them when it packs the refs in them.
+ */
+function ownBranches(writable: string[]): Map<string, string[]> {
+  const branches = new Map<string, string[]>()
+  for (const path of writable.filter((path) => isOwnBranch(writable, path))) {
+    for (const given of writable.filter((other) => other !== path && isInside(join(other, 'refs', 'heads'), path))) {
+      const name = relative(given, path).split(sep).join('/')
+      for (const git of asFound(given)) {
+        if (!clearWay(git, name, 'file')) continue
+        branches.set(git, [...(branches.get(git) ?? []), name])
+      }
+    }
+  }
+  return branches
+}
+
+/**
+ * Whether the way to `name` in a git folder has only folders, made where they are missing, and no link: the folders
+ * of a ref, or with `last` "file", the ref too, which may be missing. `false` without making anything else when not.
+ */
+function clearWay(git: string, name: string, last: 'file' | 'folder'): boolean {
+  const parts = name.split('/')
+  let path = git
+  for (const [index, part] of parts.entries()) {
+    path = join(path, part)
+    const leaf = index === parts.length - 1 && last === 'file'
+    const found = lstatSync(path, { throwIfNoEntry: false })
+    if (found === undefined) {
+      if (leaf) return true
+      try {
+        mkdirSync(path)
+      } catch {
+        return false
+      }
+      continue
+    }
+    if (leaf ? !found.isFile() : !found.isDirectory()) return false
+  }
+  return true
+}
+
+/** How many entries `refsOf` reads in the refs of a git folder, and how many refs a profile names one by one. */
+const REF_ENTRIES = 8192
+const NAMED_REFS = 100
+
+/**
+ * What git keeps of a merge, rebase, cherry-pick, revert or bisect that the user's own checkout is in, in its git folder
+ * as in that of every worktree: that of a task's worktree is in its own admin folder, so these are the user's.
+ */
+const CHECKOUT_STATE = [
+  'ORIG_HEAD',
+  'FETCH_HEAD',
+  'AUTO_MERGE',
+  'REBASE_HEAD',
+  'CHERRY_PICK_HEAD',
+  'REVERT_HEAD',
+  'MERGE_HEAD',
+  'MERGE_MSG',
+  'MERGE_MODE',
+  'MERGE_AUTOSTASH',
+  'MERGE_RR',
+  ...['LOG', 'START', 'TERMS', 'NAMES', 'EXPECTED_REV', 'ANCESTORS_OK', 'HEAD', 'FIRST_PARENT', 'RUN'].map(
+    (name) => `BISECT_${name}`,
+  ),
+]
+const CHECKOUT_STATE_FOLDERS = ['rebase-merge', 'rebase-apply', 'sequencer']
+
+/** Ways of changing a folder or a file that is there, but not of making one: for the places where git makes new ones. */
+const CHANGES = 'file-write-unlink file-write-mode file-write-acl file-write-owner file-write-flags'
+
+/**
+ * macOS: the history of the repositories of the open folders, as the owner decided on 2026-12-19. The worktrees of a
+ * repository share its git folder, which a task and its checks write: they may add to it, but never take away what was
+ * there when the guard was made, nor change it, also not in a way after which the user's own `git gc` would delete it:
+ *
+ * - objects and packs, also those of Git LFS: new ones may be made, as git does with temporary files that it renames,
+ *   but none that is there deleted, renamed or changed. Nor the alternates, the commit-graph or the multi-pack-index, by which git would take
+ *   commits for gone that are still there;
+ * - refs and their logs: only the task's own branch (`ownBranch`), the remote-tracking branches, which the next fetch
+ *   makes again, the stash, which `git stash` itself needs, and the refs made since. Not those of packed-refs, nor
+ *   packed-refs itself;
+ * - the HEAD, index, shallow and grafts of the repository's own checkout, what git keeps there of a merge, rebase or
+ *   bisect that it is in (`CHECKOUT_STATE`), and the admin folders of the other worktrees.
+ *
+ * Nothing in the git folder is made a link, through which git would read a place outside it. Where the repository's own
+ * checkout is open itself, like a folder of an MCP server, its history stays as open as the checkout.
+ */
+function keptHistory(gits: string[], opened: string[], branches: Map<string, string[]>): string[] {
+  return gits
+    .filter((git) => !(basename(git) === '.git' && opened.includes(dirname(git))))
+    .map((git) => historyRules(git, opened, branches.get(git) ?? []))
+}
+
+function historyRules(git: string, opened: string[], own: string[]): string {
+  const at = escaped(git)
+  const regex = (pattern: string) => `(regex ${JSON.stringify(pattern)})`
+  const { loose, names } = refsOf(git)
+  // Refs one by one up to NAMED_REFS, in an order that no ref of a task changes. More would make every start slow, and
+  // thousands are more than the system takes. What a task changes of the others, the engine puts back after the turn
+  // (turn-git.ts).
+  const others = names.filter((name) => !own.includes(name) && name !== 'refs/stash' && !isRemote(name))
+  const named = inKeptOrder(git, others, loose).slice(0, NAMED_REFS)
+  // And the folders on the way to them, made where the user's `git gc` removed them, so that a new ref can still be
+  // made beside one only in packed-refs.
+  const above = new Set([
+    'refs',
+    'info',
+    'objects/info',
+    ...['lfs', 'lfs/objects'].filter((path) => existsSync(join(git, path))),
+  ])
+  for (const name of named) {
+    const parts = name.split('/')
+    if (!clearWay(git, parts.slice(0, -1).join('/'), 'folder')) continue
+    for (let end = 1; end < parts.length; end++) above.add(parts.slice(0, end).join('/'))
+  }
+  const admins = ownAdmins(git, opened).map((admin) => ` (require-not (subpath ${JSON.stringify(admin)}))`)
+  const fixed = ['HEAD(\\.lock)?', 'index(\\.lock)?', 'shallow(\\.lock)?', 'commondir', 'packed-refs']
+  const state = [
+    ...CHECKOUT_STATE.map((name) => `${anyCase(name)}(\\.lock)?`),
+    ...CHECKOUT_STATE_FOLDERS.map((name) => `${anyCase(name)}(/.*)?`),
+  ]
+  return [
+    // Objects and packs, also those of Git LFS: new ones, but not those that are there, but for the temporary ones of
+    // git, like those of a repack and of `update-server-info`, its locks, and the .keep that a fetch makes and removes.
+    `(deny file-write-data file-write-unlink (require-all ${regex(`^${at}/(lfs/)?objects(/|$)`)} (require-not ${regex(`^${at}/(lfs/)?objects/([^/]+/)*(tmp_|\\.tmp-|packs_)`)}) (require-not ${regex('\\.(keep|lock)$')})))`,
+    `(deny ${WRITES} ${regex(`^${at}/(${[...fixed.map(anyCase), anyCase('info/grafts'), `${anyCase('logs/HEAD')}(\\.lock)?`].join('|')})$`)} ${regex(`^${at}/objects/info/(${['alternates', 'http-alternates', 'commit-graph'].map(anyCase).join('|')})`)} ${regex(`^${at}/objects/pack/${anyCase('multi-pack-index')}`)})`,
+    ...inParts(state).map((part) => `(deny ${WRITES} ${regex(`^${at}/(${part})$`)})`),
+    `(deny ${WRITES} (require-all ${regex(`^${at}/worktrees/[^/]+/`)}${admins.join('')}))`,
+    ...inParts(named.flatMap(spellings).map(anyCase)).map(
+      (part) => `(deny ${WRITES} ${regex(`^${at}/(logs/)?(${part})(\\.lock)?$`)})`,
+    ),
+    // The folders on the way to them, which would take them along: as no link or other folder either, where one is
+    // missing. Those of their logs only where they are, so that the log of a new branch can be made beside them.
+    ...inParts([...above].flatMap(spellings).map(anyCase)).map(
+      (part) => `(deny file-write-create ${CHANGES} ${regex(`^${at}/(${part})$`)})`,
+    ),
+    ...inParts(
+      ['logs', 'logs/refs', ...[...above].filter((path) => path.startsWith('refs/')).map((path) => `logs/${path}`)].map(
+        escaped,
+      ),
+    ).map((part) => `(deny ${CHANGES} ${regex(`^${at}/(${part})$`)})`),
+    `(deny file-write-create (require-all (vnode-type SYMLINK) (subpath ${JSON.stringify(git)})))`,
+  ].join('\n')
+}
+
+const isRemote = (name: string) => name.startsWith('refs/remotes/')
+
+/**
+ * Refs in the order in which the guard keeps them by name, which no ref that a task makes can change: the branches that
+ * a checkout has first, the user's own and those of the other tasks, which are written while a task works, then the
+ * other branches, then the rest, like tags, and of each those that are files, which could be deleted, before those only
+ * in packed-refs, which stays itself. The branches that a task makes are its own from the next turn on, and so not here.
+ */
+function inKeptOrder(git: string, names: string[], loose: Set<string>): string[] {
+  const checkedOut = checkedOutIn(git)
+  const rank = (name: string) =>
+    (checkedOut.has(name) ? 0 : name.startsWith('refs/heads/') ? 2 : 4) + (loose.has(name) ? 0 : 1)
+  return [...names].sort((a, b) => rank(a) - rank(b))
+}
+
+/** The refs that the checkouts of a git folder have: the user's own checkout and its worktrees, as their HEAD names. */
+function checkedOutIn(git: string): Set<string> {
+  const headOf = (folder: string) =>
+    /^ref: (refs\/\S+)/m.exec(readItself(join(folder, 'HEAD'), { limit: 4096 })?.toString('utf8') ?? '')?.[1] ?? []
+  const admins = (() => {
+    try {
+      return readdirSync(join(git, 'worktrees')).map((name) => join(git, 'worktrees', name))
+    } catch {
+      return []
+    }
+  })()
+  return new Set([git, ...admins].flatMap(headOf))
+}
+
+/**
+ * The refs of a git folder but the remote-tracking ones, those that are files and those only in packed-refs, within
+ * REF_ENTRIES, so that refs that an agent made in an earlier turn never keep the guard from being made.
+ */
+function refsOf(git: string): { names: string[]; loose: Set<string> } {
+  const loose = new Set<string>()
+  const names = new Set<string>()
+  let seen = 0
+  const visit = (folder: string, name: string): void => {
+    let entries: Dirent[]
+    try {
+      entries = readdirSync(folder, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const child = `${name}/${entry.name}`
+      if (child === 'refs/remotes') continue
+      if (++seen > REF_ENTRIES) return
+      if (entry.isDirectory()) visit(join(folder, entry.name), child)
+      else loose.add(child)
+    }
+  }
+  visit(join(git, 'refs'), 'refs')
+  for (const name of loose) names.add(name)
+  const packed = join(git, 'packed-refs')
+  if (kindOf(packed, false) !== null) {
+    const text = readItself(packed, { limit: 16 * 1024 * 1024 })?.toString('utf8')
+    for (const line of text?.split('\n') ?? []) {
+      const name = /^[0-9a-f]+ (refs\/.+)$/.exec(line.trimEnd())?.[1]
+      if (name && !isRemote(name)) names.add(name)
+    }
+  }
+  return { names: [...names], loose }
+}
+
+/** The admin folders of the worktrees of `git` that are open, as their `.git` files name them. */
+function ownAdmins(git: string, opened: string[]): string[] {
+  return opened.flatMap((folder) => {
+    const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+    return admin !== null && isInside(join(git, 'worktrees'), real(admin)) ? [real(admin)] : []
+  })
+}
+
+/** A name as a pattern that finds it in every case of its letters, which a folder of macOS does not tell apart. */
+const anyCase = (pattern: string) =>
+  pattern.replace(/[a-zA-Z]/g, (letter) => `[${letter.toLowerCase()}${letter.toUpperCase()}]`)
+
+/** A name as escaped patterns, in both forms of Unicode, which a folder of macOS does not tell apart either. */
+const spellings = (name: string) => [...new Set([name.normalize('NFC'), name.normalize('NFD')])].map(escaped)
+
+/** Patterns joined by `|` in parts that a profile takes: it reads no string longer than about 1000 characters. */
+function inParts(patterns: string[]): string[] {
+  const parts: string[] = []
+  let part: string[] = []
+  let length = 0
+  for (const pattern of patterns) {
+    if (part.length > 0 && length + pattern.length > 700) {
+      parts.push(part.join('|'))
+      part = []
+      length = 0
+    }
+    part.push(pattern)
+    length += pattern.length + 1
+  }
+  if (part.length > 0) parts.push(part.join('|'))
+  return parts
+}
+
+/**
  * What is at `path`: a file, a folder, something else, nothing (`null`), or `unknown` when it cannot even be looked
  * at, like a link that leads to itself. Through a link at its end, unless `follow` is false.
  */
@@ -1667,20 +1941,27 @@ function windowsGuardThrough(
     // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
     // them. MXC knows no patterns, so a path with *, like ~\.claude.json* of the default login of Claude Code, opens the
     // files that are there.
-    const open = [...writable, tmpdir(), ...WINDOWS_CACHES.map((cache) => join(home, cache))]
+    // The task's own branch is no path of its own here either: it is open in its git folder, as far as not kept.
+    const given = writable.filter((path) => !isOwnBranch(writable, path))
+    const open = [...given, tmpdir(), ...WINDOWS_CACHES.map((cache) => join(home, cache))]
       .flatMap(expanded)
       .map(realPath)
     // The data folders of the engine too, which matters only where they are in an open folder, like TEMP: its own folders
     // there are more specific, and stay open.
     const closed = [
-      ...WINDOWS_AUTORUN.map((path) => join(home, path)),
-      ...writable.flatMap(gitSettings),
-      ...DATA,
-      ...CLOSED,
-      ...more,
+      ...[
+        ...WINDOWS_AUTORUN.map((path) => join(home, path)),
+        ...writable.flatMap(gitSettings),
+        ...DATA,
+        ...CLOSED,
+        ...more,
+      ]
+        .flatMap(expanded)
+        .map(realPath),
+      // Also what is not there yet, like the shallow file or a loose ref over one in packed-refs: MXC keeps closed a path
+      // that is not there.
+      ...windowsHistory(writable).map(realAsFar),
     ]
-      .flatMap(expanded)
-      .map(realPath)
       // Only what lies in an open folder: the rest of every drive can only be read anyway.
       .filter((path) => open.some((parent) => isInside(parent, path)))
     // The key of the engine, the folders of the accounts, of which the open folder of its own account wins, as the more
@@ -1695,9 +1976,10 @@ function windowsGuardThrough(
       }
     }
     const secrets = [...WINDOWS_SECRET_READS.map((path) => join(home, path)), ...otherLogins(logins)]
+    const own = [...UNREADABLE].flatMap((path) => (path.includes('*') ? expanded(path) : [path]))
     // And the places through which programs of the user take orders (`keepOut`), also those that are not there yet.
     const out = [...OUT].flatMap((path) => (path.includes('*') ? expanded(path) : [path]))
-    const unreadable = [...UNREADABLE, ...PRIVATE, ...secrets.flatMap(expanded), ...windowsKeysInAgent(home), ...out]
+    const unreadable = [...own, ...PRIVATE, ...secrets.flatMap(expanded), ...windowsKeysInAgent(home), ...out]
       .filter((path) => existsSync(dirname(path)))
       .map((path) => (existsSync(path) ? realEntry(path) : join(realPath(dirname(path)), basename(path))))
     mkdirSync(folder, { recursive: true, mode: 0o700 })
@@ -1864,6 +2146,111 @@ function expanded(path: string): string[] {
 
 const literally = (part: string) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+/**
+ * How many loose objects and refs of a git folder the guard of Windows keeps, the first of them, refs in the order of
+ * `inKeptOrder`: a long policy slows every start.
+ */
+const WINDOWS_LOOSE_OBJECTS = 2048
+const WINDOWS_REFS = 1024
+
+/** A path by the long names of the folders of it that are there, for a file that is not there yet. */
+function realAsFar(path: string): string {
+  try {
+    return realPath(path)
+  } catch {
+    const parent = dirname(path)
+    return parent === path ? path : join(realAsFar(parent), basename(path))
+  }
+}
+
+/**
+ * Windows: what `keptHistory` keeps on macOS, as far as MXC can, which only knows paths that may be read and not
+ * changed: the objects and packs that are there when the guard is made, also those of Git LFS, the refs but the task's
+ * own branch, the stash and the remote-tracking branches, with their logs, also as a loose ref over one in packed-refs,
+ * packed-refs, the HEAD, index, shallow, grafts and `CHECKOUT_STATE` of the repository's own checkout, the alternates,
+ * commit-graph and the like in `objects/info`, and the admin folders of the other worktrees. New objects, refs and packs
+ * can still be made.
+ */
+function windowsHistory(writable: string[]): string[] {
+  const same = (a: string, b: string) => isInside(a, b) && isInside(b, a)
+  const gits = [...new Set(writable.flatMap(gitFoldersOf))]
+  const branches = writable.filter((path) => gits.some((git) => isInside(join(git, 'refs', 'heads'), path)))
+  const found = (path: string) => {
+    try {
+      return realPath(path)
+    } catch {
+      return path
+    }
+  }
+  const admins = writable.flatMap((folder) => {
+    const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+    return admin === null ? [] : [found(admin)]
+  })
+  const entries = (folder: string) => {
+    try {
+      return readdirSync(folder, { withFileTypes: true })
+    } catch {
+      return []
+    }
+  }
+  return gits
+    .filter((git) => !(basename(git) === '.git' && writable.some((path) => same(path, dirname(git)))))
+    .flatMap((git) => {
+      const own = branches
+        .filter((path) => isInside(join(git, 'refs', 'heads'), path))
+        .map((path) => relative(git, path).split(sep).join('/').toLowerCase())
+      const { names, loose: files } = refsOf(git)
+      const others = names.filter(
+        (name) => !own.includes(name.toLowerCase()) && name !== 'refs/stash' && !isRemote(name),
+      )
+      const kept = inKeptOrder(git, others, files).slice(0, WINDOWS_REFS)
+      const loose = entries(join(git, 'objects'))
+        .filter((entry) => entry.isDirectory() && /^[0-9a-f]{2}$/.test(entry.name))
+        .flatMap((entry) =>
+          entries(join(git, 'objects', entry.name))
+            .filter((object) => object.isFile() && /^[0-9a-f]+$/.test(object.name))
+            .map((object) => join(git, 'objects', entry.name, object.name)),
+        )
+        .slice(0, WINDOWS_LOOSE_OBJECTS)
+      // Those of Git LFS, in lfs/objects/<2>/<2>/<name>.
+      const large = entries(join(git, 'lfs', 'objects'))
+        .filter((entry) => entry.isDirectory())
+        .flatMap((first) =>
+          entries(join(git, 'lfs', 'objects', first.name))
+            .filter((entry) => entry.isDirectory())
+            .flatMap((second) =>
+              entries(join(git, 'lfs', 'objects', first.name, second.name))
+                .filter((object) => object.isFile())
+                .map((object) => join(git, 'lfs', 'objects', first.name, second.name, object.name)),
+            ),
+        )
+        .slice(0, WINDOWS_LOOSE_OBJECTS)
+      return [
+        ...[
+          'HEAD',
+          'index',
+          'shallow',
+          'commondir',
+          'packed-refs',
+          'info',
+          join('logs', 'HEAD'),
+          join('objects', 'info'),
+          ...CHECKOUT_STATE,
+          ...CHECKOUT_STATE_FOLDERS,
+        ].map((name) => join(git, name)),
+        ...entries(join(git, 'objects', 'pack'))
+          .filter(({ name }) => !/^(tmp_|\.tmp-)|\.keep$/.test(name))
+          .map(({ name }) => join(git, 'objects', 'pack', name)),
+        ...loose,
+        ...large,
+        ...entries(join(git, 'worktrees'))
+          .map(({ name }) => join(git, 'worktrees', name))
+          .filter((admin) => !admins.some((own) => same(own, found(admin)))),
+        ...kept.flatMap((name) => [join(git, ...name.split('/')), join(git, 'logs', ...name.split('/'))]),
+      ]
+    })
+}
+
 function isFolder(path: string): boolean {
   try {
     return statSync(path).isDirectory()
@@ -1986,4 +2373,213 @@ function adminIsOwn(folder: string): boolean {
   )
   const found = lstatSync(admin, { throwIfNoEntry: false })
   return !found || found.isDirectory() // git says itself when it is gone
+}
+
+// The minimum guard. A section of its own, apart from the rules above, which other changes touch too.
+
+/**
+ * A program that macOS starts with rights of its own, which it refuses in every sandbox, and that agents use all the
+ * time: it starts outside this one. It reads no file that it is told, and shows of the processes of the user what every
+ * program of the user can ask the system itself.
+ */
+const WITH_OWN_RIGHTS = ['/bin/ps']
+
+/** Where the app of Vecdo keeps its own data on macOS, like its settings and what Chromium keeps to start faster. */
+const APP_DATA = 'Library/Application Support/Vecdo*'
+
+/**
+ * The folders with the programs of Vecdo itself, which the engine and the app run outside every guard: nothing in the
+ * minimum guard changes or makes anything in them. The data guard changes nothing outside its open folders anyway. The
+ * engine names them when it starts (`keepPrograms`).
+ */
+const PROGRAMS = new Set<string>()
+
+/** Keeps everything in the minimum guard from changing or making anything in these folders, from now on. */
+export function keepPrograms(...folders: string[]): void {
+  for (const folder of folders) PROGRAMS.add(folder)
+}
+
+/**
+ * Where the programs of Vecdo itself are: the app with its Node.js, or the folder of the source that a developer runs
+ * it from, and the folder of the Node.js that runs this.
+ */
+export function ownPrograms(): string[] {
+  const engine = dirname(dirname(fileURLToPath(import.meta.url)))
+  let root = engine
+  for (let up = engine; up !== dirname(up); up = dirname(up)) {
+    if (up.endsWith('.app')) root = up
+    else if (root === engine && existsSync(join(up, 'pnpm-workspace.yaml'))) root = up
+  }
+  return [root, dirname(process.execPath)]
+}
+
+/**
+ * The rules of a profile for the git folders that the minimum guard does not open, known by their names like in
+ * `gitElsewhere`: the engine runs git in the folders of the user's projects outside every guard, and so does the user,
+ * and git starts what their settings and hooks name, like the program of `core.sshCommand` at the next fetch. So these
+ * stay as they are, and no `.git` is made, moved or removed, which would put another git folder in the place of one:
+ * a commit, a fetch or a checkout elsewhere still works, a clone or a new worktree only in the open folders.
+ *
+ * But what a branch or a tag is called, like `refs/heads/config`.
+ */
+function gitsElsewhere(): string {
+  const regex = (pattern: string) => `(regex ${JSON.stringify(pattern)})`
+  const settings = [
+    `${IN_GIT}/config(\\.worktree)?$`,
+    `${IN_GIT}/hooks(/|$)`,
+    `${IN_GIT}/worktrees/[^/]+/(commondir|config\\.worktree)$`,
+    `${IN_GIT}/modules/(.*/)?(config(\\.worktree)?|hooks(/.*)?)$`,
+  ]
+  const names = regex(`${IN_GIT}/(.*/)?(refs/(heads|remotes|tags)|logs/refs)/`)
+  return [
+    `(deny ${WRITES} (require-all (require-any ${settings.map(regex).join(' ')}) (require-not ${names})))`,
+    `(deny file-write-unlink file-write-create ${regex(`${IN_GIT}$`)})`,
+  ].join('\n')
+}
+
+/**
+ * The rules of a profile that keep Vecdo's own files, those of `keepUnreadable` and the logins of others, as they are
+ * and where they are: none is changed, removed or made, and none moved to where another name would read it, nor a
+ * folder above one, up to the top. A plain rename takes a file out of a rule that only closes reading, as measured on
+ * 2026-12-19, so the data guard, which lets nothing move, needs none of this.
+ */
+function ownFilesKept(logins: string[]): string {
+  const files = [...new Set([...UNREADABLE, ...otherLogins(logins)].flatMap((path) => [path, real(path)]))]
+  if (files.length === 0) return ''
+  const above = new Set<string>()
+  for (const file of files) for (let up = dirname(file); up !== dirname(up); up = dirname(up)) above.add(up)
+  return [
+    `(deny ${WRITES} ${files.map(filter).join(' ')})`,
+    `(deny file-write-unlink ${[...above].map(exactly).join(' ')})`,
+  ].join('\n')
+}
+
+/**
+ * Throws when one of Vecdo's own files has another name on this computer, a hard link that something outside every
+ * guard made before: through it the file is read whatever the guard closes, as measured on 2026-12-19. The engine
+ * writes `engine.json` as a new file at every start, so this is about what stays, like the database.
+ */
+function notLinked(): void {
+  for (const path of UNREADABLE) {
+    if (path.includes('*')) continue
+    let found: ReturnType<typeof lstatSync>
+    try {
+      found = lstatSync(path, { throwIfNoEntry: false })
+    } catch {
+      continue // it cannot even be looked at
+    }
+    if (found?.isFile() && found.nlink > 1) {
+      throw new Error(
+        `${path} has another name on this computer, a hard link, through which it is read outside the data guard. Nothing runs in the minimum guard until that name is removed.`,
+      )
+    }
+  }
+}
+
+/**
+ * What the minimum guard throws on a computer that cannot make it. Never `NoGuard`, which says that a computer has no
+ * guard at all and so runs agents as the user: what should run in the minimum guard never runs without one.
+ */
+export class NoMinimumGuard extends Error {}
+
+/**
+ * The minimum guard, as the owner decided on 2026-12-19: for what the Main Bot lets run outside the data guard, and for
+ * the agents and checks of a task that it leads in a project with Full access. The rest of the computer is open as in
+ * the user's own terminal, so a build, an install in the project or a commit in another repository works. But:
+ *
+ * - Vecdo's own files cannot be read, changed, moved or linked by any name: `engine.json`, the database and what else
+ *   `keepUnreadable` names, the folders of the other accounts (`keepPrivate`) and the default logins of the other CLIs
+ *   (`keepLogins`). Nor is anything written in the data folder but the command's own folders there (`keepData`).
+ * - Nothing is made or changed that starts a program later outside a guard, as far as the data guard knows such places:
+ *   those of AUTORUN, the folders of PATH, the settings of the CLIs (`keepClosed`), the settings and hooks of git, the
+ *   programs of Vecdo itself (`keepPrograms`) and the data of its app, and the settings of the container engines, whose
+ *   plugins the engine's own docker would run.
+ * - The container engines stay closed, because a container reads those files through a mount, and the system is not
+ *   asked to run something outside the guard (`ASKED_OUTSIDE`), which would read them as the user: an app through
+ *   LaunchServices, an Apple event to one, a job of launchd or a login item. Nor does anything reach the places
+ *   through which programs of the user take orders, as far as the data guard knows them (`keepOut`).
+ *   Nor is the memory of another process looked into, where the engine has its key, so no debugger attaches in it.
+ *
+ * A program that brings a sandbox of its own, like Chrome, Electron or `swift build`, does not start in it, as in the
+ * data guard, and neither does one that macOS starts with rights of its own, like sudo. What it cannot close: a file of
+ * another project that the user runs later themselves, like a script, a program of the user that takes commands on a
+ * socket that `keepOut` does not name, like a tmux that runs, and a file descriptor that was open before. So an answer as the user needs more than
+ * the key in `engine.json` (`devices.ts`).
+ *
+ * Only macOS can make it for now. Bubblewrap on Linux hides a file only until the engine writes it again, when a
+ * process that still runs reads the new one, and closes a place that is not there by making it on the disk (measured
+ * on 2026-12-19); Linux has no data guard either. On Windows nothing is measured yet. There it throws
+ * `NoMinimumGuard`, and what would run in it does not run.
+ */
+export const minimumGuard: Guard = (command, writable, more = [], logins = []) => {
+  if (process.platform !== 'darwin') {
+    throw new NoMinimumGuard(
+      "This computer cannot keep Vecdo's own files closed outside the data guard, which only macOS can for now. So nothing runs outside the data guard here unless the user allows it themselves.",
+    )
+  }
+  notLinked()
+  const home = homedir()
+  makeHomeFolders(home)
+  // The open folders as in the data guard (`macGuard`): here they only say which folders in the data folder are the
+  // command's own, which account is its own, and where a new git folder may be made.
+  const caches = CACHES.map((cache) => join(home, cache))
+  const opened = [...writable.flatMap((path) => asFound(path)), ...caches.flatMap((path) => asFound(path, home))]
+  const open = [...opened, ...[tmpdir(), '/tmp', '/var/tmp', '/dev'].map(real)]
+  const gits = gitFolders(opened)
+  // Not where the command works on Vecdo itself, in the folder that the engine runs from, as a developer may: then its
+  // task is to change that code.
+  const programs = [...PROGRAMS].filter((folder) => !opened.some((path) => isInside(folder, path)))
+  const engines = containerEngines(home)
+  const places = [...CLOSED, ...more, ...programs, ...engines.sockets, join(home, APP_DATA)]
+  const closed = [
+    ...AUTORUN.map((path) => join(home, path)),
+    ...SYSTEM_AUTORUN,
+    ...opened.flatMap(worktreeFiles),
+    ...gits.flatMap(settingsOf),
+    ...places,
+  ]
+  const profile = [
+    '(version 1)',
+    '(allow default)',
+    `(allow process-exec (with no-sandbox) ${WITH_OWN_RIGHTS.map((path) => `(literal ${JSON.stringify(path)})`).join(' ')})`,
+    // Nothing asks the system to run something outside the guard, which would read what it closes, as in the data
+    // guard: an app through LaunchServices, like with `open`, an Apple event to one that runs, a job of launchd or a
+    // login item (measured on 2026-12-19).
+    ASKED_OUTSIDE,
+    // Nor is the memory of another process looked into, like that of the engine, where its key is: the tools of
+    // macOS for that, like leaks and vmmap, get it of a process of the user also from a sandbox (measured on 2026-12-19).
+    '(deny mach-priv-task-port)',
+    // The git folders of the user elsewhere, before the open folders, in which a new one may be made.
+    gitsElsewhere(),
+    `(allow ${WRITES} ${open.map(filter).join(' ')})`,
+    // From here on as in the data guard, in the same order, so that each rule wins over the open folders as it does there.
+    closedData(opened),
+    pinned(open, gits),
+    `(deny ${WRITES} ${closed.map(real).map(filter).join(' ')})`,
+    aboveAutorun(home),
+    aboveClosed([...CLOSED, ...more, ...programs], open, home),
+    closedPrograms(),
+    closedEngines(engines),
+    unreadable(),
+    ownFilesKept(logins),
+    // The cookies of the app's own browser, with the sign-ins of the user: the other secrets of tools stay open, as in
+    // the user's own terminal, where reading them is asked in commands.
+    `(deny file-read* (regex ${JSON.stringify(`^${escaped(real(home))}/Library/Application Support/Vecdo[^/]*/(.*/)?(Login Data|Cookies|Web Data)(-journal)?$`)}))`,
+    closedLogins(logins),
+    privateFolders(open),
+    // The places through which programs of the user take orders, as in the data guard: such a program would read for
+    // the command, outside the guard. Last, so that no open folder lets anything through.
+    keptOut(),
+  ]
+    .filter((rule) => rule !== '')
+    .join('\n')
+  return ['/usr/bin/sandbox-exec', '-p', profile, ...command]
+}
+
+/**
+ * The guard for what runs in a project with Full access: none, as in the user's own terminal, but the minimum guard
+ * where the Main Bot decides in the user's place (`led`), which never lets anything run without a guard.
+ */
+export function fullAccessGuard(led: boolean): Guard {
+  return led ? minimumGuard : (command) => command
 }

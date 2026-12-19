@@ -51,7 +51,7 @@ import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import { type Decisions, onlyLooking } from './decisions.ts'
 import { Delivery } from './delivered.ts'
-import { type Guard, throughProxy } from './guard.ts'
+import { type Guard, ownBranch, throughProxy } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
 import {
@@ -112,6 +112,7 @@ import { type Dialect, withoutShell } from './shell.ts'
 import type { Skills } from './skills.ts'
 import type { Store, TurnBy } from './store.ts'
 import { Thoughts } from './thoughts.ts'
+import { afterTurn, type GitAtStart, gitAtStart, toldAfterTurn } from './turn-git.ts'
 import { askedIn } from './wakes.ts'
 import { sealPrivate } from './windows-helper.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
@@ -227,10 +228,14 @@ type Failure = Extract<TurnEvent, { type: 'turn.failed' }>
 /** How a part of a turn ended: with an event of its end, or stopped. */
 type End = TurnEvent | Stopped
 
-/** A folder of the task in another repository, with the repository that holds its commits, when it is not broken. */
-function openFolder({ path }: TaskFolder): string[] {
+/**
+ * A folder of the task in another repository, with the repository that holds its commits and the task's branch there,
+ * when it is not broken.
+ */
+function openFolder({ path, branch }: TaskFolder, made: string[] = []): string[] {
   try {
-    return [path, gitCommonDir(path)]
+    const git = gitCommonDir(path)
+    return [path, git, ...[branch, ...made].map((name) => ownBranch(git, name))]
   } catch {
     return []
   }
@@ -608,7 +613,7 @@ export class Runner {
     if (added) return added
     const account = this.#mayWork(params)
     const { workspaceId } = this.#store.getChat(params.chatId)
-    const { path: cwd } = this.#store.getWorkspace(workspaceId)
+    const { path: cwd, branch } = this.#store.getWorkspace(workspaceId)
     const folders = this.#workspaces.folders(workspaceId)
     // A task that goes on after a pause may do what its paused turn could: what the user wrote keeps the rights of the
     // user, and what Vecdo sent, like the run of an automation that only reports, keeps its limits.
@@ -629,10 +634,19 @@ export class Runner {
     const mode = followUp?.onlyReads ? 'report' : run && automation.mode !== 'ask' ? automation.mode : null
     // A run that only reports works in the data guard with its folders closed, also in a project with Full access.
     const readOnly = mode === 'report'
-    // With the repositories that hold their commits. A broken folder of another repository stays closed.
+    // With the repositories that hold their commits, of whose history only the task's branch may change. A broken
+    // folder of another repository stays closed.
+    // And the branches that the task made itself in earlier turns (turn-git.ts).
+    const made = (path: string) => this.#store.madeBranches(workspaceId, path)
+    const git = readOnly ? '' : gitCommonDir(cwd)
+    const repositories = folders.filter(({ repository }) => repository)
     const writable = readOnly
       ? []
-      : [gitCommonDir(cwd), ...folders.filter(({ repository }) => repository).flatMap(openFolder)]
+      : [
+          git,
+          ...[branch, ...made(cwd)].map((name) => ownBranch(git, name)),
+          ...repositories.flatMap((folder) => openFolder(folder, made(folder.path))),
+        ]
     const paths = folders.map(({ path }) => path)
     // A chat that continues one of a CLI takes over that conversation, until it has one of its own.
     const session =
@@ -665,6 +679,13 @@ export class Runner {
     const token = this.#hub.open(turn, { id: run?.id ?? null, onlyReads: readOnly })
     // Full access, which the user gave the project: its agent works without the data guard, as in their own terminal.
     const unguarded = this.#store.getProject(task.projectId).access === 'full'
+    // What git has before a turn in the guard, to keep after it what the guard leaves open to git (turn-git.ts).
+    const gitBefore =
+      readOnly || unguarded
+        ? []
+        : [{ path: cwd, branch }, ...repositories].flatMap(
+            ({ path, branch }) => gitAtStart(path, [branch, ...made(path)]) ?? [],
+          )
     const input = {
       ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly, unguarded, key: null },
       ...{ instructions: '', withoutConversation: '', skills: this.#skills.folders(cwd) },
@@ -703,6 +724,7 @@ export class Runner {
           console.error(`Turn ${turn.id} could not be ended`, failed)
         }
       })
+      .then(() => this.#gitAfter(turn, workspaceId, gitBefore))
       .finally(() => {
         this.#running.delete(turn.id)
         this.#decisions.cancel(turn.id) // the agent ended without waiting for the answer
@@ -716,6 +738,23 @@ export class Runner {
         }
       })
     return turn
+  }
+
+  /**
+   * After a turn in the guard: what `afterTurn` keeps, told in the chat, and the branches that the task made, for the
+   * next guard.
+   */
+  async #gitAfter(turn: Turn, workspaceId: string, before: GitAtStart[]): Promise<void> {
+    for (const start of before) {
+      try {
+        const done = await afterTurn(start)
+        this.#store.keepMadeBranches(workspaceId, start.folder, done.made)
+        const told = toldAfterTurn(done)
+        if (told) this.#notice(turn, told.text, told.needsYou)
+      } catch (error) {
+        console.error(`What git had before the turn could not be kept in ${start.folder}`, error)
+      }
+    }
   }
 
   /** What the agent is told about the skills and MCP servers that a message names with "/" and "@". */

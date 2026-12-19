@@ -36,9 +36,11 @@ import {
   keepLogins,
   keepOut,
   keepPrivate,
+  keepPrograms,
   keepUndeleted,
   keepUnmade,
   keepUnreadable,
+  ownPrograms,
 } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Ideas } from './ideas.ts'
@@ -202,7 +204,8 @@ export async function startEngine(
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`, join(dataDir, 'seal.key'))
   // Nor Vecdo's own database, with the chats and decisions of every project.
-  keepUnreadable(...['data.db', 'data.db-wal', 'data.db-shm'].map((name) => join(dataDir, name)))
+  // With the copies that are kept beside it, like data.db.before-15-18, which hold the same.
+  keepUnreadable(...['data.db', 'data.db-wal', 'data.db-shm', 'data.db.*'].map((name) => join(dataDir, name)))
   keepPrivate(join(dataDir, 'accounts'), join(dataDir, 'private'), join(dataDir, 'turn-keys'))
   // Nor what Vecdo kept of what commands took away, for Undo: it can hold an env file with secrets.
   keepPrivate(join(dataDir, 'backups', 'kept'))
@@ -226,6 +229,9 @@ export async function startEngine(
   // Nor the secrets that a CLI keeps for the user in a file, like the plugin secrets of Antigravity on Windows.
   const userSecrets = Object.values(adapters).flatMap((adapter) => adapter.userSecrets?.() ?? [])
   keepUnreadable(...userSecrets)
+  // Nor, in the minimum guard, where everything else of the computer is open, the programs of Vecdo itself, which run
+  // outside every guard.
+  keepPrograms(...ownPrograms())
   // The git that the engine runs itself, by its whole path, found before any agent runs.
   findPrograms()
   // Every PowerShell that it starts, and the CLIs, checks and terminals that it starts, takes the modules of its own,

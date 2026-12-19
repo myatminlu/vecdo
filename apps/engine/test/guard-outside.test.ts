@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'no
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
-import { macGuard } from '../src/guard.ts'
+import { macGuard, minimumGuard } from '../src/guard.ts'
 import { browserHint, NoAnswer } from '../src/mcp-servers.ts'
 
 // Temporary folders are always writable, so the folder of a test is somewhere else.
@@ -59,6 +59,13 @@ const LOGIN_ITEMS = [
 ]
 const JOBS = ['/private/var/at', '/private/var/at/jobs', '/private/var/at/tabs']
 
+/**
+ * Every guard of macOS, for a task with its folder, and for a reviewer or the Decider, who get none. Also the minimum
+ * guard, in which the rest of the computer is open: what the system would run for a command reads what that guard closes.
+ */
+const guards = (folder: string) =>
+  [macGuard, minimumGuard].flatMap((guard) => [[folder], []].map((writable) => ({ guard, writable })))
+
 test.runIf(python())(
   'the kernel refuses what would run outside the guard: an app, an event to one, a job, a login item, cron and at',
   () => {
@@ -75,9 +82,9 @@ test.runIf(python())(
       finds: [...LOGIN_ITEMS, 'com.apple.system.notification_center'],
       makes: [...JOBS, note, elsewhere],
     }
-    // A task with its folder, and a reviewer or the Decider, who get none: the same rules.
-    for (const writable of [[folder], []]) {
-      const [file = '', ...args] = macGuard([python() ?? '', '-I', '-B', '-c', ASK, JSON.stringify(asked)], writable)
+    // The same rules in every guard.
+    for (const { guard, writable } of guards(folder)) {
+      const [file = '', ...args] = guard([python() ?? '', '-I', '-B', '-c', ASK, JSON.stringify(asked)], writable)
       const done = spawnSync(file, args, { cwd: folder, encoding: 'utf8' })
       expect(done.stderr).toBe('')
       const says = JSON.parse(done.stdout) as Record<'does' | 'finds' | 'makes', Record<string, boolean>>
@@ -118,8 +125,8 @@ test.runIf(ON_MAC)('nothing in the guard asks the system to open something with 
 
 test.runIf(ON_MAC)('the rules are in the profile of every guard, after the line that allows the rest', () => {
   // Only the rules are looked at here: sending an event to see it refused could make the system ask the user about it.
-  for (const writable of [[base], []]) {
-    const rules = (macGuard(['/usr/bin/true'], writable)[2] ?? '').split('\n')
+  for (const { guard, writable } of guards(base)) {
+    const rules = (guard(['/usr/bin/true'], writable)[2] ?? '').split('\n')
     const allowed = rules.indexOf('(allow default)')
     for (const rule of ['(deny lsopen)', '(deny appleevent-send)', '(deny job-creation)']) {
       expect(rules.indexOf(rule), rule).toBeGreaterThan(allowed)
