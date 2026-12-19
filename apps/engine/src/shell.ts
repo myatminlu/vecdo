@@ -305,7 +305,8 @@ function readSh(text: string): Call[] {
       // The call after the group gets no pipe of it.
       call = { words: [], stdin: '' }
       inherit()
-      writing = group
+      // What goes into it after its end, like (sh) < push.sh or (sh) <<EOF, goes to each of its calls, like into { …; }.
+      writing = closing = group
     } else if (';&'.includes(c)) {
       endCall()
     } else if (/\s/.test(c)) {

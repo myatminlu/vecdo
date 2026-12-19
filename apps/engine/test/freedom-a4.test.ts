@@ -412,6 +412,21 @@ test('what a group writes to a startup file is what its calls print, as the re-c
   )
 })
 
+test('what goes into a group ( … ) goes to each of its calls, like into { …; }, as the re-check of #267 found', () => {
+  const work = temporaryFolder()
+  write(work, { 'push.sh': `${PUSHING}\n`, 'notes.txt': 'a\nb\n' })
+  const lines = [
+    '(sh) < push.sh',
+    '(bash) < push.sh',
+    '(cd . && sh) < push.sh',
+    `(sh) <<EOF\n${PUSHING}\nEOF`,
+    `(sh) <<< '${PUSHING}'`,
+  ]
+  // Asked in a task, with Full access and in This computer, and a reviewer may not run it.
+  unread(lines, work)
+  free(['(cd . && make --version) < /dev/null', '(cat) < notes.txt', '(sort | uniq) < notes.txt'], work)
+})
+
 test('every way to name a startup file or an alias of gh is judged, as the review of #267 found', () => {
   const work = temporaryFolder()
   write(work, {
