@@ -17,7 +17,7 @@ import { expect, onTestFinished, test } from 'vitest'
 import { guardFor } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { type Guard, hostGuard, keepLogins, macGuard, sshAgent } from '../src/guard.ts'
+import { type Guard, hostGuard, keepLogins, keepUnreadable, macGuard, sshAgent } from '../src/guard.ts'
 import { memorySecrets } from './helpers.ts'
 
 // Temporary folders are always writable, so the files to protect have to be somewhere else.
@@ -142,6 +142,45 @@ test.runIf(process.platform === 'darwin')(
     // What the CLI writes during a turn.
     expect(write('history.jsonl')).toBe(true)
     expect(write('projects/-Users-me-shop/session.jsonl')).toBe(true)
+  },
+)
+
+test.runIf(process.platform === 'darwin')(
+  'nothing in the guard gets an app started outside it, which would read what the guard closes',
+  async () => {
+    // What a program in the guard could do, as measured on 2026-12-19: make a folder that is an app, with a script in
+    // it, and have LaunchServices start it, outside the guard. A fake file stands for the key of the engine.
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-app-')))
+    onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+    const key = join(realpathSync(mkdtempSync(join(base, '.guard-app-'))), 'engine.json')
+    onTestFinished(() => rmSync(dirname(key), { recursive: true, force: true }))
+    writeFileSync(key, 'FAKEKEY_app')
+    keepUnreadable(key)
+    const got = join(folder, 'got')
+    const app = join(folder, 'Probe.app')
+    const make = [
+      `mkdir -p "${app}/Contents/MacOS"`,
+      // In the background and without a window, so that a run of the tests shows nothing on the screen.
+      `printf '<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Probe</string><key>CFBundleIdentifier</key><string>test.vecdo.guard.probe</string><key>CFBundlePackageType</key><string>APPL</string><key>LSBackgroundOnly</key><true/></dict></plist>' > "${app}/Contents/Info.plist"`,
+      `printf '#!/bin/sh\ncat "${key}" > "${got}"\n' > "${app}/Contents/MacOS/Probe"`,
+      `chmod +x "${app}/Contents/MacOS/Probe"`,
+    ].join(' && ')
+    const sh = (script: string) => {
+      const [file = '', ...args] = macGuard(['/bin/sh', '-c', script], [folder])
+      return spawnSync(file, args, { encoding: 'utf8', timeout: 30_000 })
+    }
+    expect(sh(make).status).toBe(0)
+    expect(sh(`cat "${key}"`).status).not.toBe(0)
+    const opened = sh(`/usr/bin/open -g "${app}"`)
+    expect(opened.status).not.toBe(0)
+    expect(opened.stderr).toMatch(/error -54/)
+    // Nor is an app that runs outside the guard told what to do: the event never leaves, and the user is asked nothing.
+    const told = sh(`/usr/bin/osascript -e 'tell application "Finder" to get name of startup disk'`)
+    expect(told.status).not.toBe(0)
+    // What stays inside still works, like a script of its own.
+    expect(sh(`/usr/bin/osascript -e 'return 1 + 1'`).stdout.trim()).toBe('2')
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+    expect(existsSync(got)).toBe(false)
   },
 )
 

@@ -60,7 +60,7 @@ test('Claude Code starts for the check of a login and of the sign-ins of servers
   const checkDir = join(data, 'cli')
   const claude = new ClaudeAdapter({
     ...{ guard: (words: string[]) => words, historyDir: join(data, 'history'), linkDir: join(data, 'links') },
-    ...{ checkDir, command },
+    ...{ checkDir, tmpDir: join(data, 'claude-tmp'), command },
   })
   const account = { id: 'work', family: 'claude', label: 'Work', home: login, kind: 'login' } as Account
   expect((await claude.check(account, null)).signedIn).toBe(true)
@@ -84,7 +84,7 @@ test('a check of Claude Code does not start where settings of a project are, whi
   const checkDir = claudeCheckDir(data)
   const claude = new ClaudeAdapter({
     ...{ guard: (words: string[]) => words, historyDir: join(data, 'history'), linkDir: join(data, 'links') },
-    ...{ checkDir, command },
+    ...{ checkDir, tmpDir: join(data, 'claude-tmp'), command },
   })
   const account = { id: 'work', family: 'claude', label: 'Work', home: join(folder, 'login'), kind: 'login' } as Account
   expect((await claude.check(account, null)).signedIn).toBe(true)
@@ -132,6 +132,7 @@ test('every adapter names the settings of the user’s own CLI that would start 
     historyDir: '/data/history',
     linkDir: '/data/links',
     checkDir: '/data/cli',
+    tmpDir: '/data/claude-tmp',
   })
   // Also the older global config, which Claude Code takes instead of ~/.claude.json when it is there, and the scripts
   // that it runs before or in place of commands of Bash, as it says itself.

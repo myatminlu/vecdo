@@ -32,6 +32,7 @@ import {
   keepData,
   keepKnown,
   keepLogins,
+  keepOut,
   keepPrivate,
   keepUnmade,
   keepUnreadable,
@@ -185,6 +186,8 @@ export async function startEngine(
   // Nor, outside its own folders, what a CLI would follow or run later in a folder of the user, like the instructions of
   // a project (L1).
   keepUnmade(...Object.values(adapters).flatMap((adapter) => adapter.projectSettings?.() ?? []))
+  // Nor reaches what the user's own CLIs take orders through, like the sockets of the sessions of Claude Code (#207b).
+  keepOut(...Object.values(adapters).flatMap((adapter) => adapter.userControl?.() ?? []))
   // Nor the secrets that a CLI keeps for the user in a file, like the plugin secrets of Antigravity on Windows.
   const userSecrets = Object.values(adapters).flatMap((adapter) => adapter.userSecrets?.() ?? [])
   keepUnreadable(...userSecrets)
@@ -226,6 +229,9 @@ export async function startEngine(
       .filter((project) => !project.computer)
       .flatMap((project) => [project.path, ...project.repositories]),
   )
+  // What the CLIs left in folders of the engine that no turn has used for days, like the temporary files of Claude Code:
+  // only now, as the one engine of this folder, before any turn of it runs.
+  await Promise.all(Object.values(adapters).map((adapter) => adapter.tidy?.()))
   // A file that sets up a shell counts as changed by a turn when it changed while one ran, also before the engine started
   // again (S6-2).
   setupFiles.changedByTurn = byTurns(() => store.turnTimes())

@@ -185,6 +185,18 @@ export interface AgentAdapter {
    * starts (`keepPrivate`).
    */
   privateFolders?(): string[]
+  /**
+   * The places through which the user's own CLI, or its app, takes orders, like its sockets for messages and its daemon,
+   * and what holds the keys for them, like the lock files of the servers of the editors. Nothing in a turn of any account
+   * may reach them: what they start runs outside the guard, as the user (#207b). The CLI of a turn of Vecdo needs none of
+   * them. The engine names them when it starts (`keepOut`).
+   */
+  userControl?(): string[]
+  /**
+   * Removes what the CLI left in the folders of the engine that only its turns use, when no turn has used it for days.
+   * Runs when the engine starts, before any turn, and never fails.
+   */
+  tidy?(): Promise<void>
   /** The chats the CLI keeps for a login, as far as it shows them. Only reads. */
   chats?(account: Account): Promise<CliChat[]>
   /** Gets a chat of the CLI ready to be continued by a turn in `cwd`. The chat itself stays where it is. */

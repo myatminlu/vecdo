@@ -8,6 +8,7 @@
     "./main": "./src/main.ts",
     "./data-dir": "./src/data-dir.ts",
     "./launch": "./src/launch.ts",
+    "./no-debugger-signal": "./src/no-debugger-signal.ts",
     "./processes": "./src/processes.ts"
   },
   "scripts": {
