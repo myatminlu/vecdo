@@ -244,12 +244,13 @@ export class CodexAdapter implements AgentAdapter {
    * keeps that folder closed for its own commands too. `codex app-server` with stdio, as Vecdo starts it, uses none of
    * them (the source of Codex 0.174), only that folder for a copy of the shell, without which it starts the shell as
    * usual (#207b). And the folder of its daemon, with the socket of its updater and its locks, which `codex app-server`
-   * uses only as that daemon (the source of Codex 0.179).
+   * uses only as that daemon (the source of Codex 0.179). And the sockets of the Codex app in /tmp: of its browser, which
+   * it steers through them without a token, and of its own tools, like starting a thread (the review of #258).
    */
   userControl(): string[] {
     const home = codexHome({ home: null })
     const folders = ['app-server-control', 'app-server-daemon', 'ipc'].map((name) => join(home, name))
-    return [...folders, ...inTemporary('codex-daemon-*')]
+    return [...folders, ...inTemporary('codex-daemon-*', 'codex-browser-use*', 'codex-app-tools-*')]
   }
 
   moveSessions(from: Account, to: Account, sessionIds: string[]): void {

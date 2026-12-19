@@ -1,6 +1,7 @@
 import { execFile, spawnSync } from 'node:child_process'
 import {
   existsSync,
+  lstatSync,
   lutimesSync,
   mkdirSync,
   mkdtempSync,
@@ -185,7 +186,7 @@ test("the adapters name the places through which the user's own CLIs take orders
   })
   const places = claude.userControl()
   const home = join(homedir(), '.claude')
-  for (const name of ['ide', 'daemon', 'bridge-spawn', 'seed-admin', join('remote', 'run')]) {
+  for (const name of ['ide', 'daemon', 'bridge-spawn', 'seed-admin', 'remote']) {
     expect(places).toContain(join(home, name))
   }
   for (const root of ['/tmp', tmpdir(), '/elsewhere/tmp']) {
@@ -209,6 +210,8 @@ test("the adapters name the places through which the user's own CLIs take orders
       join(homedir(), '.codex', 'app-server-daemon'),
       join(homedir(), '.codex', 'ipc'),
       join('/tmp', 'codex-daemon-*'),
+      join('/tmp', 'codex-browser-use*'),
+      join('/tmp', 'codex-app-tools-*'),
     ]),
   )
 
@@ -285,6 +288,34 @@ test('tidy removes only the temporary folders of tasks in which nothing changed 
   await claude.tidy()
   expect([old, linked, mixed, recent].map((path) => existsSync(path))).toEqual([false, false, true, true])
   expect(readFileSync(join(kept, 'file'), 'utf8')).toBe('mine')
+})
+
+test('tidy never follows a link in the place of its folder or of the folder of a task', async () => {
+  const folder = temporaryFolder()
+  const tmpDir = join(folder, 'claude-tmp')
+  const claude = new ClaudeAdapter({
+    ...{ guard: (command) => command, historyDir: folder, linkDir: folder, checkDir: folder, tmpDir },
+  })
+  // Old folders of the user, as something outside the guard could link them in (B1, the review of #258).
+  const documents = join(folder, 'documents')
+  const old = (path: string) => {
+    mkdirSync(path, { recursive: true })
+    writeFileSync(join(path, 'notes.txt'), 'mine')
+    age(join(path, 'notes.txt'), 30 * DAY)
+    age(path, 30 * DAY)
+  }
+  old(join(documents, 'old-project'))
+  old(join(documents, 'other-project'))
+  symlinkSync(documents, tmpDir)
+  await claude.tidy()
+  expect(readFileSync(join(documents, 'old-project', 'notes.txt'), 'utf8')).toBe('mine')
+  // The link itself is gone, and the engine's own folder is in its place.
+  expect(lstatSync(tmpDir).isDirectory()).toBe(true)
+  // A link in the place of the folder of a task.
+  symlinkSync(join(documents, 'other-project'), join(tmpDir, '0123456789abcdef'))
+  age(join(tmpDir, '0123456789abcdef'), 30 * DAY)
+  await claude.tidy()
+  expect(readFileSync(join(documents, 'other-project', 'notes.txt'), 'utf8')).toBe('mine')
 })
 
 test('the checks of Claude Code have no temporary folder of turns', async () => {
