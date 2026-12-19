@@ -1431,10 +1431,16 @@ test('long runs of spaces take no time, since no pattern looks at them twice', (
     // A log of 600 lines that start with 8 000 spaces, as the whole file is looked at once more.
     [`${' '.repeat(8_000)}x\n`.repeat(600), 5_000],
   ]
+  // The time that this work itself takes, not the time that passes: a computer that does much else at once gives the
+  // test its turn late, and that is no pattern that looks twice.
+  const worked = () => {
+    const { user, system } = process.cpuUsage()
+    return (user + system) / 1000
+  }
   for (const [text, limit] of texts) {
-    const started = performance.now()
+    const started = worked()
     redacted(text, [], who)
-    expect(performance.now() - started, JSON.stringify(text.slice(0, 12))).toBeLessThan(limit)
+    expect(worked() - started, JSON.stringify(text.slice(0, 12))).toBeLessThan(limit)
   }
 })
 
