@@ -1,0 +1,14 @@
+/* What an Undo puts back: where it goes in the mono font, and what is in the way as a short list. */
+.where {
+  font-family: var(--font-code);
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
+
+.lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0 0 0 18px;
+}

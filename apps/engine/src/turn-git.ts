@@ -63,14 +63,14 @@ const stashOf = (text: string): StashEntry[] =>
   })
 
 /**
- * The refs but those of remotes, which fetches move, the stash, which is kept by its entries, and those that each
- * worktree has for itself, like those of a bisect or a rebase.
+ * The refs but those of remotes, which fetches move, the stash, which is kept by its entries, those that each worktree
+ * has for itself, like those of a bisect or a rebase, and Vecdo's own, like those of its backups.
  */
 const refsOf = (text: string) =>
   new Map(
     lines(text).flatMap((line) => {
       const [name = '', commit = '', symref = ''] = line.split('\0')
-      return name === 'refs/stash' || /^refs\/(remotes|bisect|worktree|rewritten)\//.test(name)
+      return name === 'refs/stash' || /^refs\/(remotes|bisect|worktree|rewritten|vecdo)\//.test(name)
         ? []
         : [[name, { commit, symref }] as const]
     }),

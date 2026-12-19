@@ -9,6 +9,7 @@ import {
   type Attachment,
   type Automation,
   type AutomationRun,
+  type Backup,
   type Change,
   type Chat,
   type ChatEvent,
@@ -86,6 +87,7 @@ import {
   events,
   followUps,
   ideas,
+  keptBackups,
   keyAllowances,
   limitChecks,
   madeBranches,
@@ -130,7 +132,7 @@ type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
 
 /** Agents ask before they push, merge, deploy or publish, until the user turns it off. */
 /** Its own branch can be deleted and a pull request closed, so they are not asked at first. */
-const ASK_BEFORE = { push: true, publish: true, branch: false }
+const ASK_BEFORE = { push: true, publish: true, branch: false, backedUp: false }
 
 /** The key of the servers that the user removed, beside the settings, which `Settings` leaves out. */
 const REMOVED_MCP = 'removedMcpServers'
@@ -314,7 +316,13 @@ export class Store {
         throw new RequestError('not_found', `There is no program at ${path}`)
       }
     }
-    const merged = decider ? { ...changes, decider: { ...this.getSettings().decider, ...decider } } : changes
+    const set = this.getSettings()
+    const merged = {
+      ...changes,
+      ...(decider ? { decider: { ...set.decider, ...decider } } : {}),
+      // A client that does not know a question of "When to ask" leaves it as the user set it.
+      ...(changes.askBefore ? { askBefore: { ...set.askBefore, ...changes.askBefore } } : {}),
+    }
     for (const [key, value] of Object.entries(merged)) {
       if (value === undefined) continue
       // Gone is the same as the default.
@@ -1416,13 +1424,13 @@ export class Store {
   addDecision(
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
     decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'> &
-      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'consequence'>>,
+      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence'>>,
   ): void {
     // At a limit, another account may have gone on with the turn.
     const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
     const { about = null, trash = null, also = [], consequence = null } = decision
     const row = {
-      ...{ ...decision, about, trash, also, consequence },
+      ...{ ...decision, about, trash, also, consequence, backup: decision.backup ?? null },
       ...{ chatId: turn.chatId, turnId: turn.id, accountId, status: 'waiting' as const },
     }
     this.#db
@@ -2050,6 +2058,35 @@ export class Store {
       .all()
   }
 
+  /** What the engine kept before commands took it away and proved, the newest first. Never one that is still made. */
+  listBackups(): Backup[] {
+    return this.keptRows()
+      .filter(({ status }) => status !== 'making')
+      .map(backupOf)
+  }
+
+  /** Every row of the backups, also one that is still made, with what only the engine reads, the newest first. */
+  keptRows(): KeptRow[] {
+    return this.#db.select().from(keptBackups).orderBy(desc(keptBackups.createdAt)).all()
+  }
+
+  findKept(id: string): KeptRow | undefined {
+    return this.#db.select().from(keptBackups).where(eq(keptBackups.id, id)).get()
+  }
+
+  /** Writes a backup down, or how it is now. Clients hear of it once it is proven. */
+  saveKept(row: KeptRow): Backup {
+    this.#db.insert(keptBackups).values(row).onConflictDoUpdate({ target: keptBackups.id, set: row }).run()
+    const backup = backupOf(row)
+    if (row.status !== 'making') this.#changed({ kind: 'backup', backup })
+    return backup
+  }
+
+  dropKept(id: string): void {
+    const { changes } = this.#db.delete(keptBackups).where(eq(keptBackups.id, id)).run()
+    if (changes > 0) this.#changed({ kind: 'removed', what: 'backup', id })
+  }
+
   /**
    * Stores something that a chat is to be told, before anything is sent. The same `id` is stored once. `again`: one that
    * was dropped waits again, like a task that Vecdo was going to go on with and then could not. Whether it waits now.
@@ -2357,4 +2394,12 @@ export function withKnownLimits(
   // What older engines have kept has no time of its own: the one of its check. Without limits it said nothing.
   const at = before.limitsAt === undefined && before.limits.length > 0 ? checkedAt : before.limitsAt
   return { ...info, limits: before.limits, limitsAt: at ?? null }
+}
+
+/** A backup as the engine keeps it, with what exactly it holds (`items`). */
+export type KeptRow = typeof keptBackups.$inferSelect
+
+/** A backup as clients see it: one that is proven. */
+export function backupOf({ items: _, decisionId: __, status, ...row }: KeptRow): Backup {
+  return { ...row, status: status === 'undone' ? 'undone' : 'kept' }
 }

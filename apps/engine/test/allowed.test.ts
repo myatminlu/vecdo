@@ -210,7 +210,7 @@ test('pushing and publishing run without asking once the user turns that off, de
   const { client, task } = await setup()
   const shop = await task()
   const settings = await client.request('settings.get', {})
-  expect(settings.askBefore).toEqual({ push: true, publish: true, branch: false })
+  expect(settings.askBefore).toEqual({ push: true, publish: true, branch: false, backedUp: false })
   await client.request('settings.set', { askBefore: { push: false, publish: true, branch: false } })
   expect((await shop.say('run git push origin main')).text).toBe('I would run it now: git push origin main')
   expect((await shop.say('run gh pr merge 3')).text).toBe('I would run it now: gh pr merge 3')
