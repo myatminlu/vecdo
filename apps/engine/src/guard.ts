@@ -731,7 +731,10 @@ function unmadeInTemporary(): string {
   return `(deny file-write-create (regex ${JSON.stringify(pattern)}))`
 }
 
-/** The startup files of the user's shells, of `AUTORUN`, that name what they run. Those of zsh in `ZDOTDIR`. */
+/**
+ * The startup files of the user's shells, of `AUTORUN`, that name what they run. Those of zsh but `.zshenv` in
+ * `ZDOTDIR`, which the user sets in `.zshenv`.
+ */
 const STARTUP = [
   '.zshenv',
   '.zprofile',
@@ -753,6 +756,35 @@ const READ = { most: 256 * 1024, named: 32 * 1024, files: 24, levels: 2 }
 const GLOB = /[*?[]/
 
 /**
+ * Whether a file is one that the guard keeps from being read, which the engine then does not read for it either: what is
+ * in ~/.ssh, the secrets of tools and browsers, the files of `keepUnreadable`, the folders of the accounts and the
+ * logins of the CLIs. Also through a link.
+ */
+function keptSecret(home: string): (file: string) => boolean {
+  const pattern = (path: string) => `^${path.split('*').map(escaped).join('[^/]*')}(/|$)`
+  const places = [
+    join(home, '.ssh'),
+    ...SECRET_READS.map((path) => join(home, path)),
+    ...UNREADABLE,
+    ...PRIVATE,
+    ...LOGINS,
+  ]
+  const rules = [
+    ...[...new Set(places.flatMap((path) => [path, real(path)]))].map((path) => new RegExp(pattern(path))),
+    ...[home, real(home)].flatMap((base) =>
+      SECRET_READ_PATTERNS.map((found) => new RegExp(`^${escaped(base)}/${found.slice(1)}`)),
+    ),
+  ]
+  return (file) => {
+    let found = file
+    try {
+      found = realpathSync(file)
+    } catch {} // not there
+    return rules.some((rule) => rule.test(file) || rule.test(found))
+  }
+}
+
+/**
  * The paths below `home` that the user's startup files name, and the settings of git that the user's settings of git
  * include, which nothing in the guard may make (L-4, the review of #180). A line like `[ -f ~/.fzf.zsh ] && source
  * ~/.fzf.zsh`, for a tool that is gone or never came, runs at the next terminal what something in the guard would put
@@ -766,18 +798,19 @@ const GLOB = /[*?[]/
  * at their first run, like ~/.cargo of ~/.cargo/registry: there a file that is named stays closed by itself.
  */
 export function namedByStartup(home: string, env: NodeJS.ProcessEnv = process.env): string[] {
-  const zsh = env.ZDOTDIR && isAbsolute(env.ZDOTDIR) ? env.ZDOTDIR : home
-  const files = STARTUP.map((name) => join(name.startsWith('.z') ? zsh : home, name))
+  const fishes: string[] = []
   const fish = join(home, '.config', 'fish', 'conf.d')
   try {
-    for (const name of readdirSync(fish).sort()) if (name.endsWith('.fish')) files.push(join(fish, name))
+    for (const name of readdirSync(fish).sort()) if (name.endsWith('.fish')) fishes.push(join(fish, name))
   } catch {} // none
+  const secret = keptSecret(home)
   const named = new Set<string>()
   const globbed = new Set<string>()
   const read = new Set<string>()
   const variables = new Map<string, string>()
   const visit = (file: string, level: number, most: number) => {
-    if (read.has(file) || read.size >= READ.files) return
+    // Never what the guard keeps from being read, like a key that `ssh-add ~/.ssh/id_ed25519` names.
+    if (read.has(file) || read.size >= READ.files || secret(file)) return
     let text: string
     try {
       const stat = statSync(file)
@@ -803,7 +836,19 @@ export function namedByStartup(home: string, env: NodeJS.ProcessEnv = process.en
     }
     if (level < READ.levels) for (const path of found) visit(path, level + 1, READ.named)
   }
-  for (const file of files) visit(file, 0, READ.most)
+  // ZDOTDIR as zsh finds it: from the environment of a terminal, or else as .zshenv in the home folder sets it, which an
+  // app started from the Dock never has in its own.
+  const given = env.ZDOTDIR && isAbsolute(env.ZDOTDIR) ? env.ZDOTDIR : null
+  visit(join(given ?? home, '.zshenv'), 0, READ.most)
+  const zsh = given ?? variables.get('ZDOTDIR') ?? home
+  for (const name of STARTUP) {
+    if (name === '.zshenv') continue
+    const file = join(name.startsWith('.z') ? zsh : home, name)
+    // A missing one in the home folder is closed already (`unmade`), but not one in ZDOTDIR.
+    if (zsh !== home && name.startsWith('.z')) named.add(file)
+    visit(file, 0, READ.most)
+  }
+  for (const file of fishes) visit(file, 0, READ.most)
   for (const path of gitIncludes(home, env)) named.add(path)
   // A cache and what is in it (the caches are open, and their hooks are a finding of their own, L5), and the folders that
   // tools or the engine make above one, but what is in the folders of the engine, like ~/.config/zsh.
@@ -830,14 +875,21 @@ export function namedByStartup(home: string, env: NodeJS.ProcessEnv = process.en
   return [...closed]
 }
 
-/** `line` with the home folder and the variables set to a place in it written out. */
+/**
+ * `line` with the home folder and the variables set to a place in it written out, also with a default, like
+ * `${ZDOTDIR:-$HOME}`, and without the quotes around a variable that a path goes on after, like `"$ZSH"/lib/*.zsh`.
+ */
 function writtenOut(line: string, home: string, variables: Map<string, string>): string {
   return line
+    .replace(/\$\{([A-Za-z_]\w*):?[-=]((?:[^{}]|\$\{[^{}]*\})*)\}/g, (_, name: string, fallback: string) => {
+      return variables.get(name) ?? (name === 'HOME' ? home : fallback)
+    })
     .replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, () => home)
     .replace(/(^|[\s"'=:(])~(?=\/)/g, (_, before: string) => `${before}${home}`)
     .replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (all, braced?: string, bare?: string) => {
       return variables.get(braced ?? bare ?? '') ?? all
     })
+    .replace(/["'](?=\/)/g, '')
 }
 
 /** Remembers the variables that `line` sets to a place in the home folder, as sh and fish set them. */
@@ -902,7 +954,10 @@ function gitIncludes(home: string, env: NodeJS.ProcessEnv): string[] {
 
 /** The rule of a profile that keeps the paths of `namedByStartup` from being made, but in the turn's own folders. */
 function unmadeByStartup(home: string, own: string[]): string {
-  const paths = namedByStartup(home).filter((path) => !own.some((folder) => folder === path || isInside(folder, path)))
+  // Also as the system finds them: dotfiles are often kept as links into a folder of their own, like with stow.
+  const paths = [...new Set(namedByStartup(home).flatMap((path) => [path, real(path)]))].filter(
+    (path) => !own.some((folder) => folder === path || isInside(folder, path)),
+  )
   return paths.length > 0 ? `(deny file-write-create ${paths.map(filter).join(' ')})` : ''
 }
 
@@ -971,7 +1026,7 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     pinned(open, gits),
     // Nothing that git or a CLI would take for every folder below, directly in the temporary folders.
     unmadeInTemporary(),
-    // Nor what the user's startup files would run if it were there, also in a cache.
+    // Nor what the user's startup files would run if it were there, but in a cache, which is open.
     unmadeByStartup(home, own),
     // Last, so that it wins in the open folders too.
     `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
