@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -193,4 +193,39 @@ export function sealClosed(paths: string[], helper = windowsHelper()): void {
  */
 export function sealPrivate(paths: string[], helper = windowsHelper()): void {
   seal('private', paths, helper)
+}
+
+/**
+ * The programs of the guard of Windows and their settings in `bin`, which the guard puts first on PATH: the helper as
+ * ssh.exe, which git gets too (net.rs), copied again when the helper has changed, like after an update, and the settings
+ * of curl, with which Windows' own curl goes on where it cannot ask whether a certificate was revoked (`CURL_HOME` of
+ * `networkEnvironment`). `null` when they cannot be there.
+ */
+export function guardBin(helper: string, bin: string): string | null {
+  const ssh = join(bin, 'ssh.exe')
+  try {
+    mkdirSync(bin, { recursive: true })
+    const source = statSync(helper)
+    const copy = statSync(ssh, { throwIfNoEntry: false })
+    if (!copy || copy.size !== source.size || copy.mtimeMs < source.mtimeMs)
+      replace(ssh, (part) => copyFileSync(helper, part))
+    const curl = join(bin, '_curlrc')
+    if (!existsSync(curl) || readFileSync(curl, 'utf8') !== CURL_SETTINGS) {
+      replace(curl, (part) => writeFileSync(part, CURL_SETTINGS))
+    }
+    return bin
+  } catch (error) {
+    console.error('Vecdo could not make the programs of the guard', error)
+    return existsSync(ssh) ? bin : null
+  }
+}
+
+/** The settings of curl in the guard of Windows. */
+const CURL_SETTINGS = 'ssl-revoke-best-effort\n'
+
+/** Makes `file` anew with `make`, which writes the file it is given, so that no program finds half of it. */
+function replace(file: string, make: (part: string) => void): void {
+  const part = `${file}.${process.pid}.new`
+  make(part)
+  renameSync(part, file)
 }

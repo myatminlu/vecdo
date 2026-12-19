@@ -2071,6 +2071,24 @@ export const FileChange = z.object({
 })
 export type FileChange = z.infer<typeof FileChange>
 
+/**
+ * A host that the programs of a task reached through Vecdo, on Windows, where the guard of a task reaches the network
+ * only through Vecdo: how often, how much, and what Vecdo did not connect. Never what went through.
+ */
+export const NetworkHost = z.object({
+  host: z.string(),
+  port: z.int(),
+  firstAt: z.int(),
+  lastAt: z.int(),
+  connections: z.int(),
+  /** Bytes from the task to the host, and back. */
+  sent: z.int(),
+  received: z.int(),
+  /** Connections that Vecdo did not make, like to this computer itself, which the guard reaches without Vecdo. */
+  refused: z.int(),
+})
+export type NetworkHost = z.infer<typeof NetworkHost>
+
 export const Turn = z.object({
   id: Id,
   chatId: Id,
@@ -2886,6 +2904,8 @@ export const methods = {
     /** `behind`: how far the main branch has gone on, `null` without one or in a copy of a folder without git. */
     result: z.object({ base: z.string(), files: z.array(FileChange), behind: Behind.nullable() }),
   },
+  /** The hosts that the programs of a task reached through Vecdo, the last one first: on Windows, else none. */
+  'workspace.network': { params: z.object({ id: Id }), result: z.array(NetworkHost) },
   /**
    * Brings the newest of the main branch into a folder of a task, when the user asks: merged by git when it can, else
    * nothing is touched and the answer names the files for the agent. Refused while the task works or waits.
