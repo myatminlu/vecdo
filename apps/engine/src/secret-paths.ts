@@ -40,7 +40,26 @@ const SECRET_PATTERNS: RegExp[] = [
   /^\/etc\/(shadow|gshadow|master\.passwd|sudoers)$/,
   /^\/etc\/ssh\/ssh_host_[^/]*_key$/,
   /(^|\/)vecdo\/(engine\.json|data\.db(-wal|-shm)?)$/,
+  // What Vecdo kept of what commands took away, for Undo: it can hold an env file with secrets.
+  /(^|\/)vecdo\/backups\/kept(\/|$)/,
 ]
+
+/**
+ * Folders of Vecdo's own that agents never read, wherever its data is, like what it kept of what commands took away,
+ * which can hold an env file with secrets. The engine names them when it starts (`keepFromAgents`).
+ */
+const KEPT_FROM_AGENTS = new Set<string>()
+
+const asCompared = (path: string) => path.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
+
+/** Reading these folders, or anything in them or all above them, is reading a secret from now on. */
+export function keepFromAgents(...folders: string[]): void {
+  for (const folder of folders) KEPT_FROM_AGENTS.add(asCompared(folder))
+}
+
+/** Whether a path, as `asCompared` writes it, is one of the folders of `keepFromAgents`, or in one. */
+const isKeptFromAgents = (normal: string) =>
+  [...KEPT_FROM_AGENTS].some((folder) => normal === folder || normal.startsWith(`${folder}/`))
 
 /**
  * Whether a path is a file with secrets: as written, as the whole path, and as the real path behind a link. `folder` is
@@ -69,6 +88,7 @@ export function isSecretPath(path: string, folder = process.cwd()): boolean {
   for (const candidate of candidates) {
     const normal = candidate.replaceAll('\\', '/').toLowerCase()
     if (SECRET_PATTERNS.some((pattern) => pattern.test(normal))) return true
+    if (isKeptFromAgents(asCompared(candidate))) return true
     // Files of tools with tokens and passwords that are secrets only in the home folder: a project's own .npmrc is not.
     if (HOME_SECRETS.some((name) => normal === `${home}/${name}`)) return true
   }
@@ -318,10 +338,13 @@ export function holdsSecrets(path: string, folder: string): boolean {
     'AppData/Roaming/Mozilla',
   ].map((name) => normal(join(home, name)))
   const inBrowser = browsers.some((root) => target === root || target.startsWith(`${root}/`))
+  // A folder that what Vecdo keeps from agents is in, like the folder of its data.
+  const holdsKept = [...KEPT_FROM_AGENTS].some((kept) => kept.startsWith(`${target}/`))
   return (
     holders.includes(target) ||
     above.includes(target) ||
     inBrowser ||
+    holdsKept ||
     (existsSync(whole) && isSecretPath(whole, folder))
   )
 }

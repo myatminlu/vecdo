@@ -95,12 +95,14 @@ export class StorageOfData {
       projects.push({ projectId: project.id, tasks: tasks.toSorted((a, b) => b.bytes - a.bytes), backups, history })
     }
     const copies = this.#copies()
-    const [bytes, attachments, database, copied, logs] = await Promise.all([
+    const [bytes, attachments, database, copied, logs, kept] = await Promise.all([
       sizeOf(this.#dataDir),
       sizeOf(join(this.#dataDir, 'attachments')),
       sizesOf(['data.db', 'data.db-wal', 'data.db-shm'].map((name) => join(this.#dataDir, name))),
       sizesOf(copies),
       sizeOf(join(this.#dataDir, 'logs')),
+      // What was kept of what commands took away, for Undo (`Backups.keep`).
+      sizeOf(join(this.#dataDir, 'backups', 'kept')),
     ])
     const oldLogs = this.#oldLogs().reduce(
       (sum, file) => sum + (statSync(file, { throwIfNoEntry: false })?.size ?? 0),
@@ -115,11 +117,12 @@ export class StorageOfData {
       attachments +
       database +
       copied +
-      logs
+      logs +
+      kept
     const space = await statfs(this.#dataDir).catch(() => null)
     return {
       ...{ folder: this.#dataDir, bytes, free: space ? space.bavail * space.bsize : null, projects },
-      ...{ attachments, database, copies: copied, logs, oldLogs, other: Math.max(0, bytes - known) },
+      ...{ attachments, database, copies: copied, logs, oldLogs, kept, other: Math.max(0, bytes - known) },
       measuredAt: Date.now(),
     }
   }
