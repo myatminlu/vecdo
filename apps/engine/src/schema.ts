@@ -142,6 +142,23 @@ export const workspaces = sqliteTable(
   (t) => [index('workspace_project').on(t.projectId)],
 )
 
+/**
+ * The branches that a task made itself in a folder of it, as the engine found them after a turn, outside the data guard:
+ * the next guard leaves them open like the task's own branch.
+ */
+export const madeBranches = sqliteTable(
+  'made_branch',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    /** The folder of the task in which it made it, its own or that of another repository. */
+    path: text().notNull(),
+    branch: text().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.path, t.branch] })],
+)
+
 export const chats = sqliteTable(
   'chat',
   {

@@ -41,7 +41,7 @@ import { ClaudeAdapter, claudeInfo, claudeParser, KEYCHAIN_CLOSED } from '../src
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { macGuard } from '../src/guard.ts'
+import { macGuard, ownBranch } from '../src/guard.ts'
 import {
   addAccount,
   collect,
@@ -422,9 +422,12 @@ test('the guard opens the workspace, the commits of the project, the notes of th
     'data/claude-tmp',
     createHash('sha256').update(`task\0${workspace.path}`).digest('hex').slice(0, 16),
   )
+  // Of the history of the project only the task's own branch may change.
+  const git = join(project.path, '.git')
   expect(writable).toEqual([
     workspace.path,
-    join(project.path, '.git'),
+    git,
+    ownBranch(git, workspace.branch),
     notes,
     history,
     join(folder, 'claude-two'),
@@ -1734,7 +1737,8 @@ test('antigravity: only its own folder is open, and no API key reaches it', asyn
   // On Windows also its app data folder in the account's own folder, where agy renews its login, and not more of it.
   const home = process.platform === 'win32' ? await homeOf(id) : null
   const appData = home ? [join(home, 'agy')] : []
-  expect(writable).toEqual([workspace.path, join(project.path, '.git'), notes, own, ...appData])
+  const git = join(project.path, '.git')
+  expect(writable).toEqual([workspace.path, git, ownBranch(git, workspace.branch), notes, own, ...appData])
 })
 
 test('codex: how full the context window is comes with every request', () => {

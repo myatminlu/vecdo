@@ -42,6 +42,7 @@ import {
   trashLines,
   trashRefusal,
 } from './trash.ts'
+import { asTheUserLet } from './turn-git.ts'
 import type { Wakes } from './wakes.ts'
 import { jobbed } from './windows-helper.ts'
 import { slug, type Workspaces } from './workspaces.ts'
@@ -913,7 +914,8 @@ export class TaskTools {
     const { path } = this.#store.getWorkspace(workspaceId)
     // It ends with the turn, so that Stop also stops what runs outside the guard.
     const ended = () => this.#store.findTurn(caller.turn.id)?.status !== 'running'
-    const { output, code, stopped } = await runOutside(command, path, ended)
+    // What it changes in git is what the user let it do: no turn puts it back (turn-git.ts).
+    const { output, code, stopped } = await asTheUserLet(folders, () => runOutside(command, path, ended))
     if (code === 0 && !stopped) for (const text of told) this.#store.append(caller.turn, { type: 'notice', text })
     const end =
       stopped === 'time'
@@ -1213,15 +1215,21 @@ const OUTSIDE_STOP_MS = 3_000
 /**
  * Runs a command as the user, outside the data guard, in `cwd`, until it ends, `ended` says so, or the time is up. What
  * it prints, the end of it when it is long.
+ *
+ * `within`: the guard that it runs in all the same, when not the user allowed it but the Main Bot (phase P2 of its
+ * design), which lets nothing run without a guard: the minimum guard, with the folders of the task (`fullAccessGuard`).
+ * When that guard cannot be made, it throws and nothing runs.
  */
-function runOutside(
+export function runOutside(
   command: string,
   cwd: string,
   ended: () => boolean,
+  within: ((command: string[]) => string[]) | null = null,
 ): Promise<{ output: string; code: number | null; stopped: 'time' | 'turn' | null }> {
   return new Promise((done) => {
     // Agents write PowerShell on Windows, and sh elsewhere.
-    const [shell = '', ...args] = isWindows ? jobbed(inPowerShell(command)) : inShell(command)
+    const line = isWindows ? jobbed(inPowerShell(command)) : inShell(command)
+    const [shell = '', ...args] = within ? within(line) : line
     // In a group of its own, so that a stop also ends what it started.
     const child = spawn(shell, args, { cwd, env: process.env, detached: !isWindows, windowsHide: true })
     let output = ''
