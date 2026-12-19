@@ -421,6 +421,15 @@ export class ClaudeAdapter implements AgentAdapter {
     return [path, 'update']
   }
 
+  /**
+   * Its installer keeps every version in a file of its own (`~/.local/share/claude/versions`), changes only the link to
+   * it, and removes an old one only when no program holds its lock, as seen on macOS on 2026-12-19. Only there: it was
+   * not looked at on Linux, and on Windows a program that runs cannot be replaced.
+   */
+  updatesBesideRunning(): boolean {
+    return process.platform === 'darwin'
+  }
+
   detect() {
     return detectCli('claude', this.#chosen, WINDOWS_PLACES)
   }

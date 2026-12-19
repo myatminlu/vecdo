@@ -467,8 +467,14 @@
   composes: meta quiet from "../type.module.css";
 }
 
+/*
+ * The pill of how long it lasts, the note and the buttons. In one row while the note has room to be read beside them, as
+ * the card measures (`Footer`). In a narrow panel the note gets a line of its own over the whole width, and the pill and
+ * the buttons, which stay at the right, wrap below it: nothing leaves the card (C1, as the owner chose on 2026-12-19).
+ */
 .footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   padding-top: 2px;
@@ -476,8 +482,26 @@
 
 .note {
   composes: meta quiet from "../type.module.css";
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
+  /* A long path or command has no place to break. */
+  overflow-wrap: anywhere;
+}
+
+.footer[data-note="line"] .note {
+  order: -1;
+  flex-basis: 100%;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
 }
 
 /* How long it lasts: the pill of the design, as wide as what it says, with the menu of the system over it. */
@@ -487,6 +511,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
   height: 28px;
   padding: 0 10px;
   border-radius: 14px;
@@ -494,8 +519,7 @@
 }
 
 .scopeLabel {
-  composes: ui soft from "../type.module.css";
-  white-space: nowrap;
+  composes: ui soft cut from "../type.module.css";
 }
 
 .scopeSelect {

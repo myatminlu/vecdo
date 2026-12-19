@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createWriteStream, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
   type Check,
@@ -178,7 +179,7 @@ type Running = {
 type Stopped = 'user' | 'engine' | 'pause'
 
 /** The agent that writes the title of a chat. */
-type Titling = { chatId: string; run: AgentRun | null; done: Promise<void> }
+type Titling = { chatId: string; family: Family; run: AgentRun | null; done: Promise<void> }
 
 /** A message of the user while a turn runs. `given`: to the agent that works now, which has not taken it in yet. */
 type Message = { id: string; text: string; given: boolean; read: boolean }
@@ -310,6 +311,8 @@ const NOTHING_USD = 0.005
 const CHECK_EVERY_MS = 5 * 60_000
 /** A check that is younger is fresh enough after a turn. */
 const CHECKED_LATELY_MS = 60_000
+/** How often a turn that waits for an update of its CLI looks whether it is done, and whether it was stopped. */
+const CLI_READY_MS = 250
 
 /** Runs turns and writes what the agents report to the store. */
 export class Runner {
@@ -341,7 +344,7 @@ export class Runner {
   /** Checks that run now, so that an account is asked only once at a time. */
   readonly #checking = new Map<string, Promise<Account>>()
   /** The sign-ins that run now, which end with the engine: none of them may keep waiting for the browser. */
-  readonly #signingIn = new Map<AbortController, Promise<unknown>>()
+  readonly #signingIn = new Map<AbortController, { family: Family; done: Promise<unknown> }>()
   readonly #titles: boolean
   #decider: Decider | null = null
   /** What a turn goes on with by itself when it ends, see `goOnAfter`. */
@@ -353,8 +356,12 @@ export class Runner {
   readonly #heldAfter = new Map<string, { ended: Turn; text: string | null; by: 'vecdo' | 'decider' }>()
   /** Agents that write the title of a chat now. */
   readonly #titling = new Set<Titling>()
-  /** Merge/turn reviews that currently execute an adapter process. */
-  readonly #reviewing = new Set<object>()
+  /** Merge/turn reviews that currently execute an adapter process, each with the kind of agent that reviews. */
+  readonly #reviewing = new Set<{ family: Family }>()
+  /** Told when a turn has ended and left, like to an update of its CLI that waited for it (`whenTurnEnds`). */
+  #turnEnded: () => void = () => {}
+  /** The turns that wait until Vecdo has installed or updated their CLI (`#cliReady`): they run none of it meanwhile. */
+  readonly #awaitingCli = new Set<string>()
   /**
    * What is known to be green of the own folder of each task, so that a merge that the Decider decides right after a turn
    * runs nothing again. Lost when the engine stops, which only makes it check once more.
@@ -449,19 +456,70 @@ export class Runner {
     }
   }
 
-  get agentsIdle(): boolean {
-    return (
-      this.#running.size === 0 &&
-      this.#signingIn.size === 0 &&
-      this.#checking.size === 0 &&
-      this.#titling.size === 0 &&
-      this.#reviewing.size === 0 &&
-      (this.#decider?.idle ?? true)
-    )
+  /**
+   * What runs the CLI of a kind of agent now, for an update of it, which waits only for its own agents, as the owner
+   * chose on 2026-12-19 (E1): the turns that work with it, and whether something short runs it: a sign-in or a check
+   * of an account of it, or a title, a review or the Decider with an agent of it. What runs another CLI counts for
+   * nothing, and neither does a turn that waits for the update itself, or a merge that waits for the CI of GitHub.
+   */
+  cliWork(family: Family): { turns: string[]; other: boolean } {
+    const ofFamily = (accountId: string) => this.#store.getAccount(accountId).family === family
+    const own = (one: { family: Family }) => one.family === family
+    const turns = [...this.#running.keys()].filter((id) => {
+      const turn = this.#awaitingCli.has(id) ? null : this.#store.findTurn(id)
+      return !!turn && ofFamily(turn.accountId)
+    })
+    const other =
+      [...this.#signingIn.values()].some(own) ||
+      [...this.#checking.keys()].some(ofFamily) ||
+      [...this.#titling].some(own) ||
+      [...this.#reviewing].some(own) ||
+      (this.#decider?.runs(family) ?? false)
+    return { turns, other }
+  }
+
+  /** Tells `listener` each time a turn has ended and left, so that what waited for it looks again at once. */
+  whenTurnEnds(listener: () => void): void {
+    this.#turnEnded = listener
   }
 
   #ensureCliReady(family: Family): void {
     ensureCliReady(this.#dataDir, family)
+  }
+
+  /**
+   * Until Vecdo has installed or updated the CLI of this kind of agent, as the owner chose on 2026-12-19 (E1): the turn
+   * waits for it and starts on the new version, instead of failing. The chat says so. A stop ends the wait.
+   */
+  async #cliReady(turn: Turn, running: Running, family: Family): Promise<void> {
+    if (family === 'echo') return
+    const maintenance = cliMaintenance(this.#dataDir, family)
+    if (!maintenance) return
+    this.#awaitingCli.add(turn.id)
+    try {
+      const doing = maintenance === 'update' ? 'updating' : 'installing'
+      this.#notice(
+        turn,
+        `Vecdo is ${doing} ${FAMILY_NAMES[family]}. The agent starts when that is done, on the new version, without a restart.`,
+      )
+      await this.#untilCliReady(family, () => running.stoppedBy !== null)
+    } finally {
+      this.#awaitingCli.delete(turn.id)
+    }
+  }
+
+  /**
+   * Waits while Vecdo installs or updates the CLI of this kind of agent, for what starts an agent by itself, like a
+   * review: it runs after it, instead of failing because of an update that nothing waited with for it. Gives what is
+   * still done to the CLI when the wait was given up, by `stopped` or because the engine ends.
+   */
+  async #untilCliReady(
+    family: Family,
+    stopped: () => boolean = () => false,
+  ): Promise<'install' | 'update' | undefined> {
+    if (family === 'echo') return undefined
+    while (cliMaintenance(this.#dataDir, family) && !stopped() && !this.#closing) await sleep(CLI_READY_MS)
+    return cliMaintenance(this.#dataDir, family)
   }
 
   async login(id: string): Promise<Account> {
@@ -472,10 +530,7 @@ export class Runner {
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
     const stop = new AbortController()
     const signingIn = this.#adapters[account.family].login(account, stop.signal)
-    this.#signingIn.set(
-      stop,
-      signingIn.catch(() => {}),
-    )
+    this.#signingIn.set(stop, { family: account.family, done: signingIn.catch(() => {}) })
     try {
       await signingIn
     } finally {
@@ -648,6 +703,12 @@ export class Runner {
         this.#decisions.cancel(turn.id) // the agent ended without waiting for the answer
         this.#hub.close(token)
         log.end()
+        // What waited for it looks again; that it cannot, like while the engine ends, is nothing of this turn.
+        try {
+          this.#turnEnded()
+        } catch (error) {
+          console.error('What waited for the end of a turn could not look again', error)
+        }
       })
     return turn
   }
@@ -763,7 +824,6 @@ export class Runner {
   /** The account that is to work, when it can: one that is not paused, with its CLI and its own login, and the effort. */
   #mayWork(params: { accountId: string; model: string; effort?: Effort | null }): Account {
     const account = this.#store.startableAccount(params.accountId)
-    this.#ensureCliReady(account.family)
     const changed = loginChanged(account)
     if (changed) {
       throw new RequestError(
@@ -968,7 +1028,7 @@ export class Runner {
     await Promise.allSettled([
       ...this.#checking.values(),
       ...[...this.#titling].map(({ done }) => done),
-      ...this.#signingIn.values(),
+      ...[...this.#signingIn.values()].map(({ done }) => done),
     ])
   }
 
@@ -1095,7 +1155,7 @@ export class Runner {
     if (account.kind === 'key' || account.removedAt) return
     if (account.family !== 'echo' && cliMaintenance(this.#dataDir, account.family)) return
     const low = account.info?.models.find((m) => m.id === now.model)?.efforts.includes('low')
-    const title: Titling = { chatId: turn.chatId, run: null, done: Promise.resolve() }
+    const title: Titling = { chatId: turn.chatId, family: account.family, run: null, done: Promise.resolve() }
     const answer = when === 'ended' && now.result ? withoutSecrets(now.result) : null
     const ask = async () => {
       const used = { turnId: turn.id, accountId: account.id, model: now.model, kind: 'title' as const }
@@ -1860,7 +1920,7 @@ export class Runner {
       step({ kind: 'review', state: 'failed', text: 'would cost money' })
       return { ok: false, fix: false, why: 'The review would run with an API key, which costs money.' }
     }
-    const maintenance = account.family !== 'echo' ? cliMaintenance(this.#dataDir, account.family) : undefined
+    const maintenance = await this.#untilCliReady(account.family)
     if (maintenance) {
       const doing = maintenance === 'update' ? 'updating' : 'installing'
       step({ kind: 'review', state: 'failed', text: 'could not run' })
@@ -2071,8 +2131,7 @@ export class Runner {
     if (taskLeft === 0) return { text: '', failed: 'The task has spent what the user allowed', capped: true, session }
     const monthLeft = (budget ?? 0) - spent
     const key = kind === 'key' ? { command: this.#secrets.command(id), left: Math.min(monthLeft, taskLeft) } : null
-    const maintenance =
-      input.account.family !== 'echo' ? cliMaintenance(this.#dataDir, input.account.family) : undefined
+    const maintenance = await this.#untilCliReady(input.account.family, () => running.stoppedBy !== null)
     if (maintenance) {
       const doing = maintenance === 'update' ? 'updating' : 'installing'
       return {
@@ -2085,7 +2144,7 @@ export class Runner {
     let text = ''
     let failed: string | null = 'The reviewer ended without a result'
     let started = session
-    const active = {}
+    const active = { family: input.account.family }
     this.#reviewing.add(active)
     const timer = setTimeout(() => running.run?.stop(), ms)
     try {
@@ -2463,6 +2522,9 @@ export class Runner {
     let began = false
     /** A step has worked: the agent got somewhere. One that failed may have failed for the same reason as the turn. */
     let progressed = false
+    // Nothing waits between here and the start of the agent, so that an update never begins beside one.
+    await this.#cliReady(turn, running, input.account.family)
+    if (running.stoppedBy) return { end, worked, hung, began, progressed, capped: false }
     // A key keeps its budget and the cap of the task on every try.
     const overBudget = this.#overBudget(input.account.id)
     if (overBudget) return { end: overBudget, worked, hung, began, progressed, capped: false }

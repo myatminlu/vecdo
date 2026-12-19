@@ -177,8 +177,11 @@ async function setup({
 }
 
 test('five tasks that finish close together wake their lead once, with what Vecdo knows of each', async () => {
-  // Five agents at once need a moment on a busy computer: the time in which what finished is gathered is longer here.
-  const { task, say, wakes, woken } = await setup({ delays: { finishedMs: 3000 } })
+  // Five agents at once need a moment on a busy computer: the time in which what finished is gathered is longer here,
+  // and longer still on Windows, where the runners of the CI needed more than three seconds between the first and the
+  // last of them.
+  const finishedMs = process.platform === 'win32' ? 8000 : 3000
+  const { task, say, wakes, woken } = await setup({ delays: { finishedMs } })
   const lead = await task('Lead')
   await say(lead, 'Split the work')
   const children = await Promise.all(['One', 'Two', 'Three', 'Four', 'Five'].map((name) => task(name, lead.id)))
@@ -582,9 +585,9 @@ test('what waits for the Decider keeps the time for which finished tasks are gat
   await say(asks as Chat, 'Done. Shall I go on with the rest?')
   const finishedAt = Date.now()
   // A failure is told soon, and not with what finished, which the Decider still thinks about and which is gathered.
-  await woken(lead, 1)
-  expect(wakes(lead)[0]?.tasks.map(({ name }) => name)).toEqual(['Breaks'])
+  // Both are looked at when both were told: on a slow computer the second begins as soon as the first has ended.
   await woken(lead, 2)
+  expect(wakes(lead)[0]?.tasks.map(({ name }) => name)).toEqual(['Breaks'])
   expect(wakes(lead)[1]?.tasks.map(({ name }) => name)).toEqual(['Asks'])
   const toldAt = lead.events.findLast(({ event }) => event.type === 'turn.started')?.at ?? 0
   expect(toldAt - finishedAt).toBeGreaterThanOrEqual(finishedMs - 100)

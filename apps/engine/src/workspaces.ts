@@ -627,6 +627,20 @@ export class Workspaces {
   }
 
   /**
+   * Gets what is new on origin like `fetchBranches`, for who only needs to know what was merged there, like cleaning up
+   * finished tasks: without working out the list of branches, and waiting at most `ms`. A server that does not answer
+   * holds nobody up, and its fetch goes on for whoever asks next. Whether it came in time.
+   */
+  async fetchOrigin(projectId: string, ms: number): Promise<boolean> {
+    const project = this.#store.getProject(projectId)
+    const sync = await this.#syncOf(project)
+    if (sync.server === null) return true
+    const fresh = sync.problem === null && sync.at !== null && Date.now() - sync.at < FETCHED_FRESH_MS
+    if (!sync.running && fresh) return true
+    return (await waitUpTo(this.#fetchAll(project), ms)) === 'done'
+  }
+
+  /**
    * Sync, when the user asks: what is new on origin, then each branch that is only behind its copy there brought
    * forward, fast-forward only, as the owner decided on 2026-12-09. One that is not in a folder moves only while it is
    * where it was found. One in the folder of the project or of a task that does not work moves with its files, when
