@@ -219,6 +219,15 @@ const SECRETS =
     : ''
 
 /**
+ * Why `open` and `osascript` fail in the data guard of a Mac, and what to do: what another app does when it is asked is
+ * outside the guard, so the guard refuses the asking, also of an app that the user named. See `ASKED_OUTSIDE` of guard.ts.
+ */
+const OTHER_APPS =
+  process.platform === 'darwin'
+    ? ` Asking the system to open something with another app, like with open, also with open -a, to drive another app, like with osascript and "tell application", or to start something later, like with launchctl, crontab, at or a login item, fails in it too, open with "failed with error -54", because what that app or job then does is outside the guard. Show a file with show_file of ${HUB} and a page in the browser of this task, and start the programs of the project yourself. Only when the user asked for another app by name, or the work truly needs one, like the Simulator, run that command with run_outside_guard and say why.`
+    : ''
+
+/**
  * What git does in the data guard of Windows when it needs its shell, for a hook, a filter or an alias: a Git for Windows
  * before 2.98 cannot start it in a container of Windows, and says so in words that do not name the guard. Tried in the
  * guard (#242): 2.56.1 never started its shell, and 2.98.0-rc1 started it each time, also for a commit with a hook.
@@ -231,7 +240,7 @@ export const GIT_SHELL_IN_WINDOWS_GUARD =
  * never weakens tests to get around it, as the owner decided on 2026-12-09.
  */
 const GUARD_NOTE = `# The data guard
-Vecdo runs you in a data guard: you cannot change or delete files outside this task and its folders, start a sandbox inside it, open or steer an app of the user, like with open or AppleScript, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS} When a command fails because of it, like with "Operation not permitted", "sandbox_apply", "error -54" or "deny", do not work around it, and never skip or weaken a test to get past it: run the command with run_outside_guard of ${HUB}, with why it is needed. The user decides, and may give the project Full access, after which you work without the guard.${
+Vecdo runs you in a data guard: you cannot change or delete files outside this task and its folders, start a sandbox inside it, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it, and never skip or weaken a test to get past it: run the command with run_outside_guard of ${HUB}, with why it is needed. The user decides, and may give the project Full access, after which you work without the guard.${
   process.platform === 'win32'
     ? ` On Windows the guard is a container of Windows: Git Bash does not run in it, so use PowerShell, and where Remove-Item, del or Rename-Item are denied in the folders of the task, [System.IO.File]::Delete, [System.IO.Directory]::Delete and [System.IO.File]::Move do the same.${GIT_SHELL_IN_WINDOWS_GUARD}`
     : ''
@@ -239,7 +248,7 @@ Vecdo runs you in a data guard: you cannot change or delete files outside this t
 
 /** The data guard in a chat of This computer, where everything outside the agent's folder is the user's. */
 const COMPUTER_GUARD = `# The data guard
-Vecdo runs you in a data guard: you can read the files of this computer and make new ones, but you cannot change or delete existing files outside your own folder, open or steer an app of the user, like with open or AppleScript, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS} When a command fails because of it, like with "Operation not permitted", "sandbox_apply", "error -54" or "deny", do not work around it: run the command with run_outside_guard of ${HUB}, with why it is needed, and when it deletes something, what and how big. The user decides, and may give This computer Full access.`
+Vecdo runs you in a data guard: you can read the files of this computer and make new ones, but you cannot change or delete existing files outside your own folder, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it: run the command with run_outside_guard of ${HUB}, with why it is needed, and when it deletes something, what and how big. The user decides, and may give This computer Full access.`
 
 /** The same for This computer with Full access. */
 const COMPUTER_FULL_ACCESS = `# Full access

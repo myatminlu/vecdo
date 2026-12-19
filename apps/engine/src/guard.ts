@@ -657,20 +657,34 @@ function gitElsewhere(looked: string[]): string {
 }
 
 /**
- * The rules of a macOS profile that keep everything in the guard from getting an app started or steered outside it. A
- * program in the guard makes a folder that is an app, with a script in it, and has it opened, like with `open`:
- * LaunchServices starts it, not the program, so it ran outside the guard, as the user, and read what the guard closes,
- * like the key of the engine (measured on 2026-12-19 with a fake file in this guard). And with an Apple event, like
- * from AppleScript, it tells an app that runs outside the guard what to do, like Terminal to run a line or Finder to
- * copy a file. So opening a file, an address or an app in the user's apps is outside the guard too, as is steering one.
+ * macOS: what a command asks the system to do for it runs outside the guard: an app that the system opens for it, like
+ * with `open`, an app that it sends an event to, like with `osascript`, a job that launchd starts, and a login item or
+ * a background item, which the system starts at the next login (its services, as the lists of the system name them).
+ * So the guard refuses the requests themselves, and a command that needs one runs outside the guard, when the user
+ * says yes. A program that a command starts itself, like the Electron of a project or the browser of a test, stays in
+ * the guard and needs none of them. The jobs of cron and at are files, closed with `SYSTEM_AUTORUN`.
  */
-const NO_OTHER_APPS = ['(deny lsopen)', '(deny appleevent-send)']
+const ASKED_OUTSIDE = [
+  '(deny lsopen)',
+  '(deny appleevent-send)',
+  '(deny job-creation)',
+  `(deny mach-lookup ${[
+    'com.apple.xpc.smd',
+    'com.apple.backgroundtaskmanagement',
+    'com.apple.backgroundtaskmanagement.registrar',
+    'com.apple.backgroundtaskmanagement.responses',
+    'com.apple.backgroundtaskmanagement.sfl',
+  ]
+    .map((name) => `(global-name ${JSON.stringify(name)})`)
+    .join(' ')})`,
+].join('\n')
 
 /**
  * macOS: new files may be created anywhere but in a git folder (`gitElsewhere`), but existing files outside the list
  * cannot be changed, replaced or deleted. The settings and hooks of git and the places that start programs stay closed,
  * also in the open folders, and so do the container engines, through which a container could change every file, and
- * the key of the engine. The system enforces it for every process the command starts, also one that leaves it.
+ * the key of the engine. Nothing in it can ask the system to open an app, send an event to one or start a job. The
+ * system enforces it for every process the command starts, also one that leaves it.
  */
 export const macGuard: Guard = (command, writable, more = [], logins = [], looked = []) => {
   const home = homedir()
@@ -693,7 +707,6 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
   const profile = [
     '(version 1)',
     '(allow default)',
-    ...NO_OTHER_APPS,
     '(deny file-write-data file-write-unlink (subpath "/"))',
     gitElsewhere(looked),
     // The operations have to be named again. "file-write*" would not win against the lines above.
@@ -712,6 +725,8 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     closedPrograms(),
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
     closedEngines(),
+    // Nor an app or a job that the system would start for it, outside the guard.
+    ASKED_OUTSIDE,
     // The key of the engine, with which a task could do what only the user may.
     unreadable(),
     // Passwords, keys and tokens of tools, browsers and the keychain.
