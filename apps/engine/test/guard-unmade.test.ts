@@ -219,18 +219,30 @@ mac('what the startup files of the user name and is not there, nor git includes,
       // With braces, as sh writes it too.
       `. "\${HOME}/.cargo/env"`,
       '# source ~/commented.sh',
+      'source ~/.config/zsh/aliases.zsh',
     ].join('\n'),
   )
   writeFileSync(join(home, '.gitconfig'), '[includeIf "gitdir:~/work/"]\n\tpath = ~/work/.gitconfig-work\n')
   const named = namedByStartup(home, {})
-  for (const path of ['.fzf.zsh', '.nvm', 'work/tools', '.zsh', 'go/bin', '.cargo/env', 'work/.gitconfig-work'])
+  for (const path of [
+    '.fzf.zsh',
+    '.nvm',
+    'work/tools',
+    '.zsh',
+    'go/bin',
+    '.cargo/env',
+    'work/.gitconfig-work',
+    '.config/zsh',
+  ])
     expect(named, path).toContain(join(home, path))
   // The folders above a cache, which tools make at their first run, and what is commented out.
-  for (const path of ['go', '.cargo', 'commented.sh', 'work']) expect(named, path).not.toContain(join(home, path))
+  for (const path of ['go', '.cargo', 'commented.sh', 'work', '.config'])
+    expect(named, path).not.toContain(join(home, path))
   expect(sh(`mkdir -p "${home}/.nvm" && echo x > "${home}/.nvm/nvm.sh"`)).toBe(false)
   expect(sh(`mkdir -p "${home}/work/tools"`)).toBe(false)
   expect(sh(`echo x > "${home}/.zsh/more.zsh"`)).toBe(false)
   expect(sh(`echo x > "${home}/work/.gitconfig-work"`)).toBe(false)
+  expect(sh(`mkdir -p "${home}/.config/zsh"`)).toBe(false)
   expect(sh(`mkdir -p "${home}/.cargo" && echo x > "${home}/.cargo/env"`)).toBe(false)
   // The first run of go and cargo still makes their folders.
   expect(sh(`mkdir -p "${home}/go/pkg/mod" "${home}/.cargo/registry"`)).toBe(true)

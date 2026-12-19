@@ -805,9 +805,13 @@ export function namedByStartup(home: string, env: NodeJS.ProcessEnv = process.en
   }
   for (const file of files) visit(file, 0, READ.most)
   for (const path of gitIncludes(home, env)) named.add(path)
-  const made = [...CACHES, ...HOME_FOLDERS].map((name) => join(home, name))
+  // A cache and what is in it (the caches are open, and their hooks are a finding of their own, L5), and the folders that
+  // tools or the engine make above one, but what is in the folders of the engine, like ~/.config/zsh.
+  const caches = CACHES.map((name) => join(home, name))
+  const above = [...caches, ...HOME_FOLDERS.map((name) => join(home, name))]
   const near = (path: string) =>
-    made.some((folder) => folder === path || isInside(folder, path) || isInside(path, folder))
+    caches.some((cache) => cache === path || isInside(cache, path)) ||
+    above.some((folder) => folder === path || isInside(path, folder))
   const there = (path: string) => {
     try {
       lstatSync(path)
