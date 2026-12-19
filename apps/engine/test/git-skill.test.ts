@@ -156,12 +156,27 @@ test('a worktree is looked at as the skill says: one that loses nothing goes wit
   expect(kept?.consequence).toMatch(/It is a folder of a task or a project of Vecdo\.$/)
 })
 
-test('every question that the engine asks about a git command has a row in the risk table of the skill', () => {
+test('every question that the engine asks about a git command or a pull request has a row in the risk table of the skill', () => {
   const policy = readFileSync(fileURLToPath(new URL('../src/policy.ts', import.meta.url)), 'utf8')
-  // The rules of git and of gh pr, as they are written in policy.ts: the titles of the questions they can ask.
+  // The rule of git, as it is written in policy.ts: the titles of the questions it can ask.
   const rule = policy.slice(policy.indexOf('const git: Rule = '), policy.indexOf('const gh: Rule = '))
-  const titles = [...rule.matchAll(/\b(?:history|data|push)\('([^']+)'\)/g)].map((match) => match[1] ?? '')
-  expect(titles.length, 'the rule of git was found in policy.ts').toBeGreaterThan(10)
+  const ofGit = [...rule.matchAll(/\b(?:history|data|push)\('([^']+)'\)/g)].map((match) => match[1] ?? '')
+  expect(ofGit.length, 'the rule of git was found in policy.ts').toBeGreaterThan(10)
+  // And of the rule of gh every question about a pull request, however it is written there, like the two of
+  // --delete-branch, which stand in a choice between two: the review of #248 found that none of gh was held to a row.
+  const start = policy.indexOf('const gh: Rule = ')
+  const ofGh = [...policy.slice(start, policy.indexOf('\n}\n', start)).matchAll(/'([^'\n]*pull request[^'\n]*\?)'/g)]
+  const ofPulls = ofGh.map((match) => match[1] ?? '')
+  expect(ofPulls).toEqual(
+    expect.arrayContaining([
+      'Merge the pull request and delete its branch?',
+      'Close the pull request and delete its branch?',
+      'Open a pull request?',
+      'Change a pull request?',
+      'Merge the pull request?',
+    ]),
+  )
+  const titles = [...ofGit, ...ofPulls]
   const places = project()
   const asked = new Set(
     riskTable(readFileSync(SKILL, 'utf8')).flatMap(({ command }) =>
@@ -172,7 +187,6 @@ test('every question that the engine asks about a git command has a row in the r
   )
   // A new question about git needs a row that says what goes and what brings it back.
   expect([...new Set(titles)].filter((title) => !asked.has(title))).toEqual([])
-  expect(asked.has('Merge the pull request?')).toBe(true)
 })
 
 test('a skill of the same name in a repository wins for its agents, and Vecdo does not send them to it', () => {
