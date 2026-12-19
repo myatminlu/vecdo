@@ -123,7 +123,8 @@ export class AccountPauses {
     if (this.#pauses.isOfUser(turn)) return false
     const last = this.#store
       .readTurn(turn.id)
-      .findLast((event) => event.type === 'turn.paused' || (event.type === 'notice' && event.needsYou === true))
+      // Not another note at the end of the turn, like of what Vecdo could not put back in git (turn-git.ts).
+      .findLast((event) => event.type === 'turn.paused' || (event.type === 'notice' && event.stays === true))
     if (last?.type !== 'turn.paused' || last.by !== 'account') return false
     const { workspaceId } = this.#store.getChat(turn.chatId)
     return this.#store.getWorkspace(workspaceId).archivedAt === null
@@ -132,7 +133,7 @@ export class AccountPauses {
   async #move(turn: Turn): Promise<void> {
     const account = this.#store.getAccount(turn.accountId)
     const why = isPaused(account) ? await this.instead(turn) : this.#again(turn, account)
-    if (why) this.#store.append(turn, { type: 'notice', text: why, needsYou: true })
+    if (why) this.#store.append(turn, { type: 'notice', text: why, needsYou: true, stays: true })
   }
 
   /** The user took the pause back before its task went on: it goes on with its own account. Gives why it did not. */

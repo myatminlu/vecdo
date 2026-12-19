@@ -1,4 +1,6 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   type Account,
@@ -279,7 +281,7 @@ test('with the automatic switch off the task stays paused, says why, and goes on
   await ask.has('notice')
   expect(ask.notices()).toEqual([
     {
-      ...{ type: 'notice', needsYou: true },
+      ...{ type: 'notice', needsYou: true, stays: true },
       text: 'Saya is paused, and Vecdo goes on with another account only when you turn that on in Settings. Continue goes on with Saya all the same, or choose another account.',
     },
   ])
@@ -294,6 +296,28 @@ test('with the automatic switch off the task stays paused, says why, and goes on
   expect(await ask.by()).toBe('Saya')
   await aWhile()
   expect(await ask.status()).toBe('waiting')
+})
+
+test('a note about something else at the end of the paused turn does not keep the task here', async () => {
+  const { clock, agent, task, pause, project } = await setup()
+  const git = (...args: string[]) => execFileSync('git', ['-C', project.path, ...args], { encoding: 'utf8' }).trim()
+  git('branch', 'other')
+  const build = await task('Build')
+  // A branch that is not the task's own, which Vecdo does not put back because something else is where its log belongs,
+  // and says so after the turn.
+  const log = join(project.path, '.git', 'logs', 'refs', 'heads', 'other')
+  await build.start('Build it', async function* (input, stopped) {
+    git('update-ref', 'refs/heads/other', git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'Moved'))
+    rmSync(log, { force: true })
+    mkdirSync(log, { recursive: true })
+    yield* works(input, stopped)
+  })
+  agent.script = works
+  await pause('Saya', MINUTE)
+  clock.ahead += 2 * MINUTE
+  await build.has('notice')
+  expect(build.notices()).toMatchObject([{ needsYou: true, text: expect.stringContaining('the branch other') }])
+  await movesTo(build, 'YEC')
 })
 
 test('with nothing left elsewhere the task stays paused, and never goes to another agent or an API key', async () => {

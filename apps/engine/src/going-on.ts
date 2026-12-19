@@ -238,7 +238,9 @@ export class GoingOn {
 
   /** Says once that the task waits for the user, who has to go on with it: the chat shows it open, never folded. */
   #waitsForYou(turn: Turn, text: string): void {
-    if (this.#store.readTurn(turn.id).at(-1)?.type === 'notice') return
+    const last = this.#store.readTurn(turn.id).at(-1)
+    // Not a note that asks nothing of the user, like of what Vecdo put back in git after the turn (turn-git.ts).
+    if (last?.type === 'notice' && last.needsYou) return
     this.#store.append(turn, { type: 'notice', text, needsYou: true })
   }
 }

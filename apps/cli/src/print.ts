@@ -866,7 +866,7 @@ export async function follow(
       clearTimeout(moving)
     }
     // Why a task whose account was paused goes on with no other one.
-    if (event.type === 'notice' && moving && event.needsYou) finish()
+    if (event.type === 'notice' && moving && event.stays) finish()
     if (event.type === 'decision.asked') {
       if (caughtUp) askHere(event.decisionId)
       else open.set(event.decisionId, new AbortController())

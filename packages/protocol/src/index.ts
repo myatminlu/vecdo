@@ -247,13 +247,15 @@ export const AgentEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('usage'), tokens: Tokens, usd: z.number().min(0).nullable() }),
   // Something the user should know, while the work goes on. What only they can decide or do is shown open, in the
   // colour of what waits for them: `left`, what the Decider leaves to them, with everything they need to decide, or
-  // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words.
+  // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words. `stays`:
+  // why the task did not go on with another login when its account was paused, which is said once.
   z.object({
     type: z.literal('notice'),
     text: z.string(),
     // A `left` or `needsYou` that a client cannot read leaves the notice as words, which it always is too.
     left: LeftToYou.optional().catch(undefined),
     needsYou: z.literal(true).optional().catch(undefined),
+    stays: z.literal(true).optional().catch(undefined),
   }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),
