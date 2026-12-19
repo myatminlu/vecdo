@@ -23,6 +23,7 @@ on:
       - apps/engine/test/powershell-modules.test.ts
       - apps/engine/src/no-debugger.ts
       - apps/engine/test/no-debugger.test.ts
+      - apps/engine/test/guard-history.test.ts
       - .github/workflows/windows-guard.yml
   workflow_dispatch:
 
@@ -52,5 +53,6 @@ jobs:
           pnpm vitest run apps/engine/test/windows-helper.test.ts apps/engine/test/agent-process.test.ts
           apps/engine/test/windows-antigravity.test.ts apps/engine/test/powershell-modules.test.ts
           apps/engine/test/windows-stop.test.ts apps/engine/test/no-debugger.test.ts apps/engine/test/windows-network.test.ts
+          apps/engine/test/guard-history.test.ts
         env:
           VECDO_EXPECT_GUARD: "1"
