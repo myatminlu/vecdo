@@ -52,6 +52,7 @@ const DECISION: Decision = {
   deciding: false,
   trash: null,
   also: [],
+  consequence: null,
 }
 
 const run = (fields: Partial<DeciderRun> = {}): DeciderRun => ({

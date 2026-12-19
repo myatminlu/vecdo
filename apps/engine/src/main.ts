@@ -4,14 +4,18 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { APP } from '@vecdo/protocol'
 import { AntigravityAdapter } from './adapters/antigravity.ts'
-import { ClaudeAdapter, claudeCheckDir } from './adapters/claude.ts'
+import { ClaudeAdapter, claudeCheckDir, claudeTmpDir } from './adapters/claude.ts'
 import { CodexAdapter } from './adapters/codex.ts'
 import { echoAdapter } from './adapters/echo.ts'
 import { dataDir } from './data-dir.ts'
 import { openInBrowser, startEngine } from './engine.ts'
 import { hostGuard, windowsGuard, windowsHasGuard, windowsSshAgentInGuard } from './guard.ts'
+import { startWithoutDebugger, withoutDebugger } from './no-debugger.ts'
 import { hostService } from './service.ts'
 import { windowsHelper } from './windows-helper.ts'
+
+// Before anything else: an engine that a signal could open a debugger in starts again without that.
+startWithoutDebugger()
 
 // On Windows the guard is there when the helper finds that this Windows has it.
 const helper = windowsHelper()
@@ -22,7 +26,7 @@ const guard = hostGuard(windows)
 const adapters = {
   claude: new ClaudeAdapter({
     ...{ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') },
-    checkDir: claudeCheckDir(dataDir),
+    ...{ checkDir: claudeCheckDir(dataDir), tmpDir: claudeTmpDir(dataDir) },
   }),
   codex: new CodexAdapter({ guard }),
   // On Windows agy signs in in the guard, from where it cannot open the browser: Vecdo opens Google's page.
@@ -31,7 +35,7 @@ const adapters = {
 }
 // As a service of the user's session it starts the same way, with what it needs to find the CLIs.
 const service = hostService({
-  command: [process.execPath, fileURLToPath(import.meta.url)],
+  command: withoutDebugger(process.execPath, fileURLToPath(import.meta.url)),
   env: Object.fromEntries(
     ['PATH', 'VECDO_HOME', 'VECDO_NODE'].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
   ),

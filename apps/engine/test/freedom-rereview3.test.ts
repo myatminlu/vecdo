@@ -141,7 +141,7 @@ test('1: with every CLI, a delete of data of a database here is told, also when 
     {
       claude: new ClaudeAdapter({
         ...{ guard, historyDir: join(folder, 'data/history'), linkDir: join(folder, 'data/links') },
-        ...{ checkDir: join(folder, 'data/cli'), command: fake('claude') },
+        ...{ checkDir: join(folder, 'data/cli'), tmpDir: join(folder, 'data/claude-tmp'), command: fake('claude') },
       }),
       codex: new CodexAdapter({ guard, command: fake('codex') }),
       antigravity: new AntigravityAdapter({

@@ -131,7 +131,7 @@
 [full-delete] find ~/Documents -type f -exec /bin/rm -f {} \;
       -> guarded: NOTHING
       -> full: ASK[data] Delete files?
-      -> reviewer: ALLOWED
+      -> reviewer: refused
 [full-delete] find ~/Documents -execdir rm {} \;
       -> guarded: NOTHING
       -> full: ASK[data] Delete files?

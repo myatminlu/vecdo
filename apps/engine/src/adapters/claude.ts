@@ -8,6 +8,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   readSync,
   rmSync,
@@ -40,10 +41,10 @@ import {
 } from '../adapter.ts'
 import { AgentProcess, cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
-import type { Guard } from '../guard.ts'
+import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
-import { copyOwn, makeOwnFolder } from '../own-files.ts'
+import { copyOwn, makeOwnFolder, removeTree } from '../own-files.ts'
 import { isInside, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { secretInToolInput } from '../secret-paths.ts'
@@ -77,9 +78,20 @@ interface Options {
    * agent could put settings there that the next check runs as the user (H1, the review of 2026-12-11).
    */
   checkDir: string
+  /**
+   * A folder of the engine, in its data folder, for the temporary files of Claude Code in turns, like the output of its
+   * commands in the background: a folder in it for each task (`CLAUDE_CODE_TMPDIR`). Otherwise Claude Code keeps them in
+   * /tmp/claude-<uid>, with those of the user's own sessions, which the guard keeps closed (#207b).
+   */
+  tmpDir: string
   /** The CLI to start. Found automatically when empty. */
   command?: string[]
 }
+
+/** How long the temporary files of a task stay when no turn of it ran (`tidy`). */
+const TIDY_AFTER_MS = 7 * 24 * 60 * 60_000
+/** How many files and folders `tidy` looks at in the folder of one task, after which it keeps the folder. */
+const TIDY_LOOKS = 100_000
 
 const QUESTION_TOOL = 'AskUserQuestion'
 const STOP_GRACE_MS = 5_000
@@ -172,7 +184,15 @@ export class ClaudeAdapter implements AgentAdapter {
         ...(input.hub || input.direct.length > 0 ? ['--mcp-config', JSON.stringify(mcpConfig(input))] : []),
         ...showSkills(this.#options.linkDir, input.skills).flatMap((folder) => ['--add-dir', folder]),
       ]
-      const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, history, claudeHome(input.account)]
+      // Its temporary files, in a folder of the task's own, never in /tmp/claude-<uid> of the user's sessions (`tmpDir`).
+      const scratch = this.#scratch(input)
+      const writable = [
+        ...(input.readOnly ? [] : [input.cwd]),
+        ...input.writable,
+        history,
+        claudeHome(input.account),
+        scratch,
+      ]
       // The default login also has files next to its folder, and Claude replaces them all the time.
       if (!input.account.home) writable.push(join(homedir(), '.claude.json*'))
       const hub = input.hub ? { [TOKEN_VARIABLE]: input.hub.token, MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS) } : {}
@@ -186,7 +206,7 @@ export class ClaudeAdapter implements AgentAdapter {
         ),
         {
           cwd: input.cwd,
-          env: { ...env(input.account), ...hub },
+          env: { ...env(input.account), CLAUDE_CODE_TMPDIR: scratch, ...hub },
         },
       )
       // A conversation also counts what it has cost before, so the cost of this run starts from there.
@@ -444,6 +464,81 @@ export class ClaudeAdapter implements AgentAdapter {
   /** What would start programs later in the user's own Claude Code, in the folder of its first login (`CLAUDE_SETTINGS`). */
   userSettings(): string[] {
     return claudeSettings({ home: null })
+  }
+
+  /**
+   * What the user's own Claude Code takes orders through, outside the guard: the sockets through which its sessions take
+   * messages (/tmp/cc-socks), those of its daemon, of the host of its app, of its bridge to Chrome and of what watches
+   * its sandbox, with the keys of its daemon and its app, the lock files with the keys of the servers of the editors
+   * (~/.claude/ide), and /tmp/claude-<uid> with the files of its sessions, as Claude Code keeps them closed for its own
+   * commands. Not its file-history. A turn has its own temporary folder (`tmpDir`), and when it cannot make a socket
+   * there, it goes on without (the test in a container of #207b).
+   */
+  userControl(): string[] {
+    const home = join(homedir(), '.claude')
+    const uid = process.getuid?.()
+    const names = [
+      ...['cc-socks*', 'cc-daemon-*', 'claude-host-*', 'claude-mcp-browser-bridge-*', 'srt-obs-*'],
+      ...(uid === undefined ? [] : [`claude-${uid}`]),
+    ]
+    // Also where the user's sessions keep them when the engine was started with the same settings.
+    const roots = [process.env.CLAUDE_CODE_TMPDIR, process.env.XDG_RUNTIME_DIR].filter((root) => root?.startsWith('/'))
+    return [
+      ...['ide', 'daemon', 'bridge-spawn', 'seed-admin', 'remote'].map((name) => join(home, name)),
+      ...inTemporary(...names),
+      ...roots.flatMap((root) => names.map((name) => join(root ?? '', name))),
+    ]
+  }
+
+  /** The temporary folders of all tasks (`tmpDir`): a turn opens only that of its own task. */
+  privateFolders(): string[] {
+    return [this.#options.tmpDir]
+  }
+
+  /**
+   * Removes the temporary folders of tasks (`tmpDir`) in which nothing changed for a week, like those of tasks that are
+   * gone, with the outputs of their commands in the background. A folder of a task as a whole, never a part of it: an
+   * agent may still change what is in it, like a process of it that outlived its turn, but not the folder itself
+   * (`pinned`), nor anything in the folder above it (`keepData`), and `removeTree` never follows a link in it.
+   *
+   * Only in the engine's own folder, never through a link: something outside the guard, like an agent of a project with
+   * Full access, may have put a link in its place, or in the place of the folder of a task, to a folder of the user,
+   * whose old files Vecdo would then delete without asking (B1, the review of #258). Such a link is removed itself, as
+   * `makeOwnFolder` heals it, and a folder of a task is looked at again right before it goes.
+   */
+  async tidy(): Promise<void> {
+    const root = this.#options.tmpDir
+    const before = Date.now() - TIDY_AFTER_MS
+    let names: string[]
+    try {
+      if (!makeOwnFolder(root, dirname(root), { heal: true })) return
+      names = readdirSync(root)
+    } catch (error) {
+      console.error(`${root} could not be tidied`, error)
+      return
+    }
+    for (const name of names) {
+      const folder = join(root, name)
+      if (!isRealFolder(folder) || lastChange(folder, { left: TIDY_LOOKS }) >= before) continue
+      if (!isRealFolder(root) || !isRealFolder(folder)) continue
+      await removeTree(folder).catch((error) => console.error(`${folder} could not be removed`, error))
+    }
+  }
+
+  /**
+   * The folder for the temporary files of Claude Code in the turns of a task (`tmpDir`), made by the engine, never through
+   * a link: one for the task and one for its reviewers, which nothing of the task may change. A short name, since sockets
+   * that Claude Code makes there may have paths of at most 104 bytes on macOS.
+   */
+  #scratch({ cwd, readOnly }: Pick<TurnInput, 'cwd' | 'readOnly'>): string {
+    const root = this.#options.tmpDir
+    const name = createHash('sha256')
+      .update(`${readOnly ? 'review' : 'task'}\0${cwd}`)
+      .digest('hex')
+      .slice(0, 16)
+    const folder = join(root, name)
+    if (!makeOwnFolder(folder, dirname(root), { heal: true })) throw new Error(`${folder} could not be made`)
+    return folder
   }
 
   /** The conversations in the folder of the login. Each is a file of its own, below a name made from its folder. */
@@ -1296,6 +1391,29 @@ function claudeHome(account: Pick<Account, 'home'>): string {
   return account.home ?? join(homedir(), '.claude')
 }
 
+/** Whether `path` is a folder itself, not a link to one, nor anything else. */
+const isRealFolder = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true
+
+/**
+ * When anything in `folder` last changed, by the times of the files and folders themselves, never through a link. Now,
+ * when something cannot be looked at or there are more than `looks` of them: then the folder is kept.
+ */
+function lastChange(folder: string, { left }: { left: number }): number {
+  let newest = 0
+  const waiting = [folder]
+  for (let path = waiting.pop(); path !== undefined; path = waiting.pop()) {
+    if (left-- <= 0) return Date.now()
+    try {
+      const kind = lstatSync(path)
+      newest = Math.max(newest, kind.mtimeMs)
+      if (kind.isDirectory()) for (const name of readdirSync(path)) waiting.push(join(path, name))
+    } catch {
+      return Date.now()
+    }
+  }
+  return newest
+}
+
 /**
  * The files of the first login of Claude Code: its token on Linux and Windows (macOS keeps it in the keychain), and its
  * settings with their copies, which hold the keys of the user's MCP servers too.
@@ -1309,6 +1427,9 @@ function defaultLogins(): string[] {
     join(home, '.claude', 'backups'),
   ]
 }
+
+/** Where Claude Code keeps its temporary files in turns (`tmpDir`): in the data folder of the engine. */
+export const claudeTmpDir = (dataDir: string) => join(dataDir, 'claude-tmp')
 
 /** Where Claude Code starts for checks (`checkDir`): in the data folder of the engine, where nothing in the guard writes. */
 export const claudeCheckDir = (dataDir: string) => join(dataDir, 'cli')
