@@ -553,6 +553,10 @@ let judging: {
   about: Map<string, { seen: number; count: number }>
   /** What the words of a call name, see `namingOf`, for each place, with the `versionOf` they were found for. */
   naming: WeakMap<Place, Map<string, { version: string; naming: Naming }>>
+  /** The words of calls that write nothing where launchd or systemd start it, see `autostartWrites`, for each place. */
+  autostart: WeakMap<Place, Set<string>>
+  /** What each call judged so far writes to each file, and whether that read what grows, see `writesTo`. */
+  written: Map<string, { placed: Placed; write: Write | undefined; varies: boolean }[]>
   /** The whole paths of the words of a call, see `placeOf`, for each place. */
   places: WeakMap<Place, Map<string, string>>
 } | null = null
@@ -571,10 +575,21 @@ function once<T>(kind: string, key: string, find: () => T): T {
     kept = new Map()
     memo.set(kind, kept)
   }
-  if (kept.has(key)) return kept.get(key) as T
-  const found = find()
-  kept.set(key, found)
-  return found
+  // With whether finding it read what grows while the line is judged, which reading it again does too (`writesTo`).
+  const hit = kept.get(key) as { found: T; reads: boolean } | undefined
+  if (hit) {
+    if (hit.reads) readsJudged = true
+    return hit.found
+  }
+  const before = readsJudged
+  readsJudged = false
+  try {
+    const found = find()
+    kept.set(key, { found, reads: readsJudged })
+    return found
+  } finally {
+    readsJudged ||= before
+  }
 }
 
 /**
@@ -585,13 +600,14 @@ function once<T>(kind: string, key: string, find: () => T): T {
  * re-check of 6e5d0c08 found.
  */
 function linesAbout(name: string): number {
-  const context = judging
+  const context = judgedNow()
   if (!context) return 0
   let found = context.about.get(name)
   if (!found) {
     found = { seen: 0, count: 0 }
     context.about.set(name, found)
   }
+  if (found.seen === context.lineList.length) return found.count
   const named = name ? new RegExp(`(?:^|\\W)${name}(?!\\w)`) : undefined
   for (; found.seen < context.lineList.length; found.seen++) {
     const line = context.lineList[found.seen] ?? ''
@@ -603,6 +619,7 @@ function linesAbout(name: string): number {
 /** What the values of the variables of a word depend on among the lines judged so far, to key what is found of it. */
 function versionOf(word: string): string {
   if (!judging) return ''
+  readsJudged = true
   // Found again only after more lines were judged, which is all that it depends on.
   const kept = once('variables', word, () => ({
     names: [...new Set([...word.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map(([, name = '']) => name))],
@@ -637,6 +654,8 @@ function withCalls<T>(placed: Placed[], judge: (each: <U>(call: Call, run: () =>
     about: new Map<string, { seen: number; count: number }>(),
     naming: new WeakMap<Place, Map<string, { version: string; naming: Naming }>>(),
     places: new WeakMap<Place, Map<string, string>>(),
+    written: new Map<string, { placed: Placed; write: Write | undefined; varies: boolean }[]>(),
+    autostart: new WeakMap<Place, Set<string>>(),
   }
   judging = context
   context.calls.push(...placed)
@@ -758,7 +777,7 @@ interface Place {
 /** Whether cd may look in the folders of CDPATH, or cdpath of zsh: set by the line, around it, or for the engine. */
 function hasCdPath(at: Place): boolean {
   if (process.env.CDPATH) return true
-  return [at.line ?? '', ...(judging?.lines ?? [])].some((line) => touches('CDPATH', line) || touches('cdpath', line))
+  return [at.line ?? '', ...(judgedNow()?.lines ?? [])].some((line) => touches('CDPATH', line) || touches('cdpath', line))
 }
 
 /** What changes the folder of the next commands: cd of sh and cmd, and Set-Location of PowerShell. */
@@ -1010,8 +1029,10 @@ const LOADS_CODE: Record<string, RegExp> = {
 
 /** Whether a call, or the line before it, sets a variable that loads code into a program, see `LOADS_CODE`. */
 function loadsCode(env: Record<string, string>, at: Place): boolean {
+  const given = mayGive(Object.keys(LOADS_CODE), at)
   return Object.entries(LOADS_CODE).some(([name, loads]) => {
     if (Object.hasOwn(env, name)) return loads.test(env[name] ?? '')
+    if (!given) return false
     const values = valuesFor(name, at)
     return values === null || values.some((value) => value !== (process.env[name] ?? '') && loads.test(value))
   })
@@ -1038,7 +1059,7 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
   // What goes into a function of the line, like f() { sh; }; echo '…' | f: each of its calls may run it, as the re-review
   // of 65dbce5 found (S-11).
   const fed = piped === true || stdin !== '' || (call.inputs?.length ?? 0) > 0
-  if (fed && dialect === 'sh' && definesFunction(program, [at.line ?? '', ...(judging?.lines ?? [])]))
+  if (fed && dialect === 'sh' && definesFunction(program, [at.line ?? '', ...(judgedNow()?.lines ?? [])]))
     return [{ ...data(UNREADABLE), rule: wordsShown(words) }]
   if (program === 'powershell' || program === 'pwsh') {
     // -File runs a file, and -Command - or -File -, or no command at all, what comes in.
@@ -1910,7 +1931,7 @@ function projectsOf(root: string): { projects: { name: string; folder: string }[
  * new packages: `unknown` when one is named in a way that Vecdo cannot read, like "$d/package.json".
  */
 function namedProjectFiles(root: string): { files: string[]; unknown: boolean } {
-  const context = judging
+  const context = judgedNow()
   if (!context) return { files: [], unknown: false }
   const files = new Set<string>()
   let unknown = false
@@ -2553,14 +2574,14 @@ function renamesPrograms(line: string, homeSet: boolean): boolean {
 
 /** Whether a line, or one that is judged with it, may change what the name of a program runs. */
 function renamesIn(lines: readonly string[]): boolean {
-  const homeSet = judging?.home ?? lines.some((line) => touches('HOME', line))
+  const homeSet = judgedNow()?.home ?? lines.some((line) => touches('HOME', line))
   // Or names one in a way that Vecdo cannot read, like export "${p}TH=…" or functions[pyenv]=… (R6-2).
   return lines.some((line) => renamesPrograms(line, homeSet) || buildsNames(line))
 }
 
 /** Whether the line of a call, or one that is judged with it, may change what the name of a program runs. */
 function renamesAt(at: Place): boolean {
-  return renamesIn([at.line ?? '', ...(judging?.lines ?? [])])
+  return renamesIn([at.line ?? '', ...(judgedNow()?.lines ?? [])])
 }
 
 /**
@@ -2569,7 +2590,7 @@ function renamesAt(at: Place): boolean {
  * their scripts are not known, as setting HOME before source ~/.zshrc showed.
  */
 function setsHome(at: Place): boolean {
-  return judging?.home ?? touches('HOME', at.line ?? '')
+  return judgedNow()?.home ?? touches('HOME', at.line ?? '')
 }
 
 /**
@@ -2578,7 +2599,9 @@ function setsHome(at: Place): boolean {
  * is not known from outside it, as for HOME in /tmp/x; do . ~/.zshrc; done showed.
  */
 function touches(name: string, line: string): boolean {
-  return buildsNames(line) || touchesByName(name, line)
+  // Once for each name of a line, as each call of a long line looked at all of it again for HOME and IFS, as the review
+  // of 9b42fc4 found.
+  return once(`touches ${name}`, line, () => buildsNames(line) || touchesByName(name, line))
 }
 
 /**
@@ -2607,7 +2630,11 @@ function valuesOf(name: string, line: string): readonly string[] {
 
 /** Whether a line sets a variable otherwise than `valuesOf` reads, like X+=…, read X or for X in …, see `touches`. */
 function setsOtherwise(name: string, line: string): boolean {
-  return buildsNames(line) || touchesByName(name, line.replace(assignmentsOf(name), ' '))
+  return once(
+    `sets ${name}`,
+    line,
+    () => buildsNames(line) || touchesByName(name, line.replace(assignmentsOf(name), ' ')),
+  )
 }
 
 /**
@@ -2633,7 +2660,7 @@ function setupPlaces(file: string, at: Place): string[] | null {
     if (setsOtherwise(variable, line)) return null
     const value = valuesOf(variable, line).at(-1)
     if (value !== undefined) word = `${value.replace(/^\$\{(\w+)\}/, '$$$1')}${word.slice(variable.length + 1)}`
-    else if ([...(judging?.lines ?? [])].some((other) => other !== line && touches(variable, other))) return null
+    else if ([...(judgedNow()?.lines ?? [])].some((other) => other !== line && touches(variable, other))) return null
   }
   word = word.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, '~')
   const home = homedir()
@@ -2876,7 +2903,7 @@ function setupTextOf(path: string): SetupText | null {
  */
 function setupNames(word: string, values: Map<string, string[]>, self: string, at: Place, depth = 0): string[] | null {
   if (depth > 4) return null
-  const lines = [at.line ?? '', ...(judging?.lines ?? [])]
+  const lines = [at.line ?? '', ...(judgedNow()?.lines ?? [])]
   const valuesFor = (name: string): string[] | null => {
     if (lines.some((line) => touches(name, line))) return null
     const own = values.get(name)
@@ -3233,7 +3260,7 @@ function setupChain(paths: readonly string[], at: Place): { changed: string[]; u
  * which `setupPlaces` judges before, nor the place of a tool of `SETUP_DEFAULTS` at its usual value.
  */
 function variablesSet(at: Place): Set<string> {
-  const lines = [at.line ?? '', ...(judging?.lines ?? [])]
+  const lines = [at.line ?? '', ...(judgedNow()?.lines ?? [])]
   const names = new Set<string>()
   const set =
     /(?:^|[\s;&|(])([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=|(?:^|[\s;&|(])(?:read|printf[ \t]+-v|for|unset|export|declare|typeset|local|readonly|integer|float)[ \t]+(?:-\w+[ \t]+)*([A-Za-z_]\w*)/g
@@ -3319,7 +3346,7 @@ function readsAny(path: string, names: Set<string>): boolean {
  * git clone or echo … > into it.
  */
 function namedFiles(folder: string): string[] {
-  const context = judging
+  const context = judgedNow()
   if (!context) return []
   const found: string[] = []
   for (const { call, at } of context.calls) {
@@ -3344,8 +3371,8 @@ const MAKES_ENVIRONMENT =
 function exists(path: string): boolean {
   return once('exists', path, () => {
     try {
-      lstatSync(path)
-      return true
+      // Without an error for what is not there, which takes longer to make than the look itself.
+      return lstatSync(path, { throwIfNoEntry: false }) !== undefined
     } catch {
       return false
     }
@@ -3358,7 +3385,7 @@ function exists(path: string): boolean {
  */
 function printsSetup(text: string, line: string): boolean {
   // Not after the line, or one judged with it, changed what the name of the tool runs, like PATH=./bin:$PATH before it.
-  if (renamesIn([line, ...(judging?.lines ?? [])])) return false
+  if (renamesIn([line, ...(judgedNow()?.lines ?? [])])) return false
   return printedSetup(text, line)
 }
 
@@ -3428,6 +3455,11 @@ function verbOf(program: string, args: string[]): string | undefined {
  * neither is a variable.
  */
 function namedByVariable(call: Call, line: string): string | null | undefined {
+  // Once for the same words in a line, as each call of a long line read them again, as the review of 9b42fc4 found.
+  return once(`named by variable ${call.words.join('\0')}`, line, () => namedByVariableOf(call, line))
+}
+
+function namedByVariableOf(call: Call, line: string): string | null | undefined {
   const variable = /[$`]/
   // A glob, like /usr/bin/gi? or g[i]t, which the shell makes the name of a file, as the review of c8796fd found (B7).
   const glob = /[*?]|\[[^\]]+\]/
@@ -3437,6 +3469,8 @@ function namedByVariable(call: Call, line: string): string | null | undefined {
   const special = (word: string) => variable.test(word) || glob.test(word)
   const verb = special(ran.path) ? undefined : verbOf(program, ran.args)
   const named = special(ran.path) ? ran.path : verb !== undefined && special(verb) ? verb : undefined
+  // Nothing to read in the words: not the line either.
+  if (named === undefined && !call.words.some((word) => variable.test(word))) return undefined
   const home = !touches('HOME', line)
   // A line that sets IFS splits values at its letters, like IFS=,; X=push,--force,…; git $X (B7).
   const ifs = touches('IFS', line) ? (setsOtherwise('IFS', line) ? null : valuesOf('IFS', line).at(-1)) : ' \t\n'
@@ -3459,6 +3493,12 @@ function namedByVariable(call: Call, line: string): string | null | undefined {
   // The program or its command, whose value Vecdo must know; or its words from variables that the line sets, like
   // X=--force; git push $X origin main, which was free with Full access (B7). Words of other letters stay one word.
   const safe = /^[\w@%+=:,./\s-]*$/
+  // Without a program by a variable, only where a word changes, as each call of a long line wrote all its words again,
+  // as the review of 9b42fc4 found.
+  if (named === undefined) {
+    for (const word of call.words) if (variable.test(word)) value(word, false)
+    if (!changed) return undefined
+  }
   const words = call.words.map((word) => {
     if (word === named) {
       const found = value(word, true)
@@ -3650,16 +3690,15 @@ function writtenText(path: string): { text: string | null; built: boolean } | un
   // Not again while it finds what is written to the same file: git finds its folder by the .git file of a worktree,
   // which git itself never writes, and found it again and again, until the stack ran out and every git pull && npm
   // test in the worktree of a task was asked, as the check of freedom fixes 3 found on main and not on b7426ee1.
-  if (!context || findingWrites.has(path)) return undefined
-  findingWrites.add(path)
-  let writes: NonNullable<ReturnType<typeof writeOf>>[]
-  try {
-    writes = context.calls
-      .filter(({ call }) => !context.running.includes(call))
-      .flatMap((placed) => writeOf(placed, path) ?? [])
-  } finally {
-    findingWrites.delete(path)
+  if (!context) return undefined
+  if (findingWrites.has(path)) {
+    // Inside the writes of another file, this depends on what is found now.
+    if (path !== findingNow) readsJudged = true
+    return undefined
   }
+  const writes = writesTo(path, context)
+    .filter(({ call }) => !context.running.includes(call))
+    .map(({ write }) => write)
   const [first] = writes
   if (!first) return undefined
   const built = writes.every((write) => write.built === true)
@@ -3674,6 +3713,56 @@ function writtenText(path: string): { text: string | null; built: boolean } | un
 
 /** The files whose writes `writtenText` finds now. */
 const findingWrites = new Set<string>()
+
+type Write = NonNullable<ReturnType<typeof writeOf>>
+
+/**
+ * What each call of the line, and of the lines that it runs, writes to a file, see `writeOf`, also the calls that run
+ * now: found once for each call, as each npm run of a long line looked at every call again for each .npmrc from its
+ * folder up, so that a 2 KB line took ten times as long as on main, as the review of 9b42fc4 found. Found again each
+ * time only where it read what grows while the line is judged (`judgedNow`), like the other calls, the lines or what
+ * runs, which then may differ. Kept only when found outside the writes of another file, which count as none inside.
+ */
+function writesTo(path: string, context: NonNullable<typeof judging>): { call: Call; write: Write }[] {
+  const kept = context.written.get(path)
+  const nested = findingWrites.size > 0
+  const innermost = findingNow
+  const pairs: { placed: Placed; write: Write | undefined; varies: boolean }[] = []
+  findingWrites.add(path)
+  findingNow = path
+  try {
+    const find = (placed: Placed) => {
+      readsJudged = false
+      const write = writeOf(placed, path)
+      pairs.push({ placed, write, varies: readsJudged })
+    }
+    for (const pair of kept ?? []) {
+      if (pair.varies) find(pair.placed)
+      else pairs.push(pair)
+    }
+    for (const placed of context.calls.slice(kept?.length ?? 0)) find(placed)
+  } finally {
+    findingWrites.delete(path)
+    findingNow = innermost
+    // It read the calls judged so far itself.
+    readsJudged = true
+  }
+  if (!nested) context.written.set(path, pairs)
+  return pairs.flatMap(({ placed, write }) => (write ? [{ call: placed.call, write }] : []))
+}
+
+/**
+ * Whether what was found since `writesTo` began to find what a call writes read what grows while the line is judged; and
+ * the file whose writes it finds now.
+ */
+let readsJudged = false
+let findingNow: string | undefined
+
+/** What is being judged, for what reads what grows while the line is judged: see `writesTo`. */
+function judgedNow(): typeof judging {
+  readsJudged = true
+  return judging
+}
 
 /**
  * Programs that read the files that they name, or change nothing of their text, like chmod +x x.sh before ./x.sh. Not
@@ -4043,6 +4132,11 @@ const AWK = /^(awk|gawk|mawk|nawk|busybox-awk)$/
  * like python -c.
  */
 function codeLines(program: string, args: string[], fed: boolean): { lines: string[]; unread: boolean } {
+  // Once for the same words, as each sed of a long loop read its code again, as the review of 9b42fc4 found.
+  return once(`code lines ${program} ${fed}`, args.join('\0'), () => codeLinesOf(program, args, fed))
+}
+
+function codeLinesOf(program: string, args: string[], fed: boolean): { lines: string[]; unread: boolean } {
   const lines: string[] = []
   if (VI.test(program)) {
     const commands: string[] = []
@@ -4319,21 +4413,39 @@ function autostartWrites(call: Call, at: Place, program: string): Jobs | null {
     if (job === null) jobs.unread = true
     else jobs.lines.push(job)
   }
-  for (const { folder, kind } of autostartFolders()) {
+  // Each place once for all the folders, and none again for the same words in the same place, as each call of a long
+  // line looked again for each, as the review of 9b42fc4 found.
+  const none = judging?.autostart
+  let quiet = none?.get(at)
+  if (none && !quiet) {
+    quiet = new Set()
+    none.set(at, quiet)
+  }
+  const key = `${program}\0${call.words.join('\0')}\0${(call.outputs ?? []).join('\0')}`
+  if (quiet?.has(key)) return null
+  const places = words.map((word) => placeOf(word, at))
+  const wholes = places.map((path) => `${real(path)}${sep}`)
+  const folders = once('autostart folders', '', () =>
+    autostartFolders().map((each) => ({ ...each, parents: [each.folder, real(each.folder)].map((one) => `${one}${sep}`) })),
+  )
+  // Whether a word names a place there, whose writes depend on the other calls of the line.
+  let there = false
+  for (const { folder, kind, parents } of folders) {
     // The files that the call may write there, also by a copy into the folder, like cp x.plist ~/Library/LaunchAgents/.
     const paths = new Set<string>()
-    for (const word of words) {
-      const path = placeOf(word, at)
+    for (const [n, word] of words.entries()) {
+      const path = places[n] ?? ''
       if (path === folder && copies)
         for (const other of words.filter((one) => one !== word)) {
           if (/[$`*?[{]/.test(other)) add(null)
           else paths.add(join(folder, basename(other)))
         }
-      else if (isInside(path, folder) && path !== folder) {
+      else if (parents.some((parent) => wholes[n]?.startsWith(parent)) && path !== folder) {
         if (/[$`*?[{]/.test(word) && !KEEPS_FILES.has(program)) add(null)
         else paths.add(path)
       }
     }
+    if (paths.size > 0) there = true
     for (const path of paths) {
       const write = writeOf({ call, at }, path)
       if (write === undefined) continue
@@ -4352,6 +4464,7 @@ function autostartWrites(call: Call, at: Place, program: string): Jobs | null {
       }
     }
   }
+  if (!there && jobs === null) quiet?.add(key)
   return jobs
 }
 
@@ -4685,7 +4798,7 @@ function unpacksInto(program: string, args: string[], at: Place): string | null 
 function isLink(path: string): boolean {
   return once('link', path, () => {
     try {
-      return lstatSync(path).isSymbolicLink()
+      return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true
     } catch {
       return false
     }
@@ -4698,6 +4811,12 @@ function isLink(path: string): boolean {
  * tell them apart, like SCRIPTS and scripts on a Mac, which a volume there may tell apart too.
  */
 function sameFile(one: string, other: string, loose = false): boolean {
+  // A file that is not there has its own name in its place: another name is another file, as each .npmrc from the
+  // folder of npm up was looked for on the way for each write, as the review of 9b42fc4 found.
+  if (other === resolve(other) && !exists(other)) {
+    const [name, own] = [basename(realOf(one)), basename(other)]
+    if (name !== own && !(loose && name.toLowerCase() === own.toLowerCase())) return false
+  }
   const [a, b] = [realOf(one), realOf(other)]
   if (a === b) return true
   if (loose && (process.platform === 'darwin' || process.platform === 'win32') && a.toLowerCase() === b.toLowerCase())
@@ -4710,7 +4829,9 @@ function sameFile(one: string, other: string, loose = false): boolean {
 function fileId(path: string): string | null {
   return once('id', path, () => {
     try {
-      const { dev, ino } = statSync(path, { bigint: true })
+      const found = statSync(path, { bigint: true, throwIfNoEntry: false })
+      if (!found) return null
+      const { dev, ino } = found
       return ino === 0n ? null : `${dev}:${ino}`
     } catch {
       return null
@@ -4724,14 +4845,15 @@ function realOf(path: string): string {
     let place = path
     const rest: string[] = []
     for (;;) {
-      try {
-        return join(realPath(place), ...rest)
-      } catch {
-        const up = dirname(place)
-        if (up === place) return path
-        rest.unshift(basename(place))
-        place = up
-      }
+      // Not where nothing is, without looking at each folder on the way, which the realpath of Node does.
+      if (exists(place))
+        try {
+          return join(realPath(place), ...rest)
+        } catch {}
+      const up = dirname(place)
+      if (up === place) return path
+      rest.unshift(basename(place))
+      place = up
     }
   })
 }
@@ -4795,29 +4917,31 @@ function linksTo(folder: string, path: string): boolean {
  * `forGit`: the git commands that `gitKeeps` reads do not count, as each is read for itself.
  */
 function othersChangeFiles(call: Call, forGit: boolean): boolean {
-  const context = judging
+  const context = judgedNow()
   if (!context) return true
-  return context.calls.some(({ call: other, at }) => {
-    if (other === call) return false
-    const ran = runs(other.words)
-    if (ran.inner !== null) return false // a line of its own, whose calls are there too
-    const program = nameOfProgram(ran.path, at.dialect)
-    if (program === 'git') {
-      const { command } = gitIn(ran.args, at)
-      return !(forGit && READ_BY_GIT_KEEPS.has(command)) && !gitOnlyLooks(ran.args, at)
-    }
-    // Also a program of a language, or one that runs what a file of the project says, like python3 -c "os.symlink(…)",
-    // node -e or make, whose own files Vecdo does not read, as the re-review of ad28958 found (S6-1).
-    return (
-      changesFiles(program, ran.args) ||
-      unpacksInto(program, ran.args, at) !== undefined ||
-      COPIES.has(program) ||
-      DOWNLOADS.test(program) ||
-      LINKS.test(program) ||
-      INTERPRETERS.test(program) ||
-      RUNS_FILE.has(program)
-    )
-  })
+  return context.calls.some((other) => other.call !== call && changesOthers(other, forGit))
+}
+
+/** Whether a call changes files in a way that Vecdo does not read, see `othersChangeFiles`. */
+function changesOthers({ call, at }: Placed, forGit: boolean): boolean {
+  const ran = runs(call.words)
+  if (ran.inner !== null) return false // a line of its own, whose calls are there too
+  const program = nameOfProgram(ran.path, at.dialect)
+  if (program === 'git') {
+    const { command } = gitIn(ran.args, at)
+    return !(forGit && READ_BY_GIT_KEEPS.has(command)) && !gitOnlyLooks(ran.args, at)
+  }
+  // Also a program of a language, or one that runs what a file of the project says, like python3 -c "os.symlink(…)",
+  // node -e or make, whose own files Vecdo does not read, as the re-review of ad28958 found (S6-1).
+  return (
+    changesFiles(program, ran.args) ||
+    unpacksInto(program, ran.args, at) !== undefined ||
+    COPIES.has(program) ||
+    DOWNLOADS.test(program) ||
+    LINKS.test(program) ||
+    INTERPRETERS.test(program) ||
+    RUNS_FILE.has(program)
+  )
 }
 
 /** The git commands that change the work tree whose sources `gitKeeps` reads. */
@@ -5062,7 +5186,7 @@ function gitKeeps(call: Call, args: string[], at: Place, path: string): boolean 
   const { command, rest } = gitIn(args, at)
   if (!changesFiles('git', [command])) return undefined
   if (!READ_BY_GIT_KEEPS.has(command)) return false
-  const context = judging
+  const context = judgedNow()
   if (!context || at.unsure || context.home) return false
   // Options of git itself that change where it looks or what it runs.
   const globals = args.slice(0, args.length - rest.length - 1)
@@ -5129,7 +5253,7 @@ function sameName(name: string, file: string): boolean {
 
 /** Asks git, once for each question of a line, when the line still has time and has not asked it too often. */
 function askGit<T>(key: string, ask: (wait: number) => T | undefined): T | undefined {
-  const context = judging
+  const context = judgedNow()
   if (!context) return undefined
   if (context.git.has(key)) return context.git.get(key) as T | undefined
   // git works outside the engine, so only the clock counts for it, and only what is left of the budget of work.
@@ -5227,6 +5351,7 @@ const ENGINE_VARIABLES = ['DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'CON
  * last value that the line gives that is not the engine's own, and one that no engine has where Vecdo cannot tell it.
  */
 function engineVariables(at: Place): Record<string, string> {
+  if (!mayGive(ENGINE_VARIABLES, at)) return {}
   const set: Record<string, string> = {}
   for (const name of ENGINE_VARIABLES) {
     const values = valuesFor(name, at)
@@ -5235,6 +5360,23 @@ function engineVariables(at: Place): Record<string, string> {
     if (other !== undefined) set[name] = other
   }
   return set
+}
+
+/**
+ * Whether the line of a call, or one judged with it, may give one of these variables another value than that of the
+ * engine, see `valuesFor`: one that names it or builds names. Asked first, as each call of a long line asked for each
+ * of them, as the review of 9b42fc4 found.
+ */
+function mayGive(names: readonly string[], at: Place): boolean {
+  const line = at.line ?? ''
+  return (
+    linesAbout('') > 0 ||
+    buildsNames(line) ||
+    names.some((name) => linesAbout(name) > 0) ||
+    once(`names ${names.join(' ')}`, line, () =>
+      names.some((name) => new RegExp(`(?:^|\\W)${name}(?!\\w)`).test(line)),
+    )
+  )
 }
 
 /**
@@ -5251,7 +5393,7 @@ function valuesFor(name: string, at: Place): readonly string[] | null {
   if (name === 'PWD') return at.unsure || touches('PWD', line) ? null : [at.folder]
   // Found once for the lines judged so far that may change it, see `linesAbout`, as each call of a long line asks.
   return once(`values ${name} ${linesAbout(name)}`, line, () => {
-    const lines = [line, ...(judging?.lines ?? [])]
+    const lines = [line, ...(judgedNow()?.lines ?? [])]
     // A loop over words, like for f in src/*.ts, gives the variable each of them, globs and all, as the review of
     // c8796fd found sed -i "$f" in such a loop asked of every script (S4).
     const loops = lines.map((each) => forLists(name, each))
@@ -6316,6 +6458,8 @@ function isOfUser({ workspace, folder }: Place): boolean {
 
 function real(path: string): string {
   return once('real path', path, () => {
+    // Where nothing is, without looking at each folder on the way, which the realpath of Node does.
+    if (!exists(path)) return path
     try {
       return realPath(path)
     } catch {
@@ -6392,7 +6536,12 @@ function gitCommands(args: string[], at: Place, env: Record<string, string>): (s
   // line names variables in a way that its text hides, like export GIT_SSH''_COMMAND=… (B2).
   const line = at.line ?? ''
   if (buildsNames(line)) lines.push(null)
-  for (const name of [...GIT_COMMAND_VARIABLES, 'PAGER']) {
+  const names = [...GIT_COMMAND_VARIABLES, 'PAGER']
+  // Only where the call or the line names one, as each git of a long line looked for each, as the review of 9b42fc4 found.
+  const named =
+    names.some((name) => env[name] !== undefined) ||
+    once('git command variables', line, () => names.some((name) => line.includes(name)))
+  for (const name of named ? names : []) {
     const values = new Set([...(env[name] !== undefined ? [env[name] ?? ''] : []), ...valuesOf(name, line)])
     for (const value of values) {
       if (name === 'GIT_SSH_COMMAND') lines.push(...transportCommands(value))
@@ -6633,7 +6782,7 @@ function settingsText(path: string): string | null {
 
 /** Whether a program other than git writes a file in the line, see `settingsText`. */
 function writtenByOthers(path: string): boolean {
-  const context = judging
+  const context = judgedNow()
   return (context?.calls ?? []).some(
     (placed) =>
       !context?.running.includes(placed.call) &&
@@ -6780,7 +6929,7 @@ function preCommitLines(top: string, hook: string): (string | null)[] {
  * there before the line are hidden commands, for the PR after this one.
  */
 function changesWhatGitRuns(call: Call, at: Place): boolean {
-  const context = judging
+  const context = judgedNow()
   if (!context) return false
   // The calls that may change it, found once for each call of the line, as each git of a long line asked of all of
   // them, which took seconds for a line of many git status, as the re-check of 8f5084e found.
@@ -6917,11 +7066,11 @@ function gitAlias(name: string, options: string[], at: Place): string | null | u
     if (name.toLowerCase() === key) own = value.join('=')
   })
   if (own !== undefined) return own
-  const lines = [at.line ?? '', ...(judging?.lines ?? [])]
+  const lines = [at.line ?? '', ...(judgedNow()?.lines ?? [])]
   if (lines.some((line) => /\bGIT_CONFIG_(PARAMETERS|COUNT|KEY_|VALUE_|GLOBAL|SYSTEM)/.test(line))) return null
   // git config alias.p '…' in the line, or one judged with it, before the call or after it in a loop.
   let inLine: string | null | undefined
-  for (const { call, at: there } of judging?.calls ?? []) {
+  for (const { call, at: there } of judgedNow()?.calls ?? []) {
     const ran = runs(call.words)
     if (nameOfProgram(ran.path, there.dialect) !== 'git') continue
     const { command, rest } = gitParts(ran.args, there)
@@ -7219,26 +7368,39 @@ function forwardToServer(command: string, args: string[], at: Place): boolean {
 
 /** The git folder of the checkout or worktree that a folder is in, the folder with its settings, and its top folder. */
 function gitFolders(folder: string): { gitDir: string; common: string; top: string } | null {
-  let place = folder
-  for (;;) {
-    const dotGit = join(place, '.git')
-    let kind: ReturnType<typeof statSync> | undefined
-    try {
-      kind = statSync(dotGit, { throwIfNoEntry: false })
-    } catch {
-      return null // a folder that this user may not look into, like /var/root
+  const found = dotGitOf(folder)
+  if (found === null) return null
+  const { place, dotGit } = found
+  if (found.folder) return { gitDir: dotGit, common: dotGit, top: place }
+  const pointer = /^gitdir: (.+)$/m.exec(read('.git', place) ?? '')?.[1]?.trim()
+  if (!pointer) return null
+  const gitDir = resolve(place, pointer)
+  return { gitDir, common: resolve(gitDir, read('commondir', gitDir)?.trim() ?? '.'), top: place }
+}
+
+/**
+ * The .git that git takes for a folder, the first from it up, and whether it is a folder or the file of a worktree: on
+ * the disk, found once for each line, as each git of a long line looked for it again, so that 5,000 of git status took
+ * ten times as long as on main, as the review of 9b42fc4 found.
+ */
+function dotGitOf(folder: string): { place: string; dotGit: string; folder: boolean } | null {
+  return once('git folder', folder, () => {
+    let place = folder
+    for (;;) {
+      const dotGit = join(place, '.git')
+      let kind: ReturnType<typeof statSync> | undefined
+      try {
+        kind = statSync(dotGit, { throwIfNoEntry: false })
+      } catch {
+        return null // a folder that this user may not look into, like /var/root
+      }
+      if (kind?.isDirectory()) return { place, dotGit, folder: true }
+      if (kind?.isFile()) return { place, dotGit, folder: false }
+      const up = resolve(place, '..')
+      if (up === place) return null
+      place = up
     }
-    if (kind?.isDirectory()) return { gitDir: dotGit, common: dotGit, top: place }
-    if (kind?.isFile()) {
-      const pointer = /^gitdir: (.+)$/m.exec(read('.git', place) ?? '')?.[1]?.trim()
-      if (!pointer) return null
-      const gitDir = resolve(place, pointer)
-      return { gitDir, common: resolve(gitDir, read('commondir', gitDir)?.trim() ?? '.'), top: place }
-    }
-    const up = resolve(place, '..')
-    if (up === place) return null
-    place = up
-  }
+  })
 }
 
 /** The remotes of a repository by their names, like origin: not paths or addresses. */
