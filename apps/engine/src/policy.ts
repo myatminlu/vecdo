@@ -9240,15 +9240,32 @@ function changesHistory(call: Call, program: string, args: string[], at: Place):
     const paths = operands(options(/^-[a-zA-Z]*[ef]$/))
     named.push(...(scripts ? paths : paths.slice(1)))
   }
-  if (named.length === 0) return false
   // Also of --git-path index.lock.
   const lock = (word: string) => /\.lock$/i.test(word.replace(/["'\\/)]+$/, ''))
+  // What xargs gets from git rev-parse --git-common-dir and the like, as the review of #264 found.
+  if ((named.length > 0 || CHANGES_NAMED.has(program)) && fromGitByXargs(call, program))
+    return named.length === 0 || named.some((word) => !lock(word))
+  if (named.length === 0) return false
   return named.some((word) => {
     if (/[$`]/.test(word)) return !lock(word) && namesGitFolder(word, at)
     // A relative name after cd to a git folder that a command finds.
     if (at.inGit && !isAbsolute(word) && !/^~(\/|$)/.test(word)) return !lock(word)
     return inHistory(placeOf(word, at), word, at)
   })
+}
+
+/** Whether xargs gives a program the git folder that git rev-parse prints, like git rev-parse --git-dir | xargs rm -rf. */
+function fromGitByXargs(call: Call, program: string): boolean {
+  const before = call.words.slice(
+    0,
+    Math.max(
+      0,
+      call.words.findIndex((word) => programOf(word) === program),
+    ),
+  )
+  if (!before.some((word) => programOf(word) === 'xargs') || call.stdin !== '') return false
+  const producer = call.producer?.words ?? []
+  return programOf(producer[0] ?? '') === 'git' && GIT_FOLDER_OF.test(`$(${producer.join(' ')})`)
 }
 
 /** Whether a word names a git folder as a command finds it, like "$(git rev-parse --git-common-dir)" or $X after X=$(…). */

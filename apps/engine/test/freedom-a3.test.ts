@@ -253,6 +253,8 @@ test('the git history of the project, outside the worktree of the task, is asked
       'cd "$(git rev-parse --git-common-dir)" && cd refs && rm -rf heads',
       'pushd "$(git rev-parse --git-common-dir)" && rm -rf objects',
       'X=$(git rev-parse --git-common-dir); cd "$X" && rm -rf objects',
+      'git rev-parse --git-common-dir | xargs -I{} rm -rf {}/objects',
+      'git rev-parse --git-path objects | xargs rm -rf',
     ],
     task,
     'history',
@@ -311,6 +313,8 @@ test('the git history of the project, outside the worktree of the task, is asked
       'cd "$(git rev-parse --show-toplevel)" && rm -rf node_modules',
       'cd "$(git rev-parse --git-common-dir)" && cd /tmp && rm -rf build',
       'cd "$(git rev-parse --git-common-dir)" && cat HEAD',
+      'git rev-parse --git-dir | xargs -I{} rm -f {}/index.lock',
+      'git rev-parse --git-common-dir | xargs ls',
     ],
     task,
   )
