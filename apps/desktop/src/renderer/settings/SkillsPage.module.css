@@ -217,7 +217,6 @@
 
 /* Add server */
 .add {
-  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -316,18 +315,4 @@
 /* What does not count for a server that the CLIs connect to themselves. */
 .hidden {
   display: none;
-}
-
-/* In a narrow window, what a field is called stands above it. */
-@container (max-width: 460px) {
-  .field {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 4px;
-  }
-
-  /* Else it would take its height from the width that it has in a row. */
-  .input {
-    flex: none;
-  }
 }

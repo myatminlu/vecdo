@@ -154,13 +154,9 @@ export const RECIPES: Recipe[] = [
   {
     ...{ name: 'Inbox to zero', glyph: '@', colour: 'var(--status-running)', mode: 'ask', computer: true },
     ...{ schedule: { days: WEEKDAYS, times: ['08:00'] }, when: 'Every weekday at 8:00 am', needs: ['Gmail'] },
-    steps: [
-      'Read the new email',
-      'Sort it: bugs, customers, invoices, the rest',
-      'Draft replies, which wait for my OK',
-    ],
+    steps: ['Read the new email', 'Sort it: bugs, customers, invoices, the rest', 'Write replies for me to send'],
     prompt:
-      'Read my new email. Sort it into bugs, customers, invoices and the rest. Draft replies for the customers; they wait for my OK.',
+      'Read my new email. Sort it into bugs, customers, invoices and the rest. Write a reply for each customer in your answer, for me to send.',
   },
   {
     ...{ name: 'Morning brief', glyph: '☀', colour: 'var(--status-progress)', mode: 'report', computer: true },
@@ -221,10 +217,10 @@ export const RECIPES: Recipe[] = [
     steps: [
       'Check whether it is known',
       'Make an issue in GitHub or Linear, after asking',
-      'Draft a reply to the customer',
+      'Write a reply for me to send',
     ],
     prompt:
-      'Check whether the bug is known. Make an issue for it in GitHub or Linear, and draft a reply to the customer.',
+      'Check whether the bug is known. Make an issue for it in GitHub or Linear, and write a reply to the customer in your answer, for me to send.',
   },
   {
     ...{ name: 'Before each meeting', glyph: '▤', colour: 'var(--status-done)', mode: 'report', computer: true },
