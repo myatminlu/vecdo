@@ -5034,9 +5034,12 @@ function startupWrites(call: Call, at: Place, program: string): Jobs | null {
   // Where it writes, besides what it copies.
   const ends = [...(target === undefined ? [] : [target]), ...outputs].map(withZdotdir)
   const words = [...(keeps ? [] : sources.map(withZdotdir)), ...ends]
-  const { linked } = startupFiles()
   const named = (word: string) => STARTUP_NAME.test(word) || STARTUP_UNKNOWN.test(word)
-  if (!words.some(named) && !values.some(named) && (linked.size === 0 || ends.length === 0)) return null
+  // The real paths of the startup files, only for a call that writes to a file that is there, as only such a file can
+  // be the one that a startup file links to, like ~/dotfiles/bashrc.
+  const there = ends.some((end) => !/[$`]/.test(end) && !end.startsWith('/dev/') && exists(placeOf(end, at)))
+  const linked = there ? startupFiles().linked : new Set<string>()
+  if (!words.some(named) && !values.some(named) && linked.size === 0) return null
   let jobs: Jobs | null = null
   const add = (text: string | null) => {
     jobs ??= { lines: [], unread: false, deletes: false }
