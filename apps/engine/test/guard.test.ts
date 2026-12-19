@@ -117,7 +117,10 @@ test.runIf(process.platform === 'darwin')('nothing may make what starts programs
   expect(make('.zshenv')).toBe(false)
   expect(make('.gitconfig')).toBe(false)
   expect(make('.ssh')).toBe(false)
-  expect(make('notes.txt')).toBe(true) // new files elsewhere, as before
+  // Nor any file directly in the home folder, which a startup file or a tool would read if it were there (L1).
+  expect(make('notes.txt')).toBe(false)
+  mkdirSync(join(home, 'Documents'))
+  expect(make('Documents/notes.txt')).toBe(true) // new files elsewhere, as before
 })
 
 test.runIf(process.platform === 'darwin')(
