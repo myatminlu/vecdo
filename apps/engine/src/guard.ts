@@ -96,9 +96,12 @@ const CACHES = [
 
 /**
  * Places in the home folder from where a new file would start programs later, outside the guard: at the next login, in
- * every new terminal, or with git, ssh and npm. Nothing in the guard may change or make them.
+ * every new terminal, or with git, ssh and npm. And the instructions and servers that the user's own agents take from
+ * the home folder in every folder below it, like the sessions of Claude Code in the user's projects, which may run
+ * without asking (O1, the review of the hotfix 0.1.1). Nothing in the guard may change or make them.
  */
 const AUTORUN = [
+  ...['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md', 'GEMINI.md', '.mcp.json'],
   'Library/LaunchAgents',
   '.ssh',
   '.zshenv',
@@ -311,6 +314,59 @@ const CLOSED = new Set<string>()
 /** Keeps everything in the guard from changing or making these places, from now on. */
 export function keepClosed(...places: string[]): void {
   for (const place of places) CLOSED.add(place)
+}
+
+/**
+ * Places through which programs of the user take orders, which would then do work outside the guard, as the user: the
+ * sockets of the user's own sessions of Claude Code, which take messages, of its daemon, of the host of its app and of
+ * its bridge to Chrome, the server of the Codex app, and what holds the keys for them, like the lock files with the keys
+ * of the servers of the editors (#207b). Nothing in the guard may connect to a socket there, make one there or one in its
+ * place, read what is there or change anything there, also before they are there, in turns of every account: the CLIs
+ * of Vecdo's turns need none of them. A path may have `*` as in `Guard`. The engine names them when it starts
+ * (`keepOut`), from the adapters.
+ */
+const OUT = new Set<string>()
+
+/** Keeps everything in the guard out of these places, from now on. */
+export function keepOut(...places: string[]): void {
+  for (const place of places) OUT.add(place)
+}
+
+/**
+ * The same for the apps that the guard knows itself: Conductor, whose runner, host and control sockets in the temporary
+ * folder of the user start sessions of agents that ask nothing (the owner's decision of 2026-12-11). Vecdo itself never
+ * uses them.
+ */
+const APP_SOCKETS = ['conductor-runner-*', 'conductor-host-*', 'conductor-cp-*']
+
+/**
+ * `names` in the temporary folders where programs of the user keep their sockets: /tmp, the one of the engine and on
+ * macOS those of the users in /var/folders, which is where an app finds its own when it was started elsewhere.
+ */
+export function inTemporary(...names: string[]): string[] {
+  const roots = ['/tmp', tmpdir(), ...(process.platform === 'darwin' ? ['/var/folders/*/*/T'] : [])]
+  return [...new Set(roots.flatMap((root) => names.map((name) => join(root, name))))]
+}
+
+/**
+ * The rules of a profile that keep everything in the guard out of the places of `keepOut` and APP_SOCKETS, by their
+ * paths and as the system finds them. Each place has an address of its own: in one `(remote unix-socket …)` or
+ * `(local unix-socket …)` with more than one, macOS takes only the first and lets the others through without a word (the
+ * probe of damascus, 2026-12-11). The ways of writing are named, so that this wins in the open folders too, like /tmp.
+ */
+function keptOut(): string {
+  const temporary = [tmpdir(), real(tmpdir())]
+  const places = [...new Set([...OUT, ...inTemporary(...APP_SOCKETS)].flatMap((place) => [place, real(place)]))]
+    // Never the temporary folder that the guard opens for every command, nor one that it is in, like the one of Claude
+    // Code when an engine was started from one of its sessions.
+    .filter((place) => place.includes('*') || !temporary.some((folder) => isInside(place, folder)))
+  const filters = places.map(filter)
+  return [
+    `(deny network-outbound ${filters.map((place) => `(remote unix-socket ${place})`).join(' ')})`,
+    `(deny network-bind ${filters.map((place) => `(local unix-socket ${place})`).join(' ')})`,
+    `(deny file-read-data ${filters.join(' ')})`,
+    `(deny ${WRITES} ${filters.join(' ')})`,
+  ].join('\n')
 }
 
 /**
@@ -741,8 +797,10 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     closedSecrets(),
     // The default logins of the CLIs, but the agent's own.
     closedLogins(logins),
-    // The logins of the other accounts: last, so that the folder of the agent's own account stays open.
+    // The logins of the other accounts, so that the folder of the agent's own account stays open.
     privateFolders(open),
+    // The places through which programs of the user take orders: last, so that no open folder lets anything through.
+    keptOut(),
   ].join('\n')
   return ['/usr/bin/sandbox-exec', '-p', profile, ...command]
 }
@@ -1063,7 +1121,9 @@ export function windowsGuard(helper: string, folder: string, home = homedir()): 
     }
     const secrets = [...WINDOWS_SECRET_READS.map((path) => join(home, path)), ...otherLogins(logins)]
     const own = [...UNREADABLE].flatMap((path) => (path.includes('*') ? expanded(path) : [path]))
-    const unreadable = [...own, ...PRIVATE, ...secrets.flatMap(expanded), ...windowsKeysInAgent(home)]
+    // And the places through which programs of the user take orders (`keepOut`), also those that are not there yet.
+    const out = [...OUT].flatMap((path) => (path.includes('*') ? expanded(path) : [path]))
+    const unreadable = [...own, ...PRIVATE, ...secrets.flatMap(expanded), ...windowsKeysInAgent(home), ...out]
       .filter((path) => existsSync(dirname(path)))
       .map((path) => (existsSync(path) ? realEntry(path) : join(realPath(dirname(path)), basename(path))))
     mkdirSync(folder, { recursive: true, mode: 0o700 })
@@ -1345,13 +1405,14 @@ export class NoMinimumGuard extends Error {}
  *   plugins the engine's own docker would run.
  * - The container engines stay closed, because a container reads those files through a mount, and the system is not
  *   asked to run something outside the guard (`ASKED_OUTSIDE`), which would read them as the user: an app through
- *   LaunchServices, an Apple event to one, a job of launchd or a login item.
+ *   LaunchServices, an Apple event to one, a job of launchd or a login item. Nor does anything reach the places
+ *   through which programs of the user take orders, as far as the data guard knows them (`keepOut`).
  *   Nor is the memory of another process looked into, where the engine has its key, so no debugger attaches in it.
  *
  * A program that brings a sandbox of its own, like Chrome, Electron or `swift build`, does not start in it, as in the
  * data guard, and neither does one that macOS starts with rights of its own, like sudo. What it cannot close: a file of
  * another project that the user runs later themselves, like a script, a program of the user that takes commands on a
- * socket, like a tmux that runs, and a file descriptor that was open before. So an answer as the user needs more than
+ * socket that `keepOut` does not name, like a tmux that runs, and a file descriptor that was open before. So an answer as the user needs more than
  * the key in `engine.json` (`devices.ts`).
  *
  * Only macOS can make it for now. Bubblewrap on Linux hides a file only until the engine writes it again, when a
@@ -1414,6 +1475,9 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = []) =
     `(deny file-read* (regex ${JSON.stringify(`^${escaped(real(home))}/Library/Application Support/Vecdo[^/]*/(.*/)?(Login Data|Cookies|Web Data)(-journal)?$`)}))`,
     closedLogins(logins),
     privateFolders(open),
+    // The places through which programs of the user take orders, as in the data guard: such a program would read for
+    // the command, outside the guard. Last, so that no open folder lets anything through.
+    keptOut(),
   ]
     .filter((rule) => rule !== '')
     .join('\n')
