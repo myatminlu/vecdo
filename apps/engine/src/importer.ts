@@ -52,8 +52,8 @@ export class Importer {
   readonly #defaultLogins: boolean
   /** What the last reading found, for the steps that come right after it. */
   #cache: { at: number; logins: string; chats: Promise<Found[]> } | null = null
-  /** Default-login checks currently running against CLI processes. */
-  #checking = 0
+  /** Default-login checks currently running against CLI processes, by the CLI that they run. */
+  readonly #checking = new Map<CliFamily, number>()
   /** Last detected CLI program per family, reused while maintenance runs so polling never executes the binary. */
   #detected = new Map<CliFamily, { path: string; version: string | null } | null>()
 
@@ -71,8 +71,9 @@ export class Importer {
     this.#defaultLogins = parts.defaultLogins
   }
 
-  get idle(): boolean {
-    return this.#checking === 0
+  /** Whether it runs this CLI now, to ask where it is, which version it has or who is signed in. */
+  busyWith(family: CliFamily): boolean {
+    return (this.#checking.get(family) ?? 0) > 0
   }
 
   /** The CLIs, and whether the login in their own folder is signed in. */
@@ -86,7 +87,7 @@ export class Importer {
         let found = this.#detected.get(family) ?? null
         let info = null
         if (!maintenance) {
-          this.#checking++
+          this.#checking.set(family, (this.#checking.get(family) ?? 0) + 1)
           try {
             found = (await adapter.detect?.().catch(() => null)) ?? null
             this.#detected.set(family, found)
@@ -95,7 +96,7 @@ export class Importer {
               info = await adapter.check(defaultLogin(family), null).catch(() => null)
             }
           } finally {
-            this.#checking--
+            this.#checking.set(family, (this.#checking.get(family) ?? 0) - 1)
           }
         }
         const script = adapter.installScript?.()
