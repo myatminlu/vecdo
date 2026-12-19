@@ -23,6 +23,7 @@ import {
   wordsShown,
 } from './databases.ts'
 import { blobId, gitObjects, treeEntries } from './git-objects.ts'
+import { type MakeRun, makeRuns } from './make.ts'
 import { readItself } from './own-files.ts'
 import { isInside as isWithin, realPath } from './platform.ts'
 import { holdsSecrets, secretWords } from './secret-paths.ts'
@@ -331,7 +332,12 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
     // A reviewer schedules nothing, like crontab or launchctl load (S5).
     if (scheduled(program, rest, call, at, dialect) !== null) return true
     const code = codeLines(program, rest, fedByInput(call))
-    const lines = [...commandsOfOptions(program, rest), ...findCommands(program, rest), ...toolLines(program, rest)]
+    const lines = [
+      ...commandsOfOptions(program, rest),
+      ...findCommands(program, rest),
+      ...toolLines(program, rest),
+      ...(program === 'trap' && dialect === 'sh' ? trapLines(rest) : []),
+    ]
     if (code.unread || [...lines, ...code.lines].some((line) => inner(line))) return true
     // What comes through a pipe cannot be read here, like '…' | Invoke-Expression or … | powershell -Command -.
     if (program === 'invoke-expression' || program === 'iex') {
@@ -853,6 +859,8 @@ interface Place {
   /** The call gets its input through a pipe, or from a heredoc. */
   piped?: boolean
   stdin?: boolean
+  /** The file that the call reads as its input, after <. */
+  input?: string
 }
 
 /** Whether cd may look in the folders of CDPATH, or cdpath of zsh: set by the line, around it, or for the engine. */
@@ -915,6 +923,11 @@ const RUNNERS = new Set([
   'bundle exec',
   'uv run',
   'poetry run',
+  // As the review of #252 found pipenv run python manage.py flush free.
+  'pipenv run',
+  'pdm run',
+  'hatch run',
+  'rye run',
 ])
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'ksh', 'mksh', 'ash', 'csh', 'tcsh'])
 /** A config or environment of production, like prd of doppler run -c prd or prod-eu of infisical --env. */
@@ -945,7 +958,8 @@ const ENV_RUNNERS: Record<
   'cross-env': {},
   'cross-env-shell': { oneLine: true },
   'with-env': {},
-  envchain: {},
+  // envchain NAMESPACE …: the namespace first, as the review of #252 found envchain aws terraform destroy free.
+  envchain: { skip: 1 },
   op: { verb: 'run', values: ['--env-file', '--account', '--cache', '--config', '--encoding', '--session'] },
   doppler: {
     verb: 'run',
@@ -998,11 +1012,19 @@ const ENV_RUNNERS: Record<
  * or op run -- …, and whether those variables are of a service elsewhere: `null` when it runs none. heroku pg:psql
  * runs psql on the database of Heroku.
  */
-function runnerCommand(program: string, args: string[]): { commands: string[][]; elsewhere: boolean } | null {
+function runnerCommand(
+  program: string,
+  args: string[],
+  input?: string,
+): { commands: string[][]; elsewhere: boolean } | null {
   if (program === 'heroku' && args[0] === 'pg:psql') {
     const at = args.findIndex((arg) => /^(-c|--command)(=|$)/.test(arg))
     const statements = at < 0 ? undefined : (args[at]?.split(/=(.*)/s)[1] ?? args[at + 1])
-    return statements ? { commands: [['psql', '-c', statements]], elsewhere: true } : null
+    if (statements) return { commands: [['psql', '-c', statements]], elsewhere: true }
+    // And what it reads from a file, with -f or after <, like psql -f, as the review of #252 found both free.
+    const option = args.findIndex((arg) => /^(-f|--file)(=|$)/.test(arg))
+    const file = option < 0 ? input : (args[option]?.split(/=(.*)/s)[1] ?? args[option + 1])
+    return file ? { commands: [['psql', '-f', file]], elsewhere: true } : null
   }
   const runner = ENV_RUNNERS[program]
   if (!runner || (runner.verb !== undefined && args[0] !== runner.verb)) return null
@@ -1170,6 +1192,9 @@ function hiddenLines(call: Call, at: Place): string[] {
     else if (/^(PS[0-4]|PROMPT|RPROMPT|RPS[12]|SPROMPT)$/.test(name) && /[$`]/.test(value))
       lines.push(`: "${value.replace(/["\\]/g, '\\$&')}"`)
     else if (name === 'PROMPT_COMMAND') lines.push(value)
+    // A function that bash takes from its variables, like env 'BASH_FUNC_ls%%=() { …; }' bash -c ls, which then runs
+    // in place of the program, as the freedom fixes A3 found: its body, as a line of its own.
+    else if (/^BASH_FUNC_/.test(name) && /^\s*\(\)/.test(value)) lines.push(value.replace(/^\s*\(\)\s*/, ''))
   }
   return lines
 }
@@ -1204,9 +1229,13 @@ function loadsCode(env: Record<string, string>, at: Place): boolean {
 function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
   const { words, stdin, piped } = call
   const ran = runs(words)
-  // What a wrapper runs itself, like env -S 'git push --force'.
-  if (ran.inner !== null)
-    return concernsOf(ran.inner, at.workspace, at.folder, depth + 1, at.computer, 'sh', doubtOf(at))
+  // What a wrapper runs itself, like env -S 'git push --force', with what comes in after <, like
+  // npx prisma db execute --stdin < drop.sql, as the review of #252 found.
+  if (ran.inner !== null) {
+    const input = call.inputs?.at(-1)
+    const line = input === undefined ? ran.inner : `${ran.inner} < ${quoted(input)}`
+    return concernsOf(line, at.workspace, at.folder, depth + 1, at.computer, 'sh', doubtOf(at))
+  }
   const { path, args } = ran
   const program = nameOfProgram(path, dialect)
   // What a shell, PowerShell or cmd runs, from its words, a file or its input, as the re-review of cc88d93 asked: judged
@@ -1310,7 +1339,7 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
         : [...appleScriptConcerns(apple.text ?? ''), ...apple.commands.flatMap((line) => script(line, 'sh'))]
   // Programs that run another one with variables from elsewhere, like dotenv -e .env.production -- prisma …: what they run
   // counts, and where its database is cannot be known.
-  const inner = runnerCommand(program, args)
+  const inner = runnerCommand(program, args, call.inputs?.at(-1))
   if (inner) {
     // And what the runner does itself, like heroku run, which runs on a server of Heroku.
     const found = RULES[program]?.(args, at) ?? null
@@ -1366,6 +1395,7 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
     ...commandsOfOptions(program, isTar(program) ? withTarOptions(args, withoutWrappers(words).env, at) : args),
     ...findCommands(program, args),
     ...toolLines(program, args),
+    ...(program === 'trap' && dialect === 'sh' ? trapLines(args) : []),
     ...codeLines(program, args, fedByInput(call)).lines,
     ...(isGit ? gitCommands(args, at, withoutWrappers(words).env) : []),
   ].flatMap((line) => script(line, 'sh'))
@@ -1397,6 +1427,7 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
     piped: piped ?? false,
     stdin: stdin !== '',
     fed: fedOf(call, path, at),
+    ...(call.inputs?.length ? { input: call.inputs.at(-1) } : {}),
   }
   // A file with passwords or keys, named by any program that may show or copy it, as the review of #167 asked; or all of
   // a folder that holds such files, like grep -r … ~ or tar of the home folder. Besides what the program does itself,
@@ -1425,9 +1456,22 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
     // The git history of the project outside the folders of the task, in every mode.
     ...(changesHistory(call, program, args, here) ? [history(CHANGES_HISTORY)] : []),
   ]
+  // What make runs of the Makefile of the project, each recipe a line of its own in the folder of -C (A3).
+  const made = MAKES.test(program) && dialect === 'sh' ? madeBy(args, here) : null
+  const ofMake: Concern[] = []
+  if (made !== null) {
+    const seen = new Set<string>()
+    for (const line of made.lines)
+      for (const concern of concernsOf(line, at.workspace, made.folder, depth + 1, at.computer, 'sh', doubtOf(at))) {
+        const key = `${concern.category}\0${concern.title}\0${concern.told ?? ''}`
+        if (!seen.has(key) && seen.add(key)) ofMake.push(concern)
+      }
+    if (made.unread) ofMake.push({ ...data(UNREADABLE), rule: wordsShown(words) })
+  }
   const own = [
     ...secrets,
     ...ofTasks,
+    ...ofMake,
     ...ofAppleScript,
     // A file with secrets that the program names itself is asked once, like find ~/.ssh -exec cat {} +.
     ...ofCommands.filter(
@@ -1498,7 +1542,7 @@ const PATH_SECRETS = new Set(['Read a password or key?', 'Read files with passwo
 
 /** Tools of databases and what starts them, as they run in a container. Not the clients, which are judged apart. */
 const IN_CONTAINER =
-  /^(sh|bash|zsh|dash|ash|npx|bunx|pnpm|yarn|bun|bundle|php|prisma|drizzle-kit|sequelize|sequelize-cli|rails|rake|knex|supabase|typeorm|alembic|flask|django-admin)$/
+  /^(sh|bash|zsh|dash|ash|npx|bunx|pnpm|yarn|bun|bundle|php|prisma|drizzle-kit|sequelize|sequelize-cli|rails|rake|knex|supabase|typeorm|alembic|flask|django-admin|python|python3)$/
 
 /**
  * Programs that read every file in a folder, with the option that makes them do so: `true` when they always do. tar only
@@ -2285,6 +2329,20 @@ function tasksOf(program: string, args: string[]): { names: string[]; filters: s
   return plain.length > 0
     ? { names: [...new Set(names.filter(Boolean))], filters: plain.map((word) => word.split(':')[0] ?? '') }
     : null
+}
+
+/** make and gmake, which run the recipes of the Makefile of the project. */
+const MAKES = /^g?make$/
+
+/** What make runs with these words, see `makeRuns`, once for each line: the Makefile as the line finds it. */
+function madeBy(args: string[], at: Place): MakeRun | null {
+  return once('make', `${at.folder}\0${at.unsure ? 1 : 0}\0${JSON.stringify(at.env ?? {})}\0${args.join('\0')}`, () =>
+    makeRuns(args, at.folder, (path) => projectFile(path), {
+      env: at.env ?? {},
+      unsure: at.unsure === true,
+      home: setsHome(at) ? null : homedir(),
+    }),
+  )
 }
 
 /** Options of nx exec with a value, like --projects api. */
@@ -4297,6 +4355,7 @@ const MAX_STARTS = 8
  */
 function toolLines(program: string, args: string[]): string[] {
   if (program === 'fd' || program === 'fdfind') return fdLines(args)
+  if (program === 'parallel') return parallelLines(args)
   const tool = RUNS_WORDS[program]
   if (!tool) return []
   const lines: string[] = []
@@ -4341,6 +4400,104 @@ function toolLines(program: string, args: string[]): string[] {
     if (starts.length > MAX_STARTS) lines.push('$TOOL')
   }
   return lines.filter((line) => line.trim() !== '')
+}
+
+/** The separators of GNU parallel before its arguments: ::: the words themselves, :::: the lines of files. */
+const PARALLEL_SOURCES = /^(:::|::::|:::\+|::::\+)$/
+
+/** The options of GNU parallel that take the next word as their value. */
+const PARALLEL_VALUES = new Set(
+  `-j --jobs -P --max-procs -S --sshlogin --sshloginfile --slf -I -N -n --max-args -L --max-lines -l -d --delimiter -E
+  --eof --colsep -C --delay --timeout --joblog --results --res --tmpdir --tempdir --env --retries --halt --memfree --load
+  --basefile --bf --return --workdir --wd --tagstring --tag-string -s --max-chars --block --block-size --rpl --nice
+  --header --arg-sep --arg-file-sep --resume-failed-from --ssh --sqlmaster --sqlworker --sqlandworker --profile -J
+  --termseq --limit --shuf-seed --tmux-pane`.split(/\s+/),
+)
+
+/** At most so many lines of the arguments of ::: that GNU parallel runs: past them, one that Vecdo cannot read. */
+const MAX_PARALLEL_LINES = 32
+
+/**
+ * The lines that GNU parallel runs, each a line of sh, as the freedom fixes A3 found parallel ::: 'git push --force'
+ * judged as nothing: the command with each argument of ::: in place of {} or after it, or each argument itself when no
+ * command comes before ::: (and, as an option may take a word, also when one may). Arguments that it reads from a file
+ * or from its input are not known: with no command, what it runs is '$TOOL', which Vecdo cannot read.
+ */
+function parallelLines(args: string[]): string[] {
+  const first = args.findIndex((arg) => PARALLEL_SOURCES.test(arg))
+  const before = first < 0 ? args : args.slice(0, first)
+  const groups: { files: boolean; words: string[] }[] = []
+  for (let n = first; n >= 0 && n < args.length; ) {
+    let end = n + 1
+    while (end < args.length && !PARALLEL_SOURCES.test(args[end] ?? '')) end++
+    groups.push({ files: (args[n] ?? '').startsWith('::::'), words: args.slice(n + 1, end) })
+    n = end
+  }
+  // Where the command starts by the options that GNU parallel knows, and each word that may start it besides.
+  let command = 0
+  let fromFile = groups.some((group) => group.files)
+  let info = false
+  while (command < before.length) {
+    const word = before[command] ?? ''
+    if (!word.startsWith('-') || word === '-') break
+    if (word === '--') {
+      command++
+      break
+    }
+    if (/^(-a|--arg-file|-a.+|--arg-file=.*|--pipepart|--pipe-part)$/.test(word)) fromFile = true
+    if (
+      /^(--version|--help|-h|--citation|--bibtex|--number-of-\w+|--max-line-length-allowed|--minversion|--show-limits)\b/.test(
+        word,
+      )
+    )
+      info = true
+    command += PARALLEL_VALUES.has(word) || word === '-a' || word === '--arg-file' ? 2 : 1
+  }
+  if (info && groups.length === 0) return []
+  const starts = [...new Set([command, ...before.flatMap((word, n) => (word.startsWith('-') ? [] : [n]))])].filter(
+    (start) => start < before.length,
+  )
+  const commands = starts.slice(0, MAX_STARTS).map((start) => before.slice(start).join(' '))
+  if (starts.length > MAX_STARTS) commands.push('$TOOL')
+  const known = groups.length > 0 && !fromFile
+  // Without a command, what it runs is the arguments, or the lines of its input or of a file.
+  if (command >= before.length && !known) return [...commands, '$TOOL']
+  // Each way to take one argument of each group, each joined as it is and quoted, as which of them a version of
+  // parallel runs differs.
+  let ways: string[][] = [[]]
+  for (const { words } of known ? groups : []) {
+    ways = ways.flatMap((way) => words.map((word) => [...way, word]))
+    if (ways.length > MAX_PARALLEL_LINES) return [...commands, '$TOOL']
+  }
+  if (!known) return commands
+  const lines: string[] = []
+  for (const way of ways) {
+    for (const taken of [way, way.map((word) => (plainWord(word) ? word : quoted(word)))]) {
+      // The arguments alone, also where an option may have taken the word that seems to start the command, like
+      // -j 2 ::: '…'.
+      lines.push(taken.join(' '))
+      for (const line of commands)
+        lines.push(
+          /\{[^{}\s]*\}/.test(line)
+            ? line.replace(/\{(\d+)?[^{}\s]*\}/g, (_, at?: string) =>
+                at === undefined ? taken.join(' ') : (taken[Number(at) - 1] ?? ''),
+              )
+            : `${line} ${taken.join(' ')}`,
+        )
+    }
+  }
+  return [...new Set(lines)].filter((line) => line.trim() !== '')
+}
+
+/**
+ * What trap runs later, at a signal or when the shell ends, as a line of sh, as the freedom fixes A3 found
+ * trap 'git push --force' EXIT judged as nothing: not trap - or '' of a signal, which reset or ignore it, nor trap -p.
+ */
+function trapLines(args: string[]): string[] {
+  const rest = args[0] === '--' ? args.slice(1) : args
+  const [action = ''] = rest
+  if (rest.length < 2 || /^-[lpP]+$/.test(action) || action === '-' || /^\d+$/.test(action)) return []
+  return action.trim() === '' ? [] : [action]
 }
 
 /** Whether a call gets input, through a pipe, from a file or as text, like the commands of ex < x.vim. */
@@ -6379,6 +6536,8 @@ function buildsNames(line: string): boolean {
       // Variables set before the program, like HO""ME=/tmp/x zsh, and the name of for and select.
       const set = words.findIndex((word) => !ASSIGNMENT.test(word))
       if (words.slice(0, set < 0 ? undefined : set).some(named)) return true
+      // And those that a wrapper sets, like env HO""ME=/tmp/x zsh or sudo HO""ME=…, as the freedom fixes A3 found.
+      if (set >= 0 && Object.keys(runs(words.slice(set)).env).some(unspelled)) return true
       if (/^(for|select)$/.test(words[0] ?? '') && named(words[1] ?? '')) return true
       const [first = '', ...args] = set > 0 ? words.slice(set) : words
       const program = programOf(first)
@@ -8487,6 +8646,16 @@ const LEADING_VALUES: Record<string, string[]> = {
     '--kube-apiserver',
     '--kube-as-user',
     '--kube-as-group',
+    // As the review of #252 found helm --burst-limit 100 uninstall api free.
+    '--burst-limit',
+    '--qps',
+    '--kube-ca-file',
+    '--kube-tls-server-name',
+    '--kube-token',
+    '--registry-config',
+    '--repository-cache',
+    '--repository-config',
+    '--content-cache',
   ],
   pulumi: ['-C', '--cwd', '-s', '--stack', '--color', '--logfile', '-v', '--verbose', '--tracing'],
   terragrunt: ['--terragrunt-working-dir', '--working-dir', '--terragrunt-config', '--config'],
@@ -8507,15 +8676,23 @@ const RAILS_DELETES =
   /^db:(drop|reset|setup|migrate:(reset|down|redo)|rollback|schema:load|truncate_all|purge|seed:replant)\b|^db:migrate\b.*\bVERSION=0\b|^runner\b.*\b(delete_all|destroy_all|delete_by|destroy_by|drop_table|truncate)\b/
 /** manage.py of Django: flush and reset_db delete the data of its database. */
 const django = databaseTool('django', /^(flush|reset_db)\b/, /^migrate\b/)
-const djangoOf: Rule = (args, at) => (basename(args[0] ?? '') === 'manage.py' ? django(args.slice(1), at) : null)
+const djangoOf: Rule = (args, at) =>
+  basename(args[0] ?? '') === 'manage.py'
+    ? django(args.slice(1), at)
+    : // python -m django, which is django-admin, as the review of #252 found.
+      args[0] === '-m' && args[1] === 'django'
+      ? django(args.slice(2), at)
+      : null
 /** What prisma db execute runs, from its file or from what comes in with --stdin. */
 const prismaStatements = (args: string[], at: Place): string => {
   if (args[0] !== 'db' || args[1] !== 'execute') return ''
   const at0 = args.findIndex((arg) => /^--file(=|$)/.test(arg))
   const file = at0 < 0 ? undefined : (args[at0]?.split(/=(.*)/s)[1] ?? args[at0 + 1])
-  // What comes in is in the line around it, also through npx, which reads its program as a line of its own.
+  // What comes in is in the line around it, also through npx, which reads its program as a line of its own, or in the
+  // file after <, as the review of #252 found prisma db execute --stdin < drop.sql free.
   const around = args.includes('--stdin') ? [at.line ?? '', ...(judging?.lines ?? [])].join('\n') : ''
-  return `${file ? (read(file, at.folder) ?? '') : ''}\n${around}`
+  const fed = args.includes('--stdin') && at.input !== undefined ? (read(at.input, at.folder) ?? '') : ''
+  return `${file ? (read(file, at.folder) ?? '') : ''}\n${around}\n${fed}`
 }
 
 /** The options of command line tools of clouds that take a value, which can stand before their command. */
@@ -8641,10 +8818,21 @@ const RULES: Record<string, Rule> = {
   // Also after their options in front, like terraform -chdir=infra/prod apply or pulumi -C infra --stack prod up.
   terraform: afterLeading('terraform', when([SERVERS, deploy('Change the servers?')])),
   tofu: afterLeading('tofu', when([SERVERS, deploy('Change the servers?')])),
-  terragrunt: afterLeading(
-    'terragrunt',
-    when([/^((run-all|run --all|run -a) )?(apply|destroy|import|state (rm|push))\b/, deploy('Change the servers?')]),
-  ),
+  terragrunt: (args, at) =>
+    afterLeading(
+      'terragrunt',
+      when([/^((run-all|run --all|run -a) )?(apply|destroy|import|state (rm|push))\b/, deploy('Change the servers?')]),
+    )(args, at) ??
+    // Its own options anywhere, like run-all --terragrunt-non-interactive apply or --terragrunt-log-level debug, which
+    // take a value or not, as the review of #252 found: the command among the first words that are no option.
+    (/(^|\s)(apply|destroy|import|state (rm|push))(\s|$)/.test(
+      args
+        .filter((arg) => !arg.startsWith('-'))
+        .slice(0, 4)
+        .join(' '),
+    )
+      ? deploy('Change the servers?')
+      : null),
   pulumi: afterLeading('pulumi', when([/^(up|update|destroy|down|dn)\b/, deploy('Change the servers?')])),
   'ansible-playbook': () => deploy('Change the servers?'),
   kubectl: (args, at) => {
@@ -8726,6 +8914,8 @@ const RULES: Record<string, Rule> = {
   python: djangoOf,
   python3: djangoOf,
   'manage.py': django,
+  'django-admin': django,
+  'django-admin.py': django,
   aws: (args, at) => {
     // A password of the registry that goes straight into docker login is how images are pulled, not shown.
     // Only when the password goes through a pipe straight into a login that reads it, as the re-review of the freedom
@@ -8765,6 +8955,19 @@ const RULES: Record<string, Rule> = {
       /^account get-access-token\b/,
     )(args, at) ?? cloud(args, at),
   op: keys('Show a password of 1Password?', /^(read|inject|item get|document get)\b/),
+  // envchain gives a program the secrets of its namespace as variables: printing them shows them (#252).
+  envchain: (args) => {
+    const [command = []] = runnerCommand('envchain', args)?.commands ?? []
+    const ran = runs(command)
+    const program = programOf(ran.path)
+    const prints =
+      command.length > 0 &&
+      (ran.path === ''
+        ? programOf(command[0] ?? '') === 'env'
+        : program === 'printenv' ||
+          (/^(env|export|set|declare|typeset)$/.test(program) && ran.args.every((arg) => arg.startsWith('-'))))
+    return prints ? secret('Show the secrets of envchain?') : null
+  },
   heroku: (args, at) =>
     keys('Show the secrets of Heroku?', /^(config|config:get|auth:token)(\s|$)/)(args, at) ?? RULES_HEROKU(args, at),
   fly: (args, at) => keys('Show a key of Fly?', /^auth token\b/)(args, at) ?? FLY(args, at),

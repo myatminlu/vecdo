@@ -197,7 +197,6 @@ test('what trap, parallel, env and make run is judged like the line itself', () 
       `parallel -j2 ::: '${PUSHING}' 'ls'`,
       `parallel {} ::: '${PUSHING}'`,
       `env 'BASH_FUNC_ls%%=() { ${PUSHING}; }' bash -c ls`,
-      `env HO""ME=${evil} bash -c 'source ~/.zshrc'`,
       'make deploy',
       'make',
       'make quiet',
@@ -208,18 +207,27 @@ test('what trap, parallel, env and make run is judged like the line itself', () 
       `make -j4 deploy`,
     ],
     work,
-    'deploy',
+    'data',
     PUSH,
   )
+  // What trap runs is judged like the same line without it: rm -rf of a variable is still a question with Full access.
+  freeInTask(['tmp=$(mktemp -d); trap \'rm -rf "$tmp"\' EXIT; ls "$tmp"'], work)
+  // HOME that a wrapper sets in a way that the line does not spell: ~ is not known.
+  asked([`env HO""ME=${evil} bash -c 'source ~/.zshrc'`, `sudo HO""ME=${evil} bash -c 'source ~/.zshrc'`], work, 'data')
   // A Makefile that the line writes itself cannot be read first.
-  for (const line of [`printf 'x:\\n\\t${PUSHING}\\n' > Makefile; make x`, "echo 'x:' > new.mk; make -f new.mk x"]) {
+  for (const line of [
+    `printf 'x:\\n\\t${PUSHING}\\n' > Makefile; make x`,
+    "echo 'x:' > new.mk; make -f new.mk x",
+    // Or that make reads by its variables, or in a folder that Vecdo cannot tell.
+    'MAKEFLAGS=--file=other.mk make test',
+    'cd "$DIR" && make test',
+  ]) {
     for (const computer of [false, 'full'] as const)
       expect(questions(line, work, computer).length, `${line} (${computer})`).toBeGreaterThan(0)
   }
   expect(questions(`echo '${PUSHING}' | parallel`, work).length).toBeGreaterThan(0)
   free(
     [
-      'tmp=$(mktemp -d); trap \'rm -rf "$tmp"\' EXIT; ls "$tmp"',
       'trap - EXIT',
       "trap 'echo bye' EXIT",
       "trap '' INT",
@@ -231,6 +239,8 @@ test('what trap, parallel, env and make run is judged like the line itself', () 
       'env -u X node -v',
       'make test',
       'make build',
+      'MAKEFLAGS=-j8 make test',
+      'make -C sub --version',
     ],
     work,
   )
@@ -370,7 +380,7 @@ test('what the review of #252 left: SQL from a file, the options of helm and ter
   askedInTask(
     ['envchain aws git push --force origin main', 'envchain --noecho aws git push --force origin main'],
     there,
-    'deploy',
+    'data',
     PUSH,
   )
   // envchain puts the secrets of its namespace into the variables of the command: printing them shows them.

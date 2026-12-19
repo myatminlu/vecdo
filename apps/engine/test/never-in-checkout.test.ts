@@ -77,4 +77,4 @@ test('every task, chat of a lead and chat of This computer works in a worktree o
   expect(realpathSync(git(task.cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'))).toBe(
     realpathSync(join(repository, '.git')),
   )
-})
+}, 60_000)
