@@ -172,17 +172,17 @@ withLinks(
       rmSync(join(here.taskNotes, name), { force: true })
       symlinkSync(target, join(here.taskNotes, name))
     }
-    // The notes of a turn are written after its end is told, with git asked for its commits, which takes a moment on a
-    // busy computer: only once they say that the turn finished have they been written, and only then does it count
-    // where to.
-    const written = (text: string) =>
-      vi.waitFor(
-        () =>
-          expect(readFileSync(join(here.taskNotes, 'conversation.md'), 'utf8')).toMatch(
-            new RegExp(`^## .*, finished\\n\\n\\*\\*User:\\*\\* ${text}$`, 'm'),
-          ),
+    // The notes of a turn are written after its end is told, with git asked for its commits and for what changed, which
+    // takes a moment on a busy computer. progress.md is the last of them: only once it says that the turn finished
+    // have all of them been written, and only then does it count where to.
+    const written = async (text: string) => {
+      const finished = (wrote: string) => new RegExp(`^## .*, finished\\n\\n?${wrote} ${text}$`, 'm')
+      await vi.waitFor(
+        () => expect(readFileSync(join(here.taskNotes, 'progress.md'), 'utf8')).toMatch(finished('Asked:')),
         { timeout: 20_000 },
       )
+      expect(readFileSync(join(here.taskNotes, 'conversation.md'), 'utf8')).toMatch(finished('\\*\\*User:\\*\\*'))
+    }
     await here.say('next')
     await written('next')
     expect(readFileSync(target, 'utf8')).toBe('ORIGINAL CONTENT OF A FILE OF THE USER\n')
