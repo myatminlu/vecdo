@@ -31,7 +31,7 @@ export type FamilyEvent =
    */
   | { kind: 'delivered'; handedOver: HandedOver; workspaceId: string; projectId: string }
   /** A turn that did not end well. */
-  | { kind: 'ended'; how: 'failed' | 'stopped'; text: string }
+  | { kind: 'ended'; how: 'failed' | 'stopped' | 'paused'; text: string }
 
 /**
  * A line of a task in its main chat: when, which task by its number and title, and what. `seq`: the event of the task's
@@ -124,6 +124,10 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
       case 'turn.stopped':
         handOver(at)
         lines.push({ ...here, kind: 'ended', how: 'stopped', text: '' })
+        break
+      case 'turn.paused':
+        handOver(at)
+        lines.push({ ...here, kind: 'ended', how: 'paused', text: '' })
         break
       case 'decision.asked': {
         questions.set(event.decisionId, event.title)

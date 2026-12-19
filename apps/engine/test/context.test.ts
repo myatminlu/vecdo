@@ -698,7 +698,7 @@ test('an agent that hangs is started again and goes on', async () => {
     yield { type: 'turn.failed', reason: 'other', message: 'Interrupted' }
   })
   expect(events.at(-1)).toEqual({ type: 'turn.finished' })
-  expect(noticesIn(events)).toEqual([expect.stringContaining('started again')])
+  expect(events.filter(({ type }) => type === 'retry')).toMatchObject([{ attempt: 1, of: 10, reason: 'other' }])
   expect(inputs.map(({ text }) => text)).toEqual(['a', expect.stringMatching(/^You were cut off.*- README\.md/s)])
 
   starts = 10
@@ -707,8 +707,9 @@ test('an agent that hangs is started again and goes on', async () => {
     yield { type: 'text.delta', text: 'Hm' }
     await stopped
   })
-  expect(starts).toBe(13)
-  expect(hopeless.at(-1)).toMatchObject({ type: 'turn.failed', message: expect.stringContaining('several times') })
+  // Once, and ten more times.
+  expect(starts).toBe(21)
+  expect(hopeless.at(-1)).toMatchObject({ type: 'turn.failed', message: expect.stringContaining('stopped trying') })
 })
 
 test('a running command and an open question are no reason to start again', async () => {

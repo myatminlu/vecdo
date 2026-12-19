@@ -185,6 +185,48 @@ test('while it learns, it answers the end of a turn for itself, and compares wit
   ])
 })
 
+test('after "Pause all" the Decider starts no task: what it decided goes on with "Resume all"', async () => {
+  const { client, say, runs, thought, started, settled, mode, plan } = await setup()
+  plan.next = { items: [item('Admin or mobile first', 'priority', 'admin first')] }
+  plan.say = (_input, turn) => (turn === 0 ? ASKS : 'Admin panel is done. Nothing else to do.')
+  let decide = () => {}
+  plan.thinking = new Promise<void>((resolve) => (decide = resolve))
+  await mode('on')
+  await say('Build the login API')
+  await settled(1)
+  // It thinks about the end of the turn when the user pauses everything.
+  await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('thinking'), { timeout: 10_000 })
+  const paused = await client.request('pause.start', { id: randomUUID(), chatIds: null })
+  expect(paused.all).not.toBeNull()
+  decide()
+  expect(await thought()).toMatchObject({ status: 'decided' })
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  expect(started()).toHaveLength(1)
+
+  await client.request('pause.resume', { id: randomUUID(), chatIds: null })
+  await settled(2)
+  expect(started()[1]).toMatchObject({ byDecider: true })
+})
+
+test('a turn that ends while everything is paused is looked at by the Decider only after "Resume all"', async () => {
+  const { client, say, runs, thought, started, settled, mode, plan } = await setup()
+  plan.next = { items: [item('Admin or mobile first', 'priority', 'admin first')] }
+  plan.say = (_input, turn) => (turn === 0 ? ASKS : 'Admin panel is done. Nothing else to do.')
+  await mode('on')
+  // Nothing works, and from now on nothing starts by itself. What the user sends themselves does.
+  await client.request('pause.start', { id: randomUUID(), chatIds: null })
+  await say('Build the login API')
+  await settled(1)
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  expect(await runs()).toEqual([])
+  expect(started()).toHaveLength(1)
+
+  await client.request('pause.resume', { id: randomUUID(), chatIds: null })
+  expect(await thought()).toMatchObject({ status: 'decided' })
+  await settled(2)
+  expect(started()[1]).toMatchObject({ byDecider: true })
+})
+
 test('turned on, it goes on in the place of the user by its own judgment, and leaves the rest to them', async () => {
   const { client, say, thought, events, started, settled, mode, plan, told } = await setup()
   plan.next = {

@@ -23,5 +23,6 @@ export function stateOf(task: Task): { text: string; tone: 'waiting' | 'running'
   if (status === 'failed') return { text: 'Stopped by a problem', tone: 'failed' }
   if (status === 'stopped') return { text: 'Stopped', tone: 'quiet' }
   if (status === 'interrupted') return { text: 'Interrupted', tone: 'quiet' }
+  if (status === 'paused') return { text: 'Paused', tone: 'waiting' }
   return { text: '', tone: 'quiet' }
 }

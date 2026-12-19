@@ -134,8 +134,8 @@ export class Wakes {
     if (this.#closed) return
     // The user wrote in a chat that Vecdo had stopped waking: they go on with it, so it is woken again.
     if (isOfUser(event)) this.#release(chatId)
-    // A wake-up that failed before its agent read it has told nobody.
-    if (event.type === 'turn.failed') this.#unread(turnId)
+    // A wake-up that failed or that the user paused before its agent read it has told nobody.
+    if (event.type === 'turn.failed' || event.type === 'turn.paused') this.#unread(turnId)
     // A chat that is told may rest now.
     if (isEnd(event)) this.#plan(chatId)
     const what = this.#happened(turnId, event)
@@ -166,8 +166,11 @@ export class Wakes {
         ? { kind: 'task.waits', id: `waits:${turnId}`, inMs: soonMs }
         : { kind: 'task.failed', id: `failed:${turnId}`, inMs: soonMs }
     }
+    // Asked again when its task goes on after a pause, with the same id: one that was told is not told twice, and one
+    // that was dropped while it was kept, because nobody could answer it then, is told now.
     if (event.type === 'decision.asked') {
-      return { kind: 'task.asks', id: `asks:${event.decisionId}`, inMs: soonMs, decisionId: event.decisionId }
+      const { decisionId } = event
+      return { kind: 'task.asks', id: `asks:${decisionId}`, inMs: soonMs, decisionId, again: true }
     }
     // Vecdo said that a task waits for the user, after it could not go on with it by itself: at a limit or after a
     // shutdown, also long after the turn has ended.
@@ -225,10 +228,10 @@ export class Wakes {
   }
 
   /**
-   * The turn of a wake-up failed or was cut off, like at a limit, before its agent said or did anything: it may never
-   * have read it, and what goes on there later says only "Continue". So what it told waits again, and is told after
-   * the next turn that finishes there, and it does not count as a time the chat was woken. One whose agent worked
-   * has read it, and is not told twice.
+   * The turn of a wake-up failed, was cut off, like at a limit, or was paused by the user before its agent said or did
+   * anything: it may never have read it, and what goes on there later says only "Continue". So what it told waits
+   * again, and is told after the next turn that finishes there, and it does not count as a time the chat was woken.
+   * One whose agent worked has read it, and is not told twice.
    */
   #unread(turnId: string): void {
     const told = this.#store.listWakes({ turnId, status: ['sent'] })
@@ -438,11 +441,15 @@ const isOfAgent = ({ type }: ChatEvent['event']) =>
 const isEnd = ({ type }: ChatEvent['event']) =>
   type === 'turn.finished' || type === 'turn.failed' || type === 'turn.stopped'
 
-/** Whether the user wrote this themselves: not Vecdo, the Decider, an automation, a follow-up or another task. */
+/**
+ * Whether the user wrote this themselves: not Vecdo, the Decider, an automation, a follow-up or another task, and not
+ * the words with which Vecdo goes on when the user resumes what they paused (`resumed`), like at "Resume all".
+ */
 function isOfUser(event: ChatEvent['event']): boolean {
   if (event.type === 'message.added') return !event.byTask
   if (event.type !== 'turn.started') return false
-  return !(event.byVecdo || event.byDecider || event.byTask || event.automationId || event.followUp)
+  const instead = event.byVecdo || event.byDecider || event.byTask || event.automationId || event.followUp
+  return !(instead || event.resumed)
 }
 
 /** The end of what the agent of a chat said last, without the secrets it may have shown. */

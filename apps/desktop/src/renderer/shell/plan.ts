@@ -297,6 +297,7 @@ export interface TaskGroup {
 /** The headings by what the tasks do, in this order. Those that wait for the user are in the Decision Box. */
 const STATUS_GROUPS: { name: string; statuses: Chat['status'][] }[] = [
   { name: 'Working', statuses: ['running'] },
+  { name: 'Paused', statuses: ['paused'] },
   { name: 'Stopped by a problem', statuses: ['failed'] },
   { name: 'Done', statuses: ['finished'] },
   { name: 'Stopped', statuses: ['stopped', 'interrupted'] },
@@ -346,10 +347,13 @@ export function taskGroups(tasks: Task[], view: SidebarView, now = Date.now()): 
 /** Whether a task shows its time as running: its agent works, or it waits for the engine to go on. */
 export const isRunning = (chat: Chat) => chat.status === 'running'
 
-/** Whether a completed chat has activity the user has not read yet (matches `tabMark`'s `'answer'` rule). */
+/**
+ * Whether a completed chat has activity the user has not read yet (matches `tabMark`'s `'answer'` rule). Not one that
+ * the user paused: it is not done, and pausing many tasks should not fill the unread ones with all of them.
+ */
 export function isUnreadChat(chat: Pick<Chat, 'status' | 'lastSeq' | 'readSeq'>, seen = false): boolean {
   if (seen || chat.readSeq === undefined || chat.lastSeq <= chat.readSeq) return false
-  return chat.status !== 'running' && chat.status !== 'waiting' && chat.status !== 'new'
+  return chat.status !== 'running' && chat.status !== 'waiting' && chat.status !== 'new' && chat.status !== 'paused'
 }
 
 /** Whether a chat can be toggled between read and unread from menus. */
@@ -386,7 +390,7 @@ export type TabMark = { kind: 'working'; colour: string } | { kind: 'answer' } |
  */
 export function tabMark(chat: Pick<Chat, 'status' | 'lastSeq' | 'readSeq'>, colour: string, seen: boolean): TabMark {
   if (chat.status === 'running') return { kind: 'working', colour }
-  if (seen || chat.readSeq === undefined || chat.lastSeq <= chat.readSeq) return null
+  if (seen || chat.status === 'paused' || chat.readSeq === undefined || chat.lastSeq <= chat.readSeq) return null
   return { kind: chat.status === 'waiting' ? 'question' : 'answer' }
 }
 

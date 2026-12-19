@@ -5,6 +5,7 @@ import type {
   AutomationMode,
   Check,
   DeciderItem,
+  FailureReason,
   FollowUp,
   LeftToYou,
   News,
@@ -845,12 +846,42 @@ export function cutOff(whose: 'Your' | 'The', { status }: Turn, events: TurnEven
   const end = events.findLast((event) => event.type === 'turn.failed')
   const why = {
     stopped: 'by the user',
+    // Not an error and nothing to worry about: the user held the work for a while.
+    paused: 'because the user paused the task for a while, and it goes on now',
     interrupted: 'because the computer or Vecdo was shut down',
     failed: `by an error: ${end?.type === 'turn.failed' ? end.message : 'unknown'}`,
   }[status]
-  // The user stopped it on purpose; otherwise what waited for them is asked again.
-  const waited = status === 'stopped' ? '' : unanswered(events)
+  // The user stopped it on purpose; otherwise what waited for them is asked again. What a paused turn waited for is
+  // kept, and said by `keptThen`.
+  const waited = status === 'stopped' || status === 'paused' ? '' : unanswered(events)
   return note(`${whose} last turn was cut off ${why}.${unknown}${waited}`)
+}
+
+/** The questions of Vecdo itself, which it asks again when it comes to them: never kept for a task that is paused. */
+export const isOwnQuestion = (title: string) => title.startsWith(CHECKS_STILL_FAIL)
+
+/**
+ * What a task that goes on after a pause is told of what it waited for then: the questions that the user has answered
+ * now, and the steps that waited for a permission, which did not happen and are done again, so that the user is asked.
+ */
+export function keptThen(answered: { title: string; answer: string }[], again: string[]): string {
+  const cut = (text: string) => text.slice(0, 2_000)
+  const answers = answered.map(
+    ({ title, answer }) => `\n- You asked: ${cut(title)}\n  The user answered: ${cut(answer)}`,
+  )
+  const steps = again.map((title) => `\n- ${title.slice(0, 500)}`)
+  return (
+    (answers.length > 0
+      ? note(
+          `When the task was paused you waited for the user to answer. The user has answered now, so do not ask this again, and go on with the answer:${answers.join('')}`,
+        )
+      : '') +
+    (steps.length > 0
+      ? note(
+          `When the task was paused you waited for the user to answer this, which nobody did, so that step did not happen. When it is still needed, do that step again now, so that the user is asked again here, and go on from there after the answer:${steps.join('')}`,
+        )
+      : '')
+  )
 }
 
 /**
@@ -904,9 +935,10 @@ export function andList(parts: string[]): string {
   return `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
 }
 
+const CHECKS_STILL_FAIL = 'The checks still fail after '
 /** The question to the user after the agent has tried several times. */
 export const checksStillFail = (tries: number, names: string) =>
-  `The checks still fail after ${tries} tries to fix them: ${names}. What now?`
+  `${CHECKS_STILL_FAIL}${tries} tries to fix them: ${names}. What now?`
 export const CHECKS_AGAIN = 'Try again'
 export const CHECKS_STOP = 'Stop and leave it as it is'
 
@@ -1186,6 +1218,32 @@ export const REVIEW_GO_ON =
 /** For a turn that goes on by itself. */
 export const goOn = (why: string, events: TurnEvent[]) =>
   `You were cut off because ${why}. Go on exactly where you stopped.${unknownResults(events)}`
+
+/**
+ * In front of the message of a turn that is sent once more, to an agent that was cut off before it did anything: its
+ * CLI may have kept the message already, so it is told that this is the same one, and it does nothing twice.
+ */
+export const sameAgain = (why: string) =>
+  note(
+    `You were cut off because ${why}, before you answered. What follows is the same message once more, not a new one. When this conversation has it already, go on with it and do nothing twice.`,
+  )
+
+/** Why an agent was cut off, in the words it is told when Vecdo tries again by itself. */
+export function cutOffBy(reason: FailureReason): string {
+  if (reason === 'network') return 'the connection to the provider was lost'
+  if (reason === 'overloaded') return 'the provider had an error of its own, like being overloaded'
+  if (reason === 'rate') return 'the provider allowed no more requests for a moment'
+  if (reason === 'crashed') return 'your program ended unexpectedly'
+  return 'an error stopped you'
+}
+
+/** What the chat says when Vecdo stopped trying a turn again. */
+export const gaveUp = (tries: number, message: string) =>
+  `Tried again ${tries === 1 ? 'once' : `${tries} times`} and it still fails, so Vecdo stopped trying. The last error: ${message}`
+
+/** The same when the agent got somewhere between the errors, which came back all the same, as often as a turn is tried. */
+export const gaveUpInAll = (tries: number, message: string) =>
+  `Tried again ${tries} times in this turn. The agent got a little further in between, but the error keeps coming back, so Vecdo stopped trying. The last error: ${message}`
 
 /** For the agent that the user chose to go on with a turn that another kind of agent began, whose conversation it lacks. */
 export const takenOver = (asked: string, done: string, events: TurnEvent[]) =>
