@@ -16,7 +16,29 @@ export interface Call {
   appends?: string[]
   /** Its heredoc has a word without quotes after <<, so that $ and ` in it run when the line runs. */
   expands?: boolean
+  /**
+   * Its words with $ or ` in sh: true for one whose $ and ` are text wherever it is, as they came from single quotes or
+   * after a \, like 'export PATH=$HOME/bin:$PATH', and false for one that the shell expands somewhere. $HOME and
+   * ${HOME} in double quotes count as text too, like "$HOME/.local/bin": the home folder either way, unless the line sets
+   * HOME, which the policy looks at.
+   */
+  literal?: Map<string, boolean>
+  /**
+   * The calls of the group ( … ) or { …; } that it ends or follows, whose output its > and >> get, like the echo calls
+   * of ( echo; echo 'export PATH=…' ) >> ~/.zshrc; only on such a call.
+   */
+  group?: Call[]
+  /** The calls of the group whose output a pipe gives it, like (crontab -l; echo '…') | crontab -. */
+  fromGroup?: Call[]
+  /**
+   * Its output goes elsewhere than where the line takes it: into a file with > or >>, or into another stream, like >&2
+   * or >&-; not with 2> alone, like crontab -l 2>/dev/null.
+   */
+  redirected?: boolean
 }
+
+/** $HOME and ${HOME}, see `Call.literal`. */
+export const HOME_WORD = /\$(?:HOME(?!\w)|\{HOME\})/g
 
 /**
  * The language of a command line: sh, which agents write on macOS and Linux and in Git Bash, or on Windows PowerShell,
@@ -78,6 +100,8 @@ function readSh(text: string): Call[] {
   const groups: { kind: '(' | '{' | 'k'; pipe: { producer?: Call } | null; start: number }[] = []
   /** The group that the call ends, by its }, fi, done or esac: what goes into it with <, <<< or << goes to each call. */
   let closing: { start: number } | undefined
+  /** The group ( … ) or { …; } that the call ends or follows: what it writes with > or >>, or into a pipe, see `group`. */
+  let writing: { start: number } | undefined
   /** The calls of those groups with the call that ends them, which has their input. */
   const feeds: { from: Call; to: Call[] }[] = []
   /** The pipe of the group that a new call is in, unless a pipe of its own goes into it. */
@@ -101,7 +125,7 @@ function readSh(text: string): Call[] {
         // The calls of coproc { …; } or coproc NAME { …; } read what the line writes to the coproc later, like
         // >&"${COPROC[1]}" or print -p, which Vecdo does not follow: as from a pipe that Vecdo cannot read.
         if (word === '{' && redirect === null && atCoproc()) groups.push({ kind: '{', pipe: {}, start: calls.length })
-        if (first && word === '}' && groups.at(-1)?.kind === '{') closing = groups.pop()
+        if (first && word === '}' && groups.at(-1)?.kind === '{') writing = closing = groups.pop()
         if (first && /^(if|while|until|for|case|select)$/.test(word))
           groups.push({ kind: 'k', pipe: pipeOf(), start: calls.length })
         if (first && /^(fi|done|esac)$/.test(word) && groups.at(-1)?.kind === 'k') closing = groups.pop()
@@ -111,10 +135,15 @@ function readSh(text: string): Call[] {
       if (redirect === 'in') call.inputs = [...(call.inputs ?? []), word]
       if (redirect === 'out') call.outputs = [...(call.outputs ?? []), word]
       if (redirect === 'out' && appending) call.appends = [...(call.appends ?? []), word]
+      if (/[$`]/.test(word)) {
+        call.literal ??= new Map()
+        call.literal.set(word, !expanding && call.literal.get(word) !== false)
+      }
       redirect = null
       appending = false
     }
     word = null
+    expanding = false
   }
   /** The words of the call so far are coproc, or coproc NAME, before what it runs. */
   const atCoproc = () => call.words[0] === 'coproc' && files[0] !== true && call.words.length <= 2
@@ -135,16 +164,26 @@ function readSh(text: string): Call[] {
       (ended.inputs?.length ?? 0) > 0 || ended.stdin !== '' || heredocs.some((heredoc) => heredoc.call === ended)
     if (closing && fed) feeds.push({ from: ended, to: calls.slice(closing.start) })
     closing = undefined
+    // The calls of the group that it ends or follows, whose output goes where its > or >> or its pipe takes it, like
+    // ( echo; echo '…' ) >> ~/.zshrc, as the re-check of #267 found such lines asked as if their text were unknown.
+    const group = writing ? calls.slice(writing.start) : undefined
+    writing = undefined
+    if (group && (ended.outputs?.length ?? 0) > 0) ended.group = group
     // The } that ends a group is no program.
     if (call.words.length && !(call.words.length === 1 && call.words[0] === '}')) calls.push(call)
     call = { words: [], stdin: '' }
     if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
     else if (ended.words.length === 0 && ended.piped) call = carried(ended)
     else inherit()
+    // Not when the group's own output goes elsewhere, like (crontab -l) > /dev/null | crontab -, which gives it nothing.
+    if (piped && group && !ended.redirected) call.fromGroup = group
   }
   /** The text added last came from quotes or after a \, where the name of a variable before it ends. */
   let quoted = false
+  /** The word so far has a $ or ` that the shell expands, see `Call.literal`. */
+  let expanding = false
   const add = (more: string, fromQuotes = false) => {
+    if (!fromQuotes && /[$`]/.test(more)) expanding = true
     // The name of a variable ends where quotes or a \ start or end, like f of "$f"test, $f'test' or $f\x, which the shell
     // reads as ${f}test, as the review of c8796fd found scripts/"$f"test.sh read as $ftest, one never tried as empty.
     if (word !== null && (fromQuotes || quoted) && /^\w/.test(more)) word = word.replace(/\$([A-Za-z_]\w*)$/, '$${$1}')
@@ -164,7 +203,9 @@ function readSh(text: string): Call[] {
       // $'…' of bash and zsh, with escapes like \x74 for t: what Vecdo cannot read so is like the output of $(…). Not
       // after a $, like $$'…', the number of the shell before '…'.
       const end = endOfAnsiQuotes(text, i + 1)
-      add(ansiText(text.slice(i + 2, end)) ?? '$()', true)
+      const ansi = ansiText(text.slice(i + 2, end))
+      if (ansi === null) expanding = true
+      add(ansi ?? '$()', true)
       i = end
     } else if (c === '$' && next === '"' && !afterDollar()) {
       // $"…" of bash, text in the language of the user, is that of the quotes after it.
@@ -175,6 +216,7 @@ function readSh(text: string): Call[] {
     } else if (c === '"') {
       const end = endOfDoubleQuotes(text, i)
       const inside = text.slice(i + 1, end)
+      if (/[$`]/.test(inside.replace(/\\./g, '').replace(HOME_WORD, ''))) expanding = true
       for (const inner of substitutionsIn(inside)) calls.push(...callsInSh(inner))
       add(inside.replace(/\\(["\\$`])/g, '$1'), true)
       i = end
@@ -219,11 +261,17 @@ function readSh(text: string): Call[] {
       }
       heredocs = []
     } else if (c === '>' || c === '<') {
-      if (word !== null && /^\d+$/.test(word)) word = null
+      // The number of the stream, like 2 of 2>/dev/null, see `redirected`.
+      const stream = word !== null && /^\d+$/.test(word) ? word : ''
+      if (stream !== '') word = null
       endWord()
       const duplicate = /^>?&[\d-]*/.exec(text.slice(i + 1))?.[0] // like 2>&1, which names no file
-      if (duplicate && duplicate.replace(/^>/, '').length > 1) i += duplicate.length
-      else {
+      const output = c === '>' && (stream === '' || stream === '1')
+      if (duplicate && duplicate.replace(/^>/, '').length > 1) {
+        if (output && !/^>?&1$/.test(duplicate)) call.redirected = true
+        i += duplicate.length
+      } else {
+        if (output) call.redirected = true
         redirect = c === '<' ? 'in' : 'out'
         appending = c === '>' && next === '>'
         if (c === '>') {
@@ -254,10 +302,13 @@ function readSh(text: string): Call[] {
       inherit()
     } else if (c === ')') {
       endCall()
-      if (groups.at(-1)?.kind === '(') groups.pop()
+      const group = groups.at(-1)?.kind === '(' ? groups.pop() : undefined
       // The call after the group gets no pipe of it.
       call = { words: [], stdin: '' }
       inherit()
+      // What goes into it after its end, like (sh) < push.sh or (sh) <<EOF, goes to each of its calls, like into { …; }.
+      // Not the empty () of a function, like f() { …; }, which is no group, as the re-check of #267 found.
+      if (group && group.start < calls.length) writing = closing = group
     } else if (';&'.includes(c)) {
       endCall()
     } else if (/\s/.test(c)) {
