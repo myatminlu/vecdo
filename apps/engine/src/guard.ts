@@ -657,6 +657,16 @@ function gitElsewhere(looked: string[]): string {
 }
 
 /**
+ * The rules of a macOS profile that keep everything in the guard from getting an app started or steered outside it. A
+ * program in the guard makes a folder that is an app, with a script in it, and has it opened, like with `open`:
+ * LaunchServices starts it, not the program, so it ran outside the guard, as the user, and read what the guard closes,
+ * like the key of the engine (measured on 2026-12-19 with a fake file in this guard). And with an Apple event, like
+ * from AppleScript, it tells an app that runs outside the guard what to do, like Terminal to run a line or Finder to
+ * copy a file. So opening a file, an address or an app in the user's apps is outside the guard too, as is steering one.
+ */
+const NO_OTHER_APPS = ['(deny lsopen)', '(deny appleevent-send)']
+
+/**
  * macOS: new files may be created anywhere but in a git folder (`gitElsewhere`), but existing files outside the list
  * cannot be changed, replaced or deleted. The settings and hooks of git and the places that start programs stay closed,
  * also in the open folders, and so do the container engines, through which a container could change every file, and
@@ -683,6 +693,7 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
   const profile = [
     '(version 1)',
     '(allow default)',
+    ...NO_OTHER_APPS,
     '(deny file-write-data file-write-unlink (subpath "/"))',
     gitElsewhere(looked),
     // The operations have to be named again. "file-write*" would not win against the lines above.
