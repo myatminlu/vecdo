@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
@@ -9,8 +10,9 @@ import { bytesInWords, measure } from './trash.ts'
 
 // What `git worktree remove` of an agent loses, as Vecdo finds it itself before it asks, as the owner decided on
 // 2026-12-10 (a temporary worktree of a pull request was asked as if it changed the history of git, while it lost
-// nothing): a clean worktree whose commit stays on a branch goes without a question, and the chat tells it; otherwise
-// the question says exactly what would be lost.
+// nothing): a worktree in a temporary folder or in the task's own folder that loses nothing, no file that is not
+// committed, none that git ignores, and no commit, goes without a question, and the chat tells it. Otherwise, and always
+// in a chat of This computer, the question says exactly what would be lost, as the review of #252 asked.
 
 const exec = promisify(execFile)
 
@@ -24,13 +26,28 @@ interface Listed {
   branch: string | null
 }
 
+/** Where a worktree is removed: what is always asked about, the task's own folders, and whether it is This computer. */
+export interface Removing {
+  /** The folders that are always asked about, those of the tasks of Vecdo and of its projects. */
+  kept: readonly string[]
+  /** The folders of the task, in which a worktree that the agent made may go without a question. */
+  own: readonly string[]
+  /** A chat of This computer, where whatever deletes is asked every time. */
+  computer: boolean
+  /** Whether a folder is a temporary one, like /tmp. */
+  temporary?: (path: string) => boolean
+}
+
 /**
- * The concern of a `git worktree remove`, as Vecdo finds the worktree: told, without a question, when nothing is lost,
- * asked with exact words when something is, or when Vecdo cannot tell, and `null` when git keeps the worktree itself,
- * like one with changes that are not committed, which git deletes only with --force. `kept`: the folders that are always
- * asked, those of the tasks of Vecdo and of its projects.
+ * The concern of a `git worktree remove`, as Vecdo finds the worktree: told, without a question, when it is a temporary
+ * one or one in the task's own folder that loses nothing, asked with exact words otherwise, or when Vecdo cannot tell,
+ * and `null` when git keeps the worktree itself, like one with changes that are not committed, which git deletes only
+ * with --force.
  */
-export async function worktreeRemoval(concern: Concern, kept: readonly string[]): Promise<Concern | null> {
+export async function worktreeRemoval(
+  concern: Concern,
+  { kept, own, computer, temporary = isTemporary }: Removing,
+): Promise<Concern | null> {
   const removal = concern.worktree
   if (!removal) return concern
   const asked = (consequence: string): Concern => ({ ...concern, consequence })
@@ -54,23 +71,45 @@ export async function worktreeRemoval(concern: Concern, kept: readonly string[])
   const [size] = await measure([found.path]).catch(() => [{ bytes: null }])
   const folder = `${shown}${size?.bytes == null ? '' : ` (${bytesInWords(size.bytes)})`}`
   const lost = [
-    ...(removal.force && facts.changed > 0 ? [`${count(facts.changed, 'file')} not committed would be lost.`] : []),
+    // Without --force git keeps a worktree with changes or submodules itself.
+    ...(removal.force && facts.changed > 0
+      ? [`${count(facts.changed, 'file')} not committed would be lost: ${names(facts.files)}.`]
+      : []),
+    ...(facts.ignored.length > 0 ? [`What git ignores in it would be lost: ${names(facts.ignored)}.`] : []),
     ...(removal.force && facts.submodules ? ['What is not committed in its submodules would be lost.'] : []),
     ...(facts.lost > 0 ? [`${count(facts.lost, 'commit')} on no branch would be lost.`] : []),
   ]
-  if (lost.length === 0 && !always) {
-    const where = facts.branch ? `stays on the branch ${facts.branch}` : `is on ${facts.ref}`
+  const where = facts.branch ? `stays on the branch ${facts.branch}` : `is on ${facts.ref}`
+  const mine = temporary(real(found.path)) || own.some((folder) => isInside(real(folder), real(found.path)))
+  if (lost.length === 0 && !always && !computer && mine) {
     return {
       ...concern,
-      told: `Deleted the worktree ${folder} without asking: nothing in it was left to commit, and its commit ${facts.commit} ${where}. Only files that git ignores went with it.`,
+      told: `Deletes the worktree ${folder} without asking: it holds no file that is not committed and none that git ignores, and its commit ${facts.commit} ${where}.`,
     }
   }
   const whose = always ? ' It is a folder of a task or a project of Vecdo.' : ''
-  return asked(`Deletes the folder ${folder}.${lost.length > 0 ? ` ${lost.join(' ')}` : ''}${whose}`)
+  const nothing =
+    lost.length === 0 && facts.changed === 0
+      ? ` It holds no file that is not committed and none that git ignores, and its commit ${facts.commit} ${where}.`
+      : ''
+  return asked(`Deletes the folder ${folder}.${lost.length > 0 ? ` ${lost.join(' ')}` : ''}${nothing}${whose}`)
+}
+
+/** Whether a folder is in a temporary folder of the computer, like /tmp, with the case of Windows. */
+function isTemporary(path: string): boolean {
+  return [tmpdir(), '/tmp', '/private/tmp', '/var/folders', '/private/var/folders'].some((folder) =>
+    [folder, real(folder)].some((parent) => isInside(parent, path)),
+  )
 }
 
 function count(n: number, what: string): string {
   return `${n} ${what}${n === 1 ? '' : 's'}`
+}
+
+/** The first names of a list, and how many more there are. */
+function names(list: readonly string[]): string {
+  const first = list.slice(0, 5).join(', ')
+  return list.length > 5 ? `${first} and ${list.length - 5} more` : first
 }
 
 function real(path: string): string {
@@ -133,13 +172,16 @@ function find(listed: Listed[], target: string, folder: string): Listed | undefi
 }
 
 /**
- * What is in a worktree that its removal could lose: files that are not committed, ignored ones aside; submodules; and
- * the commits of a detached HEAD that no branch, tag or branch of a remote has. Read with filters off: the settings of a
- * repository that an agent made could name a program for them, which `git status` would run outside the guard.
+ * What is in a worktree that its removal could lose: files that are not committed, those that git ignores, by their
+ * folders, submodules, and the commits of a detached HEAD that no branch, tag or branch of a remote has. Read with filters
+ * off: the settings of a repository that an agent made could name a program for them, which `git status` would run
+ * outside the guard.
  */
 async function factsOf(worktree: Listed): Promise<
   | {
       changed: number
+      files: string[]
+      ignored: string[]
       submodules: boolean
       branch: string | null
       commit: string
@@ -165,9 +207,21 @@ async function factsOf(worktree: Listed): Promise<
     ...['--ignore-submodules=all', '--no-renames'],
   ])
   if (status === undefined) return undefined
-  const changed = status.split('\0').filter((entry) => entry !== '').length
+  const files = status
+    .split('\0')
+    .filter((entry) => entry !== '')
+    .map((entry) => entry.slice(3))
+  const changed = files.length
+  // What git ignores, a whole folder by its name, like node_modules/.
+  const others = await git(path, [
+    ...off,
+    ...['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory', '--no-empty-directory'],
+  ])
+  if (others === undefined) return undefined
+  const ignored = others.split('\0').filter((entry) => entry !== '')
   const commit = head.slice(0, 7)
-  if (branch) return { changed, submodules: existsSync(join(path, '.gitmodules')), branch, commit, ref: null, lost: 0 }
+  const submodules = existsSync(join(path, '.gitmodules'))
+  if (branch) return { changed, files, ignored, submodules, branch, commit, ref: null, lost: 0 }
   const lost = await git(path, ['rev-list', '--count', head, '--not', '--branches', '--tags', '--remotes'])
   if (lost === undefined || !/^\d+\s*$/.test(lost)) return undefined
   const refs =
@@ -186,5 +240,5 @@ async function factsOf(worktree: Listed): Promise<
   if (refs === undefined) return undefined
   const ref = refs.trim() || null
   if (Number(lost) === 0 && !ref) return undefined
-  return { changed, submodules: existsSync(join(path, '.gitmodules')), branch: null, commit, ref, lost: Number(lost) }
+  return { changed, files, ignored, submodules, branch: null, commit, ref, lost: Number(lost) }
 }

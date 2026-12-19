@@ -286,14 +286,18 @@ export class Decisions {
     const began = this.#store.getChat(turn.chatId).createdAt
     const concerns = sinceChat(began, () => concernsOf(command, workspace, folder, 0, outside, shell))
     if (!concerns.some((concern) => concern.worktree)) return bySeverity(concerns)
-    // The folders of tasks and projects are always asked about, also when they would lose nothing.
+    // The folders of tasks and projects are always asked about, also when they would lose nothing, and so is every
+    // worktree in a chat of This computer, where whatever deletes is asked every time.
+    const own = typeof workspace === 'string' ? [workspace] : workspace
     const kept = [
-      ...(typeof workspace === 'string' ? [workspace] : workspace),
+      ...own,
       ...this.#store.workspacePaths(),
       ...this.#store.listWorkspaces().flatMap(({ repositories }) => repositories.map(({ path }) => path)),
       ...this.#store.listProjects().flatMap(({ path, repositories }) => [path, ...repositories]),
     ]
-    const found = await Promise.all(concerns.map((concern) => worktreeRemoval(concern, kept)))
+    const found = await Promise.all(
+      concerns.map((concern) => worktreeRemoval(concern, { kept, own, computer: computer === true })),
+    )
     return bySeverity(found.filter((concern) => concern !== null))
   }
 

@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { type Decision, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { concernOf } from '../src/policy.ts'
+import { worktreeRemoval } from '../src/worktree-removal.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
 
 // The owner's case of 2026-12-10: a chat made a detached worktree in /tmp to check a pull request, and removing it was
@@ -13,6 +14,9 @@ import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryF
 
 /** The size of a folder, which Vecdo measures with du, which Windows does not have. */
 const SIZE = process.platform === 'win32' ? '' : ' \\(\\d+(\\.\\d)? KB\\)'
+
+/** A path in a pattern, whose \ on Windows is no escape, as the review of #252 found. */
+const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 const git = (folder: string, ...args: string[]) =>
   execFileSync('git', ['-C', folder, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim()
@@ -28,34 +32,44 @@ async function setup() {
   const client = await connect(engine)
   const accountId = await addAccount(client, 'echo')
   const { chat, project, workspace } = await newChat(client)
-  const events = await collect(client, chat.id)
-  let turns = 0
-  /** Runs a command line as the agent's; answers a question with `answer`, and tells what was asked and told. */
-  const run = async (command: string, answer?: string) => {
-    const from = events.length
-    await client.request('turn.start', {
-      id: crypto.randomUUID(),
-      chatId: chat.id,
-      accountId,
-      model: 'echo',
-      text: `run ${command}`,
-    })
-    let asked: Decision | null = null
-    if (answer) {
-      asked = await vi.waitFor(
-        async () => {
-          const [waiting] = await client.request('decision.list', { status: 'waiting' })
-          if (!waiting) throw new Error('Nothing asked yet')
-          return waiting
-        },
-        { timeout: 20_000, interval: 20 },
-      )
-      await client.request('decision.answer', { id: asked.id, answer })
+  /** Runs command lines as the agent of a chat; answers a question with `answer`, and tells what was asked and told. */
+  const runner = async (chatId: string) => {
+    const events = await collect(client, chatId)
+    let turns = 0
+    return async (command: string, answer?: string) => {
+      const from = events.length
+      await client.request('turn.start', {
+        id: crypto.randomUUID(),
+        chatId,
+        accountId,
+        model: 'echo',
+        text: `run ${command}`,
+      })
+      let asked: Decision | null = null
+      if (answer) {
+        asked = await vi.waitFor(
+          async () => {
+            const [waiting] = await client.request('decision.list', { status: 'waiting' })
+            if (!waiting) throw new Error('Nothing asked yet')
+            return waiting
+          },
+          { timeout: 20_000, interval: 20 },
+        )
+        await client.request('decision.answer', { id: asked.id, answer })
+      }
+      await ended(events, ++turns)
+      const notices = events.slice(from).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+      const all = await client.request('decision.list', {})
+      return { asked, notices, decisions: all.length }
     }
-    await ended(events, ++turns)
-    const notices = events.slice(from).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
-    const all = await client.request('decision.list', {})
-    return { asked, notices, decisions: all.length }
+  }
+  const run = await runner(chat.id)
+  /** A chat of This computer, where whatever deletes is asked every time. */
+  const computer = async () => {
+    const place = await client.request('project.computer', { id: crypto.randomUUID() })
+    const room = await client.request('workspace.create', { id: crypto.randomUUID(), projectId: place.id, name: 'Mac' })
+    const talk = await client.request('chat.create', { id: crypto.randomUUID(), workspaceId: room.id, title: 'Mac' })
+    return runner(talk.id)
   }
   // A worktree of the task's repository in a folder of its own, like /tmp/nanlu-pr9, on the commit of the task.
   const parent = temporaryFolder()
@@ -64,18 +78,12 @@ async function setup() {
     git(workspace.path, 'worktree', 'add', ...options, path, 'HEAD')
     return path
   }
-  return { run, worktree, parent, task: workspace.path, project: project.path }
+  return { run, computer, worktree, parent, task: workspace.path, project: project.path }
 }
 
-test('a clean worktree whose commit stays on a branch is removed without a question, and the chat says why', async () => {
+test('a clean temporary worktree that loses nothing is removed without a question, and the chat says why', async () => {
   const { run, worktree, task } = await setup()
   const pr9 = worktree('nanlu-pr9', '--detach')
-  // Files that git ignores, like node_modules, go with it.
-  const common = git(pr9, 'rev-parse', '--path-format=absolute', '--git-common-dir')
-  mkdirSync(join(common, 'info'), { recursive: true })
-  writeFileSync(join(common, 'info', 'exclude'), 'node_modules/\n')
-  mkdirSync(join(pr9, 'node_modules'))
-  writeFileSync(join(pr9, 'node_modules', 'big.js'), 'x'.repeat(200_000))
   const commit = git(pr9, 'rev-parse', '--short=7', 'HEAD')
   const removed = await run(`git worktree remove --force '${pr9}' && git worktree prune && git worktree list`)
   expect(removed.asked).toBeNull()
@@ -83,14 +91,67 @@ test('a clean worktree whose commit stays on a branch is removed without a quest
   expect(removed.notices).toHaveLength(1)
   expect(removed.notices[0]).toMatch(
     new RegExp(
-      `^Deleted the worktree ${pr9}${SIZE} without asking: nothing in it was left to commit, and its commit ${commit} is on (main|vecdo/\\S+)\\. Only files that git ignores went with it\\.$`,
+      `^Deletes the worktree ${literal(pr9)}${SIZE} without asking: it holds no file that is not committed and none that git ignores, and its commit ${commit} is on (main|vecdo/\\S+)\\.$`,
     ),
   )
   // Also by its name, as git finds it, and with a branch of its own, which stays.
   worktree('named', '-b', 'check-named')
   const byName = await run(`cd '${task}' && git worktree remove named`)
   expect(byName.asked).toBeNull()
-  expect(byName.notices[0]).toMatch(/^Deleted the worktree .*named .* stays on the branch check-named\./)
+  expect(byName.notices[0]).toMatch(/^Deletes the worktree .*named .* stays on the branch check-named\.$/)
+})
+
+test('what git ignores in a worktree, like .env or node_modules, is lost with it, so it is asked', async () => {
+  const { run, worktree } = await setup()
+  const pr9 = worktree('nanlu-pr9', '--detach')
+  const common = git(pr9, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+  mkdirSync(join(common, 'info'), { recursive: true })
+  writeFileSync(join(common, 'info', 'exclude'), 'node_modules/\n.env\n')
+  mkdirSync(join(pr9, 'node_modules'))
+  writeFileSync(join(pr9, 'node_modules', 'big.js'), 'x'.repeat(200_000))
+  writeFileSync(join(pr9, '.env'), 'APP_KEY=x\n')
+  const removed = await run(`git worktree remove --force '${pr9}'`, PERMISSION.no)
+  expect(removed.asked).toMatchObject({ category: 'data', title: 'Delete a worktree?' })
+  expect(removed.asked?.consequence).toMatch(
+    new RegExp(
+      `^Deletes the folder ${literal(pr9)}${SIZE}\\. What git ignores in it would be lost: \\.env, node_modules/\\.$`,
+    ),
+  )
+  expect(existsSync(pr9)).toBe(true)
+})
+
+test('in a chat of This computer, removing a worktree is asked every time, with what it loses', async () => {
+  const { computer, worktree, task } = await setup()
+  const run = await computer()
+  const pr9 = worktree('nanlu-pr9', '--detach')
+  const commit = git(pr9, 'rev-parse', '--short=7', 'HEAD')
+  const removed = await run(`git -C '${task}' worktree remove '${pr9}'`, PERMISSION.no)
+  expect(removed.asked).toMatchObject({ category: 'data', title: 'Delete a worktree?' })
+  expect(removed.asked?.consequence).toMatch(
+    new RegExp(
+      `^Deletes the folder ${literal(pr9)}${SIZE}\\. It holds no file that is not committed and none that git ignores, and its commit ${commit} is on \\S+\\.$`,
+    ),
+  )
+  expect(removed.notices).toEqual([])
+  expect(existsSync(pr9)).toBe(true)
+})
+
+test('a clean worktree that is neither temporary nor in the task folder is asked: it may be the user’s', async () => {
+  const repository = temporaryFolder()
+  git(repository, 'init', '-q', '--initial-branch=main')
+  git(repository, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--allow-empty', '-qm', 'One')
+  const elsewhere = join(temporaryFolder(), 'checkout')
+  git(repository, 'worktree', 'add', '-q', '--detach', elsewhere)
+  const concern = concernOf(`git worktree remove '${elsewhere}'`, repository)
+  if (!concern) throw new Error('Not a concern')
+  const user = { kept: [], own: [repository], computer: false, temporary: () => false }
+  expect(await worktreeRemoval(concern, user)).toMatchObject({
+    consequence: expect.stringMatching(/^Deletes the folder .*checkout.*\. It holds no file that is not committed/),
+  })
+  expect((await worktreeRemoval(concern, user))?.told).toBeUndefined()
+  // In the task's own folder, one that the agent made goes.
+  const inTask = { ...user, own: [repository, dirname(elsewhere)] }
+  expect((await worktreeRemoval(concern, inTask))?.told).toMatch(/^Deletes the worktree .*checkout.* without asking/)
 })
 
 test('a worktree that would lose something is asked, with exactly what', async () => {
@@ -105,7 +166,9 @@ test('a worktree that would lose something is asked, with exactly what', async (
   const forced = await run(`git worktree remove -f '${dirty}'`, PERMISSION.no)
   expect(forced.asked).toMatchObject({ category: 'data', title: 'Delete a worktree?' })
   expect(forced.asked?.consequence).toMatch(
-    new RegExp(`^Deletes the folder ${dirty}${SIZE}\\. 2 files not committed would be lost\\.$`),
+    new RegExp(
+      `^Deletes the folder ${literal(dirty)}${SIZE}\\. 2 files not committed would be lost: README\\.md, notes\\.txt\\.$`,
+    ),
   )
   // A commit that no branch has, on a detached HEAD.
   const ahead = worktree('ahead', '--detach')
@@ -117,7 +180,7 @@ test('a worktree that would lose something is asked, with exactly what', async (
   expect(own.asked?.consequence).toMatch(/It is a folder of a task or a project of Vecdo\.$/)
   // By a path relative to the folder of git -C.
   const fromTask = await run(`git -C '${task}' worktree remove -f '${relative(task, dirty)}'`, PERMISSION.no)
-  expect(fromTask.asked?.consequence).toMatch(/\. 2 files not committed would be lost\.$/)
+  expect(fromTask.asked?.consequence).toMatch(/\. 2 files not committed would be lost: README\.md, notes\.txt\.$/)
   // One that Vecdo cannot find is asked without knowing.
   const unknown = await run('git worktree remove --force no-such-worktree', PERMISSION.no)
   expect(unknown.asked?.consequence).toBe(
@@ -145,7 +208,7 @@ test('looking into a worktree runs no program of its repository', async () => {
   writeFileSync(join(wt, 'a.txt'), 'a\n')
   const removed = await run(`cd '${repository}' && git worktree remove --force '${wt}'`)
   expect(existsSync(ran)).toBe(false)
-  expect(removed.notices[0]).toMatch(/^Deleted the worktree .*made-wt .* is on main\./)
+  expect(removed.notices[0]).toMatch(/^Deletes the worktree .*made-wt .* is on main\.$/)
 })
 
 test('the policy names the worktree that remove deletes, and prune is no data', () => {

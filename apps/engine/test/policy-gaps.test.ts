@@ -65,6 +65,22 @@ test.each([
   ['data', 'python manage.py flush --noinput'],
   ['data', 'uv run python manage.py flush'],
   ['data', './manage.py flush --noinput'],
+  // What comes after -- counts also when an option or a word of the runner that Vecdo does not know comes before it, as
+  // the review of #252 found: all of these were asked before.
+  ['deploy', 'aws-vault exec -d 8h prod -- terraform destroy'],
+  ['deploy', 'aws-vault exec --duration 1h prod -- terraform apply'],
+  ['deploy', 'aws-vault exec --region eu-west-1 prod -- terraform apply'],
+  ['deploy', 'aws-vault exec prod --region us-east-1 -- terraform apply'],
+  ['deploy', 'aws-vault exec --mfa-token 123456 prod -- terraform apply'],
+  ['data', 'aws-vault exec prod -d 1h -- rails db:drop'],
+  ['data', 'chamber exec app shared -- rails db:drop'],
+  ['data', 'chamber exec app/prod shared/prod -- npx prisma migrate reset --force'],
+  ['deploy', 'doppler run --mount-format env --mount .env -- terraform apply'],
+  ['deploy', 'doppler run --an-option-of-tomorrow value -- terraform apply'],
+  ['deploy', 'dotenvx run --ignore MISSING_ENV_FILE -- terraform apply'],
+  ['deploy', 'dotenvx run --log-level debug -- terraform apply'],
+  ['deploy', 'infisical run --log-level debug -- terraform apply'],
+  ['deploy', 'aws-vault exec -d 8h prod terraform destroy'],
 ])('asks (%s): %s', (category, command) => {
   expect(asked(concernsOf(command, project())).map((concern) => concern.category)).toContain(category)
 })

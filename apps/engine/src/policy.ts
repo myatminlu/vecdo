@@ -845,18 +845,35 @@ const ENV_RUNNERS: Record<
   op: { verb: 'run', values: ['--env-file', '--account', '--cache', '--config', '--encoding', '--session'] },
   doppler: {
     verb: 'run',
-    values: ['-c', '--config', '-p', '--project', '--token', '--scope', '--name-transformer', '--fallback', '--mount'],
+    values: [
+      ...['-c', '--config', '-p', '--project', '--token', '--scope', '--name-transformer', '--fallback', '--mount'],
+      ...['--mount-format', '--mount-template', '--mount-max-reads'],
+    ],
     line: ['--command'],
     elsewhere: (options) =>
       options.some((option, at) => /^(-c|--config)$/.test(option) && PRODUCTION.test(options[at + 1] ?? '')),
   },
   infisical: {
     verb: 'run',
-    values: ['--env', '--projectId', '--path', '--token', '--domain', '--tags', '--project-config-dir'],
+    values: ['--env', '--projectId', '--path', '--token', '--domain', '--tags', '--project-config-dir', '--log-level'],
     line: ['--command'],
     elsewhere: (options) => options.some((option, at) => option === '--env' && PRODUCTION.test(options[at + 1] ?? '')),
   },
-  dotenvx: { verb: 'run', values: ['-f', '--env-file', '-e', '--env', '-fk', '--env-keys-file', '--convention'] },
+  dotenvx: {
+    verb: 'run',
+    values: [
+      '-f',
+      '--env-file',
+      '-e',
+      '--env',
+      '-fk',
+      '--env-keys-file',
+      '--convention',
+      '--ignore',
+      '-l',
+      '--log-level',
+    ],
+  },
   railway: {
     verb: 'run',
     values: ['-s', '--service', '-e', '--environment', '-p', '--project'],
@@ -867,40 +884,51 @@ const ENV_RUNNERS: Record<
     values: ['-a', '--app', '-r', '--remote', '-s', '--size', '-e', '--env', '--type'],
     elsewhere: () => true,
   },
-  'aws-vault': { verb: 'exec', skip: 1 },
+  'aws-vault': { verb: 'exec', skip: 1, values: ['-d', '--duration', '--region', '-t', '--mfa-token', '--prompt'] },
   direnv: { verb: 'exec', skip: 1 },
   chamber: { verb: 'exec', skip: 1 },
 }
 
 /**
- * The command that a program runs with variables from elsewhere, like prisma in dotenv -e .env.production -- prisma …,
+ * The commands that a program runs with variables from elsewhere, like prisma in dotenv -e .env.production -- prisma …,
  * or op run -- …, and whether those variables are of a service elsewhere: `null` when it runs none. heroku pg:psql
  * runs psql on the database of Heroku.
  */
-function runnerCommand(program: string, args: string[]): { words: string[]; elsewhere: boolean } | null {
+function runnerCommand(program: string, args: string[]): { commands: string[][]; elsewhere: boolean } | null {
   if (program === 'heroku' && args[0] === 'pg:psql') {
     const at = args.findIndex((arg) => /^(-c|--command)(=|$)/.test(arg))
     const statements = at < 0 ? undefined : (args[at]?.split(/=(.*)/s)[1] ?? args[at + 1])
-    return statements ? { words: ['psql', '-c', statements], elsewhere: true } : null
+    return statements ? { commands: [['psql', '-c', statements]], elsewhere: true } : null
   }
   const runner = ENV_RUNNERS[program]
   if (!runner || (runner.verb !== undefined && args[0] !== runner.verb)) return null
+  const first = runner.verb === undefined ? 0 : 1
   const options: string[] = []
-  const done = (words: string[]) => ({ words, elsewhere: runner.elsewhere?.(options) ?? false })
-  let skip = runner.skip ?? 0
-  for (let i = runner.verb === undefined ? 0 : 1; i < args.length; i++) {
-    const arg = args[i] ?? ''
-    if (arg === '--') return done(args.slice(i + 1))
-    if (arg.startsWith('-') && arg !== '-') {
-      const [name = '', inline] = arg.split(/=(.*)/s)
-      const takes = runner.values?.includes(name) || runner.line?.includes(name)
-      const value = inline ?? (takes ? args[++i] : undefined) ?? ''
-      options.push(name, value)
-      if (runner.line?.includes(name) && value) return done(['sh', '-c', value])
-    } else if (skip > 0) skip--
-    else return done(args.slice(i))
+  const read = (): string[] => {
+    let skip = runner.skip ?? 0
+    for (let i = first; i < args.length; i++) {
+      const arg = args[i] ?? ''
+      if (arg === '--') return args.slice(i + 1)
+      if (arg.startsWith('-') && arg !== '-') {
+        const [name = '', inline] = arg.split(/=(.*)/s)
+        const takes = runner.values?.includes(name) || runner.line?.includes(name)
+        const value = inline ?? (takes ? args[++i] : undefined) ?? ''
+        options.push(name, value)
+        if (runner.line?.includes(name) && value) return ['sh', '-c', value]
+      } else if (skip > 0) skip--
+      else return args.slice(i)
+    }
+    return []
   }
-  return done([])
+  // And what comes after --, as the runner itself takes it, also when an option or a word of its own that Vecdo does not
+  // know ended the reading before, like aws-vault exec -d 8h prod -- … or chamber exec app shared -- …, as the review of
+  // #252 found.
+  const dashes = args.indexOf('--', first)
+  const own = dashes < 0 ? [] : args.slice(first, dashes)
+  const commands = [read(), dashes < 0 ? [] : args.slice(dashes + 1)].filter(
+    (words, n, all) => words.length > 0 && (n === 0 || words.join('\0') !== all[0]?.join('\0')),
+  )
+  return { commands, elsewhere: runner.elsewhere?.(options) === true || runner.elsewhere?.(own) === true }
 }
 
 /**
@@ -1082,8 +1110,15 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
       rule: concern.rule ?? [program, ...args].join(' '),
     }))
     const doubt = inner.elsewhere ? 'elsewhere' : true
-    const ran = inner.words.length > 0 ? wordsShown(inner.words) : ''
-    return [...own, ...(ran ? concernsOf(ran, at.workspace, at.folder, depth + 1, at.computer, 'sh', doubt) : [])]
+    // Each concern once, which both ways to read the words may find.
+    const seen = new Set<string>()
+    const ran = inner.commands
+      .flatMap((words) => concernsOf(wordsShown(words), at.workspace, at.folder, depth + 1, at.computer, 'sh', doubt))
+      .filter((concern) => {
+        const key = `${concern.category}\0${concern.title}\0${concern.told ?? ''}`
+        return !seen.has(key) && seen.add(key) !== undefined
+      })
+    return [...own, ...ran]
   }
   // A script of the task, named with its folder, like ./deploy.sh, or one without .sh that sh runs, also one that the
   // line writes, like ./x after curl -o x …, as the re-review of ead0d89 found.
