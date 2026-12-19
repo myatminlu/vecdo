@@ -1070,8 +1070,11 @@ notOnWindowsYet(
     )
     expect((await second.backups()).map(({ id }) => id)).toEqual([backup?.id, old?.id])
     expect(await second.gate(decisionId)).toBeNull()
-    expect(git(copy, 'for-each-ref', '--format=%(refname)', 'refs/vecdo/kept/').split('\n').sort()).toEqual(
-      [`refs/vecdo/kept/${backup?.id}/0`, `refs/vecdo/kept/${old?.id}/0`].sort(),
+    // Its commit in the copy goes last of what the engine removes when it starts.
+    await vi.waitFor(() =>
+      expect(git(copy, 'for-each-ref', '--format=%(refname)', 'refs/vecdo/kept/').split('\n').sort()).toEqual(
+        [`refs/vecdo/kept/${backup?.id}/0`, `refs/vecdo/kept/${old?.id}/0`].sort(),
+      ),
     )
     // What was proven before the engine stopped is put back after it started again.
     forgetLost(path)
