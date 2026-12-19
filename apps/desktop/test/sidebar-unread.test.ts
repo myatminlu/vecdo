@@ -385,7 +385,6 @@ test('Shell holds keptUnread using live lastSeq when row menu opened before a ne
     onDecision: () => {},
     onBrowser: () => () => {},
     watch: async () => {},
-    // A chat that nothing shows any more rests after a moment, which a slow run of this file reaches.
     unwatch: async () => {},
     watchEngine: async (fn: (change: Change) => void) => {
       changeListener = fn
