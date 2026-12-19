@@ -185,7 +185,17 @@
   color: var(--status-waiting);
 }
 
+/* A long branch goes under the title, and breaks where it must, instead of leaving the card. */
 .pull {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+}
+
+/* The number stays with its title, which is cut where the card ends. */
+.pullName {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -203,10 +213,12 @@
 
 .pullInto {
   composes: code quiet from "../type.module.css";
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  overflow-wrap: anywhere;
 }
 
 .steps {

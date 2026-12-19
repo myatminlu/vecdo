@@ -1,29 +1,54 @@
 import type { EngineClient } from '@vecdo/client'
 import type { FinishedTask } from '@vecdo/protocol'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import confirm from '../parts/Confirm.module.css'
 import { Button, CheckBox, Toggle } from '../parts/parts.tsx'
 import { formatBytes } from '../settings/storage.ts'
 import type { EngineData } from '../state/engine-state.ts'
 import styles from './CleanUpTasks.module.css'
-import { finishedText, goesForGood, reasonOf, tasksText, workingText } from './clean-up-plan.ts'
+import {
+  cleanUpScope,
+  finishedText,
+  goesForGood,
+  mayBeMerged,
+  reasonOf,
+  sizeText,
+  tasksText,
+  workingText,
+} from './clean-up-plan.ts'
 import { tasksOf } from './plan.ts'
 import { agoText } from './update-plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 type Step =
-  | { at: 'looking' }
   | { at: 'choosing' }
   | { at: 'cleaning'; done: number; of: number; stopping: boolean }
   | { at: 'cleaned'; gone: FinishedTask[]; stayed: { title: string; why: string }[]; back: boolean }
+
+/**
+ * What is known of a task so far. `asking`: only its commits keep it from being finished, and the server of its project
+ * is asked whether they are merged, so it is not known yet where it belongs.
+ */
+interface Looked {
+  task: FinishedTask
+  asking: boolean
+}
+
+/** How many folders are measured at once: measuring keeps the disk busy. */
+const MEASURING = 3
 
 /**
  * Cleaning up finished tasks, as the owner chose on 2026-12-17 (C1): Vecdo looks itself, in git and in the folders, which
  * tasks have nothing that would be missed, and ticks only those. The others are below with what is left in them, and are
  * ticked only by the user. Cleaning up archives: the folders go, which is what takes the space, and the chats, the
  * branches and what was not committed stay, so that all of it can be brought back, also right here.
+ *
+ * The list is there at once, as the owner chose on 2026-12-19 (D1), from the tasks that the app knows, and fills in as
+ * it is found: each project by itself what git says here, then what its server says for the tasks that only it can
+ * settle, and the sizes last. What is settled can be cleaned up without waiting for the rest. A task of which nothing is
+ * known yet can not be ticked: it is never offered as safe before Vecdo has looked.
  */
 export function CleanUpTasks({
   client,
@@ -40,31 +65,93 @@ export function CleanUpTasks({
   onTaskGone: (workspaceId: string) => void
   onClose: () => void
 }) {
-  const [step, setStep] = useState<Step>({ at: 'looking' })
-  const [found, setFound] = useState<{ tasks: FinishedTask[]; working: number }>({ tasks: [], working: 0 })
+  const [step, setStep] = useState<Step>({ at: 'choosing' })
+  /** By task, in the order in which they were found, which is by project. */
+  const [looked, setLooked] = useState<ReadonlyMap<string, Looked>>(new Map())
+  /** The tasks that the app knows and of which the engine has said nothing yet. */
+  const [waiting, setWaiting] = useState<readonly string[]>([])
+  /** What the folders of each take. `null`: it could not be measured. */
+  const [sizes, setSizes] = useState<ReadonlyMap<string, number | null>>(new Map())
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set())
   const [problem, setProblem] = useState<string | null>(null)
   const [restoring, setRestoring] = useState(false)
   const stop = useRef(false)
   const dialog = useRef<HTMLDivElement>(null)
   const cleaning = step.at === 'cleaning' || restoring
+  /** What the app knows now, for a look that begins later, like Look again. */
+  const now = useRef(data)
+  now.current = data
+  /** Each look has a number, so that what an earlier one finds late changes nothing. */
+  const looks = useRef(0)
+  const measuring = useRef(new Set<string>())
 
   const look = useCallback(() => {
-    setStep({ at: 'looking' })
+    const mine = ++looks.current
+    const current = () => looks.current === mine
+    const { projects, workspaces, chats } = now.current
+    const { resting } = cleanUpScope(projects, workspaces, chats, projectId)
+    setStep({ at: 'choosing' })
     setProblem(null)
-    client.request('storage.finished', projectId ? { projectId } : {}).then(
-      (result) => {
-        setFound(result)
-        setChosen(new Set(result.tasks.filter(({ finished }) => finished).map(({ workspaceId }) => workspaceId)))
-        setStep({ at: 'choosing' })
-      },
-      (error: unknown) => {
-        setProblem(messageOf(error))
-        setStep({ at: 'choosing' })
-      },
-    )
+    setLooked(new Map())
+    setSizes(new Map())
+    setChosen(new Set())
+    setWaiting(resting.map(({ id }) => id))
+    measuring.current = new Set()
+    /** What the engine says about some tasks. Those that are finished are ticked, once, when they are settled. */
+    const found = (tasks: FinishedTask[], asking: (task: FinishedTask) => boolean) => {
+      setLooked((before) => {
+        const next = new Map(before)
+        for (const task of tasks) next.set(task.workspaceId, { task, asking: asking(task) })
+        return next
+      })
+      const ticked = tasks.filter((task) => task.finished && !asking(task)).map(({ workspaceId }) => workspaceId)
+      if (ticked.length > 0) setChosen((before) => new Set([...before, ...ticked]))
+    }
+    const heard = (ids: readonly string[]) => setWaiting((before) => before.filter((id) => !ids.includes(id)))
+    // Each project by itself, so that its tasks are there as soon as git has said what is left in them.
+    const asked = [...new Set(resting.map((workspace) => workspace.projectId))]
+    for (const id of asked.length > 0 ? asked : [projectId]) {
+      const own = resting.filter((workspace) => workspace.projectId === id).map((workspace) => workspace.id)
+      client.request('storage.finished', { ...(id ? { projectId: id } : {}), quick: true }).then(
+        ({ tasks }) => {
+          if (!current()) return
+          found(tasks, mayBeMerged)
+          heard([...own, ...tasks.map(({ workspaceId }) => workspaceId)])
+          const open = tasks.filter(mayBeMerged)
+          // Also the tasks that have more left than commits: what is said of their commits should be true.
+          const withCommits = tasks.filter(({ commits }) => commits > 0).map(({ workspaceId }) => workspaceId)
+          if (withCommits.length === 0) return
+          client.request('storage.finished', { workspaceIds: withCommits, sizes: false }).then(
+            (server) => {
+              if (!current()) return
+              const answered = new Set(server.tasks.map(({ workspaceId }) => workspaceId))
+              // An engine of before answers with every task: only what was asked counts.
+              found(
+                server.tasks.filter(({ workspaceId }) => withCommits.includes(workspaceId)),
+                () => false,
+              )
+              // One that began to work meanwhile is not in the answer, and stays as it was found here.
+              found(
+                open.filter(({ workspaceId }) => !answered.has(workspaceId)),
+                () => false,
+              )
+            },
+            // The server could not be asked: they count as they are known here.
+            () => current() && found(open, () => false),
+          )
+        },
+        (error: unknown) => {
+          if (!current()) return
+          setProblem(messageOf(error))
+          heard(own)
+        },
+      )
+    }
   }, [client, projectId])
-  useEffect(look, [look])
+  useEffect(() => {
+    look()
+    return () => void looks.current++
+  }, [look])
   useEffect(() => dialog.current?.focus(), [])
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -79,13 +166,52 @@ export function CleanUpTasks({
   const titleOf = (id: string) =>
     known.find(({ workspace }) => workspace.id === id)?.chat.title ?? workspaceOf(id)?.name ?? 'A task'
   const projectOf = (id: string) => data.projects.find((project) => project.id === workspaceOf(id)?.projectId)?.name
-  const manyProjects = new Set(found.tasks.map(({ workspaceId }) => workspaceOf(workspaceId)?.projectId)).size > 1
+  const scope = cleanUpScope(data.projects, data.workspaces, data.chats, projectId)
+  const all = [...looked.values()]
+  const listed = [...waiting, ...looked.keys()]
+  const manyProjects = new Set(listed.map((id) => workspaceOf(id)?.projectId)).size > 1
 
-  const finished = found.tasks.filter((task) => task.finished)
-  const others = found.tasks.filter((task) => !task.finished)
-  const going = found.tasks.filter(({ workspaceId }) => chosen.has(workspaceId))
-  const bytes = going.reduce((sum, task) => sum + task.bytes, 0)
+  const finished = all.filter(({ task, asking }) => task.finished && !asking).map(({ task }) => task)
+  const others = all.filter(({ task, asking }) => !task.finished && !asking).map(({ task }) => task)
+  const asking = all.filter((row) => row.asking).map(({ task }) => task)
+  const settled = [...finished, ...others]
+  const going = settled.filter(({ workspaceId }) => chosen.has(workspaceId))
+  const sizeOf = (id: string) => sizes.get(id) ?? null
+  const sizesOf = (tasks: readonly FinishedTask[]) => {
+    const measured = tasks.map(({ workspaceId }) => sizeOf(workspaceId)).filter((size) => size !== null)
+    return sizeText(
+      measured.reduce((sum, size) => sum + size, 0),
+      measured.length,
+      tasks.length,
+      formatBytes,
+    )
+  }
   const losing = going.filter(({ onlyHere }) => onlyHere.length > 0).length
+  const checking = waiting.length + asking.length
+
+  // The sizes last, when git has said what is left in every task, a few at a time and those that would go first.
+  const wanted = useMemo(() => {
+    if (waiting.length > 0) return []
+    const rank = ({ task, asking: open }: Looked) => (open ? 2 : task.finished ? 0 : 1)
+    return [...looked.values()].toSorted((a, b) => rank(a) - rank(b)).map(({ task }) => task.workspaceId)
+  }, [waiting, looked])
+  useEffect(() => {
+    const mine = looks.current
+    for (const id of wanted) {
+      if (measuring.current.size >= MEASURING) break
+      if (sizes.has(id) || measuring.current.has(id)) continue
+      measuring.current.add(id)
+      const measured = (bytes: number | null) => {
+        if (looks.current !== mine) return
+        measuring.current.delete(id)
+        setSizes((before) => new Map(before).set(id, bytes))
+      }
+      client.request('storage.sizes', { workspaceIds: [id] }).then(
+        (result) => measured(result.sizes[0]?.bytes ?? null),
+        () => measured(null),
+      )
+    }
+  }, [client, wanted, sizes])
 
   const choose = (ids: string[], on: boolean) => {
     const next = new Set(chosen)
@@ -127,12 +253,23 @@ export function CleanUpTasks({
   const row = (task: FinishedTask) => {
     const id = `clean-up-${task.workspaceId}`
     const copy = workspaceOf(task.workspaceId)?.copy ?? false
-    const about = task.finished ? finishedText(task, copy) : reasonOf(task, copy)
+    const open = looked.get(task.workspaceId)?.asking ?? false
+    const about = open
+      ? `Asking its server whether its ${task.commits === 1 ? 'commit is' : `${task.commits} commits are`} merged…`
+      : task.finished
+        ? finishedText(task, copy)
+        : reasonOf(task, copy)
     const project = manyProjects ? projectOf(task.workspaceId) : undefined
     const forGood = goesForGood(task)
+    const size = sizeOf(task.workspaceId)
     return (
       <label key={task.workspaceId} htmlFor={id} className={styles.task}>
-        <CheckBox id={id} checked={chosen.has(task.workspaceId)} onChange={(on) => choose([task.workspaceId], on)} />
+        <CheckBox
+          id={id}
+          checked={!open && chosen.has(task.workspaceId)}
+          disabled={open}
+          onChange={(on) => choose([task.workspaceId], on)}
+        />
         <span className={styles.words}>
           <span className={styles.name}>{titleOf(task.workspaceId)}</span>
           <span className={styles.detail}>
@@ -144,7 +281,26 @@ export function CleanUpTasks({
             </span>
           )}
         </span>
-        <span className={styles.size}>{formatBytes(task.bytes)}</span>
+        {size !== null ? (
+          <span className={styles.size}>{formatBytes(size)}</span>
+        ) : (
+          !sizes.has(task.workspaceId) && <span className={styles.measuring}>measuring…</span>
+        )}
+      </label>
+    )
+  }
+
+  /** A task that the app knows and of which the engine has said nothing yet: it can not be ticked. */
+  const unknown = (workspaceId: string) => {
+    const id = `clean-up-${workspaceId}`
+    const project = manyProjects ? projectOf(workspaceId) : undefined
+    return (
+      <label key={workspaceId} htmlFor={id} className={styles.task}>
+        <CheckBox id={id} checked={false} disabled />
+        <span className={styles.words}>
+          <span className={styles.name}>{titleOf(workspaceId)}</span>
+          <span className={styles.detail}>{[project, 'Looking in git…'].filter(Boolean).join(' · ')}</span>
+        </span>
       </label>
     )
   }
@@ -178,7 +334,9 @@ export function CleanUpTasks({
       ? step.back
         ? `${tasksText(step.gone.length - step.stayed.length)} brought back`
         : step.gone.length > 0
-          ? `${formatBytes(step.gone.reduce((sum, task) => sum + task.bytes, 0))} freed`
+          ? sizesOf(step.gone)
+            ? `${sizesOf(step.gone).replace(/^o/, 'O')} freed`
+            : `${tasksText(step.gone.length)} cleaned up`
           : 'Nothing was cleaned up'
       : 'Clean up finished tasks'
 
@@ -186,11 +344,6 @@ export function CleanUpTasks({
     <div className={confirm.dim} data-dim>
       <div ref={dialog} tabIndex={-1} className={styles.dialog} role="dialog" aria-modal aria-label={title}>
         <h2 className={confirm.title}>{title}</h2>
-        {step.at === 'looking' && (
-          <p className={styles.looking} role="status">
-            Looking in git and in the folders for what is finished. With many tasks this takes a moment.
-          </p>
-        )}
         {(step.at === 'choosing' || step.at === 'cleaning') && (
           <>
             <p className={styles.about}>
@@ -200,9 +353,20 @@ export function CleanUpTasks({
             <div className={styles.list} inert={step.at === 'cleaning'}>
               {group('Finished', 'Nothing is missed when they go', finished)}
               {group('Look first', 'Not ticked by itself', others)}
-              {found.tasks.length === 0 && !problem && (
-                <p className={styles.empty}>No task has a folder to clean up.</p>
+              {checking > 0 && (
+                <section className={styles.group} aria-label="Still looking">
+                  <div className={styles.heading}>
+                    <span className={styles.headingName}>Still looking</span>
+                    <span className={styles.headingNote} role="status">
+                      {tasksText(checking)} · can be ticked once Vecdo knows what is left in{' '}
+                      {checking === 1 ? 'it' : 'them'}
+                    </span>
+                  </div>
+                  {asking.map(row)}
+                  {waiting.map(unknown)}
+                </section>
               )}
+              {listed.length === 0 && !problem && <p className={styles.empty}>No task has a folder to clean up.</p>}
             </div>
             <div className={styles.automatic}>
               <span className={styles.words}>
@@ -243,7 +407,7 @@ export function CleanUpTasks({
             {step.at === 'choosing' &&
               (losing > 0
                 ? `${tasksText(losing)} ${losing === 1 ? 'has' : 'have'} files that go for good`
-                : workingText(found.working))}
+                : workingText(scope.working))}
             {step.at === 'cleaning' && `Cleaning up ${step.done + 1} of ${step.of}`}
           </span>
           {step.at === 'cleaning' ? (
@@ -273,15 +437,18 @@ export function CleanUpTasks({
               <Button look="ghost" onClick={onClose}>
                 Cancel
               </Button>
-              {problem && found.tasks.length === 0 ? (
+              {problem && listed.length === 0 ? (
                 <Button onClick={look}>Look again</Button>
               ) : (
-                <Button disabled={step.at === 'looking' || going.length === 0} onClick={() => void clean()}>
-                  {step.at === 'looking'
-                    ? 'Looking…'
-                    : going.length === 0
-                      ? 'Clean up'
-                      : `Clean up ${tasksText(going.length)} · ${formatBytes(bytes)}`}
+                <Button disabled={going.length === 0} onClick={() => void clean()}>
+                  {going.length === 0
+                    ? checking > 0 && settled.length === 0
+                      ? 'Looking…'
+                      : 'Clean up'
+                    : ['Clean up', tasksText(going.length), sizesOf(going)]
+                        .filter(Boolean)
+                        .join(' ')
+                        .replace(/(tasks?) (?=\S)/, '$1 · ')}
                 </Button>
               )}
             </>
