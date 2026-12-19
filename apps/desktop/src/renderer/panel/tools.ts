@@ -3,8 +3,9 @@
 /**
  * A tool of the panel. New tab is the list of tools that the plus opens. Tasks is there only in a main chat: its tasks
  * with how each one is now, and its plans and designs. Browser shows a page of the web or of the app of the task.
+ * Network, only on Windows, the hosts that the programs of the task reached through Vecdo.
  */
-export type Tool = 'changes' | 'files' | 'terminal' | 'browser' | 'tasks' | 'new'
+export type Tool = 'changes' | 'files' | 'terminal' | 'browser' | 'tasks' | 'network' | 'new'
 
 /** The tool panel: whether it is open, its tabs, and the one shown. The same tools for every task. */
 export interface PanelState {
@@ -127,7 +128,7 @@ export function keepPanelWidth(width: number | null): void {
 }
 
 /** The tools of New tab, each with its shortcut. */
-export type Listed = Exclude<Tool, 'new' | 'tasks'>
+export type Listed = Exclude<Tool, 'new' | 'tasks' | 'network'>
 
 const KEYS: Record<Listed, { key: string; shift: boolean }> = {
   changes: { key: 'd', shift: true },
