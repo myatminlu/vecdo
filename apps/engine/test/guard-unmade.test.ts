@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
-import { keepKnown, keepUnmade, macGuard, namedByStartup } from '../src/guard.ts'
+import { keepKnown, keepUnmade, keepUnreadable, macGuard, namedByStartup } from '../src/guard.ts'
 
 // Temporary folders are always writable, so the home folder to protect has to be somewhere else.
 const base = fileURLToPath(new URL('../node_modules', import.meta.url))
@@ -248,4 +248,81 @@ mac('what the startup files of the user name and is not there, nor git includes,
   expect(sh(`mkdir -p "${home}/go/pkg/mod" "${home}/.cargo/registry"`)).toBe(true)
   expect(existsSync(join(home, '.nvm'))).toBe(false)
   expect(existsSync(join(root, 'ran'))).toBe(false)
+})
+
+mac('also after a quoted variable, with a default, and in oh-my-zsh, which every new terminal loads', () => {
+  const { home, sh } = place()
+  mkdirSync(join(home, '.oh-my-zsh', 'lib'), { recursive: true })
+  mkdirSync(join(home, '.zsh'))
+  writeFileSync(
+    join(home, '.zshrc'),
+    [
+      'export ZSH="$HOME/.oh-my-zsh"',
+      'source $ZSH/oh-my-zsh.sh',
+      'for f in "$HOME"/.zsh/*.zsh; do source "$f"; done',
+      // Written for the shell, not filled in here.
+      `source "\${ZDOTDIR:-$HOME}/.config/zsh/extra.zsh"`,
+      `[ -f "\${XDG_CONFIG_HOME:-$HOME/.config}/zsh/more.zsh" ] && source "\${XDG_CONFIG_HOME:-\${HOME}/.config}/zsh/more.zsh"`,
+    ].join('\n'),
+  )
+  // As oh-my-zsh.sh loads its own files.
+  writeFileSync(
+    join(home, '.oh-my-zsh', 'oh-my-zsh.sh'),
+    `for lib_file ("$ZSH"/lib/*.zsh); do\n  _omz_source "lib/\${lib_file:t}"\ndone\n`,
+  )
+  const named = namedByStartup(home, {})
+  for (const path of ['.oh-my-zsh/lib', '.zsh', '.config/zsh/extra.zsh', '.config/zsh/more.zsh'])
+    expect(named, path).toContain(join(home, path))
+  expect(sh(`echo 'echo ran' > "${home}/.oh-my-zsh/lib/zz.zsh"`)).toBe(false)
+  expect(sh(`echo x > "${home}/.zsh/x.zsh"`)).toBe(false)
+  expect(sh(`mkdir -p "${home}/.config/zsh" && echo x > "${home}/.config/zsh/extra.zsh"`)).toBe(false)
+})
+
+mac('also when the dotfiles are links into a folder of their own, like with stow', () => {
+  const { home, sh } = place()
+  const dotfiles = join(home, 'dotfiles', 'zsh')
+  mkdirSync(dotfiles, { recursive: true })
+  symlinkSync(dotfiles, join(home, '.zsh'))
+  writeFileSync(
+    join(home, '.zshrc'),
+    'for f in ~/.zsh/*.zsh; do source "$f"; done\n[ -f ~/.zsh/local/private.zsh ] && source ~/.zsh/local/private.zsh\n',
+  )
+  expect(sh(`echo x > "${home}/.zsh/evil.zsh"`)).toBe(false)
+  expect(sh(`mkdir -p "${home}/.zsh/local" && echo x > "${home}/.zsh/local/private.zsh"`)).toBe(false)
+  expect(existsSync(join(dotfiles, 'evil.zsh'))).toBe(false)
+  // The control: the folder of the dotfiles takes other new files.
+  expect(sh(`echo x > "${home}/dotfiles/notes.txt"`)).toBe(true)
+})
+
+mac('the files of zsh in ZDOTDIR, also when only .zshenv sets it, as an app started from the Dock never has it', () => {
+  const { home, sh } = place()
+  const zdotdir = join(home, '.config', 'zsh')
+  mkdirSync(zdotdir, { recursive: true })
+  writeFileSync(join(home, '.zshenv'), 'export ZDOTDIR="$HOME/.config/zsh"\n')
+  writeFileSync(join(zdotdir, '.zshrc'), 'source ~/.config/zsh/local.zsh\n. ~/.secret-tools/env.sh\n')
+  const named = namedByStartup(home, {})
+  for (const path of ['.config/zsh/local.zsh', '.secret-tools', '.config/zsh/.zlogin', '.config/zsh/.zprofile'])
+    expect(named, path).toContain(join(home, path))
+  expect(sh(`echo x > "${zdotdir}/local.zsh"`)).toBe(false)
+  expect(sh(`echo x > "${zdotdir}/.zlogin"`)).toBe(false)
+  expect(sh(`mkdir -p "${home}/.secret-tools"`)).toBe(false)
+})
+
+mac('the engine reads no file that the guard keeps from being read, also when a startup file names one', () => {
+  const { home } = place()
+  mkdirSync(join(home, '.ssh'))
+  mkdirSync(join(home, 'keys'))
+  // Files that name another path: read, it would be closed.
+  writeFileSync(join(home, '.ssh', 'env'), 'source ~/tools/from-ssh/env.sh\n')
+  writeFileSync(join(home, 'keys', 'engine.json'), 'source ~/tools/from-engine/env.sh\n')
+  symlinkSync(join(home, '.ssh', 'env'), join(home, '.secrets'))
+  keepUnreadable(join(home, 'keys', 'engine.json'))
+  writeFileSync(
+    join(home, '.zshrc'),
+    'ssh-add ~/.ssh/env\nsource ~/.secrets\nsource ~/keys/engine.json\nsource ~/tools/plain/env.sh\n',
+  )
+  const named = namedByStartup(home, {})
+  expect(named).toContain(join(home, 'tools', 'plain'))
+  expect(named).not.toContain(join(home, 'tools', 'from-ssh'))
+  expect(named).not.toContain(join(home, 'tools', 'from-engine'))
 })
