@@ -61,6 +61,9 @@ async function setup({
     failsAfter: Promise.resolve() as Promise<void>,
     /** The Decider thinks about the end of a turn at least until this has ended. */
     decidesAfter: Promise.resolve() as Promise<void>,
+    /** The agents of chats answer when this has ended, and `answering` counts those that wait for it. */
+    answersAfter: null as Promise<void> | null,
+    answering: 0,
     /** What every agent was given, in order. */
     inputs: [] as Pick<TurnInput, 'instructions' | 'text' | 'readOnly' | 'writable'>[],
   }
@@ -123,7 +126,15 @@ async function setup({
         })()
         return { events, stop() {} }
       }
-      return echo.run(input)
+      // An agent of a chat, not who judges a turn or names a task in a clean session.
+      const answersAfter = input.readOnly ? null : plan.answersAfter
+      if (!answersAfter) return echo.run(input)
+      plan.answering++
+      const events = (async function* () {
+        await answersAfter
+        yield* echo.run(input).events
+      })()
+      return { events, stop() {} }
     },
   }
   const open = (more: Partial<WakeDelays> & { now?: () => number } = {}) =>
@@ -185,15 +196,21 @@ async function setup({
 }
 
 test('five tasks that finish close together wake their lead once, with what Vecdo knows of each', async () => {
-  // Five agents at once need a moment on a busy computer: the time in which what finished is gathered is longer here,
-  // and longer still on Windows, where the runners of the CI needed more than three seconds between the first and the
-  // last of them.
+  // The time in which what finished is gathered is longer here, and longer still on Windows, where the runners of the
+  // CI needed more than three seconds between the first and the last of five agents.
   const finishedMs = process.platform === 'win32' ? 8000 : 3000
-  const { task, say, wakes, woken } = await setup({ delays: { finishedMs } })
+  const { task, start, say, wakes, woken, plan } = await setup({ delays: { finishedMs } })
   const lead = await task('Lead')
   await say(lead, 'Split the work')
   const children = await Promise.all(['One', 'Two', 'Three', 'Four', 'Five'].map((name) => task(name, lead.id)))
-  await Promise.all(children.map((child, n) => say(child, `The answer of task ${n + 1}`)))
+  // Close together, however busy the computer is: all five work before the first of them answers. Starting five
+  // agents alone took longer than that time where every core was taken, and the lead was woken twice.
+  let answer = () => {}
+  plan.answersAfter = new Promise<void>((resolve) => (answer = resolve))
+  onTestFinished(() => answer())
+  await Promise.all(children.map((child, n) => start(child, `The answer of task ${n + 1}`)))
+  await vi.waitFor(() => expect(plan.answering).toBe(children.length), PATIENTLY)
+  answer()
   await woken(lead, 1)
   await settled()
   const [wake, ...more] = wakes(lead)
