@@ -975,19 +975,21 @@ export class Runner {
     // made, writing the notes says why.
     const linked = await this.#context.link(workspaceId).catch(() => null)
     const failed = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
+    // The skills that this agent has, so that it is told when to read those of Vecdo, and not about one turned off.
+    const skills = this.#skills.on(input.cwd)
     const [, prepared, saved] = await Promise.all([
       this.#workspaces.head(workspaceId).then(
         (head) => this.#store.setHead(turn.id, head),
         () => {}, // the copy of the files has the same problem and reports it
       ),
-      this.#context.prepare(workspaceId, checks, more, linked).catch(failed),
+      this.#context.prepare(workspaceId, checks, more, linked, skills).catch(failed),
       this.#workspaces.save(workspaceId, turn.id).catch(failed),
     ])
     // In the same order as when one came after the other.
     if (prepared instanceof Error)
       this.#notice(turn, `The notes for the agent could not be written: ${prepared.message}`)
     if (saved instanceof Error) this.#notice(turn, `This turn cannot be undone: ${saved.message}`)
-    const context = prepared instanceof Error ? this.#withoutNotes(workspaceId, checks) : prepared
+    const context = prepared instanceof Error ? this.#withoutNotes(workspaceId, checks, skills) : prepared
     const trees = saved instanceof Error ? null : saved
     const earlier = this.#store
       .listTurns(workspaceId)
@@ -1016,14 +1018,18 @@ export class Runner {
   }
 
   /** What the agent is told when its notes could not be written. */
-  #withoutNotes(workspaceId: string, checks: Check[]): { instructions: string; notes: null; writable: string[] } {
+  #withoutNotes(
+    workspaceId: string,
+    checks: Check[],
+    skills: ReadonlySet<string>,
+  ): { instructions: string; notes: null; writable: string[] } {
     const none = { all: '', project: '', style: '' }
     const workspace = this.#store.getWorkspace(workspaceId)
     const project = this.#store.getProject(workspace.projectId)
     const computer = project.computer ? computerPlace(workspace.path, this.#dataDir) : null
     const folder = workspace.copy && !computer ? project.path : null
     return {
-      instructions: instructions(null, none, checks, folder, [], project.access, computer),
+      instructions: instructions(null, none, checks, folder, [], project.access, computer, null, skills),
       notes: null,
       writable: [],
     }

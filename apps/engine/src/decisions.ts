@@ -24,8 +24,8 @@ const BYPASS_ANSWERS = new Set<string>([PERMISSION.everything, 'Allow everything
 
 import type { Store } from './store.ts'
 
-/** Never allowed for good, because they can lose data. */
-const ALWAYS_ASKED = new Set<Decision['category']>(['data', 'history'])
+/** Never allowed for good, because they can lose data. The skill git-safely tells agents the same, which a test holds it to. */
+export const ALWAYS_ASKED = new Set<Decision['category']>(['data', 'history'])
 /**
  * The most severe first: what cannot be undone, money and keys, then what goes live or public. A command line that does
  * several things is asked once, about the most severe of them, and the question names the others.

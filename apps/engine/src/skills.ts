@@ -128,6 +128,16 @@ export class Skills {
     return [...all.values()].sort((a, b) => a.name.localeCompare(b.name))
   }
 
+  /** The names of the skills that the agents of a workspace or repository have now: those of `list` that are not off. */
+  on(root: string | null): Set<string> {
+    const off = new Set(this.#off())
+    return new Set(
+      this.list(root)
+        .map(({ name }) => name)
+        .filter((name) => !off.has(name)),
+    )
+  }
+
   /**
    * A folder of links to the skills of the user's other agents and to those Vecdo brings along that count now, each
    * named like its skill. The same choice gives the same folder.
