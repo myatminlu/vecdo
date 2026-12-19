@@ -1343,8 +1343,9 @@ export class NoMinimumGuard extends Error {}
  *   those of AUTORUN, the folders of PATH, the settings of the CLIs (`keepClosed`), the settings and hooks of git, the
  *   programs of Vecdo itself (`keepPrograms`) and the data of its app, and the settings of the container engines, whose
  *   plugins the engine's own docker would run.
- * - The container engines stay closed, because a container reads those files through a mount, and no app is started
- *   or steered outside the guard, through LaunchServices or with an Apple event, which would read them as the user.
+ * - The container engines stay closed, because a container reads those files through a mount, and the system is not
+ *   asked to run something outside the guard (`ASKED_OUTSIDE`), which would read them as the user: an app through
+ *   LaunchServices, an Apple event to one, a job of launchd or a login item.
  *   Nor is the memory of another process looked into, where the engine has its key, so no debugger attaches in it.
  *
  * A program that brings a sandbox of its own, like Chrome, Electron or `swift build`, does not start in it, as in the
@@ -1388,10 +1389,10 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = []) =
     '(version 1)',
     '(allow default)',
     `(allow process-exec (with no-sandbox) ${WITH_OWN_RIGHTS.map((path) => `(literal ${JSON.stringify(path)})`).join(' ')})`,
-    // No app is started through LaunchServices, like with `open`, which would run outside the guard and read what it
-    // closes, and none that runs outside is told what to do with an Apple event (measured on 2026-12-19).
-    '(deny lsopen)',
-    '(deny appleevent-send)',
+    // Nothing asks the system to run something outside the guard, which would read what it closes, as in the data
+    // guard: an app through LaunchServices, like with `open`, an Apple event to one that runs, a job of launchd or a
+    // login item (measured on 2026-12-19).
+    ASKED_OUTSIDE,
     // Nor is the memory of another process looked into, like that of the engine, where its key is: the tools of
     // macOS for that, like leaks and vmmap, get it of a process of the user also from a sandbox (measured on 2026-12-19).
     '(deny mach-priv-task-port)',
