@@ -301,6 +301,29 @@ export class Backups {
     return git(backup, ['rev-parse', '--verify', '--quiet', `${refOf(kept, name)}^`]).catch(() => null)
   }
 
+  /**
+   * The files of the folder as `save` kept them under this name, as a tree that the folder itself can compare with,
+   * `null` when nothing was kept or git has cleaned it up there.
+   */
+  async treeOf(kept: Kept, name: string): Promise<string | null> {
+    const backup = join(this.#root, `${kept.backup}.git`)
+    if (!existsSync(backup)) return null
+    const tree = await git(backup, ['rev-parse', '--verify', '--quiet', `${refOf(kept, name)}^{tree}`]).catch(
+      () => null,
+    )
+    if (!tree) return null
+    const { path } = kept
+    const there = () =>
+      git(path, ['cat-file', '-e', `${tree}^{tree}`]).then(
+        () => true,
+        () => false,
+      )
+    if (await there()) return tree
+    // The folder has cleaned it up: it comes back from the backup, without changing a branch or a file.
+    await git(path, ['fetch', '--quiet', '--no-tags', backup, refOf(kept, name)]).catch(() => null)
+    return (await there()) ? tree : null
+  }
+
   /** Forgets what was kept of a task that is deleted. Its commits go when git cleans up. */
   async forget(kept: Kept): Promise<void> {
     forgetTree(this.#indexOf(kept))

@@ -198,7 +198,7 @@ export const turns = sqliteTable(
     text: text().notNull(),
     /** The lines of a file that the message is about. */
     about: text({ mode: 'json' }).$type<About>(),
-    status: text({ enum: ['running', 'finished', 'failed', 'stopped', 'interrupted'] }).notNull(),
+    status: text({ enum: ['running', 'finished', 'failed', 'stopped', 'interrupted', 'paused'] }).notNull(),
     createdAt: integer('created_at').notNull(),
     endedAt: integer('ended_at'),
     head: text(),
@@ -320,7 +320,7 @@ export const decisions = sqliteTable(
     about: text(),
     options: text({ mode: 'json' }).$type<DecisionOption[]>().notNull(),
     multiple: integer({ mode: 'boolean' }).notNull(),
-    status: text({ enum: ['waiting', 'answered', 'dropped'] }).notNull(),
+    status: text({ enum: ['waiting', 'answered', 'dropped', 'held'] }).notNull(),
     answer: text(),
     createdAt: integer('created_at').notNull(),
     answeredAt: integer('answered_at'),
@@ -604,6 +604,17 @@ export const preferences = sqliteTable('preference', {
   byUser: integer('by_user', { mode: 'boolean' }).notNull(),
   createdAt: integer('created_at').notNull(),
   changedAt: integer('changed_at').notNull(),
+})
+
+/**
+ * The requests to pause and to resume that were done, by the id that their client made, with what they answered: the same
+ * request again does nothing again, also after tasks were paused or resumed in between.
+ */
+export const pauseRequests = sqliteTable('pause_request', {
+  id: text().primaryKey(),
+  kind: text({ enum: ['pause', 'resume'] }).notNull(),
+  at: integer().notNull(),
+  result: text({ mode: 'json' }).notNull(),
 })
 
 /**
