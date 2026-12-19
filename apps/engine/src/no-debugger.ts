@@ -17,6 +17,16 @@ export function opensDebugger(flags: readonly string[] = process.execArgv, env =
   return !flags.includes(NO_DEBUGGER) && !(env.NODE_OPTIONS ?? '').split(/\s+/).includes(NO_DEBUGGER)
 }
 
+/**
+ * Keeps a signal from opening the debugger of a process that Node.js started without the flag: the app, whose Electron
+ * reads no flags of Node.js, and `vecdo`, which the user starts with a plain `node`. Both run outside the data guard
+ * and hold the key of the engine, so a task that sends them SIGUSR1 would read it from their memory. While the process
+ * listens to the signal itself, Node.js does not take it. Windows has no such signal.
+ */
+export function refuseDebuggerSignal(): void {
+  if (process.platform !== 'win32') process.on('SIGUSR1', () => {})
+}
+
 /** Set once this process has started itself again, so that a Node.js that drops the flag is not started forever. */
 const TRIED = 'VECDO_NO_DEBUGGER'
 

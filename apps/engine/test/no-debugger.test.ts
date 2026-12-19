@@ -55,6 +55,7 @@ test('with the flag, asking opens no debugger, and the program goes on', async (
   await sleep(1_500)
   expect(errors()).not.toMatch(OPENED)
   expect(child.exitCode).toBeNull()
+  expect(child.signalCode).toBeNull()
 })
 
 test.skipIf(process.platform === 'win32')(
@@ -68,6 +69,20 @@ test.skipIf(process.platform === 'win32')(
     await sleep(1_500)
     expect(errors()).not.toMatch(OPENED)
     expect(child.exitCode).toBeNull()
+    expect(child.signalCode).toBeNull()
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'the app and `vecdo`, which Node.js starts without the flag, take the signal themselves and open no debugger',
+  async () => {
+    const { child, flags, errors } = await waiting([], 'deaf')
+    expect(flags).not.toContain(NO_DEBUGGER)
+    child.kill('SIGUSR1')
+    await sleep(1_500)
+    expect(errors()).not.toMatch(OPENED)
+    expect(child.exitCode).toBeNull()
+    expect(child.signalCode).toBeNull()
   },
 )
 
@@ -84,6 +99,7 @@ test.runIf(process.platform === 'darwin')(
     await sleep(1_500)
     expect(errors()).not.toMatch(OPENED)
     expect(child.exitCode).toBeNull()
+    expect(child.signalCode).toBeNull()
   },
 )
 
@@ -99,5 +115,10 @@ test('everything that starts the engine starts it with the flag', () => {
   for (const name of ['launch.ts', 'main.ts']) {
     const source = readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8')
     expect(source, name).toContain('withoutDebugger(')
+  }
+  // The app and `vecdo`, which Electron and a plain `node` start, take the signal themselves, before anything else.
+  for (const entry of ['../../desktop/src/main/index.ts', '../../cli/src/main.ts']) {
+    const source = readFileSync(new URL(entry, import.meta.url), 'utf8')
+    expect(source.match(/^import .*$/m)?.[0], entry).toBe("import '@vecdo/engine/no-debugger-signal'")
   }
 })
