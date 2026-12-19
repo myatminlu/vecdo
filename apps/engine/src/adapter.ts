@@ -1,5 +1,5 @@
 import type { Account, AccountInfo, AgentEvent, Decision, Effort } from '@vecdo/protocol'
-import type { Guard } from './guard.ts'
+import { fullAccessGuard, type Guard } from './guard.ts'
 import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
 
@@ -57,6 +57,11 @@ export interface TurnInput {
    * look, like a reviewer or the Decider.
    */
   unguarded?: boolean
+  /**
+   * The Main Bot leads the task and decides in the user's place there (phase P2 of its design): with Full access its
+   * agent runs in the minimum guard, never without one. Nothing sets it before the Main Bot is there.
+   */
+  led?: boolean
   /** The folders with skills. Each adapter shows them to its CLI in its own way. */
   skills: SkillFolders
   /** The MCP server of the engine, with the key for this turn. The key has to stay out of the arguments of a command. */
@@ -242,11 +247,12 @@ export interface AgentAdapter {
 }
 
 /**
- * The data guard for a turn: none for an agent of a project with Full access, but always for one that only looks. One
+ * The data guard for a turn: none for an agent of a project with Full access, the minimum guard for one of a task that
+ * the Main Bot leads there (`fullAccessGuard`), but always the data guard for one that only looks. One
  * that only looks, like a reviewer, cannot make new files in the workspace, which the guard keeps closed, so on macOS
  * the tools that would make caches there, like Python and pytest, are told not to.
  */
-export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly' | 'cwd'>): Guard {
+export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly' | 'cwd' | 'led'>): Guard {
   if (input.readOnly && process.platform === 'darwin') {
     // With the folder that it looks at, in whose git folder it makes nothing, like the lock of a `git status`, which it
     // could not take away again. Every other argument as it is, also those that the guard gets later.
@@ -258,7 +264,7 @@ export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'rea
       )
     }
   }
-  return input.unguarded && !input.readOnly ? (command) => command : guard
+  return input.unguarded && !input.readOnly ? fullAccessGuard(input.led === true) : guard
 }
 
 /**

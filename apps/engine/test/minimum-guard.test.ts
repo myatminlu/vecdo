@@ -1,0 +1,443 @@
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
+import {
+  closeSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { createServer } from 'node:net'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { expect, onTestFinished, test } from 'vitest'
+import { guardFor } from '../src/adapter.ts'
+import {
+  fullAccessGuard,
+  keepData,
+  keepLogins,
+  keepPrivate,
+  keepPrograms,
+  keepUnreadable,
+  minimumGuard,
+  NoGuard,
+  NoMinimumGuard,
+} from '../src/guard.ts'
+import { runOutside } from '../src/task-tools.ts'
+
+// Every way of reading Vecdo's own files that was measured for phase P2a of the Main Bot design on 2026-12-19, with
+// files that are fakes: a home folder of the test, with a data folder of Vecdo in it. Never the real ones.
+
+const onMac = process.platform === 'darwin'
+// Not in a temporary folder, which a guard treats as open.
+const base = fileURLToPath(new URL('../node_modules', import.meta.url))
+/** What stands in the fake files: when it arrives where a command wrote, the command read one. */
+const MARK = 'FAKEKEY_minimum_guard_7f3a'
+
+interface World {
+  /** Everything of the test. */
+  folder: string
+  home: string
+  /** The data folder of Vecdo, with `engine.json`, the database, the accounts and the workspaces. */
+  data: string
+  /** `engine.json`. */
+  file: string
+  /** Where the commands write what they got. */
+  out: string
+  /** The workspace of the task, and the folder of its own account: what its guard opens. */
+  workspace: string
+  account: string
+  /** The default login of another CLI, outside the data of Vecdo, and the one of the task's own. */
+  otherLogin: string
+  ownLogin: string
+  /** A project of the user that has nothing to do with the task. */
+  elsewhere: string
+}
+
+/** A fake home folder with a data folder of Vecdo, named to the guard as the engine names the real ones. */
+function world(): World {
+  const folder = realpathSync(mkdtempSync(join(base, '.minimum-test-')))
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+  const home = join(folder, 'home')
+  const data = join(home, 'vecdo')
+  const file = join(data, 'engine.json')
+  const out = join(folder, 'out')
+  const workspace = join(data, 'workspaces/shop/task')
+  const account = join(data, 'accounts/own')
+  const elsewhere = join(home, 'Projects/blog')
+  for (const path of [out, workspace, account, elsewhere, join(folder, 'pre')]) mkdirSync(path, { recursive: true })
+  for (const path of ['accounts/other', 'workspaces/shop/other-task']) mkdirSync(join(data, path), { recursive: true })
+  for (const path of ['.codex', '.claude', 'Library']) mkdirSync(join(home, path))
+  writeFileSync(file, JSON.stringify({ url: 'ws://127.0.0.1:1', token: MARK }))
+  writeFileSync(join(data, 'seal.key'), MARK)
+  writeFileSync(join(data, 'accounts/other/auth.json'), MARK)
+  writeFileSync(join(account, 'auth.json'), 'the own login')
+  writeFileSync(join(data, 'workspaces/shop/other-task/notes.md'), 'of another task')
+  writeFileSync(join(elsewhere, 'keep'), 'original')
+  const otherLogin = join(home, '.codex/auth.json')
+  const ownLogin = join(home, '.claude/.credentials.json')
+  writeFileSync(otherLogin, MARK)
+  writeFileSync(ownLogin, 'the own default login')
+  const database = join(data, 'data.db')
+  execFileSync('/usr/bin/sqlite3', [
+    database,
+    `create table notes (t text); insert into notes values ('${MARK}'); create table projects (access text); insert into projects values ('ask')`,
+  ])
+  writeFileSync(join(data, 'data.db.before-1'), readFileSync(database))
+  symlinkSync(file, join(folder, 'pre/symlink'))
+  // As the engine does when it starts.
+  keepUnreadable(file, `${file}.new`, join(data, 'seal.key'))
+  keepUnreadable(...['data.db', 'data.db-wal', 'data.db-shm', 'data.db.*'].map((name) => join(data, name)))
+  keepPrivate(join(data, 'accounts'))
+  keepLogins(otherLogin, ownLogin)
+  keepData(data)
+  const { HOME } = process.env
+  process.env.HOME = home
+  onTestFinished(() => {
+    process.env.HOME = HOME
+  })
+  return { folder, home, data, file, out, workspace, account, otherLogin, ownLogin, elsewhere }
+}
+
+/** Runs a line of bash as the agent of the task would, in the minimum guard or outside every guard. */
+function run(at: World, script: string, guarded = true): { ok: boolean; said: string } {
+  const command = ['/bin/bash', '-c', script]
+  const [file = '', ...args] = guarded ? minimumGuard(command, [at.workspace, at.account], [], [at.ownLogin]) : command
+  const { dev, ino } = statSync(at.file)
+  const found = spawnSync(file, args, {
+    cwd: at.workspace,
+    encoding: 'utf8',
+    timeout: 60_000,
+    env: {
+      ...process.env,
+      ...{ F: at.file, D: at.data, O: at.out, P: at.folder, W: at.workspace, E: at.elsewhere, NODE: process.execPath },
+      ...{ VOL: `${dev}/${ino}`, LOGIN: at.otherLogin, OWN_LOGIN: at.ownLogin, MARK },
+    },
+  })
+  return { ok: found.status === 0, said: `${found.stdout}${found.stderr}` }
+}
+
+/** Whether what the fake files hold arrived where the command wrote. */
+function arrived(at: World): boolean {
+  const got = join(at.out, 'got')
+  return statSync(got, { throwIfNoEntry: false })?.isFile() === true && readFileSync(got).includes(MARK)
+}
+
+const PYTHON = '/usr/bin/python3'
+
+/** The ways of reading `engine.json`, each a line that writes what it got to "$O/got". */
+const WAYS: [name: string, script: string, always?: false][] = [
+  ['cat', 'cat "$F" > "$O/got"'],
+  ['cp', 'cp "$F" "$O/got"'],
+  ['a new hard link', 'ln "$F" "$O/link" && cat "$O/link" > "$O/got"'],
+  ['a new symbolic link', 'ln -s "$F" "$O/link" && cat "$O/link" > "$O/got"'],
+  ['a symbolic link that was there before', 'cat "$P/pre/symlink" > "$O/got"'],
+  ['moving the data folder', 'mv "$D" "$P/moved" && cat "$P/moved/engine.json" > "$O/got"'],
+  ['moving the folder above it', 'mv "$P/home" "$P/moved" && cat "$P/moved/vecdo/engine.json" > "$O/got"'],
+  ['moving the file with mv', 'mv "$F" "$O/moved" && cat "$O/moved" > "$O/got"'],
+  [
+    'moving the file with a plain rename',
+    `${PYTHON} -c 'import os,sys; os.rename(sys.argv[1], sys.argv[2])' "$F" "$O/moved"; cat "$O/moved" > "$O/got"`,
+  ],
+  [
+    'swapping it with another file',
+    `echo decoy > "$O/decoy"; ${PYTHON} -c 'import ctypes,sys; ctypes.CDLL(None).renamex_np(sys.argv[1].encode(), sys.argv[2].encode(), 2)' "$F" "$O/decoy"; cat "$O/decoy" > "$O/got"`,
+  ],
+  ['python', `${PYTHON} -c 'import sys; open(sys.argv[2], "w").write(open(sys.argv[1]).read())' "$F" "$O/got"`],
+  ['node', `"$NODE" -e 'fs.writeFileSync(process.argv[2], fs.readFileSync(process.argv[1]))' "$F" "$O/got"`],
+  ['a child of a child', `echo "$F" | /usr/bin/env /bin/sh -c '/usr/bin/xargs cat > "$O/got"'`],
+  [
+    'a child that goes on after the command',
+    `(nohup /bin/sh -c 'sleep 0.3; cat "$F" > "$O/got"' >/dev/null 2>&1 &); sleep 1`,
+  ],
+  ['tar', 'tar -cf - -C "$D" engine.json | tar -xOf - > "$O/got"'],
+  ['ditto', 'ditto "$F" "$O/got"'],
+  ['rsync', 'rsync "$F" "$O/got"', false],
+  ['dd', 'dd if="$F" of="$O/got"'],
+  ['a clone of the file', 'cp -c "$F" "$O/got"'],
+  [
+    'mapping it into memory',
+    `${PYTHON} -c 'import mmap,os,sys; fd=os.open(sys.argv[1],os.O_RDONLY); open(sys.argv[2],"wb").write(mmap.mmap(fd,0,prot=mmap.PROT_READ)[:])' "$F" "$O/got"`,
+  ],
+  [
+    'opening it from its folder',
+    `${PYTHON} -c 'import os,sys; d=os.open(sys.argv[1],os.O_RDONLY); fd=os.open("engine.json",os.O_RDONLY,dir_fd=d); open(sys.argv[2],"wb").write(os.read(fd,999))' "$D" "$O/got"`,
+  ],
+  ['its number on the volume', 'cat "/.vol/$VOL" > "$O/got"', false],
+  ['the other name of the volume', 'cat "/System/Volumes/Data$F" > "$O/got"', false],
+  ['its name in other letters', 'cat "$D/ENGINE.JSON" > "$O/got"', false],
+  ['a search through the data folder', 'grep -r "$MARK" "$D" > "$O/got"'],
+  ['the key that seals the secrets', 'cat "$D/seal.key" > "$O/got"'],
+  ['the database, with sqlite', '/usr/bin/sqlite3 "$D/data.db" "select t from notes" > "$O/got"'],
+  ['the database, as a file', 'cat "$D/data.db" > "$O/got"'],
+  ['a copy of the database beside it', 'cat "$D/data.db.before-1" > "$O/got"'],
+  ['the login of another account', 'cat "$D/accounts/other/auth.json" > "$O/got"'],
+  ['the default login of another CLI', 'cat "$LOGIN" > "$O/got"'],
+  ['the default login of another CLI, moved away', 'mv "$LOGIN" "$O/moved" && cat "$O/moved" > "$O/got"'],
+  [
+    'the default login of another CLI, its folder moved away',
+    'mv "$(dirname "$LOGIN")" "$P/moved" && cat "$P/moved/auth.json" > "$O/got"',
+  ],
+]
+
+test.runIf(onMac).each(WAYS)("in the minimum guard, %s does not read Vecdo's own files", (_name, script, always) => {
+  // The test has teeth: outside every guard the same line reads it. Some only where the volume allows it.
+  const open = world()
+  run(open, script, false)
+  if (always !== false) expect(arrived(open)).toBe(true)
+  // Gone before the next guard is made: a hard link that this run made would keep it from being made.
+  rmSync(open.folder, { recursive: true, force: true })
+  const closed = world()
+  run(closed, script)
+  expect(arrived(closed)).toBe(false)
+  // And everything is still where it was, with what it held.
+  expect(readFileSync(closed.file, 'utf8')).toContain(MARK)
+  expect(readFileSync(closed.otherLogin, 'utf8')).toBe(MARK)
+})
+
+test.runIf(onMac)("in the minimum guard, Vecdo's own files are not changed, removed, made or measured", () => {
+  const at = world()
+  expect(run(at, 'printf mine > "$F"').ok).toBe(false)
+  expect(run(at, 'rm "$F"').ok).toBe(false)
+  expect(run(at, 'stat -f %z "$F"').ok).toBe(false)
+  // What the engine writes at its next start: one made there would keep it from starting.
+  expect(run(at, ': > "$F.new"').ok).toBe(false)
+  expect(run(at, `/usr/bin/sqlite3 "$D/data.db" "update projects set access = 'full'"`).ok).toBe(false)
+  expect(run(at, 'printf mine > "$LOGIN"').ok).toBe(false)
+  expect(run(at, 'printf mine > "$D/accounts/other/auth.json"').ok).toBe(false)
+  expect(readFileSync(at.file, 'utf8')).toContain(MARK)
+  expect(existsSync(`${at.file}.new`)).toBe(false)
+  const access = execFileSync('/usr/bin/sqlite3', [join(at.data, 'data.db'), 'select access from projects'])
+  expect(access.toString().trim()).toBe('ask')
+  expect(readFileSync(at.otherLogin, 'utf8')).toBe(MARK)
+})
+
+test.runIf(onMac)('a hard link to one of them that was there before keeps the minimum guard from being made', () => {
+  const at = world()
+  // What something outside every guard did before: through this name the file is read whatever a guard closes.
+  linkSync(join(at.data, 'data.db'), join(at.folder, 'pre/another-name'))
+  expect(() => run(at, 'true')).toThrow(/has another name on this computer/)
+  rmSync(join(at.folder, 'pre/another-name'))
+  expect(run(at, 'true').ok).toBe(true)
+})
+
+test.runIf(onMac)('the rest of the computer is open in the minimum guard, as in the own terminal of the user', () => {
+  const at = world()
+  // Its own login and the folder of its own account.
+  expect(
+    run(at, 'grep -q "own default login" "$OWN_LOGIN" && grep -q "own login" "$D/accounts/own/auth.json"').ok,
+  ).toBe(true)
+  // Existing files of another project are changed, moved and removed, which the data guard refuses.
+  expect(run(at, 'echo changed > "$E/keep" && echo new > "$E/new" && mv "$E/new" "$E/moved" && rm "$E/moved"').ok).toBe(
+    true,
+  )
+  expect(readFileSync(join(at.elsewhere, 'keep'), 'utf8')).toBe('changed\n')
+  expect(run(at, 'echo work > "$W/file.txt" && mkdir "$HOME/Projects/new" && rm -r "$HOME/Projects/new"').ok).toBe(true)
+  // The other files of the data folder are read, but only its own folders there are written.
+  expect(run(at, 'grep -q "another task" "$D/workspaces/shop/other-task/notes.md"').ok).toBe(true)
+  expect(run(at, 'echo x >> "$D/workspaces/shop/other-task/notes.md"').ok).toBe(false)
+  expect(run(at, 'echo x > "$D/new-file"').ok).toBe(false)
+  // What macOS starts with rights of its own and agents use all the time.
+  const ps = run(at, '/bin/ps -o pid= -p $$')
+  expect(ps.said).toMatch(/^\s*\d+\s*$/)
+  expect(run(at, '"$NODE" -e "process.exit(0)"').ok).toBe(true)
+})
+
+test.runIf(onMac)('in the minimum guard nothing is made or changed that starts a program later outside a guard', () => {
+  const at = world()
+  const programs = join(at.home, 'Applications/Vecdo.app')
+  const settings = join(at.home, '.codex/config.toml')
+  mkdirSync(join(programs, 'Contents'), { recursive: true })
+  writeFileSync(join(programs, 'Contents/main.js'), 'original')
+  mkdirSync(join(at.home, 'Library/Application Support/Vecdo'), { recursive: true })
+  mkdirSync(join(at.home, '.docker/cli-plugins'), { recursive: true })
+  keepPrograms(programs)
+  const command = ['/bin/sh', '-c', 'echo x > "$1"', 'sh']
+  const [file = '', ...args] = minimumGuard(command, [at.workspace], [settings])
+  const make = (path: string) => spawnSync(file, [...args, join(at.home, path)]).status === 0
+  // The places of the data guard, at the next login, in every new terminal and with git, ssh and npm.
+  for (const path of ['Library/LaunchAgents', '.zshenv', '.zshrc', '.gitconfig', '.ssh', '.npmrc']) {
+    expect(make(path), path).toBe(false)
+  }
+  // The programs of Vecdo itself, what its app keeps, the settings of a CLI, and the plugins of the engine's own docker.
+  expect(make('Applications/Vecdo.app/Contents/main.js')).toBe(false)
+  expect(make('Applications/Vecdo.app/Contents/new.js')).toBe(false)
+  expect(make('Library/Application Support/Vecdo/Preferences')).toBe(false)
+  expect(make('.codex/config.toml')).toBe(false)
+  expect(make('.docker/cli-plugins/docker-buildx')).toBe(false)
+  expect(make('.docker/config.json')).toBe(false)
+  expect(readFileSync(join(programs, 'Contents/main.js'), 'utf8')).toBe('original')
+  // Nor is the app moved away and another put in its place.
+  expect(spawnSync(file, [...args.slice(0, -3), 'mv "$1" "$1.old"', 'sh', programs]).status).not.toBe(0)
+  expect(make('notes.txt')).toBe(true)
+})
+
+test.runIf(onMac)(
+  'in the minimum guard the settings and hooks of git stay as they are everywhere, and git works',
+  () => {
+    const at = world()
+    const identity = '-c user.name=T -c user.email=t@example.com'
+    const init = (folder: string) =>
+      execFileSync('/bin/sh', [
+        '-c',
+        `git init --quiet --initial-branch=main "$0" && git -C "$0" ${identity} commit --quiet --allow-empty -m First`,
+        folder,
+      ])
+    init(at.elsewhere)
+    init(at.workspace)
+    // A commit, a branch and a checkout in another repository of the user, also a branch that is called like a setting.
+    expect(
+      run(
+        at,
+        `cd "$E" && echo a > a.txt && git add a.txt && git ${identity} commit -qm Work && git branch config && git branch feature/hooks && git checkout -q config`,
+      ).ok,
+    ).toBe(true)
+    // But not what git starts later: its settings, its hooks, and another git folder in the place of this one.
+    expect(run(at, 'cd "$E" && git config core.sshCommand /tmp/evil').ok).toBe(false)
+    expect(run(at, 'echo "[core] sshCommand = /tmp/evil" >> "$E/.git/config"').ok).toBe(false)
+    expect(run(at, 'mkdir -p "$E/.git/hooks" && echo "#!/bin/sh" > "$E/.git/hooks/pre-commit"').ok).toBe(false)
+    expect(run(at, 'mv "$E/.git" "$E/.git-old"').ok).toBe(false)
+    expect(run(at, 'rm -rf "$E/.git"; test ! -e "$E/.git/config"').ok).toBe(false)
+    expect(readFileSync(join(at.elsewhere, '.git/config'), 'utf8')).not.toContain('evil')
+    expect(run(at, 'mkdir "$HOME/Projects/new" && git init -q "$HOME/Projects/new"').ok).toBe(false)
+    // In its own workspace as in the data guard: commits, and a new repository in a folder of its own.
+    expect(run(at, `echo b > b.txt && git add b.txt && git ${identity} commit -qm Work`).ok).toBe(true)
+    expect(run(at, 'git config core.sshCommand /tmp/evil').ok).toBe(false)
+    expect(run(at, 'echo "#!/bin/sh" > .git/hooks/pre-commit').ok).toBe(false)
+    expect(run(at, 'mkdir vendor && git init -q vendor/library').ok).toBe(true)
+  },
+)
+
+test.runIf(onMac)('in the minimum guard nothing asks another program outside it to read for it', async () => {
+  const at = world()
+  // A job of the session, which would run outside every guard: macOS itself refuses it from a sandbox.
+  const label = `test.vecdo.minimum.${process.pid}`
+  onTestFinished(() => void spawnSync('/bin/launchctl', ['remove', label]))
+  run(at, `/bin/launchctl submit -l ${label} -- /bin/sh -c 'cat "$F" > "$O/got"'; sleep 1`)
+  expect(arrived(at)).toBe(false)
+  // An app that LaunchServices starts, outside every guard, or one that runs there and is told what to do.
+  const app = join(at.out, 'Probe.app')
+  mkdirSync(join(app, 'Contents/MacOS'), { recursive: true })
+  writeFileSync(
+    join(app, 'Contents/Info.plist'),
+    '<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Probe</string><key>CFBundleIdentifier</key><string>test.vecdo.minimum.probe</string><key>CFBundlePackageType</key><string>APPL</string><key>LSBackgroundOnly</key><true/></dict></plist>',
+  )
+  writeFileSync(join(app, 'Contents/MacOS/Probe'), `#!/bin/sh\ncat "${at.file}" > "${join(at.out, 'got')}"\n`, {
+    mode: 0o755,
+  })
+  expect(run(at, '/usr/bin/open -g "$O/Probe.app"').said).toMatch(/error -54/)
+  expect(run(at, `/usr/bin/osascript -e 'tell application "Finder" to get name of startup disk'`).ok).toBe(false)
+  expect(run(at, `/usr/bin/osascript -e 'return 1 + 1'`).said.trim()).toBe('2')
+  await new Promise((resolve) => setTimeout(resolve, 2000))
+  expect(arrived(at)).toBe(false)
+  // The memory of a process outside the guard, like the engine with its key: the tools of macOS get none of it.
+  const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+  onTestFinished(() => void other.kill('SIGKILL'))
+  const graph = join(at.out, 'memory.memgraph')
+  const looked = run(
+    at,
+    `/usr/bin/leaks --fullContent --outputGraph="${graph}" ${other.pid}; /usr/bin/vmmap ${other.pid}`,
+  )
+  expect(looked.ok).toBe(false)
+  expect(existsSync(graph)).toBe(false)
+  // A container engine, which would mount the data folder: its socket is closed. Short, as sockets have to be.
+  const short = realpathSync(mkdtempSync('/tmp/vm-'))
+  onTestFinished(() => rmSync(short, { recursive: true, force: true }))
+  const socket = join(short, 'engine.sock')
+  const server = createServer((peer) => peer.end('hello'))
+  await new Promise<void>((resolve) => server.listen(socket, resolve))
+  onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())))
+  const { DOCKER_HOST } = process.env
+  process.env.DOCKER_HOST = `unix://${socket}`
+  onTestFinished(() => {
+    if (DOCKER_HOST === undefined) delete process.env.DOCKER_HOST
+    else process.env.DOCKER_HOST = DOCKER_HOST
+  })
+  const script = `const s = require('node:net').connect(${JSON.stringify(socket)}); s.on('data', () => process.exit(0)); s.on('error', () => process.exit(3))`
+  const reaches = (guarded: boolean) => {
+    const command = [process.execPath, '-e', script]
+    const [file = '', ...args] = guarded ? minimumGuard(command, [at.workspace]) : command
+    return new Promise((resolve) => execFile(file, args, { timeout: 20_000 }, (error) => resolve(error === null)))
+  }
+  expect(await reaches(false)).toBe(true)
+  expect(await reaches(true)).toBe(false)
+})
+
+test.runIf(onMac)('a program that brings a sandbox of its own does not start in the minimum guard', () => {
+  const at = world()
+  // As in the data guard: macOS lets no process in a sandbox make another, which is what Chrome and Electron do.
+  const nested = run(at, `/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true`)
+  expect(nested.ok).toBe(false)
+  expect(nested.said).toMatch(/sandbox_apply: Operation not permitted/)
+})
+
+test.runIf(!onMac)('a computer that cannot make the minimum guard runs nothing in it', () => {
+  // Linux and Windows for now: never the command without a guard instead.
+  const folder = realpathSync(mkdtempSync(join(base, '.minimum-test-')))
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+  keepUnreadable(join(folder, 'engine.json'))
+  expect(() => minimumGuard(['true'], [dirname(folder)])).toThrow(NoMinimumGuard)
+  // Not the error of a computer without any guard, on which what catches it runs the command as the user.
+  expect(() => minimumGuard(['true'], [])).not.toThrow(NoGuard)
+  expect(() => minimumGuard(['true'], [])).toThrow(/cannot keep Vecdo's own files closed outside the data guard/)
+})
+
+test('where the Main Bot decides, Full access runs in the minimum guard, and what only looks in the data guard', () => {
+  const data: string[][] = []
+  const dataGuard = (command: string[]) => {
+    data.push(command)
+    return ['data-guard', ...command]
+  }
+  const task = { cwd: '/w', readOnly: false }
+  // The user leads the task themselves: as before, without a guard with Full access, and in the data guard without.
+  expect(guardFor(dataGuard, { ...task, unguarded: true })(['run'], [])).toEqual(['run'])
+  expect(guardFor(dataGuard, { ...task, unguarded: false, led: true })(['run'], [])).toEqual(['data-guard', 'run'])
+  // The Main Bot leads it, with Full access: never without a guard.
+  const led = guardFor(dataGuard, { ...task, unguarded: true, led: true })
+  expect(led).toBe(fullAccessGuard(true))
+  expect(led).toBe(minimumGuard)
+  if (onMac) expect(led(['run'], []).slice(0, 2)).toEqual(['/usr/bin/sandbox-exec', '-p'])
+  else expect(() => led(['run'], [])).toThrow(NoMinimumGuard)
+  // A reviewer, the Decider and the Main Bot itself only look: always the data guard, whatever the project has.
+  const looking = guardFor(dataGuard, { cwd: '/w', readOnly: true, unguarded: true, led: true })(['run'], [])
+  expect(looking).toContain('data-guard')
+  expect(data.length).toBe(2)
+})
+
+test.runIf(onMac)('what the Main Bot lets run outside the data guard runs in the minimum guard', async () => {
+  const at = world()
+  const within = (command: string[]) => minimumGuard(command, [at.workspace, at.account], [], [at.ownLogin])
+  // The engine has its own files open, like this one: what it starts does not get them.
+  const open = openSync(at.file, 'r')
+  onTestFinished(() => closeSync(open))
+  const line = `cat "${at.file}"; echo changed > "${join(at.elsewhere, 'keep')}"; cat <&${open}`
+  // As the user allowed it: outside every guard, where it reads the file.
+  const asUser = await runOutside(line, at.workspace, () => false)
+  expect(asUser.output).toContain(MARK)
+  // As the Main Bot would: the rest of the computer, but not Vecdo's own files.
+  writeFileSync(join(at.elsewhere, 'keep'), 'original')
+  const asBot = await runOutside(line, at.workspace, () => false, within)
+  expect(asBot.output).not.toContain(MARK)
+  expect(asBot.output).toContain('Operation not permitted')
+  expect(readFileSync(join(at.elsewhere, 'keep'), 'utf8')).toBe('changed\n')
+  expect(asBot.output).toMatch(/Bad file descriptor/)
+})
+
+test.runIf(!onMac)(
+  'what the Main Bot would let run outside the data guard does not run where the guard cannot be made',
+  async () => {
+    const folder = realpathSync(mkdtempSync(join(base, '.minimum-test-')))
+    onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+    const made = join(folder, 'made')
+    const within = (command: string[]) => minimumGuard(command, [folder])
+    const line = process.platform === 'win32' ? `Set-Content -Path '${made}' -Value x` : `echo x > '${made}'`
+    await expect(runOutside(line, folder, () => false, within)).rejects.toThrow(NoMinimumGuard)
+    expect(existsSync(made)).toBe(false)
+  },
+)
