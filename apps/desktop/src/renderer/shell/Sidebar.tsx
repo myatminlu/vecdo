@@ -28,6 +28,7 @@ import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { type SidebarData, useEveryMinute } from '../state/same.ts'
 import { decisionBoxOf, familyQuestions, type Member } from './lead.ts'
+import { MarkOrCheck } from './Pause.tsx'
 import {
   DEFAULT_VIEW,
   filteredTasks,
@@ -109,6 +110,7 @@ export const Sidebar = memo(function Sidebar({
   finished = 0,
   onCleanUp,
   notice,
+  pause,
 }: {
   data: SidebarData
   tasks: Task[]
@@ -137,6 +139,11 @@ export const Sidebar = memo(function Sidebar({
   onCleanUp?: () => void
   /** A card above Settings, like a new version of Vecdo that is ready. */
   notice?: ReactNode
+  /**
+   * Pause all and Resume all: its row above the finished tasks. An element that stays the same and draws itself again
+   * (`PauseRow`), so that the sidebar is not drawn again with it.
+   */
+  pause?: ReactNode
 }) {
   // Drawn again only for what it shows (state/same.ts), and once a minute for words like "2m ago".
   useEveryMinute()
@@ -316,7 +323,11 @@ export const Sidebar = memo(function Sidebar({
                 onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
               >
                 <span className={styles.dot}>
-                  <Dot colour="var(--status-waiting)" size={7} />
+                  <MarkOrCheck
+                    workspaceId={workspace.id}
+                    chat={chat}
+                    mark={<Dot colour="var(--status-waiting)" size={7} />}
+                  />
                 </span>
                 <span className={styles.boxText}>
                   <span className={styles.boxTop}>
@@ -578,6 +589,7 @@ export const Sidebar = memo(function Sidebar({
       </section>
 
       {notice}
+      {pause}
       {finished > 0 && onCleanUp && (
         <button
           type="button"
@@ -751,7 +763,11 @@ function ProjectRows({
                             onMenu(member.workspace.id, event.currentTarget)
                           }}
                         >
-                          <TaskMark status={member.chat.status} colour={colourOf(member.chat)} />
+                          <MarkOrCheck
+                            workspaceId={member.workspace.id}
+                            chat={member.chat}
+                            mark={<TaskMark status={member.chat.status} colour={colourOf(member.chat)} />}
+                          />
                           <span className={styles.memberNumber}>{number}</span>
                           <span className={styles.taskTitle}>{member.chat.title}</span>
                           <span className={isRunning(member.chat) ? styles.running : styles.time}>
@@ -822,7 +838,7 @@ function TaskRow({
           onMenu(event.currentTarget.parentElement ?? event.currentTarget)
         }}
       >
-        <TaskMark status={chat.status} colour={colour} />
+        <MarkOrCheck workspaceId={workspace.id} chat={chat} mark={<TaskMark status={chat.status} colour={colour} />} />
         <span className={styles.taskText}>
           <span className={styles.taskTitle}>{chat.title}</span>
           {project && <span className={styles.taskProject}>{project}</span>}

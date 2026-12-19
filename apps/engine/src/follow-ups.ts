@@ -126,7 +126,7 @@ export class FollowUps {
     const followUp = this.#store.getFollowUp(id)
     if (followUp.status === 'started') return followUp
     if (followUp.status === 'cancelled') throw new RequestError('invalid', `"${followUp.title}" was cancelled`)
-    const after = await this.#start(followUp)
+    const after = await this.#start(followUp, true)
     if (after.status !== 'started') throw new RequestError('busy', after.reason ?? 'It cannot start now')
     return after
   }
@@ -137,8 +137,11 @@ export class FollowUps {
     if (at > now + FURTHEST) throw new RequestError('invalid', 'That is more than a year away.')
   }
 
-  /** Goes on in the chat of a follow-up, in which somebody may work or wait: then it stays waiting, and says why. */
-  async #start(followUp: FollowUp): Promise<FollowUp> {
+  /**
+   * Goes on in the chat of a follow-up, in which somebody may work or wait: then it stays waiting, and says why. So it
+   * does while its task is paused, or everything after "Pause all", unless the user starts it `byHand`.
+   */
+  async #start(followUp: FollowUp, byHand = false): Promise<FollowUp> {
     const { id, chatId, turnId, prompt } = followUp
     if (this.#starting.has(id)) return followUp
     this.#starting.add(id)
@@ -150,6 +153,8 @@ export class FollowUps {
       // The engine ended right after the turn had started.
       if (this.#store.findTurn(turnId)) return this.#store.changeFollowUp(id, { status: 'started', reason: null })
       const chat = this.#store.getChat(chatId)
+      if (!byHand && this.#store.held(chatId))
+        return waits(chat.status === 'paused' ? 'Its task is paused.' : 'Everything is paused.')
       if (chat.status === 'running' || chat.status === 'waiting') return waits('Its chat still works.')
       const atLimit = chat.status === 'failed' && chat.lastTurn?.failure?.reason === 'limit'
       const by = this.#login(chat)

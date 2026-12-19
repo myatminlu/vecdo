@@ -661,6 +661,24 @@ test('an agent changes another project too, after the user says yes, and goes on
   )
 })
 
+test('after "Pause all" Vecdo does not go on with a task by itself either, until "Resume all"', async () => {
+  const { client, task, answerIn } = await setup()
+  const frontend = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  const here = await task('Payments')
+  // Nothing works, and from now on nothing starts by itself. What the user sends themselves does.
+  await client.request('pause.start', { id: randomUUID(), chatIds: null })
+  const said = here.say(tool('change_repository', { repository: frontend.name }))
+  await answerIn(here.chat.id, PERMISSION.once)
+  expect(await said).toContain(`${frontend.name} has a folder for this task now`)
+  await new Promise((resolve) => setTimeout(resolve, 400))
+  expect(here.events.filter(isType('turn.started'))).toHaveLength(1)
+
+  await client.request('pause.resume', { id: randomUUID(), chatIds: null })
+  await vi.waitFor(() => expect(here.events.filter(isType('turn.started'))).toHaveLength(2), { timeout: 20_000 })
+  expect(here.events.filter(isType('turn.started'))[1]?.event).toMatchObject({ byVecdo: true })
+  await vi.waitFor(() => expect(here.events.filter(isType('turn.finished'))).toHaveLength(2), { timeout: 20_000 })
+})
+
 test('an agent clones a repository next to the folder of this project, after the user says yes', async () => {
   const { client, project, task, answerIn } = await setup()
   const here = await task('Setup')
