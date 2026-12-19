@@ -1149,18 +1149,11 @@ function historyRules(git: string, opened: string[], own: string[]): string {
   const at = escaped(git)
   const regex = (pattern: string) => `(regex ${JSON.stringify(pattern)})`
   const { loose, names } = refsOf(git)
-  const checkedOut = /^ref: (refs\/\S+)/m.exec(
-    readItself(join(git, 'HEAD'), { limit: 4096 })?.toString('utf8') ?? '',
-  )?.[1]
-  // Refs one by one up to NAMED_REFS: the branch of the user's checkout first, then those that are files, which could
-  // be deleted, before those only in packed-refs, which stays itself, and branches before tags. More would make every
-  // start slow, and thousands are more than the system takes.
-  const rank = (name: string) =>
-    (name === checkedOut ? 0 : 4) + (loose.has(name) ? 0 : 2) + (name.startsWith('refs/heads/') ? 0 : 1)
-  const named = names
-    .filter((name) => !own.includes(name) && name !== 'refs/stash' && !isRemote(name))
-    .sort((a, b) => rank(a) - rank(b))
-    .slice(0, NAMED_REFS)
+  // Refs one by one up to NAMED_REFS, in an order that no ref of a task changes. More would make every start slow, and
+  // thousands are more than the system takes. What a task changes of the others, the engine puts back after the turn
+  // (turn-git.ts).
+  const others = names.filter((name) => !own.includes(name) && name !== 'refs/stash' && !isRemote(name))
+  const named = inKeptOrder(git, others, loose).slice(0, NAMED_REFS)
   // And the folders on the way to them, made where the user's `git gc` removed them, so that a new ref can still be
   // made beside one only in packed-refs.
   const above = new Set([
@@ -1205,6 +1198,33 @@ function historyRules(git: string, opened: string[], own: string[]): string {
 }
 
 const isRemote = (name: string) => name.startsWith('refs/remotes/')
+
+/**
+ * Refs in the order in which the guard keeps them by name, which no ref that a task makes can change: the branches that
+ * a checkout has first, the user's own and those of the other tasks, which are written while a task works, then the
+ * other branches, then the rest, like tags, and of each those that are files, which could be deleted, before those only
+ * in packed-refs, which stays itself. The branches that a task makes are its own from the next turn on, and so not here.
+ */
+function inKeptOrder(git: string, names: string[], loose: Set<string>): string[] {
+  const checkedOut = checkedOutIn(git)
+  const rank = (name: string) =>
+    (checkedOut.has(name) ? 0 : name.startsWith('refs/heads/') ? 2 : 4) + (loose.has(name) ? 0 : 1)
+  return [...names].sort((a, b) => rank(a) - rank(b))
+}
+
+/** The refs that the checkouts of a git folder have: the user's own checkout and its worktrees, as their HEAD names. */
+function checkedOutIn(git: string): Set<string> {
+  const headOf = (folder: string) =>
+    /^ref: (refs\/\S+)/m.exec(readItself(join(folder, 'HEAD'), { limit: 4096 })?.toString('utf8') ?? '')?.[1] ?? []
+  const admins = (() => {
+    try {
+      return readdirSync(join(git, 'worktrees')).map((name) => join(git, 'worktrees', name))
+    } catch {
+      return []
+    }
+  })()
+  return new Set([git, ...admins].flatMap(headOf))
+}
 
 /**
  * The refs of a git folder but the remote-tracking ones, those that are files and those only in packed-refs, within
@@ -1571,8 +1591,8 @@ function expanded(path: string): string[] {
 const literally = (part: string) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /**
- * How many loose objects and refs of a git folder the guard of Windows keeps, the first of them, branches before tags: a
- * long policy slows every start.
+ * How many loose objects and refs of a git folder the guard of Windows keeps, the first of them, refs in the order of
+ * `inKeptOrder`: a long policy slows every start.
  */
 const WINDOWS_LOOSE_OBJECTS = 2048
 const WINDOWS_REFS = 1024
@@ -1623,10 +1643,11 @@ function windowsHistory(writable: string[]): string[] {
       const own = branches
         .filter((path) => isInside(join(git, 'refs', 'heads'), path))
         .map((path) => relative(git, path).split(sep).join('/').toLowerCase())
-      const kept = refsOf(git)
-        .names.filter((name) => !own.includes(name.toLowerCase()) && name !== 'refs/stash' && !isRemote(name))
-        .sort((a, b) => Number(!a.startsWith('refs/heads/')) - Number(!b.startsWith('refs/heads/')))
-        .slice(0, WINDOWS_REFS)
+      const { names, loose: files } = refsOf(git)
+      const others = names.filter(
+        (name) => !own.includes(name.toLowerCase()) && name !== 'refs/stash' && !isRemote(name),
+      )
+      const kept = inKeptOrder(git, others, files).slice(0, WINDOWS_REFS)
       const loose = entries(join(git, 'objects'))
         .filter((entry) => entry.isDirectory() && /^[0-9a-f]{2}$/.test(entry.name))
         .flatMap((entry) =>

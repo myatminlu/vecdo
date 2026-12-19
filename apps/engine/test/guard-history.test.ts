@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
 import { macGuard, ownBranch, windowsGuard, windowsHasGuard } from '../src/guard.ts'
-import { afterTurn, gitAtStart } from '../src/turn-git.ts'
+import { afterTurn, gitAtStart, toldAfterTurn, vecdoChanges } from '../src/turn-git.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -301,9 +301,11 @@ test.runIf(process.platform === 'darwin')(
     ]
     expect(inGuard(writable, turn, worktree, {})).toEqual(turn.map(() => 'yes'))
     expect(stash()).toBe('')
-    const made = await afterTurn(start as NonNullable<typeof start>)
+    const done = await afterTurn(start as NonNullable<typeof start>)
+    const { made } = done
     expect(made).toEqual(['feature/login'])
     expect(stash()).toBe(stashed)
+    expect(done).toMatchObject({ stash: ['On main: user-first', 'On main: user-second'], putBack: [], notPutBack: [] })
     expect(spawnSync('git', ['-C', repository, 'symbolic-ref', '-q', 'refs/heads/task']).status).not.toBe(0)
     expect(git('rev-parse', 'refs/heads/task').trim()).toBe(task)
     expect(git('rev-parse', 'main').trim()).toBe(main)
@@ -312,6 +314,65 @@ test.runIf(process.platform === 'darwin')(
     expect(inGuard(writable, next, worktree, {})).toEqual(['no'])
     const opened = [...writable, ...made.map((branch) => ownBranch(common, branch))]
     expect(inGuard(opened, next, worktree, {})).toEqual(['yes'])
+  },
+  60_000,
+)
+
+test.runIf(process.platform === 'darwin')(
+  'refs that a task does not own are as they were after its turn, also when it made many refs of its own',
+  async () => {
+    const { repository, worktree, other, common, git } = project()
+    const refs = () =>
+      others(git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads', 'refs/tags')).filter(
+        (line) => !line.startsWith('refs/tags/junk'),
+      )
+    const writable = [worktree, common, ownBranch(common, 'task')]
+    const turn = async (lines: string[], meanwhile = async () => {}) => {
+      const start = gitAtStart(worktree, ['task']) as NonNullable<ReturnType<typeof gitAtStart>>
+      const did = inGuard(writable, lines, worktree, { G: common })
+      await meanwhile()
+      return { did, done: await afterTurn(start) }
+    }
+    // A hundred tags of its own, which the next guard names after the user's branches, but before the user's tags that
+    // are only in packed-refs.
+    const first = await turn(['for n in $(seq 1 100); do git tag junk$n || exit 1; done'])
+    expect(first.did).toEqual(['yes'])
+    expect(first.done).toMatchObject({ made: [], putBack: [] })
+    const before = refs()
+    const theirs = git('rev-parse', 'other').trim()
+    const second = await turn(
+      [
+        'git update-ref refs/heads/other HEAD',
+        'rm "$G/logs/refs/heads/other"',
+        'git branch --force loose HEAD',
+        'git tag --force v1 HEAD',
+        'git update-ref refs/tags/v2 HEAD',
+      ],
+      // Meanwhile the other task commits on its branch.
+      async () => {
+        execFileSync('git', ['-C', other, 'commit', '--quiet', '--allow-empty', '-m', 'theirs'], {
+          env: { ...process.env, ...identity },
+        })
+      },
+    )
+    // The branches of the checkouts and of the user are named before any tag; the tags only in packed-refs are not.
+    expect(second.did).toEqual(['no', 'no', 'no', 'yes', 'yes'])
+    expect(second.done.putBack).toEqual(['refs/tags/v1', 'refs/tags/v2'])
+    expect(git('rev-parse', 'other~1').trim()).toBe(theirs)
+    const without = (lines: string[]) => lines.filter((line) => !line.startsWith('refs/heads/other '))
+    expect(without(refs())).toEqual(without(before))
+    expect(existsSync(join(common, 'logs', 'refs', 'heads', 'other'))).toBe(true)
+    expect(toldAfterTurn(second.done)).toEqual({
+      text: 'Put back what this task changed in git that is not its own:\n- the tag v1\n- the tag v2',
+      needsYou: false,
+    })
+    // What Vecdo itself changes meanwhile, like a sync, stays.
+    const third = await turn(['true'], async () => {
+      await vecdoChanges(repository, 'refs/tags/v1')
+      git('tag', '--force', 'v1', 'main~1')
+    })
+    expect(third.done.putBack).toEqual([])
+    expect(git('rev-parse', 'v1').trim()).toBe(git('rev-parse', 'main~1').trim())
   },
   60_000,
 )

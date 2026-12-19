@@ -7,6 +7,7 @@ import { RequestError } from '@vecdo/protocol'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { copyOwn, readOwn, writeOwn } from './own-files.ts'
 import { execFile } from './processes.ts'
+import { vecdoChanges } from './turn-git.ts'
 
 const exec = promisify(execFile)
 
@@ -269,6 +270,7 @@ export class Backups {
     const commit = await git(path, ['rev-parse', 'FETCH_HEAD'])
     // The branch itself on that commit first: a task could have made it name another branch, like main, which checkout
     // and reset would then move instead.
+    await vecdoChanges(path, `refs/heads/${kept.branch}`)
     await git(path, ['update-ref', '--no-deref', `refs/heads/${kept.branch}`, commit])
     await git(path, ['checkout', '--quiet', '--force', kept.branch])
     await git(path, ['reset', '--quiet', '--hard', commit])

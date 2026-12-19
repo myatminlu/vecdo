@@ -98,7 +98,7 @@ import { type Dialect, withoutShell } from './shell.ts'
 import type { Skills } from './skills.ts'
 import type { Store, TurnBy } from './store.ts'
 import { Thoughts } from './thoughts.ts'
-import { afterTurn, type GitAtStart, gitAtStart } from './turn-git.ts'
+import { afterTurn, type GitAtStart, gitAtStart, toldAfterTurn } from './turn-git.ts'
 import { askedIn } from './wakes.ts'
 import { sealPrivate } from './windows-helper.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
@@ -617,7 +617,7 @@ export class Runner {
           console.error(`Turn ${turn.id} could not be ended`, failed)
         }
       })
-      .then(() => this.#gitAfter(workspaceId, gitBefore))
+      .then(() => this.#gitAfter(turn, workspaceId, gitBefore))
       .finally(() => {
         this.#running.delete(turn.id)
         this.#decisions.cancel(turn.id) // the agent ended without waiting for the answer
@@ -633,11 +633,17 @@ export class Runner {
     return turn
   }
 
-  /** After a turn in the guard: what `afterTurn` keeps, and the branches that the task made, for the next guard. */
-  async #gitAfter(workspaceId: string, before: GitAtStart[]): Promise<void> {
+  /**
+   * After a turn in the guard: what `afterTurn` keeps, told in the chat, and the branches that the task made, for the
+   * next guard.
+   */
+  async #gitAfter(turn: Turn, workspaceId: string, before: GitAtStart[]): Promise<void> {
     for (const start of before) {
       try {
-        this.#store.keepMadeBranches(workspaceId, start.folder, await afterTurn(start))
+        const done = await afterTurn(start)
+        this.#store.keepMadeBranches(workspaceId, start.folder, done.made)
+        const told = toldAfterTurn(done)
+        if (told) this.#notice(turn, told.text, told.needsYou)
       } catch (error) {
         console.error(`What git had before the turn could not be kept in ${start.folder}`, error)
       }
