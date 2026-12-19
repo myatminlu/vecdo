@@ -33,7 +33,6 @@ import {
   menuOf,
   modelChoices,
   modelsOfAccount,
-  PAUSED_TITLE,
   pickModel,
   shortcutOf,
 } from './choice.ts'
@@ -273,7 +272,7 @@ export function ModelMenu({
                   >
                     <Tile name={account.label} family={account.family} />
                     <span className={styles.name}>{account.label}</span>
-                    {isPaused(account) && <PauseMark title={PAUSED_TITLE} />}
+                    {isPaused(account) && <PauseMark />}
                     {lastModelOf(account, settings) && (
                       <span className={styles.quiet}>{lastModelOf(account, settings)}</span>
                     )}
@@ -581,7 +580,7 @@ function AccountList({
       >
         <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} />
         <span className={styles.name}>{account.label}</span>
-        {isPaused(account) && <PauseMark title={PAUSED_TITLE} />}
+        {isPaused(account) && <PauseMark />}
         <span className={styles.space} />
         <span className={left.low ? styles.low : styles.soft}>{left.text}</span>
         {resets !== null && (

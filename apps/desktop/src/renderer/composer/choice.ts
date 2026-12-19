@@ -211,10 +211,6 @@ export function pickModel(
   return login ? { account: login, model: choice.model.id, effort } : null
 }
 
-/** What the mark "Paused" on the row of an account says about it. */
-export const PAUSED_TITLE =
-  'Vecdo does not choose it by itself: no automatic switch, follow-up or automation. You can still choose it here.'
-
 /** What is left of an account, for its row: the percent of a login for the model, or the dollars of a key. */
 export function leftLabel(account: Account, model: string | null): { text: string; low: boolean } {
   if (account.kind === 'key') {

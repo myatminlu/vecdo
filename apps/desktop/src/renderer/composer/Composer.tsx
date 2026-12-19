@@ -43,7 +43,7 @@ import {
   textOf,
   thumbOf,
 } from './chips.ts'
-import { type Choice, hasSelectableChoice, PAUSED_TITLE, pickModel, shownModels } from './choice.ts'
+import { type Choice, hasSelectableChoice, pickModel, shownModels } from './choice.ts'
 import type { ChipLook, ChipShown } from './editor.ts'
 import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
@@ -735,7 +735,7 @@ export function Composer({
           >
             {account && <Tile name={account.label} family={account.family} />}
             <span className={styles.accountName}>{account?.label ?? 'Choose account'}</span>
-            {account && isPaused(account) && <PauseMark title={PAUSED_TITLE} />}
+            {account && isPaused(account) && <PauseMark />}
             {model && <span className={styles.model}>{model}</span>}
             {effort && <span className={styles.effort}>{effort}</span>}
             <Icon src={iconChevronDown} size={12} />

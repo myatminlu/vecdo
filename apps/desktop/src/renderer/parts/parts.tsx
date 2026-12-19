@@ -2,6 +2,7 @@ import type { Account, Family, Project } from '@vecdo/protocol'
 import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react'
 import iconComputer from '../assets/icon-computer.svg'
 import iconFolder from '../assets/icon-folder.svg'
+import iconPause from '../assets/icon-pause-12.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import logoAntigravity from '../assets/logo-antigravity.svg'
 import logoClaude from '../assets/logo-claude.svg'
@@ -46,11 +47,15 @@ export function Button({
   )
 }
 
-/** "Paused" or "Pauses Sat 8:45 am" beside the name of an account. */
-export function PauseMark({ words = 'Paused', title }: { words?: string; title: string }) {
+/**
+ * After the name of an account that the user paused, where they can choose it all the same: only a small quiet icon,
+ * because a word would take the room of the name.
+ */
+export function PauseMark() {
+  const words = 'Paused: only you choose it'
   return (
-    <span className={styles.pauseMark} title={title}>
-      {words}
+    <span className={styles.pauseMark} role="img" aria-label={words} title={words}>
+      <Icon src={iconPause} size={12} />
     </span>
   )
 }

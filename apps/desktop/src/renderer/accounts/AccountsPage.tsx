@@ -1,25 +1,19 @@
-import {
-  type Account,
-  AGENT_NAMES,
-  FAMILY_NAMES,
-  isPaused,
-  loginChanged,
-  type Pause,
-  pauseBeforeReset,
-  pausesAt,
-} from '@vecdo/protocol'
+import { type Account, AGENT_NAMES, FAMILY_NAMES, isPaused, loginChanged, type Pause, pausesAt } from '@vecdo/protocol'
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import headingAntigravity from '../assets/heading-antigravity.svg'
 import headingClaude from '../assets/heading-claude.svg'
 import headingCodex from '../assets/heading-codex.svg'
+import iconClock from '../assets/icon-clock-12.svg'
+import iconClose from '../assets/icon-close-12.svg'
 import iconKey from '../assets/icon-key-18.svg'
 import iconMore from '../assets/icon-more.svg'
+import iconPause from '../assets/icon-pause-12.svg'
 import iconReload from '../assets/icon-reload.svg'
 import iconSwitch from '../assets/icon-switch.svg'
 import { moment } from '../composer/limits.ts'
 import { bridge } from '../engine.ts'
-import { Button, Icon, logoColour, PauseMark, Tile, Toggle } from '../parts/parts.tsx'
+import { Button, Icon, logoColour, Tile, Toggle } from '../parts/parts.tsx'
 import { usePlacement } from '../parts/placement.ts'
 import { RenameField } from '../parts/RenameField.tsx'
 import { shortPath } from '../settings/plan.ts'
@@ -35,20 +29,18 @@ import {
   BARS,
   checkedText,
   type Group,
+  goOnWithout,
   groupsOf,
   isShared,
   lineOf,
   nextChange,
+  pauseTitle,
   planAndEmail,
   sharedLogins,
   workingOn,
 } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
-/** What it means that an account is paused, as the owner decided on 2026-12-19. */
-const PAUSED =
-  'Vecdo does not choose it by itself: no automatic switch, follow-up or automation. You can still choose it yourself.'
 
 const HEADING_LOGOS: Record<string, string> = {
   claude: headingClaude,
@@ -220,8 +212,14 @@ function GroupRows({
         <div className={styles.columns}>
           <Heading group={group} />
           <span className={styles.nowColumn}>Left now</span>
-          <span className={styles.weekColumn}>Left this week</span>
-          <span className={styles.workingColumn}>Working on</span>
+          <span className={styles.weekColumn}>
+            <span className={styles.wide}>Left this week</span>
+            <span className={styles.narrow}>Week</span>
+          </span>
+          <span className={styles.workingColumn}>
+            <span className={styles.wide}>Working on</span>
+            <span className={styles.narrow}>Tasks</span>
+          </span>
           <span className={styles.moreColumn} />
         </div>
       ) : (
@@ -256,7 +254,7 @@ function AccountLine({
   const { client } = state
   const line = lineOf(account, data.chats, now)
   const [menu, setMenu] = useState(false)
-  const [picksTime, setPicksTime] = useState(false)
+  const [pausing, setPausing] = useState(false)
   const moreButton = useRef<HTMLButtonElement>(null)
   const [renaming, setRenaming] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
@@ -277,14 +275,20 @@ function AccountLine({
     void run(pause === null ? 'Resuming…' : 'Pausing…', () =>
       client.request('account.pause', { id: account.id, pause }),
     )
-  // Shortly before its week starts again, like in the dialog, which the menu offers with one click.
-  const before = pauseBeforeReset(account, now)
+  const planned = pausesAt(account, now)
+  const pauses = line.pause && (line.pause.now ? 'paused' : 'soon')
+  const moves = goOnWithout(account, data.accounts, data.chats, data.settings?.autoSwitch ?? false)
+  // What was clicked goes with the pause: the focus stays in the row.
+  const resume = () => {
+    pause(null)
+    moreButton.current?.focus()
+  }
   const changed = loginChanged(account)
   return (
     <div className={styles.entry}>
       <div className={styles.line} data-paused={line.pause?.now || undefined}>
         <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} size="medium" />
-        <div className={styles.names}>
+        <div className={styles.names} data-pause={(!busy && pauses) || undefined} data-renaming={renaming || undefined}>
           {renaming ? (
             <RenameField
               value={account.label}
@@ -297,19 +301,31 @@ function AccountLine({
               }}
             />
           ) : (
-            <span className={styles.nameRow}>
-              <p className={styles.name} title={account.label}>
-                {account.label}
-              </p>
-              {line.pause && (
-                <PauseMark
-                  words={line.pause.words}
-                  title={
-                    line.pause.now
-                      ? PAUSED
-                      : `${PAUSED}${account.pause?.beforeReset ? ' It follows the reset of its week.' : ''}`
-                  }
-                />
+            <p className={styles.name} title={account.label}>
+              {account.label}
+            </p>
+          )}
+          {line.pause && !renaming && (
+            <span className={styles.state}>
+              <span className={styles.pill} data-pause={pauses} title={pauseTitle(account, moves, now)}>
+                <Icon src={line.pause.now ? iconPause : iconClock} size={12} colour="currentColor" />
+                {line.pause.words}
+                {!line.pause.now && (
+                  <button
+                    type="button"
+                    className={styles.takeBack}
+                    aria-label="Do not pause it"
+                    title="Do not pause it"
+                    onClick={resume}
+                  >
+                    <Icon src={iconClose} size={10} colour="currentColor" />
+                  </button>
+                )}
+              </span>
+              {line.pause.now && (
+                <button type="button" className={styles.resume} title="Vecdo may choose it again" onClick={resume}>
+                  Resume
+                </button>
               )}
             </span>
           )}
@@ -381,33 +397,6 @@ function AccountLine({
                       },
                     ]
                   : []),
-                ...(isPaused(account) || pausesAt(account) !== null
-                  ? [{ label: isPaused(account) ? 'Resume' : 'Do not pause it', run: () => pause(null) }]
-                  : []),
-                ...(isPaused(account)
-                  ? []
-                  : [
-                      {
-                        label: 'Pause now',
-                        title: `What works on it finishes. ${PAUSED}`,
-                        run: () => pause({ from: Date.now(), until: null, stop: false }),
-                      },
-                      ...(account.kind === 'login'
-                        ? [
-                            {
-                              label: 'Pause before its reset',
-                              note: before === null ? undefined : moment(before.from, now),
-                              title:
-                                before === null
-                                  ? 'Its CLI has not said when its week starts again, or that is too soon'
-                                  : `Use what is left of this week until 15 minutes before it resets. Its agents stop then, and their tasks ${data.settings?.autoSwitch ? 'go on with another account' : 'wait for Continue'}.`,
-                              disabled: before === null,
-                              run: () => before !== null && pause(before),
-                            },
-                          ]
-                        : []),
-                      { label: 'Pause at a date and time…', run: () => setPicksTime(true) },
-                    ]),
                 // The first login of the computer shares the folder of the user's own CLI.
                 ...(account.kind === 'login' && account.home === null && account.family !== 'antigravity'
                   ? [
@@ -422,9 +411,23 @@ function AccountLine({
                       },
                     ]
                   : []),
+                ...(isPaused(account, now)
+                  ? [{ label: 'Resume', apart: true, run: resume }]
+                  : planned === null
+                    ? [{ label: 'Pause…', apart: true, run: () => setPausing(true) }]
+                    : [
+                        {
+                          label: 'Change the pause…',
+                          note: moment(planned, now),
+                          apart: true,
+                          run: () => setPausing(true),
+                        },
+                        { label: 'Do not pause it', run: resume },
+                      ]),
                 {
                   label: line.working === 'None' ? 'Remove' : 'Remove (it works on a task)',
                   danger: true,
+                  apart: true,
                   disabled: line.working !== 'None',
                   run: () => void run('Removing…', () => client.request('account.remove', { id: account.id })),
                 },
@@ -433,22 +436,17 @@ function AccountLine({
           )}
         </span>
       </div>
-      {line.pause && (
-        <div className={styles.pauseLine}>
-          {line.pause.note && <span className={styles.pauseNote}>{line.pause.note}</span>}
-          <Button look="secondary" onClick={() => pause(null)}>
-            {line.pause.now ? 'Resume' : 'Do not pause it'}
-          </Button>
-        </div>
-      )}
-      {picksTime && (
+      {pausing && (
         <PauseAt
           client={client}
           account={account}
           working={workingOn(account, data.chats)}
-          moves={data.settings?.autoSwitch ?? false}
+          moves={moves}
           now={now}
-          onClose={() => setPicksTime(false)}
+          onClose={() => {
+            setPausing(false)
+            moreButton.current?.focus()
+          }}
         />
       )}
       {!changed && isShared(account) && (
@@ -526,6 +524,17 @@ function useNow(every: number, next: number | null): number {
   return now
 }
 
+interface MenuItem {
+  label: string
+  note?: string
+  run: () => void
+  danger?: boolean
+  disabled?: boolean
+  title?: string
+  /** A thin line above it: it begins another kind of things, like those about pausing. */
+  apart?: boolean
+}
+
 /** The small menu of "…". Removing is asked again in the menu, because the key of an API key leaves the keychain. */
 function LineMenu({
   anchor,
@@ -534,7 +543,7 @@ function LineMenu({
 }: {
   /** The "…" that opened it, which it opens next to, like every menu. */
   anchor: RefObject<HTMLElement | null>
-  items: { label: string; note?: string; run: () => void; danger?: boolean; disabled?: boolean; title?: string }[]
+  items: MenuItem[]
   onClose: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
@@ -558,6 +567,7 @@ function LineMenu({
       {items.map((item) => (
         <button
           key={item.label}
+          data-apart={item.apart}
           type="button"
           role="menuitem"
           className={item.danger ? styles.dangerItem : styles.item}

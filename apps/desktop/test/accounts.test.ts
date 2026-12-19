@@ -1,25 +1,32 @@
 import type { Account, Chat, Family, LimitWindow, McpLogin, McpServer } from '@vecdo/protocol'
-import { expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import {
   checkedText,
+  goOnWithout,
   groupsOf,
   isLow,
   lineOf,
   nextChange,
   pauseDraft,
   pauseOfDraft,
+  pauseTitle,
   planAndEmail,
-  resetNote,
   resetOf,
+  resetWords,
   sharedLogins,
   signInsToOffer,
+  tasksWords,
   timeOfFields,
   weekOf,
   workingOn,
 } from '../src/renderer/accounts/plan.ts'
 
+afterEach(() => vi.restoreAllMocks())
+
 const MINUTE = 60_000
 const now = new Date(2026, 11, 6, 15, 0).getTime()
+
+const model = (id: string) => ({ id, name: id, isDefault: id === 'opus', efforts: [], defaultEffort: null })
 
 function login(label: string, family: Family, limits: LimitWindow[], extra: Partial<Account> = {}): Account {
   return {
@@ -209,26 +216,13 @@ test('a line says beside the name that its account is paused or from when, and s
   const free = lineOf(account, [], now)
   expect(free.pause).toBeUndefined()
   const paused = lineOf({ ...account, pause: { from: now - 1, until: null } }, [], now)
-  expect(paused).toEqual({ ...free, pause: { words: 'Paused', now: true, note: '' } })
+  expect(paused).toEqual({ ...free, pause: { words: 'Paused', now: true } })
   expect(paused).toMatchObject({ left: '20%', week: '80%' })
-  expect(lineOf({ ...account, pause: { from: now - 1, until: now + 60 * MINUTE } }, [], now).pause?.note).toBe(
-    'Until 4:00 pm',
-  )
-
   const from = new Date(2026, 11, 9, 8, 45).getTime()
-  const later = (stop: boolean | undefined, working: number) =>
-    lineOf(
-      { ...account, pause: { from, until: null, stop } },
-      Array.from({ length: working }, () => chat(account.id, 'running')),
-      now,
-    )
-  expect(later(true, 0)).toEqual({
+  expect(lineOf({ ...account, pause: { from, until: null, stop: true } }, [], now)).toEqual({
     ...free,
-    pause: { words: 'Pauses Wed 8:45 am', now: false, note: 'Stops its agents then' },
+    pause: { words: 'Pauses Wed 8:45 am', now: false },
   })
-  expect(later(undefined, 1).pause?.note).toBe('Stops its agent then')
-  expect(later(true, 3).pause?.note).toBe('Stops its 3 agents then')
-  expect(later(false, 3).pause?.note).toBe('Its 3 agents finish then')
   // When the page has to look at the time again.
   const pausing = { ...account, pause: { from, until: from + MINUTE } }
   expect(nextChange([account, pausing, { ...account, pause: { from: from + 1, until: null } }], now)).toBe(from)
@@ -239,45 +233,85 @@ test('a line says beside the name that its account is paused or from when, and s
   expect(lineOf(out, [], now)).toMatchObject({ signedIn: false, pause: { words: 'Paused' } })
 })
 
-test('a pause is chosen shortly before the week resets, now, or at another time of this computer', () => {
+test('who points at a pause reads what it means, and what becomes of the tasks', () => {
+  const account = said([week(20)], 0)
+  const title = (pause: Account['pause'], moves = true) => pauseTitle({ ...account, pause: pause ?? null }, moves, now)
+  const from = now + MINUTE
+  expect(title(null)).toBe('')
+  expect(title({ from: now - 1, until: null })).toBe('Vecdo does not choose it by itself. You still can.')
+  expect(title({ from: now - 1, until: now + 60 * MINUTE })).toContain('You still can. Until 4:00 pm.')
+  expect(title({ from, until: null, stop: true })).toBe(
+    'Its agents stop then, and their tasks go on with another account.',
+  )
+  expect(title({ from, until: null, stop: true }, false)).toBe(
+    'Its agents stop then, and their tasks wait for Continue.',
+  )
+  expect(title({ from, until: null, stop: false })).toBe('What works on it finishes then, and only you can choose it.')
+})
+
+test('the tasks of an account go on without it only where another login can do their work', () => {
+  vi.spyOn(Date, 'now').mockReturnValue(now)
+  const account = said([week(20)], 0)
+  const other = login('YEC', 'claude', [week(50)])
+  const work = { status: 'running', lastTurn: { accountId: account.id, model: 'opus' } } as unknown as Chat
+  expect(goOnWithout(account, [account, other], [work], true)).toBe(true)
+  expect(goOnWithout(account, [account, other], [], true)).toBe(true)
+  // The switch of accounts is off, or no other login has something left, can be used, is of this agent or has the model.
+  expect(goOnWithout(account, [account, other], [work], false)).toBe(false)
+  const paused = { ...other, pause: { from: now - 1, until: null } }
+  for (const none of [[], [login('YEC', 'claude', [week(100)])], [paused], [login('Work', 'codex', [])]])
+    expect(goOnWithout(account, [account, ...none], [work], true)).toBe(false)
+  const fable = { status: 'waiting', lastTurn: { accountId: account.id, model: 'fable' } } as unknown as Chat
+  const both = { ...account, info: account.info && { ...account.info, models: ['opus', 'fable'].map(model) } }
+  expect(goOnWithout(both, [both, other], [work, fable], true)).toBe(false)
+})
+
+test('a pause is chosen shortly before the week resets, now, or at a date and time of this computer', () => {
   const account = said([session(40), week(66)], 0)
-  const resets = now + 3 * 24 * 60 * MINUTE
-  const before = resets - 15 * MINUTE
+  const before = now + 3 * 24 * 60 * MINUTE - 15 * MINUTE
   const draft = pauseDraft(account, now)
   expect(draft).toEqual({ when: 'reset', day: '2026-12-09', time: '14:45', stop: null })
   expect(pauseOfDraft(draft, account, now)).toEqual({
     pause: { from: before, until: null, beforeReset: 15 * MINUTE, stop: true },
+    passed: false,
   })
-  expect(resetNote(draft, account, now)).toEqual({
-    text: 'This week resets Wed 3:00 pm, and the pause moves with it',
-    late: false,
-  })
+  expect(resetWords(account, now)).toBe('15 minutes before, and moves with the reset')
   // What works on it finishes when it is paused now, unless the user wants it stopped.
-  expect(pauseOfDraft({ ...draft, when: 'now' }, account, now)).toEqual({
-    pause: { from: now, until: null, stop: false },
-  })
-  expect(pauseOfDraft({ ...draft, when: 'now', stop: true }, account, now)).toMatchObject({ pause: { stop: true } })
+  expect(pauseOfDraft({ ...draft, when: 'now' }, account, now).pause).toEqual({ from: now, until: null, stop: false })
+  expect(pauseOfDraft({ ...draft, when: 'now', stop: true }, account, now).pause).toMatchObject({ stop: true })
 
   const other = { ...draft, when: 'other' as const }
-  expect(pauseOfDraft({ ...other, time: '16:00' }, account, now)).toEqual({
-    pause: { from: new Date(2026, 11, 9, 16, 0).getTime(), until: null, stop: true },
+  expect(pauseOfDraft({ ...other, time: '16:00' }, account, now).pause).toEqual({
+    ...{ from: new Date(2026, 11, 9, 16, 0).getTime(), until: null, stop: true },
   })
-  expect(resetNote({ ...other, time: '16:00' }, account, now)).toMatchObject({ late: true })
-  expect(resetNote({ ...other, time: '14:00' }, account, now)).toMatchObject({ late: false })
-  expect(pauseOfDraft({ ...other, day: '2026-12-06', time: '14:59' }, account, now)).toEqual({
-    problem: 'That time has passed already.',
-  })
-  expect(pauseOfDraft({ ...other, day: '' }, account, now)).toEqual({ problem: '' })
+  // Only a time that has passed is said to have passed, not a field that is empty.
+  const passed = { ...other, day: '2026-12-06', time: '14:59' }
+  expect(pauseOfDraft(passed, account, now)).toEqual({ pause: null, passed: true })
+  expect(pauseOfDraft({ ...other, day: '' }, account, now)).toEqual({ pause: null, passed: false })
   expect(timeOfFields({ day: '2026-12-09', time: '' })).toBeNull()
 
-  // Without a known reset there is only another time, and the dialog opens with the next full hour.
-  const unknown = login('Key', 'claude', [])
-  expect(pauseDraft(unknown, now)).toEqual({ when: 'other', day: '2026-12-06', time: '16:00', stop: null })
-  expect(resetNote(pauseDraft(unknown, now), unknown, now)).toBeNull()
-  expect(pauseOfDraft(draft, unknown, now)).toHaveProperty('problem')
+  // Without a known reset the dialog opens with "Now", and its fields with the next full hour.
+  const unknown = login('New', 'claude', [])
+  expect(pauseDraft(unknown, now)).toEqual({ when: 'now', day: '2026-12-06', time: '16:00', stop: null })
+  expect(resetWords(unknown, now)).toBe('Its CLI has not said when that is')
+  expect(pauseOfDraft(draft, unknown, now)).toEqual({ pause: null, passed: false })
+  const soon = said([{ ...week(66), resetsAt: now + 10 * MINUTE }], 0)
+  expect(pauseDraft(soon, now).when).toBe('now')
+  expect(resetWords(soon, now)).toBe('It resets in less than 15 minutes')
   // A pause that is to come opens as it was chosen.
   const planned = { ...account, pause: { from: now + 30 * MINUTE, until: null, stop: false } }
   expect(pauseDraft(planned, now)).toEqual({ when: 'other', day: '2026-12-06', time: '15:30', stop: false })
   const moving = { ...account, pause: { from: before, until: null, beforeReset: 15 * MINUTE, stop: true } }
   expect(pauseDraft(moving, now)).toMatchObject({ when: 'reset', stop: true })
+})
+
+test('the dialog says in one line how many tasks work on the account and what becomes of them', () => {
+  expect(tasksWords(0, true, true)).toBe('Nothing works on it now.')
+  expect(tasksWords(0, false, false)).toBe('Nothing works on it now.')
+  expect(tasksWords(1, true, true)).toBe('1 task now. It goes on with another account.')
+  expect(tasksWords(2, true, true)).toBe('2 tasks now. They go on with another account.')
+  expect(tasksWords(1, true, false)).toBe('1 task now. It stops and waits for Continue.')
+  expect(tasksWords(2, true, false)).toBe('2 tasks now. They stop and wait for Continue.')
+  expect(tasksWords(1, false, true)).toBe('1 task now. It finishes its work on this one.')
+  expect(tasksWords(2, false, false)).toBe('2 tasks now. They finish their work on this one.')
 })

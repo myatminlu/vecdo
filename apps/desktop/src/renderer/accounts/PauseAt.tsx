@@ -1,18 +1,18 @@
 import type { EngineClient } from '@vecdo/client'
 import { type Account, pauseBeforeReset } from '@vecdo/protocol'
-import { useEffect, useId, useState } from 'react'
+import { type ReactNode, useEffect, useId, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { moment } from '../composer/limits.ts'
-import { Button, CheckBox } from '../parts/parts.tsx'
+import { Button, Toggle } from '../parts/parts.tsx'
 import dialog from './AddAccount.module.css'
 import styles from './PauseAt.module.css'
-import { fieldsOf, type PauseDraft, pauseDraft, pauseOfDraft, resetNote } from './plan.ts'
+import { type PauseDraft, pauseDraft, pauseOfDraft, resetWords, stopsAgents, tasksWords } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
- * "Pause Saya at a date and time", as the owner decided on 2026-12-19: by default 15 minutes before its week starts
- * again, so that the rest of this week is used and nothing of the next, with what happens to the agents that work on it.
+ * "Pause Saya", as the owner chose on 2026-12-19: 15 minutes before its week starts again, so that the rest of this week
+ * is used and nothing of the next, now, or at a date and time, and whether the agents that work on it stop then.
  */
 export function PauseAt({
   client,
@@ -26,7 +26,7 @@ export function PauseAt({
   account: Account
   /** How many tasks the account works on now. */
   working: number
-  /** Whether tasks go on with another account by themselves (`Settings.autoSwitch`). */
+  /** Whether its tasks go on with another account by themselves (`goOnWithout`). */
   moves: boolean
   now: number
   onClose: () => void
@@ -46,41 +46,74 @@ export function PauseAt({
     setDraft({ ...draft, ...next })
   }
   const before = pauseBeforeReset(account, now)
-  // The fields say the time of the choice, also when the reset moves while the dialog is open.
-  const at = draft.when === 'now' ? now : draft.when === 'reset' ? before?.from : undefined
-  const fields = at === undefined ? draft : fieldsOf(at)
-  const chosen = pauseOfDraft(draft, account, now)
-  const wrong = 'problem' in chosen ? chosen.problem : ''
-  const stop = draft.stop ?? draft.when !== 'now'
-  const reset = resetNote(draft, account, now)
-  const title = `Pause ${account.label} at a date and time`
+  const { pause, passed } = pauseOfDraft(draft, account, now)
+  const stops = stopsAgents(draft)
 
-  const pause = () => {
+  const save = () => {
     // The time now is the one of the click, not of when it was drawn.
-    const asked = pauseOfDraft(draft, account)
-    if ('problem' in asked) return setProblem(asked.problem)
+    const asked = pauseOfDraft(draft, account).pause
+    if (!asked) return setProblem('That time has passed. Choose a later one.')
     setBusy(true)
     setProblem(null)
-    client.request('account.pause', { id: account.id, pause: asked.pause }).then(onClose, (error: unknown) => {
+    client.request('account.pause', { id: account.id, pause: asked }).then(onClose, (error: unknown) => {
       setBusy(false)
       setProblem(messageOf(error))
     })
   }
 
-  const choice = (when: PauseDraft['when'], words: string, disabled = false) => (
-    <label
-      className={styles.choice}
-      title={disabled ? 'Its CLI has not said when its week starts again, or that is too soon' : undefined}
-    >
-      <input
-        type="radio"
-        name={`${id}-when`}
-        checked={draft.when === when}
-        disabled={disabled}
-        onChange={() => change({ when, ...fields })}
-      />
-      {words}
-    </label>
+  const option = (
+    when: PauseDraft['when'],
+    name: string,
+    { words, at, disabled = false, more }: { words?: string; at?: string; disabled?: boolean; more?: ReactNode } = {},
+  ) => (
+    <div className={styles.option}>
+      <label className={styles.choice} data-disabled={disabled || undefined}>
+        <input
+          type="radio"
+          name={`${id}-when`}
+          checked={draft.when === when}
+          disabled={disabled}
+          // biome-ignore lint/a11y/noAutofocus: the dialog opened on purpose, and the arrow keys choose at once
+          autoFocus={draft.when === when}
+          onChange={() => change({ when, stop: null })}
+        />
+        <span className={styles.words}>
+          <span className={styles.what}>{name}</span>
+          {words && <span className={styles.detail}>{words}</span>}
+        </span>
+        {at && <span className={styles.at}>{at}</span>}
+      </label>
+      {more}
+    </div>
+  )
+  const fields = draft.when === 'other' && (
+    <div className={styles.more}>
+      <div className={styles.fields}>
+        <input
+          type="date"
+          className={styles.field}
+          aria-label="The date from which it is paused"
+          aria-invalid={passed || undefined}
+          aria-describedby={passed ? `${id}-passed` : undefined}
+          value={draft.day}
+          onChange={(event) => change({ day: event.target.value })}
+        />
+        <input
+          type="time"
+          className={styles.field}
+          aria-label="The time from which it is paused"
+          aria-invalid={passed || undefined}
+          aria-describedby={passed ? `${id}-passed` : undefined}
+          value={draft.time}
+          onChange={(event) => change({ time: event.target.value })}
+        />
+      </div>
+      {passed && (
+        <p id={`${id}-passed`} className={styles.passed} role="alert">
+          This time has passed. Choose a later one.
+        </p>
+      )}
+    </div>
   )
   return createPortal(
     <div className={dialog.dim} data-dim>
@@ -88,66 +121,54 @@ export function PauseAt({
         className={`${dialog.dialog} ${styles.dialog}`}
         role="dialog"
         aria-modal
-        aria-label={title}
+        aria-labelledby={`${id}-title`}
         onSubmit={(event) => {
           event.preventDefault()
-          pause()
+          if (pause && !busy) save()
         }}
       >
-        <h2 className={`${dialog.title} ${styles.title}`}>{title}</h2>
-        <div className={styles.choices} role="radiogroup" aria-label="When">
+        <h2 id={`${id}-title`} className={`${dialog.title} ${styles.title}`}>{`Pause ${account.label}`}</h2>
+        <div className={styles.box} role="radiogroup" aria-label="When">
           {account.kind === 'login' &&
-            choice(
-              'reset',
-              `15 min before this week resets${before ? ` · ${moment(before.from, now)}` : ''}`,
-              before === null,
-            )}
-          {choice('now', 'Now')}
-          {choice('other', 'Another time…')}
+            option('reset', 'Before this week resets', {
+              words: resetWords(account, now),
+              disabled: before === null,
+              ...(before ? { at: moment(before.from, now) } : {}),
+            })}
+          {option('now', 'Now')}
+          {option('other', 'At a date and time', { more: fields })}
         </div>
-        <div className={styles.times}>
-          <input
-            type="date"
-            className={styles.field}
-            aria-label="The day from which it is paused"
-            value={fields.day}
-            onChange={(event) => change({ when: 'other', ...fields, day: event.target.value })}
-          />
-          <input
-            type="time"
-            className={styles.field}
-            aria-label="The time from which it is paused"
-            value={fields.time}
-            onChange={(event) => change({ when: 'other', ...fields, time: event.target.value })}
-          />
-          {reset && <span className={reset.late ? styles.late : styles.reset}>{reset.text}</span>}
+        <div className={`${styles.box} ${styles.stop}`}>
+          <div className={styles.words}>
+            <span className={styles.what}>Stop its agents</span>
+            <span className={styles.detail} aria-live="polite">
+              {tasksWords(working, stops, moves)}
+            </span>
+          </div>
+          <Toggle on={stops} label="Stop its agents" onChange={(stop) => change({ stop })} />
         </div>
-        <label className={styles.stop} htmlFor={id}>
-          <CheckBox id={id} checked={stop} onChange={(checked) => change({ stop: checked })} />
-          <span>
-            {`Stop the agents that work on it ${draft.when === 'now' ? 'now' : 'then'} (${working} now). `}
-            {!stop
-              ? 'They finish what they work on.'
-              : moves
-                ? 'They stop at a safe point, and their tasks go on with another account that has something left.'
-                : 'They stop at a safe point, and their tasks wait for Continue, because going on with another account is off.'}
-          </span>
-        </label>
-        <p className={styles.means}>
-          Paused: Vecdo does not choose it by itself, with no automatic switch, follow-up or automation. You can still
-          choose it yourself for a task.
-        </p>
-        {(problem || wrong) && (
+        {problem && (
           <p className={styles.problem} role="alert">
-            {problem || wrong}
+            {problem}
           </p>
         )}
-        <div className={styles.buttons}>
+        <div className={styles.foot}>
+          <p className={styles.means}>
+            While it is paused,
+            <br />
+            only you can choose it.
+          </p>
           <Button look="ghost" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" disabled={busy || 'problem' in chosen} autoFocus>
-            {busy ? 'Pausing…' : draft.when === 'now' ? 'Pause now' : 'Pause then'}
+          <Button type="submit" disabled={busy || !pause}>
+            {busy
+              ? 'Pausing…'
+              : !pause
+                ? 'Pause'
+                : draft.when === 'now'
+                  ? 'Pause now'
+                  : `Pause ${moment(pause.from, now)}`}
           </Button>
         </div>
       </form>
