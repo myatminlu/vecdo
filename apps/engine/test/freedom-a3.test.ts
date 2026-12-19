@@ -247,11 +247,14 @@ test('what trap, parallel, env and make run is judged like the line itself', () 
 })
 
 test('the git history of the project, outside the worktree of the task, is asked before it changes', () => {
-  const repository = temporaryRepository()
+  const project = temporaryRepository()
   const task = join(temporaryFolder(), 'task')
-  execFileSync('git', ['-C', repository, 'worktree', 'add', '-q', task, '-b', 'vecdo/task'], { stdio: 'pipe' })
-  const git = join(repository, '.git')
-  const up = relative(task, git)
+  execFileSync('git', ['-C', project, 'worktree', 'add', '-q', task, '-b', 'vecdo/task'], { stdio: 'pipe' })
+  // Written with / in the lines of sh, which takes \ as an escape, also in Git Bash on Windows.
+  const slashed = (path: string) => path.replaceAll('\\', '/')
+  const repository = slashed(project)
+  const git = slashed(join(project, '.git'))
+  const up = slashed(relative(task, join(project, '.git')))
   asked(
     [
       `rm ${git}/refs/heads/main`,
