@@ -88,24 +88,41 @@ export const gitObjects = {
     }
   },
   /**
-   * The entries of the index of the repository at `top` for a file, by its path from there with /, by git ls-files:
-   * `[]` when the index has none. On a file system that does not tell capitals from small letters, each way of writing
-   * its name. `undefined` when git cannot tell.
+   * The entries of the index of the repository at `top` for the files of a folder, by its path from there with /, `''`
+   * for the top, by git ls-files: their paths from the top, `[]` when the index has none. Once for all the files of a
+   * folder that a line runs or reads, like package.json and .npmrc. On a file system that does not tell capitals from
+   * small letters, each way of writing the folder. `undefined` when git cannot tell.
    */
-  staged(top: string, path: string, anyCase: boolean, wait = WAIT_MS): (GitEntry & { stage: string })[] | undefined {
-    if (hasControl(path)) return undefined
+  staged(
+    top: string,
+    folder: string,
+    anyCase: boolean,
+    wait = WAIT_MS,
+  ): (GitEntry & { stage: string; path: string })[] | undefined {
+    if (hasControl(folder)) return undefined
+    // The files right in the folder: * of a glob does not go into folders, and \ keeps the letters of the glob as letters.
+    const files = `${folder.replace(/[\\*?[\]]/g, '\\$&')}${folder ? '/' : ''}*`
     try {
       const out = execFileSync(
         gitProgram(),
-        [...unguardedGit(top), 'ls-files', '--stage', '-z', '--', `:(top${anyCase ? ',icase' : ''},literal)${path}`],
+        [
+          ...unguardedGit(top),
+          'ls-files',
+          '--stage',
+          '-z',
+          '--full-name',
+          '--',
+          `:(top,glob${anyCase ? ',icase' : ''})${files}`,
+        ],
         { encoding: 'utf8', env: env(), timeout: Math.min(wait, WAIT_MS), stdio: ['ignore', 'pipe', 'ignore'] },
       )
       return out
         .split('\0')
         .filter(Boolean)
         .map((line) => {
-          const [mode = '', oid = '', stage = ''] = line.split(/[ \t]/)
-          return { mode, oid, stage }
+          const tab = line.indexOf('\t')
+          const [mode = '', oid = '', stage = ''] = line.slice(0, tab).split(' ')
+          return { mode, oid, stage, path: line.slice(tab + 1) }
         })
     } catch {
       return undefined
