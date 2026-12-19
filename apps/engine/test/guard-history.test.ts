@@ -423,7 +423,8 @@ test.runIf(process.platform === 'darwin')('git of the engine that writes a ref w
   symlinkSync(join(common, 'refs', 'heads'), join(common, 'refs', 'tags', 'zz', 'L'))
   const write = () => {
     const box = onlyThere(realpathSync(common), ['refs/tags/zz/L/main'])
-    const command = [...box, 'git', '-C', repository, 'update-ref', '--no-deref', 'refs/tags/zz/L/main', earlier]
+    const command = ['/usr/bin/sandbox-exec', ...box, 'git', '-C', repository, 'update-ref', '--no-deref']
+    command.push('refs/tags/zz/L/main', earlier)
     const [file = '', ...args] = command
     return spawnSync(file, args, { encoding: 'utf8' }).status
   }

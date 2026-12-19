@@ -156,15 +156,18 @@ async function gitNow(folder: string): Promise<{ refs: Map<string, Ref>; stash: 
   }
 }
 
-/** Git of the engine in `folder`, in `box` when it has one (`onlyThere`). */
+/** Git of the engine in `folder`, in the box of `onlyThere` when it gives one. */
 function git(folder: string, args: string[], box: string[] = []): Promise<{ ok: boolean; out: string }> {
   return new Promise((resolve) => {
-    const [file = '', ...rest] = [...box, gitProgram(), ...unguardedGit(folder), ...args]
-    execFile(file, rest, { encoding: 'utf8', env: gitEnv(), maxBuffer: 64 * 1024 * 1024 }, (error, stdout) =>
-      resolve({ ok: !error, out: String(stdout ?? '') }),
-    )
+    const command = [...unguardedGit(folder), ...args]
+    const options = { encoding: 'utf8' as const, env: gitEnv(), maxBuffer: 64 * 1024 * 1024 }
+    const done = (error: Error | null, stdout: string) => resolve({ ok: !error, out: String(stdout ?? '') })
+    if (box.length > 0) execFile(SANDBOX_EXEC, [...box, gitProgram(), ...command], options, done)
+    else execFile(gitProgram(), command, options, done)
   })
 }
+
+const SANDBOX_EXEC = '/usr/bin/sandbox-exec'
 
 /** The git folder that the worktrees of the repository of `folder` share, as the system finds it. */
 async function commonOf(folder: string): Promise<string | null> {
@@ -204,7 +207,7 @@ function plainWay(top: string, parts: string[]): boolean {
 }
 
 /**
- * On macOS, the start of a command that may write only `refs` of the git folder `common`, their locks and logs and the
+ * On macOS, the profile of `sandbox-exec` for a command that may write only `refs` of the git folder `common`, their locks and logs and the
  * folders on the way to them: the system refuses it every other write, also one that a link put on the way after
  * `wayIsOwn` looked would lead elsewhere. A program of a turn can still run after it on macOS: until its group is ended,
  * a few seconds after the CLI, and one that left its group (agent-process.ts). On Windows nothing of a turn runs after
@@ -226,11 +229,7 @@ export function onlyThere(common: string, refs: string[], admin = common): strin
     }
   }
   const allowed = [...places].map((path) => `(literal ${JSON.stringify(path)})`).join(' ')
-  return [
-    '/usr/bin/sandbox-exec',
-    '-p',
-    `(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write* ${allowed})`,
-  ]
+  return ['-p', `(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write* ${allowed})`]
 }
 
 /**
