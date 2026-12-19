@@ -674,7 +674,8 @@ function databaseConcerns(command: string, placed: Placed[], depth: number): Con
   // Something that the line starts in the background, like node fwd.js &, may listen by the time a client runs.
   const background = /(^|[^&|>])&(?![&>])/.test(command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''"))
   const judged = placed.flatMap(({ call, at }, index) => {
-    const client = clientIn(call)
+    // With the variables that the calls around it pass on, like PGHOST=… in front of npm run db:drop.
+    const client = clientIn(call, passedOn(call.words, passed))
     if (!client) return []
     // Or a program before it that Vecdo does not know to end without leaving something that listens.
     const before =
@@ -797,6 +798,7 @@ const WRAPPERS = new Set([
   'doas',
   'unbuffer',
   'chronic',
+  'cross-env',
 ])
 /** Programs that are a runner of a package manager by another name. */
 const PACKAGE_RUNNERS: Record<string, string[]> = { npx: ['npm', 'exec'], bunx: ['bun', 'x'], pnpx: ['pnpm', 'dlx'] }
@@ -826,7 +828,29 @@ function runnerCommand(program: string, args: string[]): string[] | null {
     const first = rest.findIndex((arg) => !arg.startsWith('-'))
     return first === -1 ? [] : rest.slice(first)
   }
-  if (['dotenv', 'env-cmd', 'with-env', 'envchain'].includes(program)) return after(0)
+  // env-cmd with the values of its options, like -f .env.production, and --use-shell, with which a shell runs the rest,
+  // as hyderabad's rows of #176 found pnpm env-cmd -f .env.production prisma migrate reset --force free.
+  if (program === 'env-cmd') {
+    let i = 0
+    let shell = false
+    for (; i < args.length && (args[i] ?? '').startsWith('-'); i++) {
+      const arg = args[i] ?? ''
+      if (arg === '--') {
+        i++
+        break
+      }
+      if (arg === '--use-shell') shell = true
+      if (/^(-f|--file|-r|--rc-file|-e|--environments)$/.test(arg)) i++
+    }
+    const rest = args.slice(i)
+    return shell && rest.length > 0 ? ['sh', '-c', rest.join(' ')] : rest
+  }
+  // cross-env-shell runs the words after the variables with a shell.
+  if (program === 'cross-env-shell') {
+    const first = args.findIndex((arg) => !ASSIGNMENT.test(arg))
+    return first < 0 ? [] : ['sh', '-c', args.slice(first).join(' ')]
+  }
+  if (['dotenv', 'with-env', 'envchain'].includes(program)) return after(0)
   if (['op', 'doppler', 'infisical', 'dotenvx'].includes(program)) return args[0] === 'run' ? after(1) : null
   if (['aws-vault', 'direnv', 'chamber'].includes(program)) return args[0] === 'exec' ? after(2) : null
   return null
@@ -894,15 +918,44 @@ function runs(words: readonly string[]): {
 }
 
 function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
-  // What a shell runs of the variables that the call sets, like PS4 or BASH_ENV, as the re-review of ad28958 found.
-  const hidden =
-    dialect === 'sh'
-      ? hiddenLines(call, at).flatMap((line) =>
-          concernsOf(line, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful),
-        )
-      : []
-  const own = concernsOfCallItself(call, at, depth, dialect)
-  return hidden.length > 0 ? [...hidden, ...own] : own
+  const outer = passed
+  passed = dialect === 'sh' ? passedOn(call.words, outer) : outer
+  try {
+    // What a shell runs of the variables that the call sets, like PS4 or BASH_ENV, as the re-review of ad28958 found.
+    const hidden =
+      dialect === 'sh'
+        ? hiddenLines(call, at).flatMap((line) =>
+            concernsOf(line, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful),
+          )
+        : []
+    const own = concernsOfCallItself(call, at, depth, dialect)
+    return hidden.length > 0 ? [...hidden, ...own] : own
+  } finally {
+    passed = outer
+  }
+}
+
+/**
+ * The variables that the programs which a call runs get from the calls around it, like APP_DATABASE=… in front of
+ * pnpm db:reset, whose script runs prisma with it, as hyderabad's rows of #176 found a database elsewhere deleted with
+ * only a notice. Set while a call is judged, see `passedOn`.
+ */
+let passed: Record<string, string> = {}
+
+/**
+ * What a call passes on to what it runs: the variables that it sets for itself over those that it got, as a shell does.
+ * Not those that it got through env -i, sudo without -E, doas or su, which start from another set.
+ */
+function passedOn(words: readonly string[], outer: Record<string, string>): Record<string, string> {
+  const { start, env } = withoutWrappers(words)
+  const wrappers = words.slice(0, start)
+  const programs = wrappers.map((word) => programOf(word))
+  const clears =
+    programs.some((program) => program === 'doas' || program === 'su') ||
+    (programs.includes('sudo') && !wrappers.some((word) => /^-[a-zA-Z]*E|^--preserve-env/.test(word))) ||
+    (programs.includes('env') && wrappers.some((word) => /^-[a-zA-Z]*i[a-zA-Z]*$|^--ignore-environment$|^-$/.test(word)))
+  if (!clears && Object.keys(env).length === 0) return outer
+  return { ...(clears ? {} : outer), ...env }
 }
 
 /**
@@ -1125,15 +1178,22 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
   const jobs = scheduled(program, args, call, at, dialect)
   if (jobs !== null) {
     const later: Outside = at.computer === false ? 'full' : at.computer
-    for (const { line, dialect: language, folder } of jobs.lines)
-      ofCommands.push(...concernsOf(line, at.workspace, folder, depth + 1, later, language, at.doubtful))
+    // A job gets none of the variables of the line that schedules it.
+    const around = passed
+    passed = {}
+    try {
+      for (const { line, dialect: language, folder } of jobs.lines)
+        ofCommands.push(...concernsOf(line, at.workspace, folder, depth + 1, later, language, at.doubtful))
+    } finally {
+      passed = around
+    }
     if (jobs.unread) ofCommands.push({ ...data(UNREADABLE), rule: wordsShown(words) })
     if (jobs.deletes) ofCommands.push({ ...data('Delete the jobs that cron runs?'), rule: wordsShown(words) })
   }
 
   const here = {
     ...at,
-    env: { ...engineVariables(at), ...withoutWrappers(words).env },
+    env: { ...engineVariables(at), ...passed, ...withoutWrappers(words).env },
     piped: piped ?? false,
     stdin: stdin !== '',
     fed: fedOf(call, path, at),
@@ -1385,8 +1445,9 @@ function concernsOfPackageItself(program: string, args: string[], at: Place, dep
   }
   // A script with what comes after its name, as the review of #167 asked, like pnpm db migrate reset --force.
   if (script) return distinct([...judge(withExtra(script)), ...around()])
-  // Without a script of that name, pnpm, yarn and bun run the program of the project, like pnpm prisma migrate reset.
-  const binary = program !== 'npm' && !ran && name !== '' ? judge(wordsShown([name, ...extra])) : []
+  // Without a script of that name, pnpm, yarn and bun run the program of the project, like pnpm prisma migrate reset;
+  // yarn and bun also after run, like yarn run prisma migrate reset --force (#176).
+  const binary = runsProgram(program, ran, name) ? judge(wordsShown([name, ...extra])) : []
   return distinct([...binary, ...owns, ...around()])
 }
 
@@ -1414,7 +1475,18 @@ function packageReaches(program: string, args: string[], cwd: string, depth: num
   if (!ran && EXEC_COMMANDS.has(name)) return inner(execLine(extra)) || (program !== 'npm' && inner(script))
   if (unread && runsScripts(program, args, at)) return true
   if (script) return inner(extra.length > 0 ? `${script} ${wordsShown(extra)}` : script)
-  return program !== 'npm' && !ran && name !== '' && !PACKAGE_COMMANDS.has(name) && inner(wordsShown([name, ...extra]))
+  return (
+    runsProgram(program, ran, name) && (ran || !PACKAGE_COMMANDS.has(name)) && inner(wordsShown([name, ...extra]))
+  )
+}
+
+/**
+ * Whether a package manager runs the program of the project by `name` where it has no script of that name: pnpm, yarn
+ * and bun do by the name alone, and yarn and bun also after run, as hyderabad's rows of #176 found yarn run prisma
+ * migrate reset --force free. npm and pnpm run only scripts after run.
+ */
+function runsProgram(program: string, ran: boolean, name: string): boolean {
+  return name !== '' && program !== 'npm' && (!ran || program === 'yarn' || program === 'bun')
 }
 
 /** Whether two concerns ask or tell the same. */
@@ -7258,7 +7330,10 @@ const containersOf =
   (program: 'docker' | 'podman' | 'docker-compose'): Rule =>
   (args, at) => {
     if (args.includes('--dry-run') || args.includes('--help')) return null
-    const globals = program === 'docker-compose' ? { options: [], next: 0 } : dockerGlobals(args, 0)
+    // docker-compose, compose of old, takes the engine in its own options, like -H ssh://server, as hyderabad's rows of
+    // #176 found docker-compose -H ssh://server down -v free.
+    const globals =
+      program === 'docker-compose' ? { options: composeStart(args, 0).options, next: 0 } : dockerGlobals(args, 0)
     const rest = program === 'docker-compose' ? ['compose', ...args] : args.slice(globals.next)
     const line = rest.join(' ')
     if (/^(image )?push\b/.test(line)) return publish('Publish an image?')
@@ -7574,15 +7649,18 @@ const databaseTool =
         return set ? [[set[1] ?? '', set[2] ?? '']] : []
       }),
     )
-    const where: Where = at.doubtful
-      ? 'unknown'
-      : toolWhere(tool, args, { ...(at.env ?? {}), ...assigned }, { folder: at.folder, task: at.workspace })
+    const found = () =>
+      toolWhere(tool, args, { ...(at.env ?? {}), ...assigned }, { folder: at.folder, task: at.workspace })
+    const where: Where = at.doubtful ? 'unknown' : found()
     if (drops) {
       if (where !== 'here' || at.computer === true) return sql
       return { ...sql, told: toldDeleting('Deletes data of a database on this computer', `${tool} ${line}`, at) }
     }
     if (where === 'elsewhere') return data('Change a database elsewhere?')
-    return where === 'unknown' && asks?.test(line) ? data('Change the database?') : null
+    if (where === 'unknown' && asks?.test(line)) return data('Change the database?')
+    // What may change where the database is never lets a change of one elsewhere through, like . ./.env.test before
+    // prisma db push, whose variables prisma does not get, as hyderabad's rows of #176 found.
+    return at.doubtful && found() === 'elsewhere' ? data('Change the database?') : null
   }
 const cloud: Rule = (args) => {
   const reads =
