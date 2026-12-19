@@ -10,6 +10,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../../engine/src/adapter.ts'
 import { ClaudeAdapter } from '../../engine/src/adapters/claude.ts'
 import { echoAdapter } from '../../engine/src/adapters/echo.ts'
+import { terminalSigner } from '../../engine/src/device-key.ts'
 import { startEngine } from '../../engine/src/engine.ts'
 import { notOnWindowsYet } from '../../engine/test/helpers.ts'
 import { openApp } from '../src/ui/app.ts'
@@ -77,7 +78,9 @@ async function setup({
     rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
   })
   const connect = async () => {
-    const client = await EngineClient.connect(engines.at(-1) ?? { url: '', token: '' })
+    // As `vecdo` connects: with the key of the terminal, which stands in for the app where there is none.
+    const device = terminalSigner(join(folder, 'data'))
+    const client = await EngineClient.connect({ ...(engines.at(-1) ?? { url: '', token: '' }), device })
     onTestFinished(() => client.close())
     return client
   }

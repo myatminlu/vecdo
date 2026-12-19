@@ -16,9 +16,12 @@ import { Automations } from './automations.ts'
 import { Backups } from './backups.ts'
 import { Browser, BrowserTools } from './browser.ts'
 import { codeOf } from './code.ts'
+import { Confirmations } from './confirmations.ts'
 import { Context } from './context.ts'
 import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
+import { DEVICE_KEYS, TERMINAL_KEY } from './device-key.ts'
+import { Devices } from './devices.ts'
 import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
 import { FileFinder } from './find-files.ts'
 import { FollowUps } from './follow-ups.ts'
@@ -65,6 +68,8 @@ import { sealClosed, sealPrivate } from './windows-helper.ts'
 import { Workspaces } from './workspaces.ts'
 
 export interface Engine extends EngineInfo {
+  /** Where it keeps everything, with the key of the terminal among its own files. */
+  dataDir: string
   close(): Promise<void>
 }
 
@@ -87,6 +92,8 @@ interface Options {
   titles?: boolean
   /** How long a minute of the settings lasts, like "Answer questions after". Shorter in tests. */
   minuteMs?: number
+  /** How long a terminal waits for a yes in an app (`confirmations.ts`). Shorter in tests. */
+  confirmMs?: number
   /** What keeps the computer awake while agents work or wait. The program of the system by default. */
   awake?: Awake
   /** How long a task waits for a limit to reset when the CLI says no time. Shorter in tests. */
@@ -162,10 +169,16 @@ export async function startEngine(
   // that a process that a guard of this Vecdo started, and that still runs after an update made them, cannot read them.
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`, join(dataDir, 'seal.key'))
+  // Nor the key of the terminal, with which `vecdo` proves that it runs in a terminal of the user (devices.ts).
+  const terminalKey = join(dataDir, TERMINAL_KEY)
+  keepUnreadable(terminalKey, `${terminalKey}.new`)
   // Nor Vecdo's own database, with the chats and decisions of every project.
   // With the copies that are kept beside it, like data.db.before-15-18, which hold the same.
   keepUnreadable(...['data.db', 'data.db-wal', 'data.db-shm', 'data.db.*'].map((name) => join(dataDir, name)))
   keepPrivate(join(dataDir, 'accounts'), join(dataDir, 'private'), join(dataDir, 'turn-keys'))
+  // Nor the keys of the user's apps, which each app keeps in a file of its own there.
+  const deviceKeys = join(dataDir, DEVICE_KEYS)
+  keepPrivate(deviceKeys)
   // Nor the folders of the CLIs there that are only for their own turns, like those of Antigravity for each workspace,
   // with the login that agy writes in one when the guard closes the keychain.
   keepPrivate(...Object.values(adapters).flatMap((adapter) => adapter.privateFolders?.() ?? []))
@@ -196,12 +209,16 @@ export async function startEngine(
   if (!makeOwnFolder(logDir, dataDir, { heal: true })) throw new Error(`${logDir} could not be made`)
   const accountsDir = join(dataDir, 'accounts')
   if (!makeOwnFolder(accountsDir, dataDir)) throw new Error(`${accountsDir} could not be made`)
+  if (!makeOwnFolder(deviceKeys, dataDir)) throw new Error(`${deviceKeys} could not be made`)
   const closedSecrets = [
     file,
     `${file}.new`,
     join(dataDir, 'seal.key'),
+    terminalKey,
+    `${terminalKey}.new`,
     join(dataDir, 'private'),
     join(dataDir, 'turn-keys'),
+    deviceKeys,
     join(dataDir, 'guard'),
   ].filter((path) => existsSync(path))
   sealClosed(closedSecrets)
@@ -213,6 +230,10 @@ export async function startEngine(
   }
   sealPrivate([accountsDir])
   const store = new Store(join(dataDir, 'data.db'))
+  // From here on, a row that grants something counts only with the signature of a device of the user.
+  const devices = new Devices(store, dataDir)
+  sealClosed([terminalKey])
+  const confirmations = new Confirmations(store, options.confirmMs)
   // A file that sets up a shell counts as changed by a turn when it changed while one ran, also before the engine started
   // again (S6-2).
   setupFiles.changedByTurn = byTurns(() => store.turnTimes())
@@ -547,6 +568,8 @@ export async function startEngine(
       ideas,
       preferences,
       browser,
+      devices,
+      confirmations,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     install: manageCli,
@@ -658,6 +681,7 @@ export async function startEngine(
 
   engine = {
     ...info,
+    dataDir,
     async close() {
       if (importing) clearInterval(importing)
       limitWatch?.close()

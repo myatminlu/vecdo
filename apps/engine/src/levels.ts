@@ -1,0 +1,195 @@
+import { isGoverning, type Level, type Method, type Params } from '@vecdo/protocol'
+
+// What a connection has to have proved for each request (`devices.ts`), as the owner decided on 2026-12-19. Every
+// request is here, so that a new one cannot be forgotten: a request that is missing does not compile.
+
+/**
+ * `read`: reads, which the key in `engine.json` alone may. `work`: starts and continues tasks and answers, which a
+ * terminal may too. `authority`: says what agents, the Decider or Vecdo may do, or deletes: from an app, or from a
+ * terminal after a yes in an app. `app`: only an app itself, like a shell of the user or its own devices.
+ */
+export type Need = 'read' | 'work' | 'authority' | 'app'
+
+const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
+  hello: 'read',
+  'device.prove': 'read',
+  'device.list': 'read',
+  'device.accept': 'app',
+  'device.add': 'app',
+  'device.remove': 'app',
+  // Its own rule: only an app that came with the key of the terminal, which is checked there.
+  'device.startOver': 'work',
+  'device.terminal': 'app',
+  'grant.unproven': 'read',
+  'grant.adopt': 'app',
+  'confirmation.list': 'work',
+  'confirmation.answer': 'app',
+  'engine.watch': 'read',
+  'engine.status': 'read',
+  'engine.quit': 'work',
+  'diagnostics.task': 'read',
+  'diagnostics.collect': 'read',
+  'settings.get': 'read',
+  'service.get': 'read',
+  'service.set': 'authority',
+  // How the app looks, like the order of the model menu, says nothing about what agents may do.
+  'settings.set': (params) => (Object.keys(params).some(isGoverning) ? 'authority' : 'work'),
+  'account.add': 'authority',
+  'account.change': 'authority',
+  'account.list': 'read',
+  'account.rename': 'work',
+  'account.remove': 'authority',
+  'account.check': 'work',
+  'account.pause': 'authority',
+  'account.login': 'authority',
+  'account.follow': 'authority',
+  'account.separate': 'authority',
+  'project.add': 'work',
+  'project.computer': 'work',
+  'project.clone': 'work',
+  'project.list': 'read',
+  'github.repos': 'work',
+  'project.rename': 'work',
+  'project.repositories': 'work',
+  'project.branches': 'read',
+  'project.prefetch': 'work',
+  'branch.list': 'read',
+  'branch.fetch': 'work',
+  'branch.sync': 'work',
+  'branch.cleanup': 'authority',
+  'branch.preview': 'work',
+  'branch.switch': 'work',
+  'project.connectGit': 'work',
+  'project.access': 'authority',
+  'project.hide': 'work',
+  'project.remove': 'authority',
+  'workspace.create': 'work',
+  'workspace.addRepository': 'work',
+  'workspace.archive': 'work',
+  'workspace.restore': 'work',
+  'workspace.delete': 'authority',
+  'workspace.list': 'read',
+  'storage.get': 'read',
+  'storage.finished': 'read',
+  'storage.clean': 'authority',
+  'usage.get': 'read',
+  'limits.history': 'read',
+  'workspace.changes': 'read',
+  'workspace.update': 'work',
+  'workspace.diff': 'read',
+  'workspace.files': 'read',
+  'workspace.locate': 'read',
+  'artifact.read': 'read',
+  'files.find': 'read',
+  'workspace.read': 'read',
+  // A shell as the user, and the browser with the sign-ins of the user: never for less than an app.
+  'terminal.open': 'app',
+  'browser.host': 'app',
+  'browser.result': 'app',
+  'terminal.write': 'app',
+  'terminal.resize': 'app',
+  'terminal.close': 'app',
+  'terminal.running': 'app',
+  'workspace.apply': 'work',
+  'workspace.unapply': 'work',
+  'chat.create': 'work',
+  'chat.list': 'read',
+  'chat.rename': 'work',
+  'chat.read': 'work',
+  'chat.unread': 'work',
+  'chat.search': 'read',
+  'chat.watch': 'read',
+  'turn.start': 'work',
+  'folder.describe': 'read',
+  'attachment.read': 'read',
+  'turn.stop': 'work',
+  'turn.switch': 'work',
+  'turn.undo': 'work',
+  'context.read': 'read',
+  'context.write': 'work',
+  'context.memoryDays': 'read',
+  'context.readMemoryDay': 'read',
+  'agent.list': 'read',
+  'agent.install': 'authority',
+  'git.find': 'read',
+  'import.scan': 'read',
+  'import.chats': 'read',
+  'import.open': 'work',
+  'checks.get': 'read',
+  'checks.set': 'authority',
+  'ci.get': 'read',
+  'ci.set': 'authority',
+  'skill.list': 'read',
+  'skill.look': 'work',
+  'skill.add': 'authority',
+  'skill.write': 'authority',
+  'skill.read': 'read',
+  'skill.remove': 'authority',
+  'skill.update': 'authority',
+  'mcp.list': 'read',
+  'mcp.add': 'authority',
+  'mcp.found': 'read',
+  'mcp.importFound': 'authority',
+  'mcp.import': 'authority',
+  'mcp.login': 'authority',
+  'mcp.stopLogin': 'work',
+  'mcp.check': 'work',
+  'mcp.remove': 'authority',
+  'mcp.trust': 'authority',
+  'mcp.folders': 'authority',
+  'decision.list': 'read',
+  'decider.list': 'read',
+  'decider.lessons': 'read',
+  'decider.forget': 'authority',
+  'decider.topics': 'read',
+  'decider.pause': 'authority',
+  'decider.rate': 'authority',
+  'decision.answer': 'work',
+  'allowed.list': 'read',
+  'allowed.remove': 'authority',
+  'automation.list': 'read',
+  'automation.save': 'authority',
+  'idea.list': 'read',
+  'idea.save': 'work',
+  'idea.use': 'work',
+  'idea.remove': 'work',
+  'preference.list': 'read',
+  'preference.save': 'authority',
+  'preference.remove': 'authority',
+  'followup.list': 'read',
+  'followup.change': 'work',
+  'followup.start': 'work',
+  'automation.switch': 'authority',
+  'automation.remove': 'authority',
+  'automation.run': 'authority',
+  'automation.runs': 'read',
+  'automation.notes': 'read',
+  'automation.writeNotes': 'authority',
+}
+
+/** What a connection has to have proved for this request. */
+export function needOf<M extends Method>(method: M, params: Params<M>): Need {
+  const need = NEED[method] as Need | ((params: Params<M>) => Need)
+  return typeof need === 'function' ? need(params) : need
+}
+
+/**
+ * Whether a connection of this level may ask this. `confirm`: a terminal that asks for what only an app grants, which
+ * waits until the user says yes in an app.
+ */
+export function may(level: Level, need: Need): 'yes' | 'confirm' | 'no' {
+  if (need === 'read' || level === 'app') return 'yes'
+  if (level === 'read') return 'no'
+  if (need === 'work') return 'yes'
+  return need === 'authority' ? 'confirm' : 'no'
+}
+
+/** Why a request was refused, in words for whoever asked. */
+export function refusal(level: Level, need: Need): string {
+  if (level === 'read') {
+    return 'This connection proved no device of yours, so it only reads. Use the Vecdo app, or vecdo in a terminal of this computer.'
+  }
+  return need === 'app'
+    ? 'Only the Vecdo app does this, not a terminal.'
+    : 'This needs your Vecdo app: it says what agents may do.'
+}

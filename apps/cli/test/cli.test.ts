@@ -1,11 +1,13 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EngineClient } from '@vecdo/client'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import { terminalSigner } from '../../engine/src/device-key.ts'
 import { realPath } from '../../engine/src/platform.ts'
 import { notOnWindowsYet } from '../../engine/test/helpers.ts'
 import { parseAnswer } from '../src/answer.ts'
@@ -168,6 +170,22 @@ test('effort and the changes of a task from the command line', async () => {
   writeFileSync(join(folder, 'README.md'), 'changed\n')
   const { output } = await vecdo('diff', 'fix-it')
   expect(output).toContain('-x\n\\ No newline at end of file\n+changed')
+}, 150_000)
+
+test('without an app the terminal takes over what was allowed before the devices had keys, and says what', async () => {
+  const { home, vecdo } = setup()
+  expect((await vecdo('ask')).output).not.toContain('Vecdo keeps')
+  await vecdo('quit')
+  // As a version before the keys left it: a setting of what agents may do, which no device signed.
+  const Database = createRequire(new URL('../../engine/package.json', import.meta.url))('better-sqlite3')
+  const db = new Database(join(home, 'data.db'))
+  db.prepare("insert or replace into setting (key, value) values ('review', 'false')").run()
+  db.close()
+  const first = (await vecdo('ask')).output
+  expect(first).toContain(
+    'Vecdo keeps what you allowed before, now with the key of this terminal:\n  Stop reviewing the work of agents',
+  )
+  expect((await vecdo('ask')).output).not.toContain('Vecdo keeps')
 }, 150_000)
 
 test('a typed answer is a number, several numbers or own words', () => {
@@ -423,7 +441,9 @@ test('automations are listed, started now and turned off from the command line',
   await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
   expect((await vecdo('automations')).output).toContain('No automations yet. Make one in the app, under Automations.')
   // They are made in the app.
-  const client = await EngineClient.connect(JSON.parse(readFileSync(join(home, 'engine.json'), 'utf8')))
+  const found = JSON.parse(readFileSync(join(home, 'engine.json'), 'utf8'))
+  // As the user, where there is no app: with the key of the terminal, which stands in for it.
+  const client = await EngineClient.connect({ ...found, device: terminalSigner(home) })
   onTestFinished(() => client.close())
   const [account] = await client.request('account.list', {})
   const project = await client.request('project.add', { id: randomUUID(), path: repository })

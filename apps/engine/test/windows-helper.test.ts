@@ -162,6 +162,8 @@ test.runIf(guarded)(
       join(dataDir, 'seal.key'),
       join(dataDir, 'private', 'secret.json'),
       join(dataDir, 'turn-keys', 'turn'),
+      join(dataDir, 'device-keys', 'Vecdo.key'),
+      join(dataDir, 'terminal.key'),
     ]
     const guard = windowsGuard(helper as string, join(data, 'policies'))
     const script = [
@@ -178,7 +180,13 @@ test.runIf(guarded)(
       writeFileSync(path, 'key')
     }
     const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
-    expect(said.trim().split(/\r?\n/)).toEqual(['seal.key no', 'secret.json no', 'turn no'])
+    expect(said.trim().split(/\r?\n/)).toEqual([
+      'seal.key no',
+      'secret.json no',
+      'turn no',
+      'Vecdo.key no',
+      'terminal.key no',
+    ])
   },
   120_000,
 )

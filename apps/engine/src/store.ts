@@ -9,23 +9,28 @@ import {
   type Attachment,
   type Automation,
   type AutomationRun,
+  accessSubject,
+  allowedSubject,
   type Change,
   type Chat,
   type ChatEvent,
   type ChatStatus,
   type Check,
   type CiCommand,
+  canonical,
   DECIDER_DEFAULTS,
   type DeciderLesson,
   type DeciderRun,
   DeciderTopic,
   type DeciderTopicState,
   type Decision,
+  type Device,
   type Effort,
   type Family,
   type FollowUp,
   type FoundChat,
   type Idea,
+  isGoverning,
   isPaused,
   type LimitCheck,
   type LimitWindow,
@@ -38,7 +43,9 @@ import {
   RequestError,
   Settings,
   type SharedFolder,
+  type Subject,
   searchWords,
+  settingSubjects,
   type TaskRepository,
   type TextChip,
   type Tokens,
@@ -82,8 +89,10 @@ import {
   deciderRuns,
   deciderTopics,
   decisions,
+  devices,
   events,
   followUps,
+  granted,
   ideas,
   keyAllowances,
   limitChecks,
@@ -91,6 +100,7 @@ import {
   nativeSessions,
   preferences,
   projects,
+  proofs,
   settings,
   turns,
   usages,
@@ -107,6 +117,9 @@ const DAY_MS = 24 * 60 * 60_000
 const LIMIT_CHECKS_MS = 60 * DAY_MS
 
 export type StoredMcpServer = typeof mcpServers.$inferSelect
+/** A device with how it came: the signature of the key of the terminal for an app that came with it. */
+export type StoredDevice = Device & { introduction: string | null }
+export type StoredProof = typeof proofs.$inferSelect
 
 /** Something said or decided in a task, found by `searchHistory`. */
 export interface Found {
@@ -168,6 +181,8 @@ export class Store {
   readonly #changeListeners = new Set<(change: Change) => void>()
   /** When old checks of limits were last removed. */
   #prunedChecks = 0
+  /** Whether an accepted device of the user granted this (`devices.ts`). `null`: nobody checks, like in a test of the store alone. */
+  #grants: ((subject: Subject) => boolean) | null = null
 
   constructor(file: string) {
     this.#sqlite = new Database(file, { timeout: 500 })
@@ -216,7 +231,29 @@ export class Store {
     for (const listener of this.#changeListeners) listener(change)
   }
 
+  /**
+   * From now on, a row that grants something counts only when `check` says that a device of the user granted exactly
+   * that: Full access of a project, a command that is always allowed, a setting of what agents may do (`devices.ts`).
+   */
+  useGrants(check: (subject: Subject) => boolean): void {
+    this.#grants = check
+  }
+
+  /** Whether a device of the user granted this, as far as anybody checks. */
+  isGranted(subject: Subject): boolean {
+    return this.#grants ? this.#grants(subject) : true
+  }
+
   getSettings(): Settings {
+    return this.#settings(true)
+  }
+
+  /** The settings as they are stored, also what no device granted: only to tell the user what waits to be taken over. */
+  storedSettings(): Settings {
+    return this.#settings(false)
+  }
+
+  #settings(proven: boolean): Settings {
     const changed = this.#db.select().from(settings).all()
     // Going around a limit by itself may break the terms of a provider, so the user has to turn it on.
     const defaults = {
@@ -245,11 +282,39 @@ export class Store {
       splitDefaults: {},
       decider: DECIDER_DEFAULTS,
     }
-    const stored = Object.fromEntries(changed.map((row) => [row.key, row.value]))
+    const all = Object.fromEntries(changed.map((row) => [row.key, row.value]))
+    // What says what agents may do counts only as a device of the user granted it: else it is as Vecdo starts.
+    const stored = proven && this.#grants ? this.#provenSettings(all, defaults) : all
     // A switch that came later is missing in what was stored before.
     const askBefore = { ...ASK_BEFORE, ...(stored.askBefore as object | undefined) }
     const decider = { ...DECIDER_DEFAULTS, ...(stored.decider as object | undefined) }
     return Settings.parse({ ...defaults, ...stored, askBefore, decider })
+  }
+
+  /** The stored settings without what no device of the user granted. What is as Vecdo starts needs nobody. */
+  #provenSettings(stored: Record<string, unknown>, defaults: Record<string, unknown>): Record<string, unknown> {
+    const kept: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(stored)) {
+      if (!isGoverning(key)) {
+        kept[key] = value
+        continue
+      }
+      const start = defaults[key]
+      const [first, ...more] = settingSubjects(key, value)
+      if (first?.what === `setting ${key}` && more.length === 0) {
+        if (canonical(value) === canonical(start) || this.isGranted(first)) kept[key] = value
+        continue
+      }
+      const parts = Object.entries(value as Record<string, unknown>).filter(([part, each]) => {
+        const begins = (start as Record<string, unknown> | undefined)?.[part]
+        return (
+          canonical(each) === canonical(begins) ||
+          this.isGranted({ what: `setting ${key}.${part}`, value: canonical(each) })
+        )
+      })
+      kept[key] = Object.fromEntries(parts)
+    }
+    return kept
   }
 
   /**
@@ -685,11 +750,27 @@ export class Store {
   }
 
   getProject(id: string): Project {
-    return found('project', id, this.#projects(eq(projects.id, id)).get())
+    return this.#provenProject(found('project', id, this.#projects(eq(projects.id, id)).get()))
   }
 
   listProjects(): Project[] {
-    return this.#projects().orderBy(asc(projects.createdAt)).all()
+    return this.#projects()
+      .orderBy(asc(projects.createdAt))
+      .all()
+      .map((project) => this.#provenProject(project))
+  }
+
+  /** Full access counts only as a device of the user granted it: else the project is in the guard. */
+  #provenProject<P extends Pick<Project, 'id' | 'access'>>(project: P): P {
+    if (project.access !== 'full' || this.isGranted(accessSubject(project.id))) return project
+    return { ...project, access: 'guarded' }
+  }
+
+  /** The projects that have Full access in their row, also where no device granted it. */
+  storedFullAccess(): Pick<Project, 'id' | 'name'>[] {
+    return this.#projects(eq(projects.access, 'full'))
+      .all()
+      .map(({ id, name }) => ({ id, name }))
   }
 
   /** The projects Vecdo knows, without those it has forgotten. */
@@ -703,8 +784,10 @@ export class Store {
 
   /** How freely the agents of a project work. */
   setProjectAccess(id: string, access: ProjectAccess): Project {
-    if (this.getProject(id).access === access) return this.getProject(id)
+    this.getProject(id)
     this.#db.update(projects).set({ access }).where(eq(projects.id, id)).run()
+    // What granted Full access before grants nothing once it was taken back.
+    if (access !== 'full') this.removeGranted(accessSubject(id).what)
     return this.#projectChanged(id)
   }
 
@@ -1354,13 +1437,14 @@ export class Store {
   addDecision(
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
     decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'> &
-      Partial<Pick<Decision, 'about' | 'trash' | 'also'>>,
+      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'lasting'>>,
   ): void {
     // At a limit, another account may have gone on with the turn.
     const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
     const row = {
       ...{ ...decision, about: decision.about ?? null, trash: decision.trash ?? null, also: decision.also ?? [] },
       ...{ chatId: turn.chatId, turnId: turn.id, accountId, status: 'waiting' as const },
+      lasting: decision.lasting ?? {},
     }
     this.#db
       .insert(decisions)
@@ -1426,14 +1510,15 @@ export class Store {
 
   /**
    * Returns whether the answer counts. It does not when another client was faster or the turn has ended. `vecdo`: with
-   * the option the agent recommended, because nobody answered in time. `decider`: by the Decider.
+   * the option the agent recommended, because nobody answered in time. `decider`: by the Decider. `fromTerminal`: with
+   * `vecdo` in a terminal while an app was known, which counts once.
    */
-  answerDecision(id: string, answer: string, by: 'user' | 'vecdo' | 'decider' = 'user'): boolean {
+  answerDecision(id: string, answer: string, by: 'user' | 'vecdo' | 'decider' = 'user', fromTerminal = false): boolean {
     const { changes } = this.#db
       .update(decisions)
       .set({
         ...{ status: 'answered', answer, answeredAt: Date.now() },
-        ...{ byVecdo: by === 'vecdo', byDecider: by === 'decider', deciding: false },
+        ...{ byVecdo: by === 'vecdo', byDecider: by === 'decider', deciding: false, fromTerminal },
       })
       .where(and(eq(decisions.id, id), eq(decisions.status, 'waiting')))
       .run()
@@ -1631,7 +1716,7 @@ export class Store {
     return row
   }
 
-  /** Exactly the same command, or for a tool the same tool. */
+  /** Exactly the same command, or for a tool the same tool. Only a rule that a device of the user granted counts. */
   findAllowed(projectId: string, { category, title, detail }: Pick<Allowed, 'category' | 'title' | 'detail'>) {
     return this.#db
       .select()
@@ -1643,22 +1728,106 @@ export class Store {
           detail === null ? eq(allowedCommands.title, title) : eq(allowedCommands.detail, detail),
         ),
       )
-      .get()
+      .all()
+      .find((row) => this.isGranted(allowedSubject(row.projectId, row)))
   }
 
-  listAllowed(projectId?: string): Allowed[] {
+  /** `stored`: also the rules that no device granted, which count for nothing. */
+  listAllowed(projectId?: string, stored = false): Allowed[] {
     return this.#db
       .select()
       .from(allowedCommands)
       .where(projectId ? eq(allowedCommands.projectId, projectId) : undefined)
       .orderBy(asc(allowedCommands.createdAt))
       .all()
+      .filter((row) => stored || this.isGranted(allowedSubject(row.projectId, row)))
   }
 
   /** Removing it again changes nothing, like every repeated request. */
   removeAllowed(id: string): void {
+    const row = this.#db.select().from(allowedCommands).where(eq(allowedCommands.id, id)).get()
     const { changes } = this.#db.delete(allowedCommands).where(eq(allowedCommands.id, id)).run()
+    if (row) {
+      // What granted it grants nothing once it was taken back, unless another row says the same.
+      const { what } = allowedSubject(row.projectId, row)
+      const same = this.listAllowed(row.projectId, true).some(
+        (other) => allowedSubject(other.projectId, other).what === what,
+      )
+      if (!same) this.removeGranted(what)
+    }
     if (changes > 0) this.#changed({ kind: 'removed', what: 'allowed', id })
+  }
+
+  // ---- The devices of the user, and what they granted (devices.ts) ----
+
+  listDevices(): StoredDevice[] {
+    return this.#db.select().from(devices).orderBy(asc(devices.addedAt)).all()
+  }
+
+  putDevice(device: StoredDevice): void {
+    this.#db.insert(devices).values(device).onConflictDoUpdate({ target: devices.id, set: device }).run()
+  }
+
+  seenDevice(id: string, seenAt: number): void {
+    this.#db.update(devices).set({ seenAt }).where(eq(devices.id, id)).run()
+  }
+
+  removeDevice(id: string): void {
+    this.#db.delete(devices).where(eq(devices.id, id)).run()
+  }
+
+  /** Keeps a request that granted something, and what it granted, in place of what was granted under the same names. */
+  keepGranted(proof: StoredProof, subjects: readonly Subject[]): void {
+    if (subjects.length === 0) return
+    this.#db.transaction((tx) => {
+      tx.insert(proofs).values(proof).onConflictDoNothing().run()
+      for (const { what, value } of subjects) {
+        tx.insert(granted)
+          .values({ what, value, proofId: proof.id })
+          .onConflictDoUpdate({ target: granted.what, set: { value, proofId: proof.id } })
+          .run()
+      }
+    })
+    this.#forgetProofs()
+  }
+
+  /** What is granted under this name, with the request that granted it. */
+  findGranted(what: string): { value: string; proof: StoredProof } | undefined {
+    return this.#db
+      .select({ value: granted.value, proof: proofs })
+      .from(granted)
+      .innerJoin(proofs, eq(proofs.id, granted.proofId))
+      .where(eq(granted.what, what))
+      .get()
+  }
+
+  removeGranted(what: string): void {
+    const { changes } = this.#db.delete(granted).where(eq(granted.what, what)).run()
+    if (changes > 0) this.#forgetProofs()
+  }
+
+  /** Requests that grant nothing any more are not kept. */
+  #forgetProofs(): void {
+    this.#db
+      .delete(proofs)
+      .where(notInArray(proofs.id, this.#db.select({ id: granted.proofId }).from(granted)))
+      .run()
+  }
+
+  /** The answers that count for a whole task, of tasks that are still there: what a first app takes over. */
+  answersWith(answers: readonly string[]): { id: string; answer: string; title: string }[] {
+    return this.#db
+      .select({ id: decisions.id, answer: decisions.answer, title: decisions.title })
+      .from(decisions)
+      .where(
+        and(
+          eq(decisions.status, 'answered'),
+          inArray(decisions.answer, [...answers]),
+          notInArray(decisions.chatId, this.#deletedChats()),
+        ),
+      )
+      .all()
+      .map(({ id, answer, title }) => ({ id, answer: answer ?? '', title }))
   }
 
   addMcpServer(server: Omit<StoredMcpServer, 'createdAt' | 'trusted' | 'folders'>): StoredMcpServer {
