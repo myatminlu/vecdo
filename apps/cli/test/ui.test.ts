@@ -39,7 +39,12 @@ function fakeClaude(): ClaudeAdapter {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-claude-')))
   onTestFinished(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }))
   const command = [process.execPath, fileURLToPath(new URL('../../engine/test/fakes/claude.mjs', import.meta.url))]
-  const folders = { historyDir: join(folder, 'history'), linkDir: join(folder, 'links'), checkDir: join(folder, 'cli') }
+  const folders = {
+    historyDir: join(folder, 'history'),
+    linkDir: join(folder, 'links'),
+    checkDir: join(folder, 'cli'),
+    tmpDir: join(folder, 'claude-tmp'),
+  }
   return new ClaudeAdapter({ guard: (words) => words, ...folders, command })
 }
 

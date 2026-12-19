@@ -60,6 +60,7 @@ async function setup({ defaultLogins = false } = {}) {
   const claude = new ClaudeAdapter({
     ...{ guard, historyDir: join(data, 'history'), linkDir: join(data, 'links') },
     checkDir: join(data, 'cli'),
+    tmpDir: join(data, 'claude-tmp'),
     command: fake('claude'),
   })
   const engine = await startEngine(
@@ -82,6 +83,7 @@ test('claude: the chats of a login, without the agents it started and the comman
   const adapter = new ClaudeAdapter({
     ...{ guard: (words: string[]) => words, historyDir: join(home, 'h'), linkDir: join(home, 'l') },
     checkDir: join(home, 'c'),
+    tmpDir: join(home, 't'),
   })
   const folder = join(home, 'projects', '-work')
   mkdirSync(join(folder, 'a', 'subagents'), { recursive: true })

@@ -31,6 +31,7 @@ async function setup() {
     historyDir: join(dataDir, 'history'),
     linkDir: join(dataDir, 'links'),
     checkDir: join(dataDir, 'cli'),
+    tmpDir: join(dataDir, 'claude-tmp'),
     command,
   })
   const echo = echoAdapter({ delayMs: 0 })
