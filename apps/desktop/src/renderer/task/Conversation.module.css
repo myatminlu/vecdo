@@ -957,6 +957,16 @@
   background: var(--text-quiet);
 }
 
+/* The user paused the turn: two bars. */
+.pausedMark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 0 2px;
+  border-left: 2.5px solid var(--status-waiting);
+  border-right: 2.5px solid var(--status-waiting);
+}
+
 /* While the turn waits for what the agent runs in the background. */
 .waitsBlock {
   display: flex;

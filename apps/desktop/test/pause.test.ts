@@ -1,0 +1,306 @@
+// @vitest-environment jsdom
+import type { EngineClient } from '@vecdo/client'
+import type { Chat, ChatEvent, FailureReason, PauseState, Resumed, Turn, TurnEvent, Workspace } from '@vecdo/protocol'
+import { act, createElement, type ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeAll, expect, test } from 'vitest'
+import { stateOf } from '../src/renderer/project/plan.ts'
+import { bannerWords, jobsWords, NO_PAUSE, pausedWords, pauseView } from '../src/renderer/shell/pause-plan.ts'
+import { DEFAULT_VIEW, isUnreadChat, type Task, tabMark, taskGroups } from '../src/renderer/shell/plan.ts'
+import { applyChange, NO_DATA } from '../src/renderer/state/engine-state.ts'
+import { transcript } from '../src/renderer/task/transcript.ts'
+
+// Pause all, Pause selected and Resume all (design B1): what the row of the sidebar and the banner say in each state,
+// what is asked before something happens, and that a question is answered with the same request, never a second one.
+
+type UsePause = typeof import('../src/renderer/shell/Pause.tsx').usePause
+let usePause: UsePause
+
+/** The row, the banner and the dialogs, as the window puts them, and what the sidebar and a chat can do. */
+function Window({
+  of,
+  hand,
+}: {
+  of: Parameters<UsePause>[0]
+  hand: (pausing: ReturnType<UsePause>) => void
+}): ReactNode {
+  const pausing = usePause(of)
+  hand(pausing)
+  return createElement('div', null, pausing.banner, pausing.row, pausing.dialog)
+}
+beforeAll(async () => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  usePause = (await import('../src/renderer/shell/Pause.tsx')).usePause
+}, 60_000)
+
+const unmounts: (() => void)[] = []
+afterEach(() => {
+  for (const unmount of unmounts.splice(0)) unmount()
+  document.body.replaceChildren()
+})
+
+/** 2:02 pm of a day, here. */
+const AT = new Date(2026, 11, 18, 14, 2).getTime()
+
+function task(title: string, status: Chat['status'], endedAt: number | null = null): Task {
+  const workspace: Workspace = {
+    ...{ id: crypto.randomUUID(), projectId: crypto.randomUUID(), name: title, branch: `vecdo/${title}` },
+    ...{ path: `/tmp/${title}`, base: null, copy: false, repositories: [], leadChatId: null, automationId: null },
+    ...{ createdAt: 0, archivedAt: null },
+  }
+  const lastTurn: Turn = {
+    ...{ id: crypto.randomUUID(), chatId: crypto.randomUUID(), accountId: crypto.randomUUID(), model: 'echo' },
+    ...{ effort: null, text: 'Go', about: null, createdAt: 0, endedAt, head: null, result: null, failure: null },
+    ...{ byDecider: false, status: status === 'paused' ? 'paused' : 'running' },
+  }
+  const chat: Chat = {
+    ...{ id: lastTurn.chatId, workspaceId: workspace.id, title, createdAt: 0, lastTurn, lastSeq: 1, readSeq: 1 },
+    ...{ status, waitingFor: null, updatedAt: 0, context: null, continues: null },
+  }
+  return { workspace, chat }
+}
+
+test('what works can be paused, and what is paused says since when and what is held', () => {
+  const [build, ask, done] = [task('Build', 'running'), task('Ask', 'waiting'), task('Done', 'finished')]
+  const working = pauseView([build, ask, done], NO_PAUSE)
+  expect(working).toMatchObject({ working: [build, ask], pausing: [], paused: [], since: null, held: false })
+
+  // While their agents end the step that runs, they are neither to pause again nor paused yet.
+  const pausing = pauseView([build, ask, done], { all: AT, pausing: [build.chat.id], kept: 0 })
+  expect(pausing).toMatchObject({ working: [ask], pausing: [build], held: true })
+
+  const [one, two, three] = [task('One', 'paused', AT + 5_000), task('Two', 'paused', AT), task('Three', 'paused', AT)]
+  const all = pauseView([one, two, three, done], { all: AT, pausing: [], kept: 1 })
+  expect(pausedWords(all)).toBe('3 paused · 2:02 pm')
+  expect(bannerWords(all)).toEqual({
+    strong: '3 tasks paused',
+    rest: 'since 2:02 pm · follow-ups and automations are held too · 1 question is kept',
+  })
+  // Only some were paused: nothing else is held, and the time is that of the first.
+  const some = pauseView([one, done], { all: null, pausing: [], kept: 2 })
+  expect(some.since).toBe(AT + 5_000)
+  expect(bannerWords(some)).toEqual({
+    strong: '1 task paused',
+    rest: 'since 2:02 pm · their follow-ups are held too · 2 questions are kept',
+  })
+  // One that was paused by itself before "Pause all" is paused since then.
+  const early = task('Early', 'paused', AT - 120_000)
+  expect(pauseView([early, two], { all: AT, pausing: [], kept: 0 }).since).toBe(AT - 120_000)
+  // "Pause all" stays until "Resume all", also when its tasks went on one by one.
+  const held = pauseView([done], { all: AT, pausing: [], kept: 0 })
+  expect(pausedWords(held)).toBe('Paused · 2:02 pm')
+  expect(bannerWords(held).strong).toBe('Paused')
+  // An archived task is not counted.
+  const archived = { ...one, workspace: { ...one.workspace, archivedAt: 1 } }
+  expect(pauseView([archived], NO_PAUSE).paused).toEqual([])
+})
+
+test('a paused task has its own mark, heading and words, and the engine says what is paused', () => {
+  const paused = task('One', 'paused', AT)
+  expect(stateOf(paused)).toEqual({ text: 'Paused', tone: 'waiting' })
+  const groups = taskGroups([paused, task('Two', 'running')], { ...DEFAULT_VIEW, group: 'status' })
+  expect(groups.map(({ name, tasks }) => [name, tasks.length])).toEqual([
+    ['Working', 1],
+    ['Paused', 1],
+  ])
+  // The user paused it themselves: it is not done, so it is not among the unread ones, however many were paused.
+  const unseen = { lastSeq: 9, readSeq: 4 }
+  expect(isUnreadChat({ ...unseen, status: 'paused' })).toBe(false)
+  expect(tabMark({ ...unseen, status: 'paused' }, 'red', false)).toBeNull()
+  expect(isUnreadChat({ ...unseen, status: 'stopped' })).toBe(true)
+  const pause: PauseState = { all: AT, pausing: [], kept: 1 }
+  expect(applyChange(NO_DATA, { kind: 'pause', pause }).pause).toEqual(pause)
+  expect(jobsWords([{ title: 'Server', jobs: ['pnpm dev', 'tail -f log'] }])).toEqual({
+    title: 'A command in the background would end',
+    lines: ['Server: pnpm dev, tail -f log'],
+  })
+})
+
+test('the chat says that the user paused it and when, and each time Vecdo tries again', () => {
+  const event = (seq: number, event: TurnEvent, at = AT): ChatEvent => ({ chatId: 'c', turnId: 't', seq, at, event })
+  const started: TurnEvent = {
+    ...{ type: 'turn.started', id: 'm', text: 'Go', accountId: 'a', model: 'echo', effort: null },
+  } as TurnEvent
+  const blocks = transcript([
+    event(1, started, AT - 60_000),
+    event(2, { type: 'retry', attempt: 3, of: 10, reason: 'network', message: 'fetch failed', at: AT + 20_000 }),
+    event(3, { type: 'retry', attempt: 3, of: 10, reason: 'network', message: 'fetch failed', at: null }),
+    event(4, { type: 'turn.paused', by: 'user', kept: 1 }),
+  ])
+  const notes = blocks.flatMap((block) => (block.type === 'note' ? [block.note] : []))
+  expect(notes).toEqual([
+    {
+      kind: 'notice',
+      text: 'The connection to the provider was lost: fetch failed. Trying again in 20 s, try 3 of 10.',
+      retry: { at: AT + 20_000 },
+    },
+    {
+      kind: 'notice',
+      text: 'The connection to the provider was lost: fetch failed. There is no internet now, so Vecdo waits for it and tries then. That uses none of the 10 tries.',
+      retry: { at: null },
+    },
+    {
+      ...{ kind: 'paused', by: 'user', at: AT, ms: expect.any(Number) },
+      detail: 'Its question is kept and comes back when it goes on.',
+    },
+  ])
+})
+
+test('after the last try the chat offers Continue, but not after an error that trying again cannot fix', async () => {
+  const { Conversation } = await import('../src/renderer/task/Conversation.tsx')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const ended = (reason: FailureReason) =>
+    renderToStaticMarkup(
+      createElement(Conversation, {
+        blocks: [{ type: 'note', key: 'n1', note: { kind: 'failed', reason, message: 'It still fails.' } }],
+        nameOf: () => ({ name: 'Echo', account: null }),
+        turn: null,
+        folder: null,
+        onContinue: () => {},
+        skills: [],
+        onOpenSkill: () => {},
+      }),
+    )
+  for (const passing of ['network', 'overloaded', 'rate', 'crashed', 'other'] as const) {
+    expect(ended(passing), passing).toContain('Continue')
+  }
+  for (const lasting of ['invalid', 'auth', 'model_unavailable', 'checks', 'limit'] as const) {
+    expect(ended(lasting), lasting).not.toContain('Continue')
+  }
+})
+
+/** The row, the banner and the dialogs as the window shows them, with an engine that answers what the test says. */
+async function show(tasks: Task[], pause: PauseState, answers: { look?: string[]; resume?: Partial<Resumed>[] } = {}) {
+  const asked: [string, Record<string, unknown>][] = []
+  const problems: (string | null)[] = []
+  const resumes = [...(answers.resume ?? [])]
+  const client = {
+    request: async (method: string, params: Record<string, unknown>) => {
+      asked.push([method, params])
+      if (method === 'pause.look') {
+        const jobs = (chatId: string) => (answers.look?.includes(chatId) ? ['pnpm dev'] : [])
+        const looked = tasks.map(({ chat, workspace }) => ({
+          ...{ chatId: chat.id, workspaceId: workspace.id, title: chat.title, jobs: jobs(chat.id) },
+        }))
+        return { tasks: looked }
+      }
+      if (method === 'pause.resume')
+        return { resumed: [], offline: false, keys: [], failed: [], pause, ...resumes.shift() }
+      return pause
+    },
+  } as unknown as EngineClient
+  let now: ReturnType<UsePause> | null = null
+  const of = { client, tasks, pause, onProblem: (problem: string | null) => problems.push(problem) }
+  const hand = (pausing: ReturnType<UsePause>) => {
+    now = pausing
+  }
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  unmounts.push(() => act(() => root.unmount()))
+  await act(async () => root.render(createElement(Window, { of, hand })))
+  const button = (words: string) => {
+    const found = [...document.querySelectorAll('button')].find(({ textContent }) => textContent?.trim() === words)
+    if (!found) throw new Error(`no button "${words}" in: ${document.body.textContent}`)
+    return found
+  }
+  const press = (words: string) => act(async () => button(words).click())
+  const text = (part: string) => document.querySelector(`[data-pause="${part}"]`)?.textContent ?? null
+  const sent = (method: string) => asked.filter(([name]) => name === method).map(([, params]) => params)
+  return {
+    ...{ button, press, text, sent, problems },
+    select: (workspaceId: string) => act(async () => now?.selection?.toggle(workspaceId)),
+    resume: (chatId: string) => act(async () => now?.resumeTask(chatId)),
+    dialog: () => document.querySelector('[role="alertdialog"]')?.textContent ?? null,
+  }
+}
+
+test('the row: what works with Select and Pause all, what is selected, and what is paused with Resume all', async () => {
+  const [build, ask, done] = [task('Build', 'running'), task('Ask', 'waiting'), task('Done', 'finished')]
+  const window = await show([build, ask, done], NO_PAUSE)
+  expect(window.text('working')).toBe('2 workingSelectPause all')
+  expect(window.text('banner')).toBeNull()
+
+  await window.press('Select')
+  expect(window.text('selecting')).toBe('0 selectedCancelPause')
+  expect(window.button('Pause').disabled).toBe(true)
+  await window.select(build.workspace.id)
+  // A task that does not work cannot be selected.
+  await window.select(done.workspace.id)
+  expect(window.text('selecting')).toBe('1 selectedCancelPause 1')
+  await window.press('Pause 1')
+  expect(window.sent('pause.start')).toEqual([{ id: expect.any(String), chatIds: [build.chat.id], except: [] }])
+  // The selection is over, and so are the check boxes.
+  expect(window.text('selecting')).toBeNull()
+
+  await window.press('Pause all')
+  expect(window.sent('pause.start').at(-1)).toEqual({ id: expect.any(String), chatIds: null, except: [] })
+  const ids = window.sent('pause.start').map(({ id }) => id)
+  expect(new Set(ids).size).toBe(2)
+})
+
+test('while tasks are paused, the row and the banner say how many, since when and what is held', async () => {
+  const paused = [task('One', 'paused', AT), task('Two', 'paused', AT)]
+  const later = await show(paused, { all: AT, pausing: [], kept: 1 })
+  expect(later.text('paused')).toBe('2 paused · 2:02 pmResume all')
+  expect(later.text('banner')).toBe(
+    '2 tasks pausedsince 2:02 pm · follow-ups and automations are held too · 1 question is keptResume all',
+  )
+  expect(later.text('working')).toBeNull()
+})
+
+test('before a command in the background ends, the user chooses: leave those tasks out, or pause anyway', async () => {
+  const [server, build] = [task('Server', 'running'), task('Build', 'running')]
+  const window = await show([server, build], NO_PAUSE, { look: [server.chat.id] })
+  await window.press('Pause all')
+  expect(window.sent('pause.start')).toEqual([])
+  expect(window.dialog()).toContain('A command in the background would end')
+  expect(window.dialog()).toContain('Server: pnpm dev')
+  await window.press('Leave it out')
+  expect(window.sent('pause.start')).toEqual([{ id: expect.any(String), chatIds: null, except: [server.chat.id] }])
+  expect(window.dialog()).toBeNull()
+
+  await window.press('Pause all')
+  await window.press('Pause anyway')
+  expect(window.sent('pause.start').at(-1)).toEqual({ id: expect.any(String), chatIds: null, except: [] })
+})
+
+test('with only such a task chosen, nothing is left to pause without it', async () => {
+  const server = task('Server', 'running')
+  const only = await show([server], NO_PAUSE, { look: [server.chat.id] })
+  await only.press('Pause all')
+  expect(only.dialog()).toContain('Server: pnpm dev')
+  expect(() => only.button('Leave it out')).toThrow()
+})
+
+test('Resume all asks about the internet and about API keys in the same request, and says what could not go on', async () => {
+  const paused = [task('Free', 'paused', AT), task('Paid', 'paused', AT)]
+  const keys = [{ chatId: paused[1]?.chat.id ?? '', title: 'Paid', account: 'Key of the shop' }]
+  const failed = [{ chatId: paused[0]?.chat.id ?? '', title: 'Free', why: 'Main is paused' }]
+  const window = await show(
+    paused,
+    { all: AT, pausing: [], kept: 0 },
+    { resume: [{ offline: true }, { keys }, { failed }] },
+  )
+  await window.press('Resume all')
+  expect(window.dialog()).toContain('The internet is not there')
+  await window.press('Resume anyway')
+  expect(window.dialog()).toContain('A task works with an API key')
+  expect(window.dialog()).toContain('Paid: Key of the shop')
+  await window.press('Without them')
+  expect(window.dialog()).toBeNull()
+  const sent = window.sent('pause.resume')
+  expect(sent).toEqual([
+    { id: expect.any(String), chatIds: null },
+    { id: expect.any(String), chatIds: null, offline: true },
+    { id: expect.any(String), chatIds: null, keys: false, offline: true },
+  ])
+  // One request, answered step by step: its id stays, so that nothing is resumed twice.
+  expect(new Set(sent.map(({ id }) => id)).size).toBe(1)
+  expect(window.problems.at(-1)).toBe('Free could not go on: Main is paused')
+
+  // Continue in the chat of one task: the user chose it, so its key is not asked about again.
+  await window.resume(paused[1]?.chat.id ?? '')
+  expect(window.sent('pause.resume').at(-1)).toEqual({
+    ...{ id: expect.any(String), chatIds: [paused[1]?.chat.id], keys: true },
+  })
+})

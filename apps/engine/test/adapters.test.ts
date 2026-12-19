@@ -1165,7 +1165,12 @@ test.each([
   ['rate_limit', "You've hit your weekly limit · resets 9am (Asia/Bangkok)", 'limit'],
   ['authentication_failed', 'Not logged in · Please run /login', 'auth'],
   ['model_not_found', "There's an issue with the selected model (claude-nope-9).", 'model_unavailable'],
-  ['server_error', 'Overloaded', 'other'],
+  ['server_error', 'Overloaded', 'overloaded'],
+  ['overloaded', 'Overloaded', 'overloaded'],
+  ['rate_limit', 'API Error: 429 rate_limit_error: This request would exceed the rate limit per minute', 'rate'],
+  ['invalid_request', 'Prompt is too long', 'invalid'],
+  ['unknown', 'API Error: Connection error. fetch failed ECONNRESET', 'network'],
+  ['unknown', 'Something nobody knows', 'other'],
 ])('claude: the error %s', (error, message, reason) => {
   const events = parseAll(claudeParser('/work'), [
     { type: 'system', subtype: 'init', session_id: 's1' },
@@ -1219,7 +1224,12 @@ test.each([
   ['modelNotFound', 'model_unavailable'],
   ['unauthorized', 'auth'],
   [{ httpConnectionFailed: { httpStatusCode: 401 } }, 'auth'],
-  [{ httpConnectionFailed: { httpStatusCode: 500 } }, 'other'],
+  [{ httpConnectionFailed: { httpStatusCode: 500 } }, 'overloaded'],
+  [{ httpConnectionFailed: { httpStatusCode: 429 } }, 'rate'],
+  [{ httpConnectionFailed: {} }, 'network'],
+  [{ responseStreamDisconnected: { httpStatusCode: null } }, 'network'],
+  ['serverOverloaded', 'overloaded'],
+  ['contextWindowExceeded', 'invalid'],
   [null, 'other'],
 ])('codex: the error %j', (codexErrorInfo, reason) => {
   const turn = { status: 'failed', error: { message: 'It failed', codexErrorInfo } }

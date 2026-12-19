@@ -8,6 +8,9 @@ export default defineConfig({
     exclude: [...configDefaults.exclude, ...(process.platform === 'win32' ? ['apps/engine/test/probes/**'] : [])],
     // The Macs of GitHub are sometimes four times slower than usual, and Windows starts the many git commands of a test
     // two or three times slower than they do.
+    // No test asks the internet whether it is there: those of the tries after an error bring their own answer. And a
+    // turn that fails is tried again after 5 ms, then 10 ms and so on, not after 5 s.
+    env: { VECDO_NET_PROBE: 'off', VECDO_RETRY_MS: '5' },
     testTimeout: process.platform === 'win32' ? 180_000 : 60_000,
     // Closing an engine after a test took up to 6.5 s on the Windows of GitHub, measured with the whole suite running:
     // up to 5.2 s until a turn that was stopped has ended, and up to 3.8 s for SQLite to close the database, which writes

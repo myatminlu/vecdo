@@ -22,3 +22,11 @@
   border-radius: 1.5px;
   background: var(--text-quiet);
 }
+
+/* The user paused it: it goes on when they resume. */
+.paused {
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--status-waiting);
+  border-radius: 50%;
+}

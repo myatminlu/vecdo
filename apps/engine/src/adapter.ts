@@ -246,6 +246,12 @@ export interface AgentAdapter {
   /** The CLI keeps one login for the whole computer, so there can only be one account. */
   readonly hasOneLogin?: boolean
   /**
+   * The host that the CLI has to reach to work, like "api.anthropic.com". Vecdo looks whether a connection to it can be
+   * made before it tries a turn again after a lost connection, and before it resumes paused tasks: it opens the
+   * connection and closes it, and sends nothing. None: the agent works without the internet.
+   */
+  readonly reaches?: string
+  /**
    * The one login of the CLI is kept in a folder of Vecdo for its account (`home`), not where the CLI keeps it for the
    * user, like that of Antigravity on Windows, whose keychain the data guard keeps closed. Its account gets that folder,
    * also one that was added before. Only the adapter knows on which systems: the engine makes the folder.

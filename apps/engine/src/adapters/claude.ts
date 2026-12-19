@@ -50,6 +50,7 @@ import type { Json } from '../rpc-process.ts'
 import { secretInToolInput } from '../secret-paths.ts'
 import { withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
+import { kindOf } from './failures.ts'
 import { onlyReads, readJson, serversOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
 
@@ -123,6 +124,7 @@ const TOOL_TIMEOUT_MS = 24 * 60 * 60_000
 
 export class ClaudeAdapter implements AgentAdapter {
   readonly keyPattern = /^sk-ant-(?!admin)[\w-]+$/
+  readonly reaches = 'api.anthropic.com'
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
@@ -1226,9 +1228,7 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
       case 'assistant':
         if (message.error) {
           const text: string = message.message.content.find((c: { type: string }) => c.type === 'text')?.text ?? ''
-          // A login whose token could not be renewed comes as "invalid_request", seen with 2.1.337.
-          const reason = FAILURES[message.error] ?? (LOGIN_PROBLEM.test(text) ? 'auth' : 'other')
-          failure = { type: 'turn.failed', reason, message: text || message.error }
+          failure = { type: 'turn.failed', reason: reasonOf(message.error, text), message: text || message.error }
           return []
         }
         // The CLI makes some messages itself, without asking a model.
@@ -1277,7 +1277,7 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
         if (failure) return [...said, failure]
         const why = String(message.result ?? message.errors ?? 'Unknown error')
         // Like a login whose token could not be renewed, because the data guard keeps the keychain closed.
-        return [...said, { type: 'turn.failed', reason: LOGIN_PROBLEM.test(why) ? 'auth' : 'other', message: why }]
+        return [...said, { type: 'turn.failed', reason: reasonOf(undefined, why), message: why }]
       }
     }
     return []
@@ -1366,12 +1366,40 @@ const withUltracode = (levels: Effort[], workflows: boolean): Effort[] =>
   workflows && levels.includes('xhigh') ? [...levels, 'ultracode'] : levels
 
 const FAILURES: Record<string, Extract<AgentEvent, { type: 'turn.failed' }>['reason']> = {
-  rate_limit: 'limit',
   billing_error: 'limit',
   authentication_failed: 'auth',
   oauth_org_not_allowed: 'auth',
   account_on_hold: 'auth',
   model_not_found: 'model_unavailable',
+  // What no retry clears by itself, like credits that are used up (2.1.346).
+  credits_required: 'limit',
+  // The provider answered with an error of its own, like 500 or "Overloaded" (529): it passes.
+  server_error: 'overloaded',
+  overloaded: 'overloaded',
+}
+
+/** The words of Claude Code when the usage limit of the plan is reached, like "You've hit your weekly limit · resets 9am". */
+const USAGE_LIMIT = /hit your\b|usage limit|limit reached|out of (?:extra )?usage|\bresets?\b|upgrade/i
+/** The words of a short limit of requests, which passes by itself: not the usage limit of the plan. */
+const SHORT_LIMIT = /\b429\b|rate[_ -]?limit|too many requests|per minute|try again in/i
+
+/**
+ * Why Claude Code failed, from the kind it names (`error` of its message) and its words. Its "rate_limit" is both the
+ * usage limit of the plan, which waits for its reset or goes on with another account, and a short limit of requests,
+ * which passes: only words that clearly say the second make it `rate`, so that a usage limit never counts as passing.
+ */
+export function reasonOf(
+  error: string | undefined,
+  text: string,
+): Extract<AgentEvent, { type: 'turn.failed' }>['reason'] {
+  // A login whose token could not be renewed comes as "invalid_request", seen with 2.1.337.
+  if (LOGIN_PROBLEM.test(text)) return (error && FAILURES[error]) || 'auth'
+  if (error === 'rate_limit') return !USAGE_LIMIT.test(text) && SHORT_LIMIT.test(text) ? 'rate' : 'limit'
+  if (error && FAILURES[error]) return FAILURES[error]
+  // A request that trying again cannot fix, like a prompt that is too long.
+  if (error === 'invalid_request') return 'invalid'
+  if (/usage limit|hit your .{0,24}limit/i.test(text)) return 'limit'
+  return kindOf(text) ?? 'other'
 }
 
 const KINDS: Record<string, ToolKind> = {

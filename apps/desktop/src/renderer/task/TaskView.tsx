@@ -1,4 +1,4 @@
-import { type About, type Account, CONTINUE, EFFORT_NAMES, workOf } from '@vecdo/protocol'
+import { type About, type Account, CONTINUE, EFFORT_NAMES, retriesOf, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
   type ReactNode,
@@ -136,6 +136,7 @@ export function TaskView({
   mac,
   onOpenTask,
   onOpenSkill,
+  onResume,
 }: {
   state: EngineState
   data: EngineData
@@ -161,6 +162,8 @@ export function TaskView({
   onOpenTask: (workspaceId: string) => void
   /** Opens a skill that the agent used in Settings › MCP and skills. */
   onOpenSkill: (name: string) => void
+  /** Goes on with this task after the user paused it, with what it waited for. */
+  onResume?: (chatId: string) => void
 }) {
   const { client } = state
   const { chat } = task
@@ -625,12 +628,16 @@ export function TaskView({
   }
 
   const goOn =
-    chat.status === 'interrupted'
+    // Cut off, or stopped by an error that may pass, after Vecdo tried again as often as it does.
+    chat.status === 'interrupted' || (chat.lastTurn?.failure && retriesOf(chat.lastTurn.failure.reason) > 0)
       ? () => {
           setProblem(null)
           say(wordsOnly(CONTINUE)).catch((error: unknown) => setProblem(messageOf(error)))
         }
-      : null
+      : // A paused task goes on with what it waited for, which a message of the user would not bring back.
+        chat.status === 'paused' && onResume
+        ? () => onResume(chat.id)
+        : null
 
   // An archived task has no folder to look into until it is restored.
   const panelOpen = panel.open && task.workspace.archivedAt === null

@@ -31,6 +31,7 @@ import { execFile, spawn } from '../processes.ts'
 import { type Json, RpcError, RpcProcess } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
 import { jobbed, noteStartFailure, sealPrivate } from '../windows-helper.ts'
+import { kindOf } from './failures.ts'
 import { readJson, serversOf } from './servers.ts'
 import { skillOfFile, skillRoots } from './skill-use.ts'
 import { TextBlocks } from './text.ts'
@@ -138,6 +139,7 @@ const SETTINGS = {
  */
 export class AntigravityAdapter implements AgentAdapter {
   readonly hasOneLogin = true
+  readonly reaches = 'antigravity.google'
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
@@ -804,10 +806,11 @@ async function* follow(
 
 class UnknownModel extends Error {}
 
-function failureOf(error: unknown): 'auth' | 'model_unavailable' | 'other' | null {
+function failureOf(error: unknown): Extract<AgentEvent, { type: 'turn.failed' }>['reason'] | null {
   if (error instanceof UnknownModel) return 'model_unavailable'
   if (!(error instanceof RpcError)) return null
-  return error.code === AUTH_REQUIRED ? 'auth' : 'other'
+  // Antigravity names no kind, so its words say whether the error passes, like a lost connection.
+  return error.code === AUTH_REQUIRED ? 'auth' : (kindOf(error.message) ?? 'other')
 }
 
 /** Antigravity wants to use a tool or ask the user something. */
@@ -948,7 +951,10 @@ export class AntigravityParser {
     this.#blocks.start()
     const message = this.#warning.replace('⚠', '').trim()
     this.#warning = ''
-    if (message) return { type: 'turn.failed', reason: /\bquota\b/i.test(message) ? 'limit' : 'other', message }
+    if (message) {
+      const reason = /\bquota\b/i.test(message) ? 'limit' : (kindOf(message) ?? 'other')
+      return { type: 'turn.failed', reason, message }
+    }
     if (stopReason === 'end_turn') return { type: 'turn.finished' }
     return { type: 'turn.failed', reason: 'other', message: ENDS[stopReason] ?? `It ended with "${stopReason}"` }
   }

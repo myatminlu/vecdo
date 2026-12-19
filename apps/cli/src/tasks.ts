@@ -80,6 +80,101 @@ export async function accountWithMostLeft(client: EngineClient, accounts: Accoun
   return mostLeft(await Promise.all(same.map((a) => client.request('account.check', { id: a.id }).catch(() => a))))
 }
 
+/**
+ * Pauses tasks, all that work when none is chosen, and waits until their agents have ended the step that runs. A task
+ * whose agent runs a command in the background, which a pause would end, is left out unless `anyway`. Gives what to say.
+ * `screen`: for the interactive screen, whose commands begin with a slash.
+ */
+export async function pauseTasks(
+  client: EngineClient,
+  chosen: Task[] | null,
+  { anyway, screen = false }: { anyway: boolean; screen?: boolean },
+): Promise<string[]> {
+  const chatIds = chosen ? chosen.map(({ chat }) => chat.id) : null
+  const [{ tasks }, workspaces] = await Promise.all([
+    client.request('pause.look', { chatIds }),
+    client.request('workspace.list', {}),
+  ])
+  if (tasks.length === 0) return [chosen ? 'It does not work now, so nothing was paused.' : 'No task works now.']
+  const name = (workspaceId: string) => {
+    const workspace = workspaces.find(({ id }) => id === workspaceId)
+    return workspace ? taskName(workspace) : workspaceId
+  }
+  const leftOut = anyway ? [] : tasks.filter(({ jobs }) => jobs.length > 0)
+  const except = leftOut.map(({ chatId }) => chatId)
+  const pausing = tasks.filter(({ chatId }) => !except.includes(chatId))
+  const lines: string[] = []
+  if (pausing.length > 0) {
+    await client.request('pause.start', { id: randomUUID(), chatIds, except })
+    // Each agent ends the step that runs first, at most two minutes.
+    for (let waited = 0; waited < 130_000; waited += 300) {
+      const { pausing } = await client.request('pause.get', {})
+      if (!tasks.some(({ chatId }) => pausing.includes(chatId))) break
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    }
+    const { kept } = await client.request('pause.get', {})
+    const questions = kept === 0 ? '' : kept === 1 ? ' One question is kept.' : ` ${kept} questions are kept.`
+    const held = chosen ? '' : ' Follow-ups and automations are held too.'
+    lines.push(`Paused: ${pausing.map(({ workspaceId }) => name(workspaceId)).join(', ')}.${questions}${held}`)
+    lines.push(`Go on with everything: ${screen ? '/unpause' : 'vecdo resume'}`)
+  }
+  if (leftOut.length > 0) {
+    lines.push('Not paused, because a command of the agent runs in the background, which a pause would end:')
+    for (const { workspaceId, jobs } of leftOut) lines.push(`  ${name(workspaceId)}: ${jobs.join(', ')}`)
+    const names = leftOut.map(({ workspaceId }) => name(workspaceId))
+    lines.push(`Pause them all the same: ${screen ? '/pause anyway' : `vecdo pause ${names.join(' ')} --anyway`}`)
+  }
+  return lines
+}
+
+/**
+ * Goes on with paused tasks, with all when none is chosen, each on the account, model and effort it had. Without the
+ * internet nothing goes on unless `anyway`. A task on an API key, which costs money, goes on only with `keys`.
+ */
+export async function resumeTasks(
+  client: EngineClient,
+  chosen: Task[] | null,
+  { anyway, keys, screen = false }: { anyway: boolean; keys: boolean; screen?: boolean },
+): Promise<string[]> {
+  const id = randomUUID()
+  const chatIds = chosen ? chosen.map(({ chat }) => chat.id) : null
+  const all = await listTasks(client)
+  const name = (chatId: string, title: string) => {
+    const task = all.find(({ chat }) => chat.id === chatId)
+    return task ? taskName(task.workspace) : title
+  }
+  const how = (words: string) => (screen ? `/unpause ${words}` : `vecdo resume --${words}`)
+  const wasHeld = (await client.request('pause.get', {})).all !== null
+  let answer = await client.request('pause.resume', {
+    id,
+    chatIds,
+    ...(anyway ? { offline: true } : {}),
+    ...(keys ? { keys } : {}),
+  })
+  if (answer.offline)
+    return [
+      `The internet is not there, so nothing goes on yet: the agents could not work. All the same: ${how('anyway')}`,
+    ]
+  const withKeys = answer.keys
+  // Not without a yes to what costs money: the others go on.
+  if (withKeys.length > 0) answer = await client.request('pause.resume', { id, chatIds, keys: false, offline: true })
+  const lines: string[] = []
+  if (answer.resumed.length > 0)
+    lines.push(`Going on: ${answer.resumed.map((chatId) => name(chatId, chatId)).join(', ')}.`)
+  for (const { chatId, title, why } of answer.failed) lines.push(`${name(chatId, title)} could not go on: ${why}`)
+  if (withKeys.length > 0) {
+    const tasks = withKeys.map(({ chatId, title, account }) => `${name(chatId, title)} (${account})`)
+    lines.push(`Still paused, because an API key costs money: ${tasks.join(', ')}. Go on with them too: ${how('key')}`)
+  }
+  // After "Pause all" only going on with everything ends the hold, not the tasks that go on one by one.
+  if (answer.pause.all !== null)
+    lines.push(
+      `Everything else is still held, like follow-ups and automations. End that: ${screen ? '/unpause' : 'vecdo resume'}`,
+    )
+  else if (wasHeld && lines.length === 0) lines.push('Nothing was paused. Follow-ups and automations start again.')
+  return lines.length > 0 ? lines : ['Nothing is paused.']
+}
+
 export const ONLY_KEYS = 'There are only API keys, and they cost money. Say which one to use.'
 const NOBODY = 'No account is signed in. See: vecdo accounts'
 
