@@ -16,6 +16,11 @@ export interface Call {
   appends?: string[]
   /** Its heredoc has a word without quotes after <<, so that $ and ` in it run when the line runs. */
   expands?: boolean
+  /**
+   * Its words with $ or ` in sh: true for one whose $ and ` are text wherever it is, as they came from single quotes or
+   * after a \, like 'export PATH=$HOME/bin:$PATH', and false for one that the shell expands somewhere.
+   */
+  literal?: Map<string, boolean>
 }
 
 /**
@@ -111,10 +116,15 @@ function readSh(text: string): Call[] {
       if (redirect === 'in') call.inputs = [...(call.inputs ?? []), word]
       if (redirect === 'out') call.outputs = [...(call.outputs ?? []), word]
       if (redirect === 'out' && appending) call.appends = [...(call.appends ?? []), word]
+      if (/[$`]/.test(word)) {
+        call.literal ??= new Map()
+        call.literal.set(word, !expanding && call.literal.get(word) !== false)
+      }
       redirect = null
       appending = false
     }
     word = null
+    expanding = false
   }
   /** The words of the call so far are coproc, or coproc NAME, before what it runs. */
   const atCoproc = () => call.words[0] === 'coproc' && files[0] !== true && call.words.length <= 2
@@ -144,7 +154,10 @@ function readSh(text: string): Call[] {
   }
   /** The text added last came from quotes or after a \, where the name of a variable before it ends. */
   let quoted = false
+  /** The word so far has a $ or ` that the shell expands, see `Call.literal`. */
+  let expanding = false
   const add = (more: string, fromQuotes = false) => {
+    if (!fromQuotes && /[$`]/.test(more)) expanding = true
     // The name of a variable ends where quotes or a \ start or end, like f of "$f"test, $f'test' or $f\x, which the shell
     // reads as ${f}test, as the review of c8796fd found scripts/"$f"test.sh read as $ftest, one never tried as empty.
     if (word !== null && (fromQuotes || quoted) && /^\w/.test(more)) word = word.replace(/\$([A-Za-z_]\w*)$/, '$${$1}')
@@ -164,7 +177,9 @@ function readSh(text: string): Call[] {
       // $'…' of bash and zsh, with escapes like \x74 for t: what Vecdo cannot read so is like the output of $(…). Not
       // after a $, like $$'…', the number of the shell before '…'.
       const end = endOfAnsiQuotes(text, i + 1)
-      add(ansiText(text.slice(i + 2, end)) ?? '$()', true)
+      const ansi = ansiText(text.slice(i + 2, end))
+      if (ansi === null) expanding = true
+      add(ansi ?? '$()', true)
       i = end
     } else if (c === '$' && next === '"' && !afterDollar()) {
       // $"…" of bash, text in the language of the user, is that of the quotes after it.
@@ -175,6 +190,7 @@ function readSh(text: string): Call[] {
     } else if (c === '"') {
       const end = endOfDoubleQuotes(text, i)
       const inside = text.slice(i + 1, end)
+      if (/[$`]/.test(inside.replace(/\\./g, ''))) expanding = true
       for (const inner of substitutionsIn(inside)) calls.push(...callsInSh(inner))
       add(inside.replace(/\\(["\\$`])/g, '$1'), true)
       i = end

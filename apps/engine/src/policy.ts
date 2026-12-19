@@ -330,6 +330,8 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
     // of c8796fd found (B9).
     // A reviewer schedules nothing, like crontab or launchctl load (S5).
     if (scheduled(program, rest, call, at, dialect) !== null) return true
+    // Nor keeps what runs later in a terminal of the user, like a startup file of a shell or an alias of gh (A4).
+    if (runsLater(program, rest, call, at, dialect) !== null) return true
     const code = codeLines(program, rest, fedByInput(call))
     const lines = [
       ...commandsOfOptions(program, rest),
@@ -1407,7 +1409,7 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
     ...findCommands(program, args),
     ...toolLines(program, args),
     ...(program === 'trap' && dialect === 'sh' ? trapLines(args) : []),
-    ...codeLines(program, args, fedByInput(call)).lines,
+    ...codeOf(program, args, fedByInput(call), at),
     ...(isGit ? gitCommands(args, at, withoutWrappers(words).env) : []),
   ].flatMap((line) => script(line, 'sh'))
   if (isGit && changesWhatGitRuns(call, at)) ofCommands.push({ ...data(CHANGED_GIT), rule: wordsShown(words) })
@@ -1429,6 +1431,21 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
     }
     if (jobs.unread) ofCommands.push({ ...data(UNREADABLE), rule: wordsShown(words) })
     if (jobs.deletes) ofCommands.push({ ...data('Delete the jobs that cron runs?'), rule: wordsShown(words) })
+  }
+  // What runs later in a terminal of the user, outside the data guard, judged like a job (A4). Also in a task: the guard
+  // keeps the files that are there, but a missing one may be made, like the settings of gh of one who never set any.
+  const later = runsLater(program, args, call, at, dialect)
+  if (later !== null) {
+    const outside: Outside = at.computer === false ? 'full' : at.computer
+    const around = passed
+    passed = {}
+    try {
+      for (const { line, folder } of later.lines)
+        ofCommands.push(...concernsOf(line, at.workspace, folder, depth + 1, outside, 'sh', doubtOf(at)))
+    } finally {
+      passed = around
+    }
+    if (later.unread) ofCommands.push({ ...data(UNREADABLE), rule: wordsShown(words) })
   }
 
   const here = {
@@ -4500,12 +4517,25 @@ const AWK = /^(awk|gawk|mawk|nawk|busybox-awk)$/
  * the code may run commands that Vecdo cannot read, like a script of -S or -f, or input of ex: refused for reviewers,
  * like python -c.
  */
-function codeLines(program: string, args: string[], fed: boolean): { lines: string[]; unread: boolean } {
+function codeLines(program: string, args: string[], fed: boolean): Code {
   // Once for the same words, as each sed of a long loop read its code again, as the review of 9b42fc4 found.
   return once(`code lines ${program} ${fed}`, args.join('\0'), () => codeLinesOf(program, args, fed))
 }
 
-function codeLinesOf(program: string, args: string[], fed: boolean): { lines: string[]; unread: boolean } {
+/**
+ * The lines that code runs, see `codeLines`. `files`: the scripts of sed -f and awk -f, which `codeOf` reads where the
+ * call runs, and `includes` those of gawk -i, which may be libraries of the system; `source`: the code of awk in the line
+ * besides them, which awk joins to theirs.
+ */
+interface Code {
+  lines: string[]
+  unread: boolean
+  files?: string[]
+  includes?: string[]
+  source?: string
+}
+
+function codeLinesOf(program: string, args: string[], fed: boolean): Code {
   const lines: string[] = []
   if (VI.test(program)) {
     const commands: string[] = []
@@ -4541,15 +4571,13 @@ function codeLinesOf(program: string, args: string[], fed: boolean): { lines: st
     // word of its own.
     const given: string[] = []
     const loose: string[] = []
-    let unread = false
+    const files: string[] = []
     for (let n = 0; n < args.length; n++) {
       const arg = args[n] ?? ''
       const [option = '', joined] = arg.split(/=(.*)/s, 2)
       if (option === '--expression') given.push(joined ?? args[++n] ?? '')
-      else if (option === '--file') {
-        unread = true
-        if (joined === undefined) n++
-      } else if (option === '--line-length') {
+      else if (option === '--file') files.push(joined ?? args[++n] ?? '')
+      else if (option === '--line-length') {
         if (joined === undefined) n++
       } else if (/^-[a-zA-Z]/.test(arg) && !arg.startsWith('--')) {
         for (let index = 1; index < arg.length; index++) {
@@ -4557,38 +4585,26 @@ function codeLinesOf(program: string, args: string[], fed: boolean): { lines: st
           if (!'efl'.includes(letter)) continue
           const value = arg.length > index + 1 ? arg.slice(index + 1) : args[++n]
           if (letter === 'e') given.push(value ?? '')
-          if (letter === 'f') unread = true
+          if (letter === 'f') files.push(value ?? '')
           break
         }
       } else if (!arg.startsWith('-')) loose.push(arg)
     }
-    const scripts = given.length > 0 || unread ? given : loose
-    for (const script of scripts) {
-      // e of GNU sed, with a command or the text of the line, and the e flag of s, which runs the text after it.
-      const address = String.raw`(?:\d+|\$|\/(?:\\.|[^/])*\/)`
-      for (const [, command = ''] of script.matchAll(
-        new RegExp(
-          String.raw`(?:^|[;\n{}])\s*(?:${address}(?:\s*,\s*${address})?)?\s*!?\s*e(?:[ \t]+([^;\n}]*))?(?=$|[;\n}])`,
-          'g',
-        ),
-      )) {
-        lines.push(command.trim() === '' ? '$CODE' : command)
-      }
-      for (const [, , , replacement = '', flags = ''] of script.matchAll(
-        /(?:^|[;\n{}\s\d$/])s([^\s\\\n])((?:\\.|(?!\1)[^\n])*)\1((?:\\.|(?!\1)[^\n])*)\1([a-zA-Z0-9]*)/g,
-      )) {
-        if (flags.includes('e')) lines.push(replacement.replace(/&|\\\d/g, '$CODE'))
-      }
-    }
-    return { lines, unread: unread || lines.some((line) => line.includes('$CODE')) }
+    const read = files.length > 0
+    lines.push(...sedLines(given.length > 0 || read ? given : loose))
+    return { lines, unread: read || lines.some((line) => line.includes('$CODE')), ...(read ? { files } : {}) }
   }
   if (AWK.test(program)) {
     let code: string | undefined
     let unread = false
+    const files: string[] = []
+    const includes: string[] = []
     for (let n = 0; n < args.length; n++) {
       const arg = args[n] ?? ''
       const [option = '', joined] = arg.split(/=(.*)/s, 2)
-      if (/^(-f|-E|--file|--exec|-i|--include|-l|--load)$/.test(option)) {
+      if (/^(-f|-E|--file|--exec)$/.test(option)) files.push(joined ?? args[++n] ?? '')
+      else if (/^(-i|--include)$/.test(option)) includes.push(joined ?? args[++n] ?? '')
+      else if (/^(-l|--load)$/.test(option)) {
         unread = true
         if (joined === undefined) n++
       } else if (option === '-e' || option === '--source') {
@@ -4597,28 +4613,91 @@ function codeLinesOf(program: string, args: string[], fed: boolean): { lines: st
         if (joined === undefined) n++
       } else if (/^-[Fv]./.test(arg)) {
         // -F, and -vname=value
-      } else if (!arg.startsWith('-') && code === undefined && !unread) code = arg
+      } else if (/^-[fE]./.test(arg)) files.push(arg.slice(2))
+      // And the joined ones, like -fpush.awk, -iinc or -e'BEGIN {…}', as the freedom fixes A4 found.
+      else if (/^-i./.test(arg)) includes.push(arg.slice(2))
+      else if (/^-l./.test(arg)) unread = true
+      else if (/^-e./.test(arg)) code = `${code ?? ''}\n${arg.slice(2)}`
+      else if (!arg.startsWith('-') && code === undefined && !unread && files.length === 0 && includes.length === 0)
+        code = arg
       else if (arg === '--') continue
     }
-    if (code === undefined) return { lines, unread }
-    // Without its strings and regular expressions, whether it runs commands: system(), or a pipe into or out of one.
-    const bare = code.replace(/"(?:\\.|[^"\\])*"/g, '""').replace(/\/(?:\\.|[^/\\\n])+\//g, '//')
-    if (!/\bsystem\s*\(|\|(?!\|)/.test(bare.replace(/\|\|/g, ''))) return { lines, unread }
-    // Its strings, as lines of their own: the commands are among them, with $CODE for what joins them.
-    // A string that ends in a space is joined to more, like "rm " $1.
-    for (const [, text = ''] of code.matchAll(/"((?:\\.|[^"\\])*)"/g)) {
-      const line = text.replace(/\\(.)/g, '$1')
-      if (line.trim() !== '') lines.push(line, ...(/\s$/.test(line) ? [`${line}$CODE`] : []))
-    }
-    // Only strings as commands, like print | "sort -n" or "date" | getline, which the lines judge; else what runs may be
-    // any, like system($0).
-    const pipes = [...bare.matchAll(/\|&?/g)].map(({ index = 0 }) => index)
-    const literal =
-      !/\bsystem\s*\((?!\s*""\s*\))/.test(bare) &&
-      pipes.every((at) => /""\s*$/.test(bare.slice(0, at)) || /^\|&?\s*""/.test(bare.slice(at)))
-    return { lines: lines.length > 0 ? lines : ['$CODE'], unread: unread || !literal }
+    const read = files.length > 0 || includes.length > 0
+    const own = code === undefined ? { lines, unread: false } : awkLines(code)
+    return { ...own, unread: unread || read || own.unread, ...(read ? { files, includes, source: code ?? '' } : {}) }
   }
   return { lines, unread: false }
+}
+
+/** What scripts of sed run, see `codeLines`. */
+function sedLines(scripts: string[]): string[] {
+  const lines: string[] = []
+  for (const script of scripts) {
+    // e of GNU sed, with a command or the text of the line, and the e flag of s, which runs the text after it.
+    const address = String.raw`(?:\d+|\$|\/(?:\\.|[^/])*\/)`
+    for (const [, command = ''] of script.matchAll(
+      new RegExp(
+        String.raw`(?:^|[;\n{}])\s*(?:${address}(?:\s*,\s*${address})?)?\s*!?\s*e(?:[ \t]+([^;\n}]*))?(?=$|[;\n}])`,
+        'g',
+      ),
+    )) {
+      lines.push(command.trim() === '' ? '$CODE' : command)
+    }
+    for (const [, , , replacement = '', flags = ''] of script.matchAll(
+      /(?:^|[;\n{}\s\d$/])s([^\s\\\n])((?:\\.|(?!\1)[^\n])*)\1((?:\\.|(?!\1)[^\n])*)\1([a-zA-Z0-9]*)/g,
+    )) {
+      if (flags.includes('e')) lines.push(replacement.replace(/&|\\\d/g, '$CODE'))
+    }
+  }
+  return lines
+}
+
+/** What code of awk runs, see `codeLines`. */
+function awkLines(code: string): { lines: string[]; unread: boolean } {
+  const lines: string[] = []
+  // Without its strings and regular expressions, whether it runs commands: system(), or a pipe into or out of one.
+  const bare = code.replace(/"(?:\\.|[^"\\])*"/g, '""').replace(/\/(?:\\.|[^/\\\n])+\//g, '//')
+  if (!/\bsystem\s*\(|\|(?!\|)/.test(bare.replace(/\|\|/g, ''))) return { lines, unread: false }
+  // Its strings, as lines of their own: the commands are among them, with $CODE for what joins them.
+  // A string that ends in a space is joined to more, like "rm " $1.
+  for (const [, text = ''] of code.matchAll(/"((?:\\.|[^"\\])*)"/g)) {
+    const line = text.replace(/\\(.)/g, '$1')
+    if (line.trim() !== '') lines.push(line, ...(/\s$/.test(line) ? [`${line}$CODE`] : []))
+  }
+  // Only strings as commands, like print | "sort -n" or "date" | getline, which the lines judge; else what runs may be
+  // any, like system($0).
+  const pipes = [...bare.matchAll(/\|&?/g)].map(({ index = 0 }) => index)
+  const literal =
+    !/\bsystem\s*\((?!\s*""\s*\))/.test(bare) &&
+    pipes.every((at) => /""\s*$/.test(bare.slice(0, at)) || /^\|&?\s*""/.test(bare.slice(at)))
+  return { lines: lines.length > 0 ? lines : ['$CODE'], unread: !literal }
+}
+
+/**
+ * The lines that code given to vi, sed and awk runs, see `codeLines`, with the code of the files that sed -f and awk -f
+ * read where the call runs: what the line writes to them, or else what is on the disk, and $CODE for one that Vecdo
+ * cannot read first, as the freedom fixes A4 found awk -f push.awk free. One of gawk -i that is not there is a library
+ * of the system, like inplace.
+ */
+function codeOf(program: string, args: string[], fed: boolean, at: Place): string[] {
+  const code = codeLines(program, args, fed)
+  const { files = [], includes = [], source = '' } = code
+  if (files.length === 0 && includes.length === 0) return code.lines
+  const texts: string[] = []
+  for (const file of files) texts.push(scriptFile(file, at) ?? '$CODE')
+  for (const name of includes) {
+    // gawk looks for the file as it is named, and else with .awk.
+    const named = [name, ...(/\.awk$/.test(name) ? [] : [`${name}.awk`])]
+    const found = named.find((each) => {
+      const path = /[$`]/.test(each) ? '' : placeOf(each, at)
+      return path === '' || writtenText(path) !== undefined || existsSync(path)
+    })
+    if (found !== undefined) texts.push(scriptFile(found, at) ?? '$CODE')
+  }
+  if (texts.includes('$CODE')) return [...code.lines, '$CODE']
+  return program === 'sed' || program === 'gsed'
+    ? [...code.lines, ...sedLines(texts)]
+    : awkLines([...texts, source].join('\n')).lines
 }
 
 /**
@@ -4838,6 +4917,214 @@ function autostartWrites(call: Call, at: Place, program: string): Jobs | null {
   }
   if (!there && jobs === null) quiet?.add(key)
   return jobs
+}
+
+/**
+ * What runs later in a terminal of the user, outside the data guard, by what a call keeps for it: what it writes to a
+ * startup file of a shell, like echo '…' >> ~/.zshrc, and an alias of gh, as the freedom fixes A4 found both free with
+ * Full access. Each a line of sh in the home folder, judged like a job (S5), with `unread` for what Vecdo cannot read
+ * first. `null` when it keeps nothing for later, like cat ~/.zshrc or gh alias list.
+ */
+function runsLater(program: string, args: string[], call: Call, at: Place, dialect: Dialect): Jobs | null {
+  if (dialect !== 'sh') return null
+  return program === 'gh' ? ghAliases(args, call, at) : startupWrites(call, at, program)
+}
+
+/** The names of the startup files of the shells of the user, see `startupFiles`. */
+const STARTUP_NAME =
+  /(^|[\\/])(\.(zshenv|zprofile|zshrc|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout|profile|kshrc|mkshrc|cshrc|tcshrc|login|logout)|[^\\/]*\.fish)$/
+/** A word that may name one, as Vecdo cannot read its name, like ~/.z*rc or "$HOME/$F". */
+const STARTUP_UNKNOWN = /^(~|\$HOME|\$\{HOME\}|\$ZDOTDIR|\$\{ZDOTDIR\})[\\/]([^\\/]*|\.config[\\/]fish[\\/].*)[$`*?[{]/
+
+/**
+ * The startup files that each shell of the user runs when it starts or ends, in the home folder and in ZDOTDIR, and the
+ * folders whose files fish runs: conf.d at each start, functions by their names.
+ */
+function startupFiles(): { files: Set<string>; folders: string[] } {
+  return once('startup files', '', () => {
+    const home = homedir()
+    const zsh = ['.zshenv', '.zprofile', '.zshrc', '.zlogin', '.zlogout']
+    const others = ['.bashrc', '.bash_profile', '.bash_login', '.bash_logout', '.profile', '.kshrc', '.mkshrc']
+    const csh = ['.cshrc', '.tcshrc', '.login', '.logout']
+    const fish = join(process.env.XDG_CONFIG_HOME || join(home, '.config'), 'fish')
+    const places = [
+      ...[...zsh, ...others, ...csh].map((name) => join(home, name)),
+      ...(process.env.ZDOTDIR ? zsh.map((name) => join(process.env.ZDOTDIR ?? home, name)) : []),
+      join(fish, 'config.fish'),
+    ]
+    const folders = [join(fish, 'conf.d'), join(fish, 'functions')]
+    return {
+      files: new Set(places.flatMap((place) => [place, real(place)])),
+      folders: [...new Set(folders.flatMap((folder) => [folder, real(folder)]))],
+    }
+  })
+}
+
+/** Whether a path is a startup file of a shell of the user, see `startupFiles`. */
+function isStartupFile(path: string): boolean {
+  const { files, folders } = startupFiles()
+  if (files.has(path) || files.has(real(path))) return true
+  return /\.fish$/.test(path) && folders.some((folder) => [path, real(path)].some((one) => dirname(one) === folder))
+}
+
+/**
+ * What a call writes to a startup file of a shell, see `runsLater`: the text that it writes or adds, and the commands of
+ * the aliases in it, which run when the user types their names. `null` when it writes none.
+ */
+function startupWrites(call: Call, at: Place, program: string): Jobs | null {
+  const args = call.words.slice(1)
+  // What only reads or deletes files writes only to the files of its redirects, like du -sh ~/* 2>/dev/null.
+  const keeps = KEEPS_FILES.has(program) || /^(rm|unlink|rmdir|trash|srm)$/.test(program)
+  const words = keeps
+    ? (call.outputs ?? [])
+    : [...args, ...(call.outputs ?? [])].filter((word) => !word.startsWith('-'))
+  const copies = COPIES.has(program)
+  if (!words.some((word) => STARTUP_NAME.test(word) || STARTUP_UNKNOWN.test(word))) return null
+  let jobs: Jobs | null = null
+  const add = (text: string | null) => {
+    jobs ??= { lines: [], unread: false, deletes: false }
+    if (text === null) jobs.unread = true
+    else for (const line of [text, ...aliasLines(text)]) jobs.lines.push({ line, dialect: 'sh', folder: homedir() })
+  }
+  // What a copy of one file writes: the text of that file.
+  const sources = args.filter((word) => !word.startsWith('-'))
+  const copied = copies && sources.length === 2 && !/[$`*?[{]/.test(sources[0] ?? '') ? sources[0] : undefined
+  const paths = new Set<string>()
+  for (const word of words) {
+    if (STARTUP_UNKNOWN.test(word)) add(null)
+    else if (STARTUP_NAME.test(word)) {
+      const path = placeOf(word, at)
+      if (isStartupFile(path)) paths.add(path)
+      // A copy into the folder of one, like cp dotfiles/.zshrc ~ or mv .zshrc.new ~/.zshrc.
+      else if (copies && word !== sources.at(-1)) {
+        const target = placeOf(sources.at(-1) ?? '', at)
+        const into = join(target, basename(path))
+        if (isStartupFile(into)) paths.add(into)
+      }
+    }
+  }
+  // Its words whose $ and ` are text, like echo 'export PATH=$HOME/bin:$PATH' >> ~/.zshrc, as they are written.
+  const own = withTextWords(call)
+  for (const path of paths) {
+    const write = writeOf({ call: own, at }, path)
+    if (write === undefined) continue
+    add(write.text === null && copied !== undefined ? scriptText(placeOf(copied, at)) : asText(write.text))
+  }
+  return jobs
+}
+
+/** Letters for $ and ` that are text, see `withTextWords`. */
+const TEXT_DOLLAR = '\uE000'
+const TEXT_TICK = '\uE001'
+
+/**
+ * A call whose words with $ or ` that are text, as they came from single quotes, see `Call.literal`, have other letters
+ * for them, so that `literalOf` reads them as text, and its producer the same; not the files of its redirects. `asText`
+ * turns them back.
+ */
+function withTextWords(call: Call): Call {
+  const files = new Set([...(call.inputs ?? []), ...(call.outputs ?? [])])
+  const text = (word: string) =>
+    call.literal?.get(word) === true && !files.has(word)
+      ? word.replaceAll('$', TEXT_DOLLAR).replaceAll('`', TEXT_TICK)
+      : word
+  return {
+    ...call,
+    words: call.words.map(text),
+    ...(call.producer ? { producer: withTextWords(call.producer) } : {}),
+  }
+}
+
+function asText(text: string | null): string | null {
+  return text === null ? null : text.replaceAll(TEXT_DOLLAR, '$').replaceAll(TEXT_TICK, '`')
+}
+
+/** The commands of the aliases that a script sets, like ll of alias ll='ls -la', or alias ll 'ls -la' of fish. */
+function aliasLines(text: string): string[] {
+  if (!/\balias\b/.test(text)) return []
+  const lines: string[] = []
+  for (const each of callsIn(text, 'sh')) {
+    const [name = '', ...rest] = each.words
+    if (programOf(name) !== 'alias') continue
+    const given = rest.filter((word) => !/^[-+]/.test(word))
+    for (const word of given) {
+      const equals = word.indexOf('=')
+      if (equals > 0) lines.push(word.slice(equals + 1))
+    }
+    // fish: alias name 'command'.
+    if (given.length === 2 && !given[0]?.includes('=')) lines.push(given[1] ?? '')
+  }
+  return lines.filter((line) => line.trim() !== '')
+}
+
+/**
+ * What an alias of gh runs, which gh alias set and gh alias import keep in the settings of gh, see `runsLater`: one of
+ * the shell, with ! or --shell, as a line of sh, and else gh with its words. From - what comes in, like for gh alias set
+ * … - or gh alias import -. `null` for the others, like gh alias list or gh alias delete.
+ */
+function ghAliases(args: string[], call: Call, at: Place): Jobs | null {
+  const words = withoutRepo(args)
+  const [group, verb] = words.filter((word) => !word.startsWith('-'))
+  if (group !== 'alias' || (verb !== 'set' && verb !== 'import')) return null
+  if (words.some((word) => word === '--help' || word === '-h')) return null
+  const jobs: Jobs = { lines: [], unread: false, deletes: false }
+  const add = (expansion: string | null, shell: boolean) => {
+    if (expansion === null) jobs.unread = true
+    else {
+      const own = shell || expansion.startsWith('!')
+      const line = own ? expansion.replace(/^!/, '') : `gh ${expansion}`
+      if (line.trim() !== '') jobs.lines.push({ line, dialect: 'sh', folder: homedir() })
+    }
+  }
+  const given: string[] = []
+  let shell = false
+  const rest = words.slice(words.indexOf(verb) + 1)
+  for (let n = 0; n < rest.length; n++) {
+    const word = rest[n] ?? ''
+    if (word === '--') {
+      given.push(...rest.slice(n + 1))
+      break
+    }
+    if (word === '-s' || word === '--shell') shell = true
+    else if (word === '-' || !word.startsWith('-')) given.push(word)
+  }
+  const input = (word: string | undefined) =>
+    word === '-' ? inputOf(call, 'sh', at) : word === undefined ? null : scriptFile(word, at)
+  if (verb === 'set') {
+    const [name, expansion] = given
+    if (name === undefined || expansion === undefined) return null
+    add(expansion === '-' ? input('-') : expansion, shell)
+    return jobs
+  }
+  // gh alias import reads a file of YAML, or what comes in without one.
+  const text = input(given[0] ?? '-')
+  const pairs = text === null ? null : yamlPairs(text)
+  if (pairs === null) jobs.unread = true
+  else for (const [, expansion] of pairs) add(expansion, false)
+  return jobs
+}
+
+/**
+ * The pairs of a file of YAML with one name and one text on each line, like the aliases of gh, without quotes. `null`
+ * for one that Vecdo does not read, like a text over more lines.
+ */
+function yamlPairs(text: string): [string, string][] | null {
+  const pairs: [string, string][] = []
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/\s+$/, '')
+    if (/^\s*(#.*)?$/.test(line) || line === '---') continue
+    const found = /^(?:'([^']*)'|"([^"\\]*)"|([^\s'"#:][^:]*?)):\s+(.*)$/.exec(line)
+    if (!found) return null
+    const name = found[1] ?? found[2] ?? found[3] ?? ''
+    const value = found[4] ?? ''
+    if (/^'(.*)'$/.test(value)) pairs.push([name, value.slice(1, -1).replaceAll("''", "'")])
+    else if (/^"(.*)"$/.test(value)) {
+      if (/\\(?!["\\])/.test(value)) return null
+      pairs.push([name, value.slice(1, -1).replace(/\\(["\\])/g, '$1')])
+    } else if (/^[|>&*!'"[{]/.test(value) || /\s#/.test(value)) return null
+    else pairs.push([name, value])
+  }
+  return pairs
 }
 
 /**
@@ -7809,7 +8096,26 @@ function deletesBranch(args: string[]): boolean {
   })
 }
 
-const gh: Rule = (args, at) => {
+/**
+ * The words of gh without -R and --repo and their values, which are no group or verb, as main found
+ * gh pr -R owner/shop merge 3 -d judged by owner/shop like a change on GitHub (freedom fixes A4).
+ */
+function withoutRepo(args: string[]): string[] {
+  const words: string[] = []
+  for (let n = 0; n < args.length; n++) {
+    const arg = args[n] ?? ''
+    if (arg === '--') {
+      words.push(...args.slice(n))
+      break
+    }
+    if (arg === '-R' || arg === '--repo') n++
+    else if (!/^(-R.|--repo=)/.test(arg)) words.push(arg)
+  }
+  return words
+}
+
+const gh: Rule = (given, at) => {
+  const args = withoutRepo(given)
   const [group = '', verb = ''] = args.filter((arg) => !arg.startsWith('-'))
   const has = (...options: string[]) => args.some((arg) => options.includes(arg))
   if (group === 'api') {
