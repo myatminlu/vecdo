@@ -307,15 +307,37 @@ function otherLogins(own: string[]): string[] {
 }
 
 /**
- * The rule of a profile that keeps the logins of others from being read. A path with `*` also as each file that is there
- * now, as the system sees it: one may be a link, like settings kept in a folder of dotfiles, and the system checks the
- * file that a link leads to, which the pattern does not name (the review of #266). A profile is made for each command,
- * so a link made later is closed from the next one on.
+ * The rule of a profile that keeps the logins of others from being read. A path with `*` also as the file that each link
+ * of it that is there now leads to, like settings kept in a folder of dotfiles: the system checks the file that a link
+ * leads to, which the pattern does not name (the review of #266). Only the links, so that thousands of files of a name,
+ * like old copies, do not make the profile too big for the system, and only to a file. A profile is made for each
+ * command, so a link made later is closed from the next one on.
  */
 function closedLogins(own: string[]): string {
-  const now = (path: string) => (path.includes('*') ? expanded(path).map(real) : [])
-  const paths = [...new Set(otherLogins(own).flatMap((path) => [path, real(path), ...now(path)]))]
+  const linked = (path: string) => {
+    if (!path.includes('*')) return []
+    try {
+      return expanded(path).flatMap(linkedFile)
+    } catch {
+      return [] // its folder went away or cannot be read
+    }
+  }
+  const paths = [...new Set(otherLogins(own).flatMap((path) => [path, real(path), ...linked(path)]))]
   return paths.length === 0 ? '' : `(deny file-read-data ${paths.map(filter).join(' ')})`
+}
+
+/**
+ * The file that a link leads to, as the system sees it. Nothing for what is no link itself, also in a folder that is
+ * one, which `real` already names, for a link to a folder, and for one that went away meanwhile, like a temporary file.
+ */
+function linkedFile(path: string): string[] {
+  try {
+    if (!lstatSync(path).isSymbolicLink()) return []
+    const target = realpathSync(path)
+    return statSync(target).isFile() ? [target] : []
+  } catch {
+    return []
+  }
 }
 
 /**

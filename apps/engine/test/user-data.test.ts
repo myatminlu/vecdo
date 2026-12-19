@@ -119,6 +119,17 @@ test.runIf(darwin)(
       // A turn of the login whose settings they are.
       expect(sh('cat "$1"', { logins: [...own] }, file)).toBe(true)
     }
+    // Files of such a name that are no links, like many old copies, are named by the pattern alone, so that the profile
+    // stays small enough for the system, and a link to a folder closes no folder.
+    for (let copy = 0; copy < 50; copy++) writeFileSync(join(home, `.claude.json.corrupted.${copy}`), '{}')
+    const shared = join(dotfiles, 'shared')
+    mkdirSync(shared)
+    writeFileSync(join(shared, 'notes.md'), 'notes\n')
+    symlinkSync(shared, join(home, '.codex', 'config.toml.d'))
+    const [, , profile = ''] = macGuard(['/usr/bin/true'], [])
+    expect(profile).not.toContain('corrupted')
+    expect(profile).not.toContain(shared)
+    expect(sh('cat "$1"', {}, join(shared, 'notes.md'))).toBe(true)
   },
 )
 
