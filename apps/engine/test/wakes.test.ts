@@ -178,7 +178,8 @@ async function setup({
 
 test('five tasks that finish close together wake their lead once, with what Vecdo knows of each', async () => {
   // Five agents at once need a moment on a busy computer: the time in which what finished is gathered is longer here.
-  const { task, say, wakes, woken } = await setup({ delays: { finishedMs: 3000 } })
+  // With 3 s, a runner of CI under load let the five end further apart, and the lead was woken twice.
+  const { task, say, wakes, woken } = await setup({ delays: { finishedMs: 8000 } })
   const lead = await task('Lead')
   await say(lead, 'Split the work')
   const children = await Promise.all(['One', 'Two', 'Three', 'Four', 'Five'].map((name) => task(name, lead.id)))
@@ -403,7 +404,8 @@ test('a lead is woken at most 20 times an hour, then Vecdo says so once and the 
       .sort(),
   ).toEqual(['Child', 'Other'])
   expect(lead.events.map(({ seq }) => seq)).toEqual(lead.events.map((_, n) => n + 1))
-})
+  // Twenty and more turns of two chats: a runner of CI under load needs more than the 60 s of a test.
+}, 180_000)
 
 test('the words of a wake-up are never counted as words of the user', async () => {
   const { task, say, wakes, woken, client } = await setup()
@@ -518,7 +520,8 @@ test('a wake-up that failed before its agent read it is told again, and one whos
 })
 
 test('what waits for the Decider keeps the time for which finished tasks are gathered', async () => {
-  const finishedMs = 1500
+  // Longer than the failure of the other task takes to be told on a runner of CI under load: with 1.5 s both came in one.
+  const finishedMs = 6000
   const { task, say, wakes, woken, plan, client } = await setup({ delays: { finishedMs } })
   await client().request('settings.set', {
     decider: { mode: 'on', depth: 'quick', dailyMax: 100, otherAgents: false, sure: 80 },
