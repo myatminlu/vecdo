@@ -56,7 +56,11 @@ async function setup({
     /** All that the Decider says about the end of a turn. */
     decideSays: null as string | null,
     /** What the agent of a chat does with the next wake-up, once: else it repeats it. */
-    woke: null as { say?: string; file?: boolean; limit?: boolean } | null,
+    woke: null as { say?: string; file?: boolean; limit?: boolean; holds?: boolean } | null,
+    /** A task that breaks does so when this has ended. */
+    failsAfter: Promise.resolve() as Promise<void>,
+    /** The Decider thinks about the end of a turn at least until this has ended. */
+    decidesAfter: Promise.resolve() as Promise<void>,
     /** What every agent was given, in order. */
     inputs: [] as Pick<TurnInput, 'instructions' | 'text' | 'readOnly' | 'writable'>[],
   }
@@ -73,8 +77,10 @@ async function setup({
       if (input.instructions === REVIEW_INSTRUCTIONS) return { events: said('VERDICT: OK\nAll fine.'), stop() {} }
       if (input.instructions === DECIDER_NEXT_INSTRUCTIONS && plan.decideSays !== null) {
         const says = plan.decideSays
+        const { decidesAfter } = plan
         const events = (async function* () {
           await new Promise((resolve) => setTimeout(resolve, plan.decideAfterMs))
+          await decidesAfter
           yield* said(says)
         })()
         return { events, stop() {} }
@@ -110,7 +116,9 @@ async function setup({
         return { events, stop() {} }
       }
       if (input.text.endsWith('breaks') && plan.fail) {
+        const { failsAfter } = plan
         const events = (async function* () {
+          await failsAfter
           yield { type: 'turn.failed' as const, reason: 'other' as const, message: 'The agent ended unexpectedly' }
         })()
         return { events, stop() {} }
@@ -177,8 +185,11 @@ async function setup({
 }
 
 test('five tasks that finish close together wake their lead once, with what Vecdo knows of each', async () => {
-  // Five agents at once need a moment on a busy computer: the time in which what finished is gathered is longer here.
-  const { task, say, wakes, woken } = await setup({ delays: { finishedMs: 3000 } })
+  // Five agents at once need a moment on a busy computer: the time in which what finished is gathered is longer here,
+  // and longer still on Windows, where the runners of the CI needed more than three seconds between the first and the
+  // last of them.
+  const finishedMs = process.platform === 'win32' ? 8000 : 3000
+  const { task, say, wakes, woken } = await setup({ delays: { finishedMs } })
   const lead = await task('Lead')
   await say(lead, 'Split the work')
   const children = await Promise.all(['One', 'Two', 'Three', 'Four', 'Five'].map((name) => task(name, lead.id)))
@@ -403,7 +414,8 @@ test('a lead is woken at most 20 times an hour, then Vecdo says so once and the 
       .sort(),
   ).toEqual(['Child', 'Other'])
   expect(lead.events.map(({ seq }) => seq)).toEqual(lead.events.map((_, n) => n + 1))
-})
+  // Twenty and more turns of two chats: a runner of CI under load needs more than the 60 s of a test.
+}, 180_000)
 
 test('the words of a wake-up are never counted as words of the user', async () => {
   const { task, say, wakes, woken, client } = await setup()
@@ -518,24 +530,37 @@ test('a wake-up that failed before its agent read it is told again, and one whos
 })
 
 test('what waits for the Decider keeps the time for which finished tasks are gathered', async () => {
-  const finishedMs = 1500
-  const { task, say, wakes, woken, plan, client } = await setup({ delays: { finishedMs } })
+  const finishedMs = process.platform === 'win32' ? 4000 : 2000
+  const { task, start, say, wakes, woken, plan, client } = await setup({ delays: { finishedMs } })
+  const lead = await task('Lead')
+  await say(lead, 'Split the work')
+  // After the first turn of the lead, whose end it would think about too, and nothing is told while it does.
   await client().request('settings.set', {
     decider: { mode: 'on', depth: 'quick', dailyMax: 100, otherAgents: false, sure: 80 },
   })
-  // It thinks about the end of a task for a while, and then leaves it.
+  // It thinks about the end of a task until the test lets it end, however fast the computer is, and then leaves it.
   plan.decideSays = 'I cannot tell.'
-  plan.decideAfterMs = 600
-  const lead = await task('Lead')
-  await say(lead, 'Split the work')
+  let decide = () => {}
+  plan.decidesAfter = new Promise<void>((resolve) => (decide = resolve))
+  onTestFinished(() => decide())
   const [asks, breaks] = await Promise.all([task('Asks', lead.id), task('Breaks', lead.id)])
+  // The other task works already, and breaks when the Decider thinks about the first, which has finished.
   plan.fail = true
+  let fail = () => {}
+  plan.failsAfter = new Promise<void>((resolve) => (fail = resolve))
+  await start(breaks as Chat, 'It breaks')
+  await vi.waitFor(() => expect(plan.inputs.some(({ text }) => text.endsWith('breaks'))).toBe(true), PATIENTLY)
   await say(asks as Chat, 'Done. Shall I go on with the rest?')
   const finishedAt = Date.now()
-  // A failure is told soon, while the Decider still thinks about the other.
-  await say(breaks as Chat, 'It breaks')
-  await woken(lead, 1)
+  const thinks = () => plan.inputs.some(({ instructions }) => instructions === DECIDER_NEXT_INSTRUCTIONS)
+  await vi.waitFor(() => expect(thinks()).toBe(true), PATIENTLY)
+  fail()
+  // A failure is told soon, while the Decider still thinks about the other: what finished waits in the queue, is looked
+  // at again and again meanwhile, and is not told with it.
+  await vi.waitFor(() => expect(wakes(lead).length).toBeGreaterThan(0), PATIENTLY)
   expect(wakes(lead)[0]?.tasks.map(({ name }) => name)).toEqual(['Breaks'])
+  // The Decider leaves it: what finished is told after its own time, which looking at it never brought forward.
+  decide()
   await woken(lead, 2)
   expect(wakes(lead)[1]?.tasks.map(({ name }) => name)).toEqual(['Asks'])
   const toldAt = lead.events.findLast(({ event }) => event.type === 'turn.started')?.at ?? 0

@@ -146,6 +146,11 @@ class Connection implements Viewer {
   readonly #store: Store
   readonly #handlers: Handlers
   readonly #live = new Set<string>()
+  /**
+   * The number of the newest `chat.watch` or `chat.unwatch` of each chat. A watch that still sends old events stops when
+   * another one or an unwatch came meanwhile, so that it neither goes on sending nor turns the chat live again.
+   */
+  readonly #watches = new Map<string, number>()
   #trusted = false
   /** Whether the client wants to hear about every change. */
   #watching = false
@@ -312,6 +317,12 @@ class Connection implements Viewer {
             text: excerpt(text, searchWords(query)),
           })),
       'chat.watch': (params) => this.#watch(params),
+      'chat.unwatch': ({ chatId }) => {
+        // Also for a chat that is gone: there is nothing to send of it.
+        this.#live.delete(chatId)
+        this.#watches.set(chatId, (this.#watches.get(chatId) ?? 0) + 1)
+        return {}
+      },
       'turn.start': (params) => runner.start(params),
       'attachment.read': ({ id }) => attachments.read(id),
       'folder.describe': ({ path }) => runner.describeFolder(path),
@@ -481,8 +492,12 @@ class Connection implements Viewer {
   async #watch({ chatId, afterSeq }: Params<'chat.watch'>): Promise<Result<'chat.watch'>> {
     this.#store.getChat(chatId)
     this.#live.delete(chatId)
+    const watch = (this.#watches.get(chatId) ?? 0) + 1
+    this.#watches.set(chatId, watch)
     let seq = afterSeq
     for (;;) {
+      // Unwatched, or watched again, while the last page was sent: that one decides now.
+      if (this.#watches.get(chatId) !== watch) return {}
       const page = this.#store.readEvents(chatId, seq, PAGE)
       const last = page.at(-1)
       if (!last) {

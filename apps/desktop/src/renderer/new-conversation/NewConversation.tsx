@@ -1,6 +1,6 @@
 import { createTask, taskTitle } from '@vecdo/client'
 import { type Account, ago, EFFORT_NAMES, type GithubRepo, type Project, type ProjectBranch } from '@vecdo/protocol'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import { Mark } from '../appearance/Brand.tsx'
 import iconBranch from '../assets/icon-branch.svg'
@@ -24,7 +24,8 @@ import { Icon, projectIcon } from '../parts/parts.tsx'
 import { CleanUp } from '../shell/CleanUp.tsx'
 import { CloneDialog } from '../shell/CloneDialog.tsx'
 import { recentProjects, repositoryName } from '../shell/plan.ts'
-import type { EngineData, EngineState } from '../state/engine-state.ts'
+import type { EngineState } from '../state/engine-state.ts'
+import type { StartData } from '../state/same.ts'
 import type { PendingTask } from '../task/StartingTaskView.tsx'
 import { thisComputer } from '../where.ts'
 import styles from './NewConversation.module.css'
@@ -60,7 +61,7 @@ interface Ids {
  * makes the task, starts its agent and opens it. `inTab`: only the composer and the branch, for a new conversation in a
  * tab beside the open tasks of its project, which the tab bar shows already.
  */
-export function NewConversation({
+export const NewConversation = memo(function NewConversation({
   state,
   data,
   projectId,
@@ -76,7 +77,7 @@ export function NewConversation({
   onCommand,
 }: {
   state: EngineState
-  data: EngineData
+  data: StartData
   /** The project of the "+" that opened the screen, else the one used last. */
   projectId: string | null
   inTab?: boolean
@@ -666,4 +667,4 @@ export function NewConversation({
       {menus}
     </div>
   )
-}
+})
