@@ -8,14 +8,16 @@ import { instructions } from '../src/instructions.ts'
 import { concernsOf } from '../src/policy.ts'
 import { BUILTIN, Skills } from '../src/skills.ts'
 import { ASK_BEFORE } from '../src/store.ts'
+import { worktreeRemoval } from '../src/worktree-removal.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 /**
  * What the skill says about a command: it runs; it is about the task's own branch or pull request and runs too, unless
- * the user turned on being asked about those; it is asked unless the user allowed it; or it is asked every time.
+ * the user turned on being asked about those; it is asked unless the user allowed it; it is asked every time; or Vecdo
+ * looks into the worktree that it removes, and asks every time unless it would lose nothing.
  */
-type Asked = 'no' | 'own' | 'yes' | 'every time'
-const ANSWERS = ['no', 'own', 'yes', 'every time'] as const
+type Asked = 'no' | 'own' | 'yes' | 'every time' | 'looked at'
+const ANSWERS = ['no', 'own', 'yes', 'every time', 'looked at'] as const
 
 const SKILL = join(BUILTIN, 'git-safely', 'SKILL.md')
 
@@ -33,19 +35,19 @@ function riskTable(text: string): { command: string; asked: Asked; line: number 
     // A row of a table, without its head and the line below it.
     if (!line.startsWith('|') || cells[1] === 'Command' || /^-+$/.test(cells[1] ?? '')) return []
     const commands = [...(cells[1] ?? '').matchAll(/`((?:git|gh) [^`]+)`/g)].map((match) => match[1] ?? '')
-    const asked = /^\*\*(no|own|yes|every time)\*\*$/.exec(cells[2] ?? '')?.[1] as Asked | undefined
+    const asked = /^\*\*(no|own|yes|every time|looked at)\*\*$/.exec(cells[2] ?? '')?.[1] as Asked | undefined
     const number = from + at + 1
     expect(commands.length, `line ${number} of the skill names a command`).toBeGreaterThan(0)
-    expect(asked, `line ${number} of the skill says no, own, yes or every time`).toBeDefined()
+    expect(asked, `line ${number} of the skill says no, own, yes, every time or looked at`).toBeDefined()
     return commands.map((command) => ({ command, asked: asked ?? 'no', line: number }))
   })
 }
 
 /**
- * A project as the skill describes it: the user's own checkout on main with a server, another branch `old`, and the
- * worktree of a task on `vecdo/task`.
+ * A project as the skill describes it: the user's own checkout on main with a server, another branch `old`, the
+ * worktree of a task on `vecdo/task`, and beside it a worktree `other` that the agent added.
  */
-function project(): { checkout: string; task: string } {
+function project(): { checkout: string; task: string; other: string } {
   const checkout = temporaryRepository()
   const git = (...args: string[]) => execFileSync('git', ['-C', checkout, ...args], { stdio: 'pipe' })
   const server = join(temporaryFolder(), 'server.git')
@@ -55,7 +57,9 @@ function project(): { checkout: string; task: string } {
   git('branch', 'old')
   const task = join(temporaryFolder(), 'task')
   git('worktree', 'add', '--quiet', '-b', 'vecdo/task', task)
-  return { checkout, task }
+  const other = join(task, '..', 'other')
+  git('worktree', 'add', '--quiet', '--detach', other)
+  return { checkout, task, other }
 }
 
 /**
@@ -66,6 +70,8 @@ function project(): { checkout: string; task: string } {
 function engineSays(command: string, { checkout, task }: { checkout: string; task: string }): Asked {
   // As an agent would write the path in a shell, also on Windows.
   const concerns = concernsOf(command.replaceAll('<checkout>', checkout.replaceAll('\\', '/')), task)
+  // Removing a worktree is data, which is asked every time, after Vecdo has looked at what it would lose.
+  if (concerns.some(({ category, worktree }) => worktree && ALWAYS_ASKED.has(category))) return 'looked at'
   if (concerns.some(({ category }) => ALWAYS_ASKED.has(category))) return 'every time'
   if (concerns.some((concern) => wantsAsked(concern, ASK_BEFORE))) return 'yes'
   // Not asked at first, and asked once the user turns on every question of Settings › When to ask.
@@ -95,8 +101,59 @@ test('the skill git-safely and the engine agree about what is asked, for every c
     expect(
       concerns.some((concern) => wantsAsked(concern, nothing)),
       command,
-    ).toBe(asked === 'every time')
+    ).toBe(asked === 'every time' || asked === 'looked at')
   }
+})
+
+test('a worktree is looked at as the skill says: one that loses nothing goes with a note, every other is asked', async () => {
+  const places = project()
+  const rows = riskTable(readFileSync(SKILL, 'utf8')).filter(({ asked }) => asked === 'looked at')
+  expect(rows.map(({ command }) => command)).toEqual([
+    'git worktree remove ../other',
+    'git worktree remove --force ../other',
+  ])
+  // As decisions.ts gives it: the folders of the tasks and of the project are kept, the task's own is its worktree.
+  const where = { kept: [places.task, places.checkout], own: [places.task], computer: false }
+  const found = async (command: string, more: { temporary?: () => boolean; computer?: boolean } = {}) => {
+    const [concern] = concernsOf(command, places.task)
+    if (!concern) throw new Error(`Not a concern: ${command}`)
+    return worktreeRemoval(concern, { ...where, ...more })
+  }
+  // In a temporary folder, with nothing that would be lost: told in the chat, and no question.
+  for (const { command } of rows) expect((await found(command))?.told, command).toMatch(/without asking/)
+  // Neither temporary nor in the folder of the task: asked, whatever it holds. And always in a chat of This computer.
+  const elsewhere = await found('git worktree remove ../other', { temporary: () => false })
+  expect(elsewhere).toMatchObject({ category: 'data', consequence: expect.stringMatching(/^Deletes the folder /) })
+  expect(elsewhere?.told).toBeUndefined()
+  expect((await found('git worktree remove ../other', { computer: true }))?.told).toBeUndefined()
+  // A commit that is on no branch is asked about.
+  const inOther = (...args: string[]) => execFileSync('git', ['-C', places.other, ...args], { stdio: 'pipe' })
+  writeFileSync(join(places.other, '.gitignore'), '.env\nnode_modules/\n')
+  inOther('add', '.gitignore')
+  inOther('commit', '--quiet', '-m', 'Ignore')
+  expect((await found('git worktree remove ../other'))?.consequence).toMatch(/1 commit on no branch would be lost/)
+  inOther('branch', 'kept-other')
+  // With only what git ignores and the project makes again, it goes with a note that names it.
+  mkdirSync(join(places.other, 'node_modules', 'left-pad'), { recursive: true })
+  writeFileSync(join(places.other, 'node_modules', 'left-pad', 'index.js'), '')
+  expect((await found('git worktree remove ../other'))?.told).toMatch(/what the project makes again: node_modules\//)
+  // What git ignores and the project does not make again, like .env, is asked by its name.
+  writeFileSync(join(places.other, '.env'), 'KEY=1\n')
+  const ignored = await found('git worktree remove ../other')
+  expect(ignored?.told).toBeUndefined()
+  expect(ignored?.consequence).toMatch(/What git ignores in it would be lost: \.env/)
+  // With a file that is not committed, git keeps the worktree itself, and --force is asked with its name.
+  writeFileSync(join(places.other, 'notes.txt'), 'mine\n')
+  expect(await found('git worktree remove ../other')).toBeNull()
+  const forced = await found('git worktree remove --force ../other')
+  expect(forced?.told).toBeUndefined()
+  expect(forced?.consequence).toMatch(/not committed would be lost: .*notes\.txt/)
+  // The folder of a task is always asked about, also when it would lose nothing.
+  const [task] = concernsOf(`git worktree remove '${places.task.replaceAll('\\', '/')}'`, places.checkout)
+  if (!task) throw new Error('Not a concern')
+  const kept = await worktreeRemoval(task, { ...where, own: [places.checkout] })
+  expect(kept?.told).toBeUndefined()
+  expect(kept?.consequence).toMatch(/It is a folder of a task or a project of Vecdo\.$/)
 })
 
 test('every question that the engine asks about a git command has a row in the risk table of the skill', () => {

@@ -45,7 +45,7 @@ Five answers come out of it, and each changes what is right:
 
 ## 2. The risk of each action
 
-**Asked** is what Vecdo does today when the command runs in the worktree of your task: **no**, it runs; **own**, it is about the branch or the pull request of your own task and runs too, unless the user turned on being asked about those in Settings, which is off at first; **yes**, the user is asked unless they already allowed this kind of action or turned that question off; **every time**, the user is asked each time, and no earlier yes, no setting and no Full access covers it. In the examples `old` is another branch, `vecdo/task` the branch of your task, `origin` the server, and `<checkout>` the user's own folder of the project.
+**Asked** is what Vecdo does today when the command runs in the worktree of your task: **no**, it runs; **own**, it is about the branch or the pull request of your own task and runs too, unless the user turned on being asked about those in Settings, which is off at first; **yes**, the user is asked unless they already allowed this kind of action or turned that question off; **every time**, the user is asked each time, and no earlier yes, no setting and no Full access covers it; **looked at**, Vecdo looks into the worktree before it decides: one in a temporary folder or inside the folder of your task that would lose nothing goes with a note in the chat, and every other one is asked every time, with what would be lost. In the examples `old` is another branch, `vecdo/task` the branch of your task, `origin` the server, and `<checkout>` the user's own folder of the project.
 
 ### Branches
 
@@ -69,9 +69,9 @@ Five answers come out of it, and each changes what is right:
 
 | Command | Asked | What goes, and the way back | Before it, or instead |
 |---|---|---|---|
-| `git worktree remove ../other` | **every time** | The folder. Files that git ignores go without a warning, like `.env`, a database file or `node_modules`, and the reflog of that worktree's HEAD. Git refuses for changed or untracked files. The branch and its commits stay. | Only a worktree you added yourself. Look first: `git -C ../other status --short --ignored`. |
-| `git worktree remove --force ../other` | **every time** | Also its uncommitted changes and untracked files, for good. | Commit there first. |
-| `git worktree prune` | **every time** | The records of worktrees whose folder is gone, with their reflogs. Commits made there on no branch become unreachable. | `git worktree list` marks them `prunable`. Give such a commit a branch first. |
+| `git worktree remove ../other` | **looked at** | The folder. Files that git ignores go without a warning from git, like `.env`, a database file or `node_modules`, and the reflog of that worktree's HEAD. Git refuses for changed or untracked files. The branch and its commits stay. Vecdo asks when something would be lost that the project does not make again, like `.env` or a commit on no branch, and always for the folder of a task or a project. | Only a worktree you added yourself. Look first: `git -C ../other status --short --ignored`. |
+| `git worktree remove --force ../other` | **looked at** | Also its uncommitted changes and untracked files, for good: with any of those it is asked, and the question names them. | Commit there first. |
+| `git worktree prune` | **no** | The records of worktrees whose folder is gone, with their reflogs. No folder that is there. Commits made there on no branch become unreachable. | `git worktree list` marks them `prunable`. Give such a commit a branch first. |
 
 ### The server
 
