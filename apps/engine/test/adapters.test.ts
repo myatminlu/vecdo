@@ -201,7 +201,7 @@ test.each(['claude', 'antigravity'] as const)('%s: the skills of the user and of
   mkdirSync(join(workspace.path, '.agents/skills/release'), { recursive: true })
   writeFileSync(join(workspace.path, '.agents/skills/release/SKILL.md'), '---\nname: release\n---\n')
   // Vecdo's own come along, as for every agent.
-  const own = 'bug-fixing code-implementation code-quality-check decision-making'
+  const own = 'bug-fixing code-implementation code-quality-check decision-making git-safely local-setup'
   expect((await say(await account(family, 'one'), 'skills')).text).toBe(`${own} release review show-ui-first`)
 })
 

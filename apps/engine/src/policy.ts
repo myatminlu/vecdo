@@ -7955,8 +7955,23 @@ function deletesBranch(args: string[]): boolean {
   })
 }
 
+/**
+ * The plain words of a command of gh, of which the first two are its group and its verb, like pr and merge. The
+ * repository that -R or --repo names is no word: it may stand before the verb, like in gh pr -R owner/shop merge 3 -d,
+ * which would hide the verb behind it.
+ */
+function wordsOfGh(args: string[]): string[] {
+  const words: string[] = []
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at] ?? ''
+    if (arg === '-R' || arg === '--repo') at++
+    else if (!arg.startsWith('-')) words.push(arg)
+  }
+  return words
+}
+
 const gh: Rule = (args, at) => {
-  const [group = '', verb = ''] = args.filter((arg) => !arg.startsWith('-'))
+  const [group = '', verb = ''] = wordsOfGh(args)
   const has = (...options: string[]) => args.some((arg) => options.includes(arg))
   if (group === 'api') {
     const writes = args.some((arg) => /^(-f|-F|--field|--raw-field|--input)/.test(arg))
