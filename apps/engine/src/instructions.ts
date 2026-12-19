@@ -132,6 +132,28 @@ const LOCAL_DATABASES = `A database on this computer, like one of the project on
 
 const WORK = `${WORK_IN_GIT}\n\n${WORK_ANYWHERE}\n\n${LOCAL_DATABASES}`
 
+/**
+ * When to read the skills git-safely and local-setup, as the owner asked on 2026-12-19: with only their descriptions,
+ * Claude opened git-safely in two of six tasks that deleted a branch, and in all six when told so here. Only an agent
+ * that has the skill is told: told about one that was turned off, Codex stopped and asked for it. And only while the
+ * skill of that name is the one Vecdo wrote (`Skills.own`): a repository can bring a skill of the same name, which wins
+ * for its agents, and Vecdo does not send them to a text it did not write. They give knowledge and no permission: what is
+ * asked stays with `policy.ts` and `decisions.ts`, which read no skill.
+ */
+const READ_FIRST: Record<string, string> = {
+  'git-safely':
+    'With the skill git-safely, read it before a git command that deletes, moves or overwrites a branch, a stash, a worktree or commits, here or on the server, and when a merge or a rebase has conflicts or work seems lost.',
+  'local-setup':
+    'With the skill local-setup, read it before you make a database, a container, a volume or an env file for the project.',
+}
+
+function aboutSkills(has: ReadonlySet<string>): string | false {
+  const said = Object.entries(READ_FIRST).flatMap(([name, text]) => (has.has(name) ? [text] : []))
+  return (
+    said.length > 0 && `${said.join(' ')} A skill says what would be lost and what is there already. It allows nothing.`
+  )
+}
+
 /** The branch that the Changes of a task compare it with, as the engine finds it: the default branch of the server first. */
 export interface MainBranch {
   name: string
@@ -242,6 +264,24 @@ const UNMADE =
     : ''
 
 /**
+ * What the data guard of a Mac does with sockets, and what to do (L7, `socketsByPlace` of guard.ts): through the socket
+ * of another app, a command could make that app do work outside the guard.
+ */
+const SOCKETS =
+  process.platform === 'darwin'
+    ? ' It also cannot connect to or listen on a socket of another app, like those of a browser, an editor, tmux or a daemon of the user, outside your folders and your own $TMPDIR, which it gives you, nor move the folder of one; ports, the services of the system, databases in /tmp, ssh-agent, the agents of keys of 1Password, Secretive, Bitwarden and yubikey-agent, and gpg work. Put a socket of yours in your folder or in $TMPDIR, like tmux -S "$TMPDIR/tmux", ssh-agent -a "$TMPDIR/agent" or a folder of mktemp -d "$TMPDIR/x.XXXXXX", because mktemp of macOS does not follow $TMPDIR by itself, and keep $TMPDIR as it is; only when the user asked for one of their running apps, or for an agent of keys that ~/.ssh/config names elsewhere, run that command with run_outside_guard and say why.'
+    : ''
+
+/**
+ * What `CHECK_IT` says of apps with a window, in the data guard of a Mac: `open -g` asks the system to open an app, which
+ * the guard refuses like every open (`OTHER_APPS`). Without the guard, and on Linux and Windows, it stays as it is.
+ */
+const WINDOWS_IN_GUARD =
+  process.platform === 'darwin'
+    ? ' Only open -g of that is refused in it, like every open, so an app with a window that only open starts goes through run_outside_guard, and only when the work truly needs one; xcrun simctl boot is not refused.'
+    : ''
+
+/**
  * How programs reach the network in the data guard of Windows, which has none of its own: through the proxy of Vecdo,
  * which most of them take from HTTPS_PROXY, and ssh, also for git, through the ssh of the guard (network.ts). One that
  * takes no proxy finds no host, as if the computer were offline.
@@ -264,7 +304,7 @@ export const GIT_SHELL_IN_WINDOWS_GUARD =
  * never weakens tests to get around it, as the owner decided on 2026-12-09.
  */
 const GUARD_NOTE = `# The data guard
-Vecdo runs you in a data guard: you cannot change or delete files outside this task and its folders, start a sandbox inside it, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS}${UNMADE}${NETWORK} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it, and never skip or weaken a test to get past it: run the command with run_outside_guard of ${HUB}, with why it is needed. The user decides, and may give the project Full access, after which you work without the guard.${
+Vecdo runs you in a data guard: you cannot change or delete files outside this task and its folders, start a sandbox inside it, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS}${UNMADE}${SOCKETS}${WINDOWS_IN_GUARD}${NETWORK} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it, and never skip or weaken a test to get past it: run the command with run_outside_guard of ${HUB}, with why it is needed. The user decides, and may give the project Full access, after which you work without the guard.${
   process.platform === 'win32'
     ? ` On Windows the guard is a container of Windows: Git Bash does not run in it, so use PowerShell, and where Remove-Item, del or Rename-Item are denied in the folders of the task, [System.IO.File]::Delete, [System.IO.Directory]::Delete and [System.IO.File]::Move do the same.${GIT_SHELL_IN_WINDOWS_GUARD}`
     : ''
@@ -272,7 +312,7 @@ Vecdo runs you in a data guard: you cannot change or delete files outside this t
 
 /** The data guard in a chat of This computer, where everything outside the agent's folder is the user's. */
 const COMPUTER_GUARD = `# The data guard
-Vecdo runs you in a data guard: you can read the files of this computer and make new ones, but you cannot change or delete existing files outside your own folder, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS}${UNMADE}${NETWORK} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it: run the command with run_outside_guard of ${HUB}, with why it is needed, and when it deletes something, what and how big. The user decides, and may give This computer Full access.`
+Vecdo runs you in a data guard: you can read the files of this computer and make new ones, but you cannot change or delete existing files outside your own folder, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS}${UNMADE}${SOCKETS}${WINDOWS_IN_GUARD}${NETWORK} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it: run the command with run_outside_guard of ${HUB}, with why it is needed, and when it deletes something, what and how big. The user decides, and may give This computer Full access.`
 
 /** The same for This computer with Full access. */
 const COMPUTER_FULL_ACCESS = `# Full access
@@ -371,7 +411,8 @@ export interface Repository {
 /**
  * Everything an agent is told before the conversation. Each adapter passes it on in the way of its CLI. `folder`: the
  * folder of the user, when it has no git and the agent works in a copy of it. `repositories`: the other repositories of
- * the same product. `main`: the branch that the Changes of the task compare it with, when it is known.
+ * the same product. `main`: the branch that the Changes of the task compare it with, when it is known. `skills`: the
+ * names of the skills of Vecdo that the agent has now as Vecdo wrote them, for those it is told when to read.
  */
 export function instructions(
   notes: Notes | null,
@@ -382,6 +423,7 @@ export function instructions(
   access: ProjectAccess = 'guarded',
   computer: ComputerPlace | null = null,
   main: MainBranch | null = null,
+  skills: ReadonlySet<string> = new Set(),
 ) {
   if (computer) {
     const guard = access === 'full' ? COMPUTER_FULL_ACCESS : COMPUTER_GUARD
@@ -392,7 +434,8 @@ export function instructions(
     return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
   }
   const parts = [
-    ...[WORK, SHOW_FIRST, CHECK_IT, SHOW_HERE, access === 'full' ? FULL_ACCESS_NOTE : GUARD_NOTE],
+    ...[WORK, aboutSkills(skills), SHOW_FIRST, CHECK_IT, SHOW_HERE],
+    access === 'full' ? FULL_ACCESS_NOTE : GUARD_NOTE,
     // A copy of a folder without git has no branch and no main.
     ...[folder ? aboutFolder(folder) : aboutBranchAndMain(main), aboutRepositories(repositories)],
     ...[aboutChecks(checks), notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],
