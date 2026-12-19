@@ -55,6 +55,7 @@ import { kindOfFile, pictureType } from '../parts/viewer.ts'
 import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
 import { keysOf } from '../shell/shortcuts.ts'
+import { BackupLine } from './BackupLine.tsx'
 import { ChipWords, named } from './ChipWords.tsx'
 import styles from './Conversation.module.css'
 import {
@@ -366,6 +367,10 @@ export function Conversation({
             }
             case 'preference':
               return <PreferenceLine key={block.key} id={block.id} text={block.text} />
+            case 'backup': {
+              const { key, type: _, ...kept } = block
+              return <BackupLine key={key} {...kept} />
+            }
             case 'followup':
               return <FollowUpCard key={block.key} block={block} />
             case 'artifact':

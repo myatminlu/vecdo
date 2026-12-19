@@ -23,6 +23,7 @@ import {
 import { type WebSocket, WebSocketServer } from 'ws'
 import type { Attachments } from './attachments.ts'
 import type { Automations } from './automations.ts'
+import type { Backups } from './backups.ts'
 import type { Browser } from './browser.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
@@ -81,6 +82,7 @@ interface Parts {
   pauses: Pauses
   ideas: Ideas
   preferences: Preferences
+  backups: Backups
   service: Service
   github: GitHub
   finder: FileFinder
@@ -178,6 +180,7 @@ class Connection implements Viewer {
       pauses,
       ideas,
       preferences,
+      backups,
       service,
       github,
       finder,
@@ -418,6 +421,11 @@ class Connection implements Viewer {
       'preference.list': () => store.listPreferences(),
       'preference.save': (params) => preferences.save(params),
       'preference.remove': ({ id }) => preferences.remove(id),
+      'backup.list': () => store.listBackups(),
+      'backup.inTheWay': async ({ id }) => ({ lines: await backups.inTheWay(id) }),
+      // Only a client asks this: no agent has a tool that puts back or removes what Vecdo kept.
+      'backup.undo': ({ id }) => backups.undo(id),
+      'backup.remove': async ({ id }) => ({ freed: await backups.remove(id) }),
       'followup.list': () => store.listFollowUps(),
       'followup.change': (params) => followUps.change(params),
       'followup.start': ({ id }) => followUps.startNow(id),

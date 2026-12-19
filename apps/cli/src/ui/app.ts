@@ -341,6 +341,14 @@ class App {
           width,
         )
       : []
+    // Whether Undo will put back what goes, as the engine found it.
+    const backup = decision.backup
+      ? new Text(
+          quiet(`${decision.backup.kept ? 'Vecdo keeps it first.' : 'No backup.'} ${decision.backup.text}`),
+          1,
+          0,
+        ).render(width)
+      : []
     // How long it has waited for the user, above it like in the app: here, and never on the clock of the status line.
     const waited = new Text(quiet(`Waiting for your answer · ${duration(Date.now() - decision.createdAt)}`), 1, 0)
     // What the agent says its command does, before the command.
@@ -349,7 +357,10 @@ class App {
       ? new Text(decision.about ? quiet(decision.detail) : decision.detail, 1, 0).render(width).slice(0, 12)
       : []
     const several = decision.multiple ? [quiet('   Several are possible, like 1,3')] : []
-    return ['', ...waited.render(width), ...title, ...consequence, ...also, ...about, ...detail, ...options, ...several]
+    return [
+      ...['', ...waited.render(width), ...title, ...consequence, ...also, ...backup],
+      ...[...about, ...detail, ...options, ...several],
+    ]
   }
 
   #footer(width: number): string[] {

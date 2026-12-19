@@ -127,6 +127,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo ask push off                      let them push other branches, merge and deploy without asking. On: vecdo ask push on
   vecdo ask publish off                   let them publish without asking
   vecdo ask branch on                     ask also before they push their own branch or open its pull request
+  vecdo ask kept on                       ask also before they delete git history that Vecdo kept first, for Undo
   vecdo ask after 15                      a question waits 15 minutes, then goes on with what the agent recommends. Or: never
   vecdo allowed                           the commands that are always allowed in this repository
   vecdo allowed remove <number>           ask about one of them again
@@ -895,9 +896,11 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
         throw new Error('Say "vecdo ask after 15", in minutes, or "vecdo ask after never".')
       return console.log(describeAsking(await client.request('settings.set', { answerAfter: minutes })))
     }
-    if ((what !== 'push' && what !== 'publish' && what !== 'branch') || (value !== 'on' && value !== 'off'))
-      throw new Error('Say "vecdo ask push off", "vecdo ask branch on" or "vecdo ask after 15".')
-    const askBefore = { ...settings.askBefore, [what]: value === 'on' }
+    const names = { push: 'push', publish: 'publish', branch: 'branch', kept: 'backedUp' } as const
+    const name = Object.hasOwn(names, what) ? names[what as keyof typeof names] : null
+    if (!name || (value !== 'on' && value !== 'off'))
+      throw new Error('Say "vecdo ask push off", "vecdo ask branch on", "vecdo ask kept on" or "vecdo ask after 15".')
+    const askBefore = { ...settings.askBefore, [name]: value === 'on' }
     console.log(describeAsking(await client.request('settings.set', { askBefore })))
   },
 

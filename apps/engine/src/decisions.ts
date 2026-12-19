@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   amountIn,
+  type Backup,
   type Decision,
   type DecisionOption,
   DONT_SPEND,
@@ -13,9 +14,10 @@ import {
   trashChosen,
 } from '@vecdo/protocol'
 import type { Permission, Question, TurnInput } from './adapter.ts'
+import type { Backups, Taking } from './backups.ts'
 import type { Decider } from './decider.ts'
 import { onlyReports } from './instructions.ts'
-import { type Concern, concernsOf, forReadOnlyTurns, sinceChat } from './policy.ts'
+import { type Concern, concernsOf, forReadOnlyTurns, type Goes, sinceChat } from './policy.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 import { bytesInWords, totalOf, trashLines } from './trash.ts'
 import { worktreeRemoval } from './worktree-removal.ts'
@@ -67,10 +69,53 @@ export class Decisions {
     { turnId: string; resolve: (answer: string) => void; reject: (e: Error) => void; timer?: NodeJS.Timeout }
   >()
   #decider: Decider | null = null
+  #backups: Backups | null = null
+  /** What the command of a waiting question takes away, as the engine read it from the command, for `keepFor`. */
+  readonly #taken = new Map<string, { goes: Goes; taking: Taking }>()
+  /** The backups that are being made for waiting questions, so that none is made twice. */
+  readonly #keeping = new Map<string, Promise<Backup | null>>()
 
   constructor(store: Store, { minuteMs = 60_000 }: Options = {}) {
     this.#store = store
     this.#minuteMs = minuteMs
+  }
+
+  /** What commands take away is kept first by these, when the engine can tell exactly what it is. */
+  useBackups(backups: Backups): void {
+    this.#backups = backups
+  }
+
+  /**
+   * For a question that waits about a command that deletes files or git history: keeps what the command takes away
+   * and proves the copy, once, and gives the backup. `null` when there is none: the engine could not tell from the
+   * command exactly what goes, it does not fit, it could not be proven, or it is the user's to answer whatever is kept,
+   * like a worktree that no task made. Whoever may answer the question for the user
+   * asks this first, like the gate of the Main Bot (rule R4, as the owner decided on 2026-12-19): it goes by what the
+   * engine made and proved, never by what an agent says. Answering stays the caller's.
+   */
+  keepFor(decisionId: string): Promise<Backup | null> {
+    const proven = this.#backups?.provenFor(decisionId)
+    if (proven) return Promise.resolve(proven)
+    const waiting = this.#taken.get(decisionId)
+    const backups = this.#backups
+    if (!waiting || !backups) return Promise.resolve(null)
+    const making =
+      this.#keeping.get(decisionId) ??
+      // Never for what is the user's to answer whatever is kept (`unasked`).
+      backups.keep(waiting.goes, waiting.taking, true).then((made) => ('backup' in made ? made.backup : null))
+    this.#keeping.set(decisionId, making)
+    return making
+  }
+
+  /** Whose command it is, as the engine knows it. `decisionId`: the question that a backup is made for. */
+  #taking(turn: Turn, decisionId: string, command: string): Taking {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    return { projectId: this.#store.projectOf(turn.chatId), workspaceId, chatId: turn.chatId, decisionId, command }
+  }
+
+  /** Says in the chat, where it happened, what Vecdo kept, with Undo. `asked`: the user allowed the command. */
+  #kept(turn: Turn, { id, what, detail, bytes, expiresAt }: Backup, asked: boolean): void {
+    this.#store.append(turn, { type: 'backup', id, what, detail, bytes, expiresAt, asked })
   }
 
   /** The Decider thinks about the questions of agents, when the user has turned it on. */
@@ -232,10 +277,68 @@ export class Decisions {
         ? ' Nothing of this command has run. Run its other parts without it.'
         : ''
     const asked = distinct([first, ...rest].map(({ category, title, rule = detail }) => ({ category, title, rule })))
-    const { category, title, consequence = null } = first
-    const decision = { category, title, detail, about: aboutOf(about), also: line.also, consequence }
-    const permission = await this.#ask(turn, decision, asked, others)
-    return permission.allowed ? allowedWith(line.ran()) : permission
+    const id = randomUUID()
+    const taking = this.#taking(turn, id, detail)
+    const backups = this.#backups
+    // What the command takes away is kept first, when it is the one thing of its line that is asked and the engine can
+    // tell from the command itself exactly what goes (`Concern.goes`): never from what the agent says about it.
+    const goes = backups && rest.length === 0 ? first.goes : undefined
+    let backup: Decision['backup'] = null
+    if (backups && goes && goes.kind !== 'files' && PASSES_HERE && !this.#store.getSettings().askBefore.backedUp) {
+      // Git history that the engine kept and proved before the command runs goes on without a question, with Undo, as
+      // the owner decided on 2026-12-19, until the user turns that off in "When to ask". Files stay a question.
+      const made = await backups.keep(goes, taking, true)
+      if ('backup' in made) {
+        if (this.#store.findTurn(turn.id)?.status !== 'running') {
+          await backups.drop(made.backup.id)
+          throw new TurnEnded()
+        }
+        this.#kept(turn, made.backup, false)
+        return allowedWith(line.ran())
+      }
+      // What is the user's to answer whatever is kept, like a worktree that no task made: kept when they allow it.
+      backup = 'asked' in made ? { kept: true, text: made.asked } : { kept: false, text: `${sentence(made.why)}.` }
+    } else if (backups && goes) backup = await backups.look(goes, taking)
+    else if (ALWAYS_ASKED.has(first.category)) {
+      const why = first.never ? `${sentence(first.never)}.` : first.notAlone || first.goes ? NOT_ALONE : NOT_EXACT
+      backup = { kept: false, text: why }
+    }
+    const decision = {
+      ...{ category: first.category, title: first.title, detail },
+      about: aboutOf(about),
+      also: line.also,
+      consequence: first.consequence ?? null,
+    }
+    if (goes) this.#taken.set(id, { goes, taking })
+    try {
+      const permission = await this.#ask(turn, { ...decision, backup }, asked, others, null, null, id)
+      // Whoever answered for the user may have had it kept already (`keepFor`).
+      const proven = (await this.#keeping.get(id)) ?? backups?.provenFor(id) ?? null
+      if (!permission.allowed) {
+        if (proven) await backups?.drop(proven.id)
+        return permission
+      }
+      if (proven) this.#kept(turn, proven, true)
+      else if (backups && goes && backup?.kept) {
+        const made = await backups.keep(goes, taking)
+        if ('backup' in made) this.#kept(turn, made.backup, true)
+        else {
+          // The question said that it is kept first, and it could not be: asked again, with why, before anything runs.
+          const without = { ...decision, backup: { kept: false, text: `${sentence(made.why)}.` } }
+          const again = await this.#ask(turn, without, asked, others)
+          if (!again.allowed) return again
+        }
+      }
+      return allowedWith(line.ran())
+    } catch (error) {
+      // The turn ended while the question waited: what was kept for a command that never runs goes again.
+      const proven = (await this.#keeping.get(id)?.catch(() => null)) ?? backups?.provenFor(id)
+      if (proven) await backups?.drop(proven.id).catch(() => {})
+      throw error
+    } finally {
+      this.#taken.delete(id)
+      this.#keeping.delete(id)
+    }
   }
 
   /**
@@ -513,11 +616,12 @@ export class Decisions {
   async #ask(
     turn: Turn,
     decision: Pick<Decision, 'category' | 'title' | 'detail' | 'about' | 'also'> &
-      Partial<Pick<Decision, 'consequence'>>,
+      Partial<Pick<Decision, 'backup' | 'consequence'>>,
     asked: readonly { category: Decision['category']; title: string; rule: string | null }[],
     afterRefusal: string,
     extra: { label: string; description: string; chosen: () => void } | null = null,
     covering: string | null = null,
+    id: string = randomUUID(),
   ): Promise<Permission> {
     const projectId = this.#store.projectOf(turn.chatId)
     // What can lose data is asked every time: only once, never for the task or for good.
@@ -552,11 +656,10 @@ export class Decisions {
       const everything = {
         label: PERMISSION.everything,
         description:
-          'This and every later tool and command of this task, without asking. What can lose data or rewrite the history of git is still asked, and so are spending money and showing passwords, keys or tokens.',
+          'This and every later tool and command of this task, without asking. What can lose data, or rewrite history of git that Vecdo could not keep first, is still asked, and so are spending money and showing passwords, keys or tokens.',
       }
       options.splice(options.length - 1, 0, everything)
     }
-    const id = randomUUID()
     const answer = await this.#wait(turn, { ...decision, options, multiple: false }, id)
     if (extra && answer === extra.label) {
       extra.chosen()
@@ -600,7 +703,7 @@ export class Decisions {
     turn: Turn,
     decision: Pick<Decision, 'category'> &
       Question &
-      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'consequence'>>,
+      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence'>>,
     id: string = randomUUID(),
   ): Promise<string> {
     // Only the running turn can wait, as the store keeps it: what a turn waits for is dropped when it ends. A turn that
@@ -613,6 +716,20 @@ export class Decisions {
     })
   }
 }
+
+/**
+ * Whether git history that was kept goes on without a question on this system. Not on Windows yet: the tests of the
+ * backups do not run there (`notOnWindowsYet`), and nothing passes on a proof that nobody tried. There it is still
+ * kept first, and asked.
+ */
+const PASSES_HERE = process.platform !== 'win32'
+
+/** Why Vecdo keeps nothing of what a command takes away, in the words of its question. */
+const NOT_EXACT = 'Vecdo cannot tell from the command itself exactly what goes, so it keeps nothing first.'
+const NOT_ALONE =
+  'The line does more than this one command, so Vecdo cannot tell what is there when it runs. Alone in its line, Vecdo keeps what it takes away first.'
+
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 /** Why something goes without a question: an answer for this task, Full access, a bypass or a rule of the project. */
 type Given = { by: 'task' } | { by: 'full' } | { by: 'bypass' } | { by: 'always'; what: string }

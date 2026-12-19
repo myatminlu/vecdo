@@ -52,6 +52,7 @@ import { DeciderPage } from '../settings/DeciderPage.tsx'
 import { DefaultModelsPage } from '../settings/DefaultModelsPage.tsx'
 import { GeneralPage, WhenToAskPage } from '../settings/GeneralPages.tsx'
 import { InstructionsPage } from '../settings/InstructionsPage.tsx'
+import { KeptBackups } from '../settings/kept.ts'
 import { NotificationsPage } from '../settings/NotificationsPage.tsx'
 import { ProjectPage } from '../settings/ProjectPage.tsx'
 import type { SettingsPage } from '../settings/plan.ts'
@@ -966,6 +967,12 @@ export function Shell({ client }: { client: EngineClient }) {
     remove: (id: string) => client.request('preference.remove', { id }),
     open: () => go({ kind: 'settings', page: 'about' }),
   }
+  const kept = {
+    list: data.backups,
+    inTheWay: (id: string) => client.request('backup.inTheWay', { id }).then(({ lines }) => lines),
+    undo: (id: string) => client.request('backup.undo', { id }),
+    open: () => go({ kind: 'settings', page: 'storage' }),
+  }
   const editModels = () => go({ kind: 'settings', page: 'models' })
 
   // The sidebar and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay the
@@ -997,7 +1004,7 @@ export function Shell({ client }: { client: EngineClient }) {
   const onOpenAccounts = useStable(() => go({ kind: 'accounts', adding: false }))
   const onCommand = useStable(command)
 
-  return (
+  const screen = (
     <EditModels value={editModels}>
       <FollowUps value={followUps}>
         <Preferences value={preferences}>
@@ -1328,6 +1335,8 @@ export function Shell({ client }: { client: EngineClient }) {
       </FollowUps>
     </EditModels>
   )
+  // What Vecdo kept before commands took it away, for the lines of the chats and for Storage.
+  return <KeptBackups value={kept}>{screen}</KeptBackups>
 }
 
 /**

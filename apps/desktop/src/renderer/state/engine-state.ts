@@ -2,6 +2,7 @@ import type { BrowserMessage, EngineClient, TerminalMessage } from '@vecdo/clien
 import type {
   Account,
   Automation,
+  Backup,
   Change,
   Chat,
   ChatEvent,
@@ -50,6 +51,8 @@ export interface EngineData {
   preferences: Preference[]
   /** What the user paused: since when everything is held, which tasks are pausing, and how many questions are kept. */
   pause: PauseState
+  /** What Vecdo kept before a command took it away, for Undo, the newest first. `null` until known. */
+  backups: Backup[] | null
 }
 
 export const NO_DATA: EngineData = {
@@ -69,6 +72,7 @@ export const NO_DATA: EngineData = {
   ideas: [],
   preferences: [],
   pause: { all: null, pausing: [], kept: 0 },
+  backups: null,
 }
 
 /** Puts `item` in place of the one with its id, or adds it at the end. */
@@ -101,6 +105,7 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       if (change.what === 'account') return { ...data, accounts: without(data.accounts, change.id) }
       if (change.what === 'mcp') return { ...data, servers: without(data.servers, change.id) }
       if (change.what === 'idea') return { ...data, ideas: without(data.ideas, change.id) }
+      if (change.what === 'backup') return { ...data, backups: data.backups && without(data.backups, change.id) }
       if (change.what === 'automation') return { ...data, automations: without(data.automations, change.id) }
       if (change.what === 'project') {
         // Its tasks were deleted before it, each with a change of its own.
@@ -133,6 +138,12 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       return { ...data, followUps: upsert(data.followUps, change.followUp) }
     case 'pause':
       return { ...data, pause: change.pause }
+    case 'backup': {
+      // Until the list has come, which will have it.
+      if (!data.backups) return data
+      const known = data.backups.some(({ id }) => id === change.backup.id)
+      return { ...data, backups: known ? upsert(data.backups, change.backup) : [change.backup, ...data.backups] }
+    }
   }
 }
 
@@ -288,6 +299,7 @@ export class EngineState {
     // Not needed for the first picture.
     void load('skills', client.request('skill.list', {})).catch(() => {})
     void load('preferences', client.request('preference.list', {})).catch(() => {})
+    void load('backups', client.request('backup.list', {})).catch(() => {})
     void load('servers', client.request('mcp.list', {})).catch(() => {})
     // The MCP servers of the user's other agents come in by themselves as soon as the app opens. They come as changes.
     void client.request('mcp.importFound', {}).catch(() => {})
