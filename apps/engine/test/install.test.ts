@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
-import { RequestError, type Result } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
@@ -20,10 +19,12 @@ import {
   collect,
   connect,
   ended,
+  isEnd,
   memorySecrets,
   newChat,
   temporaryFolder,
   temporaryRepository,
+  textOf,
 } from './helpers.ts'
 
 /** The scripts of the makers, as the adapters give them on Windows. */
@@ -368,6 +369,7 @@ test('the idle updater honors the setting and publishes the models from the upda
   await client.request('settings.set', { cliAutoUpdate: false })
   const id = await addAccount(client, 'codex')
   const { chat } = await newChat(client)
+  const events = await collect(client, chat.id)
   const turn = { id: crypto.randomUUID(), chatId: chat.id, accountId: id, text: 'Hello', model: 'new-model' }
   await client.request('account.check', { id })
   await new Promise((resolve) => setTimeout(resolve, 60))
@@ -375,10 +377,16 @@ test('the idle updater honors the setting and publishes the models from the upda
   try {
     await client.request('settings.set', { cliAutoUpdate: true })
     await vi.waitFor(() => expect(existsSync(updating)).toBe(true), WAIT)
-    await expect(client.request('turn.start', turn)).rejects.toThrow('Vecdo is updating Codex')
+    // A turn that starts while its CLI is updated is not refused: it waits, says so, and runs nothing of the CLI.
+    expect(await client.request('turn.start', turn)).toMatchObject({ id: turn.id })
+    const said = () => events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : [])).join('\n')
+    await vi.waitFor(() => expect(said()).toContain('Vecdo is updating Codex'), WAIT)
+    expect(said()).toContain('on the new version, without a restart')
     writeFileSync(finishUpdate, '')
+    // Also while the accounts are asked again with the new version.
     await refreshing.promise
-    await expect(client.request('turn.start', turn)).rejects.toThrow('Vecdo is updating Codex')
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(textOf(events)).toBe('')
   } finally {
     writeFileSync(finishUpdate, '')
     finishRefresh.resolve()
@@ -387,9 +395,15 @@ test('the idle updater honors the setting and publishes the models from the upda
     const [account] = await client.request('account.list', {})
     expect(account?.info?.models[0]?.id).toBe('new-model')
   }, WAIT)
+  // Then it starts by itself, on the new version.
+  await ended(events)
+  expect(events.find(isEnd)?.event.type).toBe('turn.finished')
+  expect(textOf(events)).toBe('Hello')
   const programs = await client.request('agent.list', { programsOnly: true })
-  expect(programs.find((program) => program.family === 'codex')).toMatchObject({ version: '2.0.0', updateable: true })
-  await vi.waitFor(async () => expect(await client.request('turn.start', turn)).toMatchObject({ id: turn.id }), WAIT)
+  expect(programs.find((program) => program.family === 'codex')).toMatchObject({
+    ...{ version: '2.0.0', updateable: true },
+    update: { state: 'done' },
+  })
 })
 
 test.runIf(process.platform === 'win32')(
@@ -441,7 +455,7 @@ test('git is found where it is', () => {
   expect(findGit().path).toMatch(/git(\.exe)?$/i)
 })
 
-test('CLI updates wait for active checks, separations, titling, Decider runs and reviews, and those respect cliMaintenance', async () => {
+test('CLI updates wait for active checks, separations, titling, Decider runs and reviews, and those wait for an update that runs', async () => {
   const folder = temporaryFolder()
   const program = join(folder, 'codex')
   const updating = join(folder, 'updating')
@@ -611,6 +625,7 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
       guard: (command: string[]) => command,
       githubCommand: [process.execPath, ghFake, planFile],
       merging: { pollMs: 20, waitMs: 2_000, noChecksMs: 300 },
+      cliWaitMs: 20,
     },
   )
   onTestFinished(() => engine.close())
@@ -618,25 +633,36 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
   const accountId = await addAccount(client, 'codex', 'Main', null)
   const claudeId = await addAccount(client, 'claude', 'Claude', temporaryFolder())
 
-  // 1. Active account.check blocks CLI update with busy.
+  // The update is not refused while something runs the CLI: it waits, does not begin, and is taken back here before the
+  // next step, so that each step is about one thing.
+  const waitsAndIsTakenBack = async () => {
+    expect(await client.request('agent.install', { what: 'codex', update: true })).toMatchObject({ waiting: true })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(existsSync(updating)).toBe(false)
+    const listed = await client.request('agent.list', { programsOnly: true })
+    expect(listed.find(({ family }) => family === 'codex')?.update).toMatchObject({ state: 'waiting' })
+    await client.request('agent.cancelUpdate', { what: 'codex' })
+  }
+
+  // 1. An update waits for an account.check that runs.
   holdCheck = true
   const checking = client.request('account.check', { id: accountId })
   await checkStarted.promise
-  await expect(client.request('agent.install', { what: 'codex', update: true })).rejects.toThrow(/when it is idle/)
+  await waitsAndIsTakenBack()
   releaseCheck.resolve()
   holdCheck = false
   await checking
 
-  // 2. Active account.separate blocks CLI update with busy.
+  // 2. An update waits for an account.separate that runs.
   holdSeparate = true
   const separating = client.request('account.separate', { id: accountId })
   await separateLoginStarted.promise
-  await expect(client.request('agent.install', { what: 'codex', update: true })).rejects.toThrow(/when it is idle/)
+  await waitsAndIsTakenBack()
   releaseSeparate.resolve()
   holdSeparate = false
   await separating
 
-  // 3. Active titling blocks CLI update with busy.
+  // 3. An update waits for a title that is written.
   const { chat: titleChat } = await newChat(client)
   const titleEvents = await collect(client, titleChat.id)
   const separateOther = await addAccount(client, 'codex', 'Second', temporaryFolder())
@@ -648,7 +674,7 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
     model: 'echo',
   })
   await titleStarted.promise
-  await expect(client.request('agent.install', { what: 'codex', update: true })).rejects.toThrow(/when it is idle/)
+  await waitsAndIsTakenBack()
   releaseTitle.resolve()
   await ended(titleEvents)
   await vi.waitFor(async () => {
@@ -656,7 +682,7 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
     expect(found?.title).toBe('Short title')
   }, WAIT)
 
-  // 4. Active Decider run blocks CLI update with busy.
+  // 4. An update waits for the Decider.
   const thirdId = await addAccount(client, 'codex', 'Third', null)
   await client.request('settings.set', {
     decider: {
@@ -680,7 +706,7 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
     model: 'echo',
   })
   await deciderStarted.promise
-  await expect(client.request('agent.install', { what: 'codex', update: true })).rejects.toThrow(/when it is idle/)
+  await waitsAndIsTakenBack()
   const waitingDecision = (await client.request('decision.list', { status: 'waiting' })).find(
     (d) => d.chatId === decideChat.id,
   )
@@ -692,7 +718,7 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
     expect(runs.every((r) => r.status !== 'thinking')).toBe(true)
   }, WAIT)
 
-  // 5. Active merge review (greenForMerge) blocks CLI update with busy.
+  // 5. An update waits for a review before a merge (greenForMerge).
   const mergeProject = await client.request('project.add', { id: crypto.randomUUID(), path: repository })
   await client.request('checks.set', { projectId: mergeProject.id, checks: [{ name: 'test', command: 'true' }] })
   await client.request('settings.set', {
@@ -757,7 +783,7 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
   })
   await ended(mergeEvents)
   await reviewStarted.promise
-  await expect(client.request('agent.install', { what: 'codex', update: true })).rejects.toThrow(/when it is idle/)
+  await waitsAndIsTakenBack()
   releaseReview.resolve()
   await ended(mergeEvents, 2)
   await vi.waitFor(async () => {
@@ -767,7 +793,8 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
     const chats = await client.request('chat.list', {})
     expect(chats.every((c) => c.status !== 'running')).toBe(true)
   }, WAIT)
-  // 6. While Codex maintenance is active, external check/separate reject and Decider + merge review skip running Codex CLI.
+  // 6. While Codex is updated, a check and a separation that the user asks for are refused, and the Decider and the
+  // review of a merge, which start by themselves, wait for it and run after it, instead of failing because of it.
   rmSync(updating, { force: true })
   rmSync(finishUpdate, { force: true })
   await client.request('settings.set', {
@@ -783,50 +810,19 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
     },
   })
 
-  // Wait for post-turn context.refresh / cleanup to leave cliIdle() === true, retrying only on expected 'busy'.
-  let maint: Promise<Result<'agent.install'>> | undefined
-  let settledError: unknown = null
+  // What still ends after the turns, like the notes of a task, may hold the CLI for a moment: then the update waits for
+  // it and begins by itself.
+  const maint = client.request('agent.install', { what: 'codex', update: true })
   let passed = false
   try {
-    await vi.waitFor(
-      async () => {
-        let rejected: { error: unknown } | null = null
-        const attempt = client.request('agent.install', { what: 'codex', update: true })
-        attempt.then(
-          () => {},
-          (error: unknown) => {
-            rejected = { error }
-          },
-        )
-        await Promise.race([
-          attempt.catch(() => {}),
-          vi.waitFor(() => expect(existsSync(updating)).toBe(true), { timeout: 300, interval: 10 }).catch(() => {}),
-        ])
-        if (!rejected) {
-          await vi.waitFor(() => expect(existsSync(updating) || rejected !== null).toBe(true), {
-            timeout: 15_000,
-            interval: 10,
-          })
-        }
-        const caught = rejected as { error: unknown } | null
-        if (caught) {
-          if (caught.error instanceof RequestError && caught.error.code === 'busy') throw caught.error
-          settledError = caught.error
-          return
-        }
-        maint = attempt
-      },
-      { timeout: 25_000, interval: 25 },
-    )
-    if (settledError) throw settledError
-    if (!maint) throw new Error('Maintenance install did not start')
+    await vi.waitFor(() => expect(existsSync(updating)).toBe(true), { timeout: 25_000, interval: 25 })
 
     await expect(client.request('account.check', { id: thirdId })).rejects.toThrow('Vecdo is updating Codex')
     await expect(client.request('account.separate', { id: thirdId })).rejects.toThrow('Vecdo is updating Codex')
 
     const deciderBefore = deciderCalls
     const reviewBefore = reviewCalls
-    // Claude turn asks a question -> Decider tries to think with codex (thinker), must skip without calling codex.run.
+    // Claude turn asks a question -> the Decider thinks with codex (thinker): it waits, without calling codex.run.
     const { chat: claudeChat } = await newChat(client)
     const claudeEvents = await collect(client, claudeChat.id)
     nextDeciderResponse = 'none'
@@ -839,15 +835,10 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
     })
     await vi.waitFor(async () => {
       const runs = await client.request('decider.list', { chatId: claudeChat.id })
-      expect(runs[0]?.status).toBe('failed')
+      expect(runs[0]?.status).toBe('thinking')
     }, WAIT)
-    const claudeWaiting = (await client.request('decision.list', { status: 'waiting' })).find(
-      (d) => d.chatId === claudeChat.id,
-    )
-    if (claudeWaiting) await client.request('decision.answer', { id: claudeWaiting.id, answer: 'A' })
-    await ended(claudeEvents)
 
-    // Merge review with reviewer = codex must fail cleanly without calling codex.run while Codex updates.
+    // Merge review with reviewer = codex waits too, without calling codex.run while Codex updates.
     await client.request('settings.set', {
       decider: {
         mode: 'on',
@@ -903,23 +894,53 @@ test('CLI updates wait for active checks, separations, titling, Decider runs and
       model: 'echo',
     })
     await ended(mergeEvents2)
+    // Its checks are green and its review is next: that one waits.
     await vi.waitFor(async () => {
-      const runs = await client.request('decider.list', { chatId: mergeChat2.id })
-      expect(runs[0]?.status).toBe('advised')
-      expect(runs[0]?.items?.[0]?.leftToUser).toContain('Vecdo is updating Codex')
+      const [run] = await client.request('decider.list', { chatId: mergeChat2.id })
+      expect(run?.merge?.steps.some(({ kind, state }) => kind === 'checks' && state === 'ok')).toBe(true)
     }, WAIT)
-
+    await new Promise((resolve) => setTimeout(resolve, 300))
     expect(deciderCalls).toBe(deciderBefore)
     expect(reviewCalls).toBe(reviewBefore)
+    const [waitingRun] = await client.request('decider.list', { chatId: mergeChat2.id })
+    expect(JSON.stringify(waitingRun)).not.toContain('Vecdo is updating Codex')
+
+    // The update ends: both run now, on the new version, and nothing was left to the user because of the update.
+    writeFileSync(finishUpdate, '')
+    await maint
+    await vi.waitFor(() => {
+      expect(deciderCalls).toBe(deciderBefore + 1)
+      expect(reviewCalls).toBe(reviewBefore + 1)
+    }, WAIT)
+    const claudeWaiting = (await client.request('decision.list', { status: 'waiting' })).find(
+      (d) => d.chatId === claudeChat.id,
+    )
+    if (claudeWaiting) await client.request('decision.answer', { id: claudeWaiting.id, answer: 'A' })
+    await ended(claudeEvents)
+    await vi.waitFor(async () => {
+      const runs = [
+        ...(await client.request('decider.list', { chatId: claudeChat.id })),
+        ...(await client.request('decider.list', { chatId: mergeChat2.id })),
+      ]
+      expect(runs.every((r) => r.status !== 'thinking')).toBe(true)
+      expect(JSON.stringify(runs)).not.toContain('Vecdo is updating Codex')
+      const chats = await client.request('chat.list', {})
+      expect(chats.every((c) => c.status !== 'running')).toBe(true)
+    }, WAIT)
     passed = true
   } finally {
     writeFileSync(finishUpdate, '')
     if (passed) await maint
-    else await maint?.catch(() => {})
+    else await maint.catch(() => {})
   }
+  // Whether it began at once or after waiting: it has ended, and its row says so.
+  await vi.waitFor(async () => {
+    const listed = await client.request('agent.list', { programsOnly: true })
+    expect(listed.find(({ family }) => family === 'codex')?.update).toMatchObject({ state: 'done' })
+  }, WAIT)
 })
 
-test('agent.list tracks detect in cliIdle and reuses cached version without spawning the CLI while maintenance runs', async () => {
+test('an update waits for agent.list while it asks the CLIs, which reuses the cached version without spawning the CLI while maintenance runs', async () => {
   const folder = temporaryFolder()
   const program = join(folder, 'codex')
   const updating = join(folder, 'updating')
@@ -976,13 +997,13 @@ test('agent.list tracks detect in cliIdle and reuses cached version without spaw
   const initial = await client.request('agent.list', { programsOnly: true })
   expect(initial.find((a) => a.family === 'codex')).toMatchObject({ path: program, version: '1.0.0' })
 
-  // While detect() is running inside agent.list, cliIdle() is false and manual update is refused.
+  // While detect() is running inside agent.list, the CLI may run: an update waits for it instead of beginning.
   holdDetect = true
   const slowList = client.request('agent.list', { programsOnly: true })
   await detectStarted.promise
-  await expect(client.request('agent.install', { what: 'codex', update: true })).rejects.toThrow(
-    'Vecdo will update the CLI when it is idle',
-  )
+  expect(await client.request('agent.install', { what: 'codex', update: true })).toMatchObject({ waiting: true })
+  expect(existsSync(updating)).toBe(false)
+  await client.request('agent.cancelUpdate', { what: 'codex' })
   releaseDetect.resolve()
   holdDetect = false
   await slowList
@@ -1017,4 +1038,273 @@ test('agent.list tracks detect in cliIdle and reuses cached version without spaw
     if (finished) await maint
     else await maint.catch(() => {})
   }
+})
+
+/**
+ * A CLI that pretends: `updateCli` writes a file, after which it says that it is version 2. `fails`: its installer
+ * fails. `beside`: its update leaves a program of it that runs as it is, like those of the real ones on macOS.
+ */
+function pretendCli(folder: string, name: string, { fails = false, beside = false } = {}): Adapters['codex'] {
+  const updated = join(folder, `${name}-updated`)
+  const text = fails
+    ? "console.log('Downloading'); console.error('No space left on device'); process.exit(1)"
+    : "require('node:fs').writeFileSync(process.argv[1], ''); console.log('Updated')"
+  return {
+    ...echoAdapter({ delayMs: 0 }),
+    installScript: () => SCRIPTS.codex,
+    detect: async () => ({ path: join(folder, name), version: existsSync(updated) ? '2.0.0' : '1.0.0' }),
+    canUpdateCli: () => true,
+    updateCli: () => [process.execPath, '-e', text, updated],
+    updatesBesideRunning: () => beside,
+  }
+}
+
+/**
+ * An engine with Claude Code and Codex that pretend. `works` starts a turn of an agent of Claude Code in a chat of its
+ * own, which waits for the user, and gives what lets it finish. `cliWaitMs`: how often an update that waits looks again.
+ */
+async function withWorkingAgent(options: { fails?: boolean; beside?: boolean; cliWaitMs?: number } = {}) {
+  const folder = temporaryFolder()
+  const echo = echoAdapter({ delayMs: 0 })
+  const adapters = {
+    echo,
+    antigravity: echo,
+    claude: pretendCli(folder, 'claude', options),
+    codex: pretendCli(folder, 'codex'),
+  }
+  const engine = await startEngine(join(folder, 'engine'), adapters, {
+    secrets: memorySecrets(),
+    cliWaitMs: options.cliWaitMs ?? 20,
+  })
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const claudeId = await addAccount(client, 'claude', 'Claude', temporaryFolder())
+  const works = async () => {
+    const { chat } = await newChat(client)
+    const events = await collect(client, chat.id)
+    const turn = { id: crypto.randomUUID(), chatId: chat.id, accountId: claudeId, model: 'echo' }
+    await client.request('turn.start', { ...turn, text: 'ask Go on? | Yes | No' })
+    const waiting = async () =>
+      (await client.request('decision.list', { status: 'waiting' })).find(({ chatId }) => chatId === chat.id)
+    await vi.waitFor(async () => expect(await waiting()).toBeDefined(), WAIT)
+    const decision = await waiting()
+    return async () => {
+      await client.request('decision.answer', { id: decision?.id ?? '', answer: 'Yes' })
+      await ended(events)
+    }
+  }
+  const row = async (family: 'claude' | 'codex') =>
+    (await client.request('agent.list', { programsOnly: true })).find((agent) => agent.family === family)
+  return { folder, client, works, row, adapters }
+}
+
+test('an update waits only for the agents of its own CLI, says what it waits for, and then runs by itself', async () => {
+  const { folder, client, works, row } = await withWorkingAgent()
+  const finish = await works()
+  // Codex has nothing to wait for, though an agent of Claude Code works: its update runs at once.
+  expect(await client.request('agent.install', { what: 'codex', update: true })).toEqual({
+    ok: true,
+    output: 'Updated',
+  })
+  expect(await row('codex')).toMatchObject({ version: '2.0.0', update: { state: 'done' } })
+  // That of Claude Code is not refused and has not failed: it waits for its one agent, and its row says so.
+  const asked = await client.request('agent.install', { what: 'claude', update: true })
+  expect(asked).toEqual({ ok: true, output: '', waiting: true })
+  expect(await row('claude')).toMatchObject({ version: '1.0.0', update: { state: 'waiting', turns: 1, other: false } })
+  expect((await row('claude'))?.maintenance).toBeUndefined()
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  expect(existsSync(join(folder, 'claude-updated'))).toBe(false)
+  // When its agent has finished its turn, it runs by itself.
+  await finish()
+  await vi.waitFor(
+    async () => expect(await row('claude')).toMatchObject({ version: '2.0.0', update: { state: 'done' } }),
+    WAIT,
+  )
+})
+
+test('an update begins the moment the last turn of its CLI ends, not only when it looks again', async () => {
+  // It would look again in a minute: only the end of the turn can begin it in time.
+  const { client, works, row } = await withWorkingAgent({ cliWaitMs: 60_000 })
+  const finish = await works()
+  expect(await client.request('agent.install', { what: 'claude', update: true })).toMatchObject({ waiting: true })
+  await finish()
+  await vi.waitFor(
+    async () => expect(await row('claude')).toMatchObject({ version: '2.0.0', update: { state: 'done' } }),
+    { timeout: 5_000, interval: 25 },
+  )
+})
+
+test('where an update leaves a running program as it is, it waits for the turns of when it was asked for, not for later ones', async () => {
+  const { folder, client, works, row } = await withWorkingAgent({ beside: true })
+  const finishFirst = await works()
+  expect(await client.request('agent.install', { what: 'claude', update: true })).toMatchObject({ waiting: true })
+  expect(await row('claude')).toMatchObject({ update: { state: 'waiting', turns: 1 } })
+  // Another agent of Claude Code begins meanwhile, as they do all day: the update still waits for the one agent only.
+  const finishLater = await works()
+  expect(await row('claude')).toMatchObject({ version: '1.0.0', update: { state: 'waiting', turns: 1 } })
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  expect(existsSync(join(folder, 'claude-updated'))).toBe(false)
+  // The first has finished its turn: the update runs, though the later one still works, and that one goes on.
+  await finishFirst()
+  await vi.waitFor(
+    async () => expect(await row('claude')).toMatchObject({ version: '2.0.0', update: { state: 'done' } }),
+    WAIT,
+  )
+  await finishLater()
+})
+
+test('where that is not known, an update waits until no turn of its CLI works at all, also those that began later', async () => {
+  const { folder, client, works, row } = await withWorkingAgent()
+  const finishFirst = await works()
+  expect(await client.request('agent.install', { what: 'claude', update: true })).toMatchObject({ waiting: true })
+  const finishLater = await works()
+  expect(await row('claude')).toMatchObject({ update: { state: 'waiting', turns: 2 } })
+  await finishFirst()
+  // Once the engine has seen the first end, which on a busy runner of CI takes a while, one turn still works, and the
+  // update still waits for it.
+  await vi.waitFor(async () => expect((await row('claude'))?.update).toMatchObject({ turns: 1 }), WAIT)
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  expect(existsSync(join(folder, 'claude-updated'))).toBe(false)
+  expect(await row('claude')).toMatchObject({ version: '1.0.0', update: { state: 'waiting', turns: 1 } })
+  await finishLater()
+  await vi.waitFor(
+    async () => expect(await row('claude')).toMatchObject({ version: '2.0.0', update: { state: 'done' } }),
+    WAIT,
+  )
+})
+
+test('what runs another CLI holds no update up: a sign-in that is open, also for hours, only that of its own CLI', async () => {
+  const { client, row, adapters } = await withWorkingAgent()
+  const opened = Promise.withResolvers<void>()
+  const closeIt = Promise.withResolvers<void>()
+  // The sign-in of Codex stays open in the browser until the user is done with it.
+  adapters.codex.login = async () => {
+    opened.resolve()
+    await closeIt.promise
+  }
+  const codexId = await addAccount(client, 'codex', 'Codex', temporaryFolder())
+  const signingIn = client.request('account.login', { id: codexId })
+  await opened.promise
+  // Claude Code is updated at once, beside it.
+  expect(await client.request('agent.install', { what: 'claude', update: true })).toEqual({
+    ok: true,
+    output: 'Updated',
+  })
+  expect(await row('claude')).toMatchObject({ version: '2.0.0', update: { state: 'done' } })
+  // That of Codex waits for it, and says that no agent but something short holds it.
+  expect(await client.request('agent.install', { what: 'codex', update: true })).toMatchObject({ waiting: true })
+  expect(await row('codex')).toMatchObject({ version: '1.0.0', update: { state: 'waiting', turns: 0, other: true } })
+  closeIt.resolve()
+  await signingIn
+  await vi.waitFor(
+    async () => expect(await row('codex')).toMatchObject({ version: '2.0.0', update: { state: 'done' } }),
+    WAIT,
+  )
+})
+
+test('an update that waits can be taken back', async () => {
+  const { folder, client, works, row } = await withWorkingAgent()
+  const finish = await works()
+  expect(await client.request('agent.install', { what: 'claude', update: true })).toMatchObject({ waiting: true })
+  await client.request('agent.cancelUpdate', { what: 'claude' })
+  expect((await row('claude'))?.update).toBeUndefined()
+  await finish()
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  expect(existsSync(join(folder, 'claude-updated'))).toBe(false)
+})
+
+test('the daily update of Vecdo itself waits for the agents of each CLI by itself', async () => {
+  const folder = temporaryFolder()
+  const echo = echoAdapter({ delayMs: 0 })
+  const adapters = { echo, antigravity: echo, claude: pretendCli(folder, 'claude'), codex: pretendCli(folder, 'codex') }
+  const engine = await startEngine(join(folder, 'engine'), adapters, {
+    ...{ secrets: memorySecrets(), cliWaitMs: 20 },
+    maintainClis: { idleCheckMs: 20 },
+  })
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  await client.request('settings.set', { cliAutoUpdate: false })
+  const claudeId = await addAccount(client, 'claude', 'Claude', temporaryFolder())
+  const { chat } = await newChat(client)
+  const events = await collect(client, chat.id)
+  const turn = { id: crypto.randomUUID(), chatId: chat.id, accountId: claudeId, model: 'echo' }
+  await client.request('turn.start', { ...turn, text: 'ask Go on? | Yes | No' })
+  const waiting = () => client.request('decision.list', { status: 'waiting' })
+  await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), WAIT)
+  const row = async (family: 'claude' | 'codex') =>
+    (await client.request('agent.list', { programsOnly: true })).find((agent) => agent.family === family)
+
+  await client.request('settings.set', { cliAutoUpdate: true })
+  // Codex is updated though an agent of Claude Code works, which held every update up before.
+  await vi.waitFor(async () => expect(await row('codex')).toMatchObject({ version: '2.0.0' }), WAIT)
+  expect(await row('claude')).toMatchObject({ version: '1.0.0', update: { state: 'waiting', turns: 1 } })
+  const [decision] = await waiting()
+  await client.request('decision.answer', { id: decision?.id ?? '', answer: 'Yes' })
+  await ended(events)
+  await vi.waitFor(async () => expect(await row('claude')).toMatchObject({ version: '2.0.0' }), WAIT)
+})
+
+test('an installer that really fails says failed with its last line, also when the update had waited', async () => {
+  const { client, works, row } = await withWorkingAgent({ fails: true })
+  const failed = await client.request('agent.install', { what: 'claude', update: true })
+  expect(failed).toMatchObject({ ok: false, output: expect.stringContaining('No space left on device') })
+  expect(await row('claude')).toMatchObject({ update: { state: 'failed', said: 'No space left on device' } })
+
+  const finish = await works()
+  expect(await client.request('agent.install', { what: 'claude', update: true })).toMatchObject({ waiting: true })
+  // While it waits, nothing has failed.
+  expect(await row('claude')).toMatchObject({ update: { state: 'waiting', said: null } })
+  await finish()
+  await vi.waitFor(
+    async () =>
+      expect(await row('claude')).toMatchObject({ update: { state: 'failed', said: 'No space left on device' } }),
+    WAIT,
+  )
+})
+
+test('a turn that waits for the update of its CLI can be stopped, and holds the update up no longer than it', async () => {
+  const folder = temporaryFolder()
+  const updating = join(folder, 'updating')
+  const finishUpdate = join(folder, 'finish-update')
+  const echo = echoAdapter({ delayMs: 0 })
+  const codex: Adapters['codex'] = {
+    ...pretendCli(folder, 'codex'),
+    updateCli: () => [
+      process.execPath,
+      '-e',
+      `const fs = require('node:fs')
+      const [updating, finish] = process.argv.slice(1)
+      fs.writeFileSync(updating, '')
+      const t = setInterval(() => { if (fs.existsSync(finish)) clearInterval(t) }, 10)`,
+      updating,
+      finishUpdate,
+    ],
+  }
+  const adapters = { echo, claude: echo, antigravity: echo, codex }
+  const engine = await startEngine(join(folder, 'engine'), adapters, { secrets: memorySecrets(), cliWaitMs: 20 })
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const id = await addAccount(client, 'codex', 'Codex', temporaryFolder())
+  const { chat } = await newChat(client)
+  const events = await collect(client, chat.id)
+  const update = client.request('agent.install', { what: 'codex', update: true })
+  try {
+    await vi.waitFor(() => expect(existsSync(updating)).toBe(true), WAIT)
+    const turn = { id: crypto.randomUUID(), chatId: chat.id, accountId: id, model: 'echo', text: 'Hello' }
+    await client.request('turn.start', turn)
+    const notices = () => events.filter(({ event }) => event.type === 'notice').length
+    await vi.waitFor(() => expect(notices()).toBe(1), WAIT)
+    // It waits, and is no agent of Codex that the update would have to wait for: the row says that it updates.
+    const [row] = (await client.request('agent.list', { programsOnly: true })).filter((a) => a.family === 'codex')
+    expect(row).toMatchObject({ maintenance: 'update' })
+    const stopped = Date.now()
+    await client.request('turn.stop', { id: turn.id })
+    await ended(events)
+    expect(Date.now() - stopped).toBeLessThan(3_000)
+    expect(events.find(isEnd)?.event.type).toBe('turn.stopped')
+    expect(textOf(events)).toBe('')
+  } finally {
+    writeFileSync(finishUpdate, '')
+  }
+  expect(await update).toMatchObject({ ok: true })
 })

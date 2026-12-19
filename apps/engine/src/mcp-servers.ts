@@ -149,6 +149,8 @@ interface SignIn {
 interface Signing {
   current: AbortController | null
   stopped: boolean
+  /** The kinds of agents whose CLI it signs in with. `null` until it knows which logins it goes through. */
+  families: Set<Family> | null
 }
 
 /** What the engine knows about a server while it runs. */
@@ -195,8 +197,8 @@ export class McpServers {
   readonly #signIns = new Map<string, SignIn>()
   /** Sign-ins of logins that run now, by server. */
   readonly #signing = new Map<string, Signing>()
-  /** CLI status or list checks currently running. */
-  #checkingCli = 0
+  /** CLI status or list checks currently running, by the kind of agent whose CLI they ask. */
+  readonly #checkingCli = new Map<Family, number>()
   /** Goes up when a server is added or removed. */
   version = 0
 
@@ -204,8 +206,17 @@ export class McpServers {
     this.#options = options
   }
 
-  get idle(): boolean {
-    return this.#signing.size === 0 && this.#checkingCli === 0
+  /**
+   * Whether it runs the CLI of this kind of agent now, or is about to: a check of its servers, or a sign-in with one of
+   * its logins. An update of that CLI waits for it, and for nothing that runs another CLI.
+   */
+  busyWith(family: Family): boolean {
+    if ((this.#checkingCli.get(family) ?? 0) > 0) return true
+    return [...this.#signing.values()].some(({ families }) => families?.has(family) ?? true)
+  }
+
+  #asking(family: Family, by: 1 | -1): void {
+    this.#checkingCli.set(family, (this.#checkingCli.get(family) ?? 0) + by)
   }
 
   /** A server was added or removed, or what the engine knows about it has changed: its status, error or tools. */
@@ -340,12 +351,12 @@ export class McpServers {
       logins.map(async (account) => {
         if (this.#options.dataDir && account.family !== 'echo' && cliMaintenance(this.#options.dataDir, account.family))
           return []
-        this.#checkingCli++
+        this.#asking(account.family, 1)
         try {
           const servers = (await adapters[account.family].mcpServers?.(account, projects).catch(() => null)) ?? []
           return servers.map((server) => ({ server: takeOver(server), from: AGENT_NAMES[account.family] }))
         } finally {
-          this.#checkingCli--
+          this.#asking(account.family, -1)
         }
       }),
     )
@@ -461,7 +472,7 @@ export class McpServers {
    */
   async #signInDirect(server: StoredMcpServer, accountId?: string): Promise<McpServer> {
     if (this.#signing.has(server.id)) throw new RequestError('busy', `A sign-in to ${server.name} is open already`)
-    const run: Signing = { current: null, stopped: false }
+    const run: Signing = { current: null, stopped: false, families: null }
     this.#signing.set(server.id, run)
     try {
       if (!accountId && this.#loginsOf(server).some(({ state }) => state === 'unknown')) await this.#check(server)
@@ -470,6 +481,7 @@ export class McpServers {
       )
       if (accountId && logins.length === 0)
         throw new RequestError('invalid', `This login cannot sign in to ${server.name}`)
+      run.families = new Set(logins.map(({ family }) => family))
       for (const account of logins) {
         if (run.stopped) break
         if (this.#options.dataDir) ensureCliReady(this.#options.dataDir, account.family)
@@ -500,11 +512,11 @@ export class McpServers {
     if (this.#options.dataDir && account.family !== 'echo' && cliMaintenance(this.#options.dataDir, account.family)) {
       return null
     }
-    this.#checkingCli++
+    this.#asking(account.family, 1)
     try {
       return await this.#options.adapters[account.family].mcpSignedIn?.(account, [direct]).catch(() => null)
     } finally {
-      this.#checkingCli--
+      this.#asking(account.family, -1)
     }
   }
 

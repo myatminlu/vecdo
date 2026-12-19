@@ -9,8 +9,8 @@ import {
 } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import { AddAccount, type Kind } from '../accounts/AddAccount.tsx'
-import { CliProgramAction } from '../accounts/CliProgramAction.tsx'
-import { type CliAction, useCliPrograms } from '../accounts/cli-programs.ts'
+import { CliProgramAction, CliUpdateNote } from '../accounts/CliProgramAction.tsx'
+import { type CliAction, updateNote, useCliPrograms } from '../accounts/cli-programs.ts'
 import { isShared, lineOf, weekOf } from '../accounts/plan.ts'
 import headingAntigravity from '../assets/heading-antigravity.svg'
 import headingClaude from '../assets/heading-claude.svg'
@@ -155,6 +155,7 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
             maintenance={programs.maintenance[tab] ?? agent?.maintenance}
             cliProblem={programs.cliProblems[tab]}
             onMaintain={(action) => tab !== 'echo' && void programs.maintain(tab, action)}
+            onCancelUpdate={() => tab !== 'echo' && void programs.cancel(tab)}
             onChange={change}
             onProblem={setProblem}
           />
@@ -385,6 +386,7 @@ function AgentSettings({
   maintenance,
   cliProblem,
   onMaintain,
+  onCancelUpdate,
   onChange,
   onProblem,
 }: {
@@ -397,6 +399,7 @@ function AgentSettings({
   maintenance: Agent['maintenance']
   cliProblem: string | undefined
   onMaintain: (action: CliAction) => void
+  onCancelUpdate: () => void
   onChange: (changes: Partial<Settings>) => void
   onProblem: (problem: string | null) => void
 }) {
@@ -475,6 +478,8 @@ function AgentSettings({
   }
 
   const program = custom ?? agent?.path ?? null
+  // The same words as on the page of the accounts, in the place of where the program is.
+  const updating = updateNote(agent, maintenance, cliProblem)
   return (
     <>
       <SettingsHeading title={`All ${name} accounts`} />
@@ -514,9 +519,12 @@ function AgentSettings({
         )}
         <SettingsRow
           name={`${name} on this ${(bridge?.platform ?? 'darwin') === 'darwin' ? 'Mac' : 'computer'}`}
-          code={program !== null}
+          code={program !== null && !updating}
+          wrap={!!updating}
           detail={
-            program === null ? (
+            updating ? (
+              <CliUpdateNote note={updating} />
+            ) : program === null ? (
               looking ? (
                 'Looking for it…'
               ) : (
@@ -531,7 +539,12 @@ function AgentSettings({
           }
           control={
             <span className={styles.programButtons}>
-              <CliProgramAction agent={agent} maintenance={maintenance} onMaintain={onMaintain} />
+              <CliProgramAction
+                agent={agent}
+                maintenance={maintenance}
+                onMaintain={onMaintain}
+                onCancel={onCancelUpdate}
+              />
               {custom && (
                 <Button
                   look="ghost"
@@ -550,7 +563,8 @@ function AgentSettings({
         {family !== 'echo' && (
           <SettingsRow
             name="Automatic CLI updates"
-            detail="Updates supported native CLIs while Vecdo is idle."
+            detail="Once a day, when the agents of that CLI have finished their turn. No restart is needed after it."
+            wrap
             control={
               <Toggle
                 on={settings.cliAutoUpdate !== false}
@@ -561,11 +575,6 @@ function AgentSettings({
           />
         )}
       </SettingsList>
-      {cliProblem && (
-        <p className={page.problem} role="alert">
-          {cliProblem}
-        </p>
-      )}
       {menu === 'model' && (
         <Menu
           anchor={modelChoice}
