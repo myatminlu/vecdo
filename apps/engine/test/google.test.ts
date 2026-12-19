@@ -125,8 +125,12 @@ test('after a restart on another port the sign-in is renewed with the same scope
   expect(google.asked.renewals).toBeGreaterThan(before)
   expect(second.openBrowser).not.toHaveBeenCalled()
   expect(new Set(google.asked.scopes)).toEqual(new Set([READS]))
+  // Nor in what the user sends to someone who helps them, with the task that used the server.
+  const { text } = await second.client.request('diagnostics.collect', {})
+  expect(text).toContain('search_threads')
   for (const secret of [CLIENT.secret, ...google.tokens, ...google.refreshes]) {
     expect(second.written()).not.toContain(secret)
+    expect(text).not.toContain(secret)
   }
 })
 
