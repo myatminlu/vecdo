@@ -38,6 +38,7 @@ import {
   groupsOf,
   isShared,
   lineOf,
+  nextChange,
   planAndEmail,
   sharedLogins,
   workingOn,
@@ -72,7 +73,8 @@ export function AccountsPage({
   const [problem, setProblem] = useState<string | null>(null)
   const [keeping, setKeeping] = useState(false)
   const [checking, setChecking] = useState(false)
-  const now = useNow(30_000)
+  // Also right when the next pause begins or ends, so that its row never says "Pauses" of a time that has come.
+  const now = useNow(30_000, nextChange(data.accounts))
   const groups = groupsOf(data.accounts)
   const programs = useCliPrograms(client, data.settings?.cliPaths)
   const fail = (error: unknown) => setProblem(messageOf(error))
@@ -506,13 +508,21 @@ function AccountLine({
   )
 }
 
-/** The time now, again and again, for words like "Checked 3m ago". */
-function useNow(every: number): number {
+/** The time now, again and again, for words like "Checked 3m ago", and at the time `next`. */
+function useNow(every: number, next: number | null): number {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), every)
-    return () => clearInterval(timer)
-  }, [every])
+    const wait = () => {
+      const left = next === null ? every : next - Date.now()
+      return left > 0 ? Math.min(every, left + 50) : every // a timer can come a moment early
+    }
+    const tick = () => {
+      setNow(Date.now())
+      timer = setTimeout(tick, wait())
+    }
+    let timer = setTimeout(tick, wait())
+    return () => clearTimeout(timer)
+  }, [every, next])
   return now
 }
 

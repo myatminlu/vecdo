@@ -5,6 +5,7 @@ import {
   groupsOf,
   isLow,
   lineOf,
+  nextChange,
   pauseDraft,
   pauseOfDraft,
   planAndEmail,
@@ -228,6 +229,11 @@ test('a line says beside the name that its account is paused or from when, and s
   expect(later(undefined, 1).pause?.note).toBe('Stops its agent then')
   expect(later(true, 3).pause?.note).toBe('Stops its 3 agents then')
   expect(later(false, 3).pause?.note).toBe('Its 3 agents finish then')
+  // When the page has to look at the time again.
+  const pausing = { ...account, pause: { from, until: from + MINUTE } }
+  expect(nextChange([account, pausing, { ...account, pause: { from: from + 1, until: null } }], now)).toBe(from)
+  expect(nextChange([pausing], from)).toBe(from + MINUTE)
+  expect(nextChange([account, pausing], from + MINUTE)).toBeNull()
   // A login that is signed out says it too: it can be resumed, and signed in to again.
   const out = { ...account, info: null, pause: { from: now - 1, until: null } }
   expect(lineOf(out, [], now)).toMatchObject({ signedIn: false, pause: { words: 'Paused' } })

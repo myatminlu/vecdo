@@ -1,6 +1,8 @@
 /* "Pause Saya at a date and time", over the dimmed window. */
-.dialog {
+/* Wide enough for its three times in one row. */
+.dialog.dialog {
   gap: 14px;
+  width: 548px;
 }
 
 .title {

@@ -498,7 +498,7 @@ export function Conversation({
                 const to = nameOf(note.to)
                 return (
                   <Note key={block.key} account={to.account}>
-                    {`${nameOf(note.from).name} is paused. ${to.name} goes on from where it stopped, since ${timeOfDay(note.at)}.`}
+                    {`${nameOf(note.from).name} is paused. ${to.name} went on at ${timeOfDay(note.at)} from where it stopped.`}
                   </Note>
                 )
               }

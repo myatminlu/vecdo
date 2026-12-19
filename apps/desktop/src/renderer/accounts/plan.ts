@@ -148,6 +148,12 @@ function pauseOf(account: Account, working: number, now: number): Pick<Line, 'pa
   return { pause: { words: `Pauses ${moment(from, now)}`, now: false, note } }
 }
 
+/** When the next pause of an account begins or ends. `null` when none will. */
+export function nextChange(accounts: Account[], now = Date.now()): number | null {
+  const times = accounts.flatMap(({ pause }) => (pause ? [pause.from, pause.until ?? 0] : [])).filter((at) => at > now)
+  return times.length > 0 ? Math.min(...times) : null
+}
+
 export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line {
   const count = workingOn(account, chats)
   const working = count === 0 ? 'None' : count === 1 ? '1 task' : `${count} tasks`

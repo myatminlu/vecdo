@@ -132,7 +132,7 @@ test('the chat says which account went on in the place of a paused one', () => {
     event(3, 't2', started('yec', { movedFrom: 'saya', byVecdo: true, resumed: true })),
   ])
   expect(chat).toContain('Paused, because its account is paused,')
-  expect(chat).toContain('Saya is paused. YEC goes on from where it stopped, since 3:00 pm.')
+  expect(chat).toContain('Saya is paused. YEC went on at 3:00 pm from where it stopped.')
   expect(chat).not.toContain('>Continue<')
 })
 

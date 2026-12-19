@@ -330,7 +330,7 @@
   flex-wrap: wrap;
   gap: 6px 10px;
   margin-top: -2px;
-  padding: 0 16px 12px 56px;
+  padding: 0 16px 12px 54px;
 }
 
 .pauseNote {
@@ -425,11 +425,21 @@
   color: var(--status-danger);
 }
 
-/* In a narrow window the names keep room next to what is left. */
+/* In a narrow window the names keep room next to what is left, whose reset stands whole below it. */
 @container (max-width: 760px) {
   .nowColumn,
   .now {
-    width: 168px;
+    width: 140px;
+  }
+
+  .now {
+    flex-wrap: wrap;
+    gap: 0 10px;
+    height: auto;
+  }
+
+  .resets {
+    flex: 0 0 100%;
   }
 
   .weekColumn,
