@@ -116,6 +116,7 @@ Five answers come out of it, and each changes what is right:
 | `gh pr create --fill` | **own** | Nothing. It can be closed again. | |
 | `gh pr merge 12 --merge` | **yes** | The branch it merges into changes. Back: a revert. | Into the main branch it is the user's decision or Vecdo's own, never yours. Without `--delete-branch`: a branch is deleted as a step of its own, with its own facts. |
 | `gh pr close 12` | **yes** | Nothing. It can be opened again while its branch exists. | |
+| `gh pr merge 12 --merge --delete-branch`, `gh pr merge 12 -sd`, `gh pr close 12 --delete-branch` | **every time** | The branch of the pull request on the server, as with `git push origin --delete`, and the local branch of that name. A closed pull request cannot be opened again while its branch is gone. Back: `git fetch origin pull/12/head`, then `git push origin FETCH_HEAD:refs/heads/old`. | Merge or close without it. The branch is deleted as a step of its own, after its state is read. |
 
 ## 3. The same result, in a way that can be undone
 
