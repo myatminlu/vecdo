@@ -17,11 +17,14 @@ const ROWS: { tool: Listed; name: string; icon: string }[] = [
 export function NewTabTool({
   changed,
   mac,
+  network = false,
   onChoose,
 }: {
   /** How many files the task has changed, `null` while that is not known. */
   changed: number | null
   mac: boolean
+  /** Whether there is Network, on Windows, which has no shortcut. */
+  network?: boolean
   onChoose: (tool: Exclude<Tool, 'new'>) => void
 }) {
   return (
@@ -38,6 +41,13 @@ export function NewTabTool({
           </button>
         )
       })}
+      {network && (
+        <button type="button" className={styles.row} onClick={() => onChoose('network')}>
+          <Icon src={iconBrowser} />
+          <span className={styles.name}>Network</span>
+          <span className={styles.space} />
+        </button>
+      )}
     </div>
   )
 }

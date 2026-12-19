@@ -18,6 +18,10 @@
 //! `vecdo-windows guard-check`
 //!     Ends with 0 when this Windows has the data guard, and else says why and ends with 1.
 //!
+//! `vecdo-windows tunnel <host> <port>`
+//!     In the guard: a connection to the host through the proxy of the engine, on stdin and stdout, as the ProxyCommand
+//!     of ssh (net.rs). Copied as ssh.exe, this helper is the ssh of the guard, which starts the real one with it.
+//!
 //! `vecdo-windows awake`
 //!     Keeps Windows from sleeping while it runs. The engine ends it when nothing has to stay awake any more.
 //!
@@ -37,6 +41,7 @@
 
 mod guard;
 mod holders;
+mod net;
 mod reparse;
 mod seal;
 mod stop;
@@ -74,11 +79,21 @@ const BACKSLASH: u16 = b'\\' as u16;
 
 fn main() {
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Copied as ssh.exe for the guard, it is ssh there.
+    let name = std::env::current_exe().ok().and_then(|exe| exe.file_stem().map(|stem| stem.to_string_lossy().into_owned()));
+    if name.is_some_and(|name| name.eq_ignore_ascii_case("ssh")) {
+        net::ssh(&arguments)
+    }
     let words: Vec<String> = arguments.iter().map(|word| word.to_string_lossy().into_owned()).collect();
     match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["run", "--line", line] => run(wide(OsStr::new(line))),
         ["run", "--guard", file, "--", ..] if arguments.len() > 4 => guarded(file, &arguments[4..]),
         ["guard-check"] => match guard::check() {
+            Ok(()) => exit(0),
+            Err(why) => fail(&why),
+        },
+        ["network-check"] => net::network_check(),
+        ["tunnel", host, port] => match net::tunnel(host, port) {
             Ok(()) => exit(0),
             Err(why) => fail(&why),
         },
@@ -98,7 +113,7 @@ fn main() {
             Ok(()) => exit(0),
             Err(why) => fail(&why),
         },
-        _ => fail("Usage: vecdo-windows run -- <program> [<argument>...] | run --line <command line> | stop <pid> | awake | seal closed|private <path>... | secret get|set|delete <name> | holders <folder> | reparse-tag <path>..."),
+        _ => fail("Usage: vecdo-windows run -- <program> [<argument>...] | run --line <command line> | stop <pid> | tunnel <host> <port> | awake | seal closed|private <path>... | secret get|set|delete <name> | holders <folder> | reparse-tag <path>..."),
     }
 }
 

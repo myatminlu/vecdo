@@ -279,6 +279,28 @@ export const limitChecks = sqliteTable(
   (t) => [index('limit_check_account').on(t.accountId, t.at)],
 )
 
+/**
+ * The hosts that the programs of a task reached through the proxy of the engine, on Windows, where the guard has no
+ * network of its own (network.ts): how often, how much, and what Vecdo did not connect. Never what went through.
+ */
+export const networkHosts = sqliteTable(
+  'network_host',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    host: text().notNull(),
+    port: integer().notNull(),
+    firstAt: integer('first_at').notNull(),
+    lastAt: integer('last_at').notNull(),
+    connections: integer().notNull(),
+    sent: integer().notNull(),
+    received: integer().notNull(),
+    refused: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.host, t.port] })],
+)
+
 export const decisions = sqliteTable(
   'decision',
   {

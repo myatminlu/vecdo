@@ -83,6 +83,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'artifact.read': 'read',
   'files.find': 'read',
   'workspace.read': 'read',
+  'workspace.network': 'read',
   // A shell as the user, and the browser with the sign-ins of the user: never for less than an app.
   'terminal.open': 'app',
   'browser.host': 'app',

@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "f7513263-38e6-4d7d-ac40-7f9384f7eec7",
+  "id": "7d2ab6cd-d996-4513-8512-f90f2ef542ac",
   "prevIds": [
-    "45885dfb-389c-4b99-919b-271cf5e3d200"
+    "eabdebdc-e7a7-4a34-a011-0fca78a29989"
   ],
   "ddl": [
     {
@@ -80,6 +80,10 @@
     },
     {
       "name": "native_session",
+      "entityType": "tables"
+    },
+    {
+      "name": "network_host",
       "entityType": "tables"
     },
     {
@@ -1925,6 +1929,96 @@
       "entityType": "columns"
     },
     {
+      "table": "network_host",
+      "name": "workspace_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "network_host",
+      "name": "host",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "network_host",
+      "name": "port",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "network_host",
+      "name": "first_at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "network_host",
+      "name": "last_at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "network_host",
+      "name": "connections",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "network_host",
+      "name": "sent",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "network_host",
+      "name": "received",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "network_host",
+      "name": "refused",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "preference",
       "name": "id",
       "type": "text",
@@ -3439,6 +3533,21 @@
       "entityType": "fks"
     },
     {
+      "table": "network_host",
+      "name": "fk_network_host_workspace_id_workspace_id_fk",
+      "columns": [
+        "workspace_id"
+      ],
+      "tableTo": "workspace",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "turn",
       "name": "fk_turn_chat_id_chat_id_fk",
       "columns": [
@@ -3544,6 +3653,17 @@
       "columns": [
         "chat_id",
         "family"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "network_host",
+      "name": "network_host_pk",
+      "columns": [
+        "workspace_id",
+        "host",
+        "port"
       ],
       "nameExplicit": false,
       "entityType": "pks"
