@@ -10,9 +10,11 @@ import {
   type OAuthClientMetadata,
   type OAuthClientProvider,
   type OAuthDiscoveryState,
+  OAuthError,
   type StoredOAuthClientInformation,
   type StoredOAuthTokens,
   StreamableHTTPClientTransport,
+  type StreamableHTTPClientTransportOptions,
   type Tool,
   UnauthorizedError,
 } from '@modelcontextprotocol/client'
@@ -23,6 +25,9 @@ import {
   type Change,
   type Family,
   type FoundMcpServer,
+  GOOGLE_SERVERS,
+  type GoogleServer,
+  googleServerAt,
   type McpLogin,
   type McpServer,
   type Params,
@@ -154,6 +159,13 @@ interface Signing {
   families: Set<Family> | null
 }
 
+/** A sign-in that waits for the browser to come back, with what the server said. */
+interface Returned {
+  serverId: string
+  resolve(answer: URLSearchParams): void
+  reject(error: Error): void
+}
+
 /** What the engine knows about a server while it runs. */
 interface Live {
   status: McpServer['status']
@@ -183,6 +195,8 @@ interface Options {
   openBrowser(url: string): Promise<void>
   /** Whether the Figma desktop app is on this computer, whose own server is suggested then. */
   figmaApp?(): boolean
+  /** The servers that sign in with an OAuth client of the user's own: Google's, or others in tests. */
+  google?: readonly GoogleServer[]
 }
 
 /** The MCP servers the user has added, and the connections of the engine to them. */
@@ -190,7 +204,7 @@ export class McpServers {
   readonly #options: Options
   readonly #live = new Map<string, Live>()
   /** Sign-ins that wait for the browser, by their `state`. */
-  readonly #logins = new Map<string, { resolve(code: string): void; reject(error: Error): void }>()
+  readonly #logins = new Map<string, Returned>()
   readonly #changeListeners = new Set<(change: Change) => void>()
   /** The automatic import that runs now, which another one joins, so that nothing is added twice. */
   #importing: Promise<McpServer[]> | null = null
@@ -267,35 +281,72 @@ export class McpServers {
     if (known) return known
     if (all.some((server) => server.name === name))
       throw new RequestError('invalid', `There is a server "${name}" already`)
+    const own = await this.#ownClient(url ?? null, client, Object.keys(headers).length > 0)
     const program = command ? env : {}
     if (Object.keys(headers).length > 0)
       await this.#options.secrets.saveText(secretOf(id, 'headers'), JSON.stringify(headers))
     if (Object.keys(program).length > 0)
       await this.#options.secrets.saveText(secretOf(id, 'env'), JSON.stringify(program))
-    // The client of the user's own project, for a server that lets no app register: it signs in only with it.
-    if (client && url) {
-      const own: Saved = {
-        client: {
-          client_id: client.id,
-          ...(client.secret ? { client_secret: client.secret } : {}),
-          token_endpoint_auth_method: client.secret ? 'client_secret_post' : 'none',
-        },
-        own: true,
-        scopes: client.scopes,
-      }
-      await this.#options.secrets.saveText(secretOf(id, 'login'), JSON.stringify(own))
+    if (own) await this.#options.secrets.saveText(secretOf(id, 'login'), JSON.stringify({ client: own }))
+    let server: StoredMcpServer
+    try {
+      server = this.#options.store.addMcpServer({
+        id,
+        name,
+        command: command ?? null,
+        url: url ?? null,
+        headers: Object.keys(headers),
+        env: Object.keys(program),
+      })
+    } catch (error) {
+      // Nobody would ever remove the secrets of a server that is not there, like when another got its name meanwhile.
+      for (const what of ['headers', 'env', 'login'] as const)
+        await this.#options.secrets.saveText(secretOf(id, what), null)
+      throw error
     }
-    const server = this.#options.store.addMcpServer({
-      id,
-      name,
-      command: command ?? null,
-      url: url ?? null,
-      headers: Object.keys(headers),
-      env: Object.keys(program),
-    })
     this.version++
     this.#changed(server.id)
     return server
+  }
+
+  /** The server of Google that this one is, when it signs in with an OAuth client of the user's own. */
+  #google({ url, headers }: { url: string | null; headers: string[] }): GoogleServer | null {
+    if (headers.length > 0) return null
+    return googleServerAt(url, this.#options.google ?? GOOGLE_SERVERS) ?? null
+  }
+
+  /**
+   * The OAuth client that the user gave for a server of Google, or that another server of Google has already, so that a
+   * secret which Google shows only once need not be kept somewhere to be typed again. No other server gets one.
+   */
+  async #ownClient(
+    url: string | null,
+    client: Params<'mcp.add'>['client'],
+    hasHeaders: boolean,
+  ): Promise<StoredOAuthClientInformation | null> {
+    const google = hasHeaders ? null : this.#google({ url, headers: [] })
+    if (!client && !google) return null
+    if (!google) throw new RequestError('invalid', 'Only Gmail and Google Calendar sign in with a client of your own')
+    if (!client) {
+      throw new RequestError(
+        'invalid',
+        `${google.label} signs in only with a client of your own. Add it in Settings › MCP and skills › Add server › Gmail or Calendar.`,
+      )
+    }
+    if ('id' in client) {
+      // The ID goes into the address of the sign-in, so a secret pasted in its place would end up in the browser.
+      if (!client.id.endsWith('.apps.googleusercontent.com')) {
+        throw new RequestError(
+          'invalid',
+          'A client ID of Google ends with ".apps.googleusercontent.com". Copy the client ID and the client secret again.',
+        )
+      }
+      return { client_id: client.id, client_secret: client.secret, token_endpoint_auth_method: 'client_secret_post' }
+    }
+    const other = this.#options.store.getMcpServer(client.of)
+    const saved = this.#google(other) ? await new Login(other, this.#options, null).clientInformation() : undefined
+    if (!saved) throw new RequestError('invalid', `${other.name} has no client of your own to share`)
+    return saved
   }
 
   /**
@@ -379,6 +430,8 @@ export class McpServers {
     for (const { server, from } of lists.flat()) {
       const name = serverName(server.name)
       if (!name || known.some((other) => other.name === name || sameServer(other, server))) continue
+      // Google's servers sign in only with a client of the user's own, which a CLI keeps for itself.
+      if (this.#google({ url: server.url, headers: Object.keys(server.headers) })) continue
       const key = keyOf(name, server)
       const twin = found.get(key)
       if (twin) {
@@ -428,6 +481,7 @@ export class McpServers {
     const server = this.#options.store.getMcpServer(id)
     // So that the automatic import does not bring it back from the settings of a CLI.
     this.#options.store.rememberMcpRemoved(mcpFingerprint(server), true)
+    this.stopLogin(id, true)
     await this.#disconnect(server.id)
     this.#live.delete(server.id)
     this.#options.store.removeMcpServer(server.id)
@@ -450,43 +504,57 @@ export class McpServers {
       throw new RequestError('invalid', `${server.name} is a program on this computer, it has no sign-in`)
     await this.#disconnect(server.id)
     const state = randomBytes(16).toString('base64url')
-    const auth = new Login(server, this.#options, state)
-    // With a client of the user's own, Vecdo asks for its scopes itself: the SDK would ask for every scope the server
-    // lists, also those that change something.
-    const scope = await auth.ownScope()
+    const google = this.#google(server)
+    const auth = new Login(server, this.#options, state, google)
     const transport = new StreamableHTTPClientTransport(new URL(server.url), {
       authProvider: auth,
       requestInit: { headers: await this.#headers(server) },
     })
     let timer: NodeJS.Timeout | undefined
-    const code = new Promise<string>((resolve, reject) => {
+    const answer = new Promise<URLSearchParams>((resolve, reject) => {
       timer = setTimeout(() => reject(new RequestError('busy', 'The sign-in took too long')), LOGIN_TIMEOUT_MS)
-      this.#logins.set(state, { resolve, reject })
+      this.#logins.set(state, { serverId: server.id, resolve, reject })
     })
-    code.catch(() => {}) // looked at below, or not needed because no sign-in was necessary
+    answer.catch(() => {}) // looked at below, or not needed because no sign-in was necessary
     try {
-      if (scope !== null) {
-        const serverUrl = new URL(server.url)
-        if ((await authorize(auth, { serverUrl, scope })) === 'REDIRECT') {
-          await authorize(auth, { serverUrl, scope, authorizationCode: await code })
-        }
-      } else {
+      if (google) await this.#signInAtGoogle(google, auth, new URL(server.url), answer)
+      else {
         const client = new Client({ name: 'Vecdo', version: '0.0.0' })
         await client.connect(transport)
         await client.close() // signed in already
       }
     } catch (error) {
+      if (google) throw signInFailed(error, google)
       // A server may let only the apps on its own list register for a sign-in.
       if (refusedApp(error))
         throw new RequestError('unauthorized', `${server.name} lets only the apps on its own list sign in.`)
       if (!(error instanceof UnauthorizedError)) throw new RequestError('internal', short(error))
-      await transport.finishAuth(await code)
+      // With all that the browser brought back, of which the SDK checks who it is from (RFC 9207).
+      await transport.finishAuth(await answer)
     } finally {
       clearTimeout(timer)
       this.#logins.delete(state)
     }
     await this.#connect(server).catch(() => {})
     return this.#describe(server)
+  }
+
+  /**
+   * The sign-in with a client of the user's own. Vecdo starts it itself: Google's servers list their tools to everyone,
+   * so that connecting would never ask for one, and the SDK would ask for every scope that the server lists.
+   */
+  async #signInAtGoogle(
+    { scope }: GoogleServer,
+    auth: Login,
+    serverUrl: URL,
+    answer: Promise<URLSearchParams>,
+  ): Promise<void> {
+    const request = { serverUrl, scope, fetchFn: fetchInTime }
+    if ((await authorize(auth, request)) !== 'REDIRECT') return
+    const said = await answer
+    // `iss` says who answered, which Google always sends and the SDK wants to see (RFC 9207).
+    const iss = said.get('iss') ?? undefined
+    await authorize(auth, { ...request, authorizationCode: said.get('code') ?? '', ...(iss ? { iss } : {}) })
   }
 
   /**
@@ -574,6 +642,9 @@ export class McpServers {
 
   /** Stops waiting for the sign-in that is open now, and with `all` also for the logins after it. */
   stopLogin(id: string, all: boolean): void {
+    for (const login of this.#logins.values()) {
+      if (login.serverId === id) login.reject(new RequestError('busy', 'The sign-in was cancelled'))
+    }
     const run = this.#signing.get(id)
     if (!run) return
     run.stopped ||= all
@@ -663,20 +734,21 @@ export class McpServers {
       )
   }
 
-  /** The browser came back from a sign-in. Returns whether a sign-in waited for it. */
-  callback(params: URLSearchParams): boolean {
+  /** The browser came back from a sign-in: with a code, refused, or `null` when no sign-in waited for it. */
+  callback(params: URLSearchParams): 'code' | 'refused' | null {
     const login = this.#logins.get(params.get('state') ?? '')
-    if (!login) return false
-    const code = params.get('code')
-    if (code) login.resolve(code)
-    else
-      login.reject(
-        new RequestError(
-          'unauthorized',
-          params.get('error_description') ?? params.get('error') ?? 'The sign-in was refused',
-        ),
-      )
-    return true
+    if (!login) return null
+    if (params.get('code')) {
+      login.resolve(params)
+      return 'code'
+    }
+    login.reject(
+      new RequestError(
+        'unauthorized',
+        params.get('error_description') ?? params.get('error') ?? 'The sign-in was refused',
+      ),
+    )
+    return 'refused'
   }
 
   /**
@@ -737,14 +809,29 @@ export class McpServers {
   async call(name: string, tool: string, args: Record<string, unknown>): Promise<CallToolResult> {
     const server = this.#options.store.listMcpServers().find((s) => s.name === name)
     if (!server) throw new Error(`There is no server ${name} any more`)
-    let { client } = this.#liveOf(server.id)
-    if (!client) {
-      await this.#connect(server)
-      client = this.#liveOf(server.id).client
+    try {
+      let { client } = this.#liveOf(server.id)
+      if (!client) {
+        await this.#connect(server)
+        client = this.#liveOf(server.id).client
+      }
+      if (!client) throw new Error(`${name} is not connected: ${this.#liveOf(server.id).error ?? 'unknown'}`)
+      const options = { timeout: CALL_TIMEOUT_MS, resetTimeoutOnProgress: true, onprogress: () => {} }
+      return (await client.callTool({ name: tool, arguments: args }, options)) as CallToolResult
+    } catch (error) {
+      if (!wantsSignIn(error) || server.headers.length > 0) throw error
+      // Its sign-in ended while it was connected, or before: said in the list of servers, and to whoever called it.
+      const live = this.#liveOf(server.id)
+      if (live.status === 'connected') {
+        await this.#disconnect(server.id)
+        Object.assign(live, { status: 'login', error: signInFirst(server, error), tools: [] })
+        this.#changed(server.id)
+      }
+      throw new RequestError(
+        'unauthorized',
+        `${name} wants you to sign in again: open Settings › MCP and skills › ${name} and choose Sign in.`,
+      )
     }
-    if (!client) throw new Error(`${name} is not connected: ${this.#liveOf(server.id).error ?? 'unknown'}`)
-    const options = { timeout: CALL_TIMEOUT_MS, resetTimeoutOnProgress: true, onprogress: () => {} }
-    return (await client.callTool({ name: tool, arguments: args }, options)) as CallToolResult
   }
 
   async close(): Promise<void> {
@@ -838,18 +925,20 @@ export class McpServers {
         if (this.#live.get(server.id) !== live) return void (await client.close())
         live.client = client
       }
-      live.tools = await listAll(live.client)
+      const tools = await listAll(live.client)
+      // Of Google's servers only the tools that read, since Vecdo has no right to more there.
+      live.tools = this.#google(server) ? tools.filter(({ annotations }) => annotations?.readOnlyHint === true) : tools
       Object.assign(live, { status: 'connected', error: null, listedAt: Date.now() })
       tell()
     } catch (error) {
       await this.#disconnect(server.id)
-      const refused = error instanceof UnauthorizedError || error instanceof LoginNeeded
+      const refused = wantsSignIn(error)
       // A server with keys in headers has no sign-in. It did not accept them.
       const needsLogin = refused && server.headers.length === 0
       Object.assign(live, {
         status: needsLogin ? 'login' : 'failed',
         error: needsLogin
-          ? `Sign in first: vecdo mcp login ${server.name}`
+          ? signInFirst(server, error)
           : refused
             ? `It did not accept ${server.headers.join(', ')}. Remove it and add it again with the right value.`
             : [
@@ -899,18 +988,20 @@ export class McpServers {
       })
       return transport
     }
-    const login = new Login(server, this.#options, null)
-    // A client of the user's own renews its sign-in with its own scopes first, before the SDK would ask for all.
-    const scope = await login.ownScope()
-    if (scope !== null) {
-      await authorize(login, { serverUrl: new URL(server.url ?? ''), scope }).catch((error: unknown) => {
-        if (!(error instanceof LoginNeeded)) throw error
-      })
-    }
-    return new StreamableHTTPClientTransport(new URL(server.url ?? ''), {
+    const google = this.#google(server)
+    const login = new Login(server, this.#options, null, google)
+    const options: StreamableHTTPClientTransportOptions = {
       authProvider: login,
       requestInit: { headers: await this.#headers(server) },
-    })
+    }
+    if (google) {
+      // Google's servers answer also without a sign-in until a tool is used, so it is renewed first, which says whether
+      // it still holds. A tool that wants another scope fails: Vecdo never asks for more.
+      const serverUrl = new URL(server.url ?? '')
+      await authorize(login, { serverUrl, scope: google.scope, fetchFn: fetchInTime })
+      options.onInsufficientScope = 'throw'
+    }
+    return new StreamableHTTPClientTransport(new URL(server.url ?? ''), options)
   }
 
   async #headers(server: StoredMcpServer): Promise<Record<string, string>> {
@@ -963,32 +1054,67 @@ const refusedApp = (error: unknown) =>
     error instanceof Error ? error.message : String(error),
   )
 
+/** A server wants a sign-in, which only the user can start. Its message says why, when that is known. */
 class LoginNeeded extends Error {}
 
-/**
- * What the keychain keeps of the sign-in of a server: its client, its tokens and the address the sign-in came back to.
- * `own`: the client of the user's own project, with the scopes it asks for.
- */
+/** The requests of a sign-in, which fail after a while instead of holding up every agent that waits for the tools. */
+const fetchInTime: typeof fetch = (input, init) =>
+  fetch(input, { ...init, signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS) })
+
+const wantsSignIn = (error: unknown) => error instanceof UnauthorizedError || error instanceof LoginNeeded
+
+const signInFirst = ({ name }: StoredMcpServer, error: unknown) =>
+  error instanceof LoginNeeded && error.message
+    ? `${error.message} Sign in again: vecdo mcp login ${name}`
+    : `Sign in first: vecdo mcp login ${name}`
+
+/** Why a sign-in with a client of the user's own did not work, in words that say what to do. */
+function signInFailed(error: unknown, { label }: GoogleServer): RequestError {
+  const said = error instanceof Error ? error.message : String(error)
+  const code = error instanceof OAuthError ? error.code : /client_user_mismatch|access_denied/.exec(said)?.[0]
+  if (code === 'client_user_mismatch') {
+    return new RequestError(
+      'unauthorized',
+      'Only the Google Account that made the client can sign in with it. Sign in again and choose that account.',
+    )
+  }
+  if (code === 'access_denied') return new RequestError('unauthorized', `You did not allow Vecdo to read ${label}.`)
+  if (code === 'invalid_client' || code === 'unauthorized_client') {
+    return new RequestError(
+      'unauthorized',
+      `Google does not know this client ID and secret. Remove ${label} here and add it again with both as Google shows them.`,
+    )
+  }
+  if (error instanceof RequestError) return error
+  return new RequestError(error instanceof LoginNeeded ? 'unauthorized' : 'internal', short(error))
+}
+
+/** What the keychain keeps of the sign-in of a server: its client, its tokens and the address it came back to. */
 interface Saved {
   client?: StoredOAuthClientInformation
   tokens?: StoredOAuthTokens
   redirectUrl?: string
-  own?: true
-  scopes?: string[]
 }
 
-/** What a server needs for OAuth, kept in the keychain. Without `state` it never opens the browser. */
+/**
+ * What a server needs for OAuth, kept in the keychain. Without `state` it never opens the browser. With `google`, the
+ * client is the user's own, which Vecdo neither registers nor forgets, and only its one scope is ever asked for or kept.
+ */
 class Login implements OAuthClientProvider {
   readonly #server: StoredMcpServer
   readonly #options: Options
   readonly #state: string | null
+  readonly #google: GoogleServer | null
   #verifier = ''
   #discovery: OAuthDiscoveryState | undefined
+  /** The server took the sign-in back, or it has expired. */
+  #ended = false
 
-  constructor(server: StoredMcpServer, options: Options, state: string | null) {
+  constructor(server: StoredMcpServer, options: Options, state: string | null, google: GoogleServer | null = null) {
     this.#server = server
     this.#options = options
     this.#state = state
+    this.#google = google
   }
 
   get redirectUrl(): string {
@@ -1013,14 +1139,8 @@ class Login implements OAuthClientProvider {
     const saved = await this.#saved()
     // The engine listens on another port after a restart. A sign-in then needs a registration for the new address, but
     // a client of the user's own is the same for every address on this computer.
-    if (this.#state && saved.redirectUrl !== this.redirectUrl && !saved.own) return undefined
+    if (this.#state && saved.redirectUrl !== this.redirectUrl && !this.#google) return undefined
     return saved.client
-  }
-
-  /** The scopes of a client of the user's own, `null` for a client that Vecdo registered. */
-  async ownScope(): Promise<string | null> {
-    const saved = await this.#saved()
-    return saved.own && saved.scopes ? saved.scopes.join(' ') : null
   }
 
   async saveClientInformation(client: StoredOAuthClientInformation): Promise<void> {
@@ -1032,11 +1152,43 @@ class Login implements OAuthClientProvider {
   }
 
   async saveTokens(tokens: StoredOAuthTokens): Promise<void> {
+    const wrong = this.#google && wrongScope(tokens, this.#google)
+    if (wrong) {
+      await this.invalidateCredentials('tokens')
+      throw new LoginNeeded(wrong)
+    }
     await this.#save({ ...(await this.#saved()), tokens })
   }
 
+  /** The server does not accept the tokens, or the client, any more. A client of the user's own only they can change. */
+  async invalidateCredentials(what: 'all' | 'client' | 'tokens' | 'verifier' | 'discovery'): Promise<void> {
+    if (what === 'verifier' || what === 'discovery') return
+    const { client, tokens, ...rest } = await this.#saved()
+    const keepsClient = this.#google !== null || what === 'tokens'
+    const keepsTokens = what === 'client'
+    this.#ended ||= tokens !== undefined && !keepsTokens
+    await this.#save({
+      ...rest,
+      ...(client && keepsClient ? { client } : {}),
+      ...(tokens && keepsTokens ? { tokens } : {}),
+    })
+  }
+
   async redirectToAuthorization(url: URL): Promise<void> {
-    if (!this.#state) throw new LoginNeeded()
+    if (!this.#state) {
+      // The SDK asks for a new sign-in also when it could not reach the server to renew one that still holds.
+      if (this.#google && (await this.tokens())?.refresh_token) {
+        throw new Error('Its sign-in could not be renewed just now. Vecdo tries again by itself.')
+      }
+      throw new LoginNeeded(this.#ended ? 'Its sign-in has ended: it was taken back or has expired.' : '')
+    }
+    if (this.#google) {
+      // The last word on what Google is asked for, whatever its server lists or the SDK adds.
+      url.searchParams.set('scope', this.#google.scope)
+      url.searchParams.delete('include_granted_scopes')
+      url.searchParams.set('access_type', 'offline')
+      url.searchParams.set('prompt', 'select_account consent')
+    }
     await this.#options.openBrowser(url.href)
   }
 
@@ -1062,9 +1214,29 @@ class Login implements OAuthClientProvider {
     return text ? JSON.parse(text) : {}
   }
 
-  async #save(value: object): Promise<void> {
-    await this.#options.secrets.saveText(secretOf(this.#server.id, 'login'), JSON.stringify(value))
+  async #save(value: Saved): Promise<void> {
+    const { store, secrets } = this.#options
+    const id = secretOf(this.#server.id, 'login')
+    const isThere = () => store.listMcpServers().some((server) => server.id === this.#server.id)
+    if (!isThere()) throw new Error(`${this.#server.name} was removed`)
+    await secrets.saveText(id, JSON.stringify(value))
+    // Removed while it was written: its secrets go with it.
+    if (!isThere()) await secrets.saveText(id, null)
   }
+}
+
+/**
+ * Why Vecdo does not keep what Google gave: more than the one scope it asked for, not that scope, or nothing to renew it
+ * with. `null` when it is right. Without `scope` in the answer it is what was asked for (RFC 6749, 5.1).
+ */
+function wrongScope({ scope, refresh_token }: StoredOAuthTokens, google: GoogleServer): string | null {
+  const given = scope === undefined ? [google.scope] : scope.split(/\s+/).filter(Boolean)
+  const more = given.filter((each) => each !== google.scope)
+  if (more.length > 0)
+    return `${google.label} gave more rights than Vecdo asked for (${more.join(', ')}), so Vecdo did not keep them.`
+  if (given.length === 0) return `${google.label} was not allowed to be read: allow it on the page of Google.`
+  if (!refresh_token) return 'Google gave a sign-in that ends after an hour. Make the client as a Desktop app.'
+  return null
 }
 
 async function listAll(client: Client): Promise<Tool[]> {

@@ -3431,20 +3431,19 @@ export const methods = {
         /** For a program: what it gets in its environment, kept in the keychain like `headers`. */
         env: z.record(z.string().regex(/^[A-Za-z_]\w*$/), z.string().max(10_000)).optional(),
         /**
-         * For a server that lets only clients of the user's own sign in, like Google's servers of Gmail and Calendar:
-         * the OAuth client of the user's own project and the scopes it asks for, which only read. Kept in the keychain,
-         * never given to an agent, as the owner decided on 2026-12-09.
+         * For Google's servers of Gmail and Calendar, which let no app register: the OAuth client of the user's own
+         * project, or the server of Google that has it already. The engine alone says which scope it asks for. Kept in
+         * the keychain, never given to an agent, as the owner decided on 2026-12-09.
          */
         client: z
-          .object({
-            id: z.string().trim().min(1).max(300),
-            secret: Secret.nullable(),
-            scopes: z.array(z.string().min(1).max(300)).min(1).max(10),
-          })
+          .union([
+            z.strictObject({ id: z.string().trim().min(1).max(300), secret: Secret }),
+            z.strictObject({ of: Id }),
+          ])
           .optional(),
       })
       .refine((p) => Boolean(p.command) !== Boolean(p.url), 'Give either a command or an address')
-      .refine((p) => !p.client || Boolean(p.url), 'Only a server with an address signs in with a client'),
+      .refine((p) => !p.client || (p.url && !p.headers), 'Only a server with an address signs in with a client'),
     result: McpServer,
   },
   /** The servers the user has set up in their CLIs and not in Vecdo yet. Reads the settings of the CLIs. */
@@ -3472,8 +3471,8 @@ export const methods = {
    */
   'mcp.login': { params: z.object({ id: Id, accountId: Id.optional() }), result: McpServer },
   /**
-   * Stops waiting for the sign-in that is open in the browser, for a server that the CLIs connect to themselves. With
-   * `all`, the logins after it do not sign in either; without it, the next one signs in.
+   * Stops waiting for the sign-in that is open in the browser. For a server that the CLIs connect to themselves, the
+   * logins after it do not sign in either with `all`; without it, the next one signs in.
    */
   'mcp.stopLogin': { params: z.object({ id: Id, all: z.boolean() }), result: z.object({}) },
   /**
@@ -3663,6 +3662,7 @@ export class RequestError extends Error {
 }
 
 export * from './delivered.ts'
+export * from './google.ts'
 export * from './left.ts'
 export * from './memory.ts'
 export * from './review.ts'

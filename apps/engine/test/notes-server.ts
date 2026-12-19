@@ -12,13 +12,10 @@ import { notesServer } from './fakes/notes-mcp.mjs'
  * The notes server over HTTP, behind a key in a header or behind OAuth with registration and PKCE, like most services
  * with a remote MCP server. Everything is kept in memory.
  */
-export async function startNotes(login: { header: string } | 'oauth' | { client: string; secret: string }) {
+export async function startNotes(login: { header: string } | 'oauth') {
   const notes = ['The launch colour is teal.']
   const calls: string[] = []
-  const stats = { registrations: 0, logins: 0, refused: 0, scopes: [] as string[], secrets: [] as string[] }
-  // Like Google's servers: no registration, only a client of the user's own, which asks for the scopes it wants.
-  const own = typeof login === 'object' && 'client' in login ? login : null
-  const isOauth = login === 'oauth' || own !== null
+  const stats = { registrations: 0, logins: 0, refused: 0 }
   const clients = new Map<string, { redirect_uris: string[] }>()
   const codes = new Map<string, string>()
   const tokens = new Set<string>()
@@ -26,33 +23,30 @@ export async function startNotes(login: { header: string } | 'oauth' | { client:
   let base = ''
 
   const isAllowed = (request: IncomingMessage) =>
-    isOauth
+    login === 'oauth'
       ? tokens.has(request.headers.authorization?.replace(/^Bearer /, '') ?? '')
-      : typeof login === 'object' && 'header' in login && request.headers['x-api-key'] === login.header
+      : request.headers['x-api-key'] === login.header
 
   const http = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', base)
     const json = (status: number, body: object) =>
       response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
     const form = async () => new URLSearchParams(await text(request))
-    if (!isOauth && url.pathname !== '/mcp') return void response.writeHead(404).end()
+    if (login !== 'oauth' && url.pathname !== '/mcp') return void response.writeHead(404).end()
     if (url.pathname.startsWith('/.well-known/oauth-protected-resource')) {
-      // A server like Google's lists also scopes that change something.
-      const scopes = own ? { scopes_supported: ['notes.read', 'notes.write'] } : {}
-      return json(200, { resource: `${base}/mcp`, authorization_servers: [base], ...scopes })
+      return json(200, { resource: `${base}/mcp`, authorization_servers: [base] })
     }
     if (url.pathname === '/.well-known/oauth-authorization-server') {
       return json(200, {
         issuer: base,
         ...{ authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token` },
-        ...(own ? {} : { registration_endpoint: `${base}/register` }),
+        registration_endpoint: `${base}/register`,
         response_types_supported: ['code'],
         grant_types_supported: ['authorization_code', 'refresh_token'],
         code_challenge_methods_supported: ['S256'],
-        token_endpoint_auth_methods_supported: own ? ['client_secret_post'] : ['none'],
+        token_endpoint_auth_methods_supported: ['none'],
       })
     }
-    if (own && url.pathname === '/register') return json(404, { error: 'registration is not supported' })
     if (url.pathname === '/register') {
       stats.registrations++
       const client = { ...JSON.parse(await text(request)), client_id: randomUUID() }
@@ -61,13 +55,9 @@ export async function startNotes(login: { header: string } | 'oauth' | { client:
     }
     if (url.pathname === '/authorize') {
       const redirect = url.searchParams.get('redirect_uri') ?? ''
-      const client = url.searchParams.get('client_id') ?? ''
-      // A desktop client of the user's own may come back to any port of this computer.
-      const isKnown = own
-        ? client === own.client && redirect.startsWith('http://127.0.0.1:')
-        : clients.get(client)?.redirect_uris.includes(redirect)
-      if (!isKnown) return json(400, { error: 'invalid_request' })
-      stats.scopes.push(url.searchParams.get('scope') ?? '')
+      if (!clients.get(url.searchParams.get('client_id') ?? '')?.redirect_uris.includes(redirect)) {
+        return json(400, { error: 'invalid_request' })
+      }
       stats.logins++
       const code = randomUUID()
       codes.set(code, url.searchParams.get('code_challenge') ?? '')
@@ -78,11 +68,6 @@ export async function startNotes(login: { header: string } | 'oauth' | { client:
     }
     if (url.pathname === '/token') {
       const params = await form()
-      if (own) {
-        stats.secrets.push(params.get('client_secret') ?? '')
-        if (params.get('client_secret') !== own.secret) return json(401, { error: 'invalid_client' })
-        if (params.get('scope')) stats.scopes.push(params.get('scope') ?? '')
-      }
       const verifier = createHash('sha256')
         .update(params.get('code_verifier') ?? '')
         .digest('base64url')
@@ -98,7 +83,7 @@ export async function startNotes(login: { header: string } | 'oauth' | { client:
       stats.refused++
       const challenge = `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`
       return void response
-        .writeHead(401, isOauth ? { 'www-authenticate': challenge } : {})
+        .writeHead(401, login === 'oauth' ? { 'www-authenticate': challenge } : {})
         .end('{"error":"unauthorized"}')
     }
     await mcp(request, response)
