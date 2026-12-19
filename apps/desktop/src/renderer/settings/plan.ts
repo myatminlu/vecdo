@@ -7,6 +7,9 @@ import {
   FAMILY_NAMES,
   type Family,
   type FoundMcpServer,
+  GOOGLE_SERVERS,
+  type GoogleServer,
+  googleServerAt,
   type McpLogin,
   type McpServer,
   type Model,
@@ -269,6 +272,27 @@ export function signInText({ state, checkedAt }: McpLogin, server: string, now =
  */
 export const hasSignIn = ({ url, status }: McpServer) =>
   url !== null && (status === 'login' || !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/.test(url))
+
+/**
+ * Which of Gmail and Google Calendar can be added still, and the one that is here already, whose client of the user's own
+ * serves the other too.
+ */
+export function googleLeft(servers: McpServer[]): { left: GoogleServer[]; here: McpServer | null } {
+  const isHere = (google: GoogleServer) => servers.some(({ url }) => googleServerAt(url, [google]))
+  return {
+    left: GOOGLE_SERVERS.filter((google) => !isHere(google)),
+    here: servers.find(({ url }) => googleServerAt(url, GOOGLE_SERVERS)) ?? null,
+  }
+}
+
+/** A name for a new server that no other has, like "gmail" or "gmail-2". */
+export function freeName(name: string, servers: Pick<McpServer, 'name'>[]): string {
+  const taken = new Set(servers.map((server) => server.name))
+  for (let n = 1; ; n++) {
+    const free = n === 1 ? name : `${name}-${n}`
+    if (!taken.has(free)) return free
+  }
+}
 
 /**
  * What the CLI of a login said when its sign-in to a server like Figma failed, like "Couldn't complete authentication",

@@ -217,6 +217,7 @@
 
 /* Add server */
 .add {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -263,9 +264,10 @@
 
 .ways {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin: 0;
-  padding: 0 0 0 102px;
+  padding: 0;
   border: none;
 }
 
@@ -316,16 +318,16 @@
   display: none;
 }
 
-/* The steps of making an OAuth client of the user's own, for Gmail or Google Calendar. */
-.steps {
-  composes: meta soft from "../type.module.css";
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 0;
-  padding-left: 18px;
-}
+/* In a narrow window, what a field is called stands above it. */
+@container (max-width: 460px) {
+  .field {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
 
-.steps code {
-  font-family: var(--font-code);
+  /* Else it would take its height from the width that it has in a row. */
+  .input {
+    flex: none;
+  }
 }

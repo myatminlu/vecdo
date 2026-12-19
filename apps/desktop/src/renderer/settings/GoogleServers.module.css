@@ -1,0 +1,107 @@
+/* Adding Gmail and Google Calendar, and the sign-in that waits for the browser. */
+.choice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.tick {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.tick input {
+  margin-top: 2px;
+}
+
+.name {
+  composes: uiMedium main from "../type.module.css";
+  display: block;
+}
+
+.can {
+  composes: meta quiet from "../type.module.css";
+  display: block;
+}
+
+.can code {
+  font-family: var(--font-code);
+}
+
+.words {
+  composes: ui soft from "../type.module.css";
+}
+
+.words b {
+  color: var(--text-main);
+  font-weight: 500;
+}
+
+.note {
+  composes: meta quiet from "../type.module.css";
+  flex: 1;
+}
+
+/* A word that opens a page, in a line of text. */
+.link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-main);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+/* Its number stands in a circle beside it. */
+.step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 30px;
+  counter-increment: step;
+}
+
+.step::before {
+  content: counter(step);
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 10px;
+  background: var(--bg-control);
+  color: var(--text-soft);
+  font: 600 11px / 20px var(--font-ui);
+  text-align: center;
+}
+
+.waiting {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--bg-raised);
+}
+
+.waitingText {
+  flex: 1;
+  min-width: 0;
+}
