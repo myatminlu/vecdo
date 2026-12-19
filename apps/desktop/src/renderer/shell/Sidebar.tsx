@@ -1,5 +1,5 @@
 import { ago, type Chat, type Project } from '@vecdo/protocol'
-import { type ReactNode, useRef, useState } from 'react'
+import { memo, type ReactNode, useRef, useState } from 'react'
 import { Logo } from '../appearance/Brand.tsx'
 import iconArchive from '../assets/icon-archive.svg'
 import iconChart from '../assets/icon-chart.svg'
@@ -26,7 +26,7 @@ import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
 import { accountColour, Dot, Icon, projectIcon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
-import type { EngineData } from '../state/engine-state.ts'
+import { type SidebarData, useEveryMinute } from '../state/same.ts'
 import { decisionBoxOf, familyQuestions, type Member } from './lead.ts'
 import {
   DEFAULT_VIEW,
@@ -87,7 +87,7 @@ function readClosed(): Set<string> {
 }
 
 /** Sidebar of the design: the same on every screen. */
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   data,
   tasks,
   route,
@@ -106,7 +106,7 @@ export function Sidebar({
   onCleanUp,
   notice,
 }: {
-  data: EngineData
+  data: SidebarData
   tasks: Task[]
   route: Route
   macOS: boolean
@@ -134,6 +134,8 @@ export function Sidebar({
   /** A card above Settings, like a new version of Vecdo that is ready. */
   notice?: ReactNode
 }) {
+  // Drawn again only for what it shows (state/same.ts), and once a minute for words like "2m ago".
+  useEveryMinute()
   const [closed, setClosed] = useState(readClosed)
   const [projectsOpen, setProjectsOpen] = useState(true)
   const [kept, setKept] = useState(readView)
@@ -562,7 +564,7 @@ export function Sidebar({
       </div>
     </nav>
   )
-}
+})
 
 /** Sidebar / Project of the design, Expanded or Collapsed, with its tasks (Sidebar / Task). */
 function ProjectRows({

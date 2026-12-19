@@ -1343,26 +1343,32 @@ test('workspace.create fetches outside the project lock so local branch checkout
   const { port } = server.address() as AddressInfo
   git(repository, 'remote', 'add', 'origin', `http://127.0.0.1:${port}/shop.git`)
 
-  let slowSettled = false
   const slow = client.request('workspace.create', {
     id: randomUUID(),
     projectId: project.id,
     name: 'Slow fetch task',
   })
-  void slow.finally(() => {
-    slowSettled = true
-  })
 
   await fetchStarted.promise
-  // While `slow` is waiting on the remote fetch, creating a task on an existing local branch finishes immediately without waiting for `slow`.
-  const fast = await client.request('workspace.create', {
+  // While `slow` is waiting on the remote fetch, creating a task on an existing local branch does not wait for `slow`.
+  // On a slow runner of CI it may take longer than `slow` waits for the server before it gives up, so what counts is
+  // which is done first: one that waited for `slow` could only end after it.
+  const making = client.request('workspace.create', {
     id: randomUUID(),
     projectId: project.id,
     name: 'Fast local branch task',
     branch: 'local-only',
   })
+  const first = await Promise.race([
+    making.then(() => 'fast'),
+    slow.then(
+      () => 'slow',
+      () => 'slow',
+    ),
+  ])
+  expect(first).toBe('fast')
+  const fast = await making
   expect(fast.branch).toBe('local-only')
-  expect(slowSettled).toBe(false)
 
   releaseFetch.resolve()
   const finishedSlow = await slow

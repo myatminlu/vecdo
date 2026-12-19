@@ -132,6 +132,8 @@ function mockEngine(
     watch: async (chatId: string, _after: number, onEvent: (event: ChatEvent) => void) => {
       for (const ev of eventsByChat.get(chatId) ?? []) onEvent(ev)
     },
+    // A chat that is not shown any more is not followed, a moment after it was left.
+    unwatch: async () => {},
     watchEngine: async (fn: (change: Change) => void) => {
       changeListener = fn
     },
