@@ -40,25 +40,29 @@ async function listening(path: string): Promise<void> {
   onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())))
 }
 
-/** Whether `script` of node ends well, in the guard or without it. */
-function runs(script: string, guarded: boolean): Promise<boolean> {
+/** Whether `script` of node ends well, in the guard with the folders `writable` of a task or without it. */
+function runs(script: string, guarded: boolean, writable: string[] = []): Promise<boolean> {
   const command = [process.execPath, '-e', script]
-  const [file = '', ...args] = guarded ? macGuard(command, []) : command
+  const [file = '', ...args] = guarded ? macGuard(command, writable) : command
   return new Promise((resolve) => execFile(file, args, { timeout: 20_000 }, (error) => resolve(error === null)))
 }
 
-const reaches = (path: string, guarded: boolean) =>
+const reaches = (path: string, guarded: boolean, writable: string[] = []) =>
   runs(
     `const s = require('node:net').connect(${JSON.stringify(path)}); s.on('data', () => process.exit(0)); s.on('error', () => process.exit(3))`,
     guarded,
+    writable,
   )
 
-/** Whether a program makes a socket there, in the guard. */
-const binds = (path: string) =>
+/** Whether a program makes a socket there, in the guard; `path` is a line of JavaScript, like one with process.env. */
+const bindsAt = (path: string, writable: string[] = []) =>
   runs(
-    `const s = require('node:net').createServer(); s.on('error', () => process.exit(3)); s.listen(${JSON.stringify(path)}, () => { s.close(); process.exit(0) })`,
+    `const s = require('node:net').createServer(); s.on('error', () => process.exit(3)); s.listen(${path}, () => { s.close(); process.exit(0) })`,
     true,
+    writable,
   )
+
+const binds = (path: string, writable: string[] = []) => bindsAt(JSON.stringify(path), writable)
 
 /** Whether a line of sh ends well in the guard, with `args` as $1 and on. */
 function sh(line: string, ...args: string[]): boolean {
@@ -128,9 +132,14 @@ test.runIf(darwin)(
     expect(sh('mkdir "$1"', join(short, 'cc-socks-502'))).toBe(false)
     expect(sh('rm "$1"', join(control, 's.sock'))).toBe(false)
     expect(readFileSync(join(second, 'key.lock'), 'utf8')).toBe('secret')
-    // Only those: the rest of the temporary folders stays open, like the hub of Vecdo or a dev server.
-    expect(await reaches(elsewhere, true)).toBe(true)
-    expect(await binds(join(short, 'free.sock'))).toBe(true)
+    // Also when they are in a folder of the task.
+    expect(await reaches(first, true, [short])).toBe(false)
+    expect(await binds(join(second, 'new.sock'), [short])).toBe(false)
+    // Only those: the files of the rest of the temporary folders stay open, and the sockets of the task's own folders,
+    // like a dev server of the task. Those of other apps there are out of reach anyway (L7).
+    expect(await reaches(elsewhere, true)).toBe(false)
+    expect(await reaches(elsewhere, true, [short])).toBe(true)
+    expect(await binds(join(short, 'free.sock'), [short])).toBe(true)
     expect(sh('echo x > "$1" && cat "$1"', join(short, 'free.txt'))).toBe(true)
   },
 )
@@ -140,7 +149,10 @@ test.runIf(darwin)('the temporary folder of the guard stays open, also when a pl
   keepOut(tmpdir(), dirname(tmpdir()))
   const folder = temporaryFolder()
   expect(sh('echo x > "$1" && cat "$1"', join(folder, 'note.txt'))).toBe(true)
-  expect(await binds(join(mkdtempSync('/tmp/vo-'), 's.sock'))).toBe(true)
+  // And the temporary folder of its own that the guard gives a task, in it, for its sockets (L7).
+  const task = mkdtempSync('/tmp/vo-')
+  onTestFinished(() => rmSync(task, { recursive: true, force: true }))
+  expect(await bindsAt(`require('node:path').join(process.env.TMPDIR, 's.sock')`, [task])).toBe(true)
 })
 
 test.runIf(darwin)(
