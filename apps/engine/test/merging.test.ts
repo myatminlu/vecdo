@@ -16,6 +16,8 @@ import { addAccount, collect, connect, memorySecrets, temporaryFolder, temporary
 
 const GH = join(import.meta.dirname, 'fakes', 'gh.mjs')
 const MERGE_ASK = 'PR #12 is open, and the checks pass.\n1. Merge PR #12 into main?'
+/** How long a test waits for the Decider at most: no test may take longer. */
+const THOUGHT_MS = 150_000
 /** What a reviewer found in the login. */
 const CHANGED = 'VERDICT: CHANGES\n- login.ts:1 lets everyone in'
 const BILLING =
@@ -160,14 +162,18 @@ async function setup({
   const say = (text: string) =>
     client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'm1', text })
   const runs = (): Promise<DeciderRun[]> => client.request('decider.list', { chatId: chat.id })
-  /** Waits until the newest run of the Decider is done, and gives it. */
+  /**
+   * Waits until the newest run of the Decider is done, and gives it. From the message of the user that is a turn with
+   * its commits, the checks, up to three reviews with their fixes and the run itself, each with processes of its own:
+   * on a computer where other checks run too, 20 s were not enough for it, so it waits as long as its test may take.
+   */
   const thought = async () => {
     await vi.waitFor(
       async () => {
         const [last] = await runs()
         expect(last?.status ?? 'thinking').not.toBe('thinking')
       },
-      { timeout: 20_000 },
+      { timeout: THOUGHT_MS },
     )
     return (await runs())[0] as DeciderRun
   }
@@ -297,7 +303,8 @@ for (const [name, reviews, again, mergesOther] of [
       const finished = events.flatMap(({ event }) => (event.type === 'review.finished' ? [event] : []))
       expect(finished.at(-1)).toMatchObject({ ok: true, merge: true })
     }
-  })
+    // Two or three turns of a worker and as many reviews, before the Decider and the merge: more than other tests.
+  }, 180_000)
 }
 
 test('without the switch the Decider is not told it may merge, and the engine merges nothing', async () => {

@@ -231,3 +231,21 @@ test('the panel is as wide as it was dragged, else 340 and wider for the browser
   expect(panelMost(600)).toBe(PANEL_LEAST)
   expect(panelMost(1100)).toBe(680)
 })
+
+test('the Network list says how often a task reached a host, how much went, and how often Vecdo refused it', async () => {
+  const { detailOf } = await import('../src/renderer/panel/NetworkTool.tsx')
+  const host = {
+    host: 'github.com',
+    port: 443,
+    firstAt: 0,
+    lastAt: 0,
+    sent: 0,
+    received: 0,
+    connections: 0,
+    refused: 0,
+  }
+  expect(detailOf({ ...host, connections: 1, sent: 400, received: 2_600 })).toBe('once, 3 KB')
+  expect(detailOf({ ...host, connections: 3, sent: 1_000_000, received: 500_000 })).toBe('3 times, 1.5 MB')
+  expect(detailOf({ ...host, refused: 2 })).toBe('refused 2 times')
+  expect(detailOf({ ...host, connections: 2, sent: 10, received: 20, refused: 1 })).toBe('2 times, 30 B · refused once')
+})

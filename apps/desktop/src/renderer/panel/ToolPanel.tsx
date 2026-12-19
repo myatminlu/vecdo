@@ -26,6 +26,7 @@ import { type ChangeGroup, ChangesTool } from './ChangesTool.tsx'
 import { FilePreview } from './FilePreview.tsx'
 import { FilesTool } from './FilesTool.tsx'
 import type { TaskFile, TaskFolder } from './files.ts'
+import { NetworkTool } from './NetworkTool.tsx'
 import { NewTabTool } from './NewTabTool.tsx'
 import { closePage, showPage, type TaskPages } from './pages.ts'
 import { TerminalTool } from './TerminalTool.tsx'
@@ -48,6 +49,7 @@ const ICONS: Record<Tool, string> = {
   terminal: iconTerminal,
   browser: iconBrowser,
   tasks: iconTasks,
+  network: iconBrowser,
   new: iconNewTab,
 }
 
@@ -201,7 +203,7 @@ export function ToolPanel({
   const nameOf = (tool: Tool) => {
     if (tool === 'changes') return changed === null ? 'Changes' : `Changes ${changed}`
     if (tool === 'tasks') return `Tasks ${tasks?.count ?? ''}`.trim()
-    return { files: 'Files', terminal: 'Terminal', browser: 'Browser', new: 'New tab' }[tool]
+    return { files: 'Files', terminal: 'Terminal', browser: 'Browser', network: 'Network', new: 'New tab' }[tool]
   }
   /** Whether an agent used the browser of this task while the user did not see it: its tab has a quiet dot. */
   const browsed = useBrowsed(state, workspaceId)
@@ -383,7 +385,9 @@ export function ToolPanel({
               name={nameOf(tool)}
               selected={!page && tool === shownTool}
               dot={tool === 'browser' && browsed ? 'The agent used the browser' : undefined}
-              shortcut={tool === 'new' || tool === 'tasks' ? undefined : shortcutLabel(tool, true)}
+              shortcut={
+                tool === 'new' || tool === 'tasks' || tool === 'network' ? undefined : shortcutLabel(tool, true)
+              }
               scrolls
               lit={menu === toolKey(tool)}
               onSelect={() => show(tool)}
@@ -560,7 +564,10 @@ export function ToolPanel({
           {shownTool === 'browser' && (
             <BrowserTool key={workspaceId} task={workspaceId} pages={state.browsed} unread={browsed} />
           )}
-          {shownTool === 'new' && <NewTabTool changed={changed} mac={mac} onChoose={show} />}
+          {shownTool === 'network' && <NetworkTool key={workspaceId} state={state} workspaceId={workspaceId} />}
+          {shownTool === 'new' && (
+            <NewTabTool changed={changed} mac={mac} network={bridge?.platform === 'win32'} onChoose={show} />
+          )}
         </div>
       )}
       {clash && (
