@@ -1,3 +1,5 @@
+// First of all: no signal opens a debugger in `vecdo`, which holds the key of the engine.
+import '@vecdo/engine/no-debugger-signal'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { basename, resolve } from 'node:path'

@@ -611,6 +611,11 @@ export const Decision = z.object({
    * older engines.
    */
   backup: z.object({ kept: z.boolean(), text: z.string() }).nullable().optional(),
+  /**
+   * A permission: what its answer brings about, in exact words, where the words of its category would be wrong, like
+   * the folder and the files that deleting a worktree loses. `null`: those of its category. Older engines do not say it.
+   */
+  consequence: z.string().nullable().default(null),
 })
 export type Decision = z.infer<typeof Decision>
 

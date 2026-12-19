@@ -330,6 +330,8 @@ class App {
       return [` ${isHighlighted ? strongBlue(`❯ ${text}`) : `  ${text}`}`, ...about, ...shown]
     })
     const title = new Text(strongAmber(decision.title), 1, 0).render(width)
+    // What the answer brings about, where the engine says it exactly, like what deleting a worktree loses.
+    const consequence = decision.consequence ? new Text(decision.consequence, 1, 0).render(width).slice(0, 4) : []
     // One answer for the whole line: the question is about the most severe of what it does, and names the others.
     const also = decision.also.length
       ? new Text(quiet(`Also in this command: ${decision.also.map(({ title }) => title).join(' · ')}`), 1, 0).render(
@@ -352,7 +354,10 @@ class App {
       ? new Text(decision.about ? quiet(decision.detail) : decision.detail, 1, 0).render(width).slice(0, 12)
       : []
     const several = decision.multiple ? [quiet('   Several are possible, like 1,3')] : []
-    return ['', ...waited.render(width), ...title, ...also, ...backup, ...about, ...detail, ...options, ...several]
+    return [
+      ...['', ...waited.render(width), ...title, ...consequence, ...also, ...backup],
+      ...[...about, ...detail, ...options, ...several],
+    ]
   }
 
   #footer(width: number): string[] {

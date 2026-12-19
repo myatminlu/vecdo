@@ -1000,7 +1000,15 @@ notOnWindowsYet(
     }
     await never(`git worktree remove --force ${path}`, /folder of a task/)
     await never(`git worktree remove --force ${other.path}`, /no worktree of this repository|folder of a task/)
-    await never('git worktree prune', /cannot tell from the command/)
+    // What is not committed inside a submodule is in no commit of the repository: with submodules nothing counts as kept.
+    const modules = join(temporaryFolder(), 'with-modules')
+    git(path, 'worktree', 'add', '--quiet', '-b', 'with-modules', modules)
+    writeFileSync(join(modules, '.gitmodules'), '')
+    await never(`git worktree remove --force ${modules}`, /submodules/)
+    expect(existsSync(modules)).toBe(true)
+    // prune only forgets worktrees whose folder is gone, and leaves every folder that is there: nothing is asked.
+    expect((await say('do git worktree prune')).asked).toEqual([])
+    expect(existsSync(worktree)).toBe(true)
     // Something is there when it is undone: nothing is written over.
     expect((await say(`do git worktree remove --force ${worktree}`)).asked).toEqual([])
     const [second] = await backups()
@@ -1028,7 +1036,7 @@ notOnWindowsYet(
     })
     expect(refused.asked).toHaveLength(1)
     expect(refused.asked[0]).toMatchObject({
-      ...{ category: 'history', title: 'Delete a worktree?' },
+      ...{ category: 'data', title: 'Delete a worktree?' },
       backup: { kept: true, text: expect.stringMatching(/Worktree hotfix: .* which may be yours, so it is asked\.$/) },
     })
     expect(existsSync(join(yours, 'half-done.txt'))).toBe(true)

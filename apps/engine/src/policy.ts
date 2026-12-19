@@ -27,7 +27,7 @@ import { readItself } from './own-files.ts'
 import { isInside as isWithin, realPath } from './platform.ts'
 import { holdsSecrets, secretWords } from './secret-paths.ts'
 import { ASSIGNMENT, type Call, callsIn, type Dialect, powerShellScript, programOf } from './shell.ts'
-import { clientEffect, clientEscapes } from './sql.ts'
+import { clientEffect, clientEscapes, DESTROYS_DATA } from './sql.ts'
 
 /** Why the user is asked before a command runs. */
 export interface Concern {
@@ -54,6 +54,16 @@ export interface Concern {
   notAlone?: true
   /** Why nothing of it is ever kept first, where the command itself says so, like a push over the main branch. */
   never?: string
+  /**
+   * What the answer brings about, in exact words, where those of its category would be wrong, like what deleting
+   * stashed changes or a worktree loses.
+   */
+  consequence?: string
+  /**
+   * `git worktree remove` of the worktree `target`, from `folder`, which Vecdo looks at before it asks
+   * (`worktree-removal.ts`): one that loses nothing is only told.
+   */
+  worktree?: { folder: string; target: string; force: boolean }
 }
 
 /**
@@ -442,7 +452,7 @@ export function concernsOf(
   depth = 0,
   computer: Outside = false,
   dialect: Dialect = 'sh',
-  doubt = false,
+  doubt: Doubt = false,
 ): Concern[] {
   if (judging !== null) return lineConcerns(command, workspace, folder, depth, computer, dialect, doubt)
   // The line of an agent: one longer than Vecdo reads, or one that it cannot read, or not in time, is asked, never let
@@ -488,7 +498,7 @@ function lineConcerns(
   depth: number,
   computer: Outside,
   dialect: Dialect,
-  doubt: boolean,
+  doubt: Doubt,
 ): Concern[] {
   // Deeper than Vecdo reads is asked, never let through, as the re-review of cc88d93 found.
   if (depth > MAX_DEPTH)
@@ -498,13 +508,15 @@ function lineConcerns(
   const folders = typeof workspace === 'string' ? [workspace] : workspace
   // Whether something in the line, or the line around it, may change where a database is: its variables, the .env files
   // of tools, a tunnel.
-  const doubtful = doubt || changesEnvIn(command) || calls.some((call) => changesEnv(call) || opensTunnel(call))
+  const doubtful =
+    doubt !== false || changesEnvIn(command) || calls.some((call) => changesEnv(call) || opensTunnel(call))
   const start: Place = {
     workspace: folders,
     folder: folder ?? folders[0] ?? '',
     computer,
     dialect,
     doubtful,
+    ...(doubt === 'elsewhere' ? { elsewhere: true } : {}),
     line: command,
   }
   const placed = placedIn(calls, start)
@@ -795,14 +807,15 @@ function databaseConcerns(command: string, placed: Placed[], depth: number): Con
     const effect = clientEffect(client, calls, index, at.folder)
     // Where a client that only reads goes does not matter, so it is not looked for, as the re-review of the freedom
     // fixes asked: finding out what listens on a port takes a moment.
-    const where: Where =
-      at.doubtful || escapes.switches
+    const where: Where = at.elsewhere
+      ? 'elsewhere'
+      : at.doubtful || escapes.switches
         ? 'unknown'
         : effect === 'read' && escapes.server.length === 0
           ? 'here'
           : clientWhere(client, place)
     for (const inner of [...escapes.commands, ...(where === 'here' ? escapes.server : [])]) {
-      concerns.push(...concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful))
+      concerns.push(...concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, 'sh', doubtOf(at)))
     }
     if (escapes.unreadable) concerns.push(data('Run a command through the database client?'))
     return [{ client, at, where, effect }]
@@ -836,6 +849,15 @@ function toldDeleting(what: string, command: string, at: Place): string {
   return `${what}, without asking: ${shown(command).replace(/[.;\s]+$/, '')}. ${again}`
 }
 
+/**
+ * Whether the line that a command runs is in doubt about where its databases are, see `Place.doubtful`, or knows them
+ * to be elsewhere, like what railway run runs with the variables of its service (`Place.elsewhere`).
+ */
+type Doubt = boolean | 'elsewhere'
+
+/** The doubt of a place, for what it runs in its turn. */
+const doubtOf = (at: Place): Doubt => (at.elsewhere ? 'elsewhere' : at.doubtful === true)
+
 interface Place {
   /** The folders of the task, its own first. */
   workspace: readonly string[]
@@ -853,6 +875,8 @@ interface Place {
   fed?: string[] | null
   /** Something in the line may change where a database is, like export, a .env file or a tunnel. */
   doubtful?: boolean
+  /** The variables of the line are of a service elsewhere, like those of railway run: its databases are elsewhere. */
+  elsewhere?: boolean
   /** The whole line, for rules that look at what goes with a call, like docker login after a password. */
   line?: string
   /** The folder is not known, after cd to a variable: relative names count by themselves. */
@@ -924,45 +948,125 @@ const RUNNERS = new Set([
   'poetry run',
 ])
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'ksh', 'mksh', 'ash', 'csh', 'tcsh'])
-/** Programs that run another one with variables of their own. */
+/** A config or environment of production, like prd of doppler run -c prd or prod-eu of infisical --env. */
+const PRODUCTION = /^(prd|prod|production|live)([-_.]|$)/i
+
 /**
- * The command that a program runs with variables from elsewhere, like prisma in dotenv -e .env.production -- prisma …,
- * or op run -- …: `null` when it runs none.
+ * Programs that run another one with variables from elsewhere, like prisma in dotenv -e .env.production -- prisma …:
+ * `verb`, the word before their command, like run of doppler run; `skip`, words of their own after it, like the
+ * profile of aws-vault exec; `values`, their options that take a value, like -f of env-cmd; `line`, those whose value
+ * is the command as one line, like --command of doppler run; `oneLine`, the option with which a shell runs the rest as
+ * one line, like --use-shell of env-cmd, or `true` when it always does, like cross-env-shell; `elsewhere`, whether their
+ * variables are of a service elsewhere, like those of railway run or of doppler run -c prd, by their options.
  */
-function runnerCommand(program: string, args: string[]): string[] | null {
-  const after = (from: number) => {
-    const end = args.indexOf('--')
-    if (end >= 0) return args.slice(end + 1)
-    const rest = args.slice(from)
-    const first = rest.findIndex((arg) => !arg.startsWith('-'))
-    return first === -1 ? [] : rest.slice(first)
+const ENV_RUNNERS: Record<
+  string,
+  {
+    verb?: string
+    skip?: number
+    values?: string[]
+    line?: string[]
+    oneLine?: string | true
+    elsewhere?: (options: string[]) => boolean
   }
-  // env-cmd with the values of its options, like -f .env.production, and --use-shell, with which a shell runs the rest,
-  // as hyderabad's rows of #176 found pnpm env-cmd -f .env.production prisma migrate reset --force free.
-  if (program === 'env-cmd') {
-    let i = 0
-    let shell = false
-    for (; i < args.length && (args[i] ?? '').startsWith('-'); i++) {
+> = {
+  dotenv: { values: ['-e', '-v', '-c', '-p'] },
+  'dotenv-cli': { values: ['-e', '-v', '-c', '-p'] },
+  'env-cmd': { values: ['-f', '--file', '-e', '--environments', '-r', '--rc-file'], oneLine: '--use-shell' },
+  'cross-env': {},
+  'cross-env-shell': { oneLine: true },
+  'with-env': {},
+  envchain: {},
+  op: { verb: 'run', values: ['--env-file', '--account', '--cache', '--config', '--encoding', '--session'] },
+  doppler: {
+    verb: 'run',
+    values: [
+      ...['-c', '--config', '-p', '--project', '--token', '--scope', '--name-transformer', '--fallback', '--mount'],
+      ...['--mount-format', '--mount-template', '--mount-max-reads'],
+    ],
+    line: ['--command'],
+    elsewhere: (options) =>
+      options.some((option, at) => /^(-c|--config)$/.test(option) && PRODUCTION.test(options[at + 1] ?? '')),
+  },
+  infisical: {
+    verb: 'run',
+    values: ['--env', '--projectId', '--path', '--token', '--domain', '--tags', '--project-config-dir', '--log-level'],
+    line: ['--command'],
+    elsewhere: (options) => options.some((option, at) => option === '--env' && PRODUCTION.test(options[at + 1] ?? '')),
+  },
+  dotenvx: {
+    verb: 'run',
+    values: [
+      '-f',
+      '--env-file',
+      '-e',
+      '--env',
+      '-fk',
+      '--env-keys-file',
+      '--convention',
+      '--ignore',
+      '-l',
+      '--log-level',
+    ],
+  },
+  railway: {
+    verb: 'run',
+    values: ['-s', '--service', '-e', '--environment', '-p', '--project'],
+    elsewhere: () => true,
+  },
+  heroku: {
+    verb: 'run',
+    values: ['-a', '--app', '-r', '--remote', '-s', '--size', '-e', '--env', '--type'],
+    elsewhere: () => true,
+  },
+  'aws-vault': { verb: 'exec', skip: 1, values: ['-d', '--duration', '--region', '-t', '--mfa-token', '--prompt'] },
+  direnv: { verb: 'exec', skip: 1 },
+  chamber: { verb: 'exec', skip: 1 },
+}
+
+/**
+ * The commands that a program runs with variables from elsewhere, like prisma in dotenv -e .env.production -- prisma …,
+ * or op run -- …, and whether those variables are of a service elsewhere: `null` when it runs none. heroku pg:psql
+ * runs psql on the database of Heroku.
+ */
+function runnerCommand(program: string, args: string[]): { commands: string[][]; elsewhere: boolean } | null {
+  if (program === 'heroku' && args[0] === 'pg:psql') {
+    const at = args.findIndex((arg) => /^(-c|--command)(=|$)/.test(arg))
+    const statements = at < 0 ? undefined : (args[at]?.split(/=(.*)/s)[1] ?? args[at + 1])
+    return statements ? { commands: [['psql', '-c', statements]], elsewhere: true } : null
+  }
+  const runner = ENV_RUNNERS[program]
+  if (!runner || (runner.verb !== undefined && args[0] !== runner.verb)) return null
+  const first = runner.verb === undefined ? 0 : 1
+  const options: string[] = []
+  // With a shell, the rest is one line, like env-cmd --use-shell or cross-env-shell, as brussels found (#257).
+  const shelled = () => runner.oneLine === true || options.some((option) => option === runner.oneLine)
+  const ran = (words: string[]) => (words.length > 0 && shelled() ? ['sh', '-c', words.join(' ')] : words)
+  const read = (): string[] => {
+    let skip = runner.skip ?? 0
+    for (let i = first; i < args.length; i++) {
       const arg = args[i] ?? ''
-      if (arg === '--') {
-        i++
-        break
-      }
-      if (arg === '--use-shell') shell = true
-      if (/^(-f|--file|-r|--rc-file|-e|--environments)$/.test(arg)) i++
+      if (arg === '--') return ran(args.slice(i + 1))
+      if (arg.startsWith('-') && arg !== '-') {
+        const [name = '', inline] = arg.split(/=(.*)/s)
+        const takes = runner.values?.includes(name) || runner.line?.includes(name)
+        const value = inline ?? (takes ? args[++i] : undefined) ?? ''
+        options.push(name, value)
+        if (runner.line?.includes(name) && value) return ['sh', '-c', value]
+      } else if (skip > 0) skip--
+      else return ran(args.slice(i))
     }
-    const rest = args.slice(i)
-    return shell && rest.length > 0 ? ['sh', '-c', rest.join(' ')] : rest
+    return []
   }
-  // cross-env-shell runs the words after the variables with a shell.
-  if (program === 'cross-env-shell') {
-    const first = args.findIndex((arg) => !ASSIGNMENT.test(arg))
-    return first < 0 ? [] : ['sh', '-c', args.slice(first).join(' ')]
-  }
-  if (['dotenv', 'with-env', 'envchain'].includes(program)) return after(0)
-  if (['op', 'doppler', 'infisical', 'dotenvx'].includes(program)) return args[0] === 'run' ? after(1) : null
-  if (['aws-vault', 'direnv', 'chamber'].includes(program)) return args[0] === 'exec' ? after(2) : null
-  return null
+  // And what comes after --, as the runner itself takes it, also when an option or a word of its own that Vecdo does not
+  // know ended the reading before, like aws-vault exec -d 8h prod -- … or chamber exec app shared -- …, as the review of
+  // #252 found.
+  const dashes = args.indexOf('--', first)
+  const own = dashes < 0 ? [] : args.slice(first, dashes)
+  const commands = [read(), dashes < 0 ? [] : ran(args.slice(dashes + 1))].filter(
+    (words, n, all) => words.length > 0 && (n === 0 || words.join('\0') !== all[0]?.join('\0')),
+  )
+  return { commands, elsewhere: runner.elsewhere?.(options) === true || runner.elsewhere?.(own) === true }
 }
 
 /**
@@ -1034,7 +1138,7 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
     const hidden =
       dialect === 'sh'
         ? hiddenLines(call, at).flatMap((line) =>
-            concernsOf(line, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful),
+            concernsOf(line, at.workspace, at.folder, depth + 1, at.computer, 'sh', doubtOf(at)),
           )
         : []
     const own = concernsOfCallItself(call, at, depth, dialect)
@@ -1133,7 +1237,7 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
   const ran = runs(words)
   // What a wrapper runs itself, like env -S 'git push --force'.
   if (ran.inner !== null)
-    return concernsOf(ran.inner, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful)
+    return concernsOf(ran.inner, at.workspace, at.folder, depth + 1, at.computer, 'sh', doubtOf(at))
   const { path, args } = ran
   const program = nameOfProgram(path, dialect)
   // What a shell, PowerShell or cmd runs, from its words, a file or its input, as the re-review of cc88d93 asked: judged
@@ -1143,7 +1247,7 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
     inner === null || unknownScript(inner, language, file)
       ? [{ ...data(UNREADABLE), rule: wordsShown(words) }]
       : inner.trim()
-        ? concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, language, at.doubtful)
+        ? concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, language, doubtOf(at))
         : []
 
   // What goes into a function of the line, like f() { sh; }; echo '…' | f: each of its calls may run it, as the re-review
@@ -1239,9 +1343,22 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
   // counts, and where its database is cannot be known.
   const inner = runnerCommand(program, args)
   if (inner) {
-    return inner.length > 0
-      ? concernsOf(wordsShown(inner), at.workspace, at.folder, depth + 1, at.computer, 'sh', true)
-      : []
+    // And what the runner does itself, like heroku run, which runs on a server of Heroku.
+    const found = RULES[program]?.(args, at) ?? null
+    const own = (found === null ? [] : Array.isArray(found) ? found : [found]).map((concern) => ({
+      ...concern,
+      rule: concern.rule ?? [program, ...args].join(' '),
+    }))
+    const doubt = inner.elsewhere ? 'elsewhere' : true
+    // Each concern once, which both ways to read the words may find.
+    const seen = new Set<string>()
+    const ran = inner.commands
+      .flatMap((words) => concernsOf(wordsShown(words), at.workspace, at.folder, depth + 1, at.computer, 'sh', doubt))
+      .filter((concern) => {
+        const key = `${concern.category}\0${concern.title}\0${concern.told ?? ''}`
+        return !seen.has(key) && seen.add(key) !== undefined
+      })
+    return [...own, ...ran]
   }
   // A script of the task, named with its folder, like ./deploy.sh, or one without .sh that sh runs, also one that the
   // line writes, like ./x after curl -o x …, as the re-review of ead0d89 found.
@@ -1260,7 +1377,7 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
             const seen = new Set<string>()
             return (tasks.exec ?? [])
               .flatMap((line) =>
-                concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || at.doubtful),
+                concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || doubtOf(at)),
               )
               .filter((concern) => {
                 const key = `${concern.category}\0${concern.title}\0${concern.told ?? ''}`
@@ -1270,7 +1387,7 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
         : tasksIn(at.folder, tasks.names, tasks.filters).flatMap(({ folder, line, doubt }) =>
             line === null
               ? [{ ...data(UNREADABLE), rule: wordsShown(words) }]
-              : concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || at.doubtful),
+              : concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || doubtOf(at)),
           )
 
   // What options of the program run, like tar -I 'sh -c …' or rsync -e …, what find runs for each file that it finds,
@@ -1296,7 +1413,7 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
     passed = {}
     try {
       for (const { line, dialect: language, folder } of jobs.lines)
-        ofCommands.push(...concernsOf(line, at.workspace, folder, depth + 1, later, language, at.doubtful))
+        ofCommands.push(...concernsOf(line, at.workspace, folder, depth + 1, later, language, doubtOf(at)))
     } finally {
       passed = around
     }
@@ -1377,7 +1494,7 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
         const set = Object.entries(here.env).map(([name, value]) => `${name}=${value}`)
         const prefix = [...set, program, ...args.slice(0, start)]
         const line = calls.map((call) => wordsShown([...prefix, ...call.words])).join(' ; ')
-        const each = concernsOf(line, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful)
+        const each = concernsOf(line, at.workspace, at.folder, depth + 1, at.computer, 'sh', doubtOf(at))
         return [...theirs, ...each.filter(ofThisDisk), ...own]
       }
       const inside = concernsOf(
@@ -1531,7 +1648,7 @@ function concernsOfPackageItself(program: string, args: string[], at: Place, dep
   const run = packageRun(program, args, at)
   const { place, words, name, extra, ran, unread } = run
   const judge = (line: string) =>
-    concernsOf(line, place.workspace, place.folder, depth + 1, place.computer, 'sh', place.doubtful === true)
+    concernsOf(line, place.workspace, place.folder, depth + 1, place.computer, 'sh', doubtOf(place))
   // The scripts that it runs before and after, like pretest of npm test or prepare of npm install, as the review of
   // c8796fd found npm t and npm rum free with a script that pushes (B5); each concern once.
   const { script, others } = scriptsRun(program, run)
@@ -1612,7 +1729,9 @@ function sameConcern(one: Concern, other: Concern): boolean {
     one.title === other.title &&
     one.rule === other.rule &&
     one.own === other.own &&
-    one.told === other.told
+    one.told === other.told &&
+    one.worktree?.target === other.worktree?.target &&
+    one.worktree?.folder === other.worktree?.folder
   )
 }
 
@@ -7455,9 +7574,28 @@ const git: Rule = (all, start) => {
         ? history('Delete the git history that is needed to undo?')
         : null
     case 'stash':
-      return has('drop', 'clear') ? kept(history('Delete stashed changes?'), stashGone(rest, at)) : null
-    case 'worktree':
-      return has('remove', 'prune') ? kept(history('Delete a worktree?'), worktreeGone(rest, at)) : null
+      return has('drop', 'clear')
+        ? kept(
+            {
+              ...history('Delete stashed changes?'),
+              consequence: 'The changes in the stash are deleted. Only git itself can find them again, for a while.',
+            },
+            stashGone(rest, at),
+          )
+        : null
+    case 'worktree': {
+      // prune only forgets worktrees whose folder is gone, and leaves every folder that is there: no data, as the owner
+      // decided on 2026-12-10. A worktree that remove deletes is looked at before the question (`worktree-removal.ts`),
+      // and one that would lose something is kept first, where its words say exactly which one (`Backups.keep`).
+      const [verb, ...words] = rest
+      if (verb !== 'remove') return null
+      const force = words.some((word) => /^(-f+|--force)$/.test(word))
+      const target = words.find((word) => !word.startsWith('-')) ?? ''
+      return kept(
+        { ...data('Delete a worktree?'), worktree: { folder: at.folder, target, force } },
+        worktreeGone(rest, at),
+      )
+    }
   }
   return null
 }
@@ -8048,11 +8186,18 @@ function composeFile(text: string): {
  * changes that are asked also where Vecdo cannot tell, like prisma migrate deploy, which is how production is changed.
  */
 const databaseTool =
-  (tool: string, deletes: RegExp, changes: RegExp | null = null, asks: RegExp | null = null): Rule =>
+  (
+    tool: string,
+    deletes: RegExp,
+    changes: RegExp | null = null,
+    asks: RegExp | null = null,
+    /** The statements that it runs, like those of a file of prisma db execute, when they are not in its words. */
+    statements: ((args: string[], at: Place) => string) | null = null,
+  ): Rule =>
   (args, at) => {
     if (args.includes('--dry-run') || args.includes('--help')) return null
     const line = args.join(' ')
-    const drops = deletes.test(line)
+    const drops = deletes.test(line) || DESTROYS_DATA.test(statements?.(args, at) ?? '')
     if (!drops && !changes?.test(line) && !asks?.test(line)) return null
     // Rake and rails take NAME=value after the task as variables too, like RAILS_ENV=staging.
     const assigned = Object.fromEntries(
@@ -8063,7 +8208,7 @@ const databaseTool =
     )
     const found = () =>
       toolWhere(tool, args, { ...(at.env ?? {}), ...assigned }, { folder: at.folder, task: at.workspace })
-    const where: Where = at.doubtful ? 'unknown' : found()
+    const where: Where = at.elsewhere ? 'elsewhere' : at.doubtful ? 'unknown' : found()
     if (drops) {
       if (where !== 'here' || at.computer === true) return sql
       return { ...sql, told: toldDeleting('Deletes data of a database on this computer', `${tool} ${line}`, at) }
@@ -8357,7 +8502,60 @@ const copy: Rule = (args) => {
 const sql = data('Delete database data?')
 const site = deploy('Deploy?')
 const FLY = unless(site, 'status', 'logs', 'apps', 'list', 'info', 'proxy')
-const RULES_HEROKU = when([/^(container:release|pg:reset|apps:destroy|releases:rollback|run)\b/, site])
+/**
+ * Heroku: deploying, and deleting or overwriting the data of its databases, which is both, so that a standing yes to
+ * deploying never lets the data go; what comes into pg:psql, which Vecdo cannot read there, deletes too.
+ */
+const RULES_HEROKU: Rule = (args, at) => {
+  const line = args.join(' ')
+  if (/^pg:(reset|push|copy|backups:(restore|delete|destroy))\b/.test(line)) return [site, sql]
+  if (/^pg:psql\b/.test(line) && (at.piped === true || at.stdin === true)) return [site, sql]
+  return when([/^(container:release|apps:destroy|releases:rollback|run)\b/, site])(args, at)
+}
+
+/**
+ * The options in front of the command of a tool that take a value, like -n production of helm -n production delete
+ * api: the command counts after them. Those of one word, like -chdir=infra of terraform, need no entry.
+ */
+const LEADING_VALUES: Record<string, string[]> = {
+  helm: [
+    '-n',
+    '--namespace',
+    '--kube-context',
+    '--kubeconfig',
+    '--kube-apiserver',
+    '--kube-as-user',
+    '--kube-as-group',
+  ],
+  pulumi: ['-C', '--cwd', '-s', '--stack', '--color', '--logfile', '-v', '--verbose', '--tracing'],
+  terragrunt: ['--terragrunt-working-dir', '--working-dir', '--terragrunt-config', '--config'],
+}
+/** A rule of a tool, judged after the options in front of its command, see `LEADING_VALUES`. */
+const afterLeading =
+  (program: string, rule: Rule): Rule =>
+  (args, at) => {
+    const values = LEADING_VALUES[program] ?? []
+    let i = 0
+    while (i < args.length && /^-/.test(args[i] ?? '') && args[i] !== '--') i += values.includes(args[i] ?? '') ? 2 : 1
+    return rule(args.slice(i), at)
+  }
+const SERVERS = /^(apply|destroy|import|state (rm|push))\b/
+
+/** What deletes the data of rails and rake: also truncating every table, rolling back, and planting the seed again. */
+const RAILS_DELETES =
+  /^db:(drop|reset|setup|migrate:(reset|down|redo)|rollback|schema:load|truncate_all|purge|seed:replant)\b|^db:migrate\b.*\bVERSION=0\b|^runner\b.*\b(delete_all|destroy_all|delete_by|destroy_by|drop_table|truncate)\b/
+/** manage.py of Django: flush and reset_db delete the data of its database. */
+const django = databaseTool('django', /^(flush|reset_db)\b/, /^migrate\b/)
+const djangoOf: Rule = (args, at) => (basename(args[0] ?? '') === 'manage.py' ? django(args.slice(1), at) : null)
+/** What prisma db execute runs, from its file or from what comes in with --stdin. */
+const prismaStatements = (args: string[], at: Place): string => {
+  if (args[0] !== 'db' || args[1] !== 'execute') return ''
+  const at0 = args.findIndex((arg) => /^--file(=|$)/.test(arg))
+  const file = at0 < 0 ? undefined : (args[at0]?.split(/=(.*)/s)[1] ?? args[at0 + 1])
+  // What comes in is in the line around it, also through npx, which reads its program as a line of its own.
+  const around = args.includes('--stdin') ? [at.line ?? '', ...(judging?.lines ?? [])].join('\n') : ''
+  return `${file ? (read(file, at.folder) ?? '') : ''}\n${around}`
+}
 
 /** The options of command line tools of clouds that take a value, which can stand before their command. */
 const CLOUD_VALUES = new Set([
@@ -8479,9 +8677,14 @@ const RULES: Record<string, Rule> = {
   sls: when([/^(deploy|remove)\b/, site]),
   sst: when([/^(deploy|remove)\b/, site]),
   cdk: when([/^(deploy|destroy)\b/, site]),
-  terraform: when([/^(apply|destroy|import|state (rm|push))\b/, deploy('Change the servers?')]),
-  tofu: when([/^(apply|destroy|import|state (rm|push))\b/, deploy('Change the servers?')]),
-  pulumi: when([/^(up|update|destroy)\b/, deploy('Change the servers?')]),
+  // Also after their options in front, like terraform -chdir=infra/prod apply or pulumi -C infra --stack prod up.
+  terraform: afterLeading('terraform', when([SERVERS, deploy('Change the servers?')])),
+  tofu: afterLeading('tofu', when([SERVERS, deploy('Change the servers?')])),
+  terragrunt: afterLeading(
+    'terragrunt',
+    when([/^((run-all|run --all|run -a) )?(apply|destroy|import|state (rm|push))\b/, deploy('Change the servers?')]),
+  ),
+  pulumi: afterLeading('pulumi', when([/^(up|update|destroy|down|dn)\b/, deploy('Change the servers?')])),
   'ansible-playbook': () => deploy('Change the servers?'),
   kubectl: (args, at) => {
     const words = kubectlWords(args)
@@ -8515,9 +8718,12 @@ const RULES: Record<string, Rule> = {
       ? deploy('Change the cluster?')
       : null
   },
-  helm: when(
-    [/^(install|upgrade|uninstall|rollback)\b/, deploy('Change the cluster?')],
-    [/^push\b/, publish('Publish a chart?')],
+  helm: afterLeading(
+    'helm',
+    when(
+      [/^(install|upgrade|uninstall|un|delete|del|rollback)\b/, deploy('Change the cluster?')],
+      [/^push\b/, publish('Publish a chart?')],
+    ),
   ),
   ssh: otherComputer,
   diskutil: when([
@@ -8545,13 +8751,20 @@ const RULES: Record<string, Rule> = {
     /^migrate reset\b|--accept-data-loss\b|--force-reset\b/,
     /^(db (push|execute)|migrate dev)\b/,
     /^migrate deploy\b/,
+    prismaStatements,
   ),
   'drizzle-kit': databaseTool('drizzle-kit', /^(drop|push\b.* --force)\b/, /^(push|migrate)\b/),
-  sequelize: databaseTool('sequelize', /^db:(drop|migrate:undo:all)\b/, /^db:(migrate|seed)/),
+  sequelize: databaseTool('sequelize', /^db:(drop|migrate:undo|seed:undo)\b/, /^db:(migrate|seed)/),
+  'sequelize-cli': databaseTool('sequelize', /^db:(drop|migrate:undo|seed:undo)\b/, /^db:(migrate|seed)/),
   knex: databaseTool('knex', /^migrate:rollback\b/, /^(migrate:(latest|up)|seed:run)\b/),
-  rails: databaseTool('rails', /^db:(drop|reset|migrate:reset|schema:load)\b/, /^db:(migrate|seed)\b/),
-  rake: databaseTool('rake', /^db:(drop|reset|migrate:reset|schema:load)\b/, /^db:(migrate|seed)\b/),
-  artisan: databaseTool('artisan', /^(migrate:(fresh|reset|refresh)|db:wipe)\b/, /^(migrate|db:seed)\b/),
+  rails: databaseTool('rails', RAILS_DELETES, /^db:(migrate|seed)\b/),
+  rake: databaseTool('rake', RAILS_DELETES, /^db:(migrate|seed)\b/),
+  artisan: databaseTool('artisan', /^(migrate:(fresh|reset|refresh|rollback)|db:wipe)\b/, /^(migrate|db:seed)\b/),
+  // Laravel Sail runs artisan in its container.
+  sail: (args, at) => (args[0] === 'artisan' ? (RULES.artisan?.(args.slice(1), at) ?? null) : null),
+  python: djangoOf,
+  python3: djangoOf,
+  'manage.py': django,
   aws: (args, at) => {
     // A password of the registry that goes straight into docker login is how images are pulled, not shown.
     // Only when the password goes through a pipe straight into a login that reads it, as the re-review of the freedom

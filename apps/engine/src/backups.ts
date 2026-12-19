@@ -961,6 +961,11 @@ export class Backups {
     if (keeping.taskFolders().some((folder) => realOf(folder) === path)) {
       throw new NotKept('it is the folder of a task, and that is always asked')
     }
+    // What is not committed inside a submodule is in no commit of this repository, and the copy of the files leaves the
+    // submodules out (`addAll`): with them, nothing counts as kept.
+    if (lstatSync(join(path, '.gitmodules'), { throwIfNoEntry: false })) {
+      throw new NotKept('it has submodules, and what is not committed in them cannot be kept')
+    }
     // Only a worktree that the task surely made itself goes without a question: one in its own folder, or in a
     // temporary one. Any other may be one that the user made, with work of theirs in it.
     const own = isInside(realOf(repository.path) ?? repository.path, path) || isTemporary(path)

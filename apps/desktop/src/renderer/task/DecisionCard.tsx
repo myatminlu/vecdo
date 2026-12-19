@@ -135,9 +135,12 @@ export function DecisionCard({
   // What the agent says the command does comes first; the command opens under it. A sign-in says what it is for.
   const about = permission || look === 'signIn' ? decision.about : null
   const [open, setOpen] = useState(about === null)
-  // What Vecdo keeps first, Undo puts back: then the card does not say that it cannot.
+  // What Vecdo keeps first, Undo puts back: then the card does not say that it cannot. The exact words of the engine
+  // stay, where those of the category would be wrong, like what deleting a worktree takes away.
   const keptFirst = decision.backup?.kept === true
-  const consequence = permission && !keptFirst ? CONSEQUENCES[decision.category] : undefined
+  const consequence = permission
+    ? (decision.consequence ?? (keptFirst ? undefined : CONSEQUENCES[decision.category]))
+    : undefined
   const note =
     look === 'question'
       ? decision.options.length > 0

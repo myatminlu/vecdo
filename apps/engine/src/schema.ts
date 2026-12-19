@@ -314,6 +314,8 @@ export const decisions = sqliteTable(
     also: text({ mode: 'json' }).$type<Decision['also']>().notNull().default([]),
     /** Whether Vecdo keeps what the command takes away first, with what or why not, in words. */
     backup: text({ mode: 'json' }).$type<Decision['backup']>(),
+    /** What its answer brings about, in exact words, where those of its category would be wrong. */
+    consequence: text(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )

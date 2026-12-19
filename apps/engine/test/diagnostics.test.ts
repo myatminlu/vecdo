@@ -1040,7 +1040,7 @@ const answered = (
 ): Decision => ({
   ...{ id: randomUUID(), chatId: randomUUID(), turnId: randomUUID(), accountId: randomUUID() },
   ...{ category, title, detail, about: null, multiple: false, status: 'answered', answer, createdAt: 1, answeredAt: 2 },
-  ...{ byVecdo: false, byDecider: false, deciding: false, trash: null, also: [] },
+  ...{ byVecdo: false, byDecider: false, deciding: false, trash: null, also: [], consequence: null },
   options: options.map((label) => ({ label, description: null })),
 })
 
