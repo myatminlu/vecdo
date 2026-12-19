@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { type AddressInfo, createServer } from 'node:net'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { onTestFinished, test } from 'vitest'
@@ -16,7 +17,6 @@ import { temporaryFolder } from './helpers.ts'
 findPrograms()
 const helper = windowsHelper()
 const guarded = helper !== null && (await windowsHasGuard(helper))
-const OPENED = /Debugger listening on (ws:\/\/\S+)/
 
 function run(command: string[]): Promise<{ code: number | null; said: string }> {
   const [file = '', ...args] = command
@@ -41,30 +41,51 @@ function run(command: string[]): Promise<{ code: number | null; said: string }> 
   })
 }
 
-/** A process outside the guard that says its number and waits. */
-async function outside(command: string[]) {
-  const [file = '', ...args] = command
-  const child = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+/** A port that nobody listens on now. */
+async function freePort(): Promise<number> {
+  const server = createServer()
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as AddressInfo
+  await new Promise((resolve) => server.close(resolve))
+  return port
+}
+
+/**
+ * A process outside the guard that waits, with its debugger, once opened, on `port`. Ready when it wrote its file:
+ * Electron on Windows writes nothing to a pipe of stdout.
+ */
+async function outside(command: (port: number) => string[]) {
+  const port = await freePort()
+  const ready = join(temporaryFolder(), 'ready')
+  const [file = '', ...args] = command(port)
+  const child = spawn(file, args, {
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, PROBE_READY: ready, ELECTRON_ENABLE_LOGGING: '1' },
+  })
   onTestFinished(() => void child.kill())
-  let said = ''
   let errors = ''
   child.stdout.on('data', (chunk: Buffer) => {
-    said += chunk.toString('utf8')
+    errors += chunk.toString('utf8')
   })
   child.stderr.on('data', (chunk: Buffer) => {
     errors += chunk.toString('utf8')
   })
   const start = Date.now()
-  while (!said.includes('\n')) {
+  while (!existsSync(ready)) {
     if (child.exitCode !== null) throw new Error(`It ended with ${child.exitCode}: ${errors}`)
-    if (Date.now() - start > 90_000) throw new Error(`It said no number: ${said} ${errors}`)
+    if (Date.now() - start > 90_000) throw new Error(`It got not ready: ${errors}`)
     await sleep(50)
   }
-  return {
-    pid: Number(said.trim().split('\n').at(-1)),
-    opened: () => OPENED.exec(errors)?.[1] ?? null,
-    errors: () => errors,
+  const opened = async () => {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(3_000) })
+      return `${response.status} ${(await response.text()).replace(/\s+/g, ' ').slice(0, 160)}`
+    } catch {
+      return null
+    }
   }
+  return { pid: child.pid as number, wrote: readFileSync(ready, 'utf8'), port, opened, errors: () => errors }
 }
 
 const ask = (pid: number) => [
@@ -73,7 +94,7 @@ const ask = (pid: number) => [
   `try { process._debugProcess(${pid}); console.log('ASKED') } catch (e) { console.log('THREW', e.code, e.message) }`,
 ]
 
-async function measure(name: string, command: string[]): Promise<void> {
+async function measure(name: string, command: (port: number) => string[]): Promise<void> {
   const folder = temporaryFolder()
   const guard = windowsGuard(helper as string, join(folder, 'policies'))
   const target = await outside(command)
@@ -81,10 +102,10 @@ async function measure(name: string, command: string[]): Promise<void> {
   // From inside the guard first, on a process that nobody asked yet.
   const fromGuard = await inGuard(ask(target.pid))
   await sleep(4_000)
-  const openedFromGuard = target.opened()
+  const openedFromGuard = await target.opened()
   let reached: { code: number | null; said: string } | null = null
   if (openedFromGuard) {
-    const port = new URL(openedFromGuard).port
+    const port = target.port
     reached = await inGuard([
       process.execPath,
       '-e',
@@ -94,24 +115,24 @@ async function measure(name: string, command: string[]): Promise<void> {
   // The teeth: the same from outside the guard.
   const fromOutside = openedFromGuard ? null : await run(ask(target.pid))
   if (!openedFromGuard) await sleep(4_000)
-  const openedFromOutside = openedFromGuard ? 'already open' : target.opened()
+  const openedFromOutside = openedFromGuard ? 'already open' : await target.opened()
   console.log(
     `PROBE ${name}: ${JSON.stringify(
-      { pid: target.pid, fromGuard, openedFromGuard, reached, fromOutside, openedFromOutside },
+      { pid: target.pid, wrote: target.wrote, port: target.port, fromGuard, openedFromGuard, reached, fromOutside, openedFromOutside },
       null,
       1,
     )}\nPROBE ${name} stderr: ${target.errors().slice(0, 800)}`,
   )
 }
 
-const WAIT = "console.log(process.pid); setInterval(() => {}, 1000)"
+const WAIT = "require('node:fs').writeFileSync(process.env.PROBE_READY, String(process.pid)); setInterval(() => {}, 1000)"
 
 test.runIf(guarded)('probe: a plain node outside the guard, like vecdo', async () => {
-  await measure('node', [process.execPath, '--inspect-port=0', '-e', WAIT])
+  await measure('node', (port) => [process.execPath, `--inspect-port=${port}`, '-e', WAIT])
 })
 
 test.runIf(guarded)('probe: a node with the flag of the engine', async () => {
-  await measure('engine', [process.execPath, NO_DEBUGGER, '--inspect-port=0', '-e', WAIT])
+  await measure('engine', (port) => [process.execPath, NO_DEBUGGER, `--inspect-port=${port}`, '-e', WAIT])
 })
 
 test.runIf(guarded)('probe: Electron, like the app', async () => {
@@ -126,7 +147,7 @@ test.runIf(guarded)('probe: Electron, like the app', async () => {
   const main = join(folder, 'main.js')
   writeFileSync(
     main,
-    "const { app } = require('electron')\nconsole.log(process.pid)\napp.on('window-all-closed', () => {})\nsetInterval(() => {}, 1000)\n",
+    "const { app } = require('electron')\nrequire('node:fs').writeFileSync(process.env.PROBE_READY, String(process.pid))\napp.on('window-all-closed', () => {})\nsetInterval(() => {}, 1000)\n",
   )
-  await measure('electron', [electron, '--inspect-port=0', '--disable-gpu', main])
+  await measure('electron', (port) => [electron, `--inspect-port=${port}`, '--disable-gpu', main])
 })
