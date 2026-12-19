@@ -399,6 +399,7 @@ test('agents do not see variables that would change the account, only the key fo
   expect(names.sort()).toEqual(
     [
       'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
+      'CLAUDE_CODE_SUBAGENT_MODEL',
       'CLAUDE_CODE_TMPDIR',
       'CLAUDE_CONFIG_DIR',
       ...windows,
@@ -700,6 +701,16 @@ test('claude: no task signs in itself inside the data guard, which keeps the key
   // A CLI that tried anyway, which makes macOS show "Keychain Not Found": the chat says what it was, in plain words.
   await say(id, 'keychain')
   expect(events.map(({ event }) => event)).toContainEqual({ type: 'notice', text: KEYCHAIN_CLOSED })
+})
+
+test('codex: the agents that it starts work like its chat, also when the login names another model for them', async () => {
+  const { account, folder, say } = await setup()
+  const id = await account('codex', 'one')
+  // By itself Codex gives them the model and effort of the chat, so nothing has to be said.
+  expect((await say(id, 'agents')).text).toBe('')
+  const own = '[agents]\ndefault_subagent_model = "small"\ndefault_subagent_reasoning_effort = "low"\n'
+  writeFileSync(join(folder, 'codex-one/config.toml'), own)
+  expect((await say(id, 'agents')).text).toBe('agents.default_subagent_model="any"')
 })
 
 test('claude: a task signs in to Figma from the chat, and Claude connects again while the agent works', async () => {

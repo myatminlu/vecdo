@@ -208,7 +208,9 @@ export class ClaudeAdapter implements AgentAdapter {
         ),
         {
           cwd: input.cwd,
-          env: { ...env(input.account), CLAUDE_CODE_TMPDIR: scratch, ...hub },
+          // The agents that this one starts work with the model of the chat, unless it or their own file names another.
+          // The built-in Explore keeps the model that Claude Code gives it, which this setting does not reach.
+          env: { ...env(input.account), CLAUDE_CODE_TMPDIR: scratch, CLAUDE_CODE_SUBAGENT_MODEL: input.model, ...hub },
         },
       )
       // A conversation also counts what it has cost before, so the cost of this run starts from there.

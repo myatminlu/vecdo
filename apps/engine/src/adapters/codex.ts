@@ -98,6 +98,7 @@ export class CodexAdapter implements AgentAdapter {
       const settings = [
         ...withoutOwnServers(input.account, input.direct),
         ...withoutOwnSkills(input.account, input.skills.off),
+        ...agentsLikeTheChat(input),
         ...(input.hub ? [hubSetting(input.hub.url)] : []),
         ...input.direct.map(directSetting),
       ]
@@ -402,15 +403,32 @@ const AUTH_STATUS: Record<string, boolean> = { o_auth: true, oauth: true, not_lo
 const directSetting = ({ name, url }: DirectServer) =>
   `mcp_servers.${name}={url=${JSON.stringify(url)}, default_tools_approval_mode="prompt"}`
 
+/** The settings of the login, empty without any. They may be a link, but never a pipe, which would keep the engine waiting. */
+const ownSettings = (account: Account): string =>
+  readItself(join(codexHome(account), 'config.toml'), { follow: true })?.toString('utf8') ?? ''
+
+/**
+ * The agents that the agent of a chat starts work with the model and effort of the chat, as Codex does by itself. Only
+ * settings of the login can name others for them: then those of the chat are said instead, which such a Codex knows.
+ */
+function agentsLikeTheChat({ account, model, effort }: TurnInput): string[] {
+  const settings = ownSettings(account)
+  const names = (key: string) => new RegExp(`^[^#\\n]*\\b${key}\\s*=`, 'm').test(settings)
+  return [
+    ...(names(DEFAULT_MODEL) ? [`agents.${DEFAULT_MODEL}=${JSON.stringify(model)}`] : []),
+    ...(names(DEFAULT_EFFORT) && effort ? [`agents.${DEFAULT_EFFORT}=${JSON.stringify(effort)}`] : []),
+  ]
+}
+
+const DEFAULT_MODEL = 'default_subagent_model'
+const DEFAULT_EFFORT = 'default_subagent_reasoning_effort'
+
 /**
  * Every account has to behave the same, so the servers in its own settings are switched off. The hub has the tools, and
  * Codex connects to the `direct` ones itself.
  */
 function withoutOwnServers(account: Account, direct: DirectServer[]): string[] {
-  let settings = ''
-  // The settings of the user may be a link, but never a pipe, which would keep the engine waiting.
-  settings = readItself(join(codexHome(account), 'config.toml'), { follow: true })?.toString('utf8') ?? ''
-  if (!settings) return [] // no settings of its own
+  const settings = ownSettings(account)
   const names = [...settings.matchAll(/^\s*\[mcp_servers\.([\w-]+)\]/gm)].flatMap(([, name]) => (name ? [name] : []))
   const own = new Set([HUB_NAME, ...direct.map(({ name }) => name)])
   return [...new Set(names)].filter((name) => !own.has(name)).map((name) => `mcp_servers.${name}.enabled=false`)

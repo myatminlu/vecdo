@@ -11,8 +11,8 @@ import {
   FAMILY_NAMES,
   isPaused,
   leftNow,
-  loginsByLeft,
   methods,
+  nextAccounts,
   type Params,
   type Project,
   type Turn,
@@ -57,6 +57,9 @@ const MOST_ARTIFACT = 2_000_000
 const MOST_READ = 200_000
 /** The choices of one question of ask_user, like those of the question tools of the CLIs. */
 const MOST_CHOICES = 10
+/** How a tool takes the effort of a new task. */
+const EFFORT = { type: 'string', enum: AGENT_EFFORTS, description: 'Without it, the one of this task' }
+
 /** How a tool takes the artifacts that another task should read. */
 const ARTIFACT_NAMES = {
   type: 'array',
@@ -64,6 +67,10 @@ const ARTIFACT_NAMES = {
   items: { type: 'string' },
   description: 'The names of artifacts of this project that it should read first',
 }
+
+/** Why an agent cannot start anything on an account that the user paused: only the user can, by hand. */
+const notByAgents = ({ label }: Account) =>
+  `"${label}" is paused by the user, so only they can start something on it, by hand. Choose another account with list_accounts, or ask them.`
 
 /** The turn that uses a tool, and its project. */
 export interface Caller {
@@ -104,9 +111,11 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
         task: words('What the new task should do: its first message, complete in itself'),
         name: words('A short name, also for its branch. Without it, the first line of the task'),
         project: words('The name or id of the project. Without it, the one of this task'),
-        account: words('The name or id of the account that works on it. Without it, the one of this task'),
-        model: words('The id of the model. Without it, the one of this task, or the default of the account'),
-        effort: { type: 'string', enum: AGENT_EFFORTS },
+        account: words(
+          'The name or id of the account that works on it. Without it, the one of this task. Not a paused one',
+        ),
+        model: words('The id of the model. Without it, the one of this task, or the default of another agent'),
+        effort: EFFORT,
         from: words('The branch its own branch starts from. Without it, the branch the project is on'),
         artifacts: ARTIFACT_NAMES,
       },
@@ -127,9 +136,11 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
             properties: {
               task: words('What this task should do: its first message, complete in itself'),
               name: words('A short name, also for its branch. Without it, the first line of the task'),
-              account: words('The name or id of the account that works on it. Without it, the one of this task'),
-              model: words('The id of the model. Without it, the one of this task, or the default of the account'),
-              effort: { type: 'string', enum: AGENT_EFFORTS },
+              account: words(
+                'The name or id of the account that works on it. Without it, the one of this task. Not a paused one',
+              ),
+              model: words('The id of the model. Without it, the one of this task, or the default of another agent'),
+              effort: EFFORT,
               artifacts: ARTIFACT_NAMES,
             },
             required: ['task'],
@@ -582,7 +593,9 @@ export class TaskTools {
         const kind = account.kind === 'key' ? 'API key, costs money' : 'login'
         const { left: percent, sure } = leftNow(account, standard?.id ?? null)
         const left = percent === null ? '' : `, ${sure ? '' : 'at the last check '}${Math.round(percent)}% left`
-        const paused = isPaused(account) ? ', paused by the user: starts nothing new' : ''
+        const paused = isPaused(account)
+          ? ', paused by the user: nothing starts on it by itself, and you cannot start anything on it'
+          : ''
         const names = models.map((model) => `${model.id}${model.isDefault ? ' (default)' : ''}`).join(', ')
         return `- ${account.label} (id ${account.id}): ${FAMILY_NAMES[account.family]}, ${kind}${left}${paused}. Models: ${names || 'not known yet'}`
       })
@@ -643,28 +656,29 @@ export class TaskTools {
   #plan(caller: Caller, asked: Asked): Plan {
     if (!asked.task) throw new Refused('Say what the new task should do.')
     const project = asked.project ? this.#project(asked.project) : this.#store.getProject(caller.projectId)
-    const own = this.#store.getAccount(this.#store.findTurn(caller.turn.id)?.accountId ?? caller.turn.accountId)
-    // A task on an account that was paused meanwhile works on, and what it splits off goes to another login of its family.
-    const other = isPaused(own) ? loginsByLeft(this.#store.listAccounts(), own.family, caller.turn.model)[0] : undefined
-    const account = asked.account ? this.#account(asked.account) : (other ?? own)
-    const models = account.info?.models ?? []
+    // The account, the model and the effort of this chat as they are now, also after the user switched them meanwhile.
+    const own = this.#store.findTurn(caller.turn.id) ?? caller.turn
+    const parent = this.#store.getAccount(own.accountId)
     // What the user set for tasks that are split off counts before the model of this one, while the account offers it.
-    const preset = asked.model ? undefined : this.#store.getSettings().splitDefaults[account.family]
-    const split = preset && models.some(({ id }) => id === preset.model) ? preset : undefined
+    const splitOf = (account: Account) => {
+      const preset = asked.model ? undefined : this.#store.getSettings().splitDefaults[account.family]
+      return preset && account.info?.models.some(({ id }) => id === preset.model) ? preset : undefined
+    }
+    const account = asked.account
+      ? this.#account(asked.account)
+      : this.#splitsTo(parent, asked.model || splitOf(parent)?.model || own.model)
+    if (isPaused(account)) throw new Refused(notByAgents(account))
+    const split = splitOf(account)
+    const models = account.info?.models ?? []
+    const ofFamily = account.family === parent.family
     const model =
-      asked.model ||
-      split?.model ||
-      (account.family === own.family ? caller.turn.model : (models.find((m) => m.isDefault) ?? models[0])?.id)
+      asked.model || split?.model || (ofFamily ? own.model : (models.find((m) => m.isDefault) ?? models[0])?.id)
     if (!model) throw new Refused(`The models of ${account.label} are not known yet. Name one with "model".`)
-    const effort = asked.effort
-      ? parseEffort(asked.effort)
-      : split
-        ? split.effort
-        : account.id === own.id
-          ? caller.turn.effort
-          : null
-    this.#store.startableAccount(account.id)
     const known = models.find((m) => m.id === model)
+    // The effort of this chat, as far as the model has it.
+    const kept = ofFamily && own.effort && (!known || known.efforts.includes(own.effort)) ? own.effort : null
+    const effort = asked.effort ? parseEffort(asked.effort) : split ? split.effort : kept
+    this.#store.startableAccount(account.id)
     if (effort && known && !known.efforts.includes(effort)) throw new Refused(`${known.name} has no effort "${effort}"`)
     const name = (asked.name || asked.task.split('\n')[0] || '').slice(0, 60).trim()
     // "this": where this task is, to go on with its work in a fresh chat.
@@ -677,6 +691,30 @@ export class TaskTools {
     })
     if (!create.success) throw new Refused(`This does not work as a task: ${create.error.issues[0]?.message}`)
     return { project, account, model, effort, name, create: create.data, modelName: known?.name ?? model }
+  }
+
+  /**
+   * The account of a task that is split off when the agent names none: that of its chat. When that is paused or has
+   * nothing left, the login of the same family with the most left for the model, only while the user has going on with
+   * another account on.
+   */
+  #splitsTo(parent: Account, model: string): Account {
+    if (!this.#cannotWork(parent, model)) return parent
+    const other = this.#instead(parent, model)
+    if (other) return other
+    const why = isPaused(parent) ? 'is paused by the user' : 'has nothing left now'
+    const others = this.#store.getSettings().autoSwitch
+      ? `no other account of ${FAMILY_NAMES[parent.family]} has something left for ${model}`
+      : 'the user has not turned on that Vecdo goes on with another account'
+    throw new Refused(
+      `${parent.label}, the account of this task, ${why}, and ${others}. Ask the user which account should work on it: list_accounts shows them.`,
+    )
+  }
+
+  /** The login that takes over from an account by itself, by the rule of going on at a limit, while that is on. */
+  #instead(account: Account, model: string): Account | undefined {
+    if (!this.#store.getSettings().autoSwitch) return undefined
+    return nextAccounts(this.#store.listAccounts(), account, model)[0]
   }
 
   /** Whether this chat hears when a task that it started finishes, asks or fails, as it is now. */
@@ -698,7 +736,9 @@ export class TaskTools {
     if (!said) throw new Refused('Say what to tell the task.')
     // Nothing wakes a task that the user paused, but the user.
     if (chat.status === 'paused')
-      throw new Refused(`The user paused the task "${workspace.name}". It goes on when they resume it, so tell them.`)
+      throw new Refused(
+        `The task "${workspace.name}" is paused, by the user or with its account. It goes on when they resume it, so tell them.`,
+      )
     const message = said + this.#handed(caller, artifacts)
     const turn = chat.lastTurn
     const own = this.#store.findTurn(caller.turn.id) ?? caller.turn
@@ -708,8 +748,12 @@ export class TaskTools {
     const here = this.#store.getAccount(own.accountId)
     const works = turn?.status === 'running' || !this.#cannotWork(from, last.model)
     const moves = !works && here.id !== from.id && here.kind === 'login' && !this.#cannotWork(here, own.model)
-    const by = moves ? own : last
-    const why = moves ? ` with ${here.label}, because ${from.label} has nothing left or is paused` : ''
+    const other = works || moves ? undefined : this.#instead(from, last.model)
+    // Neither an agent nor Vecdo starts on an account that the user paused: that is said before the user is asked.
+    if (!works && !moves && !other && isPaused(from)) throw new Refused(notByAgents(from))
+    const by = moves ? own : { ...last, accountId: other?.id ?? last.accountId }
+    const instead = moves ? here : other
+    const why = instead ? ` with ${instead.label}, because ${from.label} has nothing left or is paused` : ''
     await this.#allow(caller, `Send a message to the task "${workspace.name}"${why}`, message)
     const params = { id: randomUUID(), chatId: chat.id, accountId: by.accountId, model: by.model, text: message }
     const started = this.#runner.start({ ...params, effort: by.effort }, 'task')
