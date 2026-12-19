@@ -788,8 +788,8 @@ function unmadeInTemporary(): string {
 }
 
 /**
- * The startup files of the user's shells, of `AUTORUN`, that name what they run. Those of zsh but `.zshenv` in
- * `ZDOTDIR`, which the user sets in `.zshenv`.
+ * The startup files of the user's shells, of `AUTORUN`, that name what they run. Those of zsh in `ZDOTDIR` when it is
+ * set, also `.zshenv` there: set in `.zshenv` of the home folder, every zsh started below reads that one too.
  */
 const STARTUP = [
   '.zshenv',
@@ -898,6 +898,8 @@ export function namedByStartup(home: string, env: NodeJS.ProcessEnv = process.en
   const given = env.ZDOTDIR && isAbsolute(env.ZDOTDIR) ? env.ZDOTDIR : null
   visit(join(given ?? home, '.zshenv'), 0, READ.most)
   const zsh = given ?? variables.get('ZDOTDIR') ?? home
+  // Like a pane of tmux, a script of zsh or `zsh -c`, which have ZDOTDIR from the terminal.
+  if (zsh !== home) named.add(join(zsh, '.zshenv'))
   for (const name of STARTUP) {
     if (name === '.zshenv') continue
     const file = join(name.startsWith('.z') ? zsh : home, name)
