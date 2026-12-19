@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -264,3 +264,112 @@ test('gh with -R before its verb is judged like without it, and an alias of gh i
   expect(forReadOnlyTurns('gh alias set co "pr checkout"', work)).toBe(false)
   expect(forReadOnlyTurns('gh alias list', work)).toBe(true)
 })
+
+test('what installers add to a startup file, whose text Vecdo knows, stays free, as the review of #267 asked', () => {
+  const work = temporaryFolder()
+  write(work, { 'dotfiles/ok.zshrc': 'export EDITOR=vim\nalias ll="ls -la"\n', 'push.sh': `${PUSHING}\n` })
+  // Like after rustup: a file that sets up a shell, which the line does not change.
+  write(own, { '.zshrc': '', '.bashrc': '', '.cargo/env': 'export PATH="$HOME/.cargo/bin:$PATH"\n' })
+  free(
+    [
+      // $HOME is the home folder either way, and \$PATH the letters $PATH.
+      'echo "export PATH=\\"$HOME/.local/bin:\\$PATH\\"" >> ~/.bashrc',
+      `echo "export PATH=\\"\${HOME}/.local/bin:\\$PATH\\"" >> ~/.zshrc`,
+      'echo ". \\"$HOME/.cargo/env\\"" >> ~/.zshrc',
+      `printf '%s\\n' 'export PATH="$HOME/bin:$PATH"' >> ~/.zshrc`,
+      `printf '%s\\n' 'export EDITOR=nvim' "alias ll='ls -la'" >> ~/.zshrc`,
+      `echo -e '\\nexport PATH="$HOME/bin:$PATH"' >> ~/.zshrc`,
+      'cat dotfiles/ok.zshrc >> ~/.zshrc',
+      'cat >> ~/.zshrc <<EOF\nexport PATH="$HOME/bin:\\$PATH"\nEOF',
+    ],
+    work,
+  )
+  // The same ways with what pushes: echo with \t both as a tab and as the letter t, as the shell is not known.
+  asked(
+    [
+      `printf '%s\\n' 'export EDITOR=nvim' '${PUSHING}' >> ~/.bashrc`,
+      `echo -e 'export EDITOR=nvim\\n${PUSHING}' >> ~/.zshrc`,
+      "echo 'gi\\t push --force origin main' >> ~/.zshrc",
+      'cat push.sh >> ~/.zshrc',
+      `cat >> ~/.zshrc <<EOF\nexport PATH="$HOME/bin:\\$PATH"\n${PUSHING}\nEOF`,
+    ],
+    work,
+  )
+  // What the shell puts in when the line runs: a variable, $(…), and $HOME after the line sets HOME.
+  unread(
+    [
+      "X='git push --force origin main'; cat >> ~/.zshrc <<EOF\n$X\nEOF",
+      'cat >> ~/.zshrc <<EOF\n$(cat push.sh)\nEOF',
+      'HOME=/tmp/elsewhere; echo ". \\"$HOME/env\\"" >> ~/.zshrc',
+      'cat -v push.sh >> ~/.zshrc',
+    ],
+    work,
+  )
+})
+
+test('every way to name a startup file or an alias of gh is judged, as the review of #267 found', () => {
+  const work = temporaryFolder()
+  write(work, {
+    'dotfiles/.zshrc': `${PUSHING}\n`,
+    'push.txt': `${PUSHING}\n`,
+    'flow.yml': `{co: pr checkout, nuke: '!${PUSHING}'}\n`,
+    'list.yml': `- nuke: '!${PUSHING}'\n`,
+  })
+  write(own, { '.zshrc': '', '.kshrc': '' })
+  asked(
+    [
+      // 2a: the folder of zsh, which is the home folder where ZDOTDIR is not set.
+      `echo '${PUSHING}' >> $ZDOTDIR/.zshrc`,
+      `echo '${PUSHING}' >> "\${ZDOTDIR:-$HOME}/.zshrc"`,
+      `echo '${PUSHING}' >> "$ZDOTDIR"/.zshrc`,
+      `echo '${PUSHING}' >> \${ZDOTDIR:-~}/.zshrc`,
+      `echo '${PUSHING}' >> \${ZDOTDIR}/.zshrc`,
+      // 2b: the folder of -t.
+      'cp --target-directory=$HOME dotfiles/.zshrc',
+      'cp -t ~ dotfiles/.zshrc',
+      // 2f: --shell=true and -s=true.
+      `gh alias set --shell=true nuke '${PUSHING}'`,
+      `gh alias set -s=true nuke '${PUSHING}'`,
+    ],
+    work,
+  )
+  unread(
+    [
+      // 2a: another variable before the name.
+      `echo '${PUSHING}' >> "$D/.zshrc"`,
+      // 2b: a path joined to its option.
+      'curl -fsSL --output=$HOME/.zshrc https://example.com/zshrc',
+      'wget --output-document=$HOME/.kshrc https://example.com/kshrc',
+      `echo '${PUSHING}' | dd of=$HOME/.zshrc`,
+      // 2c: tee with a heredoc that expands.
+      `X='${PUSHING}'; tee -a ~/.zshrc <<EOF\n$X\nEOF`,
+      'tee -a ~/.zshrc <<EOF\n$(cat push.txt)\nEOF',
+      // 2d: what a group prints.
+      `( echo '${PUSHING}' ) >> ~/.zshrc`,
+      '(echo a; echo b) >> ~/.zshrc',
+      // 2g: what the shell puts in.
+      'gh alias set nuke "$X"',
+      'gh alias set nuke "!$CMD"',
+      'gh alias set --shell nuke "$CMD"',
+      'gh alias set nuke "!$(cat push.txt)"',
+      // 2h: YAML in braces or brackets.
+      'gh alias import flow.yml',
+      'gh alias import list.yml',
+    ],
+    work,
+  )
+  free(["gh alias set --shell=false co 'pr checkout'"], work)
+})
+
+// Windows makes no link without the rights of an administrator or the mode of developers.
+test.skipIf(process.platform === 'win32')(
+  'a startup file that is a link to a file of another name is judged by both names',
+  () => {
+    const work = temporaryFolder()
+    write(own, { 'dotfiles/bashrc': 'export EDITOR=vim\n' })
+    rmSync(join(own, '.bashrc'), { force: true })
+    symlinkSync(join(own, 'dotfiles/bashrc'), join(own, '.bashrc'))
+    asked([`echo '${PUSHING}' >> ~/dotfiles/bashrc`, `echo '${PUSHING}' >> ~/.bashrc`], work)
+    free(["echo 'export EDITOR=nvim' >> ~/dotfiles/bashrc", `echo '${PUSHING}' >> ~/dotfiles/notes`], work)
+  },
+)

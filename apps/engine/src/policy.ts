@@ -26,7 +26,7 @@ import { blobId, gitObjects, treeEntries } from './git-objects.ts'
 import { readItself } from './own-files.ts'
 import { isInside as isWithin, realPath } from './platform.ts'
 import { holdsSecrets, secretWords } from './secret-paths.ts'
-import { ASSIGNMENT, type Call, callsIn, type Dialect, powerShellScript, programOf } from './shell.ts'
+import { ASSIGNMENT, type Call, callsIn, type Dialect, HOME_WORD, powerShellScript, programOf } from './shell.ts'
 import { clientEffect, clientEscapes, DESTROYS_DATA } from './sql.ts'
 
 /** Why the user is asked before a command runs. */
@@ -1239,7 +1239,35 @@ function loadsCode(env: Record<string, string>, at: Place): boolean {
   })
 }
 
+/**
+ * What a call does itself, see `concernsOfCall`, and what it keeps to run later in a terminal of the user, outside the
+ * data guard, judged like a job (A4): also in a task, where the guard keeps the files that are there, but a missing one
+ * may be made, like the settings of gh of one who never set any. Besides what the call runs itself, which ( … ) >> or
+ * bash -c … >> before a startup file return early, as the review of #267 found.
+ */
 function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
+  const own = concernsOfCallBody(call, at, depth, dialect)
+  // Its own words, without the files of its redirects.
+  const { ran } = ownWords(call)
+  const program = ran.inner === null ? nameOfProgram(ran.path, dialect) : programOf(call.words[0] ?? '')
+  const later = runsLater(program, ran.inner === null ? ran.args : call.words.slice(1), call, at, dialect)
+  if (later === null) return own
+  const outside: Outside = at.computer === false ? 'full' : at.computer
+  const found: Concern[] = []
+  // A job gets none of the variables of the line that keeps it.
+  const around = passed
+  passed = {}
+  try {
+    for (const { line, folder } of later.lines)
+      found.push(...concernsOf(line, at.workspace, folder, depth + 1, outside, 'sh', doubtOf(at)))
+  } finally {
+    passed = around
+  }
+  if (later.unread) found.push({ ...data(UNREADABLE), rule: wordsShown(call.words) })
+  return [...own, ...found]
+}
+
+function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
   const { words, stdin, piped } = call
   const ran = runs(words)
   // What a wrapper runs itself, like env -S 'git push --force', with what comes in after <, like
@@ -1431,21 +1459,6 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
     }
     if (jobs.unread) ofCommands.push({ ...data(UNREADABLE), rule: wordsShown(words) })
     if (jobs.deletes) ofCommands.push({ ...data('Delete the jobs that cron runs?'), rule: wordsShown(words) })
-  }
-  // What runs later in a terminal of the user, outside the data guard, judged like a job (A4). Also in a task: the guard
-  // keeps the files that are there, but a missing one may be made, like the settings of gh of one who never set any.
-  const later = runsLater(program, args, call, at, dialect)
-  if (later !== null) {
-    const outside: Outside = at.computer === false ? 'full' : at.computer
-    const around = passed
-    passed = {}
-    try {
-      for (const { line, folder } of later.lines)
-        ofCommands.push(...concernsOf(line, at.workspace, folder, depth + 1, outside, 'sh', doubtOf(at)))
-    } finally {
-      passed = around
-    }
-    if (later.unread) ofCommands.push({ ...data(UNREADABLE), rule: wordsShown(words) })
   }
 
   const here = {
@@ -4934,13 +4947,26 @@ function runsLater(program: string, args: string[], call: Call, at: Place, diale
 const STARTUP_NAME =
   /(^|[\\/])(\.(zshenv|zprofile|zshrc|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout|profile|kshrc|mkshrc|cshrc|tcshrc|login|logout)|[^\\/]*\.fish)$/
 /** A word that may name one, as Vecdo cannot read its name, like ~/.z*rc or "$HOME/$F". */
-const STARTUP_UNKNOWN = /^(~|\$HOME|\$\{HOME\}|\$ZDOTDIR|\$\{ZDOTDIR\})[\\/]([^\\/]*|\.config[\\/]fish[\\/].*)[$`*?[{]/
+const STARTUP_UNKNOWN = /^(~|\$HOME|\$\{HOME\})[\\/]([^\\/]*|\.config[\\/]fish[\\/].*)[$`*?[{]/
+/** The folder of zsh in a word, like $ZDOTDIR/.zshrc or ${ZDOTDIR:-$HOME}/.zshrc, see `withZdotdir`. */
+const ZDOTDIR_WORD = /^(?:\$ZDOTDIR|\$\{ZDOTDIR\}|\$\{ZDOTDIR:?-([^}]*)\})(?=[\\/]|$)/
+
+/**
+ * A word with the folder of zsh as zsh finds it, as the review of #267 found $ZDOTDIR/.zshrc and the
+ * ${ZDOTDIR:-$HOME}/.zshrc of the docs of oh-my-zsh free: ZDOTDIR, or else what comes after :-, or else the home folder.
+ */
+function withZdotdir(word: string): string {
+  const found = ZDOTDIR_WORD.exec(word)
+  if (!found) return word
+  return `${process.env.ZDOTDIR || found[1] || '~'}${word.slice(found[0].length)}`
+}
 
 /**
  * The startup files that each shell of the user runs when it starts or ends, in the home folder and in ZDOTDIR, and the
- * folders whose files fish runs: conf.d at each start, functions by their names.
+ * folders whose files fish runs: conf.d at each start, functions by their names. `linked`: those whose real path has
+ * another name, like ~/dotfiles/bashrc of a ~/.bashrc that is a link to it.
  */
-function startupFiles(): { files: Set<string>; folders: string[] } {
+function startupFiles(): { files: Set<string>; folders: string[]; linked: Set<string> } {
   return once('startup files', '', () => {
     const home = homedir()
     const zsh = ['.zshenv', '.zprofile', '.zshrc', '.zlogin', '.zlogout']
@@ -4953,9 +4979,11 @@ function startupFiles(): { files: Set<string>; folders: string[] } {
       join(fish, 'config.fish'),
     ]
     const folders = [join(fish, 'conf.d'), join(fish, 'functions')]
+    const linked = new Set(places.map(real).filter((path) => !STARTUP_NAME.test(path)))
     return {
       files: new Set(places.flatMap((place) => [place, real(place)])),
       folders: [...new Set(folders.flatMap((folder) => [folder, real(folder)]))],
+      linked,
     }
   })
 }
@@ -4967,48 +4995,95 @@ function isStartupFile(path: string): boolean {
   return /\.fish$/.test(path) && folders.some((folder) => [path, real(path)].some((one) => dirname(one) === folder))
 }
 
+/** The programs that copy into the folder of -t, like cp -t ~ dotfiles/.zshrc. */
+const COPIES_INTO = /^(cp|mv|install|ln|gcp|gmv|ginstall|gln)$/
+
 /**
  * What a call writes to a startup file of a shell, see `runsLater`: the text that it writes or adds, and the commands of
  * the aliases in it, which run when the user types their names. `null` when it writes none.
  */
 function startupWrites(call: Call, at: Place, program: string): Jobs | null {
-  const args = call.words.slice(1)
+  const { args } = ownWords(call).ran
+  const outputs = call.outputs ?? []
   // What only reads or deletes files writes only to the files of its redirects, like du -sh ~/* 2>/dev/null.
   const keeps = KEEPS_FILES.has(program) || /^(rm|unlink|rmdir|trash|srm)$/.test(program)
-  const words = keeps
-    ? (call.outputs ?? [])
-    : [...args, ...(call.outputs ?? [])].filter((word) => !word.startsWith('-'))
   const copies = COPIES.has(program)
-  if (!words.some((word) => STARTUP_NAME.test(word) || STARTUP_UNKNOWN.test(word))) return null
+  // The files of a copy, and where it puts them: the folder of -t, like cp -t ~ dotfiles/.zshrc, or its last word.
+  const sources: string[] = []
+  let target: string | undefined
+  for (let n = 0; n < args.length; n++) {
+    const word = args[n] ?? ''
+    if (COPIES_INTO.test(program) && (word === '-t' || word === '--target-directory')) target = args[++n]
+    else if (COPIES_INTO.test(program) && word.startsWith('--target-directory=')) target = word.slice(19)
+    else if (COPIES_INTO.test(program) && /^-[a-zA-Z]*t$/.test(word)) target = args[++n]
+    else if (!word.startsWith('-')) sources.push(word)
+  }
+  if (copies && target === undefined) target = sources.pop()
+  // The value of an option, like --output=~/.zshrc of curl or of= of dd, which `writeOf` does not see written.
+  const values = keeps
+    ? []
+    : args.flatMap((word) => {
+        const value =
+          /^--?[\w-]+=(.+)$/s.exec(word)?.[1] ?? (program === 'dd' ? /^of=(.+)$/s.exec(word)?.[1] : undefined)
+        return value === undefined ? [] : [withZdotdir(value)]
+      })
+  // Where it writes, besides what it copies.
+  const ends = [...(target === undefined ? [] : [target]), ...outputs].map(withZdotdir)
+  const words = [...(keeps ? [] : sources.map(withZdotdir)), ...ends]
+  const { linked } = startupFiles()
+  const named = (word: string) => STARTUP_NAME.test(word) || STARTUP_UNKNOWN.test(word)
+  if (!words.some(named) && !values.some(named) && (linked.size === 0 || ends.length === 0)) return null
   let jobs: Jobs | null = null
   const add = (text: string | null) => {
     jobs ??= { lines: [], unread: false, deletes: false }
     if (text === null) jobs.unread = true
     else for (const line of [text, ...aliasLines(text)]) jobs.lines.push({ line, dialect: 'sh', folder: homedir() })
   }
-  // What a copy of one file writes: the text of that file.
-  const sources = args.filter((word) => !word.startsWith('-'))
-  const copied = copies && sources.length === 2 && !/[$`*?[{]/.test(sources[0] ?? '') ? sources[0] : undefined
+  // A startup file that a word names, `null` for one that Vecdo cannot tell, like ~/.z*rc or "$D/.zshrc".
+  const startup = (word: string, end = false): string | null | undefined => {
+    if (STARTUP_UNKNOWN.test(word)) return null
+    if (STARTUP_NAME.test(word)) {
+      const folder = word.replace(STARTUP_NAME, '').replace(/^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/, '')
+      if (/[$`]/.test(folder)) return null
+      const path = placeOf(word, at)
+      return isStartupFile(path) ? path : undefined
+    }
+    // Where it writes, one whose real path has another name, like ~/dotfiles/bashrc, as the review of #267 found (2e).
+    if (!end || linked.size === 0 || /[$`]/.test(word)) return undefined
+    const path = placeOf(word, at)
+    return linked.has(path) || linked.has(real(path)) ? path : undefined
+  }
+  // What a copy of one file writes, like cp dotfiles/ok.zshrc ~/.zshrc, and cat of one file, like
+  // cat dotfiles/ok.zshrc >> ~/.zshrc: the text of that file.
+  const one = sources.length === 1 && !/[$`*?[{]/.test(sources[0] ?? '') ? sources[0] : undefined
+  const copied =
+    (copies && one) ||
+    (program === 'cat' && one && args.every((arg) => !arg.startsWith('-') || arg === '--') ? one : undefined)
+  // A call whose program is the file of its redirect, like ( echo … ) >> ~/.zshrc, writes what the group prints (2d).
+  const grouped = outputs.includes(call.words[0] ?? '')
   const paths = new Set<string>()
   for (const word of words) {
-    if (STARTUP_UNKNOWN.test(word)) add(null)
-    else if (STARTUP_NAME.test(word)) {
-      const path = placeOf(word, at)
-      if (isStartupFile(path)) paths.add(path)
-      // A copy into the folder of one, like cp dotfiles/.zshrc ~ or mv .zshrc.new ~/.zshrc.
-      else if (copies && word !== sources.at(-1)) {
-        const target = placeOf(sources.at(-1) ?? '', at)
-        const into = join(target, basename(path))
-        if (isStartupFile(into)) paths.add(into)
-      }
+    const path = startup(word, ends.includes(word))
+    if (path === null) add(null)
+    else if (path !== undefined) paths.add(path)
+    // A copy into the folder of one, like cp dotfiles/.zshrc ~ or cp -t ~ dotfiles/.zshrc.
+    else if (copies && word !== target && target !== undefined && STARTUP_NAME.test(word)) {
+      const into = startup(join(placeOf(target, at), basename(word)))
+      if (into === null) add(null)
+      else if (into !== undefined) paths.add(into)
     }
   }
+  for (const value of values) if (startup(value, true) !== undefined) add(null)
   // Its words whose $ and ` are text, like echo 'export PATH=$HOME/bin:$PATH' >> ~/.zshrc, as they are written.
-  const own = withTextWords(call)
+  const own = withTextWords(call, at)
   for (const path of paths) {
+    if (grouped) {
+      add(null)
+      continue
+    }
     const write = writeOf({ call: own, at }, path)
     if (write === undefined) continue
-    add(write.text === null && copied !== undefined ? scriptText(placeOf(copied, at)) : asText(write.text))
+    add(write.text === null && copied ? scriptText(placeOf(copied, at)) : asText(write.text))
   }
   return jobs
 }
@@ -5020,18 +5095,26 @@ const TEXT_TICK = '\uE001'
 /**
  * A call whose words with $ or ` that are text, as they came from single quotes, see `Call.literal`, have other letters
  * for them, so that `literalOf` reads them as text, and its producer the same; not the files of its redirects. `asText`
- * turns them back.
+ * turns them back. Not $HOME where the line sets HOME, which the shell then puts in.
  */
-function withTextWords(call: Call): Call {
+function withTextWords(call: Call, at: Place): Call {
   const files = new Set([...(call.inputs ?? []), ...(call.outputs ?? [])])
+  const home = setsHome(at)
+  const ofHome = (text: string) => home && new RegExp(HOME_WORD.source).test(text)
+  // The folder of zsh where it names a file, like $ZDOTDIR/.zshrc, see `withZdotdir`.
   const text = (word: string) =>
-    call.literal?.get(word) === true && !files.has(word)
-      ? word.replaceAll('$', TEXT_DOLLAR).replaceAll('`', TEXT_TICK)
-      : word
+    call.literal?.get(word) !== true
+      ? withZdotdir(word)
+      : !files.has(word) && !ofHome(word)
+        ? word.replaceAll('$', TEXT_DOLLAR).replaceAll('`', TEXT_TICK)
+        : word
   return {
     ...call,
     words: call.words.map(text),
-    ...(call.producer ? { producer: withTextWords(call.producer) } : {}),
+    ...(call.outputs ? { outputs: call.outputs.map(withZdotdir) } : {}),
+    ...(call.appends ? { appends: call.appends.map(withZdotdir) } : {}),
+    ...(call.expands && ofHome(call.stdin) ? { stdin: '`' } : {}),
+    ...(call.producer ? { producer: withTextWords(call.producer, at) } : {}),
   }
 }
 
@@ -5086,6 +5169,8 @@ function ghAliases(args: string[], call: Call, at: Place): Jobs | null {
       break
     }
     if (word === '-s' || word === '--shell') shell = true
+    // And --shell=true or -s=1, as gh reads them, as the review of #267 found (2f).
+    else if (/^(-s|--shell)=/.test(word)) shell = !/^(0|f|false)$/i.test(word.slice(word.indexOf('=') + 1))
     else if (word === '-' || !word.startsWith('-')) given.push(word)
   }
   const input = (word: string | undefined) =>
@@ -5093,7 +5178,9 @@ function ghAliases(args: string[], call: Call, at: Place): Jobs | null {
   if (verb === 'set') {
     const [name, expansion] = given
     if (name === undefined || expansion === undefined) return null
-    add(expansion === '-' ? input('-') : expansion, shell)
+    // What the shell puts in when the line runs, like "$X" or "!$(cat push.txt)", is not known (2g).
+    const known = !/[$`]/.test(expansion) || call.literal?.get(expansion) === true
+    add(expansion === '-' ? input('-') : known ? expansion : null, shell)
     return jobs
   }
   // gh alias import reads a file of YAML, or what comes in without one.
@@ -5113,6 +5200,8 @@ function yamlPairs(text: string): [string, string][] | null {
   for (const raw of text.split('\n')) {
     const line = raw.replace(/\s+$/, '')
     if (/^\s*(#.*)?$/.test(line) || line === '---') continue
+    // Not a map or a list in braces or brackets, like {co: pr checkout, nuke: '!…'} (2h).
+    if (/^\s*[{[]/.test(line)) return null
     const found = /^(?:'([^']*)'|"([^"\\]*)"|([^\s'"#:][^:]*?)):\s+(.*)$/.exec(line)
     if (!found) return null
     const name = found[1] ?? found[2] ?? found[3] ?? ''
@@ -7028,8 +7117,9 @@ const ownWordsOf = new WeakMap<Call, { own: string[]; ran: ReturnType<typeof run
  * or what a pipe gives it from echo or printf whose words say it all, as the re-review of cc88d93 asked. `null` when
  * Vecdo cannot read it first, like a variable, $(…), a file or what curl downloads. '' when nothing comes in.
  */
-function inputOf({ stdin, piped, producer, inputs = [] }: Call, dialect: Dialect, at: Place): string | null {
-  if (stdin !== '') return stdin
+function inputOf({ stdin, piped, producer, inputs = [], expands }: Call, dialect: Dialect, at: Place): string | null {
+  // A heredoc that expands, like tee -a ~/.zshrc <<EOF with $X in it, as the review of #267 found (A4).
+  if (stdin !== '') return heredocText(stdin, expands)
   // A file after <, like sh -s < deploy.sh, which runs it like sh deploy.sh.
   const file = inputs.at(-1)
   if (file !== undefined) return scriptFile(file, at)
@@ -7049,22 +7139,47 @@ function literalOf({ words, stdin, expands }: Call, dialect: Dialect): string | 
   if (dialect === 'powershell') return /^(echo|write|write-output)$/.test(program) ? args.join('\n') : null
   if (program === 'echo' && dialect === 'cmd') return args.join(' ')
   if (program === 'echo') {
-    // echo -e, and echo of dash and zsh by itself, turn a backslash and the letters after it into others.
-    const text = args.slice(args.findIndex((arg) => !/^-[neE]+$/.test(arg)))
-    if (args.every((arg) => /^-[neE]+$/.test(arg))) return ''
-    return text.some((arg) => arg.includes('\\')) ? null : text.join(' ')
+    // echo -e, and echo of dash and zsh by itself, turn a backslash and the letters after it into others: only \n and \t
+    // are read, and then both ways, as Vecdo does not know which shell runs it, like echo -e '\nexport PATH=…' (A4).
+    const start = args.findIndex((arg) => !/^-[neE]+$/.test(arg))
+    if (start < 0) return ''
+    const text = args.slice(start).join(' ')
+    if (!text.includes('\\')) return text
+    if (/\\(?![nt])/.test(text)) return null
+    const plain = args.slice(0, start).some((flag) => flag.includes('E') && !flag.includes('e'))
+    return plain ? text : `${escaped(text)}\n${text}`
   }
   if (program === 'printf') {
+    // A format with only %s, like printf '%s\n' 'export PATH=…' 'alias ll=…', again for each of its words, as printf does.
     const [format, ...more] = args[0] === '--' ? args.slice(1) : args
-    if (format === undefined || more.length > 0 || /%/.test(format.replaceAll('%%', ''))) return null
-    if (/\\(?![nt\\])/.test(format)) return null
-    return format
-      .replaceAll('%%', '%')
-      .replace(/\\([nt\\])/g, (_, letter: string) => (letter === 'n' ? '\n' : letter === 't' ? '\t' : '\\'))
+    if (format === undefined || /\\(?![nt\\])/.test(format)) return null
+    const specs = format.replaceAll('%%', '').match(/%/g)?.length ?? 0
+    if (/%(?!%|s)/.test(format.replace(/%%/g, '')) || (specs === 0 && more.length > 0)) return null
+    let text = ''
+    let used = 0
+    do {
+      text += escaped(format).replace(/%%|%s/g, (found) => (found === '%%' ? '%' : (more[used++] ?? '')))
+    } while (used < more.length)
+    return text
   }
-  // A heredoc without quotes around its word runs its $(…) and variables when the line runs.
-  if (program === 'cat' && args.length === 0 && stdin !== '') return expands && /[$`]/.test(stdin) ? null : stdin
+  if (program === 'cat' && args.length === 0 && stdin !== '') return heredocText(stdin, expands)
   return null
+}
+
+/** \n, \t and \\ of printf and echo -e as the letters that they stand for. */
+function escaped(text: string): string {
+  return text.replace(/\\([nt\\])/g, (_, letter: string) => (letter === 'n' ? '\n' : letter === 't' ? '\t' : '\\'))
+}
+
+/**
+ * The text of a heredoc as the shell gives it. One without quotes around its word, `expands`, runs its $(…) and
+ * variables when the line runs: `null` then, but for $HOME and ${HOME}, the home folder either way, which stay as they
+ * are, and \$, \` and \\, which are their letters, as the review of #267 asked (A4).
+ */
+function heredocText(stdin: string, expands: boolean | undefined): string | null {
+  if (!expands) return stdin
+  if (/[$`]/.test(stdin.replace(/\\[\\$`\n]/g, '').replace(HOME_WORD, ''))) return null
+  return stdin.replace(/\\\n/g, '').replace(/\\([\\$`])/g, '$1')
 }
 
 /** The script of osascript, and the commands that it runs in a shell, or `null` when Vecdo cannot read one first. */

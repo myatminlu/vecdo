@@ -18,10 +18,15 @@ export interface Call {
   expands?: boolean
   /**
    * Its words with $ or ` in sh: true for one whose $ and ` are text wherever it is, as they came from single quotes or
-   * after a \, like 'export PATH=$HOME/bin:$PATH', and false for one that the shell expands somewhere.
+   * after a \, like 'export PATH=$HOME/bin:$PATH', and false for one that the shell expands somewhere. $HOME and
+   * ${HOME} in double quotes count as text too, like "$HOME/.local/bin": the home folder either way, unless the line sets
+   * HOME, which the policy looks at.
    */
   literal?: Map<string, boolean>
 }
+
+/** $HOME and ${HOME}, see `Call.literal`. */
+export const HOME_WORD = /\$(?:HOME(?!\w)|\{HOME\})/g
 
 /**
  * The language of a command line: sh, which agents write on macOS and Linux and in Git Bash, or on Windows PowerShell,
@@ -190,7 +195,7 @@ function readSh(text: string): Call[] {
     } else if (c === '"') {
       const end = endOfDoubleQuotes(text, i)
       const inside = text.slice(i + 1, end)
-      if (/[$`]/.test(inside.replace(/\\./g, ''))) expanding = true
+      if (/[$`]/.test(inside.replace(/\\./g, '').replace(HOME_WORD, ''))) expanding = true
       for (const inner of substitutionsIn(inside)) calls.push(...callsInSh(inner))
       add(inside.replace(/\\(["\\$`])/g, '$1'), true)
       i = end
