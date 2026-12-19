@@ -621,6 +621,12 @@ test('every agent understands by itself when the user wants to see it first, and
   expect(input.instructions).toContain('open it in the browser of this task with the browser tools of vecdo')
   expect(input.instructions).toContain('browser_screenshot and show_user')
   expect(input.instructions).toContain('--no-sandbox')
+  // An app with a window that an agent starts comes in front and takes the keyboard from what the user types, as the
+  // log of macOS showed on 2026-12-19 for an emulator of Android: such apps start without a window.
+  expect(input.instructions).toContain('takes the keyboard away from what the user types')
+  expect(input.instructions).toContain(
+    'Start it without a window or in the background, like the emulator with -no-window',
+  )
   expect(input.instructions).toContain('do not type them: ask the user to do it themselves')
   // It is the browser for every check, also where a skill or a habit says another, as the owner decided on 2026-12-10:
   // the screenshots go into the chat, and a password never does.

@@ -15,6 +15,8 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
   const latest = useRef({ data, prefs, go })
   latest.current = { data, prefs, go }
   const seen = useRef<Seen | null>(null)
+  /** The number that the icon of the app shows now. */
+  const badge = useRef<number | null>(null)
   const pending = useRef<Note[]>([])
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
@@ -46,7 +48,10 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
     }
     const before = seen.current
     seen.current = now
-    bridge.badge(badgeOf(now, prefs))
+    // Said to the app only when the number is another one: this runs for every change that the engine says.
+    const count = badgeOf(now, prefs)
+    if (count !== badge.current) bridge.badge(count)
+    badge.current = count
     if (!before) return
     const { show, close } = changesOf(before, now, prefs)
     for (const id of close) bridge.unnotify(id)
