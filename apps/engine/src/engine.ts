@@ -42,6 +42,7 @@ import { type CliFamily, ensureCliReady, install } from './install.ts'
 import { LimitWatch } from './limit-watch.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
+import type { Network } from './network.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
 import { systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
 import { byTurns, setupFiles } from './policy.ts'
@@ -60,7 +61,6 @@ import { Terminals } from './terminals.ts'
 import type { Trash } from './trash.ts'
 import { type WakeDelays, Wakes } from './wakes.ts'
 import { sealClosed, sealPrivate } from './windows-helper.ts'
-
 import { Workspaces } from './workspaces.ts'
 
 export interface Engine extends EngineInfo {
@@ -78,6 +78,8 @@ interface Options {
   openBrowser?: (url: string) => Promise<void>
   /** The data guard for the checks of projects. The adapters have it as well. */
   guard?: Guard
+  /** The proxy through which the guard of Windows reaches the network, which keeps the hosts of each task. */
+  network?: Network
   /** Also look for chats in the CLIs' own folders, for logins that are not accounts yet. Not in tests. */
   defaultLogins?: boolean
   /** The shell of the terminals of the tool panel, and how long one stays without a client. The user's own by default. */
@@ -217,6 +219,7 @@ export async function startEngine(
   }
   sealPrivate([accountsDir])
   const store = new Store(join(dataDir, 'data.db'))
+  options.network?.keepWith((workspaceId, reached) => store.addNetwork(workspaceId, reached))
   // What the CLIs left in folders of the engine that no turn has used for days, like the temporary files of Claude Code:
   // only now, as the one engine of this folder, before any turn of it runs.
   await Promise.all(Object.values(adapters).map((adapter) => adapter.tidy?.()))
@@ -336,7 +339,7 @@ export async function startEngine(
   hub.useTasks(
     new TaskTools({
       ...{ store, workspaces, runner, decisions, context, attachments, dataDir, followUps, preferences, wakes },
-      trash: options.trash,
+      ...{ trash: options.trash, network: options.network },
     }),
   )
   hub.useRunner(runner)
@@ -799,6 +802,7 @@ export async function startEngine(
   engine = {
     ...info,
     async close() {
+      await options.network?.closeAll()
       if (importing) clearInterval(importing)
       limitWatch?.close()
       if (cliUpdates) clearInterval(cliUpdates)

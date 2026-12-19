@@ -7793,6 +7793,22 @@ const git: Rule = (all, start) => {
   return null
 }
 
+/**
+ * Whether `gh pr merge` or `gh pr close` also deletes the branch of the pull request, on the server and here: with
+ * `--delete-branch`, or with `-d` alone or among other short options, like `-sd`. After a short option that takes a
+ * value, like `-b`, the rest of the word is that value. What cannot be told counts as deleting.
+ */
+function deletesBranch(args: string[]): boolean {
+  return args.some((arg) => {
+    const long = /^--delete-branch(?:=(.*))?$/.exec(arg)
+    if (long) return !/^(0|f|false)$/i.test(long[1] ?? 'true')
+    const short = /^-([A-Za-z]+)/.exec(arg)?.[1] ?? ''
+    // -A, -b, -F, -t and -R of merge and -c of close take a value.
+    const value = short.search(/[AbFtRc]/)
+    return (value === -1 ? short : short.slice(0, value)).includes('d')
+  })
+}
+
 const gh: Rule = (args, at) => {
   const [group = '', verb = ''] = args.filter((arg) => !arg.startsWith('-'))
   const has = (...options: string[]) => args.some((arg) => options.includes(arg))
@@ -7813,6 +7829,15 @@ const gh: Rule = (args, at) => {
         : null
     }
     return (method ?? (writes ? 'POST' : 'GET')) === 'GET' ? null : push('Change something on GitHub?')
+  }
+  // With --delete-branch, a merge or a close also deletes the branch of the pull request on the server, like
+  // git push --delete: asked every time, so that a standing permission to merge, or Full access, never covers it.
+  if (group === 'pr' && (verb === 'merge' || verb === 'close') && deletesBranch(args)) {
+    return data(
+      verb === 'merge'
+        ? 'Merge the pull request and delete its branch?'
+        : 'Close the pull request and delete its branch?',
+    )
   }
   // Its own pull request can be closed again, like its branch can be deleted.
   if (group === 'pr' && verb === 'create') return { ...push('Open a pull request?'), own: true, rule: 'gh pr create' }
