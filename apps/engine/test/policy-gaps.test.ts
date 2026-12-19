@@ -1,12 +1,23 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test } from 'vitest'
+import { probe } from '../src/databases.ts'
 import { type Concern, concernsOf } from '../src/policy.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // Found in a review on 2026-12-10 (#176) and still free on main on 2026-12-14: options in front of a subcommand, other
 // spellings of the same, tasks of frameworks that delete data, Heroku, and runners that give a program the variables of
 // a service or a file.
+
+// A server of postgres listens here, as on a computer of a developer, whatever runs on the computer of the test.
+const original = { ...probe }
+beforeEach(() => {
+  probe.listener = (target) => ('port' in target && target.port === 5432 ? ['postgres'] : [])
+  probe.answers = () => false
+})
+afterEach(() => {
+  Object.assign(probe, original)
+})
 
 /** A project of prisma whose database is on this computer, with a file of production beside it. */
 function project(): string {
