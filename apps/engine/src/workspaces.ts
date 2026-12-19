@@ -60,6 +60,7 @@ import {
 import { isWindows, realPath, sshCommand } from './platform.ts'
 import { execFile, spawn } from './processes.ts'
 import type { Store } from './store.ts'
+import { vecdoChanges } from './turn-git.ts'
 import { type Holder, holdersOf } from './windows-helper.ts'
 
 const exec = promisify(execFile)
@@ -169,6 +170,8 @@ export interface TaskFolder {
   /** The name of the project, or of the other repository. */
   name: string
   path: string
+  /** The task's branch there. */
+  branch: string
 }
 
 /** The files of each folder of a task as git trees: its own under `null`, the others under their repositories. */
@@ -190,7 +193,6 @@ type Fetched = Pick<BranchSync, 'at' | 'problem' | 'said'>
 /** A folder of a task, with what the engine needs to work with it. */
 interface Part extends TaskFolder {
   workspace: Workspace
-  branch: string
   base: string | null
   /** What waits for the work before it, because git locks the repository. */
   queue: string
@@ -694,6 +696,7 @@ export class Workspaces {
           if ((await this.#hindrance(project, branch)) !== 'ready') continue
           await git(folder, 'merge', '--ff-only', '--quiet', target)
         } else {
+          await vecdoChanges(project.path, ref)
           await git(project.path, 'update-ref', '-m', `sync: fast-forward to ${branch.remote}`, ref, target, old)
         }
         updated.push({ name: branch.name, commits })
@@ -940,7 +943,7 @@ export class Workspaces {
 
   /** The folders of a task: its own first, then those of the other repositories it may change that are there. */
   folders(workspaceId: string): TaskFolder[] {
-    return this.#parts(workspaceId).map(({ repository, name, path }) => ({ repository, name, path }))
+    return this.#parts(workspaceId).map(({ repository, name, path, branch }) => ({ repository, name, path, branch }))
   }
 
   /** A folder of a task: its own without `repository`, else its folder of that other repository. */
@@ -1162,6 +1165,7 @@ export class Workspaces {
       if (take.length > 0) {
         const after = await this.#snapshot(project, history, `${workspace.name} was put into the folder`)
         // So that it can be taken out again.
+        for (const which of ['before', 'after']) await vecdoChanges(history, `${applied(workspace.id)}/${which}`)
         await git(history, 'update-ref', `${applied(workspace.id)}/before`, now)
         await git(history, 'update-ref', `${applied(workspace.id)}/after`, after)
       }
@@ -1198,6 +1202,7 @@ export class Workspaces {
       if (conflicts.length > 0) return { written: [], removed: [], conflicts }
       const done = await this.#write(project, history, take)
       if (take.length > 0) await this.#snapshot(project, history, `${workspace.name} was taken out of the folder`)
+      for (const which of ['before', 'after']) await vecdoChanges(history, `${applied(workspace.id)}/${which}`)
       await git(history, 'update-ref', '-d', `${applied(workspace.id)}/after`)
       await git(history, 'update-ref', '-d', `${applied(workspace.id)}/before`)
       return { ...done, conflicts: [] }
@@ -1494,12 +1499,15 @@ export class Workspaces {
     const source = this.#sourceOf(part)
     const head = await git(source, 'rev-parse', '--verify', '--quiet', `refs/heads/${part.branch}`).catch(() => null)
     if (head === null) return true
+    await vecdoChanges(source, `refs/heads/${part.branch}`)
     if (part.workspace.copy && !part.repository) {
       await git(source, 'branch', '-D', part.branch)
       for (const ref of (await git(source, 'for-each-ref', '--format=%(refname)', applied(part.workspace.id))).split(
         '\n',
       )) {
-        if (ref) await git(source, 'update-ref', '-d', ref)
+        if (!ref) continue
+        await vecdoChanges(source, ref)
+        await git(source, 'update-ref', '-d', ref)
       }
       return true
     }
@@ -1547,6 +1555,7 @@ export class Workspaces {
           () => null,
         )
         if (head === null || head !== part.base || this.#isShared(part, source)) return
+        await vecdoChanges(source, `refs/heads/${part.branch}`)
         // Git refuses while a folder has it checked out.
         const gone = await git(source, 'branch', '-D', part.branch).then(
           () => true,
@@ -1599,6 +1608,7 @@ export class Workspaces {
       if (!done) return 'open'
       await this.#free(project, branch)
       // Only while it is still where it was.
+      await vecdoChanges(project.path, ref)
       await git(project.path, 'update-ref', ref, start, head)
       return 'fresh'
     })
@@ -2195,6 +2205,7 @@ export class Workspaces {
         // Only if it still points where it did, and the main branch still has all its work.
         const into = await mainOf(project.path)
         if (!into || !(await workIn(project.path, sha, into.ref))) continue
+        await vecdoChanges(project.path, ref)
         if (
           await git(project.path, 'update-ref', '-d', ref, sha).then(
             () => true,
@@ -2273,6 +2284,7 @@ export class Workspaces {
     const last = await run(['rev-parse', '--verify', '--quiet', `refs/heads/${FOLDER}`]).catch(() => null)
     if (last && (await run(['rev-parse', `${last}^{tree}`])) === tree) return last
     const commit = await run(['commit-tree', tree, ...(last ? ['-p', last] : []), '-m', message])
+    await vecdoChanges(history, `refs/heads/${FOLDER}`)
     await run(['update-ref', `refs/heads/${FOLDER}`, commit, ...(last ? [last] : [])])
     return commit
   }
