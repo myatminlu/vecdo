@@ -17,7 +17,17 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { makeKey, signText, TERMINAL_KEY, terminalSigner } from '../src/device-key.ts'
 import { type Engine, startEngine } from '../src/engine.ts'
-import { addAccount, appOf, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
+import {
+  addAccount,
+  appOf,
+  collect,
+  connect,
+  ended,
+  isEnd,
+  memorySecrets,
+  newChat,
+  temporaryFolder,
+} from './helpers.ts'
 
 // What proves that an answer comes from the user, as the owner decided on 2026-12-19 (`devices.ts`).
 
@@ -61,17 +71,16 @@ async function push(client: EngineClient, by: EngineClient, answer: string, chat
   await client.request('turn.start', {
     ...{ id: randomUUID(), chatId, accountId, model: 'echo', text: 'run git push origin main' },
   })
-  let asked: Decision | null = null
-  try {
-    asked = await vi.waitFor(
-      async () => {
-        const [waiting] = await by.request('decision.list', { status: 'waiting' })
-        if (!waiting) throw new Error('Nothing asked yet')
-        return waiting
-      },
-      { timeout: 3_000, interval: 20 },
-    )
-  } catch {}
+  // Until it asks, or ends without asking: never by how long a computer takes to ask.
+  const asked: Decision | null = await vi.waitFor(
+    async () => {
+      const [waiting] = await by.request('decision.list', { status: 'waiting' })
+      if (waiting) return waiting
+      if (events.filter(isEnd).length > turns) return null
+      throw new Error('Neither asked nor ended yet')
+    },
+    { timeout: 60_000, interval: 20 },
+  )
   const answered = asked && (await by.request('decision.answer', { id: asked.id, answer }))
   await ended(events, turns + 1)
   return answered
