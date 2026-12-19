@@ -1,0 +1,452 @@
+import { randomUUID } from 'node:crypto'
+import {
+  type Chat,
+  type ChatEvent,
+  isPaused,
+  leftNow,
+  type Turn,
+  WAKES_AN_HOUR,
+  type Woke,
+  type WokeTask,
+} from '@vecdo/protocol'
+import { WAKE_TELLS, type WakeNews, wakeBrake, wakeText } from './instructions.ts'
+import { withoutSecrets } from './masking.ts'
+import type { Store, Wake } from './store.ts'
+
+// Telling the lead, as the owner decided on 2026-12-19 (phase P0 of the Main Bot): a chat that split off tasks is told
+// when one of them finishes, asks or fails, so that neither its agent has to poll nor the user to carry the news.
+//
+// What happened is stored in the wake queue before anything is sent, so it survives the end of the engine. Nothing in
+// it is taken from an agent: a row says only what happened where, and everything that is told is read from the database
+// again at the moment the chat is woken. What is no longer so by then, like a question that was answered or a task
+// that went on, is dropped. A wake-up is one turn in the lead chat for all that waits, with the login and model that
+// worked there last, never a key, another account or another model. It gives the lead no new right: questions and
+// permissions of its tasks still go to the user.
+//
+// Never woken: a chat that does not rest after a finished turn, so not one that works, that the user stopped or paused,
+// that failed or waits at a limit, which keep their own rules; a chat that is gone or put away; and a reviewer, the
+// Decider or a title, which are no chats and start no tasks. A task of a task tells the chat at the top only, which no
+// task leads, so two chats never wake each other in a circle. A lead that is woken too often in an hour is no longer
+// woken until the user writes there.
+//
+// The queue is also what tells the Main chat later (P1): a new kind is a new `kind` of a row and a case in `#look`.
+
+/** How long questions and failures are gathered before the lead is told: a task waits for an answer meanwhile. */
+const SOON_MS = 5_000
+/** How long finished tasks are gathered, so that several that end together are told in one turn. */
+const FINISHED_MS = 60_000
+/** When it looks again at what Vecdo itself still decides, like whether the Decider goes on with a task. */
+const AGAIN_MS = 5_000
+/** How long it waits for that at most, before it tells what is so now. */
+const PATIENCE_MS = 30 * 60_000
+/** When it tries again after the login of the lead could not work, like one that is paused or has nothing left. */
+const LATER_MS = 5 * 60_000
+/** A turn that a shutdown cut off within this time was cut off by the shutdown before this start. */
+const JUST_NOW_MS = 5 * 60_000
+const HOUR_MS = 60 * 60_000
+/** How long what was sent or dropped is kept, for whoever asks why a chat was or was not woken. */
+const KEPT_MS = 30 * 24 * HOUR_MS
+
+export interface WakeDelays {
+  soonMs: number
+  finishedMs: number
+  againMs: number
+  laterMs: number
+  hourMs: number
+}
+
+/** Whether Vecdo goes on with a chat by itself, like when its limit resets: it does, it still finds out, or it does not. */
+export type GoesOn = 'yes' | 'finding' | 'no'
+
+type Looked = { ready: WakeNews & { workspaceId: string } } | { later: true } | { gone: string }
+
+export class Wakes {
+  readonly #store: Store
+  readonly #start: (params: TurnParams, woke: Woke) => void
+  readonly #goesOn: (chatId: string) => GoesOn
+  readonly #held: (chatId: string) => boolean
+  readonly #delays: WakeDelays
+  readonly #now: () => number
+  /** When each lead is looked at next, by its chat. */
+  readonly #timers = new Map<string, NodeJS.Timeout>()
+  #closed = false
+
+  constructor(parts: {
+    store: Store
+    /** Starts the turn of a wake-up, as Vecdo, or throws when it cannot start now. */
+    start: (params: TurnParams, woke: Woke) => void
+    goesOn: (chatId: string) => GoesOn
+    /**
+     * Whether nothing may start by itself in a chat now, like while the user has paused everything. What waits stays in
+     * the queue meanwhile, and `begin` tells it when that is over.
+     */
+    held?: ((chatId: string) => boolean) | undefined
+    delays?: Partial<WakeDelays> | undefined
+    now?: (() => number) | undefined
+  }) {
+    this.#store = parts.store
+    this.#start = parts.start
+    this.#goesOn = parts.goesOn
+    this.#held = parts.held ?? (() => false)
+    this.#delays = {
+      ...{ soonMs: SOON_MS, finishedMs: FINISHED_MS, againMs: AGAIN_MS, laterMs: LATER_MS, hourMs: HOUR_MS },
+      ...parts.delays,
+    }
+    this.#now = parts.now ?? Date.now
+  }
+
+  /** When the engine has started, and when nothing is held any more: what waited in the queue is looked at again. */
+  begin(): void {
+    if (this.#closed) return
+    this.#store.forgetWakes(this.#now() - KEPT_MS)
+    const waiting = this.#store.listWakes({ status: ['waiting'] })
+    // The engine ended between the start of a turn and the note that it told them.
+    const told = waiting.filter(({ turnId }) => turnId !== null && this.#store.findTurn(turnId))
+    this.#store.changeWakes(ids(told), { status: 'sent', endedAt: this.#now() })
+    // A wake-up that a shutdown cut off before its agent read it has told nobody, also when Vecdo went on there since.
+    for (const turnId of new Set(this.#store.listWakes({ status: ['sent'] }).map((wake) => wake.turnId))) {
+      if (turnId && this.#store.findTurn(turnId)?.status === 'interrupted') this.#unread(turnId)
+    }
+    // A shutdown cut a task off a moment ago, which no event said while anyone listened: its lead is told when Vecdo
+    // does not go on with it by itself.
+    if (this.#store.getSettings().wakeLeads) {
+      for (const { id, lastTurn } of this.#store.listChats()) {
+        if (lastTurn?.status !== 'interrupted' || this.#now() - (lastTurn.endedAt ?? 0) > JUST_NOW_MS) continue
+        const lead = this.#leadOf(id)
+        const about = { chatId: id, turnId: lastTurn.id }
+        const dueAt = this.#now() + this.#delays.soonMs
+        if (lead) this.#store.addWake({ id: `waits:${lastTurn.id}`, chatId: lead, kind: 'task.waits', about, dueAt })
+      }
+    }
+    for (const chatId of new Set(this.#store.listWakes({ status: ['waiting'] }).map((wake) => wake.chatId))) {
+      this.#plan(chatId)
+    }
+  }
+
+  close(): void {
+    this.#closed = true
+    for (const timer of this.#timers.values()) clearTimeout(timer)
+    this.#timers.clear()
+  }
+
+  /** Every event the engine has stored. What a lead is to be told is in the queue before this returns. */
+  heard({ chatId, turnId, event }: ChatEvent): void {
+    if (this.#closed) return
+    // The user wrote in a chat that Vecdo had stopped waking: they go on with it, so it is woken again.
+    if (isOfUser(event)) this.#release(chatId)
+    // A wake-up that failed before its agent read it has told nobody.
+    if (event.type === 'turn.failed') this.#unread(turnId)
+    // A chat that is told may rest now.
+    if (isEnd(event)) this.#plan(chatId)
+    const what = this.#happened(turnId, event)
+    if (!what || !this.#store.getSettings().wakeLeads) return
+    const lead = this.#leadOf(chatId)
+    if (!lead) return
+    const about = { chatId, turnId, ...(what.decisionId ? { decisionId: what.decisionId } : {}) }
+    const wake = { id: what.id, chatId: lead, kind: what.kind, about, dueAt: this.#now() + what.inMs }
+    if (this.#store.addWake(wake, what.again)) this.#plan(lead)
+  }
+
+  /** What the agent of a chat is told when it starts a task: whether it hears of it, which is only said when it is so. */
+  tells(chatId: string, accountId: string): string {
+    if (!this.#store.getSettings().wakeLeads) return WAKE_TELLS.off
+    const { workspaceId } = this.#store.getChat(chatId)
+    // The task of a task belongs to the chat at the top.
+    if (this.#store.getWorkspace(workspaceId).leadChatId) return WAKE_TELLS.lead
+    return this.#store.getAccount(accountId).kind === 'key' ? WAKE_TELLS.key : WAKE_TELLS.here
+  }
+
+  /** What an event means for the lead of its chat, when it means something. */
+  #happened(turnId: string, event: ChatEvent['event']): Happened | null {
+    const { soonMs, finishedMs } = this.#delays
+    if (event.type === 'turn.finished') return { kind: 'task.finished', id: `finished:${turnId}`, inMs: finishedMs }
+    // After the tries of Vecdo itself, which all happen before a turn fails.
+    if (event.type === 'turn.failed') {
+      return event.reason === 'limit'
+        ? { kind: 'task.waits', id: `waits:${turnId}`, inMs: soonMs }
+        : { kind: 'task.failed', id: `failed:${turnId}`, inMs: soonMs }
+    }
+    if (event.type === 'decision.asked') {
+      return { kind: 'task.asks', id: `asks:${event.decisionId}`, inMs: soonMs, decisionId: event.decisionId }
+    }
+    // Vecdo said that a task waits for the user, after it could not go on with it by itself: at a limit or after a
+    // shutdown, also long after the turn has ended.
+    if (event.type === 'notice' && event.needsYou) {
+      const turn = this.#store.findTurn(turnId)
+      const waits = turn?.status === 'interrupted' || (turn?.status === 'failed' && turn.failure?.reason === 'limit')
+      return waits ? { kind: 'task.waits', id: `waits:${turnId}`, inMs: soonMs, again: true } : null
+    }
+    return null
+  }
+
+  /**
+   * The chat that a chat's task was split off from, which is the one at the top (`Workspaces`): `null` for a chat that
+   * nobody leads. Only chats lead: a reviewer, the Decider and a title run in clean sessions that are no chats.
+   */
+  #leadOf(chatId: string): string | null {
+    const chat = this.#store.findChat(chatId)
+    if (!chat) return null
+    const { leadChatId } = this.#store.getWorkspace(chat.workspaceId)
+    return leadChatId && leadChatId !== chatId ? leadChatId : null
+  }
+
+  /** Looks at a lead when the first of what waits for it is due, or `inMs` from now. */
+  #plan(leadId: string, inMs?: number): void {
+    if (this.#closed) return
+    clearTimeout(this.#timers.get(leadId))
+    this.#timers.delete(leadId)
+    const waiting = this.#store.listWakes({ chatId: leadId, status: ['waiting'] })
+    if (waiting.length === 0) return
+    const due = inMs === undefined ? Math.min(...waiting.map(({ dueAt }) => dueAt)) : this.#now() + inMs
+    const timer = setTimeout(
+      () => {
+        this.#timers.delete(leadId)
+        try {
+          this.#flush(leadId)
+        } catch (error) {
+          console.error(`The chat ${leadId} could not be told about its tasks`, error)
+        }
+      },
+      Math.max(0, due - this.#now()),
+    )
+    timer.unref()
+    this.#timers.set(leadId, timer)
+  }
+
+  /** What waits again after a while, like for the Decider to end its thinking. */
+  #later(wakes: Wake[], inMs: number): void {
+    const at = this.#now() + inMs
+    // Never sooner than it was due: tasks that finished are still gathered for their own time.
+    for (const { id, dueAt } of wakes) if (dueAt < at) this.#store.changeWakes([id], { dueAt: at })
+  }
+
+  #drop(wakes: Wake[], reason: string): void {
+    this.#store.changeWakes(ids(wakes), { status: 'dropped', reason, endedAt: this.#now() })
+  }
+
+  /**
+   * The turn of a wake-up failed or was cut off, like at a limit, before its agent said or did anything: it may never
+   * have read it, and what goes on there later says only "Continue". So what it told waits again, and is told after
+   * the next turn that finishes there, and it does not count as a time the chat was woken. One whose agent worked
+   * has read it, and is not told twice.
+   */
+  #unread(turnId: string): void {
+    const told = this.#store.listWakes({ turnId, status: ['sent'] })
+    if (told.length === 0 || this.#store.readTurn(turnId).some(isOfAgent)) return
+    this.#store.changeWakes(ids(told), { status: 'waiting', turnId: null, endedAt: null, dueAt: this.#now() })
+  }
+
+  /** The user wrote in the chat: what was held back because it was woken too often waits again. */
+  #release(leadId: string): void {
+    const held = this.#store.listWakes({ chatId: leadId, status: ['held'] })
+    if (held.length === 0) return
+    this.#store.changeWakes(ids(held), { status: 'waiting', reason: null, dueAt: this.#now() + this.#delays.soonMs })
+    this.#plan(leadId)
+  }
+
+  /**
+   * Wakes a lead once for everything that waits for it and is still so, when it rests. What it cannot tell now stays in
+   * the queue: the next end of a turn there, or the next time, looks again.
+   */
+  #flush(leadId: string): void {
+    // Nothing says when everything is no longer held, so it looks again by itself, and `begin` looks at once.
+    if (this.#held(leadId)) this.#plan(leadId, this.#delays.laterMs)
+    else if (this.#tell(leadId)) this.#plan(leadId)
+  }
+
+  /** Whether there is more to look at for this lead at a time to come. */
+  #tell(leadId: string): boolean {
+    const now = this.#now()
+    const waiting = this.#store.listWakes({ chatId: leadId, status: ['waiting'] })
+    if (waiting.length === 0) return false
+    if (!this.#store.getSettings().wakeLeads) {
+      this.#drop(waiting, 'The user turned it off.')
+      return false
+    }
+    const lead = this.#store.findChat(leadId)
+    const place = lead && this.#store.getWorkspace(lead.workspaceId)
+    if (!lead || !place || place.archivedAt !== null) {
+      this.#drop(waiting, 'Its chat is gone or put away.')
+      return false
+    }
+    const last = lead.lastTurn
+    if (!last) {
+      this.#drop(waiting, 'Its chat never worked, so no login is known for it.')
+      return false
+    }
+    // Only a chat that rests after a turn that finished: one that works is told when it ends, and one that the user
+    // stopped or paused, that failed or that waits at a limit is theirs, or the rules of going on, to go on with.
+    if (lead.status !== 'finished') return false
+    // The Decider may be about to go on in the lead itself.
+    if (this.#deciderThinks(lead.id, last.id, last.endedAt ?? now)) {
+      this.#later(waiting, this.#delays.againMs)
+      return true
+    }
+    const ready: { wake: Wake; news: WakeNews & { workspaceId: string } }[] = []
+    for (const wake of waiting) {
+      const looked = this.#look(wake, now)
+      if ('ready' in looked) ready.push({ wake, news: looked.ready })
+      else if ('gone' in looked) this.#drop([wake], looked.gone)
+      else this.#later([wake], this.#delays.againMs)
+    }
+    const rows = ready.map(({ wake }) => wake)
+    // Nothing of it is due yet, like after the question that was due was answered: the rest waits for its own time.
+    if (rows.every(({ dueAt }) => dueAt > now)) return true
+
+    // The brake. It stays on until the user writes in the chat, also when the hour has passed.
+    const since = Math.max(now - this.#delays.hourMs, this.#store.userWroteAt(leadId) ?? 0)
+    const braked = this.#store.listWakes({ chatId: leadId, status: ['held'] }).length > 0
+    if (braked || this.#store.wokenSince(leadId, since) >= WAKES_AN_HOUR) {
+      this.#store.changeWakes(ids(rows), { status: 'held', reason: 'Woken too often in an hour.' })
+      if (!braked) {
+        const tasks = new Set(ready.map(({ news }) => news.chatId)).size
+        this.#store.append(last, { type: 'notice', text: wakeBrake(WAKES_AN_HOUR, tasks), needsYou: true })
+      }
+      return true
+    }
+
+    // With who worked there last, and nobody else: never a key, which costs money, and never another account or model.
+    const account = this.#store.getAccount(last.accountId)
+    if (account.kind === 'key' || account.removedAt !== null) {
+      const why =
+        account.kind === 'key' ? 'works with an API key, which Vecdo never uses by itself' : 'has no login any more'
+      this.#drop(rows, `Its chat ${why}.`)
+      return true
+    }
+    const { left, sure } = leftNow(account, last.model)
+    if (isPaused(account, now) || (sure && left === 0)) {
+      this.#later(rows, this.#delays.laterMs)
+      return true
+    }
+
+    const turnId = randomUUID()
+    const tasks: WokeTask[] = ready.map(({ news: { kind, workspaceId, chatId, name, detail } }) => {
+      return { kind, workspaceId, chatId, name, detail }
+    })
+    const text = wakeText(ready.map(({ news }) => news))
+    // Noted before the turn, so that an end of the engine right after its start does not tell it twice.
+    this.#store.changeWakes(ids(rows), { turnId })
+    try {
+      const { accountId, model, effort } = last
+      this.#start({ id: turnId, chatId: leadId, accountId, model, effort, text }, { tasks })
+    } catch (error) {
+      console.error(`Vecdo could not wake the chat ${leadId}`, error)
+      this.#store.changeWakes(ids(rows), { turnId: null, dueAt: now + this.#delays.laterMs })
+      return true
+    }
+    this.#store.changeWakes(ids(rows), { status: 'sent', endedAt: now })
+    return true
+  }
+
+  /**
+   * What is so now of what a row is about, read from the database: ready to be told, with all that is told; to be
+   * looked at later, while Vecdo itself still decides about it; or gone, with why.
+   */
+  #look(wake: Wake, now: number): Looked {
+    const { chatId, turnId, decisionId } = wake.about
+    const chat = this.#store.findChat(chatId)
+    const task = chat && this.#store.getWorkspace(chat.workspaceId)
+    if (!chat || !task || task.archivedAt !== null) return { gone: 'Its task is gone or put away.' }
+    const last = chat.lastTurn
+    const patient = now - wake.createdAt < PATIENCE_MS
+    const tell = (detail: string | null, more: Partial<WakeNews> = {}): Looked => ({
+      ready: {
+        ...{ kind: wake.kind, name: task.name, chatId, workspaceId: task.id, branch: task.branch },
+        ...{ detail: detail === null ? null : withoutSecrets(detail), said: saidLast(chat), ...more },
+      },
+    })
+    const isLast = (...statuses: Turn['status'][]) => last?.id === turnId && statuses.includes(last.status)
+    if (wake.kind === 'task.asks') {
+      const asked = decisionId ? this.#store.findDecision(decisionId) : undefined
+      if (asked?.status !== 'waiting') return { gone: 'It was answered, or its turn ended.' }
+      // The Decider thinks about it: when it answers, there is nothing to tell.
+      if (asked.deciding && patient) return { later: true }
+      const options = asked.options.map(({ label }) => label).join(' · ')
+      const question = `${asked.title}${options ? ` — ${options}` : ''}`
+      // What the agent said before the question is what it is about, not the end of an answer.
+      return tell(question, {
+        command: asked.category === 'question' || !asked.detail ? null : withoutSecrets(asked.detail),
+        said: null,
+      })
+    }
+    if (wake.kind === 'task.finished') {
+      if (!isLast('finished')) return { gone: 'The task went on.' }
+      if (patient && this.#deciderThinks(chatId, turnId, wake.createdAt)) return { later: true }
+      return tell(null)
+    }
+    if (wake.kind === 'task.failed') {
+      if (!isLast('failed')) return { gone: 'The task went on.' }
+      return tell(last?.failure?.message ?? null)
+    }
+    if (wake.kind === 'task.waits') {
+      if (!isLast('failed', 'interrupted')) return { gone: 'The task went on.' }
+      const goesOn = this.#goesOn(chatId)
+      if (goesOn === 'yes') return { gone: 'Vecdo goes on with it by itself.' }
+      if (goesOn === 'finding' && patient) return { later: true }
+      // What Vecdo said itself when it gave up, else what stopped the turn.
+      const said = this.#store.readTurn(turnId).findLast((event) => event.type === 'notice' && event.needsYou)
+      const limit = last?.failure?.reason === 'limit' ? 'It stopped at a limit of its account.' : null
+      return tell(said?.type === 'notice' ? said.text : (limit ?? last?.failure?.message ?? 'It was cut off.'))
+    }
+    return { gone: `This engine does not tell of "${wake.kind}".` }
+  }
+
+  /** Whether the Decider still thinks about the end of a turn, after which it may go on in the chat. */
+  #deciderThinks(chatId: string, turnId: string, since: number): boolean {
+    if (this.#now() - since >= PATIENCE_MS) return false
+    const [run] = this.#store.listDeciderRuns({ chatId, limit: 1 })
+    return run?.kind === 'next' && run.turnId === turnId && run.status === 'thinking'
+  }
+}
+
+type TurnParams = Pick<Turn, 'id' | 'chatId' | 'accountId' | 'model' | 'effort' | 'text'>
+
+/**
+ * Where the words of the user are, for whoever judges a turn, like the Decider, a reviewer or the title: in the turn
+ * itself, or, for a turn that Vecdo began to wake the chat (`woke`), in the last turn of that chat before it which
+ * Vecdo did not begin so. The words of a wake-up are never the user's, and what tasks said in them reaches nobody as
+ * what the user asked for.
+ */
+export function askedIn(
+  store: Pick<Store, 'wokeOf' | 'getChat' | 'listTurns'>,
+  turn: Turn,
+): { turn: Turn | null; woke: boolean } {
+  if (!store.wokeOf(turn.id)) return { turn, woke: false }
+  const { workspaceId } = store.getChat(turn.chatId)
+  const earlier = store
+    .listTurns(workspaceId)
+    .filter(({ chatId, createdAt, id }) => chatId === turn.chatId && createdAt <= turn.createdAt && id !== turn.id)
+  return { turn: earlier.findLast(({ id }) => !store.wokeOf(id)) ?? null, woke: true }
+}
+
+interface Happened {
+  kind: string
+  /** The same each time the same thing is heard. */
+  id: string
+  inMs: number
+  decisionId?: string
+  /** It may be told although it was dropped before. */
+  again?: boolean
+}
+
+const ids = (wakes: Wake[]) => wakes.map(({ id }) => id)
+
+/** Whether an agent said, thought or did this: then it has read what its turn began with. */
+const isOfAgent = ({ type }: ChatEvent['event']) =>
+  type === 'text.delta' || type === 'thinking' || type === 'tool.started' || type === 'skill.used'
+
+const isEnd = ({ type }: ChatEvent['event']) =>
+  type === 'turn.finished' || type === 'turn.failed' || type === 'turn.stopped'
+
+/** Whether the user wrote this themselves: not Vecdo, the Decider, an automation, a follow-up or another task. */
+function isOfUser(event: ChatEvent['event']): boolean {
+  if (event.type === 'message.added') return !event.byTask
+  if (event.type !== 'turn.started') return false
+  return !(event.byVecdo || event.byDecider || event.byTask || event.automationId || event.followUp)
+}
+
+/** The end of what the agent of a chat said last, without the secrets it may have shown. */
+function saidLast({ lastTurn }: Chat): string | null {
+  const said = lastTurn?.result?.trim()
+  return said ? withoutSecrets(said) : null
+}

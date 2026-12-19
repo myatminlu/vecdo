@@ -167,6 +167,8 @@ Work goes on day and night, with the logins you chose, and none of it costs mone
 
 - Vecdo can start when you log in, and again after a crash, so that work goes on after a restart without opening it: Settings › General › "Start when you log in", or `vecdo nonstop login on`. It is a LaunchAgent on macOS and a systemd service of the user on Linux. After `vecdo quit` it stays stopped until the next login.
 
+- A chat that split off tasks is told about them: when one finishes, asks a question or a permission that nobody answered, fails, or waits at a limit, and Vecdo does not go on with it by itself, Vecdo wakes that chat with one message for all of them, about 5 seconds after a question or a failure and a minute after tasks finished, and only while the chat rests. The message is written by Vecdo from its database and shown as a line of Vecdo, never as yours, and what a task said is marked as content of that task. It uses the login and the model of that chat, never an API key or another account, never wakes a chat that you stopped, and at most 20 times an hour: above that Vecdo says so once and waits until you write there. The woken chat gets no new power: the questions of its tasks stay yours. The task of a task tells the chat at the top. On at first, in Settings › General › "Tell a chat about the tasks it started" or with `vecdo nonstop tell off`.
+
 - What each account has left is asked again by itself, also after a sleep or without the internet for a while, and Vecdo shows a number only while it is known. **Refresh** on the page Accounts asks at once.
 - An account can be paused there, now, from its weekly reset or from a date on, like when you stop paying for it: nothing new starts with it until you take it up again.
 

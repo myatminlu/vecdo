@@ -609,3 +609,40 @@ export const keptBackups = sqliteTable(
   },
   (t) => [index('backup_decision').on(t.decisionId)],
 )
+
+/** What a row of the wake queue is about: the chat it happened in, its turn, and the question when it is one. */
+export interface WakeAbout {
+  chatId: string
+  turnId: string
+  decisionId?: string
+}
+
+/**
+ * The wake queue: what happened that a chat is told about, like a task that it started and that finished, asks or
+ * failed. A row is stored before anything is sent, so nothing is lost when the engine ends, and the chat is woken once
+ * for all that wait (`wakes.ts`). `id`: what happened, the same each time it is heard, so that it is stored once. `kind`
+ * is open text and `about` what it is about, so that more kinds can be told without another table: what is said of each
+ * is read from the database again when the chat is woken. `held`: the chat was woken too often in an hour, so it waits
+ * until the user writes there. `turnId`: the turn that told it, made before the turn, so that an end of the engine in
+ * between does not tell it twice.
+ */
+export const wakes = sqliteTable(
+  'wake',
+  {
+    id: text().primaryKey(),
+    chatId: text('chat_id')
+      .notNull()
+      .references(() => chats.id),
+    kind: text().notNull(),
+    about: text({ mode: 'json' }).$type<WakeAbout>().notNull(),
+    status: text({ enum: ['waiting', 'held', 'sent', 'dropped'] }).notNull(),
+    /** Why it was dropped or is held. */
+    reason: text(),
+    dueAt: integer('due_at').notNull(),
+    turnId: text('turn_id'),
+    createdAt: integer('created_at').notNull(),
+    /** When it was sent or dropped. */
+    endedAt: integer('ended_at'),
+  },
+  (t) => [index('wake_chat').on(t.chatId, t.status), index('wake_turn').on(t.turnId)],
+)

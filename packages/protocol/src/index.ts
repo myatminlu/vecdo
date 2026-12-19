@@ -291,6 +291,70 @@ export const Delivered = z.discriminatedUnion('kind', [
 ])
 export type Delivered = z.infer<typeof Delivered>
 
+/**
+ * What a wake-up tells a chat about one thing that happened, as the engine found it in its database at that moment,
+ * never from the words of an agent. `kind` is open, so that an engine to come can tell of more: today `task.finished`,
+ * a task ended its turn and Vecdo does not go on with it by itself; `task.asks`, it asks the user a question or a
+ * permission that nobody answered; `task.failed`, it failed and Vecdo does not try it again; `task.waits`, it waits for
+ * the user, like at a limit that Vecdo cannot go on after by itself.
+ */
+export const WokeTask = z.object({
+  kind: z.string(),
+  workspaceId: Id,
+  chatId: Id,
+  /** The name of the task. */
+  name: z.string(),
+  /** The question with its options, why it failed or what it waits for, in a line. `null`: nothing to add. */
+  detail: z.string().nullable(),
+})
+export type WokeTask = z.infer<typeof WokeTask>
+
+/** Why Vecdo woke a chat: the tasks that it started which have news, each once (`Settings.wakeLeads`). */
+export const Woke = z.object({ tasks: z.array(WokeTask) })
+export type Woke = z.infer<typeof Woke>
+
+/** How often Vecdo wakes one chat in an hour at most. Above it, it stops and says so, until the user writes there. */
+export const WAKES_AN_HOUR = 20
+
+const WOKE_WORDS: Record<string, [one: string, more: string]> = {
+  'task.finished': ['task finished', 'tasks finished'],
+  'task.asks': ['asks', 'ask'],
+  'task.failed': ['failed', 'failed'],
+  'task.waits': ['waits for you', 'wait for you'],
+}
+
+/** A wake-up in a line, as every client says it, like "Vecdo woke this chat: 3 tasks finished, 1 asks". */
+export function wokeLine({ tasks }: Woke): string {
+  const counts = new Map<string, number>()
+  for (const { kind } of tasks) counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  const known = Object.keys(WOKE_WORDS).filter((kind) => counts.has(kind))
+  const others = tasks.filter(({ kind }) => !(kind in WOKE_WORDS)).length
+  const parts = known.map((kind) => {
+    const count = counts.get(kind) ?? 0
+    return `${count} ${WOKE_WORDS[kind]?.[count === 1 ? 0 : 1]}`
+  })
+  if (others > 0) parts.push(`${others} with news`)
+  return `Vecdo woke this chat: ${parts.join(', ') || 'its tasks have news'}`
+}
+
+const WOKE_WORD: Record<string, string> = {
+  'task.finished': 'finished',
+  'task.asks': 'asks',
+  'task.failed': 'failed',
+  'task.waits': 'waits for you',
+}
+
+/** What a wake-up says of one task, after its name, like "finished" or "asks: Which runner?". */
+export function wokeTaskLine({ kind, detail }: Pick<WokeTask, 'kind' | 'detail'>): string {
+  const word = WOKE_WORD[kind] ?? 'has news'
+  return detail ? `${word}: ${detail}` : word
+}
+
+/** The tasks of a wake-up, a line each, for a client that shows them as text, like the terminal. */
+export function wokeTasks({ tasks }: Woke): string {
+  return tasks.map((task) => `  ${task.name}: ${wokeTaskLine(task)}`).join('\n')
+}
+
 /** Agent events plus the ones only the engine writes. */
 export const TurnEvent = z.discriminatedUnion('type', [
   ...AgentEvent.options,
@@ -302,8 +366,16 @@ export const TurnEvent = z.discriminatedUnion('type', [
     text: z.string(),
     /** Written by the Decider in the place of the user, to go on with what the agent asked at the end of its turn. */
     byDecider: z.boolean().optional(),
-    /** Written by Vecdo, to go on after a limit has reset or after a shutdown, while the user is away. */
+    /**
+     * Written by Vecdo, never the words of the user: to go on after a limit has reset or after a shutdown, while the
+     * user is away, or to tell the chat about the tasks that it started (`woke`).
+     */
     byVecdo: z.boolean().optional(),
+    /**
+     * Vecdo woke the chat, because tasks that it started have news: the turn is `byVecdo`, its `text` is what the engine
+     * wrote for the agent from its database, and this is the same for clients, which show it as a line of Vecdo.
+     */
+    woke: Woke.optional().catch(undefined),
     /** Written by the agent of another task, like the one that split this task off. */
     byTask: z.boolean().optional(),
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
@@ -1352,6 +1424,12 @@ export const Settings = z.object({
   keepAwake: z.boolean(),
   /** Agents notice how the user likes to work, from what they write, and Vecdo remembers it for all of them. */
   learnPreferences: z.boolean(),
+  /**
+   * A chat that split off tasks is told when one of them finishes, asks or fails: Vecdo wakes it once for all that
+   * happened meanwhile, with its own login and model, never with an API key (`Woke`). On at first, as the owner chose on
+   * 2026-12-19. Older engines do not say it.
+   */
+  wakeLeads: z.boolean().optional(),
   /**
    * Tasks that are finished (`FinishedTask`) and that nobody used for three days are archived by themselves, as the owner
    * chose on 2026-12-17. Off until the user turns it on. Older engines do not say it.

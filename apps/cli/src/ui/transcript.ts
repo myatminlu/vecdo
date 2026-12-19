@@ -12,6 +12,8 @@ import {
   TurnReviews,
   WorkClock,
   waitingFor,
+  wokeLine,
+  wokeTasks,
   workedUntil,
 } from '@vecdo/protocol'
 import { describeAbout, dollars, forUserWords, keptWords, lastLines, thoughtLine, VERBS, whenWords } from '../print.ts'
@@ -98,8 +100,13 @@ export class Transcript extends Container {
         // Above the message, like in the composer of the app.
         if (event.about) this.#add(new Text(quiet(describeAbout(event.about)), 3, 0))
         if (event.byDecider) this.#add(new Text(quiet('The Decider, in your place:'), 3, 0))
-        if (event.byVecdo) this.#add(new Text(quiet('Vecdo, while you were away:'), 3, 0))
-        this.#add(spokenText(event.text))
+        // Vecdo woke the chat about its tasks: its own quiet lines, never a message of the user.
+        if (event.woke) {
+          this.#add(new Text(quiet(`${wokeLine(event.woke)}\n${wokeTasks(event.woke)}`), 3, 0))
+        } else {
+          if (event.byVecdo) this.#add(new Text(quiet('Vecdo, while you were away:'), 3, 0))
+          this.#add(spokenText(event.text))
+        }
         this.#changeWho(event.accountId, event.model, event.effort)
         break
       }
