@@ -1,4 +1,4 @@
-import type { Chat, FinishedTask, Workspace } from '@vecdo/protocol'
+import type { Chat, FinishedTask, Project, Workspace } from '@vecdo/protocol'
 
 /** From how many finished tasks on the sidebar offers to clean them up: one or two are no mess. */
 export const OFFERED_FROM = 3
@@ -45,6 +45,53 @@ export function stillFinished(
   for (const { workspaceId, status } of chats)
     if (status === 'running' || status === 'waiting') live.delete(workspaceId)
   return found.filter((id) => live.has(id))
+}
+
+const works = (workspace: Workspace, chats: readonly Chat[]) =>
+  chats.some(
+    ({ workspaceId, status }) => workspaceId === workspace.id && (status === 'running' || status === 'waiting'),
+  )
+
+/**
+ * The tasks that cleaning up is about, of one project or of all, from what the app knows already, so that its list is
+ * there at once: `resting` could go, and `working` work or wait for the user now and stay. What is left in each, only
+ * the engine can say (`storage.finished`), which also has the last word on which tasks these are. Never the runs of
+ * automations, nor the chats of This computer.
+ */
+export function cleanUpScope(
+  projects: readonly Project[],
+  workspaces: readonly Workspace[],
+  chats: readonly Chat[],
+  projectId: string | null,
+): { resting: Workspace[]; working: number } {
+  const own = new Set(
+    projects.filter(({ id, computer }) => !computer && (!projectId || id === projectId)).map(({ id }) => id),
+  )
+  const live = workspaces.filter(
+    ({ projectId: of, archivedAt, automationId }) => own.has(of) && archivedAt === null && automationId === null,
+  )
+  const resting = live.filter((workspace) => !works(workspace, chats))
+  return { resting, working: live.length - resting.length }
+}
+
+/**
+ * Only its commits keep it from being finished, as far as this computer knows: the server of its project may know that
+ * they are merged, so it is asked before the task is put under Look first.
+ */
+export const mayBeMerged = (task: FinishedTask) =>
+  !task.finished &&
+  !task.unknown &&
+  task.commits > 0 &&
+  task.files === 0 &&
+  task.onlyHere.length === 0 &&
+  !task.terminal &&
+  !task.cutOff &&
+  task.leads === 0
+
+/** What the button and the title say about sizes of which some are not measured yet: the least that it is. */
+export function sizeText(bytes: number, measured: number, of: number, format: (bytes: number) => string): string {
+  if (measured === 0 || of === 0) return ''
+  return measured < of ? `over ${format(bytes)}` : format(bytes)
 }
 
 /** How many tasks were left out, as they work or wait for the user. */
