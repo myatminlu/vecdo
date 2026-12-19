@@ -13,6 +13,7 @@ import {
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { readItself, wayIsClear } from './own-files.ts'
 import { cliFolders, gitProgram, isInside, realPath, systemProgram } from './platform.ts'
 import { execFile, execFileSync } from './processes.ts'
@@ -672,12 +673,19 @@ export function windowsSshAgentInGuard(guard: Guard): Promise<boolean> {
   })
 }
 
-/** The rule of a profile that keeps the files of `keepUnreadable` from being read, by their path and their real path. */
+/**
+ * The rule of a profile that keeps the files of `keepUnreadable` from being read, by their path and their real path. One
+ * with `*` by its pattern, like the copies of the database that are kept beside it.
+ */
 function unreadable(): string {
   const paths = [...new Set([...UNREADABLE].flatMap((path) => [path, real(path)]))]
-  return paths.length === 0
-    ? ''
-    : `(deny file-read* ${paths.map((path) => `(literal ${JSON.stringify(path)})`).join(' ')})`
+  return paths.length === 0 ? '' : `(deny file-read* ${paths.map(exactly).join(' ')})`
+}
+
+/** A path for the sandbox that names only itself, not what is in it, with `*` for any part of a name. */
+function exactly(path: string): string {
+  if (!path.includes('*')) return `(literal ${JSON.stringify(path)})`
+  return `(regex ${JSON.stringify(`^${path.split('*').map(escaped).join('[^/]*')}$`)})`
 }
 
 /** The API of Docker over TCP on this computer, without and with TLS. */
@@ -1968,9 +1976,10 @@ function windowsGuardThrough(
       }
     }
     const secrets = [...WINDOWS_SECRET_READS.map((path) => join(home, path)), ...otherLogins(logins)]
+    const own = [...UNREADABLE].flatMap((path) => (path.includes('*') ? expanded(path) : [path]))
     // And the places through which programs of the user take orders (`keepOut`), also those that are not there yet.
     const out = [...OUT].flatMap((path) => (path.includes('*') ? expanded(path) : [path]))
-    const unreadable = [...UNREADABLE, ...PRIVATE, ...secrets.flatMap(expanded), ...windowsKeysInAgent(home), ...out]
+    const unreadable = [...own, ...PRIVATE, ...secrets.flatMap(expanded), ...windowsKeysInAgent(home), ...out]
       .filter((path) => existsSync(dirname(path)))
       .map((path) => (existsSync(path) ? realEntry(path) : join(realPath(dirname(path)), basename(path))))
     mkdirSync(folder, { recursive: true, mode: 0o700 })
@@ -2364,4 +2373,213 @@ function adminIsOwn(folder: string): boolean {
   )
   const found = lstatSync(admin, { throwIfNoEntry: false })
   return !found || found.isDirectory() // git says itself when it is gone
+}
+
+// The minimum guard. A section of its own, apart from the rules above, which other changes touch too.
+
+/**
+ * A program that macOS starts with rights of its own, which it refuses in every sandbox, and that agents use all the
+ * time: it starts outside this one. It reads no file that it is told, and shows of the processes of the user what every
+ * program of the user can ask the system itself.
+ */
+const WITH_OWN_RIGHTS = ['/bin/ps']
+
+/** Where the app of Vecdo keeps its own data on macOS, like its settings and what Chromium keeps to start faster. */
+const APP_DATA = 'Library/Application Support/Vecdo*'
+
+/**
+ * The folders with the programs of Vecdo itself, which the engine and the app run outside every guard: nothing in the
+ * minimum guard changes or makes anything in them. The data guard changes nothing outside its open folders anyway. The
+ * engine names them when it starts (`keepPrograms`).
+ */
+const PROGRAMS = new Set<string>()
+
+/** Keeps everything in the minimum guard from changing or making anything in these folders, from now on. */
+export function keepPrograms(...folders: string[]): void {
+  for (const folder of folders) PROGRAMS.add(folder)
+}
+
+/**
+ * Where the programs of Vecdo itself are: the app with its Node.js, or the folder of the source that a developer runs
+ * it from, and the folder of the Node.js that runs this.
+ */
+export function ownPrograms(): string[] {
+  const engine = dirname(dirname(fileURLToPath(import.meta.url)))
+  let root = engine
+  for (let up = engine; up !== dirname(up); up = dirname(up)) {
+    if (up.endsWith('.app')) root = up
+    else if (root === engine && existsSync(join(up, 'pnpm-workspace.yaml'))) root = up
+  }
+  return [root, dirname(process.execPath)]
+}
+
+/**
+ * The rules of a profile for the git folders that the minimum guard does not open, known by their names like in
+ * `gitElsewhere`: the engine runs git in the folders of the user's projects outside every guard, and so does the user,
+ * and git starts what their settings and hooks name, like the program of `core.sshCommand` at the next fetch. So these
+ * stay as they are, and no `.git` is made, moved or removed, which would put another git folder in the place of one:
+ * a commit, a fetch or a checkout elsewhere still works, a clone or a new worktree only in the open folders.
+ *
+ * But what a branch or a tag is called, like `refs/heads/config`.
+ */
+function gitsElsewhere(): string {
+  const regex = (pattern: string) => `(regex ${JSON.stringify(pattern)})`
+  const settings = [
+    `${IN_GIT}/config(\\.worktree)?$`,
+    `${IN_GIT}/hooks(/|$)`,
+    `${IN_GIT}/worktrees/[^/]+/(commondir|config\\.worktree)$`,
+    `${IN_GIT}/modules/(.*/)?(config(\\.worktree)?|hooks(/.*)?)$`,
+  ]
+  const names = regex(`${IN_GIT}/(.*/)?(refs/(heads|remotes|tags)|logs/refs)/`)
+  return [
+    `(deny ${WRITES} (require-all (require-any ${settings.map(regex).join(' ')}) (require-not ${names})))`,
+    `(deny file-write-unlink file-write-create ${regex(`${IN_GIT}$`)})`,
+  ].join('\n')
+}
+
+/**
+ * The rules of a profile that keep Vecdo's own files, those of `keepUnreadable` and the logins of others, as they are
+ * and where they are: none is changed, removed or made, and none moved to where another name would read it, nor a
+ * folder above one, up to the top. A plain rename takes a file out of a rule that only closes reading, as measured on
+ * 2026-12-19, so the data guard, which lets nothing move, needs none of this.
+ */
+function ownFilesKept(logins: string[]): string {
+  const files = [...new Set([...UNREADABLE, ...otherLogins(logins)].flatMap((path) => [path, real(path)]))]
+  if (files.length === 0) return ''
+  const above = new Set<string>()
+  for (const file of files) for (let up = dirname(file); up !== dirname(up); up = dirname(up)) above.add(up)
+  return [
+    `(deny ${WRITES} ${files.map(filter).join(' ')})`,
+    `(deny file-write-unlink ${[...above].map(exactly).join(' ')})`,
+  ].join('\n')
+}
+
+/**
+ * Throws when one of Vecdo's own files has another name on this computer, a hard link that something outside every
+ * guard made before: through it the file is read whatever the guard closes, as measured on 2026-12-19. The engine
+ * writes `engine.json` as a new file at every start, so this is about what stays, like the database.
+ */
+function notLinked(): void {
+  for (const path of UNREADABLE) {
+    if (path.includes('*')) continue
+    let found: ReturnType<typeof lstatSync>
+    try {
+      found = lstatSync(path, { throwIfNoEntry: false })
+    } catch {
+      continue // it cannot even be looked at
+    }
+    if (found?.isFile() && found.nlink > 1) {
+      throw new Error(
+        `${path} has another name on this computer, a hard link, through which it is read outside the data guard. Nothing runs in the minimum guard until that name is removed.`,
+      )
+    }
+  }
+}
+
+/**
+ * What the minimum guard throws on a computer that cannot make it. Never `NoGuard`, which says that a computer has no
+ * guard at all and so runs agents as the user: what should run in the minimum guard never runs without one.
+ */
+export class NoMinimumGuard extends Error {}
+
+/**
+ * The minimum guard, as the owner decided on 2026-12-19: for what the Main Bot lets run outside the data guard, and for
+ * the agents and checks of a task that it leads in a project with Full access. The rest of the computer is open as in
+ * the user's own terminal, so a build, an install in the project or a commit in another repository works. But:
+ *
+ * - Vecdo's own files cannot be read, changed, moved or linked by any name: `engine.json`, the database and what else
+ *   `keepUnreadable` names, the folders of the other accounts (`keepPrivate`) and the default logins of the other CLIs
+ *   (`keepLogins`). Nor is anything written in the data folder but the command's own folders there (`keepData`).
+ * - Nothing is made or changed that starts a program later outside a guard, as far as the data guard knows such places:
+ *   those of AUTORUN, the folders of PATH, the settings of the CLIs (`keepClosed`), the settings and hooks of git, the
+ *   programs of Vecdo itself (`keepPrograms`) and the data of its app, and the settings of the container engines, whose
+ *   plugins the engine's own docker would run.
+ * - The container engines stay closed, because a container reads those files through a mount, and the system is not
+ *   asked to run something outside the guard (`ASKED_OUTSIDE`), which would read them as the user: an app through
+ *   LaunchServices, an Apple event to one, a job of launchd or a login item. Nor does anything reach the places
+ *   through which programs of the user take orders, as far as the data guard knows them (`keepOut`).
+ *   Nor is the memory of another process looked into, where the engine has its key, so no debugger attaches in it.
+ *
+ * A program that brings a sandbox of its own, like Chrome, Electron or `swift build`, does not start in it, as in the
+ * data guard, and neither does one that macOS starts with rights of its own, like sudo. What it cannot close: a file of
+ * another project that the user runs later themselves, like a script, a program of the user that takes commands on a
+ * socket that `keepOut` does not name, like a tmux that runs, and a file descriptor that was open before. So an answer as the user needs more than
+ * the key in `engine.json` (`devices.ts`).
+ *
+ * Only macOS can make it for now. Bubblewrap on Linux hides a file only until the engine writes it again, when a
+ * process that still runs reads the new one, and closes a place that is not there by making it on the disk (measured
+ * on 2026-12-19); Linux has no data guard either. On Windows nothing is measured yet. There it throws
+ * `NoMinimumGuard`, and what would run in it does not run.
+ */
+export const minimumGuard: Guard = (command, writable, more = [], logins = []) => {
+  if (process.platform !== 'darwin') {
+    throw new NoMinimumGuard(
+      "This computer cannot keep Vecdo's own files closed outside the data guard, which only macOS can for now. So nothing runs outside the data guard here unless the user allows it themselves.",
+    )
+  }
+  notLinked()
+  const home = homedir()
+  makeHomeFolders(home)
+  // The open folders as in the data guard (`macGuard`): here they only say which folders in the data folder are the
+  // command's own, which account is its own, and where a new git folder may be made.
+  const caches = CACHES.map((cache) => join(home, cache))
+  const opened = [...writable.flatMap((path) => asFound(path)), ...caches.flatMap((path) => asFound(path, home))]
+  const open = [...opened, ...[tmpdir(), '/tmp', '/var/tmp', '/dev'].map(real)]
+  const gits = gitFolders(opened)
+  // Not where the command works on Vecdo itself, in the folder that the engine runs from, as a developer may: then its
+  // task is to change that code.
+  const programs = [...PROGRAMS].filter((folder) => !opened.some((path) => isInside(folder, path)))
+  const engines = containerEngines(home)
+  const places = [...CLOSED, ...more, ...programs, ...engines.sockets, join(home, APP_DATA)]
+  const closed = [
+    ...AUTORUN.map((path) => join(home, path)),
+    ...SYSTEM_AUTORUN,
+    ...opened.flatMap(worktreeFiles),
+    ...gits.flatMap(settingsOf),
+    ...places,
+  ]
+  const profile = [
+    '(version 1)',
+    '(allow default)',
+    `(allow process-exec (with no-sandbox) ${WITH_OWN_RIGHTS.map((path) => `(literal ${JSON.stringify(path)})`).join(' ')})`,
+    // Nothing asks the system to run something outside the guard, which would read what it closes, as in the data
+    // guard: an app through LaunchServices, like with `open`, an Apple event to one that runs, a job of launchd or a
+    // login item (measured on 2026-12-19).
+    ASKED_OUTSIDE,
+    // Nor is the memory of another process looked into, like that of the engine, where its key is: the tools of
+    // macOS for that, like leaks and vmmap, get it of a process of the user also from a sandbox (measured on 2026-12-19).
+    '(deny mach-priv-task-port)',
+    // The git folders of the user elsewhere, before the open folders, in which a new one may be made.
+    gitsElsewhere(),
+    `(allow ${WRITES} ${open.map(filter).join(' ')})`,
+    // From here on as in the data guard, in the same order, so that each rule wins over the open folders as it does there.
+    closedData(opened),
+    pinned(open, gits),
+    `(deny ${WRITES} ${closed.map(real).map(filter).join(' ')})`,
+    aboveAutorun(home),
+    aboveClosed([...CLOSED, ...more, ...programs], open, home),
+    closedPrograms(),
+    closedEngines(engines),
+    unreadable(),
+    ownFilesKept(logins),
+    // The cookies of the app's own browser, with the sign-ins of the user: the other secrets of tools stay open, as in
+    // the user's own terminal, where reading them is asked in commands.
+    `(deny file-read* (regex ${JSON.stringify(`^${escaped(real(home))}/Library/Application Support/Vecdo[^/]*/(.*/)?(Login Data|Cookies|Web Data)(-journal)?$`)}))`,
+    closedLogins(logins),
+    privateFolders(open),
+    // The places through which programs of the user take orders, as in the data guard: such a program would read for
+    // the command, outside the guard. Last, so that no open folder lets anything through.
+    keptOut(),
+  ]
+    .filter((rule) => rule !== '')
+    .join('\n')
+  return ['/usr/bin/sandbox-exec', '-p', profile, ...command]
+}
+
+/**
+ * The guard for what runs in a project with Full access: none, as in the user's own terminal, but the minimum guard
+ * where the Main Bot decides in the user's place (`led`), which never lets anything run without a guard.
+ */
+export function fullAccessGuard(led: boolean): Guard {
+  return led ? minimumGuard : (command) => command
 }

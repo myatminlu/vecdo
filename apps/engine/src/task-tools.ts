@@ -1171,15 +1171,21 @@ const OUTSIDE_STOP_MS = 3_000
 /**
  * Runs a command as the user, outside the data guard, in `cwd`, until it ends, `ended` says so, or the time is up. What
  * it prints, the end of it when it is long.
+ *
+ * `within`: the guard that it runs in all the same, when not the user allowed it but the Main Bot (phase P2 of its
+ * design), which lets nothing run without a guard: the minimum guard, with the folders of the task (`fullAccessGuard`).
+ * When that guard cannot be made, it throws and nothing runs.
  */
-function runOutside(
+export function runOutside(
   command: string,
   cwd: string,
   ended: () => boolean,
+  within: ((command: string[]) => string[]) | null = null,
 ): Promise<{ output: string; code: number | null; stopped: 'time' | 'turn' | null }> {
   return new Promise((done) => {
     // Agents write PowerShell on Windows, and sh elsewhere.
-    const [shell = '', ...args] = isWindows ? jobbed(inPowerShell(command)) : inShell(command)
+    const line = isWindows ? jobbed(inPowerShell(command)) : inShell(command)
+    const [shell = '', ...args] = within ? within(line) : line
     // In a group of its own, so that a stop also ends what it started.
     const child = spawn(shell, args, { cwd, env: process.env, detached: !isWindows, windowsHide: true })
     let output = ''
