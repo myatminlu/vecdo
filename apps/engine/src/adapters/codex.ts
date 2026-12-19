@@ -885,8 +885,20 @@ function codexHome(account: Pick<Account, 'home'>): string {
   return account.home ?? join(homedir(), '.codex')
 }
 
-/** The files of the first login of Codex, in its own folder: its tokens, and those of MCP servers when not in a keyring. */
-const defaultLogins = () => ['auth.json', '.credentials.json'].map((name) => join(homedir(), '.codex', name))
+/**
+ * The files of the first login of Codex, in its own folder: its tokens, and those of MCP servers when not in a keyring,
+ * its settings with their copies, which hold the tokens and headers of the user's MCP servers, the variables that it
+ * sets for itself (`.env`), and the state of its app, which holds tokens too (#258b).
+ */
+const defaultLogins = () =>
+  [
+    'auth.json',
+    '.credentials.json',
+    'config.toml*',
+    '.env',
+    '.codex-global-state.json*',
+    '..codex-global-state.json*',
+  ].map((name) => join(homedir(), '.codex', name))
 
 /**
  * What would make Codex start programs or follow instructions later, outside the guard: its settings with their

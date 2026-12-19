@@ -369,6 +369,30 @@ function keptOut(): string {
 }
 
 /**
+ * Folders of the user's own CLIs with the user's own data, like the conversations of the user's own Claude Code in
+ * ~/.claude/projects, which a turn of the login that shares the folder may write beside them: nothing in the guard
+ * deletes, moves or replaces a file or folder in them, while new ones are still made and written (#258b). The engine
+ * names them when it starts (`keepUndeleted`), from the adapters.
+ */
+const UNDELETED = new Set<string>()
+
+/** Keeps everything in the guard from deleting, moving or replacing what is in these folders, from now on. */
+export function keepUndeleted(...folders: string[]): void {
+  for (const folder of folders) UNDELETED.add(folder)
+}
+
+/**
+ * The rule of a profile for `keepUndeleted`: what is in the folders, by their paths and as the system finds them, may
+ * not be unlinked, which also keeps it from being renamed or replaced. A path that leads through a link out of them, like
+ * the folder of a task's own conversations in Vecdo's data folder, is the path that it leads to.
+ */
+function undeleted(): string {
+  const folders = [...new Set([...UNDELETED].flatMap((folder) => [folder, real(folder)]))]
+  const inside = (folder: string) => `(regex ${JSON.stringify(`^${escaped(folder)}/[^/]+(/|$)`)})`
+  return folders.length === 0 ? '' : `(deny file-write-unlink ${folders.map(inside).join(' ')})`
+}
+
+/**
  * The rules of a profile that keep the folders of `keepPrivate` from being read, but those inside them that are `open`.
  * Their names and sizes stay visible, so that a path through them still resolves.
  */
@@ -765,6 +789,8 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     closedLogins(logins),
     // The logins of the other accounts, so that the folder of the agent's own account stays open.
     privateFolders(open),
+    // The user's own conversations and the like, which a turn may add to but not take from.
+    undeleted(),
     // The places through which programs of the user take orders: last, so that no open folder lets anything through.
     keptOut(),
   ].join('\n')

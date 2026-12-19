@@ -33,6 +33,7 @@ import {
   keepLogins,
   keepOut,
   keepPrivate,
+  keepUndeleted,
   keepUnreadable,
 } from './guard.ts'
 import { Hub } from './hub.ts'
@@ -176,6 +177,8 @@ export async function startEngine(
   keepClosed(...Object.values(adapters).flatMap((adapter) => adapter.userSettings?.() ?? []))
   // Nor reaches what the user's own CLIs take orders through, like the sockets of the sessions of Claude Code (#207b).
   keepOut(...Object.values(adapters).flatMap((adapter) => adapter.userControl?.() ?? []))
+  // Nor deletes the user's own data that a turn writes beside, like the conversations of the user's own Claude Code.
+  keepUndeleted(...Object.values(adapters).flatMap((adapter) => adapter.userData?.() ?? []))
   // Nor the secrets that a CLI keeps for the user in a file, like the plugin secrets of Antigravity on Windows.
   const userSecrets = Object.values(adapters).flatMap((adapter) => adapter.userSecrets?.() ?? [])
   keepUnreadable(...userSecrets)

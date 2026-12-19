@@ -152,7 +152,8 @@ export class AntigravityAdapter implements AgentAdapter {
 
   /**
    * The token of the one login of Antigravity in the folder of the user's own Antigravity, and those of the Gemini CLI
-   * next to it, which every agent of Antigravity may use.
+   * next to it, which every agent of Antigravity may use. And the settings of the user's MCP servers, of agy, of the app
+   * and of its editor, with their tokens and headers, and the variables of a `.env` (#258b).
    */
   loginFiles(): string[] {
     const home = this.#home()
@@ -160,6 +161,8 @@ export class AntigravityAdapter implements AgentAdapter {
       join(home, 'antigravity-cli', 'antigravity-oauth-token'),
       join(home, 'oauth_creds.json'),
       join(home, 'mcp-oauth-tokens.json'),
+      ...['settings.json', '.env', join('config', 'mcp_config.json')].map((name) => join(home, name)),
+      ...['antigravity', 'antigravity-ide'].map((name) => join(home, name, 'mcp_config.json')),
     ]
   }
 
