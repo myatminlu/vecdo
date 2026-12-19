@@ -189,7 +189,8 @@ test('a worktree that would lose something is asked, with exactly what', async (
 })
 
 test('looking into a worktree runs no program of its repository', async () => {
-  const { run, parent } = await setup()
+  // Vecdo's own look only, without an agent whose git would run the same repository's settings in the guard.
+  const parent = temporaryFolder()
   // A repository that an agent made itself, with a filter whose program git status would run outside the guard.
   const repository = join(parent, 'made')
   const ran = join(parent, 'ran')
@@ -206,9 +207,11 @@ test('looking into a worktree runs no program of its repository', async () => {
   git(repository, 'config', 'core.fsmonitor', `sh -c 'touch "${ran.replaceAll('\\', '/')}"'`)
   // A file whose time changed, which git status would read through the filter.
   writeFileSync(join(wt, 'a.txt'), 'a\n')
-  const removed = await run(`cd '${repository}' && git worktree remove --force '${wt}'`)
+  const concern = concernOf(`git worktree remove --force '${wt}'`, repository)
+  if (!concern) throw new Error('Not a concern')
+  const found = await worktreeRemoval(concern, { kept: [], own: [repository], computer: false })
   expect(existsSync(ran)).toBe(false)
-  expect(removed.notices[0]).toMatch(/^Deletes the worktree .*made-wt .* is on main\.$/)
+  expect(found?.told).toMatch(/^Deletes the worktree .*made-wt.* is on main\.$/)
 })
 
 test('the policy names the worktree that remove deletes, and prune is no data', () => {
