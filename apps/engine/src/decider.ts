@@ -63,12 +63,14 @@ import {
   readDeciderCompare,
   readDeciderNext,
   readDeciderSkeptic,
+  WOKE_ASKED,
 } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Merged, Merging } from './merging.ts'
 import { readItself } from './own-files.ts'
 import { addedIn } from './reports.ts'
 import type { Store } from './store.ts'
+import { askedIn } from './wakes.ts'
 
 // The Decider answers the questions of agents the way the user would, so that work goes on without them: a question
 // that waits, and what an agent asks or offers at the end of its turn. It runs in a clean session that may only look,
@@ -456,8 +458,11 @@ export class Decider {
   /** What the user asked for in a turn, with what they wrote while it ran, without their passwords and keys. */
   #asked(turn: Turn): string {
     const started = this.#store.findTurn(turn.id) ?? turn
+    // The words of a wake-up are Vecdo's, with tasks quoted in them: what the user wrote before it is what counts.
+    const { turn: own, woke } = askedIn(this.#store, started)
     const added = addedIn(this.#store.readTurn(turn.id))
-    return withoutSecrets([askedAbout(started), ...added].join('\n\nThen the user wrote:\n'))
+    const asked = [...(own ? [askedAbout(own)] : []), ...added].join('\n\nThen the user wrote:\n')
+    return withoutSecrets(woke ? [asked, WOKE_ASKED].filter(Boolean).join('\n\n') : asked)
   }
 
   async #think(

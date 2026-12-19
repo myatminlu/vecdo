@@ -137,6 +137,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo nonstop                           what goes on while you are away: after a limit, after a restart, and awake
   vecdo nonstop reset off                 a task that a limit stopped waits for you. On: it goes on when the limit resets
   vecdo nonstop restart off               a task that a shutdown cut off waits for you. On: it goes on when Vecdo runs again
+  vecdo nonstop tell off                  a chat is not told about the tasks it split off. On: Vecdo wakes it when one finishes, asks or fails
   vecdo nonstop awake off                 the computer may sleep while agents work or wait. On: it stays awake
   vecdo nonstop login on                  Vecdo starts when you log in, and again after a crash. Off: when you use it
   vecdo automations                       the tasks that Vecdo starts by itself at the times you set. Made in the app
@@ -527,10 +528,12 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   },
 
   async nonstop(client, [what, value]) {
-    const keys = { reset: 'goOnAtReset', restart: 'goOnAfterRestart', awake: 'keepAwake' } as const
+    const keys = { reset: 'goOnAtReset', restart: 'goOnAfterRestart', awake: 'keepAwake', tell: 'wakeLeads' } as const
     if (what) {
       if (!(Object.hasOwn(keys, what) || what === 'login') || (value !== 'on' && value !== 'off'))
-        throw new Error('Say "vecdo nonstop reset off", "restart off", "awake off" or "login on", or the other.')
+        throw new Error(
+          'Say "vecdo nonstop reset off", "restart off", "awake off", "tell off" or "login on", or the other.',
+        )
       if (what === 'login') await client.request('service.set', { on: value === 'on' })
       else await client.request('settings.set', { [keys[what as keyof typeof keys]]: value === 'on' })
     }
