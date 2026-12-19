@@ -288,7 +288,11 @@ function AccountLine({
     <div className={styles.entry}>
       <div className={styles.line} data-paused={line.pause?.now || undefined}>
         <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} size="medium" />
-        <div className={styles.names} data-pause={(!busy && pauses) || undefined} data-renaming={renaming || undefined}>
+        <div
+          className={styles.names}
+          data-pause={(!busy && !renaming && pauses) || undefined}
+          data-renaming={renaming || undefined}
+        >
           {renaming ? (
             <RenameField
               value={account.label}

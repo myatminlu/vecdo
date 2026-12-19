@@ -232,6 +232,19 @@ test('a pause to come is taken back beside the name, and changed or taken back i
   expect(document.activeElement).toBe(shown.more)
 })
 
+test('while its name is changed, a paused account shows its plan in the place of the pause', async () => {
+  const shown = await page(saya({ pause: { from: NOW - 1, until: null } }))
+  // What gives the second line to the pause in a narrow window, where the plan is hidden for it.
+  const given = () => shown.row().querySelector('div[data-pause]')
+  expect(given()).not.toBeNull()
+  await shown.open()
+  await shown.item('Rename')
+  expect(shown.row().querySelector('[aria-label="Name of the account"]')).not.toBeNull()
+  expect(given()).toBeNull()
+  expect(shown.row().textContent).toContain('Max plan')
+  expect(shown.row().textContent).not.toContain('Paused')
+})
+
 test('an account that is not paused has one entry for it, which opens the dialog', async () => {
   const shown = await page(saya())
   expect(shown.row().textContent).not.toContain('Pause')
@@ -281,12 +294,15 @@ test('the chat says which account went on in the place of a paused one', () => {
   expect(chat).not.toContain('>Continue<')
 })
 
-test('a task that stays paused says why, and keeps its Continue', () => {
-  const text = 'Saya is paused, and no other account of Claude can go on with this model now.'
+test.each([
+  ['that no other account can', { needsYou: true, stays: true }],
+  ['that the user paused it themselves', { stays: true }],
+  ['something else of Vecdo', {}],
+] as const)('a task that stays paused keeps its Continue when a note after it says %s', (text, more) => {
   const chat = chatOf([
     event(1, 't1', started('saya')),
     event(2, 't1', { type: 'turn.paused', by: 'account', kept: 0 }),
-    event(3, 't1', { type: 'notice', text, needsYou: true }),
+    event(3, 't1', { type: 'notice', text, ...more }),
   ])
   expect(chat).toContain(text)
   expect(chat).toContain('Continue')

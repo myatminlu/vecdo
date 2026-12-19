@@ -248,7 +248,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // Something the user should know, while the work goes on. What only they can decide or do is shown open, in the
   // colour of what waits for them: `left`, what the Decider leaves to them, with everything they need to decide, or
   // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words. `stays`:
-  // why the task did not go on with another login when its account was paused, which is said once.
+  // why the task did not go on with another login when its account was paused, or that the user paused it themselves
+  // before it did. It is said once, and the task then waits for the user.
   z.object({
     type: z.literal('notice'),
     text: z.string(),

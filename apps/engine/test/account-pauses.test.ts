@@ -72,7 +72,7 @@ async function setup({ more = [] as string[], settings = {} as Partial<Settings>
   vi.spyOn(Date, 'now').mockImplementation(() => real() + clock.ahead)
   onTestFinished(() => void vi.restoreAllMocks())
   /** How much of each login is used, and when its week starts again. */
-  const plan = { used: new Map<string, number>(), resetsAt: real() + 3 * DAY }
+  const plan = { used: new Map<string, number>(), resetsAt: real() + 3 * DAY, checks: 0, checking: Promise.resolve() }
   const inputs: TurnInput[] = []
   const agent: { script: Script | null } = { script: null }
   const echo = echoAdapter({ delayMs: 2 })
@@ -80,6 +80,8 @@ async function setup({ more = [] as string[], settings = {} as Partial<Settings>
     ...echo,
     keyPattern: /^sk-test-/,
     async check(account) {
+      plan.checks++
+      await plan.checking
       const used = plan.used.get(account.label) ?? 20
       const limits = [
         { period: 'week' as const, model: null, usedPercent: used, resetsAt: plan.resetsAt, minutes: 10_080 },
@@ -355,7 +357,7 @@ test('many tasks that stop at once are divided among the logins that have someth
   expect(by.toSorted()).toEqual(['Third', 'Third', 'YEC', 'YEC'])
 })
 
-test('a task that the user pauses themselves stays paused, before, while and after the account stops it', async () => {
+test('a task that the user pauses themselves stays paused, before and while the account stops it', async () => {
   const { clock, task, pause, client } = await setup()
   const tasks = { before: await task('Before'), during: await task('During') }
   const steps = { before: step(), during: step() }
@@ -384,6 +386,45 @@ test('a task that the user pauses themselves stays paused, before, while and aft
     expect(one.turns()).toHaveLength(1)
     expect(one.notices()).toEqual([])
   }
+})
+
+test('a task that the user pauses before it has gone on with another login stays paused, also after a restart', async () => {
+  const { clock, plan, task, pause, close, reopen, client, chatOf, nameOf } = await setup({ more: ['Third'] })
+  const build = await task('Build')
+  const left = await task('Left')
+  const other = await task('Other', 'YEC')
+  for (const one of [build, left, other]) await one.start('Build it', works)
+  // The account stops them, and Vecdo looks what the other logins have left: until the test lets that end.
+  const before = plan.checks
+  let release = () => {}
+  plan.checking = new Promise((resolve) => (release = resolve))
+  await pause('Saya', 0, { stop: true })
+  for (const one of [build, left]) await one.has('turn.paused')
+  await vi.waitFor(() => expect(plan.checks).toBeGreaterThan(before), PATIENTLY)
+  const byUser = { id: randomUUID(), chatIds: [build.id, left.id], except: [left.id] }
+  await client().request('pause.start', byUser)
+  await client().request('pause.start', byUser)
+  await client().request('pause.start', { ...byUser, id: randomUUID() })
+  release()
+  // The one that the user left out goes on, theirs does not, and its chat says so once.
+  await vi.waitFor(() => expect(left.turns()).toHaveLength(2), PATIENTLY)
+  await aWhile()
+  expect(build.turns()).toHaveLength(1)
+  expect(build.notices()).toEqual([
+    { type: 'notice', text: expect.stringMatching(/^You paused this task/), stays: true },
+  ])
+
+  // The engine starts again and goes on with what the pause of the other account cut off, but not with theirs.
+  await pause('YEC', MINUTE)
+  await close()
+  clock.ahead += 2 * MINUTE
+  await reopen()
+  await vi.waitFor(async () => {
+    const turn = (await chatOf(other.id))?.lastTurn
+    expect({ text: turn?.text, by: nameOf(turn?.accountId) }).toEqual({ text: CONTINUE, by: 'Third' })
+  }, PATIENTLY)
+  await aWhile()
+  expect(await chatOf(build.id)).toMatchObject({ status: 'paused', lastTurn: { text: 'Build it' } })
 })
 
 test('after "Pause all" nothing goes on at the time of the account, and "Resume all" goes on with another login', async () => {

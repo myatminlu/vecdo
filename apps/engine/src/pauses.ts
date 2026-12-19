@@ -10,7 +10,7 @@ import {
   type Resumed,
   type Turn,
 } from '@vecdo/protocol'
-import { inPlaceOf } from './account-pauses.ts'
+import { inPlaceOf, stoppedWithAccount } from './account-pauses.ts'
 import type { Online } from './online.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Store } from './store.ts'
@@ -35,8 +35,6 @@ export class Pauses {
   readonly #online: Online
   /** The requests to resume that are at work, so that the same one again waits for the first. */
   readonly #resuming = new Map<string, Promise<Resumed>>()
-  /** The turns that stopped with their account, whose tasks the user paused themselves before they could go on. */
-  readonly #ofUser = new Set<string>()
   /** Nothing is held any more: what waited for it may start now. */
   #released: () => void = () => {}
 
@@ -79,9 +77,13 @@ export class Pauses {
     // The same request again: nothing is paused again, also when tasks were resumed meanwhile.
     if (this.#store.findPauseRequest(id)) return this.state()
     const now = Date.now()
+    // A task that stopped with its account, and that the user pauses before it has gone on, is theirs now. Its chat says
+    // so, and that is what keeps it paused, also after a restart of the engine.
     for (const chatId of chatIds ?? []) {
       const turn = this.#store.findChat(chatId)?.lastTurn
-      if (turn?.status === 'paused') this.#ofUser.add(turn.id)
+      if (!turn || except.includes(chatId) || !stoppedWithAccount(this.#store, turn)) continue
+      const text = 'You paused this task, so it does not go on with another account by itself. Press Continue to go on.'
+      this.#store.append(turn, { type: 'notice', text, stays: true })
     }
     const turns = this.#working(chatIds).flatMap(({ id: chatId, lastTurn }) =>
       lastTurn && !except.includes(chatId) ? [lastTurn] : [],
@@ -89,11 +91,6 @@ export class Pauses {
     this.#store.addPauseRequest(id, 'pause', { chatIds: turns.map(({ chatId }) => chatId) })
     this.#begin(turns, 'user', chatIds === null ? now : null)
     return this.state()
-  }
-
-  /** Whether the user paused the task of a turn themselves, after it had stopped with its account: it stays paused. */
-  isOfUser({ id }: Turn): boolean {
-    return this.#ofUser.has(id)
   }
 
   /**

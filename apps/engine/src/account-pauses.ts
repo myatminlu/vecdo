@@ -110,7 +110,7 @@ export class AccountPauses {
   move(): void {
     if (this.#closed || this.#store.getPause().all !== null) return
     for (const { lastTurn } of this.#store.listChats()) {
-      if (lastTurn?.status !== 'paused' || this.#moving.has(lastTurn.id) || !this.#isOpen(lastTurn)) continue
+      if (!lastTurn || this.#moving.has(lastTurn.id) || !this.#isOpen(lastTurn)) continue
       this.#moving.add(lastTurn.id)
       void this.#move(lastTurn)
         .catch((error) => console.error(`The task of turn ${lastTurn.id} could not go on`, error))
@@ -118,14 +118,9 @@ export class AccountPauses {
     }
   }
 
-  /** Whether a turn was stopped with its account, and nobody has gone on with its task or said why it stays. */
+  /** Whether the task of a turn is to go on with another account: it stopped with its own, and is not archived. */
   #isOpen(turn: Turn): boolean {
-    if (this.#pauses.isOfUser(turn)) return false
-    const last = this.#store
-      .readTurn(turn.id)
-      // Not another note at the end of the turn, like of what Vecdo could not put back in git (turn-git.ts).
-      .findLast((event) => event.type === 'turn.paused' || (event.type === 'notice' && event.stays === true))
-    if (last?.type !== 'turn.paused' || last.by !== 'account') return false
+    if (!stoppedWithAccount(this.#store, turn)) return false
     const { workspaceId } = this.#store.getChat(turn.chatId)
     return this.#store.getWorkspace(workspaceId).archivedAt === null
   }
@@ -160,9 +155,11 @@ export class AccountPauses {
     if (!this.#store.getSettings().autoSwitch)
       return `${paused.label} is paused, and Vecdo goes on with another account only when you turn that on in Settings. ${stays}`
     await this.#runner.checkOthers(paused)
-    if (this.#closed || this.#store.held() || this.#pauses.isOfUser(turn)) return null
-    const chat = this.#store.findChat(turn.chatId)
-    if (chat?.lastTurn?.id !== turn.id || chat.lastTurn.status === 'running') return null
+    if (this.#closed || this.#store.held()) return null
+    const last = this.#store.findChat(turn.chatId)?.lastTurn
+    if (last?.id !== turn.id || last.status === 'running') return null
+    // The user paused the task themselves meanwhile: it stays paused.
+    if (last.status === 'paused' && !stoppedWithAccount(this.#store, last)) return null
     const { chatId, model, effort } = turn
     let why = `${paused.label} is paused, and no other account of ${FAMILY_NAMES[paused.family]} can go on with this model now.`
     for (const { id: accountId } of inPlaceOf(this.#store, paused, model)) {
@@ -175,6 +172,19 @@ export class AccountPauses {
     }
     return `${why} ${stays}`
   }
+}
+
+/**
+ * Whether a turn stopped because its account was paused, and nothing in its chat says since that its task stays paused:
+ * why it could not go on, or that the user paused it themselves.
+ */
+export function stoppedWithAccount(store: Store, { id, status }: Turn): boolean {
+  if (status !== 'paused') return false
+  const last = store
+    .readTurn(id)
+    // Not another note at the end of the turn, like of what Vecdo could not put back in git (turn-git.ts).
+    .findLast((event) => event.type === 'turn.paused' || (event.type === 'notice' && event.stays === true))
+  return last?.type === 'turn.paused' && last.by === 'account'
 }
 
 /**

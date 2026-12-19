@@ -145,17 +145,23 @@
   width: 16px;
 }
 
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
 .name {
   composes: uiMedium main from "../type.module.css";
   flex: 0 1 auto;
   min-width: 0;
+  margin-block: -5px;
+  padding-block: 5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+/* Also the name of an account, in the row that opens the list of them. */
 .quiet {
   composes: ui quiet cut from "../type.module.css";
+  margin-block: -5px;
+  padding-block: 5px;
 }
 
 .soft {
