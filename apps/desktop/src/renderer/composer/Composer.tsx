@@ -1,6 +1,7 @@
 import {
   type Account,
   type Chat,
+  isPaused,
   LOW_LEFT,
   MESSAGE_ATTACHMENT_BYTES,
   type Settings,
@@ -19,7 +20,7 @@ import iconSkill from '../assets/icon-skills.svg'
 import iconCommand from '../assets/icon-terminal-14.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
-import { Icon, Tile } from '../parts/parts.tsx'
+import { Icon, PauseMark, Tile } from '../parts/parts.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
 import { OpenPreview } from '../task/file-preview.ts'
 import { REVEAL_LABEL } from '../task/places.tsx'
@@ -42,7 +43,7 @@ import {
   textOf,
   thumbOf,
 } from './chips.ts'
-import { type Choice, hasSelectableChoice, pickModel, shownModels } from './choice.ts'
+import { type Choice, hasSelectableChoice, PAUSED_TITLE, pickModel, shownModels } from './choice.ts'
 import type { ChipLook, ChipShown } from './editor.ts'
 import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
@@ -734,6 +735,7 @@ export function Composer({
           >
             {account && <Tile name={account.label} family={account.family} />}
             <span className={styles.accountName}>{account?.label ?? 'Choose account'}</span>
+            {account && isPaused(account) && <PauseMark title={PAUSED_TITLE} />}
             {model && <span className={styles.model}>{model}</span>}
             {effort && <span className={styles.effort}>{effort}</span>}
             <Icon src={iconChevronDown} size={12} />

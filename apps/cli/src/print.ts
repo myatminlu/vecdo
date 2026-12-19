@@ -88,8 +88,8 @@ function resets(at: number | null): string {
   return at === null ? '' : `resets ${when(at)}`
 }
 
-/** Like "09:00", "Fri 05:00" or "3 Jan". */
-function when(at: number): string {
+/** Like "09:00", "Fri 05:00" or "3 Jan", with `exact` also "3 Jan 05:00". */
+export function when(at: number, exact = false): string {
   const minute = Math.round(at / 60_000) * 60_000 // the CLIs report 08:59:59.9 for 09:00
   const days = (minute - Date.now()) / 86_400_000
   const time: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hour12: false }
@@ -98,8 +98,8 @@ function when(at: number): string {
       ? time
       : days < 7
         ? { weekday: 'short' as const, ...time }
-        : { day: 'numeric' as const, month: 'short' as const }
-  return new Intl.DateTimeFormat('en-GB', options).format(minute)
+        : { day: 'numeric' as const, month: 'short' as const, ...(exact ? time : {}) }
+  return new Intl.DateTimeFormat('en-GB', options).format(minute).replace(',', '')
 }
 
 /** Like "99% left this week", "resets Fri 05:00", and "runs out 15:30" when that is before it resets. */
@@ -137,12 +137,17 @@ export const thoughtLine = (text: string) =>
     150,
   )
 
-/** Like ", paused", ", paused until 4 Jan" or ", pauses Fri 05:00". */
-function describePause(account: Account): string {
+/** Like "paused", "paused until 4 Jan 05:00" or "pauses Fri 08:45", next to what is left. `''` without a pause. */
+export function pauseWords(account: Account): string {
   const from = pausesAt(account)
-  if (from !== null) return dim(`, pauses ${when(from)}`)
+  if (from !== null) return `pauses ${when(from, true)}`
   if (!isPaused(account)) return ''
-  return warn(account.pause?.until ? `, paused until ${when(account.pause.until)}` : ', paused')
+  return account.pause?.until ? `paused until ${when(account.pause.until, true)}` : 'paused'
+}
+
+function describePause(account: Account): string {
+  const words = pauseWords(account)
+  return words && (isPaused(account) ? warn(`, ${words}`) : dim(`, ${words}`))
 }
 
 export function printAccounts(accounts: Account[], notes: Map<string, string>): void {
@@ -152,11 +157,11 @@ export function printAccounts(accounts: Account[], notes: Map<string, string>): 
     const { id, family, label, info } = account
     const name = `${family.padEnd(familyWidth)}  ${bold(label.padEnd(width))}`
     const note = notes.get(id)
-    if (note) console.log(`${name}  ${warn(note)}`)
+    if (note) console.log(`${name}  ${warn(note)}${describePause(account)}`)
     else if (account.kind === 'key') {
       const { text, isLow } = describeBudget(account)
       console.log(`${name}  ${dim(describeKey(account))} ${isLow ? warn(text) : text}${describePause(account)}`)
-    } else if (!info?.signedIn) console.log(`${name}  ${warn('not signed in')}`)
+    } else if (!info?.signedIn) console.log(`${name}  ${warn('not signed in')}${describePause(account)}`)
     else if (loginChanged(account)) {
       // Like after a sign-in in the terminal: Vecdo does not use it until the user chooses in the app.
       console.log(`${name}  ${warn(`is ${account.email}, but signed in as ${loginChanged(account)} now`)}`)
@@ -613,6 +618,8 @@ export class Transcript {
       case 'turn.started':
         this.#cost = 0
         this.#skills.clear()
+        if (event.movedFrom)
+          this.#line(warn(`${this.#name(event.movedFrom)} is paused. ${this.#name(event.accountId)} goes on.\n`))
         // Vecdo woke the chat about its tasks: its own quiet lines, never a message of the user.
         if (event.woke) {
           this.#line(
@@ -814,6 +821,9 @@ export function printDecision({ about, detail, options, multiple }: Decision): v
   if (multiple) console.log(dim('  Several are possible, like 1,3'))
 }
 
+/** How long to wait for another account to go on with a task whose account was paused. */
+const MOVING_MS = 10_000
+
 /** Prints a chat from `afterSeq` on until the turn that is running ends. Returns whether it finished well. */
 export async function follow(
   client: EngineClient,
@@ -831,6 +841,7 @@ export async function follow(
   let good = true
   let finish = () => {}
   const finished = new Promise<void>((resolve) => (finish = resolve))
+  let moving: NodeJS.Timeout | undefined
   let caughtUp = false
 
   /** Asks here, until somebody has answered here or anywhere else. */
@@ -850,7 +861,12 @@ export async function follow(
     transcript.show({ event, ...rest })
     const ends = ['turn.finished', 'turn.failed', 'turn.stopped', 'turn.paused', 'decision.asked'].includes(event.type)
     reading?.shown(chatId, rest.seq, ends && caughtUp)
-    if (event.type === 'turn.started') running = true
+    if (event.type === 'turn.started') {
+      running = true
+      clearTimeout(moving)
+    }
+    // Why a task whose account was paused goes on with no other one.
+    if (event.type === 'notice' && moving && event.needsYou) finish()
     if (event.type === 'decision.asked') {
       if (caughtUp) askHere(event.decisionId)
       else open.set(event.decisionId, new AbortController())
@@ -869,7 +885,10 @@ export async function follow(
       open.clear()
       running = false
       good = event.type === 'turn.finished'
-      if (caughtUp) finish()
+      if (!caughtUp) return
+      // Its account was paused at its time: the task goes on with another one at once, or a notice says why it cannot.
+      if (event.type === 'turn.paused' && event.by === 'account') moving = setTimeout(finish, MOVING_MS)
+      else finish()
     }
   })
   caughtUp = true
@@ -879,6 +898,7 @@ export async function follow(
     const lost = client.closed.then(() => Promise.reject(new Error('The engine was stopped')))
     await Promise.race([finished, lost])
   }
+  clearTimeout(moving)
   reading?.open(null)
   return good
 }

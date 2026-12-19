@@ -61,6 +61,10 @@ export function clock(at: number, now = Date.now()): string {
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 }
 
+/** A time to act on, like "4:10 pm", "Sat 8:45 am" or "Dec 26, 8:45 am": always with the hour, unlike `clock`. */
+export const moment = (at: number, now = Date.now()): string =>
+  at - now < 6 * DAY ? clock(at, now) : `${clock(at, now)}, ${time(at)}`
+
 /** The name of a period, like "5 hours", "Week" or "Week · Fable" for one that counts only that model. */
 export function periodName({ period, minutes, model }: LimitWindow): string {
   const hours = minutes && minutes < 24 * 60 ? `${minutes / 60} hours` : null

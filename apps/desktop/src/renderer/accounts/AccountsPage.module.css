@@ -13,6 +13,7 @@
   width: 860px;
   max-width: 100%;
   margin: 0 auto;
+  container-type: inline-size;
 }
 
 .header {
@@ -172,8 +173,8 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 52px;
-  padding: 0 16px;
+  min-height: 52px;
+  padding: 6px 16px;
 }
 
 .entry + .entry {
@@ -233,6 +234,14 @@
   flex: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0;
+}
+
+.nameRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
   min-width: 0;
 }
 
@@ -308,34 +317,24 @@
   color: var(--text-soft);
 }
 
-/* An account that the user has paused: quiet, with the way back */
+/* An account that the user has paused: quiet, but for what is left on it */
 .line[data-paused] > :first-child,
 .line[data-paused] .name {
   opacity: 0.55;
 }
 
-.paused {
-  composes: meta from "../type.module.css";
-  flex: none;
-  padding: 1px 8px;
-  border: 1px solid var(--line-waiting);
-  border-radius: 999px;
-  color: var(--status-waiting);
+/* Under the line, where its words begin: what a pause does, and the way back. */
+.pauseLine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-top: -2px;
+  padding: 0 16px 12px 56px;
 }
 
-.day {
-  composes: ui main from "../type.module.css";
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--line-card);
-  border-radius: 8px;
-  background: var(--bg-control);
-  color-scheme: inherit;
-}
-
-.day:focus-visible {
-  outline: 2px solid var(--line-focus);
-  outline-offset: 1px;
+.pauseNote {
+  composes: meta quiet from "../type.module.css";
 }
 
 .resets {
@@ -424,4 +423,22 @@
 .dangerItem {
   composes: item;
   color: var(--status-danger);
+}
+
+/* In a narrow window the names keep room next to what is left. */
+@container (max-width: 760px) {
+  .nowColumn,
+  .now {
+    width: 168px;
+  }
+
+  .weekColumn,
+  .week {
+    width: 92px;
+  }
+
+  .workingColumn,
+  .working {
+    width: 72px;
+  }
 }

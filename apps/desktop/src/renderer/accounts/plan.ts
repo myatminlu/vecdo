@@ -1,6 +1,7 @@
 import {
   type Account,
   ago,
+  BEFORE_RESET_MS,
   type Chat,
   type Family,
   isPaused,
@@ -10,11 +11,14 @@ import {
   leftNow,
   loginChanged,
   type McpServer,
+  type Pause,
+  pauseBeforeReset,
   pausesAt,
   percentLeft,
   runsOutAt,
+  weekResetsAt,
 } from '@vecdo/protocol'
-import { budgetRow, clock } from '../composer/limits.ts'
+import { budgetRow, clock, moment } from '../composer/limits.ts'
 import { missingLogins } from '../settings/plan.ts'
 
 // What the Accounts page shows, without React, so that tests can check it.
@@ -95,10 +99,8 @@ export interface Line {
   signedIn: boolean
   /** What is left is not known now: `left` says so, and `resets` what it was the last time, like "34% 2h ago". */
   unsure?: boolean
-  /** The user has paused it, and nothing new starts on it. Until when, like "Until Jan 4", `''` until they resume it. */
-  paused?: string
-  /** When a pause starts that the user has set for later, like "Pauses Thu 9:00 am". */
-  pauses?: string
+  /** The user has paused it, so Vecdo never chooses it by itself: "Paused", or from when, like "Pauses Sat 8:45 am". */
+  pause?: { words: string; now: boolean; note: string }
 }
 
 /** The model a line is about: the default model of the account, or its first. */
@@ -127,11 +129,23 @@ export const workingOn = (account: Account, chats: Chat[]) =>
     ({ status, lastTurn }) => (status === 'running' || status === 'waiting') && lastTurn?.accountId === account.id,
   ).length
 
-/** What the line of an account says of a pause: that it is paused now, or from when. */
-function pauseOf(account: Account, now: number): Pick<Line, 'paused' | 'pauses'> {
-  if (isPaused(account, now)) return { paused: account.pause?.until ? `Until ${clock(account.pause.until, now)}` : '' }
+/**
+ * What the line of an account says of a pause: that it is paused now, or from when, and as a note what happens then to
+ * the agents that work on it.
+ */
+function pauseOf(account: Account, working: number, now: number): Pick<Line, 'pause'> {
+  if (isPaused(account, now)) {
+    const until = account.pause?.until
+    return { pause: { words: 'Paused', now: true, note: until ? `Until ${moment(until, now)}` : '' } }
+  }
   const from = pausesAt(account, now)
-  return from === null ? {} : { pauses: `Pauses ${clock(from, now)}` }
+  if (from === null) return {}
+  const agents = working === 0 ? 'its agents' : working === 1 ? 'its agent' : `its ${working} agents`
+  const note =
+    account.pause?.stop === false
+      ? `${agents.replace('its', 'Its')} finish${working === 1 ? 'es' : ''} then`
+      : `Stops ${agents} then`
+  return { pause: { words: `Pauses ${moment(from, now)}`, now: false, note } }
 }
 
 export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line {
@@ -150,12 +164,12 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
       week: '–',
       working,
       signedIn: true,
-      ...pauseOf(account, now),
+      ...pauseOf(account, count, now),
     }
   }
   if (!account.info?.signedIn) {
     const signedOut = { plan: 'Not signed in', email: '', bars: 0, left: '', low: true, resets: '', week: '–' }
-    return { ...signedOut, working, signedIn: false }
+    return { ...signedOut, working, signedIn: false, ...pauseOf(account, count, now) }
   }
   const model = modelOf(account)
   const limits = account.info.limits
@@ -169,7 +183,7 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
   const who = {
     plan: account.info.plan ? `${account.info.plan} plan` : '',
     email: account.info.email ?? '',
-    ...pauseOf(account, now),
+    ...pauseOf(account, count, now),
   }
   // Never 100% only because the CLI could not say it, like without the internet, or because a limit reset since.
   if (!sure) {
@@ -209,8 +223,8 @@ export const sharedLogins = (accounts: Account[]) =>
 /** Whether an account shares the login of the terminal's CLI, which the terminal can change. */
 export const isShared = (account: Account) => sharedLogins([account]).length === 1
 
-/** The pause that is to come, the plan and the email of a line, like "Ultra plan · me@example.com". */
-export const planAndEmail = (line: Line) => [line.pauses, line.plan, line.email].filter(Boolean).join(' · ')
+/** The plan and the email of a line, like "Ultra plan · me@example.com". */
+export const planAndEmail = (line: Line) => [line.plan, line.email].filter(Boolean).join(' · ')
 
 /**
  * The servers that let only certain apps sign in, like Figma, that a new login can sign in to now as well: each login
@@ -221,12 +235,82 @@ export const signInsToOffer = (servers: McpServer[], accountId: string): McpServ
     ({ status, logins }) => status === 'direct' && missingLogins(logins).some((login) => login.accountId === accountId),
   )
 
-/** When a day that the user picked starts, like "2026-12-23" from a date field. `null` without one, or for a past one. */
-export function dayStart(value: string, now = Date.now()): number | null {
-  const [year, month, day] = value.split('-').map(Number)
-  if (!year || !month || !day) return null
-  const at = new Date(year, month - 1, day).getTime()
-  return at > now ? at : null
+/**
+ * What "Pause at a date and time" holds: shortly before the week of the account starts again, now, or another time of
+ * this computer, as its two fields have it. `stop`: whether the agents that work on it are stopped then; `null` while
+ * the user has not said, which is yes for a time to come and no for now, whose agents finish.
+ */
+export interface PauseDraft {
+  when: 'reset' | 'now' | 'other'
+  day: string
+  time: string
+  stop: boolean | null
+}
+
+const two = (value: number) => String(value).padStart(2, '0')
+
+/** A time of this computer as date and time fields have it, like "2026-12-19" and "08:45". */
+export function fieldsOf(at: number): Pick<PauseDraft, 'day' | 'time'> {
+  const date = new Date(at)
+  return {
+    day: `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`,
+    time: `${two(date.getHours())}:${two(date.getMinutes())}`,
+  }
+}
+
+/** The time of this computer that the two fields say. `null` while one is empty. */
+export function timeOfFields({ day, time }: Pick<PauseDraft, 'day' | 'time'>): number | null {
+  const at =
+    /^\d{4,}-\d\d-\d\d$/.test(day) && /^\d\d:\d\d/.test(time) ? new Date(`${day}T${time}`).getTime() : Number.NaN
+  return Number.isNaN(at) ? null : at
+}
+
+/**
+ * How the dialog opens: with the pause that is to come already, else shortly before the week starts again when that is
+ * known, else with the next full hour.
+ */
+export function pauseDraft(account: Account, now = Date.now()): PauseDraft {
+  const planned = pausesAt(account, now) === null ? null : account.pause
+  const before = pauseBeforeReset(account, now)
+  const at = planned?.from ?? before?.from ?? new Date(now + 60 * 60_000).setMinutes(0, 0, 0)
+  const when = before && (!planned || planned.beforeReset === BEFORE_RESET_MS) ? 'reset' : 'other'
+  return { when, ...fieldsOf(at), stop: planned?.stop ?? null }
+}
+
+/** The pause that the dialog asks for, or in its words why it cannot. */
+export function pauseOfDraft(
+  draft: PauseDraft,
+  account: Account,
+  now = Date.now(),
+): { pause: Pause } | { problem: string } {
+  const stop = draft.stop ?? draft.when !== 'now'
+  if (draft.when === 'now') return { pause: { from: now, until: null, stop } }
+  if (draft.when === 'reset') {
+    const before = pauseBeforeReset(account, now)
+    return before
+      ? { pause: { ...before, stop } }
+      : { problem: 'This week resets too soon for that. Choose another time.' }
+  }
+  const from = timeOfFields(draft)
+  if (from === null) return { problem: '' }
+  if (from <= now) return { problem: 'That time has passed already.' }
+  return { pause: { from, until: null, stop } }
+}
+
+/** What the dialog says of the reset of the week next to the time, `late` when the chosen time is after it. */
+export function resetNote(
+  draft: PauseDraft,
+  account: Account,
+  now = Date.now(),
+): { text: string; late: boolean } | null {
+  const resets = weekResetsAt(account, now)
+  if (resets === null) return null
+  const text = `This week resets ${moment(resets, now)}`
+  if (draft.when === 'reset') return { text: `${text}, and the pause moves with it`, late: false }
+  const from = draft.when === 'now' ? now : timeOfFields(draft)
+  return from !== null && from > resets
+    ? { text: `${text}, so it is used into the next one`, late: true }
+    : { text, late: false }
 }
 
 /** What the header says of the last check: when the oldest answer is from, and which accounts could not be asked. */

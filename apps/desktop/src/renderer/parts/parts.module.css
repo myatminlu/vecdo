@@ -242,3 +242,14 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* An account that the user paused, or will: amber, beside its name. */
+.pauseMark {
+  composes: meta from "../type.module.css";
+  flex: none;
+  padding: 0 8px;
+  border: 1px solid var(--line-waiting);
+  border-radius: 999px;
+  color: var(--status-waiting);
+  white-space: nowrap;
+}

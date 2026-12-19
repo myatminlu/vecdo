@@ -46,6 +46,15 @@ export function Button({
   )
 }
 
+/** "Paused" or "Pauses Sat 8:45 am" beside the name of an account. */
+export function PauseMark({ words = 'Paused', title }: { words?: string; title: string }) {
+  return (
+    <span className={styles.pauseMark} title={title}>
+      {words}
+    </span>
+  )
+}
+
 export function CheckBox({
   id,
   checked,
