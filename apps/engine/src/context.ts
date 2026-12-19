@@ -117,13 +117,15 @@ export class Context {
 
   /**
    * Brings the notes of a task up to date. Agents may only change those in `writable`. `more`: the checks of the other
-   * repositories that the task may change, by repository. `linked`: what `link` gave, when it has run already.
+   * repositories that the task may change, by repository. `linked`: what `link` gave, when it has run already. `skills`:
+   * the names of the skills of Vecdo that its agent has now, as Vecdo wrote them (`Skills.own`).
    */
   async prepare(
     workspaceId: string,
     checks: Check[] = [],
     more: Map<string, Check[]> = new Map(),
     linked: Notes | null = null,
+    skills: ReadonlySet<string> = new Set(),
   ): Promise<{ instructions: string; notes: Notes; writable: string[] }> {
     const { workspace, project, folders } = this.#find(workspaceId)
     await this.refresh(workspaceId)
@@ -146,7 +148,7 @@ export class Context {
     const main = folder || computer ? null : await mainOf(workspace.path).catch(() => null)
     const rules = this.#rules(project)
     return {
-      instructions: instructions(notes, rules, checks, folder, repositories, project.access, computer, main),
+      instructions: instructions(notes, rules, checks, folder, repositories, project.access, computer, main, skills),
       notes,
       writable: [folders.task, ...(kept ? [kept] : [])],
     }
