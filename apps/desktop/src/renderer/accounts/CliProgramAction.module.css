@@ -1,0 +1,5 @@
+/* What went wrong with an install or an update of a CLI, in the place of where the program is. */
+.failed {
+  color: var(--status-danger);
+  overflow-wrap: anywhere;
+}

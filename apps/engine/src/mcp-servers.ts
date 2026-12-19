@@ -149,6 +149,8 @@ interface SignIn {
 interface Signing {
   current: AbortController | null
   stopped: boolean
+  /** The kinds of agents whose CLI it signs in with. `null` until it knows which logins it goes through. */
+  families: Set<Family> | null
 }
 
 /** What the engine knows about a server while it runs. */
@@ -195,8 +197,8 @@ export class McpServers {
   readonly #signIns = new Map<string, SignIn>()
   /** Sign-ins of logins that run now, by server. */
   readonly #signing = new Map<string, Signing>()
-  /** CLI status or list checks currently running. */
-  #checkingCli = 0
+  /** CLI status or list checks currently running, by the kind of agent whose CLI they ask. */
+  readonly #checkingCli = new Map<Family, number>()
   /** Goes up when a server is added or removed. */
   version = 0
 
@@ -204,8 +206,17 @@ export class McpServers {
     this.#options = options
   }
 
-  get idle(): boolean {
-    return this.#signing.size === 0 && this.#checkingCli === 0
+  /**
+   * Whether it runs the CLI of this kind of agent now, or is about to: a check of its servers, or a sign-in with one of
+   * its logins. An update of that CLI waits for it, and for nothing that runs another CLI.
+   */
+  busyWith(family: Family): boolean {
+    if ((this.#checkingCli.get(family) ?? 0) > 0) return true
+    return [...this.#signing.values()].some(({ families }) => families?.has(family) ?? true)
+  }
+
+  #asking(family: Family, by: 1 | -1): void {
+    this.#checkingCli.set(family, (this.#checkingCli.get(family) ?? 0) + by)
   }
 
   /** A server was added or removed, or what the engine knows about it has changed: its status, error or tools. */
@@ -340,12 +351,12 @@ export class McpServers {
       logins.map(async (account) => {
         if (this.#options.dataDir && account.family !== 'echo' && cliMaintenance(this.#options.dataDir, account.family))
           return []
-        this.#checkingCli++
+        this.#asking(account.family, 1)
         try {
           const servers = (await adapters[account.family].mcpServers?.(account, projects).catch(() => null)) ?? []
           return servers.map((server) => ({ server: takeOver(server), from: AGENT_NAMES[account.family] }))
         } finally {
-          this.#checkingCli--
+          this.#asking(account.family, -1)
         }
       }),
     )
@@ -461,7 +472,7 @@ export class McpServers {
    */
   async #signInDirect(server: StoredMcpServer, accountId?: string): Promise<McpServer> {
     if (this.#signing.has(server.id)) throw new RequestError('busy', `A sign-in to ${server.name} is open already`)
-    const run: Signing = { current: null, stopped: false }
+    const run: Signing = { current: null, stopped: false, families: null }
     this.#signing.set(server.id, run)
     try {
       if (!accountId && this.#loginsOf(server).some(({ state }) => state === 'unknown')) await this.#check(server)
@@ -470,6 +481,7 @@ export class McpServers {
       )
       if (accountId && logins.length === 0)
         throw new RequestError('invalid', `This login cannot sign in to ${server.name}`)
+      run.families = new Set(logins.map(({ family }) => family))
       for (const account of logins) {
         if (run.stopped) break
         if (this.#options.dataDir) ensureCliReady(this.#options.dataDir, account.family)
@@ -500,11 +512,11 @@ export class McpServers {
     if (this.#options.dataDir && account.family !== 'echo' && cliMaintenance(this.#options.dataDir, account.family)) {
       return null
     }
-    this.#checkingCli++
+    this.#asking(account.family, 1)
     try {
       return await this.#options.adapters[account.family].mcpSignedIn?.(account, [direct]).catch(() => null)
     } finally {
-      this.#checkingCli--
+      this.#asking(account.family, -1)
     }
   }
 
@@ -816,7 +828,13 @@ export class McpServers {
           ? `Sign in first: vecdo mcp login ${server.name}`
           : refused
             ? `It did not accept ${server.headers.join(', ')}. Remove it and add it again with the right value.`
-            : [isFigmaApp(server.url) && FIGMA_APP_HINT, short(error, live.stderr)].filter(Boolean).join('\n'),
+            : [
+                isFigmaApp(server.url) && FIGMA_APP_HINT,
+                short(error, live.stderr),
+                browserHint(server, error, live.stderr),
+              ]
+                .filter(Boolean)
+                .join('\n'),
         tools: [],
       })
       tell()
@@ -1009,12 +1027,31 @@ async function listAll(client: Client): Promise<Tool[]> {
   return tools
 }
 
+/** A server that did not answer in time. */
+export class NoAnswer extends Error {}
+
+/**
+ * What helps when a server that is a program did not answer and named an address meanwhile: it may wait for the user in
+ * the browser, like to sign in, and on a Mac nothing in the data guard opens a page there (`ASKED_OUTSIDE` of guard.ts),
+ * so the user would wait for nothing. Vecdo signs in itself to a server that is added by its address.
+ */
+export function browserHint(
+  server: { name: string; command: string[] | null },
+  error: unknown,
+  said: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const waits = server.command !== null && error instanceof NoAnswer && /https?:\/\/\S/.test(said)
+  if (platform !== 'darwin' || !waits) return null
+  return `If it waits for you in the browser, like to sign in: a server that is a program runs in the data guard, where nothing opens a page in your browser. When the server has an address, add it by that instead, and Vecdo signs in itself: vecdo mcp add <name> --url <address>, then vecdo mcp login <name>`
+}
+
 async function withTimeout<T>(work: Promise<T>, ms: number, cancel: () => unknown): Promise<T> {
   let timer: NodeJS.Timeout | undefined
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       cancel()
-      reject(new Error(`No answer within ${ms / 1_000} seconds`))
+      reject(new NoAnswer(`No answer within ${ms / 1_000} seconds`))
     }, ms)
   })
   try {

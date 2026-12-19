@@ -336,6 +336,15 @@ export class AntigravityAdapter implements AgentAdapter {
     return [path, 'update']
   }
 
+  /**
+   * `agy update` puts a new file in the place of the old one, which a program that runs keeps until it ends, as seen
+   * on macOS on 2026-12-19 (the file was made anew at the time of its last update). Only there: it was not looked at
+   * on Linux, and on Windows a program that runs cannot be replaced.
+   */
+  updatesBesideRunning(): boolean {
+    return process.platform === 'darwin'
+  }
+
   detect() {
     return detectCli('agy', this.#chosen, WINDOWS_PLACES)
   }

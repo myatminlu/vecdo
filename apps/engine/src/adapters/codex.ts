@@ -224,6 +224,15 @@ export class CodexAdapter implements AgentAdapter {
     )
   }
 
+  /**
+   * Its installer keeps every release in a folder of its own (`~/.codex/packages/standalone/releases`), changes only
+   * the link `current`, and removes an old one only when nothing uses it, as seen on macOS on 2026-12-19. Only there:
+   * it was not looked at on Linux, and on Windows a program that runs cannot be replaced.
+   */
+  updatesBesideRunning(): boolean {
+    return process.platform === 'darwin'
+  }
+
   detect() {
     return detectCli('codex', this.#chosen, WINDOWS_PLACES)
   }

@@ -1,4 +1,6 @@
-// First: a build for the test of updates has a data folder of its own.
+// First of all: no signal opens a debugger in the app, which holds the key of the engine.
+import '@vecdo/engine/no-debugger-signal'
+// Then: a build for the test of updates has a data folder of its own.
 import './test-home.ts'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -29,6 +31,7 @@ import type { RestartWhen } from '../shared/updates.ts'
 import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
 import { canImport, importCookies, importedSites, importProfiles, importSites, removeImported } from './imports.ts'
+import { keepKeyboard, startKeepingKeyboard, watchTyping } from './keyboard.ts'
 import { systemNoteId } from './note-ids.ts'
 import { artifactEscapeScript } from './page-scripts.ts'
 import { setTrayWaiting, startTray, waitingDot } from './tray.ts'
@@ -165,6 +168,7 @@ function createWindow(): void {
     return { action: 'deny' }
   })
   window.webContents.on('will-navigate', (event) => event.preventDefault())
+  watchTyping(window)
   // Ctrl+Q ends the app on Windows, like ⌘Q of the menu on a Mac.
   if (process.platform === 'win32') {
     window.webContents.on('before-input-event', (event, input) => {
@@ -511,6 +515,11 @@ ipcMain.handle('vecdo:front', (event) => {
 ipcMain.on('vecdo:theme', (_, choice: unknown) => {
   if (isThemeChoice(choice)) nativeTheme.themeSource = choice
 })
+// Whether Vecdo comes in front again when an app of an agent takes the keyboard while the user types (keyboard.ts). The
+// window keeps the choice too, and sends it each time it starts.
+ipcMain.on('vecdo:keep-keyboard', (_, on: unknown) => {
+  if (typeof on === 'boolean') keepKeyboard(on)
+})
 // Also when macOS turns dark by itself in the evening, for the windows that follow it.
 nativeTheme.on('updated', () => {
   for (const window of BrowserWindow.getAllWindows()) {
@@ -637,6 +646,7 @@ if (!SECOND)
     createWindow()
     // Not while a screen is captured, which ends at once.
     if (!CAPTURE) void startUpdates()
+    if (!CAPTURE) startKeepingKeyboard()
   })
 app.on('activate', () => {
   const [window] = BrowserWindow.getAllWindows()

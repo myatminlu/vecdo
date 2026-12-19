@@ -592,6 +592,11 @@ export const Decision = z.object({
    * nothing hides behind what was allowed before it. Older engines do not say it.
    */
   also: z.array(z.object({ category: DecisionCategory, title: z.string() })).default([]),
+  /**
+   * A permission: what its answer brings about, in exact words, where the words of its category would be wrong, like
+   * the folder and the files that deleting a worktree loses. `null`: those of its category. Older engines do not say it.
+   */
+  consequence: z.string().nullable().default(null),
 })
 export type Decision = z.infer<typeof Decision>
 
@@ -2078,6 +2083,24 @@ export const Agent = z.object({
   installable: z.boolean().optional(),
   updateable: z.boolean().optional(),
   maintenance: z.enum(['install', 'update']).optional(),
+  /**
+   * An update of the CLI that was asked for, by the user or by Vecdo itself, as the owner chose on 2026-12-19: `waiting`
+   * until nothing runs this CLI, which no other CLI holds up, then it runs (`maintenance`), and `done` or `failed` says
+   * how the last one ended. No restart is needed after it: a new turn starts the new version.
+   */
+  update: z
+    .object({
+      state: z.enum(['waiting', 'done', 'failed']),
+      /** While it waits: how many agents of this CLI work on a turn now. */
+      turns: z.int(),
+      /** While it waits: something short runs the CLI too, or may, like a check, a review or a sign-in. */
+      other: z.boolean(),
+      /** After it failed: what its installer said last. */
+      said: z.string().nullable(),
+      /** Since when it waits, or when it ended. */
+      at: z.int(),
+    })
+    .optional(),
 })
 export type Agent = z.infer<typeof Agent>
 
@@ -2727,10 +2750,28 @@ export const methods = {
    * were left out, because they work or wait for the user now. Never the runs of automations, whose folders they manage
    * themselves, and never the chats of This computer. `workspace.archive` cleans one up, and `workspace.restore` brings
    * it back. `quick`: only from what is known here, without asking servers and without sizes (`bytes` is 0), for a count.
+   *
+   * For a list that fills in as it is found, as the owner chose on 2026-12-19: `workspaceIds` asks about these tasks only,
+   * and `sizes: false` measures nothing (`bytes` is 0), which `storage.sizes` does later. A server is waited for a few
+   * seconds only, each project by itself, so that one that does not answer holds up only the tasks of its own project,
+   * which then count as they are known here.
    */
   'storage.finished': {
-    params: z.object({ projectId: Id.optional(), quick: z.boolean().optional() }),
+    params: z.object({
+      projectId: Id.optional(),
+      quick: z.boolean().optional(),
+      workspaceIds: z.array(Id).optional(),
+      sizes: z.boolean().optional(),
+    }),
     result: z.object({ tasks: z.array(FinishedTask), working: z.int() }),
+  },
+  /**
+   * What the folders of these tasks take on the disk, each measured by itself. One that was measured a moment ago is
+   * said again without measuring. Tasks that are archived or gone are left out.
+   */
+  'storage.sizes': {
+    params: z.object({ workspaceIds: z.array(Id).max(200) }),
+    result: z.object({ sizes: z.array(z.object({ workspaceId: Id, bytes: z.int() })) }),
   },
   /**
    * Frees the disk without losing work. `built`: what git ignores and an install or a build makes again, in the folders
@@ -2897,6 +2938,12 @@ export const methods = {
   /** Sends every event after `afterSeq`, then keeps sending new ones. */
   'chat.watch': { params: z.object({ chatId: Id, afterSeq: z.int().min(0) }), result: z.object({}) },
   /**
+   * Stops sending the events of a chat to this connection, also the old ones that a `chat.watch` still sends: a window
+   * that does not show a chat any more does not read all that its agent writes. Nothing is lost: the events are stored,
+   * and `chat.watch` after the last `seq` that came goes on without a gap. An engine from before this says `invalid`.
+   */
+  'chat.unwatch': { params: z.object({ chatId: Id }), result: z.object({}) },
+  /**
    * Starts a turn. When the chat has a running turn, the message goes to its agent instead, which takes it in at its next
    * step without being stopped (`message.added` with this id), and the result is that turn. It goes on with its own
    * account, model and effort then.
@@ -2968,11 +3015,21 @@ export const methods = {
    * Installs a CLI, or git on Windows, which has none of its own, with the installer of its maker, as the owner chose on
    * 2026-12-10 for the first launch: the user clicked Install. Signing in stays in the CLI. `ok: false` with the end of
    * what the installer printed when it did not work, and in `help` what the user can do then, like the maker's command
-   * to run in PowerShell themselves.
+   * to run in PowerShell themselves. An update (`update`) begins only while nothing runs that CLI: while its agents work,
+   * it waits for them (`waiting`), and new turns of the CLI wait while it runs.
    */
   'agent.install': {
     params: z.object({ what: z.enum(['git', 'claude', 'codex', 'antigravity']), update: z.boolean().optional() }),
-    result: z.object({ ok: z.boolean(), output: z.string(), help: z.string().optional() }),
+    result: z.object({
+      ...{ ok: z.boolean(), output: z.string(), help: z.string().optional() },
+      /** The update was not done yet: it waits until nothing runs this CLI (`Agent.update`), and then runs by itself. */
+      waiting: z.boolean().optional(),
+    }),
+  },
+  /** Takes back an update of a CLI that waits. One that runs already goes on. */
+  'agent.cancelUpdate': {
+    params: z.object({ what: z.enum(['claude', 'codex', 'antigravity']) }),
+    result: z.object({}),
   },
   /** Where git is. `null` when this computer has none, like a new Windows. */
   'git.find': { params: z.object({}), result: z.object({ path: z.string().nullable() }) },
