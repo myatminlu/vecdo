@@ -1420,7 +1420,11 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
         : []
   const outside = at.computer === true ? COMPUTER_RULES : at.computer === 'full' ? DELETING_RULES : {}
   const found = RULES[program]?.(args, here) ?? outside[program]?.(args, here) ?? null
-  const ruled = found === null ? [] : Array.isArray(found) ? found : [found]
+  const ruled = [
+    ...(found === null ? [] : Array.isArray(found) ? found : [found]),
+    // The git history of the project outside the folders of the task, in every mode.
+    ...(changesHistory(call, program, args, here) ? [history(CHANGES_HISTORY)] : []),
+  ]
   const own = [
     ...secrets,
     ...ofTasks,
@@ -8828,16 +8832,7 @@ function cmdOperands(args: string[]): string[] {
  * those that xargs or a pipe of PowerShell gives the program, like find ~/Documents | xargs rm -rf.
  */
 function deletesOutside(paths: string[], at: Place): boolean {
-  // /tmp and the like are temporary in sh, also in Git Bash on Windows, which keeps its own there. In PowerShell and cmd
-  // /tmp is C:\tmp, a folder like any other.
-  const temporary = at.dialect === 'sh' ? ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders'] : []
-  // Resolved once, not again for each of many paths, as the re-review of ead0d89 found 100,000 of them taking half a
-  // minute. Resolved like the place, from the folder of the command, which on Windows puts /tmp on the drive of that
-  // folder on both sides, like C:\tmp.
-  const own = [...at.workspace, tmpdir(), ...temporary].flatMap((folder) => {
-    const whole = resolve(at.folder, folder)
-    return [whole, real(whole)]
-  })
+  const own = ownPlaces(at)
   const given = at.fed === undefined ? [] : (at.fed ?? ['$'])
   return [...paths, ...given].some((path, n) => {
     if (n % 256 === 255) inTime()
@@ -8848,6 +8843,124 @@ function deletesOutside(paths: string[], at: Place): boolean {
     const whole = `${real(placeOf(path, at))}${sep}`
     return !own.some((folder) => whole.startsWith(`${folder}${sep}`))
   })
+}
+
+/** The folders of the task and the temporary folders, as they are written and as the system finds them. */
+function ownPlaces(at: Place): string[] {
+  // /tmp and the like are temporary in sh, also in Git Bash on Windows, which keeps its own there. In PowerShell and cmd
+  // /tmp is C:\tmp, a folder like any other.
+  const temporary = at.dialect === 'sh' ? ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders'] : []
+  // Resolved once, not again for each of many paths, as the re-review of ead0d89 found 100,000 of them taking half a
+  // minute. Resolved like the place, from the folder of the command, which on Windows puts /tmp on the drive of that
+  // folder on both sides, like C:\tmp.
+  return [...at.workspace, tmpdir(), ...temporary].flatMap((folder) => {
+    const whole = resolve(at.folder, folder)
+    return [whole, real(whole)]
+  })
+}
+
+/** The question for a command that changes the git history of the project outside the task, see `changesHistory`. */
+const CHANGES_HISTORY = 'Change or delete the git history of the project?'
+
+/** What deletes, empties, moves or writes all the paths that it names, in sh, PowerShell and cmd. */
+const CHANGES_NAMED = new Set(
+  'rm unlink rmdir srm shred truncate trash trash-put remove-item ri del erase rd mv gmv move-item mi move ren rename-item rni tee'.split(
+    ' ',
+  ),
+)
+/** What writes only the last of the paths that it names, with a copy of the others, or the folder of its -t. */
+const WRITES_LAST = new Set('cp gcp install ln ditto rsync copy-item cpi copy'.split(' '))
+
+/** $(git rev-parse --git-common-dir) and the like: the git folder of a repository, as a command finds it. */
+const GIT_FOLDER_OF =
+  /(\$\(|`)\s*git\s+(-C\s+\S+\s+)?rev-parse\s+(--path-format=\w+\s+)?--(git-common-dir|git-dir|absolute-git-dir)\b/
+
+/** A git folder on the way of a path that ends with a separator: .git, or a bare one like shop.git. */
+const IN_GIT_FOLDER = /[\\/][^\\/]*\.git[\\/]/i
+
+/**
+ * Whether a call deletes, moves, empties or writes something of the git history of the project, which a task changes
+ * only through git: the git folder of its repositories, which is outside the folders of the task, with the objects, the
+ * branches and their logs, the worktrees of the other tasks and the HEAD and index of the user's own checkout, or a
+ * folder above it; or any other git folder outside the task and the temporary folders. Asked in every mode, as the
+ * owner decided on 2026-12-19: deleting history is asked always, also with Full access. Also through
+ * $(git rev-parse --git-common-dir) and a variable that the line gives it. A lock that a stopped git left behind, like
+ * index.lock, is no history, and the .git of the task's own worktree is a file that only leads there.
+ */
+function changesHistory(call: Call, program: string, args: string[], at: Place): boolean {
+  const options = (values: RegExp) => args.filter((_arg, n) => !values.test(args[n - 1] ?? ''))
+  const named: string[] = [...(call.outputs ?? [])]
+  if (CHANGES_NAMED.has(program)) {
+    const paths =
+      at.dialect === 'cmd' || /^(del|erase|rd|rmdir)$/.test(program)
+        ? cmdOperands(args)
+        : operands(program === 'truncate' ? options(/^(-s|-r|--size|--reference)$/) : args)
+    named.push(...paths, ...(Array.isArray(at.fed) ? at.fed : []))
+  } else if (WRITES_LAST.has(program)) {
+    const target = args.findIndex((arg) => arg === '-t' || arg === '--target-directory')
+    const given = args.find((arg) => arg.startsWith('--target-directory='))
+    const last = operands(args.filter((arg) => !/^--[\w-]+=/.test(arg))).slice(-1)
+    named.push(...(target >= 0 ? [args[target + 1] ?? ''] : given ? [given.slice(19)] : last))
+  } else if (program === 'find' && args.includes('-delete')) named.push(...findRoots(args))
+  else if (program === 'dd') named.push(...args.filter((arg) => arg.startsWith('of=')).map((arg) => arg.slice(3)))
+  else if (/^(sed|gsed|perl)$/.test(program) && args.some((arg) => /^(-i|--in-place)/.test(arg))) {
+    const scripts = args.some((arg) => /^-[a-zA-Z]*[ef]$/.test(arg))
+    const paths = operands(options(/^-[a-zA-Z]*[ef]$/))
+    named.push(...(scripts ? paths : paths.slice(1)))
+  }
+  if (named.length === 0) return false
+  const lock = (word: string) => /\.lock$/i.test(word.replace(/["'\\/]+$/, ''))
+  return named.some((word) => {
+    if (GIT_FOLDER_OF.test(word)) return !lock(word)
+    if (/[$`]/.test(word)) {
+      const names = [...word.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map(([, name]) => name ?? '')
+      return !lock(word) && names.some((name) => givesGitFolder(name, at))
+    }
+    return inHistory(placeOf(word, at), word, at)
+  })
+}
+
+/** Whether the line, or one judged with it, gives a variable the git folder, like X=$(git rev-parse --git-dir). */
+function givesGitFolder(name: string, at: Place): boolean {
+  const lines = [at.line ?? '', ...(judgedNow()?.lines ?? [])]
+  const assigned = new RegExp(
+    `(?:^|[\\s;&|(])(?:(?:export|declare|typeset|local|readonly)(?:\\s+-\\w+)*\\s+)?${name}="?${GIT_FOLDER_OF.source}`,
+  )
+  return lines.some((line) => line.includes('rev-parse') && assigned.test(line))
+}
+
+/** Whether a path is in the git history of the project, or above it, see `changesHistory`. */
+function inHistory(path: string, word: string, at: Place): boolean {
+  if (/\.lock$/i.test(path)) return false
+  // As the system finds it: the folders on the way, once each, and the path itself where the word goes through it, like
+  // a link with / after it.
+  const top = dirname(path) === path
+  const found = top ? path : /[\\/]$/.test(word) ? real(path) : join(real(dirname(path)), basename(path))
+  const whole = found.endsWith(sep) ? found : `${found}${sep}`
+  if (historyFolders(at).some((git) => whole.startsWith(git) || git.startsWith(whole))) return true
+  return IN_GIT_FOLDER.test(whole) && !ownPlaces(at).some((folder) => whole.startsWith(`${folder}${sep}`))
+}
+
+/**
+ * The git folders of the task's repositories, which hold the history of the project: where the .git file of each of
+ * its worktrees leads, to the folder that its commondir names. Each with a separator at the end, as written and as the
+ * system finds it. Not that of a folder of the task whose .git is a folder itself, which is the task's own.
+ */
+function historyFolders(at: Place): string[] {
+  return once('history folders', at.workspace.join('\0'), () =>
+    at.workspace.flatMap((folder) => {
+      const file = join(folder, '.git')
+      if (!lstatOf(file)?.isFile()) return []
+      const gitdir = /^gitdir:\s*(.+)$/m.exec(readItself(file, { limit: 64 * 1024 })?.toString('utf8') ?? '')?.[1]
+      if (!gitdir) return []
+      const admin = resolve(folder, gitdir.trim())
+      const common = readItself(join(admin, 'commondir'), { limit: 64 * 1024 })
+        ?.toString('utf8')
+        .trim()
+      const git = common ? resolve(admin, common) : admin
+      return [...new Set([git, real(git)])].map((path) => `${path}${sep}`)
+    }),
+  )
 }
 
 /** The folder of the call at the start of a path of sh: $PWD, ${PWD}, $(pwd), `pwd`, also with -L or -P, and ~+. */
