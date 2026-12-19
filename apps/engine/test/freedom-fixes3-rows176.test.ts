@@ -1,12 +1,37 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test } from 'vitest'
+import { probe } from '../src/databases.ts'
 import { type Concern, concernsOf } from '../src/policy.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // The rows of hyderabad's #176 that freedom fixes 3 takes, since they are in the same functions: what a line passes on
 // to the scripts that it runs, tools that a package manager runs by their names, what may change where a database is,
 // and the engine of docker-compose. The tests are those of #176, with what must stay as it was.
+
+// The same on every computer: nothing listens, Docker is the one of this computer, and no variable of the engine says
+// where a database or Docker is.
+const original = { ...probe }
+const variables = ['APP_DATABASE', 'DATABASE_URL', 'PGHOST', 'PGPORT', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG']
+const saved: Record<string, string | undefined> = {}
+beforeEach(() => {
+  probe.listener = () => []
+  probe.answers = () => false
+  probe.containerImage = () => 'postgres:17'
+  probe.publishedImages = () => ['postgres:17']
+  for (const name of variables) {
+    saved[name] = process.env[name]
+    delete process.env[name]
+  }
+  process.env.DOCKER_CONFIG = temporaryFolder()
+})
+afterEach(() => {
+  Object.assign(probe, original)
+  for (const [name, value] of Object.entries(saved)) {
+    if (value === undefined) delete process.env[name]
+    else process.env[name] = value
+  }
+})
 
 const PROD = 'postgresql://me:x@db.example.com/prod'
 const LOCAL = 'postgresql://me:x@localhost/dev'
