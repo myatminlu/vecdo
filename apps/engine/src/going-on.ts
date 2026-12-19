@@ -37,6 +37,8 @@ export class GoingOn {
   readonly #retryMs: number
   /** The plans to go on, by chat. */
   readonly #timers = new Map<string, NodeJS.Timeout>()
+  /** The chats that a limit stopped a moment ago, while it finds out whether and when it goes on with them. */
+  readonly #finding = new Set<string>()
   #closed = false
 
   constructor(parts: {
@@ -77,8 +79,21 @@ export class GoingOn {
     }
     if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped')
       this.#awake.release(turnId)
-    if (event.type === 'turn.failed' && event.reason === 'limit')
-      void this.#limited(turnId).catch((error) => console.error(`Turn ${turnId} cannot wait for its limit`, error))
+    if (event.type === 'turn.failed' && event.reason === 'limit') {
+      this.#finding.add(chatId)
+      void this.#limited(turnId)
+        .catch((error) => console.error(`Turn ${turnId} cannot wait for its limit`, error))
+        .finally(() => this.#finding.delete(chatId))
+    }
+  }
+
+  /**
+   * Whether it goes on with a chat by itself, for whoever would tell someone that the chat waits (`wakes.ts`): it has
+   * planned to, it still finds out, or it does not.
+   */
+  goesOn(chatId: string): 'yes' | 'finding' | 'no' {
+    if (this.#finding.has(chatId)) return 'finding'
+    return this.#timers.has(chatId) ? 'yes' : 'no'
   }
 
   /** The settings have changed: a plan whose switch is off now ends when it is due, and the computer may sleep again. */
