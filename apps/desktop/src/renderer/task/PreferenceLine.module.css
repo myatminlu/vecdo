@@ -21,3 +21,9 @@
   display: flex;
   gap: 2px;
 }
+
+/* What Vecdo kept before a command took it away, the one thing of its line that is read first. */
+.what {
+  font-weight: 500;
+  color: var(--text-soft);
+}

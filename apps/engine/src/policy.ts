@@ -46,6 +46,15 @@ export interface Concern {
    */
   told?: string
   /**
+   * What the command takes away, exactly as its own words name it, so that the engine can keep it first
+   * (`Backups.keep`): only of a command that stands alone in its line, with nothing in it that Vecdo cannot tell.
+   */
+  goes?: Goes
+  /** It would have said what goes, but its line does more than this one command, so what is there when it runs is open. */
+  notAlone?: true
+  /** Why nothing of it is ever kept first, where the command itself says so, like a push over the main branch. */
+  never?: string
+  /**
    * What the answer brings about, in exact words, where those of its category would be wrong, like what deleting
    * stashed changes or a worktree loses.
    */
@@ -56,6 +65,19 @@ export interface Concern {
    */
   worktree?: { folder: string; target: string; force: boolean }
 }
+
+/**
+ * What a command takes away, as the engine keeps it before the command runs. `files`: these paths. `branches`: the
+ * commits of `names`, which are deleted or put elsewhere, with `renamed`, which only loses its name. `stash`: entries
+ * of the stash. `worktree`: the folder of a worktree. `push`: what `branches` are on the server `remote`, which a forced
+ * push replaces or `deletes` removes; `null` for the remote or the branch that git itself takes for the branch it is on.
+ */
+export type Goes =
+  | { kind: 'files'; paths: string[] }
+  | { kind: 'branches'; folder: string; names: string[]; renamed?: string }
+  | { kind: 'stash'; folder: string; entries: number[] | 'all' }
+  | { kind: 'worktree'; folder: string; path: string }
+  | { kind: 'push'; folder: string; remote: string | null; branches: string[] | null; deletes: boolean }
 
 /** Scripts call scripts. Deeper than this is not followed. */
 const MAX_DEPTH = 6
@@ -503,9 +525,18 @@ function lineConcerns(
     line: command,
   }
   const placed = placedIn(calls, start)
+  // What goes is only said of a command that stands alone in the line of the agent, but for cd: after anything else,
+  // what is there when it runs is not what is there now, like a commit made, or a stash dropped, just before it.
+  const doing = placed.filter(({ call }) => !CHANGES_FOLDER.has(nameOfProgram(runs(call.words).path, dialect)))
+  const alone = depth === 0 && doing.length === 1
+  const exact = (concern: Concern): Concern => {
+    if (alone || concern.goes === undefined) return concern
+    const { goes: _, ...rest } = concern
+    return { ...rest, notAlone: true }
+  }
   return withCalls(placed, (each) => {
     for (const { call, at } of placed) {
-      found.push(...each(call, () => concernsOfCall(call, at, depth, dialect)))
+      found.push(...each(call, () => concernsOfCall(call, at, depth, dialect)).map(exact))
       // A program or its command named by a variable, by the value that the line gives it; one that Vecdo cannot tell is
       // asked in the line of the agent itself, like in sh -c, but not in a file of its own, where it is usual (S-10).
       const named = dialect === 'sh' ? namedByVariable(call, command) : undefined
@@ -3920,7 +3951,7 @@ function ownScript(path: string, at: Place): string | null | undefined {
 }
 
 /** Whether a path is in a temporary folder of the computer, like /tmp. */
-function isTemporary(path: string): boolean {
+export function isTemporary(path: string): boolean {
   return [tmpdir(), '/tmp', '/private/tmp', '/var/folders', '/private/var/folders'].some((folder) =>
     isInside(path, folder),
   )
@@ -7686,11 +7717,14 @@ function gitValue(raw: string): string {
 
 const git: Rule = (all, start) => {
   // An alias by what it stands for, like git p origin main with alias.p = push --force.
-  let args = gitAliased(all, start)
+  const aliased = gitAliased(all, start)
+  let args = aliased
   let at = start
   // Settings for this command, like -c remote.origin.mirror=true, which can change what pull, fetch or push do.
   const settings: string[] = []
+  const options: string[] = []
   while (args[0]?.startsWith('-')) {
+    options.push(args[0])
     if (args[0] === '-C' || args[0] === '--work-tree') at = inFolder(at, args[1] ?? '')
     if (args[0] === '-c' || args[0] === '--config-env') settings.push((args[1] ?? '').split('=')[0] ?? '')
     else if (/^-c./.test(args[0])) settings.push(args[0].slice(2).split('=')[0] ?? '')
@@ -7699,6 +7733,16 @@ const git: Rule = (all, start) => {
   const configured = settings.length > 0 || Object.keys(start.env ?? {}).some((name) => /^GIT_CONFIG(_|$)/.test(name))
   const [command = '', ...rest] = args
   const has = (...options: string[]) => rest.some((arg) => options.includes(arg))
+  // Whether the engine's own git would find the same as this call: no alias, no settings or variables of git for it,
+  // no other git folder, and nothing that xargs gives it. Only then is what goes said (`Goes`).
+  const same =
+    aliased === all &&
+    !configured &&
+    options.every((option) => option === '-C') &&
+    !Object.keys(start.env ?? {}).some((name) => name.startsWith('GIT_')) &&
+    start.fed === undefined &&
+    !at.unsure
+  const kept = (concern: Concern, goes: Goes | null): Concern => (same && goes ? { ...concern, goes } : concern)
   if (CHANGES_CHECKOUT.has(command) && isOfUser(at) && (configured || !forwardToServer(command, rest, at))) {
     return history('Change your own checkout of the project?')
   }
@@ -7730,7 +7774,8 @@ const git: Rule = (all, start) => {
     }
     case 'push': {
       if (has('--dry-run', '-n')) return null
-      if (has('--delete', '-d') || rest.some((arg) => /^:./.test(arg))) return data('Delete a branch on the server?')
+      if (has('--delete', '-d') || rest.some((arg) => /^:./.test(arg)))
+        return kept(data('Delete a branch on the server?'), pushGone(rest, at, true))
       // A mirror, --prune or a push refspec of the settings deletes or moves the branches of others, as the re-review of
       // the freedom fixes found.
       if (
@@ -7741,7 +7786,15 @@ const git: Rule = (all, start) => {
       }
       const forced = rest.some((arg) => /^(-f|--force.*|--mirror|\+.+)$/.test(arg))
       // Not the same category, so that a standing permission to push does not cover it.
-      if (forced) return data('Push and overwrite what is on the server?')
+      if (forced) {
+        const goes = pushGone(rest, at, false)
+        // Said in the question, so that it does not read as if Vecdo could not tell what goes.
+        const shared = goes ? undefined : pushTargets(rest, ownBranch(at))?.find((target) => SHARED.test(target))
+        return {
+          ...kept(data('Push and overwrite what is on the server?'), goes),
+          ...(shared ? { never: sharedWhy(shared) } : {}),
+        }
+      }
       const current = ownBranch(at)
       const targets = pushTargets(rest, current)
       if (current && targets?.every((target) => target === current))
@@ -7756,13 +7809,18 @@ const git: Rule = (all, start) => {
         if (/^-[BC]./.test(arg)) return [arg.slice(2)]
         return arg.startsWith('--force-create=') ? [arg.slice('--force-create='.length)] : []
       })[0]
-      if (name && name !== ownBranch(at) && branchExists(at.folder, name)) return history('Delete or move a branch?')
+      if (name && name !== ownBranch(at) && branchExists(at.folder, name)) {
+        const goes: Goes | null = BRANCH_WORD.test(name) ? { kind: 'branches', folder: at.folder, names: [name] } : null
+        return kept(history('Delete or move a branch?'), goes)
+      }
       return has('main', 'master') && !has('--', '-b', '-B', '-c', '-C')
         ? history('Work directly on the main branch?')
         : null
     }
     case 'branch':
-      return has('-D', '-M', '-C', '-f', '--force') ? history('Delete or move a branch?') : null
+      return has('-D', '-M', '-C', '-f', '--force')
+        ? kept(history('Delete or move a branch?'), branchesGone(rest, at))
+        : null
     case 'update-ref':
     case 'filter-branch':
     case 'filter-repo':
@@ -7775,22 +7833,110 @@ const git: Rule = (all, start) => {
         : null
     case 'stash':
       return has('drop', 'clear')
-        ? {
-            ...history('Delete stashed changes?'),
-            consequence: 'The changes in the stash are deleted. Only git itself can find them again, for a while.',
-          }
+        ? kept(
+            {
+              ...history('Delete stashed changes?'),
+              consequence: 'The changes in the stash are deleted. Only git itself can find them again, for a while.',
+            },
+            stashGone(rest, at),
+          )
         : null
     case 'worktree': {
       // prune only forgets worktrees whose folder is gone, and leaves every folder that is there: no data, as the owner
-      // decided on 2026-12-10. A worktree that remove deletes is looked at before the question (`worktree-removal.ts`).
+      // decided on 2026-12-10. A worktree that remove deletes is looked at before the question (`worktree-removal.ts`),
+      // and one that would lose something is kept first, where its words say exactly which one (`Backups.keep`).
       const [verb, ...words] = rest
       if (verb !== 'remove') return null
       const force = words.some((word) => /^(-f+|--force)$/.test(word))
       const target = words.find((word) => !word.startsWith('-')) ?? ''
-      return { ...data('Delete a worktree?'), worktree: { folder: at.folder, target, force } }
+      return kept(
+        { ...data('Delete a worktree?'), worktree: { folder: at.folder, target, force } },
+        worktreeGone(rest, at),
+      )
     }
   }
   return null
+}
+
+/** A name of a branch or a remote as git takes it, with nothing in it that a shell would change. */
+const BRANCH_WORD = /^(?!-)(?!.*\.\.)[\w./+-]+$/
+
+/** A path that a shell leaves as it is: no variable, no pattern, and ~ only for the home folder of the user. */
+function plainPath(word: string, at: Place): boolean {
+  if (word === '' || /[$`*?[\]{}!]/.test(word) || /^~[^\\/]/.test(word)) return false
+  return at.dialect !== 'cmd' || !/[%^]/.test(word)
+}
+
+/**
+ * The branches whose commits `git branch` with -D, -M, -C or -f takes away or puts elsewhere, `null` when its words do
+ * not say it exactly: those it deletes, the one it moves or copies another over, or the one it puts on another commit.
+ */
+function branchesGone(rest: string[], at: Place): Goes | null {
+  const options = rest.filter((arg) => arg.startsWith('-'))
+  const names = rest.filter((arg) => !arg.startsWith('-'))
+  const known = '-D -d --delete -M -m --move -C -c --copy -f --force -q --quiet'.split(' ')
+  if (names.length === 0 || !names.every((name) => BRANCH_WORD.test(name))) return null
+  if (!options.every((option) => known.includes(option))) return null
+  const does = (...words: string[]) => options.some((option) => words.includes(option))
+  const deletes = does('-D', '-d', '--delete')
+  const moves = does('-M', '-m', '--move')
+  const copies = does('-C', '-c', '--copy')
+  if ([deletes, moves, copies].filter(Boolean).length > 1) return null
+  const [first = '', second, ...more] = names
+  if (deletes) return { kind: 'branches', folder: at.folder, names }
+  if (more.length > 0) return null
+  if (copies) return { kind: 'branches', folder: at.folder, names: [second ?? first] }
+  if (!moves) return { kind: 'branches', folder: at.folder, names: [first] } // -f name [start]
+  // Over another branch: that one loses its commits, and the one that is moved its name.
+  const from = second === undefined ? currentBranch(at.folder) : first
+  return from ? { kind: 'branches', folder: at.folder, names: [second ?? first], renamed: from } : null
+}
+
+/** The entries that `git stash drop` or `clear` takes away, `null` when its words do not say it exactly. */
+function stashGone(rest: string[], at: Place): Goes | null {
+  const [verb = '', ...more] = rest
+  const words = more.filter((arg) => arg !== '-q' && arg !== '--quiet')
+  if (verb === 'clear') return words.length === 0 ? { kind: 'stash', folder: at.folder, entries: 'all' } : null
+  if (verb !== 'drop' || words.length > 1) return null
+  const named = /^(?:stash@\{(\d+)\}|(\d+))$/.exec(words[0] ?? '0')
+  if (!named) return null
+  return { kind: 'stash', folder: at.folder, entries: [Number(named[1] ?? named[2])] }
+}
+
+/** The folder that `git worktree remove` takes away, `null` when its words do not say it exactly, like for prune. */
+function worktreeGone(rest: string[], at: Place): Goes | null {
+  const [verb = '', ...more] = rest
+  const paths = more.filter((arg) => arg !== '-f' && arg !== '--force')
+  const [path = ''] = paths
+  if (verb !== 'remove' || paths.length !== 1 || path.startsWith('-') || !plainPath(path, at)) return null
+  return { kind: 'worktree', folder: at.folder, path: placeOf(path, at) }
+}
+
+/**
+ * What a `git push` takes away on the server, `null` when its words do not say it exactly: the branches that it
+ * `deletes`, or the task's own branch, which a forced push replaces. Only with a remote named by its name, or none.
+ */
+function pushGone(rest: string[], at: Place, deletes: boolean): Goes | null {
+  const known =
+    /^(-f|--force|--force-with-lease(=.*)?|--force-if-includes|-u|--set-upstream|-q|--quiet|--no-verify|--progress|-v|--verbose|-d|--delete)$/
+  const options = rest.filter((arg) => arg.startsWith('-'))
+  if (!options.every((option) => known.test(option))) return null
+  const [remote, ...specs] = rest.filter((arg) => !arg.startsWith('-'))
+  if (remote !== undefined && !/^(?![./])[\w.-]+$/.test(remote)) return null
+  if (deletes) {
+    const dashed = options.some((option) => option === '-d' || option === '--delete')
+    if (remote === undefined || specs.length === 0) return null
+    if (!specs.every((spec) => (dashed ? !spec.includes(':') : spec.startsWith(':')))) return null
+    const branches = specs.map((spec) => spec.replace(/^:/, '').replace(/^refs\/heads\//, ''))
+    if (!branches.every((name) => BRANCH_WORD.test(name) && !name.startsWith('refs/'))) return null
+    return { kind: 'push', folder: at.folder, remote, branches, deletes: true }
+  }
+  const current = ownBranch(at)
+  if (!current) return null
+  if (specs.length === 0) return { kind: 'push', folder: at.folder, remote: remote ?? null, branches: null, deletes }
+  const targets = pushTargets(rest, current)
+  if (!targets?.every((target) => target === current)) return null
+  return { kind: 'push', folder: at.folder, remote: remote ?? null, branches: [current], deletes }
 }
 
 /**
@@ -7948,8 +8094,12 @@ function currentBranch(folder: string): string | null {
   return /^ref: refs\/heads\/(.+)$/m.exec(read('HEAD', found.gitDir) ?? '')?.[1]?.trim() ?? null
 }
 
+/** Why a branch that others work on too is never kept first and passed: it is always asked. */
+export const sharedWhy = (name: string) =>
+  `the branch ${name} is one that others work on too, like the main branch, and that is always asked`
+
 /** Branches that others work on too. A push to them is never only the task's own business. */
-const SHARED =
+export const SHARED =
   /^(main|master|trunk|develop|development|dev|staging|stage|production|prod|release|gh-pages)$|^(release|hotfix)\//
 
 /**
@@ -9028,9 +9178,12 @@ const RULES: Record<string, Rule> = {
  * before.
  */
 const DELETING_RULES: Record<string, Rule> = {
-  rm: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
-  rmdir: (args, at) => (deletesOutside(cmdOperands(operands(args)), at) ? data('Delete folders?') : null),
-  unlink: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
+  rm: (args, at) => (deletesOutside(operands(args), at) ? gone(data('Delete files?'), operands(args), at) : null),
+  rmdir: (args, at) =>
+    deletesOutside(cmdOperands(operands(args)), at)
+      ? gone(data('Delete folders?'), cmdOperands(operands(args)), at)
+      : null,
+  unlink: (args, at) => (deletesOutside(operands(args), at) ? gone(data('Delete files?'), operands(args), at) : null),
   srm: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
   shred: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
   // Empties a file, like truncate -s 0 ~/Documents/x, without the size or the file of -s and -r.
@@ -9042,9 +9195,12 @@ const DELETING_RULES: Record<string, Rule> = {
   // PowerShell and cmd of Windows, whose program names come here in small letters.
   'remove-item': (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
   ri: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
-  del: (args, at) => (deletesOutside(cmdOperands(args), at) ? data('Delete files?') : null),
-  erase: (args, at) => (deletesOutside(cmdOperands(args), at) ? data('Delete files?') : null),
-  rd: (args, at) => (deletesOutside(cmdOperands(args), at) ? data('Delete folders?') : null),
+  del: (args, at) =>
+    deletesOutside(cmdOperands(args), at) ? gone(data('Delete files?'), cmdOperands(args), at) : null,
+  erase: (args, at) =>
+    deletesOutside(cmdOperands(args), at) ? gone(data('Delete files?'), cmdOperands(args), at) : null,
+  rd: (args, at) =>
+    deletesOutside(cmdOperands(args), at) ? gone(data('Delete folders?'), cmdOperands(args), at) : null,
   'trash-put': (args, at) => (deletesOutside(operands(args), at) ? data('Move to the Trash?') : null),
   gio: (args, at) =>
     args[0] === 'trash' && deletesOutside(operands(args.slice(1)), at) ? data('Move to the Trash?') : null,
@@ -9083,6 +9239,17 @@ const DELETING_RULES: Record<string, Rule> = {
   },
   // What -exec runs is judged as a command of its own, see `findCommands`.
   find: (args, at) => (args.includes('-delete') && deletesOutside(findRoots(args), at) ? data('Delete files?') : null),
+}
+
+/**
+ * With the files and folders that a command deletes, when its words name each of them as it is: no variable, no
+ * pattern, nothing from xargs, and from a folder that Vecdo knows. Not for what destroys on purpose, like shred, nor for
+ * the options of PowerShell, which name paths in more ways than their words show.
+ */
+function gone(concern: Concern, words: string[], at: Place): Concern {
+  if (at.fed !== undefined || at.unsure || words.length === 0) return concern
+  if (!words.every((word) => plainPath(word, at))) return concern
+  return { ...concern, goes: { kind: 'files', paths: words.map((word) => placeOf(word, at)) } }
 }
 
 /**

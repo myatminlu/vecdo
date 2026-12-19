@@ -109,6 +109,12 @@ const NO_LINK_ON_THE_WAY = process.platform === 'darwin' ? 0x20000000 : 0
 const noLink = (flags: number) => (flags & NO_LINK_ON_THE_WAY ? flags : flags | (constants.O_NOFOLLOW ?? 0))
 
 /**
+ * `flags` of an open that refuses every link: at the end, and on macOS anywhere on the way, so only for a path as the
+ * system finds it, like one under the real path of a folder that is trusted.
+ */
+export const refusingLinks = (flags: number) => noLink(flags | NO_LINK_ON_THE_WAY)
+
+/**
  * `file` as the system finds it, when its folder is `root` or inside it with no link on the way: only the links of
  * `root` itself are resolved, which is trusted, so that an open with NO_LINK_ON_THE_WAY refuses every other link, also
  * one put there after this look. `null` when a link or something else than a folder is in the way.
