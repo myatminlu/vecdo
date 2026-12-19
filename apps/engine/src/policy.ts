@@ -5218,7 +5218,9 @@ function aliasLines(text: string): string[] {
  * … - or gh alias import -. `null` for the others, like gh alias list or gh alias delete.
  */
 function ghAliases(args: string[], call: Call, at: Place): Jobs | null {
-  const words = withoutRepo(args)
+  // What comes after -- is what the alias runs, as it is written.
+  const end = args.indexOf('--')
+  const words = end < 0 ? withoutRepo(args) : [...withoutRepo(args.slice(0, end)), ...args.slice(end)]
   const [group, verb] = words.filter((word) => !word.startsWith('-'))
   if (group !== 'alias' || (verb !== 'set' && verb !== 'import')) return null
   if (words.some((word) => word === '--help' || word === '-h')) return null
@@ -8415,17 +8417,13 @@ function deletesBranch(args: string[]): boolean {
 
 /**
  * The words of gh without the repository that -R or --repo names, also joined, like -Rowner/shop or --repo=owner/shop,
- * which is no group or verb: it may stand before the verb, like in gh pr -R owner/shop merge 3 -d, which would hide the
- * verb behind it, as main found (freedom fixes A4) and #248 too.
+ * and also after --, which is no group or verb: it may stand before the verb, like in gh pr -R owner/shop merge 3 -d,
+ * which would hide the verb behind it, as main found (freedom fixes A4) and #248 too.
  */
 function withoutRepo(args: string[]): string[] {
   const words: string[] = []
   for (let n = 0; n < args.length; n++) {
     const arg = args[n] ?? ''
-    if (arg === '--') {
-      words.push(...args.slice(n))
-      break
-    }
     if (arg === '-R' || arg === '--repo') n++
     else if (!/^(-R.|--repo=)/.test(arg)) words.push(arg)
   }
