@@ -924,7 +924,7 @@ const PRODUCTION = /^(prd|prod|production|live)([-_.]|$)/i
  * Programs that run another one with variables from elsewhere, like prisma in dotenv -e .env.production -- prisma …:
  * `verb`, the word before their command, like run of doppler run; `skip`, words of their own after it, like the
  * profile of aws-vault exec; `values`, their options that take a value, like -f of env-cmd; `line`, those whose value
- * is the command as one line, like --command of doppler run; `shell`, the option with which a shell runs the rest as
+ * is the command as one line, like --command of doppler run; `oneLine`, the option with which a shell runs the rest as
  * one line, like --use-shell of env-cmd, or `true` when it always does, like cross-env-shell; `elsewhere`, whether their
  * variables are of a service elsewhere, like those of railway run or of doppler run -c prd, by their options.
  */
@@ -935,15 +935,15 @@ const ENV_RUNNERS: Record<
     skip?: number
     values?: string[]
     line?: string[]
-    shell?: string | true
+    oneLine?: string | true
     elsewhere?: (options: string[]) => boolean
   }
 > = {
   dotenv: { values: ['-e', '-v', '-c', '-p'] },
   'dotenv-cli': { values: ['-e', '-v', '-c', '-p'] },
-  'env-cmd': { values: ['-f', '--file', '-e', '--environments', '-r', '--rc-file'], shell: '--use-shell' },
+  'env-cmd': { values: ['-f', '--file', '-e', '--environments', '-r', '--rc-file'], oneLine: '--use-shell' },
   'cross-env': {},
-  'cross-env-shell': { shell: true },
+  'cross-env-shell': { oneLine: true },
   'with-env': {},
   envchain: {},
   op: { verb: 'run', values: ['--env-file', '--account', '--cache', '--config', '--encoding', '--session'] },
@@ -1009,7 +1009,7 @@ function runnerCommand(program: string, args: string[]): { commands: string[][];
   const first = runner.verb === undefined ? 0 : 1
   const options: string[] = []
   // With a shell, the rest is one line, like env-cmd --use-shell or cross-env-shell, as brussels found (#257).
-  const shelled = () => runner.shell === true || options.some((option) => option === runner.shell)
+  const shelled = () => runner.oneLine === true || options.some((option) => option === runner.oneLine)
   const ran = (words: string[]) => (words.length > 0 && shelled() ? ['sh', '-c', words.join(' ')] : words)
   const read = (): string[] => {
     let skip = runner.skip ?? 0
