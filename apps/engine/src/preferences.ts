@@ -147,8 +147,8 @@ const typed = (message: string) => message.replace(/```[\s\S]*?(?:```|$)/g, CUT)
 const CUT = '\u0000'
 
 /**
- * Whether the user wrote these words in the chat themselves. Not the Decider, Vecdo, an automation, a follow-up or the
- * agent of another task in their place, and not what an agent had said before: an answer to a point of an agent names
+ * Whether the user wrote these words in the chat themselves. Not the Decider, Vecdo, also when it wakes a chat with
+ * news of its tasks, an automation, a follow-up or the agent of another task in their place, and not what an agent had said before: an answer to a point of an agent names
  * the point in front of the answer, like "Which runner? — Vitest", and an answer can be an option that the agent wrote.
  */
 export function isOfUser(said: { turnId: string; event: TurnEvent }[], words: string): boolean {
@@ -160,7 +160,9 @@ export function isOfUser(said: { turnId: string; event: TurnEvent }[], words: st
     else if (event.type === 'notice') heard(`${n}`, [event.text, ...textsIn(event.left)].join('\n'))
     else if (event.type === 'turn.started' || event.type === 'message.added') {
       const started = event.type === 'turn.started' ? event : null
-      const instead = started?.byDecider || started?.byVecdo || started?.automationId || started?.followUp
+      // A wake-up is Vecdo's too, with words of other tasks in it: `woke` says so again, whatever else it carries.
+      const instead =
+        started?.byDecider || started?.byVecdo || started?.woke || started?.automationId || started?.followUp
       if (instead || event.byTask || event.byCorrection) {
         heard(`${n}`, event.text)
         continue
