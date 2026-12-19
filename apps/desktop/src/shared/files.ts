@@ -30,6 +30,11 @@ export function opensSafely(name: string): boolean {
   return extension !== null && OPENS.has(extension)
 }
 
+/** Label for revealing a file or folder in the platform's file manager. */
+export function revealLabel(platform?: string): string {
+  return { darwin: 'Show in Finder', win32: 'Show in Explorer' }[platform ?? 'darwin'] ?? 'Show in folder'
+}
+
 /**
  * Asks macOS for the app that opens a file, like Finder would, and prints its name as Finder shows it. Needs a file that
  * is there; an empty one of the same kind is enough.

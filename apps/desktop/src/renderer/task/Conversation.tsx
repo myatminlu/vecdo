@@ -3,6 +3,7 @@ import {
   type ArtifactKind,
   type Attachment,
   type DeciderRun,
+  EFFORT_NAMES,
   type Job,
   type News,
   problemsIn,
@@ -40,6 +41,7 @@ import { MergeCard } from '../decider/MergeCard.tsx'
 import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
+import { modelName } from '../new-conversation/plan.ts'
 import type { TaskFile } from '../panel/files.ts'
 import type { PageTab } from '../panel/pages.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
@@ -48,7 +50,7 @@ import { PixelV, StillV } from '../parts/PixelV.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { type Origin, Viewer } from '../parts/Viewer.tsx'
-import { kindOfFile } from '../parts/viewer.ts'
+import { kindOfFile, pictureType } from '../parts/viewer.ts'
 import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
 import { keysOf } from '../shell/shortcuts.ts'
@@ -65,11 +67,14 @@ import {
 } from './copying.ts'
 import { DeliveredList } from './Delivered.tsx'
 import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
+import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
+import { useFileViewer } from './file-preview.ts'
 import { LeftCard } from './LeftCard.tsx'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
+import { PreferenceLine } from './PreferenceLine.tsx'
 import type { Locator } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated, useOnDisk, useWhereOf } from './places.tsx'
 import { ShownFiles } from './ShownFiles.tsx'
@@ -80,18 +85,22 @@ import {
   activityLine,
   answerWords,
   type Block,
+  currentThought,
   doingLine,
   elapsed,
   JUST_NOW_MS,
   sentAt,
   skillLine,
+  stepsOf,
   type ToolStep,
+  thoughtText,
   timeOfDay,
   timesOf,
   withAnswersTogether,
   withoutFolder,
   workedFor,
 } from './transcript.ts'
+import { WakeLine } from './WakeLine.tsx'
 
 /** The name of an account, also of one that was removed. */
 export type NameOf = (accountId: string) => { name: string; account: Account | null }
@@ -132,7 +141,7 @@ export function Conversation({
    * The turn that runs now, how long it has really worked, whether it waits for the user, and the colour of the agent
    * that runs it. `null` when none runs.
    */
-  turn: { worked: Worked; waiting: boolean; colour: string } | null
+  turn: { worked: Worked; waiting: boolean; colour: string; label?: string } | null
   /** What the agent of the running turn runs in the background, and whether the turn waits for it. */
   jobs?: { jobs: Job[]; waiting: boolean } | null
   /** Stops the turn that runs, with what it runs in the background. */
@@ -225,6 +234,18 @@ export function Conversation({
             case 'answers':
               return <AnswersCard key={block.key} answers={block.answers} />
             case 'user': {
+              // Vecdo woke the chat about its tasks: its own quiet line, never a message of the user.
+              if (block.woke)
+                return (
+                  <WakeLine
+                    key={block.key}
+                    woke={block.woke}
+                    at={block.at}
+                    open={opened.has(block.key)}
+                    onToggle={() => toggle(block.key)}
+                    onOpenTask={onOpenTask}
+                  />
+                )
               const run = block.byDecider && decider ? runOfMessage(decider.runs, decider.chatId, block.text) : null
               return (
                 <div key={block.key}>
@@ -241,6 +262,7 @@ export function Conversation({
                     readAttachment={readAttachment}
                     byDecider={block.byDecider ?? false}
                     byVecdo={block.byVecdo ?? false}
+                    followUp={block.followUp ?? null}
                     byAutomation={block.byAutomation ?? false}
                     news={block.news}
                   />
@@ -341,6 +363,10 @@ export function Conversation({
                 </button>
               )
             }
+            case 'preference':
+              return <PreferenceLine key={block.key} id={block.id} text={block.text} />
+            case 'followup':
+              return <FollowUpCard key={block.key} block={block} />
             case 'artifact':
               if (block.kind === 'html' && readArtifact && lastOfPage.get(block.name) === block.key)
                 return (
@@ -358,7 +384,7 @@ export function Conversation({
                   key={block.key}
                   type="button"
                   className={styles.artifact}
-                  title="Open it beside the chat"
+                  title="Preview it beside the chat"
                   onClick={() => onArtifact?.(block)}
                 >
                   <span className={styles.artifactIcon}>
@@ -372,7 +398,7 @@ export function Conversation({
                     </span>
                   </span>
                   <span className={styles.artifactOpen} data-copy="skip">
-                    Open
+                    Preview
                   </span>
                 </button>
               )
@@ -404,8 +430,8 @@ export function Conversation({
             case 'split':
               return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
             case 'left':
-              // The agent's points give way to what the Decider leaves to the user, which it took from them.
-              if (block.superseded) return null
+              // Waiting questions are answered in the bottom DecisionCard with DeciderAdvice; avoid duplicating a giant LeftCard in chat.
+              if (block.superseded || block.left?.decisionId) return null
               return (
                 <LeftCard
                   key={block.id}
@@ -444,6 +470,17 @@ export function Conversation({
               if (note.kind === 'switched') {
                 const from = nameOf(note.from)
                 const to = nameOf(note.to)
+                if (note.byUser) {
+                  const { model, effort } = note.byUser
+                  const name = to.account ? modelName(to.account, model) : model
+                  const how = [name, effort && EFFORT_NAMES[effort].toLowerCase()].filter(Boolean).join(', ')
+                  const same = from.account && to.account && from.account.family === to.account.family
+                  return (
+                    <Note key={block.key} account={to.account}>
+                      {`You switched to ${to.name} · ${how} at ${timeOfDay(note.at)}.${same ? '' : ' It goes on from what was asked, said and done so far.'}`}
+                    </Note>
+                  )
+                }
                 return (
                   <Note key={block.key} account={to.account}>
                     {`${from.name} reached its limit at ${timeOfDay(note.at)}. Continued on ${to.name} with the full history.`}
@@ -518,7 +555,7 @@ function Working({
   nameOf,
 }: {
   blocks: Block[]
-  turn: { worked: Worked; waiting: boolean; colour: string }
+  turn: { worked: Worked; waiting: boolean; colour: string; label?: string }
   jobs: { jobs: Job[]; waiting: boolean } | null
   onStop: (() => void) | undefined
   folder: string | null
@@ -599,16 +636,26 @@ function Working({
       : last?.type === 'skill' && last.uses.some(({ ok }) => ok === null)
         ? `Activating the skill ${last.name}`
         : null
-  const label = turn.waiting ? 'Waiting for you' : doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
+  const label = turn.waiting
+    ? 'Waiting for you'
+    : turn.label || doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0
+  const thought = turn.waiting ? null : currentThought(blocks)
   return (
-    <div className={styles.working} aria-live="polite" data-copy="skip">
-      <PixelV colour={turn.colour} waiting={turn.waiting} />
-      <span ref={clock} className={styles.clock}>
-        {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
-      </span>
-      <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
-      {running > 0 && <span className={styles.inBackground}>· {running} in the background</span>}
+    <div className={styles.workingBlock} data-copy="skip">
+      <div className={styles.working} aria-live="polite">
+        <PixelV colour={turn.colour} waiting={turn.waiting} />
+        <span ref={clock} className={styles.clock}>
+          {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
+        </span>
+        <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
+        {running > 0 && <span className={styles.inBackground}>· {running} in the background</span>}
+      </div>
+      {thought && (
+        <p key={thought} className={styles.thoughtNow} title={thought}>
+          {thought}
+        </p>
+      )}
     </div>
   )
 }
@@ -738,6 +785,7 @@ const UserMessage = memo(function UserMessage({
   readAttachment,
   byDecider = false,
   byVecdo = false,
+  followUp = null,
   byAutomation = false,
   news = [],
 }: {
@@ -755,13 +803,14 @@ const UserMessage = memo(function UserMessage({
   byDecider?: boolean
   /** Written by Vecdo, to go on while the user was away. */
   byVecdo?: boolean
+  followUp?: string | null
   /** The words of an automation, which Vecdo sent at one of its times. */
   byAutomation?: boolean
   /** What happened that started this run of an automation. */
   news?: News[] | undefined
 }) {
   const [copied, setCopied] = useState(false)
-  const [viewing, setViewing] = useState<number | null>(null)
+  const [viewing, setViewing] = useFileViewer(attachments)
   useLaterThanJustNow(at)
   const copy = () => {
     void navigator.clipboard.writeText(text).then(() => {
@@ -821,6 +870,7 @@ const UserMessage = memo(function UserMessage({
         <div className={styles.metadata} data-copy="skip">
           {byDecider && <span className={styles.byDecider}>The Decider, in your place</span>}
           {byVecdo && <span className={styles.byDecider}>Vecdo, while you were away</span>}
+          {followUp && <span className={styles.byDecider}>Follow-up · {followUp}</span>}
           {byAutomation && (
             <span
               className={styles.byAutomation}
@@ -1142,7 +1192,7 @@ function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
     )
   if (file) {
     const rows: MenuRow[] = [
-      { key: 'open', icon: iconFile, name: 'Open', onPick: () => onOpenFile?.(file) },
+      { key: 'open', icon: iconFile, name: 'Preview', onPick: () => onOpenFile?.(file) },
       ...diskRows(file.repository, file.path),
     ]
     return (
@@ -1150,7 +1200,7 @@ function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
         <button
           type="button"
           className={styles.step}
-          title={`Open ${file.path}`}
+          title={`Preview ${file.path}`}
           onClick={() => onOpenFile?.(file)}
           onContextMenu={(event) => {
             event.preventDefault()
@@ -1216,9 +1266,21 @@ function Steps({
 }) {
   return (
     <div className={styles.steps}>
-      {block.tools.map((tool) => (
-        <Step key={tool.id} tool={tool} folder={folder} />
-      ))}
+      {stepsOf(block).map((step) =>
+        'tool' in step ? (
+          <Step key={step.tool.id} tool={step.tool} folder={folder} />
+        ) : (
+          <div key={step.thought.key} className={styles.thought}>
+            <span
+              className={styles.stepVerb}
+              title={step.thought.ms === null ? undefined : `For ${workedFor(step.thought.ms)}`}
+            >
+              {step.thought.ms === null ? 'Thinking' : 'Thought'}
+            </span>
+            <p className={styles.thoughtText}>{thoughtText(step.thought.text)}</p>
+          </div>
+        ),
+      )}
       {block.checks.map((check, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a check can run more than once
         <div key={`${check.name}-${index}`} className={styles.check}>
@@ -1295,13 +1357,13 @@ function FileOfMessage({
     if (!isPicture || !read) return
     let gone = false
     read(file.id).then(
-      ({ mediaType, data }) => !gone && setPicture(`data:${mediaType};base64,${data}`),
+      ({ mediaType, data }) => !gone && setPicture(`data:${pictureType(mediaType, file.name)};base64,${data}`),
       () => {}, // it shows its name then
     )
     return () => {
       gone = true
     }
-  }, [file.id, isPicture, read])
+  }, [file.id, file.name, isPicture, read])
   return picture ? (
     <button
       type="button"
@@ -1309,11 +1371,11 @@ function FileOfMessage({
       data-copy-text={file.name}
       title={file.name}
       disabled={!onView}
-      aria-label={`View ${file.name}`}
+      aria-label={`Preview ${file.name}`}
       onClick={onView}
     >
       <img className={styles.filePicture} src={picture} alt={file.name} />
-      <span className={styles.view}>View</span>
+      <span className={styles.view}>Preview</span>
     </button>
   ) : kind === 'video' ? (
     // A recording plays in the viewer: its card shows what it is, without loading it with every chat.
@@ -1344,7 +1406,7 @@ function FileOfMessage({
       <span className={styles.fileBadge}>{BADGES[kind] ?? <Icon src={iconFile} size={14} />}</span>
       <span className={styles.fileName}>{file.name}</span>
       <span className={styles.fileSize}>{sizeOf(file.size)}</span>
-      {onView && <span className={styles.fileOpen}>{kind === 'audio' ? 'Play' : 'Open'}</span>}
+      {onView && <span className={styles.fileOpen}>{kind === 'audio' ? 'Play' : 'Preview'}</span>}
     </button>
   )
 }
@@ -1368,10 +1430,10 @@ function AgentFile({
   from: string | null
   read?: (id: string) => Promise<{ mediaType: string; data: string }>
 }) {
-  const [viewing, setViewing] = useState(false)
   const { locator } = useContext(StepPlaces)
+  const [viewing, setViewing] = useFileViewer([{ file, title, from }], locator)
   // Only once it is opened, so that a long chat does not look for every file it showed.
-  const original = useLocated(viewing ? locator : null, from)
+  const original = useLocated(viewing !== null ? locator : null, from)
   const whereOf = useWhereOf()
   const origin: Origin | null =
     original?.kind === 'file' && bridge?.reveal
@@ -1380,9 +1442,9 @@ function AgentFile({
   return (
     <div className={styles.agentFile}>
       {title && <p className={styles.agentFileTitle}>{title}</p>}
-      <FileOfMessage file={file} read={read} onView={read ? () => setViewing(true) : undefined} />
-      {viewing && read && (
-        <Viewer files={[file]} start={0} read={read} originOf={() => origin} onClose={() => setViewing(false)} />
+      <FileOfMessage file={file} read={read} onView={read ? () => setViewing(0) : undefined} />
+      {viewing !== null && read && (
+        <Viewer files={[file]} start={0} read={read} originOf={() => origin} onClose={() => setViewing(null)} />
       )}
     </div>
   )
@@ -1560,7 +1622,7 @@ function MemberLine({
             <button
               type="button"
               className={styles.artifact}
-              title="Open it beside the chat"
+              title="Preview it beside the chat"
               onClick={() =>
                 onArtifact?.({
                   ...{ name: line.name, title: line.artifact },
@@ -1578,7 +1640,7 @@ function MemberLine({
                 </span>
               </span>
               <span className={styles.artifactOpen} data-copy="skip">
-                Open
+                Preview
               </span>
             </button>
           </div>

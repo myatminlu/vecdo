@@ -1,7 +1,9 @@
 import { ago, type Chat, type Project } from '@vecdo/protocol'
 import { type ReactNode, useRef, useState } from 'react'
 import { Logo } from '../appearance/Brand.tsx'
+import iconArchive from '../assets/icon-archive.svg'
 import iconChart from '../assets/icon-chart.svg'
+import iconCheck from '../assets/icon-check-16.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right.svg'
 import iconClock from '../assets/icon-clock.svg'
@@ -10,6 +12,7 @@ import iconClose from '../assets/icon-close-12.svg'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import iconFilter from '../assets/icon-filter-14.svg'
 import iconFolderPlus from '../assets/icon-folder-plus.svg'
+import iconIdea from '../assets/icon-idea.svg'
 import iconInbox from '../assets/icon-inbox.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconPanelLeft from '../assets/icon-panel-left.svg'
@@ -18,6 +21,7 @@ import iconSearch from '../assets/icon-search.svg'
 import iconSettings from '../assets/icon-settings.svg'
 import iconShow from '../assets/icon-show.svg'
 import iconUsers from '../assets/icon-users.svg'
+import { canDrop, ideasOf } from '../ideas/plan.ts'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
 import { accountColour, Dot, Icon, projectIcon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
@@ -29,6 +33,7 @@ import {
   type Grouping,
   isDefaultView,
   isRunning,
+  isUnreadChat,
   keptView,
   orderedProjects,
   type ProjectSort,
@@ -41,6 +46,7 @@ import {
   sidebarProjects,
   type Task,
   taskGroups,
+  unreadTasksOf,
   viewOf,
 } from './plan.ts'
 import styles from './Sidebar.module.css'
@@ -86,23 +92,34 @@ export function Sidebar({
   tasks,
   route,
   macOS,
+  seeingChatId = null,
+  onMarkAllRead,
   onRoute,
   onAddProject,
   onSearch,
+  onKeepIdea,
   onHide,
   taskActions,
   projectActions,
   onShowProject,
+  finished = 0,
+  onCleanUp,
   notice,
 }: {
   data: EngineData
   tasks: Task[]
   route: Route
   macOS: boolean
+  /** The chat currently visible in front so it is not shown as unread while read state syncs. */
+  seeingChatId?: string | null
+  /** Marks all supplied unread tasks as read. */
+  onMarkAllRead?: (tasks: readonly Task[]) => void
   onRoute: (route: Route) => void
   /** Opens the ways to add a project under the button. */
   onAddProject: (anchor: HTMLElement) => void
   onSearch: () => void
+  /** Keeps what was dropped on Ideas. */
+  onKeepIdea: (transfer: DataTransfer) => void
   /** Hides the sidebar, until the button of the title bar or ⌘B shows it again. */
   onHide: () => void
   /** What can be done with a task, like Archive, in its menu: ··· on hover, or a right click. */
@@ -111,6 +128,9 @@ export function Sidebar({
   projectActions: (project: Project, tasks: number) => MenuRow[]
   /** Shows a hidden project in the sidebar again. */
   onShowProject: (projectId: string) => void
+  /** How many tasks are finished and still have folders, for the row that offers to clean them up. 0: no row. */
+  finished?: number
+  onCleanUp?: () => void
   /** A card above Settings, like a new version of Vecdo that is ready. */
   notice?: ReactNode
 }) {
@@ -123,6 +143,7 @@ export function Sidebar({
   const [rowMenu, setRowMenu] = useState<{ key: string; rows: MenuRow[] } | null>(null)
   const rowAnchor = useRef<HTMLElement | null>(null)
   const openMenu = (key: string, rows: MenuRow[], anchor: HTMLElement) => {
+    if (rows.length === 0) return
     rowAnchor.current = anchor
     setRowMenu(rowMenu?.key === key ? null : { key, rows })
   }
@@ -137,10 +158,12 @@ export function Sidebar({
   }
   const view = viewOf(kept, listed)
   const byProject = view.group === 'project'
-  const projects = sidebarProjects(listed, inSidebar, view, data.chats)
+  const projects = sidebarProjects(listed, inSidebar, view, data.chats, seeingChatId)
   const groups = byProject ? [] : taskGroups(inSidebar, view)
   const filtered = listed.find(({ id }) => id === view.project) ?? null
+  const scopedUnread = unreadTasksOf(inSidebar, seeingChatId, filtered?.id ?? null, view)
   const keepView = (next: SidebarView) => {
+    if (next.unreadOnly && !view.unreadOnly) setProjectsOpen(true)
     setKept(next)
     localStorage.setItem(VIEW_KEY, JSON.stringify(next))
   }
@@ -152,6 +175,8 @@ export function Sidebar({
   })
   // MCP and skills are in Settings: the menu has Automations in their place, as the owner planned on 2026-12-09.
   const automationsOn = data.automations.filter(({ on }) => on).length
+  const [droppingIdea, setDroppingIdea] = useState(false)
+  const openIdeas = ideasOf(data.ideas).open.length
   const onAutomations = route.kind === 'automations' || route.kind === 'automation'
   const selected = route.kind === 'task' ? route.workspaceId : null
   const shownProject = route.kind === 'project' ? route.projectId : null
@@ -222,115 +247,201 @@ export function Sidebar({
           <span className={styles.menuName}>Automations</span>
           {automationsOn > 0 && <span className={styles.count}>{automationsOn}</span>}
         </button>
+        <button
+          type="button"
+          className={`${styles.menuRow} ${route.kind === 'ideas' || droppingIdea ? styles.selected : ''}`}
+          title="What you want to say later. Drop words, files or a message here to keep them."
+          data-shortcut="⇧⌘I"
+          onClick={() => onRoute({ kind: 'ideas' })}
+          onDragOver={(event) => {
+            if (!canDrop(event.dataTransfer.types)) return
+            event.preventDefault()
+            setDroppingIdea(true)
+          }}
+          onDragLeave={() => setDroppingIdea(false)}
+          onDrop={(event) => {
+            event.preventDefault()
+            setDroppingIdea(false)
+            onKeepIdea(event.dataTransfer)
+          }}
+        >
+          <Icon src={iconIdea} />
+          <span className={styles.menuName}>Ideas</span>
+          {openIdeas > 0 && <span className={styles.count}>{openIdeas}</span>}
+        </button>
       </div>
 
-      <div className={styles.scroll}>
-        <section className={styles.decisionBox} aria-label="Decision Box">
-          <div className={styles.boxHeader}>
-            <Icon src={iconInbox} size={14} />
-            <span className={styles.boxTitle}>Decision Box</span>
-            <span className={styles.boxCount}>{waiting.length}</span>
-            <button
-              type="button"
-              className={styles.open}
-              data-shortcut="⌘I"
-              onClick={() => onRoute({ kind: 'decisions' })}
-            >
-              Open
-            </button>
-          </div>
-          {waiting.map(({ task: { workspace, chat }, need, updatedAt }) => (
-            <button
-              key={workspace.id}
-              type="button"
-              className={`${styles.boxItem} ${selected === workspace.id ? styles.selected : ''}`}
-              onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
-            >
-              <span className={styles.dot}>
-                <Dot colour="var(--status-waiting)" size={7} />
-              </span>
-              <span className={styles.boxText}>
-                <span className={styles.boxTop}>
-                  <span className={styles.boxTask}>{chat.title}</span>
-                  <span className={styles.time}>
-                    {workspace.automationId && <RunMark />}
-                    {ago(updatedAt)}
-                  </span>
-                </span>
-                <span className={styles.need}>{need}</span>
-              </span>
-            </button>
-          ))}
-        </section>
-
-        <section className={styles.projects} aria-label={byProject ? 'Projects' : 'Tasks'}>
-          <div className={styles.projectsHeader}>
-            <button
-              type="button"
-              className={`${styles.disclosure} ${projectsOpen ? '' : styles.folded}`}
-              aria-expanded={projectsOpen}
-              aria-label={byProject ? 'Projects' : 'Tasks'}
-              onClick={() => setProjectsOpen(!projectsOpen)}
-            >
-              <Icon src={iconDisclosure} size={12} />
-            </button>
-            <span className={styles.quiet}>{byProject ? 'Projects' : 'Tasks'}</span>
-            <span className={styles.quiet}>
-              {byProject ? projects.length : groups.reduce((sum, group) => sum + group.tasks.length, 0)}
-            </span>
-            {filtered && (
+      {/* The Decision Box and the heading of the projects stay in place; only the list of projects scrolls under them. */}
+      <section className={styles.decisionBox} aria-label="Decision Box">
+        <div className={styles.boxHeader}>
+          <Icon src={iconInbox} size={14} />
+          <span className={styles.boxTitle}>Decision Box</span>
+          <span className={styles.boxCount}>{waiting.length}</span>
+          <button
+            type="button"
+            className={styles.open}
+            data-shortcut="⌘I"
+            onClick={() => onRoute({ kind: 'decisions' })}
+          >
+            Open
+          </button>
+        </div>
+        {waiting.length > 0 && (
+          <div className={styles.boxList}>
+            {waiting.map(({ task: { workspace, chat }, need, updatedAt }) => (
               <button
+                key={workspace.id}
                 type="button"
-                className={styles.filter}
-                title="Show all projects again"
-                onClick={() => keepView({ ...view, project: null })}
+                className={`${styles.boxItem} ${selected === workspace.id ? styles.selected : ''}`}
+                onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
               >
-                <span className={styles.filterName}>{filtered.name}</span>
-                <Icon src={iconClose} size={12} />
+                <span className={styles.dot}>
+                  <Dot colour="var(--status-waiting)" size={7} />
+                </span>
+                <span className={styles.boxText}>
+                  <span className={styles.boxTop}>
+                    <span className={styles.boxTask}>{chat.title}</span>
+                    <span className={styles.time}>
+                      {workspace.automationId && <RunMark />}
+                      {ago(updatedAt)}
+                    </span>
+                  </span>
+                  <span className={styles.need}>{need}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className={styles.projects} aria-label={byProject ? 'Projects' : 'Tasks'}>
+        <div className={styles.projectsHeader}>
+          <button
+            type="button"
+            className={`${styles.disclosure} ${projectsOpen ? '' : styles.folded}`}
+            aria-expanded={projectsOpen}
+            aria-label={byProject && !view.unreadOnly ? 'Projects' : 'Tasks'}
+            onClick={() => setProjectsOpen(!projectsOpen)}
+          >
+            <Icon src={iconDisclosure} size={12} />
+          </button>
+          <span className={styles.quiet}>{byProject && !view.unreadOnly ? 'Projects' : 'Tasks'}</span>
+          <span className={styles.quiet}>
+            {view.unreadOnly
+              ? scopedUnread.length
+              : byProject
+                ? projects.length
+                : groups.reduce((sum, group) => sum + group.tasks.length, 0)}
+          </span>
+          {filtered && (
+            <button
+              type="button"
+              className={styles.filter}
+              title="Show all projects again"
+              onClick={() => keepView({ ...view, project: null })}
+            >
+              <span className={styles.filterName}>{filtered.name}</span>
+              <Icon src={iconClose} size={12} />
+            </button>
+          )}
+          {(scopedUnread.length > 0 || view.unreadOnly) && (
+            <button
+              type="button"
+              className={`${styles.unreadFilter} ${view.unreadOnly ? styles.unreadFilterOn : ''}`}
+              aria-pressed={view.unreadOnly}
+              aria-label={view.unreadOnly ? 'Show all tasks' : `Show ${scopedUnread.length} unread tasks`}
+              title={view.unreadOnly ? 'Show all tasks' : 'Show unread tasks only'}
+              onClick={() => keepView({ ...view, unreadOnly: !view.unreadOnly })}
+            >
+              <span className={styles.unreadFilterDot} />
+              <span>{filtered ? scopedUnread.length : `Unread ${scopedUnread.length}`}</span>
+            </button>
+          )}
+          <span className={styles.space} />
+          <button
+            ref={viewButton}
+            type="button"
+            className={styles.iconButton}
+            aria-label="Group, sort and filter"
+            aria-haspopup="menu"
+            aria-expanded={viewing}
+            title="Group, sort and filter"
+            onClick={() => setViewing(!viewing)}
+          >
+            <Icon src={iconFilter} size={14} />
+          </button>
+          <button
+            type="button"
+            className={styles.iconButton}
+            aria-label="Add a project"
+            title="Open a folder or clone a repository"
+            onClick={(event) => onAddProject(event.currentTarget)}
+          >
+            <Icon src={iconFolderPlus} />
+          </button>
+        </div>
+        {viewing && (
+          <Menu
+            anchor={viewButton}
+            align="right"
+            width={248}
+            sections={viewMenu(
+              view,
+              listed,
+              keepView,
+              () => {
+                if (viewButton.current) onAddProject(viewButton.current)
+              },
+              hidden,
+              onShowProject,
+              scopedUnread.length,
+              onMarkAllRead ? () => onMarkAllRead(scopedUnread) : undefined,
+            )}
+            onClose={() => setViewing(false)}
+          />
+        )}
+        {projectsOpen && view.unreadOnly && (
+          <div className={styles.unreadBar}>
+            <span className={styles.quiet}>
+              {scopedUnread.length === 0 ? 'No unread tasks' : `${scopedUnread.length} unread`}
+            </span>
+            <span className={styles.space} />
+            {scopedUnread.length > 0 && onMarkAllRead && (
+              <button type="button" className={styles.unreadAction} onClick={() => onMarkAllRead(scopedUnread)}>
+                Mark all read
               </button>
             )}
-            <span className={styles.space} />
-            <button
-              ref={viewButton}
-              type="button"
-              className={styles.iconButton}
-              aria-label="Group, sort and filter"
-              aria-haspopup="menu"
-              aria-expanded={viewing}
-              title="Group, sort and filter"
-              onClick={() => setViewing(!viewing)}
-            >
-              <Icon src={iconFilter} size={14} />
-            </button>
             <button
               type="button"
-              className={styles.iconButton}
-              aria-label="Add a project"
-              title="Open a folder or clone a repository"
-              onClick={(event) => onAddProject(event.currentTarget)}
+              className={styles.unreadAction}
+              onClick={() => keepView({ ...view, unreadOnly: false })}
             >
-              <Icon src={iconFolderPlus} />
+              Show all
             </button>
           </div>
-          {viewing && (
-            <Menu
-              anchor={viewButton}
-              align="right"
-              width={248}
-              sections={viewMenu(
-                view,
-                listed,
-                keepView,
-                () => {
-                  if (viewButton.current) onAddProject(viewButton.current)
-                },
-                hidden,
-                onShowProject,
-              )}
-              onClose={() => setViewing(false)}
-            />
+        )}
+        <div className={styles.scroll}>
+          {projectsOpen && view.unreadOnly && scopedUnread.length > 0 && (
+            <div className={styles.group}>
+              {scopedUnread.map((task) => (
+                <TaskRow
+                  key={task.workspace.id}
+                  task={task}
+                  project={
+                    filtered ? null : (data.projects.find(({ id }) => id === task.workspace.projectId)?.name ?? null)
+                  }
+                  selected={selected === task.workspace.id}
+                  unread
+                  colour={colourOf(task.chat)}
+                  onRoute={onRoute}
+                  menuOpen={rowMenu?.key === task.workspace.id}
+                  onMenu={(anchor) => openMenu(task.workspace.id, taskActions(task), anchor)}
+                />
+              ))}
+            </div>
           )}
           {projectsOpen &&
+            !view.unreadOnly &&
             byProject &&
             sortable.order.flatMap((id) => {
               const item = projects.find(({ project }) => project.id === id)
@@ -346,6 +457,7 @@ export function Sidebar({
                     open={!closed.has(id)}
                     selected={selected}
                     shown={shownProject === id}
+                    seeingChatId={seeingChatId}
                     drag={sortable.handle(id)}
                     questionsIn={(lead, members) => familyQuestions(lead, members, data.waiting, data.chats).length}
                     colourOf={colourOf}
@@ -366,6 +478,7 @@ export function Sidebar({
               ]
             })}
           {projectsOpen &&
+            !view.unreadOnly &&
             !byProject &&
             groups.map((group) => (
               <div key={group.key} className={styles.group}>
@@ -378,6 +491,7 @@ export function Sidebar({
                       filtered ? null : (data.projects.find(({ id }) => id === task.workspace.projectId)?.name ?? null)
                     }
                     selected={selected === task.workspace.id}
+                    unread={isUnreadChat(task.chat, task.chat.id === seeingChatId)}
                     colour={colourOf(task.chat)}
                     onRoute={onRoute}
                     menuOpen={rowMenu?.key === task.workspace.id}
@@ -407,13 +521,25 @@ export function Sidebar({
               onClose={() => setRowMenu(null)}
             />
           )}
-          {projectsOpen && !byProject && groups.length === 0 && (
+          {projectsOpen && !view.unreadOnly && !byProject && groups.length === 0 && (
             <p className={styles.noTasks}>{filtered ? `No tasks in ${filtered.name} yet` : 'No tasks yet'}</p>
           )}
-        </section>
-      </div>
+        </div>
+      </section>
 
       {notice}
+      {finished > 0 && onCleanUp && (
+        <button
+          type="button"
+          className={styles.cleanUp}
+          title="Their folders take space on this disk. Their chats and branches stay."
+          onClick={onCleanUp}
+        >
+          <Icon src={iconArchive} />
+          <span className={styles.menuName}>{finished} finished tasks</span>
+          <span className={styles.cleanUpWord}>Clean up…</span>
+        </button>
+      )}
       <div className={styles.footer}>
         <button
           type="button"
@@ -440,10 +566,11 @@ export function Sidebar({
 
 /** Sidebar / Project of the design, Expanded or Collapsed, with its tasks (Sidebar / Task). */
 function ProjectRows({
-  item: { project, tasks, members, count },
+  item: { project, tasks, members, count, unread },
   open,
   selected,
   shown,
+  seeingChatId,
   drag,
   questionsIn,
   colourOf,
@@ -457,6 +584,8 @@ function ProjectRows({
   selected: string | null
   /** Its page is shown. */
   shown: boolean
+  /** The chat currently shown in front. */
+  seeingChatId: string | null
   /** Pressing its header and moving drags it to another place. */
   drag: { onPointerDown: (event: React.PointerEvent) => void }
   /** How many questions wait in a main chat and in its tasks. */
@@ -500,6 +629,12 @@ function ProjectRows({
           }}
         >
           <span className={styles.projectName}>{project.name}</span>
+          {!open && unread > 0 && (
+            <span className={styles.projectUnread} title={`${unread} unread`}>
+              <span className={styles.projectUnreadDot} />
+              {unread}
+            </span>
+          )}
           <span className={styles.quiet}>{count}</span>
         </button>
         <button
@@ -542,6 +677,7 @@ function ProjectRows({
                   task={task}
                   project={null}
                   selected={selected === task.workspace.id}
+                  unread={isUnreadChat(task.chat, task.chat.id === seeingChatId)}
                   waiting={own.length > 0 ? questionsIn(task.workspace.id, own) : 0}
                   colour={colourOf(task.chat)}
                   onRoute={onRoute}
@@ -550,22 +686,31 @@ function ProjectRows({
                 />
                 {own.length > 0 && (
                   <div className={styles.members}>
-                    {own.map(({ task: member, number }) => (
-                      <button
-                        key={member.workspace.id}
-                        type="button"
-                        title={member.chat.title}
-                        className={`${styles.member} ${selected === member.workspace.id ? styles.selectedTask : ''}`}
-                        onClick={() => onRoute({ kind: 'task', workspaceId: member.workspace.id })}
-                      >
-                        <TaskMark status={member.chat.status} colour={colourOf(member.chat)} />
-                        <span className={styles.memberNumber}>{number}</span>
-                        <span className={styles.taskTitle}>{member.chat.title}</span>
-                        <span className={isRunning(member.chat) ? styles.running : styles.time}>
-                          {ago(member.chat.updatedAt)}
-                        </span>
-                      </button>
-                    ))}
+                    {own.map(({ task: member, number }) => {
+                      const memberUnread = isUnreadChat(member.chat, member.chat.id === seeingChatId)
+                      const memberReadDone = member.chat.status === 'finished' && !memberUnread
+                      return (
+                        <button
+                          key={member.workspace.id}
+                          type="button"
+                          title={member.chat.title}
+                          className={`${styles.member} ${selected === member.workspace.id ? styles.selectedTask : ''} ${memberUnread ? styles.unreadTask : ''} ${memberReadDone ? styles.readDone : ''}`}
+                          onClick={() => onRoute({ kind: 'task', workspaceId: member.workspace.id })}
+                          onContextMenu={(event) => {
+                            event.preventDefault()
+                            onMenu(member.workspace.id, event.currentTarget)
+                          }}
+                        >
+                          <TaskMark status={member.chat.status} colour={colourOf(member.chat)} />
+                          <span className={styles.memberNumber}>{number}</span>
+                          <span className={styles.taskTitle}>{member.chat.title}</span>
+                          <span className={isRunning(member.chat) ? styles.running : styles.time}>
+                            {memberUnread && <span className={styles.unreadDot} role="img" aria-label="Unread" />}
+                            {ago(member.chat.updatedAt)}
+                          </span>
+                        </button>
+                      )
+                    })}
                   </div>
                 )}
               </div>
@@ -594,6 +739,7 @@ function TaskRow({
   task: { workspace, chat },
   project,
   selected,
+  unread = false,
   waiting = 0,
   colour,
   onRoute,
@@ -603,6 +749,7 @@ function TaskRow({
   task: Task
   project: string | null
   selected: boolean
+  unread?: boolean
   /** A main chat: how many questions wait in it and in its tasks. */
   waiting?: number
   /** The colour of its agent, for Pixel V while it works. */
@@ -612,12 +759,13 @@ function TaskRow({
   /** Opens its menu, like Archive and Delete, under `anchor`. */
   onMenu: (anchor: HTMLElement) => void
 }) {
+  const readDone = chat.status === 'finished' && !unread
   return (
     <div className={`${styles.taskLine} ${menuOpen ? styles.taskLineOpen : ''}`}>
       <button
         type="button"
         title={project ? `${chat.title}\n${project}` : chat.title}
-        className={`${styles.task} ${project ? styles.taskOfProject : ''} ${selected ? styles.selectedTask : ''}`}
+        className={`${styles.task} ${project ? styles.taskOfProject : ''} ${selected ? styles.selectedTask : ''} ${unread ? styles.unreadTask : ''} ${readDone ? styles.readDone : ''}`}
         onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
         onContextMenu={(event) => {
           event.preventDefault()
@@ -631,6 +779,7 @@ function TaskRow({
         </span>
         {waiting > 0 && <span className={styles.waitingCount}>{waiting}</span>}
         <span className={isRunning(chat) ? styles.running : styles.time}>
+          {unread && <span className={styles.unreadDot} role="img" aria-label="Unread" />}
           {workspace.automationId && <RunMark />}
           {ago(chat.updatedAt)}
         </span>
@@ -660,11 +809,14 @@ function viewMenu(
   onAddProject: () => void,
   hidden: Project[],
   onShow: (projectId: string) => void,
+  unreadCount: number,
+  onMarkAllRead?: () => void,
 ): MenuSection[] {
   const byProject = view.group === 'project'
-  // Your own order is one of projects: tasks under other headings go by when they did something then.
-  const sort = !byProject && view.sort === 'manual' ? 'recent' : view.sort
-  const sorts = byProject ? SORTS : SORTS.filter((s) => s !== 'manual')
+  const groupedByProject = byProject && !view.unreadOnly
+  // Your own order is one of projects: tasks in flat or grouped task lists go by when they did something.
+  const sort = !groupedByProject && view.sort === 'manual' ? 'recent' : view.sort
+  const sorts = groupedByProject ? SORTS : SORTS.filter((s) => s !== 'manual')
   const group = (group: Grouping) => ({
     key: group,
     name: GROUP_NAMES[group],
@@ -680,14 +832,18 @@ function viewMenu(
         {
           key: 'group',
           name: 'Group by',
-          detail: GROUP_NAMES[view.group],
-          opens: {
-            width: 180,
-            sections: [
-              { key: 'groups', searched: false, rows: (['project', 'date', 'status'] as const).map(group) },
-              { key: 'none', searched: false, rows: [group('none')] },
-            ],
-          },
+          detail: view.unreadOnly ? 'None' : GROUP_NAMES[view.group],
+          disabled: view.unreadOnly,
+          title: view.unreadOnly ? 'Turn off Unread only to group tasks' : undefined,
+          opens: view.unreadOnly
+            ? undefined
+            : {
+                width: 180,
+                sections: [
+                  { key: 'groups', searched: false, rows: (['project', 'date', 'status'] as const).map(group) },
+                  { key: 'none', searched: false, rows: [group('none')] },
+                ],
+              },
         },
         {
           key: 'sort',
@@ -766,6 +922,13 @@ function viewMenu(
             ],
           },
         },
+        {
+          key: 'unread',
+          name: 'Unread only',
+          detail: unreadCount > 0 ? `${unreadCount}` : undefined,
+          selected: view.unreadOnly,
+          onPick: () => keep({ ...view, unreadOnly: !view.unreadOnly }),
+        },
       ],
     },
     {
@@ -805,6 +968,14 @@ function viewMenu(
       key: 'reset',
       searched: false,
       rows: [
+        {
+          key: 'mark-all-read',
+          icon: iconCheck,
+          name: filtered ? `Mark all read in ${filtered.name}` : 'Mark all read',
+          detail: unreadCount > 0 ? `${unreadCount}` : undefined,
+          disabled: unreadCount === 0 || !onMarkAllRead,
+          onPick: () => onMarkAllRead?.(),
+        },
         {
           key: 'reset',
           name: 'Reset to defaults',

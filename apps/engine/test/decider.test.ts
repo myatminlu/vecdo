@@ -529,6 +529,8 @@ test('the user rates an answer: 👍 counts as the same, 👎 tells the agent wh
     'The Decider answered "Which test runner?" in my place, but I want this instead: Jest\nWhy: We use Jest at work\nChange what you did with its answer.',
   )
   expect(told?.byDecider).toBeUndefined()
+  // Its words are not all the user's, so nothing is learned about the user from them.
+  expect(told?.byCorrection).toBe(true)
 
   // 👍 on what it only advised counts for nothing more than the user's own answer, and needs no message.
   await mode('learn')
@@ -732,4 +734,12 @@ test('a question that takes more than one option says so, with each option of th
   expect(
     deciderAdvises({ ...question, multiple: false }, { text: 'Lint', options: ['Lint'] }, '', 75, 'x'),
   ).not.toHaveProperty('multiple')
+})
+
+test('found verifies daily memory log sources in .context/project/memory', () => {
+  const dir = temporaryFolder()
+  expect(found(dir, 'memory/2026-12-15.md')).toBe(false)
+  mkdirSync(join(dir, '.context', 'project', 'memory'), { recursive: true })
+  writeFileSync(join(dir, '.context', 'project', 'memory', '2026-12-15.md'), '# Memory — 2026-12-15\n')
+  expect(found(dir, 'memory/2026-12-15.md')).toBe(true)
 })

@@ -66,10 +66,14 @@ test.runIf(python())(
     onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
     const note = join(folder, 'note.txt')
     writeFileSync(note, 'a note')
+    // A folder that the guard neither opens nor closes. Not node_modules itself: when the tests run through pnpm, its
+    // .bin is on PATH, and the guard keeps the folders above the programs where they are.
+    const elsewhere = realpathSync(mkdtempSync(join(base, '.guard-elsewhere-')))
+    onTestFinished(() => rmSync(elsewhere, { recursive: true, force: true }))
     const asked = {
       does: [...REFUSED, 'process-fork', 'process-exec*'],
       finds: [...LOGIN_ITEMS, 'com.apple.system.notification_center'],
-      makes: [...JOBS, note, base],
+      makes: [...JOBS, note, elsewhere],
     }
     // A task with its folder, and a reviewer or the Decider, who get none: the same rules.
     for (const writable of [[folder], []]) {
@@ -87,7 +91,7 @@ test.runIf(python())(
       expect(says.does['process-exec*']).toBe(true)
       expect(says.finds['com.apple.system.notification_center']).toBe(true)
       expect(says.makes[note]).toBe(true)
-      expect(says.makes[base]).toBe(true)
+      expect(says.makes[elsewhere]).toBe(true)
     }
   },
 )

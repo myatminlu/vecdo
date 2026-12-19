@@ -3,6 +3,7 @@ import {
   type Account,
   type Family,
   type LimitWindow,
+  leftNow,
   loginsByLeft,
   newTaskModel,
   nextAccount,
@@ -100,4 +101,40 @@ test('a new task starts with the model the user has set for the agent, while the
   })
   expect(newTaskModel(work, { claude: { model: 'haiku', effort: null } })).toEqual({ model: 'opus', effort: null })
   expect(newTaskModel({ ...work, info: null }, {})).toBeNull()
+})
+
+test('what is left is only sure while the CLI has said it lately and no limit has reset since', () => {
+  const minute = 60_000
+  const of = (limitsAt: number | null, resetsAt: number) => {
+    const account = login('Work', 34)
+    if (account.info) Object.assign(account.info, { limitsAt, limits: [limit(66, { resetsAt })] })
+    return account
+  }
+  expect(leftNow(of(10 * minute, 500 * minute), 'opus', 20 * minute)).toEqual({ left: 34, sure: true, at: 10 * minute })
+  // Asked long ago, like while the computer had no internet.
+  expect(leftNow(of(10 * minute, 500 * minute), 'opus', 90 * minute)).toMatchObject({ left: 34, sure: false })
+  // It has reset, but nobody asked since: what it was, never 100%. Asked after it, the reset counts.
+  expect(leftNow(of(10 * minute, 15 * minute), 'opus', 20 * minute)).toMatchObject({ left: 34, sure: false })
+  expect(leftNow(of(16 * minute, 15 * minute), 'opus', 20 * minute)).toMatchObject({ left: 100, sure: true })
+  expect(leftNow(of(null, 500 * minute), 'opus', 20 * minute)).toEqual({ left: null, sure: false, at: null })
+  // Nobody knows about it, so a task goes to one that surely has something left, however little.
+  const unknown = { ...of(null, 500 * minute), label: 'Unknown' }
+  const little = { ...login('Little', 5), label: 'Little' }
+  const none = { ...login('None', 0), label: 'None' }
+  expect(loginsByLeft([none, unknown, little], 'claude', 'opus', now).map(({ label }) => label)[0]).toBe('Little')
+})
+
+test('a paused account gets nothing new, also from the time the user set', () => {
+  const work = login('Work', 90)
+  const other = login('Other', 10)
+  const at = (pause: Account['pause'], when = now) =>
+    loginsByLeft([{ ...work, pause }, other], 'claude', 'opus', when).map(({ label }) => label)
+  expect(at(null)).toEqual(['Work', 'Other'])
+  expect(at({ from: now, until: null })).toEqual(['Other'])
+  expect(at({ from: now + 1, until: null })).toEqual(['Work', 'Other'])
+  expect(at({ from: now + 1, until: null }, now + 1)).toEqual(['Other'])
+  expect(at({ from: now - 5, until: now - 1 })).toEqual(['Work', 'Other'])
+  expect(
+    nextAccount([{ ...work, pause: { from: 0, until: null } }, login('Used', 0)], login('Used', 0), 'opus'),
+  ).toBeNull()
 })

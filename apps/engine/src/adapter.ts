@@ -152,7 +152,11 @@ export interface AgentAdapter {
    * the address may lead to. `null` where there is none that runs without the user, like on Linux, where each system
    * installs in its own way.
    */
-  installScript?(): { address: string; hosts: string[] } | null
+  installScript?(): { address: string; hosts: string[]; interpreter?: 'sh' | 'bash' } | null
+  /** Whether the native installer owns this particular binary. Custom and package-manager paths are left alone. */
+  canUpdateCli?(path: string): boolean
+  /** The native updater when it is a CLI command. Otherwise use the native installation script again. */
+  updateCli?(path: string): string[]
   /** Uses this program as the CLI from now on. `null` looks for it again. */
   useCli?(path: string | null): void
   /**
@@ -242,10 +246,17 @@ export interface AgentAdapter {
  * that only looks, like a reviewer, cannot make new files in the workspace, which the guard keeps closed, so on macOS
  * the tools that would make caches there, like Python and pytest, are told not to.
  */
-export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly'>): Guard {
+export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly' | 'cwd'>): Guard {
   if (input.readOnly && process.platform === 'darwin') {
-    // Every other argument as it is, also those that the guard gets later.
-    return (command, ...rest) => guard(['/usr/bin/env', ...lookingEnv(), ...asProgram(command), ...command], ...rest)
+    // With the folder that it looks at, in whose git folder it makes nothing, like the lock of a `git status`, which it
+    // could not take away again. Every other argument as it is, also those that the guard gets later.
+    return (command, writable, closed = [], logins = [], looked = [], ...later) => {
+      const all = [writable, closed, logins, [...looked, input.cwd], ...later] as const
+      return (guard as (command: string[], ...rest: unknown[]) => string[])(
+        ['/usr/bin/env', ...lookingEnv(), ...asProgram(command), ...command],
+        ...all,
+      )
+    }
   }
   return input.unguarded && !input.readOnly ? (command) => command : guard
 }

@@ -9,9 +9,10 @@ import iconProblem from '../assets/icon-problem-12.svg'
 import { bridge } from '../engine.ts'
 import { Icon } from '../parts/parts.tsx'
 import { type Origin, type ViewedFile, Viewer } from '../parts/Viewer.tsx'
-import { kindOfFile } from '../parts/viewer.ts'
+import { kindOfFile, pictureType, textBadge } from '../parts/viewer.ts'
 import styles from './Delivered.module.css'
 import { factsOf, type HandedOver, keptFiles, keyOf, nameOf, pathsOf, titleOf } from './delivered.ts'
+import { useFileViewer } from './file-preview.ts'
 import type { Locator } from './paths.ts'
 import { REVEAL_LABEL, useWhereOf } from './places.tsx'
 import type { PlaceInTask } from './steps.ts'
@@ -46,7 +47,10 @@ export function DeliveredList({
   onShowFolder,
 }: { handedOver: HandedOver; inCard?: boolean } & Opens) {
   const { items } = handedOver
-  const [viewing, setViewing] = useState<number | null>(null)
+  const [viewing, setViewing] = useFileViewer(
+    items.flatMap((item) => (item.kind === 'file' ? [{ file: item.file, from: item.from ?? null, title: null }] : [])),
+    locator,
+  )
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set())
   const [, heard] = useReducer((count: number) => count + 1, 0)
   const whereOf = useWhereOf()
@@ -97,7 +101,7 @@ export function DeliveredList({
         const kind = kindOfFile(item.file.mediaType, item.file.name)
         if (!read) return null
         return {
-          label: kind === 'audio' || kind === 'video' ? 'Play' : 'Open',
+          label: kind === 'audio' || kind === 'video' ? 'Play' : 'Preview',
           act: () => setViewing(files.indexOf(item.file)),
         }
       }
@@ -108,7 +112,7 @@ export function DeliveredList({
         }
       case 'page':
         return onArtifact
-          ? { label: 'Open', act: () => onArtifact({ name: item.name, title: item.title, kind: item.artifactKind }) }
+          ? { label: 'Preview', act: () => onArtifact({ name: item.name, title: item.title, kind: item.artifactKind }) }
           : null
       case 'folder':
         // Among the files of the task when it is one of its folders, else in Finder.
@@ -202,7 +206,8 @@ function Badge({ item, read }: { item: Delivered; read?: Read | undefined }) {
   if (item.kind === 'file') {
     const kind = kindOfFile(item.file.mediaType, item.file.name)
     if (kind === 'picture') return <Thumb file={item.file} read={read} />
-    const letters = { pdf: 'PDF', audio: '♪', video: '▶' }[kind as string]
+    const badge = textBadge(item.file.mediaType, item.file.name)
+    const letters = badge === 'MD' || badge === 'TXT' ? badge : { pdf: 'PDF', audio: '♪', video: '▶' }[kind as string]
     if (letters) return <span className={styles.badge}>{letters}</span>
   }
   const icon = { folder: iconFolder, link: iconLink, missing: iconProblem }[item.kind as string] ?? iconFile
@@ -231,13 +236,13 @@ function Thumb({ file, read }: { file: Attachment; read?: Read | undefined }) {
     if (!near || !read) return
     let gone = false
     read(file.id).then(
-      ({ mediaType, data }) => !gone && setPicture(`data:${mediaType};base64,${data}`),
+      ({ mediaType, data }) => !gone && setPicture(`data:${pictureType(mediaType, file.name)};base64,${data}`),
       () => {}, // its icon then
     )
     return () => {
       gone = true
     }
-  }, [near, read, file.id])
+  }, [near, read, file.id, file.name])
   return (
     <span ref={box} className={styles.badge}>
       {picture ? (

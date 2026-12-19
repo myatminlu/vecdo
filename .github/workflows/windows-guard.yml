@@ -12,6 +12,8 @@ on:
       - apps/engine/src/attachments.ts
       - apps/engine/src/windows-helper.ts
       - apps/engine/test/windows-helper.test.ts
+      - apps/engine/src/platform.ts
+      - apps/engine/test/windows-stop.test.ts
       - apps/engine/src/adapters/antigravity.ts
       - apps/engine/src/runner.ts
       - apps/engine/src/engine.ts
@@ -45,5 +47,6 @@ jobs:
       - run: >-
           pnpm vitest run apps/engine/test/windows-helper.test.ts apps/engine/test/agent-process.test.ts
           apps/engine/test/windows-antigravity.test.ts apps/engine/test/powershell-modules.test.ts
+          apps/engine/test/windows-stop.test.ts
         env:
           VECDO_EXPECT_GUARD: "1"

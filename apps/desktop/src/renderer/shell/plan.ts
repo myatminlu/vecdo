@@ -1,5 +1,6 @@
 import { ago, type Chat, type GithubRepo, type Project, searchWords, type Workspace } from '@vecdo/protocol'
 import { dayLabel } from '../decisions/plan.ts'
+import type { Place } from '../new-conversation/plan.ts'
 import { shownAfter } from '../parts/closing.ts'
 import { leadOf, type Member, membersByLead } from './lead.ts'
 
@@ -29,13 +30,18 @@ export type Route =
   | { kind: 'project'; projectId: string }
   /** The tasks that Vecdo starts by itself at the times the user set. */
   | { kind: 'automations' }
+  /** What the user keeps for later. */
+  | { kind: 'ideas' }
   /** One automation, to change it and see its runs, or a new one with `null`, filled in with one of the examples. */
   | { kind: 'automation'; id: string | null; example?: number | null }
 
 /** A new conversation in a tab, not sent yet, so only the app knows it. Its id stands among the ids of the tasks. */
 export interface DraftTab {
+  storageKey?: string
   id: string
   projectId: string
+  initialPlace?: Place
+  initialAlso?: readonly string[]
 }
 
 export const isDraft = (id: string) => id.startsWith('new:')
@@ -88,6 +94,8 @@ export interface SidebarProject {
   members: ReadonlyMap<string, Member[]>
   /** All its tasks, also those in the Decision Box. */
   count: number
+  /** Completed tasks in this project whose latest activity has not been read yet (including sub-task members). */
+  unread: number
 }
 
 /** How the sidebar shows the tasks: under their projects, by day, by what they do, or in one list. */
@@ -110,6 +118,8 @@ export interface SidebarView {
   manual: string[]
   /** Only the tasks of this project, else of all. */
   project: string | null
+  /** Show only unread finished/completed tasks across the scoped project(s). */
+  unreadOnly: boolean
 }
 
 export const DEFAULT_VIEW: SidebarView = {
@@ -118,11 +128,12 @@ export const DEFAULT_VIEW: SidebarView = {
   reversed: false,
   manual: [],
   project: null,
+  unreadOnly: false,
 }
 
 /** Whether the view is the one Vecdo starts with, for Reset to defaults. The own order of the projects is kept. */
 export const isDefaultView = (view: SidebarView) =>
-  view.group === 'project' && view.sort === 'recent' && !view.reversed && view.project === null
+  view.group === 'project' && view.sort === 'recent' && !view.reversed && view.project === null && !view.unreadOnly
 
 /** The view kept in the window, also one from before there were more ways than an order. Anything else is the default. */
 export function keptView(kept: unknown): SidebarView {
@@ -136,6 +147,7 @@ export function keptView(kept: unknown): SidebarView {
     reversed: view.reversed === true,
     manual: Array.isArray(view.manual) ? view.manual.filter((id): id is string => typeof id === 'string') : [],
     project: typeof view.project === 'string' ? view.project : null,
+    unreadOnly: view.unreadOnly === true,
   }
 }
 
@@ -172,6 +184,7 @@ export function sidebarProjects(
   tasks: Task[],
   view: SidebarView = DEFAULT_VIEW,
   chats: Chat[] = [],
+  seeingChatId: string | null = null,
 ): SidebarProject[] {
   const shown = view.project ? projects.filter(({ id }) => id === view.project) : projects
   const byLead = membersByLead(tasks, chats)
@@ -189,6 +202,7 @@ export function sidebarProjects(
         .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt),
       members: new Map([...byLead].filter(([lead]) => own.some(({ workspace }) => workspace.id === lead))),
       count: own.length,
+      unread: own.filter(({ chat }) => isUnreadChat(chat, chat.id === seeingChatId)).length,
     }
   })
 }
@@ -252,6 +266,33 @@ export function taskGroups(tasks: Task[], view: SidebarView, now = Date.now()): 
 
 /** Whether a task shows its time as running: its agent works, or it waits for the engine to go on. */
 export const isRunning = (chat: Chat) => chat.status === 'running'
+
+/** Whether a completed chat has activity the user has not read yet (matches `tabMark`'s `'answer'` rule). */
+export function isUnreadChat(chat: Pick<Chat, 'status' | 'lastSeq' | 'readSeq'>, seen = false): boolean {
+  if (seen || chat.readSeq === undefined || chat.lastSeq <= chat.readSeq) return false
+  return chat.status !== 'running' && chat.status !== 'waiting' && chat.status !== 'new'
+}
+
+/** Whether a chat can be toggled between read and unread from menus. */
+export function canToggleRead(chat: Pick<Chat, 'status' | 'lastSeq' | 'readSeq'>): boolean {
+  if (chat.readSeq === undefined || chat.lastSeq <= 0) return false
+  return chat.status !== 'running' && chat.status !== 'waiting' && chat.status !== 'new'
+}
+
+/** Unread completed tasks, ordered by `view` (newest activity first by default), optionally scoped to one project. */
+export function unreadTasksOf(
+  tasks: readonly Task[],
+  seeingChatId: string | null = null,
+  projectId: string | null = null,
+  view: Pick<SidebarView, 'sort' | 'reversed'> = DEFAULT_VIEW,
+): Task[] {
+  return tasks
+    .filter(
+      ({ workspace, chat }) =>
+        (!projectId || workspace.projectId === projectId) && isUnreadChat(chat, chat.id === seeingChatId),
+    )
+    .toSorted(taskOrder(view))
+}
 
 /**
  * What a tab above the chat shows after its title, as the owner chose on 2026-12-09: Pixel V in the colour of its agent

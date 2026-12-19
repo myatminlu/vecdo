@@ -12,11 +12,14 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App.tsx'
 import { startAppearance } from './appearance/prefs.ts'
 import { bridge } from './engine.ts'
+import { keepFadesRight } from './fade.ts'
 
 // Which system the window is on, for what differs there, like the buttons of the window (tokens.css).
 document.documentElement.dataset.platform = bridge?.platform ?? 'darwin'
 // The chosen look first, so that the window never shows another one before it.
 startAppearance()
+// A list that fits again after it was scrolled loses the fade of its top (fade.ts).
+keepFadesRight()
 const root = document.getElementById('root')
 if (root) {
   createRoot(root).render(

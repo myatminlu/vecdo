@@ -1,0 +1,56 @@
+/* One thing that is remembered: the sentence, which wraps, and where it comes from. */
+.row {
+  display: flex;
+  flex-wrap: wrap; /* In a narrow window the buttons go under the words. */
+  align-items: center;
+  gap: 8px 16px;
+  min-height: 58px;
+  padding: 10px 10px 10px 16px;
+}
+
+.text {
+  flex: 1 1 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.words {
+  composes: uiMedium main from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.source {
+  composes: meta quiet from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.buttons {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.field {
+  composes: ui main from "../type.module.css";
+  flex: 1 1 280px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-control);
+}
+
+.field:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}
+
+.empty {
+  composes: ui quiet from "../type.module.css";
+  margin: 0;
+}

@@ -1,6 +1,7 @@
 import type { EngineClient } from '@vecdo/client'
 import { AGENT_NAMES, ago, type Family } from '@vecdo/protocol'
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { AddAccount } from '../accounts/AddAccount.tsx'
 import { Mark } from '../appearance/Brand.tsx'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconFolder from '../assets/icon-folder.svg'
@@ -17,18 +18,21 @@ import {
   type ProjectChoice,
   projectChoices,
   readyNote,
+  reservedLocalFamilies,
   SHOWN_PROJECTS,
   selectedNote,
   shortPath,
   signIn,
   startUsing,
+  withAddedLogin,
   withPicked,
 } from './plan.ts'
 
-/** Windows has no git of its own, and Vecdo installs the CLIs there itself. */
+/** Windows has no git of its own. */
 const WINDOWS = bridge?.platform === 'win32'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const listAgents = (client: EngineClient) => client.request('agent.list', {})
 
 /**
  * The first screen of the app, when the engine has no accounts yet: the agents of this computer, the projects with old
@@ -38,6 +42,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
   const [agents, setAgents] = useState<AgentChoice[] | null>(null)
   const [projects, setProjects] = useState<ProjectChoice[] | null>(null)
   const [askBefore, setAskBefore] = useState<AskBefore>({ push: true, publish: true, branch: false })
+  const [adding, setAdding] = useState(false)
   const [showAll, setShowAll] = useState(false)
   /**
    * What signs in or is installed now, each by itself: agents, "git", or "start". Two installs run at once, like those of
@@ -53,11 +58,23 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
   const [problem, setProblem] = useState<string | null>(null)
   /** Whether git is missing, which only happens on Windows, which has none of its own. */
   const [noGit, setNoGit] = useState(false)
+  const started = useRef(new Set<Family>())
+  const installMissing = useEffectEvent((found: Awaited<ReturnType<typeof listAgents>>) => {
+    for (const { family, installable, path } of found) {
+      if (family === 'echo' || path || !installable || started.current.has(family)) continue
+      started.current.add(family)
+      void installIt(family)
+    }
+  })
 
   useEffect(() => {
     let gone = false
     const fail = (error: unknown) => !gone && setProblem(messageOf(error))
-    client.request('agent.list', {}).then((found) => !gone && setAgents(agentChoices(found)), fail)
+    listAgents(client).then((found) => {
+      if (gone) return
+      setAgents(agentChoices(found))
+      installMissing(found)
+    }, fail)
     client.request('settings.get', {}).then((settings) => !gone && setAskBefore(settings.askBefore), fail)
     if (WINDOWS) client.request('git.find', {}).then(({ path }) => !gone && setNoGit(path === null), fail)
     // Looking through the chats of the CLIs takes a moment, so the rest is shown first.
@@ -108,7 +125,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
       // Its name, the last line of its installer, and what the user can do then.
       const name = what === 'git' ? 'Git for Windows' : AGENT_NAMES[what]
       const last = output.split('\n').filter(Boolean).at(-1)
-      if (!ok) failedAt(what, [`${name} did not install.`, last, help].filter(Boolean).join(' '))
+      if (!ok) failedAt(what, [`${name} did not install.`, last, WINDOWS ? help : undefined].filter(Boolean).join(' '))
       if (what === 'git') setNoGit((await client.request('git.find', {})).path === null)
       else {
         const found = agentChoices(await client.request('agent.list', {})).find(({ family }) => family === what)
@@ -121,8 +138,8 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
     }
   }
 
-  /** Its Install on Windows, where Vecdo installs it; elsewhere, and for the echo agent of tests, none. */
-  const installerOf = (family: Family) => (WINDOWS && family !== 'echo' ? () => void installIt(family) : null)
+  const installerOf = ({ family, installable }: AgentChoice) =>
+    family !== 'echo' && (installable ?? WINDOWS) ? () => void installIt(family) : null
 
   const addFolder = async () => {
     if (!bridge) return setProblem('Folders are picked in the app.')
@@ -142,7 +159,16 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
     begin('start')
     setProblem(null)
     try {
-      await startUsing(client, { agents, projects, askBefore })
+      await startUsing(client, {
+        agents,
+        projects,
+        askBefore,
+        onAgentAdded: (id) => setAgents((all) => all?.map((a) => (a.id === id ? { ...a, added: true } : a)) ?? null),
+        onAgentRemoved: (id, nextId) =>
+          setAgents((all) => all?.map((a) => (a.id === id ? { ...a, id: nextId, added: false } : a)) ?? null),
+        onProjectAdded: (id) =>
+          setProjects((all) => all?.map((p) => (p.id === id ? { ...p, added: true } : p)) ?? null),
+      })
       onDone()
     } catch (error) {
       setProblem(messageOf(error))
@@ -151,6 +177,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
   }
 
   const found = projects ?? []
+  const reserved = reservedLocalFamilies(agents)
   // Folders that were picked are always shown, the rest up to a few until "Show more".
   const picked = found.filter(({ lastUsedAt }) => lastUsedAt === null)
   const rest = found.filter(({ lastUsedAt }) => lastUsedAt !== null)
@@ -161,7 +188,9 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
     <div className={styles.setUp}>
       <Mark className={styles.mark} />
       <p className={styles.title}>Set up Vecdo</p>
-      <p className={styles.intro}>Vecdo runs the coding agents you already have. Your sign-ins stay with each agent.</p>
+      <p className={styles.intro}>
+        Vecdo checks this computer and installs missing agents. You can sign in when they are ready.
+      </p>
 
       {noGit && (
         <>
@@ -187,7 +216,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
         </>
       )}
 
-      <Heading title="Accounts" note={agents ? readyNote(agents) : ''} />
+      <Heading title="Environment" note={agents ? readyNote(agents) : ''} />
       <div className={styles.list}>
         {agents === null && <p className={styles.projectsNote}>Looking for the agents on this computer…</p>}
         {(agents ?? []).map((agent, n) => (
@@ -199,21 +228,23 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
             problem={failed.get(agent.family)}
             onChange={change}
             onSignIn={() => void signInTo(agent)}
-            onInstall={installerOf(agent.family)}
+            onInstall={installerOf(agent)}
           />
         ))}
-        <button
-          type="button"
-          className={styles.addAccount}
-          onClick={() =>
-            setProblem('More accounts and API keys come with the Accounts screen. Until then: vecdo accounts add')
-          }
-        >
+        <button type="button" className={styles.addAccount} disabled={agents === null} onClick={() => setAdding(true)}>
           <Icon src={iconPlus} />
           Add another account or an API key
         </button>
       </div>
 
+      {adding && (
+        <AddAccount
+          state={{ client }}
+          reserved={reserved}
+          onAdded={(account) => setAgents((all) => (all ? withAddedLogin(all, account) : null))}
+          onClose={() => setAdding(false)}
+        />
+      )}
       <Heading
         title="Projects"
         detail="With their Claude Code and Codex chats"
@@ -282,7 +313,16 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
             Your old chats stay where they are. You can change the rest later in Settings.
           </p>
         )}
-        <Button onClick={() => void start()} disabled={!agents || !projects || busy.size > 0}>
+        <Button
+          onClick={() => void start()}
+          disabled={
+            !agents ||
+            !projects ||
+            busy.has('start') ||
+            busy.has('git') ||
+            agents.some((agent) => agent.state === 'sign-in' && busy.has(agent.family))
+          }
+        >
           Start using Vecdo
         </Button>
       </div>
@@ -332,7 +372,7 @@ function Agent({
   problem: string | undefined
   onChange: (agent: AgentChoice) => void
   onSignIn: () => void
-  /** Installs it with the installer of its maker, on Windows; elsewhere its page says how. */
+  /** Installs it with the installer of its maker. */
   onInstall: (() => void) | null
 }) {
   const name = AGENT_NAMES[agent.family]
@@ -350,7 +390,7 @@ function Agent({
         <AgentLogo family={agent.family} />
         <div className={styles.agentText}>
           <p className={styles.agentName}>{name}</p>
-          <p className={styles.agentDetail}>{agent.detail}</p>
+          {!(busy && agent.state === 'install') && <p className={styles.agentDetail}>{agent.detail}</p>}
         </div>
         {agent.state === 'ready' && (
           <>
@@ -374,7 +414,12 @@ function Agent({
         )}
         {agent.state === 'install' && onInstall && (
           <Button look="secondary" onClick={onInstall} disabled={busy}>
-            {busy ? 'Installing…' : 'Install'}
+            {busy ? 'Installing…' : problem ? 'Retry' : 'Install'}
+          </Button>
+        )}
+        {agent.state === 'install' && onInstall && problem && install && !WINDOWS && (
+          <Button look="ghost" onClick={() => void bridge?.open(install)}>
+            Installation help
           </Button>
         )}
         {agent.state === 'install' && !onInstall && install && (

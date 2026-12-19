@@ -42,6 +42,7 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
     const now: Seen = {
       ...{ waiting: waitingFor(data.waiting), chats: data.chats, accounts: data.accounts },
       automations: data.automations,
+      followUps: data.followUps,
     }
     const before = seen.current
     seen.current = now

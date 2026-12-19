@@ -257,7 +257,12 @@
   background: var(--brand-ember);
 }
 
-.sendMain:hover {
+.sendMain:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.sendMain:hover:not(:disabled) {
   background: var(--brand-ember-hover);
 }
 

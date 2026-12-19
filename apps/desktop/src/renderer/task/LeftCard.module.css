@@ -29,6 +29,11 @@
   --tone: var(--text-soft);
 }
 
+/* Its answers were picked and not sent before the user wrote something else. */
+.unsent {
+  composes: card;
+}
+
 .open:focus-visible,
 .optional:focus-visible {
   outline: 2px solid var(--line-focus);
@@ -493,6 +498,20 @@
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.send {
+  composes: uiMedium from "../type.module.css";
+  padding: 4px 12px;
+  border: none;
+  border-radius: 8px;
+  background: var(--action-fill);
+  color: var(--action-text);
+}
+
+.send:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
 }
 
 .readyWords {
