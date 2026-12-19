@@ -327,8 +327,7 @@ export function AutomationEditor({
         return {
           key: service.name,
           name: service.name,
-          disabled: service.soon,
-          detail: service.soon ? 'Soon' : serverId ? undefined : 'Add its MCP server first',
+          detail: serverId ? undefined : 'Add its MCP server first',
           selected: form.trigger.kind === 'service' && service.events.includes(form.trigger.event),
           onPick: () => setForm({ ...form, trigger: { kind: 'service', serverId, event, where: null } }),
         }

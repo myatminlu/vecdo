@@ -333,8 +333,6 @@ export const SERVICES: {
   /** What the place of each event is, as a hint in its field. `null`: it has none. */
   where: Partial<Record<ServiceEvent, string>>
   server: RegExp
-  /** Its server signs in only with an OAuth client of the user's own, which comes with the next update. */
-  soon?: true
 }[] = [
   {
     ...{ name: 'Sentry', glyph: 'S', colour: 'var(--status-danger)', events: ['sentryNewIssue'] },
@@ -382,9 +380,7 @@ export const GITHUB_FIRST: AutomationTrigger = { kind: 'github', event: 'checkFa
 export const GITHUB_EVENTS = GithubEvent.options
 
 /** Whether a recipe can be used already: on its times, or with a watcher that Vecdo has. */
-export const canUse = (recipe: Recipe) =>
-  recipe.schedule !== null ||
-  (recipe.trigger !== undefined && (recipe.trigger.kind !== 'service' || !serviceOf(recipe.trigger.event).soon))
+export const canUse = (recipe: Recipe) => recipe.schedule !== null || recipe.trigger !== undefined
 
 /** What the editor of an automation holds while it is changed. */
 export interface AutomationForm {

@@ -308,24 +308,37 @@ const PRESETS: Record<ServiceTrigger['event'], Preset> = {
   },
   gmailNewMail: {
     tool: 'search_threads',
-    args: (where) => ({ query: `${where ?? 'in:inbox'} newer_than:2d`, pageSize: 20 }),
+    // Of each thread only its newest message, with who sent it and its subject, but never what it says.
+    args: (where) => ({
+      query: `${where ? `(${where})` : 'in:inbox'} newer_than:2d`,
+      ...{ pageSize: 50, view: 'THREAD_VIEW_SUMMARY' },
+    }),
     news: (answer) =>
-      listIn(answer, 'threads').map((thread) => {
+      listIn(answer, 'threads').flatMap((thread) => {
         const last = listIn(thread, 'messages').at(-1)
-        return {
-          // A new message in a thread that was seen is news too.
-          key: words(last, 'id') || words(thread, 'id'),
-          title: `${words(last, 'sender')}: ${words(last, 'subject')}`.replace(/^: /, ''),
-          url: words(thread, 'viewUrl') || words(last, 'viewUrl') || null,
-          at: Date.parse(words(last, 'date')) || 0,
-        }
+        // What the user sent is no new mail, like their answer in a thread, unless they sent it to themselves.
+        const labels = listIn(field(last, 'labelIds'))
+        if (labels.includes('SENT') && !labels.includes('INBOX')) return []
+        return [
+          {
+            // A new message in a thread that was seen is news too.
+            key: words(last, 'id') || words(thread, 'id'),
+            title: `${words(last, 'sender')}: ${words(last, 'subject')}`.replace(/^: /, ''),
+            url: words(thread, 'viewUrl') || words(last, 'viewUrl') || null,
+            at: Date.parse(words(last, 'date')) || 0,
+          },
+        ]
       }),
   },
   calendarSoon: {
     tool: 'list_events',
     baseline: false,
     // Each look is 15 minutes after the one before, so an event is found 30 to 45 minutes before it starts.
-    args: (_where, now) => ({ startTime: localTime(now), endTime: localTime(now + 45 * 60_000), orderBy: 'startTime' }),
+    // The times are those of this computer, which Google would else read in the time zone of the calendar.
+    args: (_where, now) => ({
+      ...{ startTime: localTime(now), endTime: localTime(now + 45 * 60_000), orderBy: 'startTime' },
+      timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
+    }),
     news: (answer, now) =>
       listIn(answer, 'events')
         .filter((event) => words(event, 'status') !== 'cancelled')
@@ -363,14 +376,18 @@ function linearIssues(answer: unknown): News[] {
   })
 }
 
-/** What a tool answered: its structured content, or the JSON of its text. */
-function answerOf(result: CallToolResult): unknown {
-  if (result.structuredContent) return result.structuredContent
+/**
+ * What a tool answered: its structured content, or the JSON of its text. An answer that cannot be read is told without
+ * its words, which can be those of a mail and would stand in the log.
+ */
+function answerOf(result: CallToolResult, name: string): unknown {
   const text = result.content.map((part) => (part.type === 'text' ? part.text : '')).join('')
+  if (result.isError) throw new Error(`${name} answered with an error: ${text.slice(0, 300)}`)
+  if (result.structuredContent) return result.structuredContent
   try {
     return JSON.parse(text)
   } catch {
-    throw new Error(`The tool answered with text that Vecdo cannot read: ${text.slice(0, 200)}`)
+    throw new Error(`${name} answered with a text that Vecdo cannot read, of ${text.length} letters`)
   }
 }
 
@@ -404,9 +421,7 @@ export class ServiceWatcher {
       )
     }
     const result = await this.#servers.call(name, preset.tool, preset.args(trigger.where, now))
-    const answer = answerOf(result)
-    if (result.isError) throw new Error(`${name} answered: ${JSON.stringify(answer).slice(0, 300)}`)
-    const found = preset.news(answer, now).filter(({ key }) => key)
+    const found = preset.news(answerOf(result, name), now).filter(({ key }) => key)
     return noted(preset.baseline === false ? (state ?? EMPTY) : state, found, now, {})
   }
 }
