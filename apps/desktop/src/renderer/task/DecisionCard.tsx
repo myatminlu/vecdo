@@ -1,14 +1,16 @@
 import { type DeciderRun, type Decision, FULL_ACCESS, PERMISSION, type TrashItem, trashOnly } from '@vecdo/protocol'
-import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconChevronUp from '../assets/icon-chevron-up-14.svg'
+import iconFile from '../assets/icon-file-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import iconShield from '../assets/icon-shield.svg'
 import { composing } from '../composer/MessageEditor.tsx'
 import { DeciderAdvice } from '../decider/DeciderAnswer.tsx'
+import { adviceOfRun, type DeciderAdviceInfo } from '../decider/plan.ts'
 import { bridge } from '../engine.ts'
 import { Button, CheckBox, Icon } from '../parts/parts.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
@@ -17,20 +19,24 @@ import { formatBytes } from '../settings/storage.ts'
 import { copySelection } from './copying.ts'
 import styles from './DecisionCard.module.css'
 import {
+  answerOf,
   CONSEQUENCES,
   commandOf,
+  deciderOptions,
   firstLineOf,
   lookOf,
   otherAnswers,
   ownAnswerHint,
+  pickedNote,
   SCOPES,
   scopeNote,
   startingScope,
 } from './decisions.ts'
+import { useFileViewer } from './file-preview.ts'
 import { cardDraft, escapeFolds, focusAfter, forgetCardDraft, keepCardDraft, keptNote } from './fold.ts'
 import type { Locator } from './paths.ts'
 import { LazyPicture, type Read, ShownFiles, useOrigins } from './ShownFiles.tsx'
-import { alsoShown, choicePictures, type Shown } from './shown.ts'
+import { alsoShown, choicePictures, type Shown, type ShownPage } from './shown.ts'
 import { elapsed } from './transcript.ts'
 
 /** The other decisions that wait, which the card goes through one at a time. */
@@ -59,12 +65,14 @@ export function DecisionCard({
   onFold = () => {},
   onStop = null,
   shown = [],
+  page = null,
+  onPage = null,
   read,
   locator = null,
 }: {
   decision: Decision
   /** What the Decider thinks of it, when it is turned on: that it thinks, or its advice. */
-  decider?: DeciderRun | null
+  decider?: DeciderRun | DeciderAdviceInfo | null
   /** The folder of the task, which the command shows without. */
   folder?: string | null
   /** The name of the account that asks. */
@@ -82,10 +90,13 @@ export function DecisionCard({
   /** Stops the turn that still runs while the decision waits, from the folded line, which is all there is then. */
   onStop?: (() => void) | null
   /**
-   * What the turn of the question showed before it asked, like screenshots of designs, as the owner chose on 2026-12-10,
-   * so that the user decides on them in the card, also in the main chat.
+   * What was shown for the question, like screenshots of designs, as the owner chose on 2026-12-10, so that the user
+   * decides on them in the card, also in the main chat.
    */
   shown?: readonly Shown[]
+  /** The page that was shown for it, like mock-ups to choose from, and what previews it beside the chat. */
+  page?: ShownPage | null
+  onPage?: ((page: ShownPage) => void) | null
   read?: Read | undefined
   /** Where the originals of its pictures are: of the task that asked. */
   locator?: Locator | null
@@ -120,9 +131,7 @@ export function DecisionCard({
   const note =
     look === 'question'
       ? decision.options.length > 0
-        ? decision.multiple
-          ? 'Pick one or more.'
-          : null
+        ? pickedNote(decision, picked, words)
         : null
       : look === 'spend'
         ? 'Nothing more is spent before you answer.'
@@ -136,10 +145,25 @@ export function DecisionCard({
 
   // Choices with pictures, which the agent gave with ask_user: each picture on its choice, the rest beside them.
   const withPictures = look === 'question' && decision.options.some(({ picture }) => picture)
+  const advice = decider ? ('mode' in decider ? adviceOfRun(decider) : decider) : null
+  const leaning = deciderOptions(decision, advice)
 
+  // A click only picks, as the owner chose on 2026-12-17: nothing goes before Send, so that a click by mistake, or one
+  // while the user still thinks, costs nothing. The buttons of a permission name what they do, and do it at once.
+  const picks = look === 'question' && decision.options.length > 0
   const choose = (label: string) => {
-    if (!decision.multiple) return onAnswer(label)
-    setPicked(picked.includes(label) ? picked.filter((other) => other !== label) : [...picked, label])
+    if (!decision.multiple) return setPicked([label])
+    const next = picked.includes(label) ? picked.filter((other) => other !== label) : [...picked, label]
+    // In the order of the question, however they were clicked.
+    setPicked(decision.options.flatMap((option) => (next.includes(option.label) ? [option.label] : [])))
+  }
+  const [sending, setSending] = useState(false)
+  const ready = answerOf(picked, words)
+  const sendPicked = () => {
+    if (ready === null || sending) return
+    setSending(true)
+    // Not sent, like while the engine starts again: all of it is still there.
+    void onAnswer(ready).finally(() => setSending(false))
   }
 
   const pager = count > 1 ? { position, count, onMove } : null
@@ -170,6 +194,7 @@ export function DecisionCard({
       onFold={onFold}
       onStop={onStop}
       kept={keptNote(picked.length, words)}
+      onSend={picks ? sendPicked : null}
     >
       {about && <span className={styles.kind}>{decision.title}</span>}
       <p className={styles.title}>{about ?? decision.title}</p>
@@ -225,41 +250,96 @@ export function DecisionCard({
         </div>
       )}
 
-      {/* A question shows what its turn showed before it asked; a permission does not. */}
+      {/* A question shows what was shown for it; a permission does not. */}
+      {look === 'question' && page && (
+        <div className={styles.page}>
+          <span className={styles.pageIcon}>
+            <Icon src={iconFile} size={14} />
+          </span>
+          <span className={styles.pageText}>
+            <span className={styles.pageTitle}>{page.title}</span>
+            <span className={styles.pageKind} data-copy="skip">
+              Page · shown for this question
+            </span>
+          </span>
+          {onPage && (
+            <span data-copy="skip">
+              <Button look="secondary" onClick={() => onPage(page)}>
+                Preview
+              </Button>
+            </span>
+          )}
+        </div>
+      )}
       {look === 'question' &&
         (withPictures ? (
           <PictureChoices
             decision={decision}
             picked={picked}
+            leaning={leaning}
             read={read}
             locator={locator}
             onChoose={(label) => choose(label)}
           />
         ) : (
-          <ShownFiles files={shown} read={read} locator={locator} label="Shown before it asked" />
+          <ShownFiles files={shown} read={read} locator={locator} label="Shown for this question" />
         ))}
 
-      {look === 'question' && decision.options.length > 0 && !withPictures && (
+      {picks && !withPictures && (
         // What the user can choose is part of the question: copied, its options are points.
-        <div className={styles.choices} data-copy="list">
-          {decision.options.map((option) => (
-            <Button
-              key={option.label}
-              look={picked.includes(option.label) ? 'primary' : 'secondary'}
-              wrap
-              title={option.description ?? undefined}
-              onClick={() => choose(option.label)}
-            >
-              {option.label}
-            </Button>
-          ))}
+        // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useAriaPropsSupportedByRole: it has a role, of two
+        <div
+          className={styles.rows}
+          data-copy="list"
+          role={decision.multiple ? 'group' : 'radiogroup'}
+          aria-label={decision.title}
+          onKeyDown={decision.multiple ? undefined : (event) => pickByArrow(event, setPicked)}
+        >
+          {decision.options.map((option, index) => {
+            const on = picked.includes(option.label)
+            return (
+              // biome-ignore lint/a11y/useAriaPropsSupportedByRole: a radio button or a check box, both of which are checked
+              <button
+                key={option.label}
+                type="button"
+                className={styles.choice}
+                role={decision.multiple ? 'checkbox' : 'radio'}
+                aria-checked={on}
+                // One stop for Tab, like every group of radio buttons: the arrows go through the others.
+                tabIndex={decision.multiple || on || (picked.length === 0 && index === 0) ? 0 : -1}
+                data-label={option.label}
+                data-leaning={leaning.has(option.label) ? 'true' : undefined}
+                data-copy-text={option.label}
+                onClick={() => choose(option.label)}
+              >
+                <span className={decision.multiple ? styles.tick : styles.radio} aria-hidden />
+                <span className={styles.choiceText}>
+                  <span className={styles.choiceLabel}>
+                    {option.label}
+                    {leaning.has(option.label) && <span className={styles.deciderTag}>◆ Decider</span>}
+                  </span>
+                  {option.description && <span className={styles.choiceMeans}>{option.description}</span>}
+                </span>
+              </button>
+            )
+          })}
         </div>
       )}
       {withPictures && (
         <ShownFiles files={alsoShown(shown, decision.options)} read={read} locator={locator} label="Also shown" />
       )}
 
-      {(permission || look === 'spend' || note || (look === 'question' && picked.length > 0)) && (
+      {picks && (
+        <OwnAnswer
+          hint={ownAnswerHint(decision)}
+          words={words}
+          onWords={setWords}
+          onAnswer={onAnswer}
+          onEnter={sendPicked}
+        />
+      )}
+
+      {(permission || look === 'spend' || note) && (
         <div className={styles.footer} data-copy="skip">
           {look === 'scoped' && (
             <label className={styles.scope}>
@@ -279,9 +359,20 @@ export function DecisionCard({
               </select>
             </label>
           )}
-          <p className={styles.note}>{note}</p>
-          {look === 'question' && decision.multiple && picked.length > 0 && (
-            <Button onClick={() => onAnswer(picked.join(', '))}>Answer</Button>
+          <p className={styles.note} role={picks ? 'status' : undefined}>
+            {note}
+          </p>
+          {picks && (
+            <>
+              {picked.length > 0 && (
+                <Button look="ghost" disabled={sending} onClick={() => setPicked([])}>
+                  Clear
+                </Button>
+              )}
+              <Button disabled={ready === null || sending} title="Send this answer · ⌘Return" onClick={sendPicked}>
+                {sending ? 'Sending…' : 'Send'}
+              </Button>
+            </>
           )}
           {permission && (
             <>
@@ -316,31 +407,46 @@ export function DecisionCard({
         </div>
       )}
 
-      <OwnAnswer hint={ownAnswerHint(decision)} words={words} onWords={setWords} onAnswer={onAnswer} />
+      {!picks && <OwnAnswer hint={ownAnswerHint(decision)} words={words} onWords={setWords} onAnswer={onAnswer} />}
     </Card>
   )
 }
 
+/** ↑ and ↓ pick the choice before or after, like in every group of radio buttons, and go round at its ends. */
+function pickByArrow(event: KeyboardEvent<HTMLElement>, pick: (labels: string[]) => void) {
+  const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key]
+  if (!step) return
+  const all = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-label]')]
+  const at = all.indexOf(document.activeElement as HTMLElement)
+  const next = at === -1 ? undefined : all[(at + step + all.length) % all.length]
+  if (!next?.dataset.label) return
+  event.preventDefault()
+  next.focus()
+  pick([next.dataset.label])
+}
+
 /**
  * The choices of a question with their pictures, as the owner chose on 2026-12-10: each picture on its choice, which a
- * click picks, and a View that opens all of them large, with the original in Finder. A choice without a picture shows
+ * click picks, and a Preview that shows all of them large, with the original in Finder. A choice without a picture shows
  * its words only.
  */
 function PictureChoices({
   decision,
   picked,
+  leaning,
   read,
   locator,
   onChoose,
 }: {
   decision: Decision
   picked: readonly string[]
+  leaning: Set<string>
   read?: Read | undefined
   locator: Locator | null
   onChoose: (label: string) => void
 }) {
   const pictures = choicePictures(decision.options)
-  const [viewing, setViewing] = useState<number | null>(null)
+  const [viewing, setViewing] = useFileViewer(pictures, locator)
   const originOf = useOrigins(viewing === null ? null : locator, pictures)
   return (
     // Copied, its options are points with their words, like the options without pictures.
@@ -354,7 +460,8 @@ function PictureChoices({
             <button
               type="button"
               className={on ? styles.pictureChosen : styles.pictureChoose}
-              aria-pressed={decision.multiple ? on : undefined}
+              aria-pressed={on}
+              data-leaning={leaning.has(option.label) ? 'true' : undefined}
               title={option.description ?? undefined}
               onClick={() => onChoose(option.label)}
             >
@@ -364,15 +471,20 @@ function PictureChoices({
                 <span className={styles.pictureNone} />
               )}
               <span className={styles.pictureLabel}>{option.label}</span>
+              {leaning.has(option.label) && (
+                <span className={styles.pictureDecider} data-copy="skip">
+                  ◆ Decider
+                </span>
+              )}
             </button>
             {picture && read && (
               <button
                 type="button"
                 className={styles.pictureView}
-                aria-label={`View ${option.label}`}
+                aria-label={`Preview ${option.label}`}
                 onClick={() => setViewing(at)}
               >
-                View
+                Preview
               </button>
             )}
           </div>
@@ -406,6 +518,7 @@ function Card({
   onFold,
   onStop,
   kept,
+  onSend = null,
   children,
 }: {
   decision: Decision
@@ -419,6 +532,8 @@ function Card({
   onStop: (() => void) | null
   /** What the user picked or wrote in it, which the folded line says stays, like "1 picked · draft kept". */
   kept: string | null
+  /** Sends what was picked or written, with ⌘Return anywhere in the card. */
+  onSend?: (() => void) | null
   children: ReactNode
 }) {
   const body = useId()
@@ -473,6 +588,11 @@ function Card({
           return
         }
         const { key, altKey, ctrlKey, metaKey, shiftKey, defaultPrevented } = event
+        if (onSend && !folded && key === 'Enter' && (metaKey || ctrlKey) && !defaultPrevented && !event.repeat) {
+          event.preventDefault()
+          onSend()
+          return
+        }
         const press = { key, altKey, ctrlKey, metaKey, shiftKey, defaultPrevented, composing: composing(event) }
         if (folded || !escapeFolds(press)) return
         event.preventDefault()
@@ -718,13 +838,17 @@ function OwnAnswer({
   words,
   onWords: setWords,
   onAnswer,
+  onEnter,
 }: {
   hint: string
   words: string
   onWords: (words: string) => void
   onAnswer: (answer: string) => Promise<boolean>
+  /** Return sends with this, like the words with what was picked: the card has a Send of its own then. */
+  onEnter?: () => void
 }) {
   const send = () => {
+    if (onEnter) return onEnter()
     if (!words.trim()) return
     const sent = words
     setWords('')
@@ -757,9 +881,11 @@ function OwnAnswer({
           send()
         }}
       />
-      <button type="submit" className={words.trim() ? styles.ownSend : styles.ownIdle} aria-label="Send this answer">
-        <Icon src={iconArrowUp} size={14} colour={words.trim() ? 'var(--action-text)' : 'var(--text-main)'} />
-      </button>
+      {!onEnter && (
+        <button type="submit" className={words.trim() ? styles.ownSend : styles.ownIdle} aria-label="Send this answer">
+          <Icon src={iconArrowUp} size={14} colour={words.trim() ? 'var(--action-text)' : 'var(--text-main)'} />
+        </button>
+      )}
     </form>
   )
 }

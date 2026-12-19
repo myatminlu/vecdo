@@ -1,4 +1,5 @@
 import { beforeEach, expect, test } from 'vitest'
+import { Browsed } from '../src/renderer/panel/browsed.ts'
 import {
   answerImportOffer,
   forgetAddress,
@@ -12,6 +13,7 @@ import {
   boundsOf,
   isAppKey,
   isBrowserTab,
+  isEscapeKey,
   isLocal,
   opensInBrowser,
   overlaps,
@@ -100,6 +102,24 @@ test('the keys of the app come out of a page, and copy, paste and the arrows sta
   expect(isAppKey(press('KeyK', { alt: true }), true)).toBe(false)
 })
 
+test('plain Escape alone leaves the panel when unused by the embedded page', () => {
+  const esc = (keys: Partial<PressedKey> = {}): PressedKey => ({
+    key: 'Escape',
+    code: 'Escape',
+    meta: false,
+    control: false,
+    shift: false,
+    alt: false,
+    ...keys,
+  })
+  expect(isEscapeKey(esc())).toBe(true)
+  expect(isEscapeKey(esc({ meta: true }))).toBe(false)
+  expect(isEscapeKey(esc({ control: true }))).toBe(false)
+  expect(isEscapeKey(esc({ shift: true }))).toBe(false)
+  expect(isEscapeKey(esc({ alt: true }))).toBe(false)
+  expect(isEscapeKey(esc({ key: 'Enter', code: 'Enter' }))).toBe(false)
+})
+
 test('what the window sends is checked: names of pages, and bounds', () => {
   expect(isBrowserTab('9f4c2a1e-7b3d-4c55-a8e0-1f2b3c4d5e6f')).toBe(true)
   for (const tab of ['', '../x', 'a/b', 'a b', 7, null, 'x'.repeat(101)]) expect(isBrowserTab(tab)).toBe(false)
@@ -175,4 +195,26 @@ test('the browser offers to bring in sign-ins until the user says Not now or bri
   store.clear()
   answerImportOffer('brought in')
   expect(offersImport()).toBe(false)
+})
+
+test('extra browser tabs stay live per task without redirecting the agent or losing unread activity', () => {
+  const pages = new Browsed()
+  pages.watch('task')
+  const a = pages.add('task')
+  const b = pages.add('task')
+  const c = pages.add('another')
+  expect(isBrowserTab(a)).toBe(true)
+  expect(pages.keep(['task', 'another'])).toEqual(['task', a, b, 'another', c])
+  pages.select('task', c)
+  expect(pages.pages('task').selected).toBe(b)
+  pages.used('task', { action: 'look' })
+  expect(pages.tabs().has('task')).toBe(true)
+  pages.close('task', b)
+  expect(pages.pages('task').selected).toBe(a)
+  pages.select('task', 'task')
+  expect(pages.tabs().has('task')).toBe(false)
+  expect(pages.keep(['task'])).toEqual(['task', a])
+  expect(pages.pages('another').extra).toEqual([])
+  expect(pages.closeExtras('task')).toEqual([a])
+  expect(pages.keep(['task'])).toEqual(['task'])
 })

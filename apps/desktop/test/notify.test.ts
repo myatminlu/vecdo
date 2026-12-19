@@ -56,7 +56,7 @@ const account = (fields: Partial<Account> = {}): Account => ({
 })
 
 const seen = (fields: Partial<Seen> = {}): Seen => ({
-  ...{ waiting: [], chats: [chat()], accounts: [account()], automations: [] },
+  ...{ waiting: [], chats: [chat()], accounts: [account()], automations: [], followUps: [] },
   ...fields,
 })
 const prefs = (fields: Partial<NotePrefs> = {}): NotePrefs => ({ ...DEFAULT_PREFS, ...fields })
@@ -141,7 +141,7 @@ test('another account at a limit is told only when the user wants it', () => {
   const wanted = prefs({ kinds: { ...DEFAULT_PREFS.kinds, switched: true } })
   expect(changesOf(before, after, wanted).show[0]).toMatchObject({
     title: 'Login page goes on with Personal',
-    body: 'Work reached its limit.',
+    body: 'Work worked on it before.',
   })
 })
 

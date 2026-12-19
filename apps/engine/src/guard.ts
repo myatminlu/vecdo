@@ -24,8 +24,17 @@ import { sealClosed } from './windows-helper.ts'
 /**
  * `logins`: the files of the agent's own default login of `keepLogins`, which it may read, like ~/.codex/auth.json for
  * the first login of Codex. All others stay closed.
+ *
+ * `looked`: the folders that the command works in without writing them, like the worktree of a task for its reviewer.
+ * On macOS, where a new file may be made outside the open folders, none is made in their git folders (`gitElsewhere`).
  */
-export type Guard = (command: string[], writable: string[], closed?: string[], logins?: string[]) => string[]
+export type Guard = (
+  command: string[],
+  writable: string[],
+  closed?: string[],
+  logins?: string[],
+  looked?: string[],
+) => string[]
 
 /**
  * What the engine adds to every git command that it runs itself, outside the guard, so that nothing an agent has put in
@@ -612,13 +621,48 @@ function closedEngines(): string {
   return `(deny network-outbound ${remote.join(' ')})`
 }
 
+/** A folder of git on the way of a path: `.git`, or a name that ends with it, like the `shop.git` of a bare one. */
+const IN_GIT = '/[^/]*\\.[gG][iI][tT]'
+
 /**
- * macOS: new files may be created anywhere, but existing files outside the list cannot be changed, replaced or
- * deleted. The settings and hooks of git and the places that start programs stay closed, also in the open folders, and
- * so do the container engines, through which a container could change every file, and the key of the engine. The system
- * enforces it for every process the command starts, also one that leaves it.
+ * The rules of a macOS profile for the git folders that the guard does not open, like the one of a task for its
+ * reviewer, who only looks, or of another repository of the user: nothing is made in them. Elsewhere a new file may be
+ * made, and never removed or renamed again, which is what git does with its locks: `git status` of a reviewer made
+ * `index.lock` to refresh the index and could not take it away, and from then on every `git add`, `commit` and `merge`
+ * of the task stopped with "Unable to create …/index.lock: File exists" (2026-12-17). And a new hook there, which no rule
+ * closed as it does in the open folders, would run outside the guard at the next commit of the user. Now git cannot make
+ * the lock, and reads without it, as it does in a repository that it may not write.
+ *
+ * But in `objects`, what is no lock: there git keeps what it works out while it only reads, like the trees of
+ * `git merge-tree` and `git show --remerge-diff`, by names that nothing else has, and removes it with the next `gc`.
+ *
+ * A git folder is known by its name, `.git` or one that ends with it, and those of `looked`, the folders that the
+ * command works in without writing them, like the worktree of a task for its reviewer, whatever they are called, like
+ * the `.bare` beside its worktrees, as git finds them from there. In a git folder of another name anywhere else, only
+ * `index.lock` is kept from being made, by its name: a hook or another lock can still be made there.
  */
-export const macGuard: Guard = (command, writable, more = [], logins = []) => {
+function gitElsewhere(looked: string[]): string {
+  const regex = (pattern: string) => `(regex ${JSON.stringify(pattern)})`
+  const inGit = (git: string, objects: string) =>
+    `(deny file-write-create (require-all ${git} (require-not ${objects})))`
+  const path = (folder: string) => `(subpath ${JSON.stringify(folder)})`
+  return [
+    inGit(regex(`${IN_GIT}(/|$)`), regex(`${IN_GIT}/objects/`)),
+    `(deny file-write-create ${regex(`${IN_GIT}/.*\\.lock$`)} ${regex('/index\\.lock$')})`,
+    ...gitFolders(looked).flatMap((git) => [
+      inGit(path(git), path(join(git, 'objects'))),
+      `(deny file-write-create ${regex(`^${escaped(git)}/.*\\.lock$`)})`,
+    ]),
+  ].join('\n')
+}
+
+/**
+ * macOS: new files may be created anywhere but in a git folder (`gitElsewhere`), but existing files outside the list
+ * cannot be changed, replaced or deleted. The settings and hooks of git and the places that start programs stay closed,
+ * also in the open folders, and so do the container engines, through which a container could change every file, and
+ * the key of the engine. The system enforces it for every process the command starts, also one that leaves it.
+ */
+export const macGuard: Guard = (command, writable, more = [], logins = [], looked = []) => {
   const home = homedir()
   makeHomeFolders(home)
   // As the system finds them, but never through a link that something in the guard put there (`asFound`). A cache only
@@ -640,8 +684,9 @@ export const macGuard: Guard = (command, writable, more = [], logins = []) => {
     '(version 1)',
     '(allow default)',
     '(deny file-write-data file-write-unlink (subpath "/"))',
-    // The operations have to be named again. "file-write*" would not win against the line above.
-    `(allow file-write-data file-write-unlink ${open.map(filter).join(' ')})`,
+    gitElsewhere(looked),
+    // The operations have to be named again. "file-write*" would not win against the lines above.
+    `(allow file-write-data file-write-unlink file-write-create ${open.map(filter).join(' ')})`,
     // The data folder of the engine, but its own folders there: after the open folders, so that it wins also when the
     // data folder is in one, like /tmp.
     closedData(opened),

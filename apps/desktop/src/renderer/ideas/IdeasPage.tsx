@@ -1,0 +1,316 @@
+import { ago, type Idea } from '@vecdo/protocol'
+import { useMemo, useRef, useState } from 'react'
+import iconChevronRight from '../assets/icon-chevron-right-12.svg'
+import iconMore from '../assets/icon-more.svg'
+import iconRestore from '../assets/icon-restore.svg'
+import iconEdit from '../assets/icon-square-pen.svg'
+import iconTrash from '../assets/icon-trash.svg'
+import { readDraft, saveDraft, useDraft } from '../composer/drafts.ts'
+import { bridge } from '../engine.ts'
+import { Confirm } from '../parts/Confirm.tsx'
+import { Menu } from '../parts/Menu.tsx'
+import { Button, Icon } from '../parts/parts.tsx'
+import { useRowMenu } from '../parts/useRowMenu.tsx'
+import { Viewer } from '../parts/Viewer.tsx'
+import { kindOfFile } from '../parts/viewer.ts'
+import type { Task } from '../shell/plan.ts'
+import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { ChipWords, usePicture } from '../task/ChipWords.tsx'
+import { IdeaEditor } from './IdeaEditor.tsx'
+import styles from './Ideas.module.css'
+import { after, canDrop, composerOf, droppedOf, ideasOf, NEW_IDEA, textOfDropped } from './plan.ts'
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/**
+ * Ideas: cards that the user keeps for later, like feedback to send once an agent is done, as the owner chose on
+ * 2026-12-17. A card goes into a new task or into the chat of one, where it can still be changed before it is sent, and
+ * is then under Used until it is deleted.
+ */
+export function IdeasPage({
+  state,
+  data,
+  tasks,
+  onStart,
+  onOpenTask,
+}: {
+  state: EngineState
+  data: EngineData
+  tasks: Task[]
+  /** Opens a new conversation, whose composer has the idea. */
+  onStart: (projectId: string | null) => void
+  onOpenTask: (workspaceId: string) => void
+}) {
+  const { client } = state
+  const [text, setText] = useDraft(NEW_IDEA)
+  const [editing, setEditing] = useState<{ idea: Idea; text: string } | null>(null)
+  const [adding, setAdding] = useState<Idea | null>(null)
+  const addAnchor = useRef<HTMLElement | null>(null)
+  const [removing, setRemoving] = useState<Idea | null>(null)
+  const [showUsed, setShowUsed] = useState(false)
+  const [viewing, setViewing] = useState<{ idea: Idea; start: number } | null>(null)
+  const [dropping, setDropping] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const rowMenu = useRowMenu(200)
+  const { open, used } = ideasOf(data.ideas)
+  const reads = useMemo(
+    () => ({
+      describe: (path: string) => client.request('folder.describe', { path }),
+      readSent: (id: string) => client.request('attachment.read', { id }),
+    }),
+    [client],
+  )
+  const act = (work: Promise<unknown>) =>
+    work.then(
+      () => setProblem(null),
+      (error: unknown) => setProblem(messageOf(error)),
+    )
+
+  /** Puts an idea into a composer, after what it has already, and marks it used. */
+  const use = async (idea: Idea, draft: string, then: () => void) => {
+    saveDraft(draft, after(readDraft(draft), await composerOf(idea, reads, true)))
+    await client.request('idea.use', { id: idea.id, used: true })
+    then()
+  }
+  const edit = async (idea: Idea) => setEditing({ idea, text: await composerOf(idea, reads, false) })
+
+  const card = (idea: Idea) => {
+    if (editing?.idea.id === idea.id) {
+      return (
+        <IdeaEditor
+          key={idea.id}
+          {...{ state, data, idea, text: editing.text }}
+          project={idea.projectId}
+          onText={(words) => setEditing({ idea, text: words })}
+          focus
+          onKept={() => setEditing(null)}
+          onCancel={() => setEditing(null)}
+        />
+      )
+    }
+    return (
+      <IdeaCard
+        key={idea.id}
+        idea={idea}
+        project={data.projects.find(({ id }) => id === idea.projectId)?.name ?? null}
+        read={reads.readSent}
+        onView={(id) =>
+          setViewing({
+            idea,
+            start: Math.max(
+              0,
+              idea.attachments.findIndex((file) => file.id === id),
+            ),
+          })
+        }
+        onStart={() => void act(use(idea, 'new', () => onStart(idea.projectId)))}
+        onAdd={(anchor) => {
+          addAnchor.current = anchor
+          setAdding(idea)
+        }}
+        onMore={(anchor) =>
+          rowMenu.open(
+            idea.id,
+            [
+              { key: 'edit', icon: iconEdit, name: 'Edit', onPick: () => void act(edit(idea)) },
+              ...(idea.usedAt === null
+                ? []
+                : [
+                    {
+                      ...{ key: 'back', icon: iconRestore, name: 'Keep for later again' },
+                      onPick: () => void act(client.request('idea.use', { id: idea.id, used: false })),
+                    },
+                  ]),
+              { key: 'delete', icon: iconTrash, name: 'Delete', danger: true, onPick: () => setRemoving(idea) },
+            ],
+            anchor,
+          )
+        }
+      />
+    )
+  }
+
+  const chats = tasks
+    .filter(({ workspace }) => workspace.archivedAt === null)
+    .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt)
+  return (
+    <section
+      className={dropping ? styles.pageDropping : styles.page}
+      aria-label="Ideas"
+      onDragOver={(event) => {
+        if (!canDrop(event.dataTransfer.types)) return
+        event.preventDefault()
+        setDropping(true)
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false)
+      }}
+      onDrop={(event) => {
+        setDropping(false)
+        // The composer takes what is dropped on it.
+        if (event.defaultPrevented) return
+        event.preventDefault()
+        const dropped = droppedOf(event.dataTransfer, bridge?.pathOf ?? null)
+        void act(
+          textOfDropped(dropped, reads).then(({ text: words, problem: wrong }) => {
+            if (words) saveDraft(NEW_IDEA, after(readDraft(NEW_IDEA), words))
+            if (wrong) throw new Error(wrong)
+          }),
+        )
+      }}
+    >
+      <div className={styles.content}>
+        <h1 className={styles.title}>Ideas</h1>
+        <p className={styles.intro}>
+          What you want to say later: words, pictures, files, or a message dragged here. No agent sees it until you send
+          it.
+        </p>
+        <IdeaEditor {...{ state, data, text }} idea={null} project={null} onText={setText} onKept={() => {}} />
+        {problem && <p className={styles.problem}>{problem}</p>}
+        {open.length > 0 ? (
+          <div className={styles.cards}>{open.map(card)}</div>
+        ) : (
+          <p className={styles.empty}>Nothing kept yet.</p>
+        )}
+        {used.length > 0 && (
+          <>
+            <button
+              type="button"
+              className={styles.used}
+              aria-expanded={showUsed}
+              onClick={() => setShowUsed(!showUsed)}
+            >
+              <span className={showUsed ? styles.turned : styles.arrow}>
+                <Icon src={iconChevronRight} size={12} />
+              </span>
+              Used <span className={styles.count}>{used.length}</span>
+            </button>
+            {showUsed && <div className={styles.cards}>{used.map(card)}</div>}
+          </>
+        )}
+      </div>
+      {rowMenu.menu}
+      {adding && (
+        <Menu
+          anchor={addAnchor}
+          width={320}
+          search="Search tasks"
+          sections={[
+            {
+              key: 'tasks',
+              searched: true,
+              ...(chats.length === 0 ? { note: 'No tasks yet' } : {}),
+              rows: chats.map(({ workspace, chat }) => ({
+                key: chat.id,
+                name: chat.title,
+                detail: data.projects.find(({ id }) => id === workspace.projectId)?.name ?? '',
+                onPick: () => {
+                  setAdding(null)
+                  void act(use(adding, `chat:${chat.id}`, () => onOpenTask(workspace.id)))
+                },
+              })),
+            },
+          ]}
+          onClose={() => setAdding(null)}
+        />
+      )}
+      {removing && (
+        <Confirm
+          title="Delete this idea?"
+          action="Delete"
+          onConfirm={() => client.request('idea.remove', { id: removing.id })}
+          onClose={() => setRemoving(null)}
+        >
+          <p>Its words and files are deleted. This cannot be undone.</p>
+        </Confirm>
+      )}
+      {viewing && (
+        <Viewer
+          files={viewing.idea.attachments}
+          start={viewing.start}
+          read={reads.readSent}
+          originOf={() => null}
+          onClose={() => setViewing(null)}
+        />
+      )}
+    </section>
+  )
+}
+
+/** How many pictures of an idea its card shows large. The others are in its words. */
+const PICTURES = 3
+
+function IdeaCard({
+  idea,
+  project,
+  read,
+  onView,
+  onStart,
+  onAdd,
+  onMore,
+}: {
+  idea: Idea
+  project: string | null
+  read: (id: string) => Promise<{ name: string; mediaType: string; data: string }>
+  onView: (id: string) => void
+  onStart: () => void
+  onAdd: (anchor: HTMLElement) => void
+  onMore: (anchor: HTMLElement) => void
+}) {
+  const add = useRef<HTMLSpanElement>(null)
+  const pictures = idea.attachments.filter(({ mediaType, name }) => kindOfFile(mediaType, name) === 'picture')
+  return (
+    <article className={styles.card}>
+      {pictures.length > 0 && (
+        <div className={styles.pictures}>
+          {pictures.slice(0, PICTURES).map((file) => (
+            <Picture key={file.id} file={file} read={read} onView={() => onView(file.id)} />
+          ))}
+        </div>
+      )}
+      <div className={styles.words}>
+        <ChipWords
+          {...{ text: idea.text, chips: idea.chips, attachments: idea.attachments, folders: idea.folders }}
+          {...{ read, onView }}
+        />
+      </div>
+      <div className={styles.foot}>
+        <span className={styles.about}>{[project, ago(idea.createdAt)].filter(Boolean).join(' · ')}</span>
+        <button
+          type="button"
+          className={styles.more}
+          aria-label="What to do with this idea"
+          aria-haspopup="menu"
+          onClick={(event) => onMore(event.currentTarget)}
+        >
+          <Icon src={iconMore} />
+        </button>
+        <span ref={add}>
+          <Button look="ghost" onClick={() => add.current && onAdd(add.current)}>
+            Add to chat
+          </Button>
+        </span>
+        <Button look="secondary" onClick={onStart}>
+          Start task
+        </Button>
+      </div>
+    </article>
+  )
+}
+
+function Picture({
+  file,
+  read,
+  onView,
+}: {
+  file: Idea['attachments'][number]
+  read: (id: string) => Promise<{ mediaType: string; data: string }>
+  onView: () => void
+}) {
+  const url = usePicture(file, read)
+  return (
+    <button type="button" className={styles.picture} aria-label={`Open ${file.name}`} onClick={onView}>
+      {url && <img src={url} alt="" />}
+    </button>
+  )
+}

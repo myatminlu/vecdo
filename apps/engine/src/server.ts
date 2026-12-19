@@ -29,10 +29,13 @@ import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
 import type { DiagnosticsAsk } from './diagnostics.ts'
 import type { FileFinder } from './find-files.ts'
+import type { FollowUps } from './follow-ups.ts'
 import type { GitHub } from './github.ts'
+import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
 import { findGit } from './install.ts'
 import type { McpServers } from './mcp-servers.ts'
+import type { Preferences } from './preferences.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Service } from './service.ts'
 import type { SkillInstaller } from './skill-install.ts'
@@ -73,6 +76,9 @@ interface Parts {
   attachments: Attachments
   storage: StorageOfData
   automations: Automations
+  followUps: FollowUps
+  ideas: Ideas
+  preferences: Preferences
   service: Service
   github: GitHub
   finder: FileFinder
@@ -157,6 +163,9 @@ class Connection implements Viewer {
       attachments,
       storage,
       automations,
+      followUps,
+      ideas,
+      preferences,
       service,
       github,
       finder,
@@ -214,6 +223,7 @@ class Connection implements Viewer {
         return removed
       },
       'account.check': ({ id }) => runner.check(id),
+      'account.pause': ({ id, pause }) => store.pauseAccount(id, pause),
       'account.login': ({ id }) => runner.login(id),
       'account.follow': ({ id }) => runner.follow(id),
       'account.separate': async (params) => {
@@ -229,6 +239,7 @@ class Connection implements Viewer {
       'project.repositories': ({ projectId, paths }) => workspaces.setRepositories(projectId, paths),
       'project.rename': ({ id, name }) => store.renameProject(id, name),
       'project.branches': ({ projectId }) => workspaces.branches(projectId),
+      'project.prefetch': ({ projectId, from }) => workspaces.prefetchBranch(projectId, from ?? null),
       'branch.list': ({ projectId }) => workspaces.listBranches(projectId),
       'branch.fetch': ({ projectId }) => workspaces.fetchBranches(projectId),
       'branch.sync': ({ projectId }) => workspaces.syncBranches(projectId),
@@ -243,6 +254,7 @@ class Connection implements Viewer {
       'workspace.restore': ({ id }) => workspaces.restore(id),
       'workspace.delete': ({ id }) => workspaces.delete(id),
       'storage.get': () => storage.measure(),
+      'storage.finished': ({ projectId, quick }) => storage.finished(projectId, { quick }),
       'storage.clean': async ({ what, workspaceIds }) => ({ freed: await storage.clean(what, workspaceIds) }),
       'usage.get': (params) => store.usage(params),
       'limits.history': ({ accountId }) => store.limitHistory(accountId),
@@ -255,7 +267,7 @@ class Connection implements Viewer {
       'workspace.files': ({ id, path, repository }) => workspaces.files(id, path, repository),
       'files.find': ({ projectId, workspaceId, query }) => finder.find(projectId, workspaceId, query),
       'artifact.read': ({ projectId, name }) => context.readArtifact(projectId, name),
-      'workspace.read': ({ id, path, repository }) => workspaces.read(id, path, repository),
+      'workspace.read': ({ id, path, repository, preview }) => workspaces.read(id, path, repository, preview),
       'workspace.locate': ({ id, paths }) => workspaces.locate(id, paths),
       'workspace.apply': ({ id, keep }) => workspaces.apply(id, keep),
       'workspace.unapply': ({ id, keep }) => workspaces.unapply(id, keep),
@@ -285,6 +297,7 @@ class Connection implements Viewer {
       'chat.list': ({ workspaceId }) => store.listChats(workspaceId),
       'chat.rename': ({ id, title }) => store.renameChat(id, title),
       'chat.read': ({ id, seq }) => store.readChat(id, seq),
+      'chat.unread': ({ id }) => store.unreadChat(id),
       'chat.search': ({ query, projectId }) =>
         store
           .searchHistory(projectId ?? null, query, SEARCH_LIMIT, null)
@@ -297,10 +310,13 @@ class Connection implements Viewer {
       'attachment.read': ({ id }) => attachments.read(id),
       'folder.describe': ({ path }) => runner.describeFolder(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
+      'turn.switch': (params) => runner.switch(params),
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),
       'context.write': (params) => context.write(params),
-      'agent.list': () => importer.agents(),
+      'context.memoryDays': ({ projectId }) => context.memoryDays(projectId),
+      'context.readMemoryDay': ({ projectId, day }) => context.readMemoryDay(projectId, day),
+      'agent.list': (params) => importer.agents(params),
       'agent.install': (params) => engine.install(params),
       'git.find': () => findGit(),
       'import.scan': () => importer.scan(),
@@ -369,6 +385,16 @@ class Connection implements Viewer {
         store.removeAllowed(id)
         return {}
       },
+      'idea.list': () => store.listIdeas(),
+      'idea.save': (params) => ideas.save(params),
+      'idea.use': (params) => ideas.use(params),
+      'idea.remove': ({ id }) => ideas.remove(id),
+      'preference.list': () => store.listPreferences(),
+      'preference.save': (params) => preferences.save(params),
+      'preference.remove': ({ id }) => preferences.remove(id),
+      'followup.list': () => store.listFollowUps(),
+      'followup.change': (params) => followUps.change(params),
+      'followup.start': ({ id }) => followUps.startNow(id),
       'automation.list': () => store.listAutomations(),
       'automation.save': (params) => automations.save(params),
       'automation.switch': ({ id, on }) => automations.switch(id, on),

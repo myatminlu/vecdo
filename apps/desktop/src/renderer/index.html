@@ -2,10 +2,11 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <!-- The window talks only to the engine on this computer, and loads nothing from elsewhere. -->
+    <!-- The window talks only to the engine on this computer, and loads nothing from elsewhere. `blob:` is
+         what it made itself, like the small pictures of the files in a message. -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:*; frame-src vecdo-page:; media-src 'self' blob: vecdo-page:"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:*; frame-src vecdo-page:; media-src 'self' blob: vecdo-page:"
     />
     <title>Vecdo</title>
   </head>

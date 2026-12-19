@@ -1,6 +1,8 @@
 import { type Account, DECIDER_DEFAULTS, type DeciderMerge, type DeciderRun, type Decision } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
+  adviceForDecision,
+  adviceOfRun,
   agentLabel,
   ciStoodIn,
   mergeHeadline,
@@ -18,6 +20,8 @@ import {
   weekLine,
   whoOf,
 } from '../src/renderer/decider/plan.ts'
+import { deciderOptions } from '../src/renderer/task/decisions.ts'
+import type { Block } from '../src/renderer/task/transcript.ts'
 
 const run = (fields: Partial<DeciderRun> = {}): DeciderRun => ({
   ...{ id: crypto.randomUUID(), chatId: 'chat-1', turnId: 'turn-1', kind: 'question', decisionId: 'decision-1' },
@@ -188,4 +192,102 @@ test('a merge that the Decider decided says how it goes, and why it was merged o
   expect(outcomeOf(run({ merge: merge() }))).toBe('Checks #12 before merging…')
   expect(outcomeOf(run({ merge: merge({ state: 'fixing' }) }))).toBe('#12 gets fixed first')
   expect(outcomeOf(run({ status: 'advised', merge: merge({ state: 'left' }) }))).toBe('Left to you')
+})
+
+test('adviceOfRun, adviceForDecision, and deciderOptions extract waiting Question Box advice cleanly', () => {
+  expect(adviceOfRun(null)).toBeNull()
+  expect(adviceOfRun(run({ mode: 'learn', status: 'advised' }))).toBeNull()
+  expect(adviceOfRun(run({ mode: 'on', status: 'decided' }))).toBeNull()
+  expect(adviceOfRun(run({ mode: 'on', status: 'thinking' }))).toEqual({
+    status: 'thinking',
+    answer: null,
+    confidence: null,
+    reason: null,
+    leftToUser: null,
+  })
+
+  const advised = run({
+    mode: 'on',
+    status: 'advised',
+    answer: 'Vitest',
+    confidence: 88,
+    reason: 'Matches existing repo.',
+    leftToUser: 'you asked to pick it.',
+  })
+  expect(adviceOfRun(advised)).toEqual({
+    status: 'advised',
+    answer: 'Vitest',
+    confidence: 88,
+    reason: 'Matches existing repo.',
+    leftToUser: 'you asked to pick it.',
+    council: false,
+  })
+
+  // Falls back to transcript LeftToYou block when newer runs pushed the decision run out of data.deciderRuns
+  const fallbackBlocks: Block[] = [
+    {
+      type: 'left',
+      key: 'l1',
+      id: 'c1',
+      turnId: 't1',
+      left: {
+        items: [
+          {
+            what: 'Which runner?',
+            why: 'yours to pick',
+            leaning: 'Vitest',
+            reason: 'Faster here.',
+            sure: 82,
+            options: [
+              { label: 'Vitest (Recommended)', means: '', leaning: true },
+              { label: 'Jest', means: '' },
+            ],
+            point: null,
+          },
+        ],
+        next: 'Waiting',
+        decisionId: 'old-decision',
+      },
+      text: '',
+      open: true,
+      answered: null,
+      source: 'decider',
+    },
+  ]
+  const resolved = adviceForDecision([advised], fallbackBlocks, 'old-decision')
+  expect(resolved).toEqual({
+    status: 'advised',
+    answer: 'Vitest',
+    confidence: 82,
+    reason: 'Faster here.',
+    leftToUser: 'yours to pick',
+    leaningOptions: ['Vitest (Recommended)'],
+  })
+
+  // Option matching handles (Recommended) suffix and multiple selections
+  expect(
+    deciderOptions(
+      {
+        options: [
+          { label: 'Vitest', description: null },
+          { label: 'Jest', description: null },
+        ],
+        multiple: false,
+      },
+      resolved,
+    ),
+  ).toEqual(new Set(['Vitest']))
+  expect(
+    deciderOptions(
+      {
+        options: [
+          { label: 'Lint (Recommended)', description: null },
+          { label: 'Types', description: null },
+          { label: 'Tests', description: null },
+        ],
+        multiple: true,
+      },
+      { status: 'advised', answer: 'Lint, Tests', confidence: 75, reason: null, leftToUser: null },
+    ),
+  ).toEqual(new Set(['Lint (Recommended)', 'Tests']))
 })

@@ -189,8 +189,8 @@ function Head({ source, children }: { source: CardSource | null; children?: Reac
 
 /**
  * The things, one at a time. Each answer is kept, and the card goes on to the next thing without one; once every thing
- * has an answer, or was skipped, the answers go to the agent together, in one message, and the card is one quiet line
- * that shows them again. A question that waits is answered at once; one that takes more than one option is answered in
+ * has an answer, or was skipped, Send sends the answers to the agent together, in one message, and the card is one
+ * quiet line that shows them again. A question that waits is answered at once; one that takes more than one option is answered in
  * its own card. The agent's points are optional: each can be skipped, and what is skipped is not sent.
  */
 function Things({
@@ -259,8 +259,6 @@ function Things({
   }, [])
   const asking = useRef(false)
   const shownNow = useRef(0)
-  /** The thing whose answer is being changed now: nothing goes meanwhile, also when a sign-in ends. */
-  const changingNow = useRef<number | null>(null)
   /** The card had the focus when it went quiet, which then goes to its Show. */
   const hadFocus = useRef(false)
 
@@ -313,8 +311,22 @@ function Things({
   const item = items[at] ?? items[0]
   asking.current = open && !wentOut
   shownNow.current = at
-  changingNow.current = changing
   if (!item) return null
+  // Everything was picked, then the user wrote a message instead of pressing Send. It says so and keeps its Send: left
+  // out, the user would think that the agent has their answers, and sent along, a click by mistake would go too.
+  const unsent = !open && !wentOut && !again && !decisionId && answeredCount(answers, count) > 0
+  if (unsent && cardState(answers, count, false) === 'ready' && onAnswers) {
+    return (
+      <Unsent
+        items={items}
+        answers={answers}
+        problem={problem}
+        busy={busy}
+        onSend={() => void send(answers)}
+        onDiscard={() => keep(id, { answers: [], drafts: [], message: null, words: null, failed: false })}
+      />
+    )
+  }
   // The agent's points that were not answered here stay in its report, like in older chats: no card for them.
   if (optional && !open && !wentOut) return null
   if (!open || wentOut) {
@@ -343,8 +355,12 @@ function Things({
       const element = card.current
       if (element && !element.contains(document.activeElement)) element.focus({ preventScroll: true })
     })
-  /** Answers a thing by its place: the one shown, or one whose sign-in ended while another was shown. */
-  const answerAt = (place: number, answer: string) => {
+  /**
+   * Answers a thing by its place: the one shown, or one whose sign-in ended while another was shown. Picking only
+   * picks, as the owner asked on 2026-12-17: when everything has its answer they wait for Send, so that a click by
+   * mistake is not sent. Words that the user ended with Return go, and so does a sign-in that was all there was to do.
+   */
+  const answerAt = (place: number, answer: string, how: 'picked' | 'written' | 'signIn') => {
     setProblem(null)
     hadFocus.current = card.current?.contains(document.activeElement) ?? false
     if (decisionId) {
@@ -357,22 +373,19 @@ function Things({
     // From the store, which a second click in the same moment already sees.
     const before = keptOf(id)
     const all = Array.from({ length: count }, (_, n) => (n === place ? answer : (before?.answers[n] ?? null)))
+    // Everything skipped closes the card, with nothing to send.
+    const goes = how === 'written' || (how === 'signIn' && count === 1) || answeredCount(all, count) === 0
     const drafts = [...(before?.drafts ?? [])]
     drafts[place] = ''
     keep(id, { answers: all, drafts })
-    // Another thing shows: they go when nothing is open any more, but not while the user changes an answer, which then
-    // offers to send them itself.
-    if (place !== shownNow.current)
-      return void (nextOpen(all, count, place) === null && changingNow.current === null && send(all))
+    // Another thing shows, which stays.
+    if (place !== shownNow.current) return
     setChanging(null)
     const next = nextOpen(all, count, place)
-    if (next === null) void send(all)
-    else {
-      setAt(next)
-      if (hadFocus.current) keepFocus()
-    }
+    if (next === null && goes) return void send(all)
+    if (next !== null) setAt(next)
+    if (hadFocus.current) keepFocus()
   }
-  const choose = (answer: string) => answerAt(at, answer)
   /**
    * Signs the login of the task in to a server that a thing asks for. It is the card's, not its buttons': going to
    * another thing meanwhile keeps it, and when it ends the thing it was for is answered, only while the card still asks
@@ -387,7 +400,8 @@ function Things({
       () => {
         if (!alive.current) return
         done()
-        if (asking.current && isOpen(keptOf(id)?.answers ?? [], place)) answerAt(place, `Signed in to ${server}`)
+        if (asking.current && isOpen(keptOf(id)?.answers ?? [], place))
+          answerAt(place, `Signed in to ${server}`, 'signIn')
       },
       (error: unknown) => {
         if (!alive.current) return
@@ -495,8 +509,8 @@ function Things({
             disabled={!canAnswer || busy}
             draft={kept?.drafts?.[at] ?? ''}
             onDraft={draft}
-            onChoose={choose}
-            onSkip={optional ? () => choose(SKIPPED) : null}
+            onChoose={(answer, how) => answerAt(at, answer, how)}
+            onSkip={optional ? () => answerAt(at, SKIPPED, 'picked') : null}
           />
         </>
       )}
@@ -506,17 +520,73 @@ function Things({
         </p>
       )}
       {!decisionId && state === 'ready' && !busy && (
-        // Every thing has its answer, but they have not gone, like after a problem: they go with this.
+        // Every thing has its answer, but they have not gone yet: they go with this, also again after a problem.
         <div className={styles.ready} data-copy="skip">
-          <span className={styles.readyWords}>All answered.</span>
-          <button type="button" className={styles.action} data-retry onClick={() => void send(answers)}>
-            {problem || kept?.failed ? 'Try again' : 'Send the answers'}
+          <span className={styles.readyWords}>{count > 1 ? 'All answered. Not sent yet.' : 'Not sent yet.'}</span>
+          <button
+            type="button"
+            className={styles.send}
+            data-retry
+            // It may come where the answer was just picked: the second click of a double click does not send it.
+            onClick={(event) => {
+              if (!(event.detail > 1)) void send(answers)
+            }}
+          >
+            {problem || kept?.failed ? 'Try again' : count > 1 ? 'Send the answers' : 'Send the answer'}
           </button>
         </div>
       )}
       <p className={styles.foot} data-copy="skip">
         {footOf(left)}
       </p>
+    </section>
+  )
+}
+
+/** What was picked in a card that a message of the user closed before it was sent: what it is, and Send or Discard. */
+function Unsent({
+  items,
+  answers,
+  problem,
+  busy,
+  onSend,
+  onDiscard,
+}: {
+  items: CardItem[]
+  answers: Answers
+  problem: string | null
+  busy: boolean
+  onSend: () => void
+  onDiscard: () => void
+}) {
+  const count = answeredCount(answers, items.length)
+  return (
+    <section className={styles.unsent} aria-label={LEFT_TITLE} data-copy="skip">
+      <p className={styles.readyWords}>
+        {count === 1 ? 'Your answer was not sent' : `Your ${count} answers were not sent`}
+      </p>
+      <ol className={styles.list}>
+        {items.map((item, n) => {
+          const answer = isOpen(answers, n) ? null : (answers[n] ?? null)
+          if (answer === null || answer === SKIPPED) return null
+          return (
+            // biome-ignore lint/suspicious/noArrayIndexKey: the things of a note never move
+            <li key={n} className={styles.listItem}>
+              <span className={styles.listWhat}>{item.what}</span>
+              <span className={styles.listAnswer}>{answer}</span>
+            </li>
+          )
+        })}
+      </ol>
+      {problem && <p className={styles.problem}>{problem}</p>}
+      <div className={styles.ready}>
+        <button type="button" className={styles.send} disabled={busy} onClick={onSend}>
+          {problem ? 'Try again' : count === 1 ? 'Send the answer' : 'Send the answers'}
+        </button>
+        <button type="button" className={styles.change} disabled={busy} onClick={onDiscard}>
+          Discard
+        </button>
+      </div>
     </section>
   )
 }
@@ -660,14 +730,14 @@ function Choices({
   /** What the user started to write for it, kept like a draft while they go to another thing or task. */
   draft: string
   onDraft: (words: string) => void
-  onChoose: (answer: string) => void
+  onChoose: (answer: string, how: 'picked' | 'written') => void
   onSkip: (() => void) | null
 }) {
   const [words, setWords] = useState(draft)
   const own = () => {
     const answer = words.trim()
     if (!answer || disabled) return
-    onChoose(answer)
+    onChoose(answer, 'written')
     setWords('')
   }
   const choices = choicesOf(item)
@@ -685,7 +755,7 @@ function Choices({
               // Copied with more of the card, an option is one point as the card shows it, with what it means.
               data-copy-text={optionWords(option, item)}
               disabled={disabled}
-              onClick={() => onChoose(option.label)}
+              onClick={() => onChoose(option.label, 'picked')}
             >
               <span className={styles.optionTop}>
                 <span className={styles.optionLabel}>{option.label}</span>

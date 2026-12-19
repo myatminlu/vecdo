@@ -19,12 +19,14 @@ import {
   activityLine,
   answerWords,
   type Block,
+  currentThought,
   doingLine,
   elapsed,
   jobsOf,
   list,
   sentAt,
   skillLine,
+  stepsOf,
   timesOf,
   transcript,
   withAnswersTogether,
@@ -651,13 +653,31 @@ test('a task that waits for a limit says until when, and the turn Vecdo starts t
   expect(blocks.filter((block) => block.type === 'user').map((block) => block.byVecdo ?? false)).toEqual([false, true])
 })
 
+test('a wake-up of Vecdo about the tasks of a chat keeps the tasks it tells of, for its own line', () => {
+  const woke = {
+    tasks: [
+      { kind: 'task.finished', workspaceId: work, chatId: work, name: 'One', detail: null },
+      { kind: 'task.asks', workspaceId: work, chatId: work, name: 'Two', detail: 'Which runner? — Vitest · Jest' },
+    ],
+  }
+  const blocks = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Split it' },
+      { type: 'turn.finished' },
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Vecdo woke you.', byVecdo: true, woke },
+    ),
+  )
+  expect(blocks.flatMap((block) => (block.type === 'user' ? [block.woke ?? null] : []))).toEqual([null, woke])
+})
+
 test('a card says what every kind of permission can bring about, the first line of its command, and what to write', () => {
   for (const category of ['push', 'publish', 'deploy', 'data', 'history', 'secret', 'tool'] as const) {
     expect(CONSEQUENCES[category]).toMatch(/\.$/)
   }
   expect(firstLineOf('git commit -m "Price"\ngit push')).toBe('git commit -m "Price"')
   expect(firstLineOf('x'.repeat(200))).toHaveLength(120)
-  expect(ownAnswerHint(decision('question', []))).toBe('Or write your own answer…')
+  expect(ownAnswerHint(decision('question', []))).toBe('Write your answer…')
+  expect(ownAnswerHint(decision('question', ['Dark', 'Light']))).toBe('Add a note, or write your own answer…')
   expect(ownAnswerHint(decision('spend', []))).toBe('Or write another amount…')
   expect(ownAnswerHint(decision('push', [PERMISSION.once]))).toBe('Or tell it what to do instead…')
 })
@@ -890,6 +910,11 @@ test("only the user's own words close what is left to them: the Decider, Vecdo o
     true,
   ])
   expect(after({ type: 'turn.started', accountId: work, model: 'm1', text: 'Go on', byVecdo: true })).toEqual([true])
+  // Vecdo woke the chat about its tasks: not a reply of the user either.
+  const woke = { tasks: [{ kind: 'task.finished', workspaceId: work, chatId: work, name: 'One', detail: null }] }
+  expect(
+    after({ type: 'turn.started', accountId: work, model: 'm1', text: 'Vecdo woke you.', byVecdo: true, woke }),
+  ).toEqual([true])
   expect(
     after({
       ...{ type: 'turn.started', accountId: work, model: 'm1', text: 'Every morning' },
@@ -1127,4 +1152,34 @@ test('a skill that the agent used is a quiet line of its own, outside the tools,
   })
   // While it runs.
   expect(next && skillLine(next, skills).text).toBe('Activating the skill code-review')
+})
+
+test('what an agent thinks folds into the line of its steps, in their order, and the last of it shows as now', () => {
+  const start: TurnEvent = { type: 'turn.started', accountId: work, model: 'opus', effort: 'high', text: 'Fix it' }
+  const first: TurnEvent = { type: 'thinking', text: '**Reading the login**\n\nThe check may come too late.' }
+  const now = transcript(events(start, first, { type: 'thinking', text: 'So I look at `login.ts` first.' }))
+  expect(currentThought(now)).toBe('So I look at login.ts first.')
+  expect(doingLine(now.at(-1) as Extract<Block, { type: 'activity' }>, nameOf)).toBe('Thinking')
+  const done = transcript(
+    events(
+      start,
+      first,
+      { type: 'tool.started', id: 't1', kind: 'command', title: 'cat login.ts' },
+      { type: 'tool.finished', id: 't1', ok: true },
+      { type: 'thinking', text: 'It does.' },
+      { type: 'tool.started', id: 't2', kind: 'edit', title: 'login.ts' },
+      { type: 'tool.finished', id: 't2', ok: true },
+      { type: 'text.delta', text: 'Fixed.' },
+    ),
+  )
+  expect(done.map(({ type }) => type)).toEqual(['user', 'activity', 'text'])
+  const activity = done[1] as Extract<Block, { type: 'activity' }>
+  expect(activityLine(activity, nameOf)).toBe('Thought 4s, edited 1 file and ran 1 command')
+  expect(stepsOf(activity).map((step) => ('tool' in step ? step.tool.id : step.thought.ms))).toEqual([
+    2000,
+    't1',
+    2000,
+    't2',
+  ])
+  expect(currentThought(done)).toBeNull()
 })

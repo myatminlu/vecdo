@@ -86,7 +86,7 @@ test('once dealt with, one quiet line says what became of it', () => {
   expect(quietWords(3, 0, null)).toBe('3 things · you replied in the chat')
   expect(quietWords(1, 1, null)).toBe('Answered')
   expect(quietWords(1, 0, 'Vitest')).toBe('Answered: Vitest')
-  expect(footOf(left)).toBe(`${left.next} Your answers go together, once all 3 are answered.`)
+  expect(footOf(left)).toBe(`${left.next} Your answers go together with Send, once all 3 are answered.`)
   expect(footOf({ ...left, items: left.items.slice(0, 1) })).toBe(left.next)
 })
 
@@ -209,7 +209,7 @@ test('a skipped point counts as dealt with, is not sent, and the quiet line says
   expect(quietWords(3, 2, null, { skipped: 1 })).toBe('2 of 3 answered, 1 skipped')
   expect(quietWords(3, 0, null, { skipped: 3 })).toBe('All 3 skipped')
   expect(footOf(agentLeft({ kind: 'decide', title: 'x', items: ['a', 'b'] }))).toBe(
-    `${AGENT_NEXT} Your answers go together, once all 2 are answered or skipped.`,
+    `${AGENT_NEXT} Your answers go together with Send, once all 2 are answered or skipped.`,
   )
 })
 

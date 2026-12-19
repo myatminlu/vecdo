@@ -18,3 +18,16 @@ export const PAGES_KEPT = 200
 
 /** The kinds of files of a chat that the app serves for the viewer of Chromium: PDFs, recordings, pictures. */
 export const SHOWN_TYPES = /^(application\/pdf|video\/[\w.+-]+|audio\/[\w.+-]+|image\/(png|jpeg|gif|webp))$/
+
+/** Inserts Vecdo's Escape watcher script at the top of an embedded HTML page so it runs before any page scripts. */
+export function withEscapeScript(html: string, script: string): string {
+  const tag = `<script>${script}</script>`
+  const head = /<head\b[^>]*>/i.exec(html)
+  if (head) return html.slice(0, head.index + head[0].length) + tag + html.slice(head.index + head[0].length)
+  const root = /<html\b[^>]*>/i.exec(html)
+  if (root)
+    return `${html.slice(0, root.index + root[0].length)}<head>${tag}</head>${html.slice(root.index + root[0].length)}`
+  const doctype = /^\s*<!doctype\b[^>]*>/i.exec(html)
+  if (doctype) return html.slice(0, doctype[0].length) + tag + html.slice(doctype[0].length)
+  return tag + html
+}

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
@@ -7,18 +7,30 @@ import {
   type Automation,
   type Check,
   type ContextFile,
+  countDailyEntries,
+  extractLearnedFacts,
+  formatDailyLog,
+  formatMemory,
+  isMemoryDay,
+  MEMORY_BYTES,
+  MEMORY_TITLE,
+  type MemoryDay,
+  memoryDayOfName,
+  mergeMemory,
   type Params,
   type Project,
+  parseMemory,
   RequestError,
   type Turn,
+  utf8Bytes,
 } from '@vecdo/protocol'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
-import { makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
+import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import { linkFolder, linkTargetOf, samePath } from './platform.ts'
 import { execFile } from './processes.ts'
-import { addedIn, brief, conversation, decisionLog, progress, taskList } from './reports.ts'
+import { addedIn, brief, conversation, decisionLog, progress, taskList, wokeIn } from './reports.ts'
 import type { Store } from './store.ts'
 
 /** The file of each kind of artifact. */
@@ -40,14 +52,12 @@ import { mainOf, slug } from './workspaces.ts'
 
 const exec = promisify(execFile)
 
-const MEMORY_BYTES = 30_000
 /** Where the notes of each automation are, which its runs read and write, by its id. */
 const AUTOMATIONS = 'automations'
 /** What the runs of an automation wrote for the next ones, which the user may change too. */
 const AUTOMATION_NOTES = 'notes.md'
 /** What the user answered in the runs of an automation, which Vecdo writes from its records. */
 const DECIDED = 'decided.md'
-const FACT_LENGTH = 500
 /** Asking git about every turn would take too long in a task that goes on for weeks. */
 const TURNS_WITH_COMMITS = 30
 
@@ -197,7 +207,8 @@ export class Context {
     })
     const done = await Promise.all(reading)
     const added = new Map(done.map(({ turn, events }) => [turn.id, addedIn(events)]))
-    replace(join(folders.task, 'brief.md'), brief(turns, decisions, added), this.#root)
+    const woken = new Set(done.filter(({ events }) => wokeIn(events)).map(({ turn }) => turn.id))
+    replace(join(folders.task, 'brief.md'), brief(turns, decisions, added, woken), this.#root)
     replace(join(folders.task, 'conversation.md'), conversation(done), this.#root)
     const changedIn = async (path: string) =>
       (await git(path, 'status', '--porcelain').catch(() => '')).split('\n').filter(Boolean).slice(0, 50)
@@ -221,7 +232,39 @@ export class Context {
     const tasks = workspaces.map((workspace) => ({ workspace, turns: this.#store.listTurns(workspace.id) }))
     replace(join(folder, 'tasks.md'), taskList(tasks), this.#root)
     if (!read(join(folder, 'memory.md'), this.#root))
-      replace(join(folder, 'memory.md'), '# What tasks learned about this project\n', this.#root)
+      replace(join(folder, 'memory.md'), `${MEMORY_TITLE}\n\n## Pinned\n\n## Key Facts\n`, this.#root)
+  }
+
+  #memoryFolder(project: Project): string {
+    return join(this.#folderOf(project), 'memory')
+  }
+
+  #listDailySummaries(project: Project): MemoryDay[] {
+    const folder = this.#memoryFolder(project)
+    if (!isOwnFolder(folder, this.#root)) return []
+    const days: MemoryDay[] = []
+    for (const entry of readdirSync(folder)) {
+      const match = /^(\d{4}-\d{2}-\d{2})\.md$/.exec(entry)
+      if (!match?.[1]) continue
+      const file = join(folder, entry)
+      if (!isFile(file)) continue
+      const text = read(file, this.#root)
+      days.push({ day: match[1], entries: countDailyEntries(text), bytes: utf8Bytes(text) })
+    }
+    return days.sort((a, b) => b.day.localeCompare(a.day))
+  }
+
+  /** Lists the unlimited daily memory logs (`YYYY-MM-DD.md`) of a project, newest first. */
+  memoryDays(projectId: string): MemoryDay[] {
+    return this.#listDailySummaries(this.#store.getProject(projectId))
+  }
+
+  /** Reads one daily memory log of a project (`YYYY-MM-DD`), never following links. */
+  readMemoryDay(projectId: string, day: string): { day: string; text: string } {
+    if (!isMemoryDay(day)) throw new RequestError('invalid', `Not a daily memory date: ${day}`)
+    const folder = this.#memoryFolder(this.#store.getProject(projectId))
+    if (!isOwnFolder(folder, this.#root)) return { day, text: '' }
+    return { day, text: read(join(folder, `${day}.md`), this.#root) }
   }
 
   /** The rules, when they were changed after this time. */
@@ -234,27 +277,61 @@ export class Context {
     ]
     // Whole milliseconds, like the times of turns. A file written in the same one was there for the turn.
     const changed = files.some((file) => Math.floor(statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0) > at)
-    return changed ? this.#rules(project) : null
+    // What an agent of this task noticed itself is nothing new to it.
+    const likes = this.#store.listPreferences().some(({ status, byUser, seen, changedAt }) => {
+      const own = status === 'active' && !byUser && seen.at(-1)?.workspaceId === workspaceId
+      return changedAt > at && status !== 'noticed' && !own
+    })
+    return changed || likes ? this.#rules(project) : null
   }
 
   /**
-   * Moves what an agent has learned to the memory of the project. Agents do not write there themselves, because several
-   * work at the same time.
+   * Moves what an agent has learned into the 3-layer project memory (`memory/YYYY-MM-DD.md` + compact `memory.md`).
+   * Agents do not write there themselves, because several work at the same time.
    */
-  learn(workspaceId: string): { facts: string[]; isFull: boolean } {
+  learn(workspaceId: string): { facts: string[]; isFull: boolean; hadInput: boolean } {
     const { workspace, project, folders } = this.#find(workspaceId)
     const file = join(folders.task, 'learned.md')
+    const rawLearned = read(file, this.#root)
+    const extracted = extractLearnedFacts(rawLearned)
+      .map(({ text, pinned }) => ({ text: withoutSecrets(text).replace(/\s+/g, ' ').trim(), pinned }))
+      .filter(({ text }) => Boolean(text))
+    if (extracted.length === 0) {
+      rmSync(file, { force: true })
+      return { facts: [], isFull: false, hadInput: false }
+    }
     const memoryFile = join(this.#folderOf(project), 'memory.md')
     const memory = read(memoryFile, this.#root)
-    const facts = factsIn(read(file, this.#root))
-      .map(withoutSecrets)
-      .filter((fact) => !memory.includes(fact))
     const day = new Date().toISOString().slice(0, 10)
-    const more = facts.map((fact) => `- ${fact} (${basename(workspace.path)}, ${day})\n`).join('')
-    if (Buffer.byteLength(memory + more) > MEMORY_BYTES) return { facts: [], isFull: true }
-    if (more) replace(memoryFile, `${memory.trimEnd()}\n${more}`, this.#root)
+    const dailySummaries = this.#listDailySummaries(project)
+    const merged = mergeMemory({
+      raw: memory,
+      learned: extracted,
+      workspace: basename(workspace.path),
+      day,
+      dailySummaries,
+    })
+
+    // Crash-safe write order: persist unlimited daily logs first so nothing is lost if active summary is full.
+    if (merged.dailyAppends.size > 0) {
+      const memoryDir = this.#memoryFolder(project)
+      this.#own(memoryDir)
+      for (const [targetDay, lines] of merged.dailyAppends) {
+        const dayFile = join(memoryDir, `${targetDay}.md`)
+        const formatted = formatDailyLog(targetDay, read(dayFile, this.#root), lines)
+        if (formatted.added.length > 0) replace(dayFile, formatted.text, this.#root)
+      }
+    }
+
+    if (merged.memoryChanged) {
+      const exactSummaries = this.#listDailySummaries(project)
+      const exactText = formatMemory(parseMemory(merged.memoryText), exactSummaries)
+      const finalText = utf8Bytes(exactText) <= MEMORY_BYTES ? exactText : merged.memoryText
+      replace(memoryFile, finalText, this.#root)
+    }
+
     rmSync(file, { force: true })
-    return { facts, isFull: false }
+    return { facts: merged.facts, isFull: merged.isFull, hadInput: true }
   }
 
   async read({ projectId, workspaceId }: Params<'context.read'>): Promise<ContextFile[]> {
@@ -269,6 +346,29 @@ export class Context {
   }
 
   write({ projectId, name, text }: Params<'context.write'>): ContextFile {
+    const day = projectId ? memoryDayOfName(name) : null
+    if (day) {
+      if (text.length > 500_000) throw new RequestError('invalid', 'Daily memory note is too long')
+      const project = this.#store.getProject(projectId as string)
+      const memoryDir = this.#memoryFolder(project)
+      const target = join(memoryDir, `${day}.md`)
+      if (text.trim() === '') {
+        if (isOwnFolder(memoryDir, this.#root) && isFile(target)) {
+          rmSync(target, { force: true })
+        }
+      } else {
+        this.#own(memoryDir)
+        replace(target, text, this.#root)
+      }
+      const memoryFile = join(this.#folderOf(project), 'memory.md')
+      const existingMemory = read(memoryFile, this.#root)
+      if (/^##\s+Daily Notes\b/im.test(existingMemory)) {
+        const updated = formatMemory(parseMemory(existingMemory), this.#listDailySummaries(project))
+        if (utf8Bytes(updated) <= MEMORY_BYTES) replace(memoryFile, updated, this.#root)
+      }
+      return { name, text, editable: true }
+    }
+    if (text.length > 50_000) throw new RequestError('invalid', 'Note is too long')
     const { editable } = projectId ? FILES.project : FILES.all
     if (!editable.includes(name)) throw new RequestError('invalid', `Can be changed: ${editable.join(', ')}`)
     const folder = projectId ? this.#folderOf(this.#store.getProject(projectId)) : this.#root
@@ -364,11 +464,22 @@ export class Context {
     return read(join(this.#root, 'style.md'), this.#root).trim()
   }
 
+  /** How the user likes to work, and what was noticed once, when agents look for more. */
+  #likes(): Pick<Rules, 'likes' | 'noticed'> {
+    const all = this.#store.listPreferences()
+    const noticed = all.filter(({ status }) => status === 'noticed').slice(-20)
+    return {
+      likes: all.filter(({ status }) => status === 'active').map(({ text }) => text),
+      ...(this.#store.getSettings().learnPreferences && { noticed: noticed.map(({ id, text }) => ({ id, text })) }),
+    }
+  }
+
   #rules(project: Project): Rules {
     return {
       all: read(join(this.#root, 'rules.md'), this.#root).trim(),
       project: read(join(this.#folderOf(project), 'rules.md'), this.#root).trim(),
       style: read(join(this.#root, 'style.md'), this.#root).trim(),
+      ...this.#likes(),
     }
   }
 }
@@ -426,18 +537,6 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
   const command = [...unguardedGit(cwd), '--no-optional-locks', ...args]
   const { stdout } = await exec(gitProgram(), command, { maxBuffer: 20_000_000, env: gitEnv() })
   return stdout.trimEnd()
-}
-
-/** One fact per line that starts with "- ". Other lines belong to the fact above them. */
-function factsIn(text: string): string[] {
-  const facts: string[] = []
-  for (const line of text.split('\n')) {
-    const words = line.replace(/^\s*[-*]\s+/, '').trim()
-    if (!words || line.startsWith('#')) continue
-    if (/^[-*]\s/.test(line) || facts.length === 0) facts.push(words)
-    else facts.push(`${facts.pop()} ${words}`)
-  }
-  return [...new Set(facts.map((fact) => fact.slice(0, FACT_LENGTH)))]
 }
 
 function filesIn(

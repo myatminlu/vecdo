@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path'
 import {
   type Automation,
   type AutomationRun,
+  isPaused,
   latestDue,
   type News,
   type Params,
@@ -431,8 +432,14 @@ export class Automations {
     }
   }
 
-  /** Why a run should wait for the one before: it still works, waits for the user, or waits for its limit. */
+  /**
+   * Why a run should not start now: its account is paused, or the run before still works, waits for the user, or waits
+   * for its limit.
+   */
   #busy(automation: Automation): string | null {
+    // A pause ends, so the automation stays on and says why this run did not happen.
+    const account = this.#store.getAccount(automation.accountId)
+    if (isPaused(account, this.#now())) return `You have paused ${account.label}.`
     for (const run of this.#store.listAutomationRuns(automation.id, RECENT_RUNS)) {
       const chat = run.chatId ? this.#store.findChat(run.chatId) : undefined
       const going = chat && this.#going(chat)

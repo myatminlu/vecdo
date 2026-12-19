@@ -57,6 +57,14 @@ test('a limit that runs out before it resets is low, and says when it runs out a
   expect(clock(now + 20 * 24 * 60 * MINUTE, now)).toBe('Dec 26')
 })
 
+test('a limit that could not be asked for a while says what it was, not that it is so now', () => {
+  const week = window({ period: 'week', usedPercent: 46, resetsAt: now + 3 * 24 * 60 * MINUTE, minutes: 10_080 })
+  expect(limitRow(week, now, now - 20 * MINUTE)).toMatchObject({ left: '54%' })
+  expect(limitRow(week, now, now - 3 * 60 * MINUTE)).toMatchObject({
+    ...{ left: 'Not sure', word: '', low: false, happens: '54% 3h ago', when: '' },
+  })
+})
+
 test('the context of a conversation, and the budget of a key', () => {
   expect(contextRow({ usedTokens: 180_000, windowTokens: 1_000_000, at: now })).toMatchObject({
     name: 'Context',

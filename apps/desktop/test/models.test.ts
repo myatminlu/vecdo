@@ -3,9 +3,11 @@ import { expect, test } from 'vitest'
 import {
   accountGroups,
   accountsFor,
+  activeChoice,
   choiceForAccount,
   effortFor,
   findsModel,
+  hasSelectableChoice,
   leftLabel,
   menuOf,
   modelChoices,
@@ -147,6 +149,11 @@ test('a pick is kept by the id of its account, and a new task starts with the ru
   expect(startChoice(accounts, settings)).toEqual({ account: personal, model: 'opus', effort: null })
   expect(startChoice([key], settings)).toBeNull()
   expect(startChoice(accounts, null)).toBeNull()
+  expect(startChoice([account('No models yet', 'claude', [], 100), codex], settings)).toEqual({
+    account: codex,
+    model: 'gpt',
+    effort: null,
+  })
 })
 
 test('Model has only the models of the chosen account, those its CLI calls older last', () => {
@@ -160,6 +167,24 @@ test('Model has only the models of the chosen account, those its CLI calls older
     'claude:opus',
     'claude:sonnet',
   ])
+})
+
+test('the composer drops a remembered model or effort that the CLI stopped offering', () => {
+  const settings = {
+    lastUsed: { claude: { accountId: work.id, model: 'retired', effort: 'high' as const, at: 1 } },
+    defaults: {},
+  } as Parameters<typeof startChoice>[1]
+  expect(startChoice([work, codex], settings)).toEqual({ account: work, model: 'opus', effort: null })
+  const withoutModels = account('Claude without models', 'claude', [], 100, { id: work.id })
+  expect(startChoice([withoutModels], settings)).toBeNull()
+  expect(resolvePicked({ accountId: work.id, model: 'opus', effort: null }, [withoutModels])).toBeNull()
+  expect(startChoice([withoutModels, codex], settings)).toEqual({ account: codex, model: 'gpt', effort: null })
+  expect(resolvePicked({ accountId: work.id, model: 'retired', effort: null }, accounts)).toBeNull()
+  if (!settings) throw new Error('Settings expected')
+  settings.lastUsed.claude = { accountId: work.id, model: 'sonnet', effort: 'high', at: 1 }
+  expect(startChoice([work, codex], settings)).toEqual({ account: work, model: 'sonnet', effort: 'high' })
+  settings.lastUsed.claude = { accountId: work.id, model: 'opus', effort: 'xhigh', at: 1 }
+  expect(startChoice([work, codex], settings)).toEqual({ account: work, model: 'opus', effort: null })
 })
 
 test('a dragged row lands before the first one whose middle it has not passed, and the others make room', () => {
@@ -186,6 +211,64 @@ test('a login that is someone else now, like after a sign-in in the terminal, is
   expect(pickModel(null, [now, personal], modelChoices([now, personal], [])[0] ?? never(), undefined)?.account).toBe(
     personal,
   )
+})
+
+test('activeChoice keeps explicit picks strict and hasSelectableChoice reports selectable accounts', () => {
+  const settings = { lastUsed: {}, defaults: {} } as Parameters<typeof startChoice>[1]
+  const fallback = () => startChoice([work, codex], settings)
+  const signedOutCodex = account('Codex Out', 'codex', [gpt], 50, {
+    id: codex.id,
+    info: { signedIn: false, email: null, plan: null, models: [gpt], limits: [] },
+  })
+  const changedCodex = account('Codex Changed', 'codex', [gpt], 50, {
+    id: codex.id,
+    email: 'first@example.com',
+    info: { signedIn: true, email: 'second@example.com', plan: null, models: [gpt], limits: [] },
+  })
+  const removedCodex = { ...codex, removedAt: 100 }
+  const retiredCodex = account('Codex Empty', 'codex', [], 50, { id: codex.id })
+  const picked = { accountId: codex.id, model: 'gpt', effort: null }
+
+  expect(activeChoice(null, [work, codex], fallback)).toEqual({ account: work, model: 'opus', effort: null })
+  expect(activeChoice(picked, [work, codex], fallback)).toEqual({ account: codex, model: 'gpt', effort: null })
+  expect(activeChoice(picked, [signedOutCodex, work], fallback)).toBeNull()
+  expect(activeChoice(picked, [changedCodex, work], fallback)).toBeNull()
+  expect(activeChoice(picked, [removedCodex, work], fallback)).toBeNull()
+  expect(activeChoice(picked, [retiredCodex, work], fallback)).toBeNull()
+
+  expect(hasSelectableChoice([signedOutCodex, changedCodex, removedCodex, retiredCodex])).toBe(false)
+  expect(hasSelectableChoice([signedOutCodex, work])).toBe(true)
+  expect(hasSelectableChoice([key, work])).toBe(true)
+  expect(hasSelectableChoice([key])).toBe(false)
+})
+
+test('offers excludes signed-out and loginChanged accounts with cached models', () => {
+  const models = modelChoices(accounts, [])
+  const gptChoice = models.find(({ key: k }) => k === 'codex:gpt')
+  const opusChoice = models.find(({ key: k }) => k === 'claude:opus')
+  if (!gptChoice || !opusChoice) throw new Error('Models expected')
+  const signedOutCodex = account('Codex Out', 'codex', [gpt], 50, {
+    info: { signedIn: false, email: 'a@example.com', plan: 'Plus', models: [gpt], limits: [] },
+  })
+  const changedClaude = account('Claude Changed', 'claude', [opus], 50, {
+    email: 'first@example.com',
+    info: { signedIn: true, email: 'second@example.com', plan: 'Max', models: [opus], limits: [] },
+  })
+  const settings = { lastUsed: {} }
+  const none = () => undefined
+
+  expect(choiceForAccount(signedOutCodex, models, opusChoice, null, settings, none)).toBeNull()
+  expect(choiceForAccount(changedClaude, models, opusChoice, null, settings, none)).toBeNull()
+  expect(accountsFor([signedOutCodex, codex], gptChoice).logins).toEqual([codex])
+  expect(accountsFor([changedClaude, work], opusChoice).logins).toEqual([work])
+  expect(modelsOfAccount(signedOutCodex, models)).toEqual([])
+  expect(modelsOfAccount(changedClaude, models)).toEqual([])
+  expect(
+    pickModel({ account: signedOutCodex, model: 'gpt', effort: null }, [signedOutCodex], gptChoice, undefined),
+  ).toBeNull()
+  expect(
+    pickModel({ account: changedClaude, model: 'opus', effort: null }, [changedClaude], opusChoice, undefined),
+  ).toBeNull()
 })
 
 function never(): never {

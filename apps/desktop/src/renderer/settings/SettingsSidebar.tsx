@@ -16,6 +16,7 @@ import iconSettings from '../assets/icon-settings.svg'
 import iconShield from '../assets/icon-shield-16.svg'
 import iconSkills from '../assets/icon-skills.svg'
 import iconStorage from '../assets/icon-storage.svg'
+import iconYou from '../assets/icon-you.svg'
 import { Icon, projectIcon } from '../parts/parts.tsx'
 import shell from '../shell/Sidebar.module.css'
 import type { SettingsPage } from './plan.ts'
@@ -48,6 +49,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
     items: [
       { key: 'agents', name: 'Accounts', icon: iconAgents, page: 'agents' },
       { key: 'instructions', name: 'Instructions', icon: iconChat, page: 'instructions' },
+      { key: 'about', name: 'About you', icon: iconYou, page: 'about' },
       { key: 'models', name: 'Default models', icon: iconModels, page: 'models' },
       { key: 'decider', name: 'Decider', icon: iconDecider, page: 'decider' },
       { key: 'skills', name: 'MCP and skills', icon: iconSkills, page: 'skills' },

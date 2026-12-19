@@ -117,12 +117,63 @@
   font-variant-numeric: tabular-nums;
 }
 
-.stage {
+/*
+ * The file shown, and for a moment the picture before it, which slides out on one side while the next comes in from the
+ * other, as the owner asked on 2026-12-17. `--way`: 1 from the right, -1 from the left.
+ */
+.slides {
+  position: relative;
   flex: 1;
   min-height: 0;
+  min-width: 0;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.slides > * {
+  grid-area: 1 / 1;
+}
+
+.slides > [data-slides] {
+  animation: vecdo-slide-in var(--motion) var(--ease-out);
+}
+
+.leaving {
+  pointer-events: none;
+  animation: vecdo-slide-out var(--motion) var(--ease-out) both;
+}
+
+@keyframes vecdo-slide-in {
+  from {
+    transform: translateX(calc(var(--way) * 100%));
+  }
+}
+
+@keyframes vecdo-slide-out {
+  to {
+    transform: translateX(calc(var(--way) * -100%));
+    visibility: hidden;
+  }
+}
+
+:root[data-motion="less"] .slides > [data-slides] {
+  animation: none;
+}
+
+:root[data-motion="less"] .leaving {
+  display: none;
+}
+
+.stage {
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
-  padding: 8px 72px 40px;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px clamp(12px, 6vw, 72px) 40px;
 }
 
 /* Bigger than the window, the picture scrolls. */
@@ -141,6 +192,8 @@
 }
 
 .zoomed {
+  display: block;
+  margin: 0 auto;
   max-width: none;
   border-radius: 4px;
 }
@@ -173,6 +226,7 @@
   composes: code from "../type.module.css";
   align-self: stretch;
   justify-self: stretch;
+  max-height: 100%;
   max-width: 980px;
   width: 100%;
   margin: 0 auto;
@@ -270,23 +324,29 @@
 
 .dots {
   position: absolute;
-  bottom: 16px;
+  bottom: 11px;
   left: 50%;
   display: flex;
-  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: calc(100% - 120px);
   transform: translateX(-50%);
 }
 
+/* A dot goes to its file. Its button is larger than the dot that shows. */
 .dot,
 .dotOn {
   width: 6px;
   height: 6px;
-  border-radius: 3px;
-  background: rgb(255 255 255 / 0.3);
+  padding: 0;
+  border: 5px solid transparent;
+  border-radius: 8px;
+  box-sizing: content-box;
+  background: rgb(255 255 255 / 0.3) padding-box;
 }
 
 .dotOn {
-  background: #fff;
+  background: #fff padding-box;
 }
 
 .tool:focus-visible,
@@ -296,4 +356,209 @@
 .next:focus-visible {
   outline: 2px solid #fff;
   outline-offset: 2px;
+}
+
+.inline {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-panel);
+  color: var(--text-main);
+  overflow: hidden;
+}
+
+.modeToggle {
+  display: inline-flex;
+  align-items: center;
+  min-inline-size: 0;
+  height: 28px;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  border-radius: 7px;
+  background: rgb(255 255 255 / 0.06);
+}
+
+.modeButton,
+.modeActive {
+  composes: ui from "../type.module.css";
+  height: 22px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #aaa;
+  white-space: nowrap;
+}
+
+.modeButton:hover {
+  color: #eee;
+}
+
+.modeActive {
+  background: rgb(255 255 255 / 0.18);
+  color: #fff;
+}
+
+.inline .top {
+  height: auto;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  gap: 6px;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--text-soft);
+}
+
+.inline .name {
+  color: var(--text-main);
+}
+
+.inline .facts,
+.inline .said,
+.inline .quiet,
+.inline .percent {
+  color: var(--text-quiet);
+}
+
+.inline .tools {
+  flex-wrap: wrap;
+  max-width: 100%;
+  justify-content: flex-end;
+}
+
+.inline .tool,
+.inline .zoomButton,
+.inline .close {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+.inline .tool:hover,
+.inline .zoomButton:hover,
+.inline .close:hover {
+  background: color-mix(in srgb, var(--bg-control) 75%, var(--text-main) 10%);
+}
+
+.inline .primary {
+  background: var(--action-fill);
+  color: var(--action-text);
+}
+
+.inline .primary:hover {
+  background: color-mix(in srgb, var(--action-fill) 88%, var(--bg-panel));
+  color: var(--action-text);
+}
+
+.inline .modeToggle {
+  border-color: var(--line-card);
+  background: var(--bg-control);
+}
+
+.inline .modeButton {
+  color: var(--text-quiet);
+}
+
+.inline .modeButton:hover {
+  color: var(--text-main);
+}
+
+.inline .modeActive {
+  background: var(--bg-raised);
+  color: var(--text-main);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}
+
+.inline .stage {
+  padding: 12px;
+}
+
+.inline .stage[data-group] {
+  padding: 12px 12px 50px;
+}
+
+.inline .previous,
+.inline .next {
+  top: auto;
+  bottom: 6px;
+  transform: none;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--line-card);
+  background: var(--bg-control);
+}
+
+.inline .dot {
+  background: var(--line-focus) padding-box;
+}
+
+.inline .dotOn {
+  background: var(--text-main) padding-box;
+}
+
+.inline .tool:focus-visible,
+.inline .zoomButton:focus-visible,
+.inline .close:focus-visible,
+.inline .modeButton:focus-visible,
+.inline .modeActive:focus-visible,
+.inline .previous:focus-visible,
+.inline .next:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.documentFrame,
+.document {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: white;
+  border-radius: 6px;
+}
+
+.document {
+  overflow: auto;
+  background: var(--bg-raised);
+  color: var(--text-main);
+  padding: 16px;
+  user-select: text;
+}
+
+.inline .document {
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  padding: 20px 24px 32px;
+}
+
+.inline .document > * {
+  max-width: 760px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.inline .text {
+  border: 1px solid var(--line-soft);
+  line-height: 1.55;
+}
+
+.inline .other {
+  border: 1px solid var(--line-card);
+}
+
+.document table {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.document td {
+  border: 1px solid var(--line-card);
+  padding: 6px 10px;
+  white-space: pre;
+}
+.document tr:first-child {
+  position: sticky;
+  top: 0;
+  background: var(--bg-control);
+  font-weight: 600;
 }

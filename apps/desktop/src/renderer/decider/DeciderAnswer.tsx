@@ -1,7 +1,9 @@
 import type { DeciderRun } from '@vecdo/protocol'
 import styles from './Decider.module.css'
-import { sureOf } from './plan.ts'
+import { adviceOfRun, type DeciderAdviceInfo, sureOf } from './plan.ts'
 import { type Rate, Rating } from './Rating.tsx'
+
+const sentence = (text: string) => text.charAt(0).toLocaleUpperCase() + text.slice(1)
 
 /** What the user may choose instead of an answer of the Decider: the options the agent offered. */
 const optionsOf = (run: DeciderRun) =>
@@ -39,15 +41,23 @@ export function DeciderMessage({ run, onRate }: { run: DeciderRun; onRate: Rate 
 }
 
 /** In a question that waits, turned on: that the Decider thinks about it, or its advice when it leaves it to the user. */
-export function DeciderAdvice({ run }: { run: DeciderRun }) {
-  if (run.mode !== 'on') return null
-  if (run.status === 'thinking') return <p className={styles.thinking}>◆ The Decider thinks about it…</p>
-  if (run.status !== 'advised' || run.answer === null) return null
+export function DeciderAdvice({ run }: { run: DeciderRun | DeciderAdviceInfo }) {
+  const info = 'mode' in run ? adviceOfRun(run) : run
+  if (!info) return null
+  if (info.status === 'thinking') return <p className={styles.thinking}>◆ The Decider thinks about it…</p>
+  if (info.answer === null && !info.reason && !info.leftToUser) return null
+  const sure = sureOf(info.confidence)
   return (
     <div className={styles.advice}>
-      <p className={styles.adviceTitle}>◆ The Decider would answer: {run.answer}</p>
-      {run.reason && <p className={styles.reason}>{run.reason}</p>}
-      {run.leftToUser && <p className={styles.left}>It leaves this to you: {run.leftToUser}</p>}
+      <div className={styles.adviceTop}>
+        <p className={styles.adviceTitle}>
+          {info.answer !== null ? `◆ The Decider would answer: ${info.answer}` : '◆ Left to you by the Decider'}
+        </p>
+        {sure && <span className={styles.badge}>{sure}</span>}
+        {info.council && <span className={styles.badge}>Council</span>}
+      </div>
+      {info.leftToUser && <p className={styles.left}>Why it is yours: {sentence(info.leftToUser)}</p>}
+      {info.reason && <p className={styles.reason}>{info.reason}</p>}
     </div>
   )
 }

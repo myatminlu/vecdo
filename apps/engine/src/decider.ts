@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import {
+  type Account,
   type DeciderAgent,
   type DeciderCouncil,
   type DeciderItem,
@@ -12,6 +13,7 @@ import {
   type Decision,
   type Family,
   findStatus,
+  isPaused,
   type LeftToYou,
   leftText,
   loginsByLeft,
@@ -25,6 +27,7 @@ import {
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, TurnInput } from './adapter.ts'
 import { onlyLooking } from './decisions.ts'
+import { cliMaintenance } from './install.ts'
 import {
   askedAbout,
   DECIDER_CHALLENGE_INSTRUCTIONS,
@@ -59,12 +62,14 @@ import {
   readDeciderCompare,
   readDeciderNext,
   readDeciderSkeptic,
+  WOKE_ASKED,
 } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Merged, Merging } from './merging.ts'
 import { readItself } from './own-files.ts'
 import { addedIn } from './reports.ts'
 import type { Store } from './store.ts'
+import { askedIn } from './wakes.ts'
 
 // The Decider answers the questions of agents the way the user would, so that work goes on without them: a question
 // that waits, and what an agent asks or offers at the end of its turn. It runs in a clean session that may only look,
@@ -117,6 +122,8 @@ export class Decider {
   #goOn: (after: Turn, text: string) => void = () => {}
   #tellAgent: (after: Turn, text: string) => void = () => {}
   readonly #thinking = new Map<string, Thinking>()
+  /** Running adapter calls, including council and comparison runs. */
+  readonly #activeRuns = new Set<Thinking>()
   /** All it does now, which the engine waits for before it closes the database. */
   readonly #jobs = new Set<Promise<void>>()
   /**
@@ -140,12 +147,21 @@ export class Decider {
     {
       style = () => '',
       pictureAt = null,
-    }: { style?: () => string; pictureAt?: ((picture: { id: string; name: string }) => string) | null } = {},
+      dataDir = null,
+    }: {
+      style?: () => string
+      pictureAt?: ((picture: { id: string; name: string }) => string) | null
+      dataDir?: string | null
+    } = {},
   ) {
     this.#store = store
     this.#pictureAt = pictureAt
-    this.#runAgent = (input, job) =>
-      run(adapters[input.account.family], input, job, (used) =>
+    this.#runAgent = (input, job) => {
+      if (input.account.family !== 'echo' && dataDir && cliMaintenance(dataDir, input.account.family)) {
+        return Promise.resolve(null)
+      }
+      this.#activeRuns.add(job)
+      return run(adapters[input.account.family], input, job, (used) =>
         store.recordUsage({
           turnId: job.about,
           accountId: input.account.id,
@@ -153,8 +169,13 @@ export class Decider {
           kind: 'decider',
           ...used,
         }),
-      )
+      ).finally(() => this.#activeRuns.delete(job))
+    }
     this.#style = style
+  }
+
+  get idle(): boolean {
+    return this.#jobs.size === 0 && this.#thinking.size === 0 && this.#merges.size === 0 && this.#activeRuns.size === 0
   }
 
   /** How it answers a question. The decisions own the waiting agents, and they call `answered` back. */
@@ -292,6 +313,7 @@ export class Decider {
   async close(): Promise<void> {
     this.#closed = true
     for (const job of this.#thinking.values()) job.run?.stop()
+    for (const job of this.#activeRuns) job.run?.stop()
     for (const merge of this.#merges.values()) merge.stop.abort('Vecdo stopped before it merged.')
     await Promise.allSettled([...this.#jobs])
   }
@@ -355,13 +377,13 @@ export class Decider {
 
   /**
    * Who thinks: the agent the user chose for the Decider, else the one that asked. When the chosen one has nothing left
-   * of its plan for the model, the one that asked, which the user chose for the task.
+   * of its plan for the model, or is paused, the one that asked, which the user chose for the task.
    */
   #thinker(turn: Turn, accountId: string): DeciderAgent {
     const asked = { accountId, model: this.#store.findTurn(turn.id)?.model ?? turn.model }
     const { thinker } = this.#store.getSettings().decider
     const chosen = thinker && this.#store.listAccounts().find(({ id }) => id === thinker.accountId)
-    if (!thinker || !chosen || chosen.kind === 'key') return asked
+    if (!thinker || !chosen || chosen.kind === 'key' || isPaused(chosen)) return asked
     const limits = chosen.info?.limits ?? []
     return limits.length > 0 && percentLeft(limits, thinker.model) === 0 ? asked : thinker
   }
@@ -417,8 +439,11 @@ export class Decider {
   /** What the user asked for in a turn, with what they wrote while it ran, without their passwords and keys. */
   #asked(turn: Turn): string {
     const started = this.#store.findTurn(turn.id) ?? turn
+    // The words of a wake-up are Vecdo's, with tasks quoted in them: what the user wrote before it is what counts.
+    const { turn: own, woke } = askedIn(this.#store, started)
     const added = addedIn(this.#store.readTurn(turn.id))
-    return withoutSecrets([askedAbout(started), ...added].join('\n\nThen the user wrote:\n'))
+    const asked = [...(own ? [askedAbout(own)] : []), ...added].join('\n\nThen the user wrote:\n')
+    return withoutSecrets(woke ? [asked, WOKE_ASKED].filter(Boolean).join('\n\n') : asked)
   }
 
   async #think(
@@ -703,8 +728,9 @@ export class Decider {
   #second(by: DeciderAgent): DeciderAgent | null {
     const { decider, defaults } = this.#store.getSettings()
     const chosen = decider.second
-    if (chosen && this.#store.listAccounts().some(({ id, kind }) => id === chosen.accountId && kind === 'login'))
-      return chosen
+    const usable = (account: Account) =>
+      account.id === chosen?.accountId && account.kind === 'login' && !isPaused(account)
+    if (chosen && this.#store.listAccounts().some(usable)) return chosen
     if (!decider.otherAgents) return null
     const own = this.#store.getAccount(by.accountId)
     const accounts = this.#store.listAccounts()
@@ -923,12 +949,15 @@ function traceOf(read: DeciderAnswer, cwd: string): DeciderTrace {
 }
 
 const NOTES = /\b(brief|progress|conversation|decisions|tasks|memory|rules)\.md\b/
+const DAILY_MEMORY = /\bmemory\/(\d{4}-\d{2}-\d{2}\.md)\b/
 
 /**
  * Whether the file and line that a source names exist in the workspace, like "src/app.ts:12". A note counts when it is
  * there. `null` for anything else, like what the user said, which Vecdo cannot look up.
  */
 export function found(cwd: string, source: string): boolean | null {
+  const daily = DAILY_MEMORY.exec(source)
+  if (daily?.[1]) return existsSync(join(cwd, '.context', 'project', 'memory', daily[1]))
   const note = NOTES.exec(source)?.[0]
   if (note && !/[/\\]/.test(source.split(/\s/)[0] ?? '')) {
     const folder = ['decisions.md', 'tasks.md', 'memory.md', 'rules.md'].includes(note) ? 'project' : 'task'

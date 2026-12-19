@@ -2,7 +2,7 @@ import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { lstat, readdir, statfs } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
-import type { Chat, ProjectStorage, Storage, StorageClean, TaskStorage, Workspace } from '@vecdo/protocol'
+import type { Chat, FinishedTask, ProjectStorage, Storage, StorageClean, TaskStorage, Workspace } from '@vecdo/protocol'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { isWindows, systemProgram } from './platform.ts'
 import { execFile } from './processes.ts'
@@ -15,6 +15,8 @@ const exec = promisify(execFile)
 const OLD_LOG_MS = 7 * 24 * 60 * 60_000
 /** Tasks that nobody has used for this long are archived with `unused`. */
 export const UNUSED_MS = 30 * 24 * 60 * 60_000
+/** A finished task is cleaned up by itself only when nobody has used it for this long, and one that did nothing too. */
+export const FINISHED_MS = 3 * 24 * 60 * 60_000
 /** How deep built folders are looked for in a task, like apps/web/node_modules of a monorepo. */
 const BUILT_DEPTH = 4
 /** How many measurements run at once. */
@@ -30,13 +32,30 @@ export class StorageOfData {
   readonly #store: Store
   readonly #workspaces: Workspaces
   readonly #unusedMs: number
+  readonly #finishedMs: number
+  readonly #terminalRuns: (workspaceId: string) => Promise<boolean>
+  #cleaning = false
 
-  /** `unusedMs`: after how long nobody has used a task it counts as unused. Shorter in tests. */
-  constructor(dataDir: string, store: Store, workspaces: Workspaces, { unusedMs = UNUSED_MS } = {}) {
+  /**
+   * `unusedMs`: after how long nobody has used a task it counts as unused, and `finishedMs`: a finished one is cleaned up
+   * by itself. Shorter in tests. `terminalRuns`: whether a program runs in a terminal of the task.
+   */
+  constructor(
+    dataDir: string,
+    store: Store,
+    workspaces: Workspaces,
+    {
+      unusedMs = UNUSED_MS,
+      finishedMs = FINISHED_MS,
+      terminalRuns = async () => false,
+    }: { unusedMs?: number; finishedMs?: number; terminalRuns?: (workspaceId: string) => Promise<boolean> } = {},
+  ) {
     this.#dataDir = resolve(dataDir)
     this.#store = store
     this.#workspaces = workspaces
     this.#unusedMs = unusedMs
+    this.#finishedMs = finishedMs
+    this.#terminalRuns = terminalRuns
   }
 
   async measure(): Promise<Storage> {
@@ -113,6 +132,84 @@ export class StorageOfData {
     return freed
   }
 
+  /**
+   * The tasks that could be cleaned up, see `storage.finished`. `fetch` asks the servers what was merged, and `sizes`
+   * measures. Both take time, and `quick` does neither.
+   */
+  async finished(
+    projectId?: string,
+    {
+      quick = false,
+      fetch = !quick,
+      sizes = !quick,
+    }: { quick?: boolean | undefined; fetch?: boolean; sizes?: boolean } = {},
+  ): Promise<{ tasks: FinishedTask[]; working: number }> {
+    const projects = this.#store
+      .listProjects()
+      .filter(({ id, computer }) => !computer && (!projectId || id === projectId))
+    const ids = new Set(projects.map(({ id }) => id))
+    const chats = this.#store.listChats()
+    const live = this.#store
+      .listWorkspaces()
+      .filter((task) => ids.has(task.projectId) && task.archivedAt === null && task.automationId === null)
+    const idle = live.filter((workspace) => !isBusy(workspace, chats))
+    // What was merged on the server may not be known here yet. Without it, like offline, a task only looks less finished.
+    const asked = projects.filter(({ id, git }) => git && idle.some((task) => task.projectId === id))
+    if (fetch) await inTurns(asked, ({ id }) => this.#workspaces.fetchBranches(id).catch(() => null))
+    const tasks = await inTurns(idle, async (workspace): Promise<FinishedTask> => {
+      const [left, terminal, bytes] = await Promise.all([
+        this.#workspaces.leftIn(workspace.id).catch(() => null),
+        this.#terminalRuns(workspace.id),
+        sizes ? sizesOf(this.#foldersOf(workspace)) : 0,
+      ])
+      const own = chats.filter(({ workspaceId }) => workspaceId === workspace.id)
+      const leads = live.filter(({ leadChatId }) => own.some(({ id }) => id === leadChatId)).length
+      const cutOff = own.some(({ status }) => status === 'failed' || status === 'interrupted')
+      const usedAt = Math.max(lastUse(workspace, chats), this.#madeAt(workspace))
+      const { read = false, ...found } = left ?? { changed: false, commits: 0, files: 0, onlyHere: [] }
+      const nothingLeft = read && found.commits === 0 && found.files === 0 && found.onlyHere.length === 0
+      // One that did nothing may be about to begin, like a task that was only made.
+      const begun = found.changed || Date.now() - usedAt >= this.#finishedMs
+      const finished = nothingLeft && begun && !terminal && !cutOff && leads === 0
+      return { workspaceId: workspace.id, bytes, finished, ...found, terminal, cutOff, leads, unknown: !read, usedAt }
+    })
+    const order = (a: FinishedTask, b: FinishedTask) => Number(b.finished) - Number(a.finished) || b.bytes - a.bytes
+    return { tasks: tasks.toSorted(order), working: live.length - idle.length }
+  }
+
+  /**
+   * Archives the finished tasks that nobody has used for a while, when the user turned that on. One at a time, and each
+   * is looked at again when its turn comes, because work may have begun in it meanwhile. Returns which.
+   */
+  async cleanFinished(): Promise<string[]> {
+    if (this.#cleaning || this.#store.getSettings().cleanUpFinished !== true) return []
+    this.#cleaning = true
+    const cleaned: string[] = []
+    try {
+      const { tasks } = await this.finished(undefined, { sizes: false })
+      for (const { workspaceId } of tasks.filter((task) => this.#goesByItself(task))) {
+        if (this.#store.getSettings().cleanUpFinished !== true) break
+        // Gone, or a program holds its folder: it stays as it is until the next time.
+        const left = await this.#workspaces.leftIn(workspaceId).catch(() => null)
+        if (!left?.read || left.commits > 0 || left.files > 0 || left.onlyHere.length > 0) continue
+        if (await this.#terminalRuns(workspaceId)) continue
+        if (await this.#workspaces.archive(workspaceId).catch(() => null)) cleaned.push(workspaceId)
+      }
+    } finally {
+      this.#cleaning = false
+    }
+    return cleaned
+  }
+
+  #goesByItself({ finished, usedAt }: FinishedTask): boolean {
+    return finished && Date.now() - usedAt >= this.#finishedMs
+  }
+
+  /** When the folder of a task was made: later than its last turn when the user restored it, so that it stays then. */
+  #madeAt({ path }: Workspace): number {
+    return Math.round(statSync(join(path, '.git'), { throwIfNoEntry: false })?.mtimeMs ?? 0)
+  }
+
   async #task(workspace: Workspace, chats: Chat[]): Promise<TaskStorage> {
     const folders = this.#foldersOf(workspace)
     const [bytes, built] = await Promise.all([
@@ -184,12 +281,15 @@ const isBusy = (workspace: Workspace, chats: Chat[]) =>
     ({ workspaceId, status }) => workspaceId === workspace.id && (status === 'running' || status === 'waiting'),
   )
 
+const lastUse = (workspace: Workspace, chats: Chat[]) =>
+  Math.max(
+    workspace.createdAt,
+    ...chats.filter(({ workspaceId }) => workspaceId === workspace.id).map(({ updatedAt }) => updatedAt),
+  )
+
 /** Nobody has written in it for so long, 30 days unless a test says otherwise. */
-const isUnused = (workspace: Workspace, chats: Chat[], after: number, now = Date.now()) => {
-  const own = chats.filter(({ workspaceId }) => workspaceId === workspace.id)
-  const last = Math.max(workspace.createdAt, ...own.map(({ updatedAt }) => updatedAt))
-  return now - last >= after
-}
+const isUnused = (workspace: Workspace, chats: Chat[], after: number, now = Date.now()) =>
+  now - lastUse(workspace, chats) >= after
 
 const isInside = (parent: string, path: string) => resolve(path).startsWith(`${resolve(parent)}${sep}`)
 

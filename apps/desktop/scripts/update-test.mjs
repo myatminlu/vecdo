@@ -187,9 +187,19 @@ const server = createServer((request, response) => {
   const file = join(releaseFolder, name)
   if (!existsSync(file)) return response.writeHead(404).end()
   response.writeHead(200, { 'content-length': statSync(file).size })
-  createReadStream(file).pipe(response)
+  if (!options.full) return void createReadStream(file).pipe(response)
+  const send = async () => {
+    for await (const chunk of createReadStream(file, { highWaterMark: BYTES_PER_SECOND / 10 })) {
+      if (!response.write(chunk)) await new Promise((resolve) => response.once('drain', resolve))
+      await sleep(100)
+    }
+    response.end()
+  }
+  send().catch(() => response.destroy())
 })
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+/** How fast the server of the test gives the whole app, so that the download takes long enough to be seen. */
+const BYTES_PER_SECOND = 40_000_000
 const feed = `http://127.0.0.1:${server.address().port}/RELEASES-darwin-${arch}.json`
 const before = engineOfUser()
 let app = null
@@ -271,6 +281,19 @@ try {
       engine.close()
       console.log('  A task works: it waits for the answer to its question.')
     }
+    if (options.full) {
+      // Settings says how much of the whole app is there, and it grows.
+      await until('the sidebar', () => window.says('Settings'), 60)
+      await window.click('Settings')
+      const bar = () => window.run("document.querySelector('progress')?.value ?? null")
+      const first = await until('the bar of the download in Settings › General', bar, 60)
+      const words = await window.run(
+        "[...document.querySelectorAll('span')].map((span) => span.textContent).find((text) => /^Downloading Vecdo/.test(text ?? ''))",
+      )
+      await window.shot('0-settings-downloading.png')
+      const later = await until('the download to go on', async () => ((await bar()) > first ? bar() : null), 30)
+      console.log(`  It says: ${words} (${Math.round(first * 100)}%, then ${Math.round(later * 100)}%)`)
+    }
     await until(`"Vecdo ${AFTER} is ready" in the sidebar`, () => window.says(`Vecdo ${AFTER} is ready`), 180)
     const update = options.full ? `Vecdo-${AFTER}-${arch}-mac.zip` : `Vecdo-${BEFORE}-to-${AFTER}-${arch}.delta`
     if (!served.includes(update)) throw new Error(`It downloaded ${served.join(', ')}, not ${update}`)
@@ -280,7 +303,7 @@ try {
 
     if (!options.busy) {
       step('Settings › General › Updates says so too, and its Restart restarts')
-      await window.click('Settings')
+      if (!options.full) await window.click('Settings')
       await until('the row of the new version', () => window.says(`You use ${BEFORE}.`), 15)
       await window.run(
         "[...document.querySelectorAll('span')].find((span) => span.textContent === 'Updates')?.scrollIntoView()",
