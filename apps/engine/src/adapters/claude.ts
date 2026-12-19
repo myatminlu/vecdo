@@ -428,6 +428,10 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   /** What would start programs later in the user's own Claude Code, in the folder of its first login (`CLAUDE_SETTINGS`). */
+  projectSettings(): string[] {
+    return ['.claude/', 'CLAUDE.md', 'CLAUDE.local.md', '.mcp.json']
+  }
+
   userSettings(): string[] {
     return claudeSettings({ home: null })
   }

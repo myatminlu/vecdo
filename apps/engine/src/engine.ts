@@ -30,8 +30,10 @@ import {
   hostGuard,
   keepClosed,
   keepData,
+  keepKnown,
   keepLogins,
   keepPrivate,
+  keepUnmade,
   keepUnreadable,
 } from './guard.ts'
 import { Hub } from './hub.ts'
@@ -173,6 +175,9 @@ export async function startEngine(
   // Nor makes or changes what the user's own CLIs would run later, like their settings with hooks, in a turn of any
   // account (H2).
   keepClosed(...Object.values(adapters).flatMap((adapter) => adapter.userSettings?.() ?? []))
+  // Nor, outside its own folders, what a CLI would follow or run later in a folder of the user, like the instructions of
+  // a project (L1).
+  keepUnmade(...Object.values(adapters).flatMap((adapter) => adapter.projectSettings?.() ?? []))
   // Nor the secrets that a CLI keeps for the user in a file, like the plugin secrets of Antigravity on Windows.
   const userSecrets = Object.values(adapters).flatMap((adapter) => adapter.userSecrets?.() ?? [])
   keepUnreadable(...userSecrets)
@@ -207,6 +212,13 @@ export async function startEngine(
   }
   sealPrivate([accountsDir])
   const store = new Store(join(dataDir, 'data.db'))
+  // Nor anything new in the user's own folders of the projects, where no task works (L1).
+  keepKnown(() =>
+    store
+      .listProjects()
+      .filter((project) => !project.computer)
+      .flatMap((project) => [project.path, ...project.repositories]),
+  )
   // A file that sets up a shell counts as changed by a turn when it changed while one ran, also before the engine started
   // again (S6-2).
   setupFiles.changedByTurn = byTurns(() => store.turnTimes())

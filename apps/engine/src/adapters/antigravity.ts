@@ -343,6 +343,10 @@ export class AntigravityAdapter implements AgentAdapter {
    * What would start programs or give instructions later in the user's own Antigravity (`ANTIGRAVITY_SETTINGS`). A turn
    * of Vecdo has a folder of its own (`rootDir`), so Antigravity writes none of them in a turn.
    */
+  projectSettings(): string[] {
+    return ['.gemini/', 'GEMINI.md']
+  }
+
   userSettings(): string[] {
     return ANTIGRAVITY_SETTINGS.map((name) => join(this.#home(), name))
   }

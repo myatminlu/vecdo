@@ -166,6 +166,13 @@ export interface AgentAdapter {
    */
   userSettings?(): string[]
   /**
+   * The names of what the CLI follows or runs where it finds them, in a project and in the folders above it, like its
+   * instructions and the folder of a project's settings: a folder ends with `/`. Outside the open folders nothing in the
+   * guard may make one (`keepUnmade` of guard.ts), so that no agent leaves one for the user's own CLI or the next agent
+   * in a folder of the user (L1).
+   */
+  projectSettings?(): string[]
+  /**
    * Folders of the CLI in Vecdo's data folder that nothing in the guard may read but the turns of the CLI that each one is
    * for, which open their own folder in them, like the folders of Antigravity for each workspace: agy keeps its
    * conversations there, and in the guard, which closes the keychain, also its login. The engine names them when it
