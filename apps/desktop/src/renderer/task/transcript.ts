@@ -22,6 +22,7 @@ import {
   type TextChip,
   type ToolKind,
   TurnReviews,
+  type Woke,
   WorkClock,
 } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
@@ -95,6 +96,8 @@ export type Block =
       byDecider?: boolean
       /** Written by Vecdo, to go on after a limit or a shutdown while the user was away. */
       byVecdo?: boolean
+      /** Vecdo woke the chat with it, about the tasks it split off: those it tells of. The user wrote none of it. */
+      woke?: Woke
       /** Vecdo sent it, as an agent planned in this chat: the title of the follow-up. */
       followUp?: string
       /** The words of an automation of the user, which Vecdo sent at one of its times. */
@@ -301,6 +304,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...{ type: 'user', key, id: turnId, text: event.text, about: event.about ?? null, at },
           ...(event.byDecider ? { byDecider: true } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
+          ...(event.woke ? { woke: event.woke } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
           ...(event.followUp ? { followUp: event.followUp.title } : {}),
           ...(event.news?.length ? { news: event.news } : {}),

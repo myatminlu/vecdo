@@ -47,8 +47,11 @@ import {
   shownSoFar,
   type TurnEvent,
   triggerWords,
+  WAKES_AN_HOUR,
   type Workspace,
   waitingFor,
+  wokeLine,
+  wokeTasks,
 } from '@vecdo/protocol'
 import { readAnswer } from './answer.ts'
 import { Reading } from './reading.ts'
@@ -442,7 +445,7 @@ ${change}`
 
 /** What goes on while the user is away, one line each. */
 export function describeNonstop(
-  { goOnAtReset, goOnAfterRestart, keepAwake }: Settings,
+  { goOnAtReset, goOnAfterRestart, keepAwake, wakeLeads }: Settings,
   service: { supported: boolean; on: boolean },
 ): string[] {
   return [
@@ -452,6 +455,9 @@ export function describeNonstop(
     goOnAfterRestart
       ? 'A task that a shutdown cut off goes on when Vecdo runs again.'
       : 'A task that a shutdown cut off waits for you: vecdo continue',
+    (wakeLeads ?? true)
+      ? `A chat is woken when a task it split off finishes, asks or fails, with the same login, at most ${WAKES_AN_HOUR} times an hour.`
+      : 'A chat is not told about the tasks it split off.',
     keepAwake
       ? 'The computer stays awake while agents work or wait for a limit, unless its lid is closed.'
       : 'The computer may go to sleep while agents work.',
@@ -462,7 +468,7 @@ export function describeNonstop(
             : 'Vecdo starts when you open it or use vecdo. To start it with the computer: vecdo nonstop login on',
         ]
       : []),
-    dim('Change it: vecdo nonstop reset, restart, awake or login, with on or off'),
+    dim('Change it: vecdo nonstop reset, restart, tell, awake or login, with on or off'),
   ]
 }
 
@@ -596,6 +602,13 @@ export class Transcript {
       case 'turn.started':
         this.#cost = 0
         this.#skills.clear()
+        // Vecdo woke the chat about its tasks: its own quiet lines, never a message of the user.
+        if (event.woke) {
+          this.#line(
+            `\n${dim(`${wokeLine(event.woke)}\n${wokeTasks(event.woke)}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
+          )
+          break
+        }
         this.#line(
           `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
         )

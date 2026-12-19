@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "672d098c-40b6-45e1-b44b-fa5b5cd76d0b",
+  "id": "53800b3a-5438-441d-898d-8ca55ac0c8b6",
   "prevIds": [
     "cf4eca8d-f9ae-419a-b36b-cf475a328074"
   ],
@@ -75,10 +75,6 @@
       "entityType": "tables"
     },
     {
-      "name": "pause_request",
-      "entityType": "tables"
-    },
-    {
       "name": "preference",
       "entityType": "tables"
     },
@@ -96,6 +92,10 @@
     },
     {
       "name": "usage",
+      "entityType": "tables"
+    },
+    {
+      "name": "wake",
       "entityType": "tables"
     },
     {
@@ -1753,46 +1753,6 @@
       "entityType": "columns"
     },
     {
-      "table": "pause_request",
-      "name": "id",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "pause_request",
-      "name": "kind",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "pause_request",
-      "name": "at",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "pause_request",
-      "name": "result",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
       "table": "preference",
       "name": "id",
       "type": "text",
@@ -2263,6 +2223,106 @@
       "entityType": "columns"
     },
     {
+      "table": "wake",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "wake",
+      "name": "chat_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "wake",
+      "name": "kind",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "wake",
+      "name": "about",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "wake",
+      "name": "status",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "wake",
+      "name": "reason",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "wake",
+      "name": "due_at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "wake",
+      "name": "turn_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "wake",
+      "name": "created_at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "wake",
+      "name": "ended_at",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "workspace",
       "name": "id",
       "type": "text",
@@ -2699,6 +2759,38 @@
     {
       "table": "usage",
       "name": "usage_turn",
+      "columns": [
+        {
+          "value": "turn_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "wake",
+      "name": "wake_chat",
+      "columns": [
+        {
+          "value": "chat_id",
+          "isExpression": false
+        },
+        {
+          "value": "status",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "wake",
+      "name": "wake_turn",
       "columns": [
         {
           "value": "turn_id",
@@ -3160,6 +3252,21 @@
       "entityType": "fks"
     },
     {
+      "table": "wake",
+      "name": "fk_wake_chat_id_chat_id_fk",
+      "columns": [
+        "chat_id"
+      ],
+      "tableTo": "chat",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "workspace",
       "name": "fk_workspace_project_id_project_id_fk",
       "columns": [
@@ -3312,15 +3419,6 @@
       "entityType": "pks"
     },
     {
-      "table": "pause_request",
-      "name": "pause_request_pk",
-      "columns": [
-        "id"
-      ],
-      "nameExplicit": false,
-      "entityType": "pks"
-    },
-    {
       "table": "preference",
       "name": "preference_pk",
       "columns": [
@@ -3350,6 +3448,15 @@
     {
       "table": "turn",
       "name": "turn_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "wake",
+      "name": "wake_pk",
       "columns": [
         "id"
       ],

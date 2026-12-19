@@ -17,6 +17,7 @@ import {
   type Project,
   type Turn,
   type Workspace,
+  wokeLine,
 } from '@vecdo/protocol'
 import { isElsewhere } from './as-agent.ts'
 import type { Attachments } from './attachments.ts'
@@ -40,6 +41,7 @@ import {
   trashLines,
   trashRefusal,
 } from './trash.ts'
+import type { Wakes } from './wakes.ts'
 import { jobbed } from './windows-helper.ts'
 import { slug, type Workspaces } from './workspaces.ts'
 
@@ -409,6 +411,7 @@ export class TaskTools {
   readonly #dataDir: string
   readonly #followUps: FollowUps
   readonly #preferences: Preferences
+  readonly #wakes: Pick<Wakes, 'tells'>
   readonly #trashCan: Trash
 
   constructor(parts: {
@@ -421,6 +424,7 @@ export class TaskTools {
     dataDir: string
     trash?: Trash | undefined
     followUps: FollowUps
+    wakes: Pick<Wakes, 'tells'>
     preferences: Preferences
   }) {
     this.#store = parts.store
@@ -432,6 +436,7 @@ export class TaskTools {
     this.#dataDir = parts.dataDir
     this.#followUps = parts.followUps
     this.#preferences = parts.preferences
+    this.#wakes = parts.wakes
     this.#trashCan = parts.trash ?? hostTrash()
   }
 
@@ -516,11 +521,13 @@ export class TaskTools {
     if (tasks.length === 0) return `${project.name} has no tasks yet.`
     const lines = tasks.map(({ workspace, chat }) => {
       const turn = chat.lastTurn
+      const woke = turn && this.#store.wokeOf(turn.id)
       const who = turn ? `, ${this.#accountName(turn.accountId)} ${turn.model}` : ''
       const own = chat.id === caller.turn.chatId ? ' (this task)' : ''
       const parts = [
         `- ${workspace.name}${own} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
-        turn && `  Asked: ${short(turn.text)}`,
+        // What Vecdo wrote to wake a chat is not what was asked there.
+        turn && (woke ? `  ${wokeLine(woke)}` : `  Asked: ${short(turn.text)}`),
         turn?.result && `  Result: ${short(turn.result)}`,
         chat.waitingFor && `  Waits for the user: ${short(chat.waitingFor.title)}`,
       ]
@@ -571,7 +578,7 @@ export class TaskTools {
       `Start a new task with ${plan.account.label} · ${plan.modelName}${plan.effort ? ` · ${plan.effort}` : ''}`,
       `"${plan.name}" in ${plan.project.name}${where}:\n\n${text}`,
     )
-    return this.#begin(plan, text)
+    return `${await this.#begin(plan, text)} ${this.#tells(caller)}`
   }
 
   /** Several tasks at once, asked once for all of them, which then work beside each other. */
@@ -609,7 +616,7 @@ export class TaskTools {
     )
     const started: string[] = []
     for (const [n, plan] of plans.entries()) started.push(await this.#begin(plan, texts[n] ?? ''))
-    return started.join('\n')
+    return `${started.join('\n')}\n\n${this.#tells(caller)}`
   }
 
   /** What a new task would be, before the user is asked: its project, account, model, effort and name. */
@@ -652,13 +659,19 @@ export class TaskTools {
     return { project, account, model, effort, name, create: create.data, modelName: known?.name ?? model }
   }
 
+  /** Whether this chat hears when a task that it started finishes, asks or fails, as it is now. */
+  #tells(caller: Caller): string {
+    const own = this.#store.findTurn(caller.turn.id) ?? caller.turn
+    return this.#wakes.tells(own.chatId, own.accountId)
+  }
+
   /** Makes a task that the user has allowed, and starts its agent. */
   async #begin(plan: Plan, text: string): Promise<string> {
     const { account, model, effort, name, create, modelName } = plan
     const workspace = await this.#workspaces.create(create)
     const chat = this.#store.createChat({ id: randomUUID(), workspaceId: workspace.id, title: name })
     this.#runner.start({ id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text }, 'task')
-    return `Started the task "${name}" (id ${chat.id}) on the branch ${workspace.branch}, with ${account.label} and ${modelName}. It works on its own beside this one; read_task shows how it goes.`
+    return `Started the task "${name}" (id ${chat.id}) on the branch ${workspace.branch}, with ${account.label} and ${modelName}. It works on its own beside this one.`
   }
 
   async #message(caller: Caller, { workspace, chat }: Task, said: string, artifacts: string[] = []): Promise<string> {

@@ -101,6 +101,7 @@ import {
   withoutFolder,
   workedFor,
 } from './transcript.ts'
+import { WakeLine } from './WakeLine.tsx'
 
 /** The name of an account, also of one that was removed. */
 export type NameOf = (accountId: string) => { name: string; account: Account | null }
@@ -234,6 +235,18 @@ export function Conversation({
             case 'answers':
               return <AnswersCard key={block.key} answers={block.answers} />
             case 'user': {
+              // Vecdo woke the chat about its tasks: its own quiet line, never a message of the user.
+              if (block.woke)
+                return (
+                  <WakeLine
+                    key={block.key}
+                    woke={block.woke}
+                    at={block.at}
+                    open={opened.has(block.key)}
+                    onToggle={() => toggle(block.key)}
+                    onOpenTask={onOpenTask}
+                  />
+                )
               const run = block.byDecider && decider ? runOfMessage(decider.runs, decider.chatId, block.text) : null
               return (
                 <div key={block.key}>

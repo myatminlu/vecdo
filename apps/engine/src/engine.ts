@@ -60,6 +60,7 @@ import { Store } from './store.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
 import type { Trash } from './trash.ts'
+import { type WakeDelays, Wakes } from './wakes.ts'
 import { sealClosed, sealPrivate } from './windows-helper.ts'
 
 import { Workspaces } from './workspaces.ts'
@@ -135,6 +136,12 @@ interface Options {
   ownFolders?: string[]
   /** How Vecdo moves files to the Trash for the agents of This computer: the user's own Trash, but in tests. */
   trash?: Trash
+  /**
+   * How long a chat is told later about the tasks it started, how long its hour lasts, and its clock, which are others
+   * in tests. `held`: whether nothing may start by itself in a chat now for another reason than a pause of the user,
+   * which always holds it.
+   */
+  wakes?: Partial<WakeDelays> & { now?: () => number; held?: (chatId: string) => boolean }
 }
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
@@ -314,9 +321,27 @@ export async function startEngine(
   const preferences = new Preferences(store)
   const ideas = new Ideas({ store, attachments, describe: (path) => runner.describeFolder(path) })
   const followUps = new FollowUps({ store, workspaces, runner, ...options.automations })
+  // Work goes on while the user is away, with the same login: after a limit has reset and after a shutdown.
+  const goingOn = new GoingOn({
+    store,
+    awake: options.awake ?? systemAwake(() => store.getSettings().keepAwake),
+    check: (id) => runner.check(id),
+    start: (params) => runner.start(params, 'vecdo'),
+    retryMs: options.goOnRetryMs,
+  })
+  // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.
+  // Nothing wakes a chat that the user paused, nor any chat after "Pause all": what waits stays in the queue, and is
+  // looked at again where everything is released.
+  const wakes = new Wakes({
+    store,
+    start: (params, woke) => void runner.start(params, 'vecdo', '', [], woke),
+    goesOn: (chatId) => goingOn.goesOn(chatId),
+    held: (chatId) => store.held(chatId) || options.wakes?.held?.(chatId) === true,
+    ...{ delays: options.wakes, now: options.wakes?.now },
+  })
   hub.useTasks(
     new TaskTools({
-      ...{ store, workspaces, runner, decisions, context, attachments, dataDir, followUps, preferences },
+      ...{ store, workspaces, runner, decisions, context, attachments, dataDir, followUps, preferences, wakes },
       trash: options.trash,
     }),
   )
@@ -555,25 +580,22 @@ export async function startEngine(
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid, code: codeOf() }
 
-  // Work goes on while the user is away, with the same login: after a limit has reset and after a shutdown.
-  const goingOn = new GoingOn({
-    store,
-    awake: options.awake ?? systemAwake(() => store.getSettings().keepAwake),
-    check: (id) => runner.check(id),
-    start: (params) => runner.start(params, 'vecdo'),
-    retryMs: options.goOnRetryMs,
-  })
+  // Going on hears of an event first, so that the wake queue knows whether Vecdo goes on with a task by itself.
   store.onEvent((event) => goingOn.heard(event))
+  store.onEvent((event) => wakes.heard(event))
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
   })
   goingOn.begin()
-  // After "Resume all": what waited for a limit or was cut off goes on, and what is due starts.
+  // After "Resume all": what waited for a limit or was cut off goes on, what is due starts, and the chats that have
+  // news of their tasks are told. The wake queue after going on, which may have gone on with what a shutdown cut off.
   pauses.onReleased(() => {
     goingOn.begin()
+    wakes.begin()
     void automations.tick()
     void followUps.tick()
   })
+  wakes.begin()
   // Tasks that start by themselves at the times the user set. After going on, which may need the same folders.
   automations.begin()
   followUps.begin()
@@ -669,6 +691,7 @@ export async function startEngine(
       const shells = terminals.closeAll()
       automations.close()
       followUps.close()
+      wakes.close()
       await decider.close()
       await runner.close()
       await Promise.allSettled(installing.values())
