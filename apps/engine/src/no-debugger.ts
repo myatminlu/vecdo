@@ -41,7 +41,8 @@ export function startWithoutDebugger(): void {
     delete process.env[TRIED]
     return
   }
-  if (process.env[TRIED] || typeof process.execve !== 'function') return
+  // Windows has `process.execve` too, but it only throws there.
+  if (process.env[TRIED] || process.platform === 'win32' || typeof process.execve !== 'function') return
   const [program = '', ...rest] = process.argv.slice(1)
   try {
     process.execve(process.execPath, [process.execPath, NO_DEBUGGER, ...process.execArgv, program, ...rest], {
