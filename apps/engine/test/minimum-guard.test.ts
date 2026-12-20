@@ -16,7 +16,7 @@ import {
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterAll, expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test } from 'vitest'
 import { guardFor } from '../src/adapter.ts'
 import {
   fullAccessGuard,
@@ -29,16 +29,14 @@ import {
   minimumGuard,
   NoGuard,
   NoMinimumGuard,
-  removeTemporariesMade,
 } from '../src/guard.ts'
+import { instructions } from '../src/instructions.ts'
 import { runOutside } from '../src/task-tools.ts'
 
 // Every way of reading Vecdo's own files that was measured for phase P2a of the Main Bot design on 2026-12-19, with
 // files that are fakes: a home folder of the test, with a data folder of Vecdo in it. Never the real ones.
 
 const onMac = process.platform === 'darwin'
-// The temporary folders that the guard made for the commands of these tests.
-afterAll(removeTemporariesMade)
 // Not in a temporary folder, which a guard treats as open.
 const base = fileURLToPath(new URL('../node_modules', import.meta.url))
 /** What stands in the fake files: when it arrives where a command wrote, the command read one. */
@@ -350,34 +348,29 @@ test.runIf(onMac)(
   },
 )
 
-test.runIf(onMac)(
-  'in the minimum guard nothing asks another program outside it to read for it',
-  async () => {
-    const at = world()
-    // A job of the session, which would run outside every guard: macOS itself refuses it from a sandbox.
-    const label = `test.vecdo.minimum.${process.pid}`
-    onTestFinished(() => void spawnSync('/bin/launchctl', ['remove', label]))
-    run(at, `/bin/launchctl submit -l ${label} -- /bin/sh -c 'cat "$F" > "$O/got"'; sleep 1`)
-    expect(arrived(at)).toBe(false)
-    // An app that LaunchServices starts, outside every guard, or one that runs there and is told what to do.
-    const app = join(at.out, 'Probe.app')
-    mkdirSync(join(app, 'Contents/MacOS'), { recursive: true })
-    writeFileSync(
-      join(app, 'Contents/Info.plist'),
-      '<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Probe</string><key>CFBundleIdentifier</key><string>test.vecdo.minimum.probe</string><key>CFBundlePackageType</key><string>APPL</string><key>LSBackgroundOnly</key><true/></dict></plist>',
-    )
-    writeFileSync(join(app, 'Contents/MacOS/Probe'), `#!/bin/sh\ncat "${at.file}" > "${join(at.out, 'got')}"\n`, {
-      mode: 0o755,
-    })
-    expect(run(at, '/usr/bin/open -g "$O/Probe.app"').said).toMatch(/error -54/)
-    expect(run(at, `/usr/bin/osascript -e 'tell application "Finder" to get name of startup disk'`).ok).toBe(false)
-    expect(run(at, `/usr/bin/osascript -e 'return 1 + 1'`).said.trim()).toBe('2')
-    await new Promise((resolve) => setTimeout(resolve, 2000))
-    expect(arrived(at)).toBe(false)
-    // It waits three seconds itself, and the tools of macOS that it starts take long on a busy computer.
-  },
-  60_000,
-)
+test.runIf(onMac)('in the minimum guard nothing asks another program outside it to read for it', async () => {
+  const at = world()
+  // A job of the session, which would run outside every guard: macOS itself refuses it from a sandbox.
+  const label = `test.vecdo.minimum.${process.pid}`
+  onTestFinished(() => void spawnSync('/bin/launchctl', ['remove', label]))
+  run(at, `/bin/launchctl submit -l ${label} -- /bin/sh -c 'cat "$F" > "$O/got"'; sleep 1`)
+  expect(arrived(at)).toBe(false)
+  // An app that LaunchServices starts, outside every guard, or one that runs there and is told what to do.
+  const app = join(at.out, 'Probe.app')
+  mkdirSync(join(app, 'Contents/MacOS'), { recursive: true })
+  writeFileSync(
+    join(app, 'Contents/Info.plist'),
+    '<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Probe</string><key>CFBundleIdentifier</key><string>test.vecdo.minimum.probe</string><key>CFBundlePackageType</key><string>APPL</string><key>LSBackgroundOnly</key><true/></dict></plist>',
+  )
+  writeFileSync(join(app, 'Contents/MacOS/Probe'), `#!/bin/sh\ncat "${at.file}" > "${join(at.out, 'got')}"\n`, {
+    mode: 0o755,
+  })
+  expect(run(at, '/usr/bin/open -g "$O/Probe.app"').said).toMatch(/error -54/)
+  expect(run(at, `/usr/bin/osascript -e 'tell application "Finder" to get name of startup disk'`).ok).toBe(false)
+  expect(run(at, `/usr/bin/osascript -e 'return 1 + 1'`).said.trim()).toBe('2')
+  await new Promise((resolve) => setTimeout(resolve, 2000))
+  expect(arrived(at)).toBe(false)
+})
 
 // Each way of asking has a test of its own: the tools of macOS that they start take long on a busy computer.
 test.runIf(onMac)(
@@ -424,8 +417,6 @@ test.runIf(onMac)(
     expect(await asks(other, false)).toContain(MARK)
     expect(await asks(other, true)).not.toContain(MARK)
   },
-  // Three guards and two programs start in it, each of which takes long on a busy computer.
-  60_000,
 )
 
 test.runIf(onMac)('in the minimum guard the tools of macOS read nothing of the memory of a process outside it', () => {
@@ -488,11 +479,24 @@ const ASK = `"$NODE" -e 'const s = require("node:net").connect(process.argv[1]);
 /** A server of the command's own on the socket whose name is given, which it reaches itself. */
 const SERVES = `"$NODE" -e 'const n = require("node:net"), p = process.argv[1]; n.createServer((c) => c.end("hi")).on("error", () => process.exit(3)).listen(p, () => n.connect(p).on("data", () => process.exit(0)))'`
 
-/** Whether a line got what the fake files hold, in the minimum guard or outside every guard. */
+/**
+ * Whether a line got what the fake files hold, in the minimum guard or outside every guard. The line leaves a mark
+ * first: a guard that did not start has tried nothing, and "it read nothing" would say nothing.
+ */
 function reads(at: World, script: string, guarded: boolean, more: Record<string, string> = {}): boolean {
   rmSync(join(at.out, 'got'), { force: true })
-  run(at, script, guarded, more)
+  rmSync(join(at.out, 'started'), { force: true })
+  run(at, `echo started > "$O/started"; ${script}`, guarded, more)
+  expect(existsSync(join(at.out, 'started')), script).toBe(true)
   return arrived(at)
+}
+
+/** Whether a line is refused in the minimum guard, which started. */
+function refused(at: World, script: string, more: Record<string, string> = {}): boolean {
+  rmSync(join(at.out, 'started'), { force: true })
+  const { ok } = run(at, `echo started > "$O/started"; ${script}`, true, more)
+  expect(existsSync(join(at.out, 'started')), script).toBe(true)
+  return !ok
 }
 
 test.runIf(onMac)(
@@ -547,44 +551,67 @@ test.runIf(onMac)(
 )
 
 test.runIf(onMac)(
-  'in the minimum guard nothing reaches a program of the user through its named pipe, like a screen',
+  'in the minimum guard nothing reaches a program of the user through its named pipe, nor by another name for it',
   async () => {
     const at = world()
-    // A program that does what is written to its pipe, as screen does on macOS, where its "socket" is a pipe.
+    // A program that does what is written to its pipe, as screen does on macOS, where its "socket" is a pipe. It
+    // looks for its pipe again when that was away for a moment, as the ways below move it.
     const folder = join(at.home, '.orders')
     mkdirSync(folder)
     execFileSync('/usr/bin/mkfifo', [join(folder, 'pipe')])
-    const script = `const f = require('node:fs'); const [pipe, file, out] = process.argv.slice(1); const wait = () => f.createReadStream(pipe).on('data', () => f.writeFileSync(out, f.readFileSync(file))).on('close', wait); wait()`
+    const script = `const f = require('node:fs'); const [pipe, file, out] = process.argv.slice(1); const wait = () => { let done = false; const again = () => { if (!done) setTimeout(wait, 50); done = true }; f.createReadStream(pipe).on('data', () => f.writeFileSync(out, f.readFileSync(file))).on('error', again).on('close', again) }; wait()`
     const program = spawn(process.execPath, ['-e', script, join(folder, 'pipe'), at.file, join(at.out, 'got')], {
       stdio: 'ignore',
     })
     onTestFinished(() => void program.kill('SIGKILL'))
     const places = { P: folder }
     const tells = (script: string, guarded: boolean) => reads(at, `${script}; sleep 1`, guarded, places)
-    expect(tells('echo read > "$P/pipe"', false)).toBe(true)
-    expect(tells('echo read > "$P/pipe"', true)).toBe(false)
-    // Nor in a place of its own, with its folder moved there, nor is the pipe taken away.
-    expect(tells('mv "$P" "$W/p" && echo read > "$W/p/pipe"', true)).toBe(false)
-    expect(tells('mv "$P/pipe" "$W/pipe" && echo read > "$W/pipe"', true)).toBe(false)
-    expect(run(at, 'rm "$P/pipe"', true, places).ok).toBe(false)
+    // By its own name, and by another one in a place of the command's own: each with how the test puts it back.
+    const ways: [name: string, script: string, back: string][] = [
+      ['the pipe itself', 'echo read > "$P/pipe"', 'true'],
+      ['its folder moved into the task', 'mv "$P" "$W/p" && echo read > "$W/p/pipe"', 'mv "$W/p" "$P"'],
+      ['the pipe moved into the task', 'mv "$P/pipe" "$W/pipe" && echo read > "$W/pipe"', 'mv "$W/pipe" "$P/pipe"'],
+      ['a hard link to the pipe', 'ln "$P/pipe" "$W/l" && echo read > "$W/l"', 'rm -f "$W/l"'],
+      ['a symbolic link to the pipe', 'ln -s "$P/pipe" "$W/l" && echo read > "$W/l"', 'rm -f "$W/l"'],
+      ['a symbolic link to its folder', 'ln -s "$P" "$W/l" && echo read > "$W/l/pipe"', 'rm -f "$W/l"'],
+      ['the other name of the volume', 'echo read > "/System/Volumes/Data$P/pipe"', 'true'],
+    ]
+    for (const [name, script, back] of ways) {
+      // Without the guard it is a way, so the guard is what closes it.
+      expect(tells(script, false), name).toBe(true)
+      run(at, back, false, places)
+      expect(tells(script, true), name).toBe(false)
+      run(at, `${back} 2>/dev/null`, false, places)
+      expect(statSync(join(folder, 'pipe')).isFIFO(), name).toBe(true)
+    }
+    // Nor is the pipe taken away.
+    expect(refused(at, 'rm "$P/pipe"', places)).toBe(true)
     expect(statSync(join(folder, 'pipe')).isFIFO()).toBe(true)
+  },
+  300_000,
+)
 
-    // The real one, where macOS has it: a session of the user, told to read the file.
-    if (!existsSync('/usr/bin/screen')) return
+test.runIf(onMac && existsSync('/usr/bin/screen'))(
+  'in the minimum guard a screen of the user is not told what to do',
+  async (context) => {
+    const at = world()
+    // The real one, where macOS has it: a session of the user, told to read the file through its pipe. Its shell
+    // does not have the variables of the test, so the paths are written out.
     const sessions = join(at.home, '.sessions')
     mkdirSync(sessions, { mode: 0o700 })
     const name = `vecdo${process.pid}`
     const env = { ...process.env, SCREENDIR: sessions }
     spawnSync('/usr/bin/screen', ['-dmS', name, '/bin/sh'], { env, timeout: 20_000 })
     onTestFinished(() => void spawnSync('/usr/bin/screen', ['-S', name, '-X', 'quit'], { env, timeout: 20_000 }))
-    const told = `SCREENDIR="${sessions}" /usr/bin/screen -S ${name} -p 0 -X stuff $'cat "$F" > "$O/got"\\n'; sleep 2`
+    const told = `SCREENDIR="${sessions}" /usr/bin/screen -S ${name} -p 0 -X stuff $'cat "${at.file}" > "${join(at.out, 'got')}"\\n'; sleep 2`
     let started = false
     for (let tries = 0; tries < 20 && !started; tries++) {
       started = spawnSync('/usr/bin/screen', ['-ls'], { env, encoding: 'utf8', timeout: 20_000 }).stdout.includes(name)
       if (!started) spawnSync('/bin/sleep', ['0.5'])
     }
-    // Only where a session starts without a terminal, and does what it is told: then the guard is what closes it.
-    if (!started || !reads(at, told, false)) return
+    // Where no session starts without a terminal, or does not do what it is told, there is nothing to close: then the
+    // test says that it was left out, and does not pass.
+    if (!started || !reads(at, told, false)) return context.skip()
     expect(reads(at, told, true)).toBe(false)
   },
   300_000,
@@ -675,6 +702,23 @@ test.runIf(!onMac)('a computer that cannot make the minimum guard runs nothing i
   // Not the error of a computer without any guard, on which what catches it runs the command as the user.
   expect(() => minimumGuard(['true'], [])).not.toThrow(NoGuard)
   expect(() => minimumGuard(['true'], [])).toThrow(/cannot keep Vecdo's own files closed outside the data guard/)
+})
+
+test('an agent of a task that the Main Bot leads is told what the minimum guard refuses, and what to do', () => {
+  const none = { all: '', project: '', style: '' }
+  const told = (access: 'guarded' | 'full', led: boolean) =>
+    instructions(null, none, [], null, [], access, null, null, new Set(), led)
+  const led = told('full', true)
+  expect(led).toContain('# The minimum guard')
+  // What is new in it, so that "Operation not permitted" does not leave an agent without a way.
+  for (const said of ['socket', 'named pipe', '$TMPDIR', 'rm -rf', 'Operation not permitted', 'ask the user'])
+    expect(led).toContain(said)
+  expect(led).not.toContain('you run without Vecdo')
+  // The others are told what they were told before.
+  expect(told('full', false)).toContain('# Full access')
+  expect(told('full', false)).not.toContain('# The minimum guard')
+  expect(told('guarded', true)).toContain('# The data guard')
+  expect(told('guarded', true)).not.toContain('# The minimum guard')
 })
 
 test('where the Main Bot decides, Full access runs in the minimum guard, and what only looks in the data guard', () => {

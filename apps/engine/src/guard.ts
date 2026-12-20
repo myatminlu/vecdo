@@ -1278,7 +1278,8 @@ function socketsKept(own: string[], engines: string[]): string {
 /**
  * macOS, in the minimum guard, where every folder is open: a program of the user is reached in two more ways there
  * (measured on 2026-12-20). Through a named pipe, like the one on which `screen` takes its commands, which is no
- * socket: so a command writes to a pipe, and takes one away, only in its own places. And by moving the folder of such a
+ * socket: so a command writes to a pipe, and takes one away, only in its own places; a hard link to one elsewhere is not
+ * made either, for which the system asks the same as for writing to it (measured). And by moving the folder of such a
  * program into a place of its own, where its socket or pipe is then the command's: so no folder is moved or removed but
  * in the open places, the folders of the task, the caches and the temporary folders, where `socketsKept` keeps those of
  * apps. The system cannot tell moving a folder from removing it. Files are made, moved and removed everywhere, as
