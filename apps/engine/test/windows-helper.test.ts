@@ -233,7 +233,7 @@ async function closedAndOpen() {
 test.runIf(guarded)(
   'in the guard of Windows the engine keeps no file for an agent that is closed to agents, also behind a link',
   async () => {
-    const { dataDir, key, other, work, hasLink, guard } = await closedAndOpen()
+    const { data, dataDir, key, other, work, hasLink, guard } = await closedAndOpen()
     // What the guard gives a program that opens what is closed: EPERM, by which the copy says "closed" and not "failed".
     const opening = (name: string, path: string) =>
       `try { fs.closeSync(fs.openSync(${JSON.stringify(path)}, 'r')); console.log('${name} opened') } catch (error) { console.log('${name} ' + error.code) }`
@@ -253,14 +253,22 @@ test.runIf(guarded)(
     const attachments = new Attachments(kept, guard)
     const closed = (name: string) =>
       `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account`
-    const refused: [name: string, path: string][] = [
-      ['engine.json', key],
-      ['auth.json', join(other, 'auth.json')],
-      ['auth.json', join(work, 'others', 'other', 'auth.json')],
-      ...(hasLink ? [['notes.json', join(work, 'notes.json')] as [string, string]] : []),
+    // The key of the engine is known by its path, also behind a link, before the guard is asked (see `isSecretFile`).
+    const known = (name: string) =>
+      `Vecdo does not show ${name}: it holds passwords, keys or logins, which agents never read and the chat never keeps`
+    const refused: [said: string, path: string][] = [
+      [known('engine.json'), key],
+      [closed('auth.json'), join(other, 'auth.json')],
+      [closed('auth.json'), join(work, 'others', 'other', 'auth.json')],
+      ...(hasLink ? [[known('notes.json'), join(work, 'notes.json')] as [string, string]] : []),
     ]
     const ended: string[] = []
+    const copied: string[] = []
+    const into = join(data, 'into')
+    mkdirSync(into)
     for (const [, path] of refused) {
+      // And the guard refuses each of them to the copy itself, also what no path would say.
+      copied.push(await copyAsAgent(guard, 'file', path, join(into, basename(path)), into))
       ended.push(
         await attachments.keepFile(path).then(
           () => 'kept',
@@ -279,9 +287,11 @@ test.runIf(guarded)(
       'own opened',
       'gone ENOENT',
     ])
-    expect(ended).toEqual(refused.map(([name]) => closed(name)))
+    expect(ended).toEqual(refused.map(([said]) => said))
+    expect(copied).toEqual(refused.map(() => 'closed'))
     // Nothing of them is left where agents read the kept files.
     expect(readdirSync(kept)).toEqual([])
+    expect(readdirSync(into)).toEqual([])
     // A file of the task is kept as before, and one that is not there says so.
     const shot = await attachments.keepFile(join(work, 'shot.txt'))
     expect(readFileSync(shot.path, 'utf8')).toBe('the result')

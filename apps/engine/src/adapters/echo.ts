@@ -131,11 +131,14 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
             text = `You said: ${await ask({ title, detail: null, options: choices, multiple: false })}`
           } else if (verb === 'run') {
             // "run <command> — <what it does>", like the words of a real agent about its command. Like a CLI, it says
-            // that the command starts, asks, and says how it ended.
-            const [command = '', about = null] = rest.split(' — ')
+            // that the command starts, asks, and says how it ended. With "— in: <folder>" at the end it also says where
+            // the command runs, like the CLIs that do.
+            const [command = '', ...notes] = rest.split(' — ')
+            const folder = notes.find((note) => note.startsWith('in: '))?.slice(4)
+            const about = notes.find((note) => !note.startsWith('in: ')) ?? null
             const id = randomUUID()
             yield { type: 'tool.started' as const, id, kind: 'command' as const, title: command }
-            const permission = await permit(command, undefined, about, 'sh', id)
+            const permission = await permit(command, folder, about, 'sh', id)
             yield { type: 'tool.finished' as const, id, ok: permission.allowed }
             text = permission.allowed ? `I would run it now: ${command}` : permission.message
           } else if (verb === 'tool' || verb === 'tools') {
