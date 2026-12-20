@@ -779,8 +779,8 @@ export async function startEngine(
     })
   }
   const terminals = new Terminals(store, options.terminals)
-  // The shells of a task end before its folders go, and so do its containers that see them. A deleted task takes its notes and the files of its chats along,
-  // once its folders have gone.
+  // The shells of a task end before its folders go, and so do its containers that see them. A deleted task takes its
+  // notes and the files of its chats along, once its folders have gone.
   workspaces.useLeaving(
     async (workspace) => {
       await Promise.all([terminals.closeTask(workspace.id), docker?.leave(workspace.id)])

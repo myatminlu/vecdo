@@ -1342,7 +1342,7 @@ export class Runner {
         ...input,
         ...{ account, model: now.model, effort: low ? 'low' : null, key: null, session: null },
         // Like a reviewer: none of the task's servers, tools or permissions. It reads what the agent answered.
-        ...{ writable: [], readOnly: true, hub: null, direct: [], log: () => {} },
+        ...{ writable: [], readOnly: true, hub: null, direct: [], docker: null, log: () => {} },
         ...{ instructions: TITLE_INSTRUCTIONS, withoutConversation: '' },
         text: titleRequest(this.#asked(now), answer, this.#context.style()),
         attachments: [],
@@ -1809,7 +1809,7 @@ export class Runner {
     const tell: TurnInput = {
       ...this.#now(turn, input),
       ...{ account: teller, session, text: reviewLeft(left), attachments: [] },
-      ...{ readOnly: true, writable: [], unguarded: false, hub: null, direct: [] },
+      ...{ readOnly: true, writable: [], unguarded: false, hub: null, direct: [], docker: null },
       ask: async () => NO_QUESTIONS,
       useTool: async () => REPORT_ONLY,
       permit: onlyLooking(input.cwd, REPORT_ONLY.message, this.#store.getChat(turn.chatId).createdAt),
@@ -1894,8 +1894,8 @@ export class Runner {
       running,
       {
         ...input,
-        // A reviewer only looks, also in a project with Full access: the guard keeps the code closed.
-        ...{ account, model, effort: null, session: null, writable, readOnly: true, unguarded: false },
+        // A reviewer only looks, also in a project with Full access: the guard keeps the code closed, and Docker.
+        ...{ account, model, effort: null, session: null, writable, readOnly: true, unguarded: false, docker: null },
         ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
         text,
         attachments: [],
