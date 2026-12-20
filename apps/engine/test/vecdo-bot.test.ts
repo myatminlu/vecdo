@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
+import { Store } from '../src/store.ts'
 import { BOT_TOOLS, BOT_WRITES } from '../src/vecdo-bot-words.ts'
 import { isEnd, temporaryRepository, textOf } from './helpers.ts'
 import { HOUR, MINUTE, PATIENTLY, settled, setup, tool, works } from './vecdo-bot-setup.ts'
@@ -274,16 +274,13 @@ test('a task that stands still wakes it once', async () => {
 async function standing(sleptMs = 24 * HOUR) {
   const delays = { stuckMs: 6 * MINUTE, heartbeatMs: 24 * HOUR, sleptMs }
   const world = await setup({ delays })
-  const { plan, tell, project, has, eventsOf, data, clock, wakesOf } = world
-  // What the engine has stored, with a look of its own each time, so that it is what is there now.
-  const read = (query: string) => {
-    const database = new DatabaseSync(join(data, 'data.db'), { readOnly: true })
-    try {
-      return database.prepare(query).all()
-    } finally {
-      database.close()
-    }
-  }
+  const { plan, tell, project, has, eventsOf, clock, wakesOf } = world
+  // The store of the engine itself, which the bot asks at every look. Its file is locked for everything else, and on
+  // Windows that also goes for a second connection of this process.
+  const asks = vi.spyOn(Store.prototype, 'getBot')
+  await vi.waitFor(() => expect(asks).toHaveBeenCalled(), PATIENTLY)
+  const store = asks.mock.contexts[0] as Store
+  asks.mockRestore()
   const gates: (() => void)[] = []
   plan.tasks.set('Wait', async function* (_, stopped) {
     for (let step = 0; ; step++) {
@@ -309,12 +306,10 @@ async function standing(sleptMs = 24 * HOUR) {
     pass: async (ms: number) => {
       clock.ahead += ms
       const now = Date.now()
-      const seen = () => Number(read("select value ->> 'seenAt' as at from setting where key = 'vecdoBotState'")[0]?.at)
-      await vi.waitFor(() => expect(seen()).toBeGreaterThanOrEqual(now), PATIENTLY)
+      await vi.waitFor(() => expect(store.getBot().seenAt).toBeGreaterThanOrEqual(now), PATIENTLY)
     },
     /** The rows of its queue about a standstill. */
-    rows: () =>
-      read("select status from wake where kind = 'task.stuck' order by created_at, id").map(({ status }) => status),
+    rows: () => store.listWakes().flatMap(({ kind, status }) => (kind === 'task.stuck' ? [status] : [])),
     kinds: () => wakesOf().map(({ tasks }) => tasks.map(({ kind }) => kind)),
   }
 }
@@ -324,8 +319,8 @@ test('a standstill that ended before the bot was told does not stand for the nex
   // It cannot be told at once, because it answers the user. The same goes for a login at its limit or a spent brake.
   let release = () => {}
   const released = new Promise<void>((resolve) => (release = resolve))
-  const told = tell('Busy', async function* () {
-    await released
+  const told = tell('Busy', async function* (_, stopped) {
+    await Promise.race([released, stopped])
     yield { type: 'turn.finished' }
   })
   await vi.waitFor(async () => {
