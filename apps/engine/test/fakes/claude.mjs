@@ -375,6 +375,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (request === 'disallowed') {
     text(option('--disallowedTools') ?? 'none')
     end('ok')
+  } else if (request === 'own') {
+    // What of its own it has: its tools, what it reads from the folder it runs in, its words and its skills.
+    const own = ['--tools', '--setting-sources', '--system-prompt', '--append-system-prompt', '--add-dir']
+    text(JSON.stringify(Object.fromEntries(own.map((name) => [name, option(name) ?? null]))))
+    end('ok')
   } else if (request === 'instructions') {
     text(option('--append-system-prompt') ?? 'none')
     end('ok')

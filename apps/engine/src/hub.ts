@@ -115,6 +115,12 @@ export function opensPageHere(tool: string, args: Record<string, unknown>): bool
   return addresses.length > 0 && addresses.every((address) => /^https?:\/\//i.test(address) && isLocalPage(address))
 }
 
+/** The tools of Vecdo Bot (vecdo-bot-tools.ts), for its chat and for no other. */
+interface BotHub {
+  is(chatId: string): boolean
+  tools: { tools: Tool[]; call(caller: Caller, name: string, args: Record<string, unknown>): Promise<CallToolResult> }
+}
+
 interface Caller {
   turn: Turn
   projectId: string
@@ -142,6 +148,7 @@ export class Hub {
   #running: Running | null = null
   /** What adds skills, for `add_skill`. */
   #skills: SkillInstaller | null = null
+  #bot: BotHub | null = null
   /** The names agents see, and what they stand for. */
   #names = new Map<string, HubTool>()
   #namesOf = -1
@@ -200,6 +207,15 @@ export class Hub {
 
   useRunner(running: Running): void {
     this.#running = running
+  }
+
+  useBot(bot: BotHub): void {
+    this.#bot = bot
+  }
+
+  /** The turn of Vecdo Bot has only its own tools: none of other agents, of the browser or of MCP servers. */
+  #botOf(caller: Caller | null): BotHub['tools'] | null {
+    return caller && this.#bot?.is(caller.turn.chatId) ? this.#bot.tools : null
   }
 
   useSkills(installer: SkillInstaller): void {
@@ -277,7 +293,7 @@ export class Hub {
   #serverFor(caller: Caller | null): Server {
     const server = new Server({ name: HUB_NAME, version: '0.0.0' }, { capabilities: { tools: {} } })
     server.setRequestHandler('tools/list', async () => ({
-      tools: [...(caller?.runId ? [NOTHING] : []), ...(await this.#tools())],
+      tools: this.#botOf(caller)?.tools ?? [...(caller?.runId ? [NOTHING] : []), ...(await this.#tools())],
     }))
     server.setRequestHandler('tools/call', async ({ params }) =>
       this.#call(caller, params.name, params.arguments ?? {}).catch((error: unknown) =>
@@ -314,6 +330,9 @@ export class Hub {
 
   async #call(caller: Caller | null, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
     if (!caller) return failure('This turn has ended')
+    // First of all, so that a name that the bot was never shown reaches nothing either.
+    const bot = this.#botOf(caller)
+    if (bot) return bot.call(caller, name, args)
     if (name === 'search_history') return this.#searchHistory(caller, String(args.query ?? ''))
     if (name === 'sign_in') return this.#signIn(caller, String(args.server ?? '').trim())
     if (name === 'add_skill' && this.#skills) {
@@ -448,6 +467,9 @@ export class Hub {
         turn,
         `Add the skill ${name} for every project`,
         `${description}\n\nFrom ${path}, into ~/.agents/skills, where every agent of every account reads it.`,
+        null,
+        // What an agent of Vecdo Bot's tasks adds for every project is asked, also where the project has Full access.
+        { alsoFull: this.#store.ledByBot(turn.chatId) },
       )
       if (!permission.allowed) return failure(permission.message)
       // After the answer, which may take long: the copy is still the folder that was made, with no link in it.
