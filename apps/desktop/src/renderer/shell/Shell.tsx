@@ -34,6 +34,7 @@ import {
   escapeLeavesWhole,
   PANEL_START,
   type PanelState,
+  panelDotOf,
   shortcutTool,
   showTool,
   toggleTool,
@@ -61,7 +62,7 @@ import { ShortcutsPage } from '../settings/ShortcutsPage.tsx'
 import { SkillsPage } from '../settings/SkillsPage.tsx'
 import { StoragePage } from '../settings/StoragePage.tsx'
 import { UsagePage } from '../settings/UsagePage.tsx'
-import { EngineState, useEngineData } from '../state/engine-state.ts'
+import { EngineState, useBrowsed, useEngineData } from '../state/engine-state.ts'
 import { useLists, useStable } from '../state/same.ts'
 import { FollowUps } from '../task/follow-ups.ts'
 import { NewTab } from '../task/NewTab.tsx'
@@ -311,6 +312,8 @@ export function Shell({ client }: { client: EngineClient }) {
     hasTasks: task !== undefined && membersOf(task.workspace.id, realTasks, data.chats).length > 0,
   })
   useEffect(() => state.browsed.watch(watchedBrowser), [state, watchedBrowser])
+  /** An agent used the browser of the task on the screen while the user did not see it. */
+  const browsed = useBrowsed(state, task?.workspace.id ?? '')
   // Seamless handoff from optimistic StartingTaskView to real TaskView once workspace, chat, turn.start, and events are ready.
   useEffect(() => {
     const readyIds = new Set(
@@ -574,7 +577,11 @@ export function Shell({ client }: { client: EngineClient }) {
           // An archived task has no folder to look into.
           panel:
             task.workspace.archivedAt === null
-              ? { open: panel.open, onToggle: () => setPanel({ ...panel, open: !panel.open }) }
+              ? {
+                  open: panel.open,
+                  onToggle: () => setPanel({ ...panel, open: !panel.open }),
+                  dot: panelDotOf(panel, browsed),
+                }
               : undefined,
         }
       : activePending && project

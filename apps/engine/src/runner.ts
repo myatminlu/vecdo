@@ -106,6 +106,7 @@ import {
 import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
+import type { OpenHere } from './open-here.ts'
 import { soFar } from './reports.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
@@ -356,6 +357,7 @@ export class Runner {
   readonly #signingIn = new Map<AbortController, { family: Family; done: Promise<unknown> }>()
   readonly #titles: boolean
   #decider: Decider | null = null
+  #openHere: OpenHere | null = null
   /** What a turn goes on with by itself when it ends, see `goOnAfter`. */
   readonly #goOnAfter = new Map<string, string>()
   /**
@@ -561,6 +563,11 @@ export class Runner {
     return this.#store.saveAccountInfo(id, checked.info, true)
   }
 
+  /** What shows in Vecdo what a command of an agent would open in another app. */
+  useOpenHere(openHere: OpenHere): void {
+    this.#openHere = openHere
+  }
+
   /** The Decider answers the end of a turn the way the user would, when the user has turned it on. */
   useDecider(decider: Decider): void {
     this.#decider = decider
@@ -707,8 +714,12 @@ export class Runner {
       signedIn: (server: string, signedIn: boolean) => this.#hub.heard(account.id, server, signedIn),
       log: (line: string) => void log.write(`${line}\n`),
       ask: (question: Question) => this.#decisions.ask(turn, question),
-      permit: (command: string, folder?: string, about?: string | null, shell?: Dialect) =>
-        this.#decisions.permit(turn, command, paths, folder, about, mode, shell),
+      permit: async (command: string, folder?: string, about?: string | null, shell?: Dialect): Promise<Permission> => {
+        // What the command would open in another app, Vecdo shows itself. Not for a run that only reports.
+        const instead = readOnly ? null : await this.#openHere?.instead(turn, command, cwd, folder, shell)
+        if (instead) return { allowed: false, message: instead.message }
+        return this.#decisions.permit(turn, command, paths, folder, about, mode, shell)
+      },
     }
     const attachments = files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))
     const running: Running = {

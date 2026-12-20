@@ -297,6 +297,18 @@ function ServerRow({
               onChange={(trusted) => void act('trust', () => client.request('mcp.trust', { id: server.id, trusted }))}
             />
           </div>
+          {server.ownBrowser && (
+            // As the owner decided on 2026-12-11: with the app open, the browser of the task is the browser for checks.
+            <div className={styles.setting}>
+              <span className={styles.settingText}>
+                <span className={styles.settingName}>Only while Vecdo is closed</span>
+                <span className={styles.settingDetail}>
+                  It brings a Chrome of its own. While this app is open, agents check their work in the browser of the
+                  task, which you see in the panel, and do not get these tools.
+                </span>
+              </span>
+            </div>
+          )}
           {server.command && (
             <div className={styles.setting}>
               <span className={styles.settingText}>
