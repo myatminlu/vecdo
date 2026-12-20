@@ -352,7 +352,7 @@ test('reviews are on at first, and only a login can review', async () => {
     ...{ cleanUpFinished: false, skillsOff: [] },
     ...{ askBefore: { push: true, publish: true, branch: false, backedUp: false }, answerAfter: null },
     ...{ lastUsed: {}, modelOrder: [], menuModels: [], defaults: {}, splitDefaults: {}, decider: DECIDER_DEFAULTS },
-    mainBot: BOT_DEFAULTS,
+    vecdoBot: BOT_DEFAULTS,
   })
   const key = await client.request('account.add', {
     ...{ id: randomUUID(), family: 'claude', label: 'Key' },

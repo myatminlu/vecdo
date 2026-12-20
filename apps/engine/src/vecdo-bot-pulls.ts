@@ -2,7 +2,7 @@ import type { BotPull } from '@vecdo/protocol'
 import { type CiCheck, type GitHub, repositoryOf } from './github.ts'
 import type { Store } from './store.ts'
 
-// The pull requests of the tasks that the Main Bot leads, which the engine looks at itself with the GitHub CLI, every few
+// The pull requests of the tasks that Vecdo Bot leads, which the engine looks at itself with the GitHub CLI, every few
 // minutes and without a model. The bot is woken only when the checks of one end, for each commit once.
 
 /** A task that nobody used for this long has no pull request that moves, unless one is known to be open. */

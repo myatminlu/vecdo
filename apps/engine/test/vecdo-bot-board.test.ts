@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { type Account, BOT_DEFAULTS, type BotBoard, type BotPull, type BotTask } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import type { CiCheck } from '../src/github.ts'
+import type { Store } from '../src/store.ts'
 import {
   authorityText,
   BOT_LIMITS,
@@ -18,14 +19,13 @@ import {
   MEMORY_LETTERS,
   todoText,
   tokensOf,
-} from '../src/main-bot-board.ts'
-import { BotPulls, stateOf } from '../src/main-bot-pulls.ts'
-import { closedFor, opusOf } from '../src/main-bot-rules.ts'
-import { botInstructions, untrusted } from '../src/main-bot-words.ts'
-import type { Store } from '../src/store.ts'
+} from '../src/vecdo-bot-board.ts'
+import { BotPulls, stateOf } from '../src/vecdo-bot-pulls.ts'
+import { closedFor, opusOf } from '../src/vecdo-bot-rules.ts'
+import { botInstructions, untrusted } from '../src/vecdo-bot-words.ts'
 import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
 
-// What the Main Bot reads at each wake-up has a size that the number of tasks and the length of a chat never change.
+// What Vecdo Bot reads at each wake-up has a size that the number of tasks and the length of a chat never change.
 
 const task = (n: number, more: Partial<BotTask> = {}): BotTask => ({
   ...{ workspaceId: randomUUID(), chatId: randomUUID(), name: `Task ${n}`, project: 'cafe-app', status: 'running' },
@@ -129,9 +129,9 @@ notOnWindowsYet('the notes stay in their folder, also when something put a link 
   const elsewhere = temporaryFolder()
   writeFileSync(join(elsewhere, 'memory.md'), 'Of someone else')
   writeFileSync(join(elsewhere, 'secret.md'), 'Of someone else')
-  mkdirSync(join(root, 'main-bot'))
-  symlinkSync(join(elsewhere, 'memory.md'), join(root, 'main-bot/memory.md'))
-  symlinkSync(elsewhere, join(root, 'main-bot/plans'))
+  mkdirSync(join(root, 'vecdo-bot'))
+  symlinkSync(join(elsewhere, 'memory.md'), join(root, 'vecdo-bot/memory.md'))
+  symlinkSync(elsewhere, join(root, 'vecdo-bot/plans'))
   const notes = new BotNotes(root)
   expect(notes.memory).toBe('')
   expect(notes.plans()).toEqual([])
@@ -170,8 +170,8 @@ test('a login is closed for the bot for each reason, and open only without one',
     closedFor(account(more, info), 'opus', { ...rules, ...set })
   expect(why()).toBeNull()
   expect(why({}, {}, { keep: 21 })).toBe('has 20% left, and 21% are kept for the owner')
-  expect(why({}, {}, { logins: [] })).toBe('is not ticked in Settings › Main Bot')
-  expect(why({ kind: 'key' })).toBe('is an API key, which the Main Bot never uses')
+  expect(why({}, {}, { logins: [] })).toBe('is not ticked in Settings › Vecdo Bot')
+  expect(why({ kind: 'key' })).toBe('is an API key, which Vecdo Bot never uses')
   expect(why({ removedAt: 1 })).toBe('was removed')
   expect(why({ pause: { from: 0, until: null } })).toBe('is paused')
   expect(why({}, { signedIn: false })).toBe('is not signed in')

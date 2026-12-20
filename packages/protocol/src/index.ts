@@ -395,7 +395,7 @@ export type WokeTask = z.infer<typeof WokeTask>
 export const Woke = z.object({
   tasks: z.array(WokeTask),
   /**
-   * Only for the Main Bot: nothing ran between these times, because the computer slept or Vecdo did not run (`why`).
+   * Only for Vecdo Bot: nothing ran between these times, because the computer slept or Vecdo did not run (`why`).
    * `limits`: the logins whose limit has reset meanwhile, by their names. `wentOn`: how many tasks went on since.
    */
   away: z
@@ -407,7 +407,7 @@ export const Woke = z.object({
       wentOn: z.int().min(0),
     })
     .optional(),
-  /** Only for the Main Bot: nothing happened, it looks at the open work by itself, like every half hour. */
+  /** Only for Vecdo Bot: nothing happened, it looks at the open work by itself, like every half hour. */
   heartbeat: z.boolean().optional(),
 })
 export type Woke = z.infer<typeof Woke>
@@ -491,7 +491,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     woke: Woke.optional().catch(undefined),
     /** Written by the agent of another task, like the one that split this task off. */
     byTask: z.boolean().optional(),
-    /** Written by the Main Bot, which leads this task. `byTask` is set then too: these are not the words of the user. */
+    /** Written by Vecdo Bot, which leads this task. `byTask` is set then too: these are not the words of the user. */
     byBot: z.boolean().optional(),
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
     byCorrection: z.boolean().optional(),
@@ -535,7 +535,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     text: z.string(),
     /** Written by the agent of another task. */
     byTask: z.boolean().optional(),
-    /** Written by the Main Bot, which leads this task, see `turn.started`. */
+    /** Written by Vecdo Bot, which leads this task, see `turn.started`. */
     byBot: z.boolean().optional(),
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
     byCorrection: z.boolean().optional(),
@@ -761,7 +761,7 @@ export const Decision = z.object({
    */
   consequence: z.string().nullable().default(null),
   /**
-   * A question of a task that the Main Bot leads: what the bot would answer and why, in its words. It answers nothing:
+   * A question of a task that Vecdo Bot leads: what the bot would answer and why, in its words. It answers nothing:
    * the user does, and the question goes on waiting until then. Never for a permission. Older engines do not say it.
    */
   suggestion: z.object({ answer: z.string(), why: z.string(), at: z.int() }).nullable().optional(),
@@ -1620,12 +1620,12 @@ export const Preference = z.object({
 })
 export type Preference = z.infer<typeof Preference>
 
-/** How often the Main Bot is woken in a day at most, unless the user chose another number or no limit. */
+/** How often Vecdo Bot is woken in a day at most, unless the user chose another number or no limit. */
 export const BOT_WAKES_A_DAY = 200
 
 /**
- * Settings › Main Bot: whether it is on, and its brakes, as the owner decided on 2026-12-19. Only the user changes them,
- * through a client: the Main Bot has no tool for it, nor has any other agent.
+ * Settings › Vecdo Bot: whether it is on, and its brakes, as the owner decided on 2026-12-19. Only the user changes
+ * them, through a client: Vecdo Bot has no tool for it, nor has any other agent.
  */
 export const BotSettings = z.object({
   /** Off until the user turns it on (`bot.switch`), which also makes its chat the first time. */
@@ -1735,8 +1735,8 @@ export const Settings = z.object({
    */
   splitDefaults: z.partialRecord(Family, z.object({ model: z.string().min(1).max(200), effort: Effort.nullable() })),
   decider: DeciderSettings,
-  /** The Main Bot. Older engines have none and do not say it. */
-  mainBot: BotSettings.optional(),
+  /** Vecdo Bot. Older engines have none and do not say it. */
+  vecdoBot: BotSettings.optional(),
 })
 export type Settings = z.infer<typeof Settings>
 
@@ -2879,16 +2879,16 @@ export const Resumed = z.object({
 })
 export type Resumed = z.infer<typeof Resumed>
 
-// ---- The Main Bot ----
+// ---- Vecdo Bot ----
 
-/** A task on the board of the Main Bot, as the database has it. */
+/** A task on the board of Vecdo Bot, as the database has it. */
 export const BotTask = z.object({
   workspaceId: Id,
   chatId: Id,
   name: z.string(),
   project: z.string(),
   status: ChatStatus,
-  /** The Main Bot leads it: it started it, also through another task, or the user handed it over. */
+  /** Vecdo Bot leads it: it started it, also through another task, or the user handed it over. */
   led: z.boolean(),
   /** The question that waits or why it failed, in a line. */
   detail: z.string().nullable(),
@@ -2897,7 +2897,7 @@ export const BotTask = z.object({
 })
 export type BotTask = z.infer<typeof BotTask>
 
-/** A pull request of a task that the Main Bot leads, as GitHub said it at the last look. */
+/** A pull request of a task that Vecdo Bot leads, as GitHub said it at the last look. */
 export const BotPull = z.object({
   workspaceId: Id,
   project: z.string(),
@@ -2912,7 +2912,7 @@ export const BotPull = z.object({
 })
 export type BotPull = z.infer<typeof BotPull>
 
-/** A login that the user ticked for the Main Bot, with what is left of it. */
+/** A login that the user ticked for Vecdo Bot, with what is left of it. */
 export const BotLogin = z.object({
   accountId: Id,
   label: z.string(),
@@ -2924,7 +2924,7 @@ export const BotLogin = z.object({
 })
 export type BotLogin = z.infer<typeof BotLogin>
 
-/** A goal of the todo list of the Main Bot, with the steps that the bot wrote below it. */
+/** A goal of the todo list of Vecdo Bot, with the steps that the bot wrote below it. */
 export const BotGoal = z.object({
   title: z.string(),
   steps: z.array(z.object({ text: z.string(), done: z.boolean(), task: BotTask.nullable() })),
@@ -2933,10 +2933,10 @@ export type BotGoal = z.infer<typeof BotGoal>
 
 const Used = z.object({ used: z.int().min(0), of: z.int().min(0) })
 
-/** What the Main Bot sees of all projects, made by the engine from its database, never from what an agent claims. */
+/** What Vecdo Bot sees of all projects, made by the engine from its database, never from what an agent claims. */
 export const BotBoard = z.object({
   at: z.int(),
-  /** How many tasks there are that are not archived, and in how many projects, without the Main Bot itself. */
+  /** How many tasks there are that are not archived, and in how many projects, without Vecdo Bot itself. */
   tasks: z.int().min(0),
   projects: z.int().min(0),
   working: z.array(BotTask),
@@ -2953,7 +2953,7 @@ export const BotBoard = z.object({
 })
 export type BotBoard = z.infer<typeof BotBoard>
 
-export const MainBot = z.object({
+export const VecdoBot = z.object({
   on: z.boolean(),
   /** Its chat, of This computer. `null` until it is turned on for the first time. */
   projectId: Id.nullable(),
@@ -2979,9 +2979,9 @@ export const MainBot = z.object({
   problem: z.string().nullable(),
   board: BotBoard,
 })
-export type MainBot = z.infer<typeof MainBot>
+export type VecdoBot = z.infer<typeof VecdoBot>
 
-/** Something that the Main Bot did by itself, or that was done with it, as the engine wrote it down. */
+/** Something that Vecdo Bot did by itself, or that was done with it, as the engine wrote it down. */
 export const BotAction = z.object({
   id: Id,
   /** `wake`, `start`, `tell`, `stop`, `suggest`, `stopped`, `resumed`, `on`, `off`, `handed`, `taken`. Open, for more to come. */
@@ -2993,7 +2993,7 @@ export const BotAction = z.object({
 })
 export type BotAction = z.infer<typeof BotAction>
 
-/** A note that the Main Bot wrote for itself. `name`: `memory`, `todo`, or `plans/<name>`. */
+/** A note that Vecdo Bot wrote for itself. `name`: `memory`, `todo`, or `plans/<name>`. */
 export const BotNote = z.object({ name: z.string(), text: z.string(), changedAt: z.int().nullable() })
 export type BotNote = z.infer<typeof BotNote>
 
@@ -3019,8 +3019,8 @@ export const Change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('idea'), idea: Idea }),
   z.object({ kind: z.literal('preference'), preference: Preference }),
   z.object({ kind: z.literal('backup'), backup: Backup }),
-  /** The Main Bot or its board, at most once in a moment, however much changes. */
-  z.object({ kind: z.literal('bot'), bot: MainBot }),
+  /** Vecdo Bot or its board, at most once in a moment, however much changes. */
+  z.object({ kind: z.literal('bot'), bot: VecdoBot }),
 ])
 export type Change = z.infer<typeof Change>
 
@@ -3071,13 +3071,13 @@ export const methods = {
     result: z.object({ supported: z.boolean(), on: z.boolean() }),
   },
   /**
-   * Only what changes. Of the Decider and the Main Bot too, so that one choice leaves the others as they are. The Main
-   * Bot is turned on and off with `bot.switch`, never here.
+   * Only what changes. Of the Decider and Vecdo Bot too, so that one choice leaves the others as they are. Vecdo Bot is
+   * turned on and off with `bot.switch`, never here.
    */
   'settings.set': {
     params: Settings.partial().extend({
       decider: DeciderSettings.partial().optional(),
-      mainBot: BotSettings.omit({ on: true }).partial().optional(),
+      vecdoBot: BotSettings.omit({ on: true }).partial().optional(),
     }),
     result: Settings,
   },
@@ -3548,35 +3548,35 @@ export const methods = {
     }),
     result: Resumed,
   },
-  /** The Main Bot with its board. An engine from before it answers that it does not know this. */
-  'bot.get': { params: z.object({}), result: MainBot },
+  /** Vecdo Bot with its board. An engine from before it answers that it does not know this. */
+  'bot.get': { params: z.object({}), result: VecdoBot },
   /**
-   * Turns the Main Bot on or off. The first time on, its chat is made in This computer, with these ids. Off: nothing
+   * Turns Vecdo Bot on or off. The first time on, its chat is made in This computer, with these ids. Off: nothing
    * wakes it, what it does now ends, and its tasks work on as tasks of the user. Its chat and its notes stay.
    */
   'bot.switch': {
     params: z.object({ on: z.boolean(), projectId: Id, workspaceId: Id, chatId: Id }),
-    result: MainBot,
+    result: VecdoBot,
   },
   /**
-   * The one button that stops the Main Bot and everything that it started: it is not woken, its tasks pause at a safe
+   * The one button that stops Vecdo Bot and everything that it started: it is not woken, its tasks pause at a safe
    * point like with `pause.start`, and nothing of them starts by itself. What happens meanwhile is kept for it.
    */
-  'bot.stop': { params: z.object({ id: Id }), result: MainBot },
+  'bot.stop': { params: z.object({ id: Id }), result: VecdoBot },
   /**
-   * The Main Bot goes on, with the tasks that `bot.stop` paused, and is told once what happened meanwhile. What the user
+   * Vecdo Bot goes on, with the tasks that `bot.stop` paused, and is told once what happened meanwhile. What the user
    * paused themselves stays paused. `resumed` is as from `pause.resume`: with `offline` or `keys` in it nothing happened
    * yet, and the same request can be sent again with the answer.
    */
   'bot.resume': {
     params: z.object({ id: Id, keys: z.boolean().optional(), offline: z.boolean().optional() }),
-    result: z.object({ bot: MainBot, resumed: Resumed }),
+    result: z.object({ bot: VecdoBot, resumed: Resumed }),
   },
-  /** "Hand to Main Bot": the Main Bot leads this task from now on. With `to: false` the user takes it back. */
+  /** "Hand to Vecdo Bot": Vecdo Bot leads this task from now on. With `to: false` the user takes it back. */
   'bot.hand': { params: z.object({ workspaceId: Id, to: z.boolean() }), result: Workspace },
-  /** What the Main Bot did, the newest first. */
+  /** What Vecdo Bot did, the newest first. */
   'bot.log': { params: z.object({ limit: z.int().min(1).max(500).optional() }), result: z.array(BotAction) },
-  /** The notes that the Main Bot wrote for itself, which the user can read, change and empty. */
+  /** The notes that Vecdo Bot wrote for itself, which the user can read, change and empty. */
   'bot.notes': { params: z.object({}), result: z.array(BotNote) },
   /** Changes a note. An empty `text` deletes it. */
   'bot.note': {

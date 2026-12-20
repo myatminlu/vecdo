@@ -12,9 +12,9 @@ import {
   type Turn,
 } from '@vecdo/protocol'
 import { dueFollowUp } from './instructions.ts'
-import { goesOnWith, isFull, keptFrom, ofBot } from './main-bot-rules.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
+import { goesOnWith, isFull, keptFrom, ofBot } from './vecdo-bot-rules.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // Follow-ups: what an agent looks at again at a time to come, like the logs a week after a release, as the owner chose on
@@ -157,7 +157,7 @@ export class FollowUps {
       if (!byHand && this.#store.held(chatId))
         return waits(chat.status === 'paused' ? 'Its task is paused.' : 'Everything is paused.')
       if (chat.status === 'running' || chat.status === 'waiting') return waits('Its chat still works.')
-      if (!byHand && isFull(this.#store, chatId)) return waits('As many agents of the Main Bot work as you allow.')
+      if (!byHand && isFull(this.#store, chatId)) return waits('As many agents of Vecdo Bot work as you allow.')
       const atLimit = chat.status === 'failed' && chat.lastTurn?.failure?.reason === 'limit'
       const by = this.#login(chat)
       if (!by || (atLimit && this.#store.getSettings().goOnAtReset))
@@ -191,7 +191,7 @@ export class FollowUps {
       const { left, sure } = leftNow(account, model)
       return !sure || left !== 0
     }
-    // In a task of the Main Bot only the logins that the user ticked for it, and none below what they keep.
+    // In a task of Vecdo Bot only the logins that the user ticked for it, and none below what they keep.
     const account = ofBot(this.#store, chatId)
       ? keptFrom(this.#store, chatId, last, model) === null && works(last)
         ? last

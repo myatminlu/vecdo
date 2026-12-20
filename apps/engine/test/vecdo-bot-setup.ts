@@ -14,8 +14,8 @@ import { expect, onTestFinished, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import type { BotDelays } from '../src/main-bot.ts'
-import { OWNER_WRITES } from '../src/main-bot-words.ts'
+import type { BotDelays } from '../src/vecdo-bot.ts'
+import { OWNER_WRITES } from '../src/vecdo-bot-words.ts'
 import type { WakeDelays } from '../src/wakes.ts'
 import {
   addAccount,
@@ -28,7 +28,7 @@ import {
   textOf,
 } from './helpers.ts'
 
-// An engine with the Main Bot and pretended logins, for its tests. The test says what the bot and the agents of tasks do
+// An engine with Vecdo Bot and pretended logins, for its tests. The test says what the bot and the agents of tasks do
 // and moves the clock of the whole engine, so nothing depends on how fast the computer is.
 
 export const MINUTE = 60_000
@@ -126,7 +126,7 @@ export async function setup({
         ...{ guard, secrets: memorySecrets(), goOnRetryMs, online: async () => true, retryWait: () => 1 },
         ...{ accountPauseMs: 20, pauseGraceMs: 60_000, automations: { tickMs: 20 } },
         wakes: { soonMs: 40, finishedMs: 200, againMs: 20, laterMs: 60, ...wakes },
-        mainBot: { tickMs: 20, soonMs: 40, laterMs: 60, boardMs: 20, ...delays },
+        vecdoBot: { tickMs: 20, soonMs: 40, laterMs: 60, boardMs: 20, ...delays },
         ...(githubCommand ? { githubCommand } : {}),
       },
     )
@@ -158,7 +158,7 @@ export async function setup({
     Object.assign(chat, { id: chatId, workspaceId, events: await collect(client, chatId) })
   }
   if (on) {
-    await client.request('settings.set', { mainBot: { logins: [idOf('Saya'), idOf('YEC')], ...bot } })
+    await client.request('settings.set', { vecdoBot: { logins: [idOf('Saya'), idOf('YEC')], ...bot } })
     await turnOn()
     await follow()
   }

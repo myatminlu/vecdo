@@ -355,7 +355,7 @@ export const decisions = sqliteTable(
     backup: text({ mode: 'json' }).$type<Decision['backup']>(),
     /** What its answer brings about, in exact words, where those of its category would be wrong. */
     consequence: text(),
-    /** What the Main Bot would answer, which it only suggests (main-bot.ts). */
+    /** What Vecdo Bot would answer, which it only suggests (vecdo-bot.ts). */
     suggestion: text({ mode: 'json' }).$type<Decision['suggestion']>(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
@@ -669,9 +669,9 @@ export interface WakeAbout {
   chatId: string
   turnId: string
   decisionId?: string
-  /** For the Main Bot: nothing ran between these times (`bot.away`). */
+  /** For Vecdo Bot: nothing ran between these times (`bot.away`). */
   away?: { from: number; to: number; why: 'slept' | 'off' }
-  /** For the Main Bot: the pull request of the task, as GitHub said it. */
+  /** For Vecdo Bot: the pull request of the task, as GitHub said it. */
   pull?: { number: number; title: string; url: string }
 }
 
@@ -706,7 +706,7 @@ export const wakes = sqliteTable(
 )
 
 /**
- * What the Main Bot did by itself and what was done with it, written down before it happens (main-bot.ts). The brakes
+ * What Vecdo Bot did by itself and what was done with it, written down before it happens (vecdo-bot.ts). The brakes
  * count from here, so that they hold when the engine restarts in the middle: how often it was woken, also when that
  * failed, how many tasks it started, and how often it started a task again.
  */

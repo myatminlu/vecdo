@@ -9,10 +9,10 @@ import {
   percentLeft,
   type Turn,
 } from '@vecdo/protocol'
-import { isFull, keptFrom } from './main-bot-rules.ts'
 import { systemProgram, windowsPowerShell } from './platform.ts'
 import { type ChildProcess, spawn } from './processes.ts'
 import type { Store } from './store.ts'
+import { isFull, keptFrom } from './vecdo-bot-rules.ts'
 import { windowsHelper } from './windows-helper.ts'
 
 // While the user is away, work goes on: a task that a limit stopped goes on with the same login when the limit resets,
@@ -80,7 +80,7 @@ export class GoingOn {
     if (this.#closed || this.#store.held()) return
     const { goOnAtReset, goOnAfterRestart } = this.#store.getSettings()
     for (const { id, lastTurn } of this.#store.listChats()) {
-      // The Main Bot is woken anew, and its tasks go on with it after the user has stopped it.
+      // Vecdo Bot is woken anew, and its tasks go on with it after the user has stopped it.
       if (this.#isBot(id) || this.#store.heldWithBot(id)) continue
       if (lastTurn?.status === 'failed' && goOnAtReset) {
         // A notice may have come after it.
@@ -121,7 +121,7 @@ export class GoingOn {
     return this.#timers.has(chatId) ? 'yes' : 'no'
   }
 
-  /** The chat of the Main Bot never goes on with an old turn: it is woken anew (main-bot.ts). */
+  /** The chat of Vecdo Bot never goes on with an old turn: it is woken anew (vecdo-bot.ts). */
   #isBot(chatId: string): boolean {
     return this.#store.getBot().chatId === chatId
   }
@@ -188,7 +188,7 @@ export class GoingOn {
     if (!account) return this.#cancel(turn.chatId)
     const checked = await this.#check(account.id).catch(() => null)
     if (!stillWaits() || this.#store.held(turn.chatId)) return this.#cancel(turn.chatId)
-    // As many agents of the Main Bot work as the user allows: its tasks wait for each other.
+    // As many agents of Vecdo Bot work as the user allows: its tasks wait for each other.
     if (isFull(this.#store, turn.chatId)) return this.#plan(turn, null)
     const limits = checked?.info?.limits ?? []
     if (!checked || (limits.length > 0 && percentLeft(limits, turn.model) === 0))
@@ -237,7 +237,7 @@ export class GoingOn {
         .finally(() => this.#finding.delete(chatId))
       return
     }
-    // A task of the Main Bot takes nothing at a reset of what the user keeps of each login, like of their week.
+    // A task of Vecdo Bot takes nothing at a reset of what the user keeps of each login, like of their week.
     const kept = same ? null : keptFrom(this.#store, chatId, account, model)
     if (kept) {
       this.#waitsForYou(turn, `${kept} So the task waits for you.`)

@@ -3,11 +3,11 @@ import { dirname } from 'node:path'
 import { PERMISSION, WAKES_AN_HOUR } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
-import { FAILS_IN_A_ROW, RESTARTS_A_DAY } from '../src/main-bot.ts'
+import { FAILS_IN_A_ROW, RESTARTS_A_DAY } from '../src/vecdo-bot.ts'
 import { ended } from './helpers.ts'
-import { atLimit, DAY, fails, MINUTE, PATIENTLY, settled, setup, tool, works } from './main-bot-setup.ts'
+import { atLimit, DAY, fails, MINUTE, PATIENTLY, settled, setup, tool, works } from './vecdo-bot-setup.ts'
 
-// What holds the Main Bot instead of questions, as the owner decided on 2026-12-19 (R2): its brakes, the logins that the
+// What holds Vecdo Bot instead of questions, as the owner decided on 2026-12-19 (R2): its brakes, the logins that the
 // user ticked, and the one button. Each with the side on which it does not hold.
 
 const newTask = (project: { name: string }, name: string, more: object = {}) =>
@@ -48,7 +48,7 @@ test('at most as many agents as the user allows work at once, also when it start
   await client().request('turn.stop', { id: again.lastTurn.id })
   expect(await tell('Go', newTask(project, 'Long 5'))).toMatch(/^Started "Long 5"/)
   // The user is not held by it: what they start themselves works.
-  await client().request('settings.set', { mainBot: { agents: 1 } })
+  await client().request('settings.set', { vecdoBot: { agents: 1 } })
 })
 
 test('a day has so many tasks, which a restart and a clock that jumps back do not give again', async () => {
@@ -65,7 +65,7 @@ test('a day has so many tasks, which a restart and a clock that jumps back do no
   clock.ahead += 4 * DAY
   expect(await tell('Go', newTask(project, 'Task 3'))).toMatch(/^Started "Task 3"/)
   // Only the user changes it, and the bot sees what it is.
-  await client().request('settings.set', { mainBot: { tasksADay: 1 } })
+  await client().request('settings.set', { vecdoBot: { tasksADay: 1 } })
   expect((await get()).board.brakes.tasks).toEqual({ used: 1, of: 1 })
 })
 
@@ -78,9 +78,9 @@ test('it uses only ticked logins that have more than the user keeps, never a pau
     key: { secret: 'sk-test-1234567890', budget: 5 },
   })
   const uses = (label: string) => tell('Go', newTask(project, 'New', { login: label }))
-  expect(await uses('Spare')).toContain('Spare is not ticked in Settings › Main Bot. You may use: ')
-  expect(await uses('Key')).toContain('Key is an API key, which the Main Bot never uses')
-  await expect(client().request('settings.set', { mainBot: { logins: [key] } })).rejects.toThrow('is an API key')
+  expect(await uses('Spare')).toContain('Spare is not ticked in Settings › Vecdo Bot. You may use: ')
+  expect(await uses('Key')).toContain('Key is an API key, which Vecdo Bot never uses')
+  await expect(client().request('settings.set', { vecdoBot: { logins: [key] } })).rejects.toThrow('is an API key')
   const left = async (label: string, used: number | null) => {
     plan.used.set(label, used)
     await client().request('account.check', { id: idOf(label) })
@@ -94,10 +94,10 @@ test('it uses only ticked logins that have more than the user keeps, never a pau
   // One whose CLI has never said how much is left may have nothing left.
   plan.used.set('Quiet', null)
   await client().request('settings.set', {
-    mainBot: { logins: [idOf('Saya'), idOf('YEC'), await login('Quiet')] },
+    vecdoBot: { logins: [idOf('Saya'), idOf('YEC'), await login('Quiet')] },
   })
   expect(await uses('Quiet')).toContain('Quiet has not said yet how much is left')
-  await client().request('settings.set', { mainBot: { logins: [idOf('Saya'), idOf('YEC')] } })
+  await client().request('settings.set', { vecdoBot: { logins: [idOf('Saya'), idOf('YEC')] } })
   await client().request('account.pause', { id: idOf('Saya'), pause: { from: Date.now() - 1, until: null } })
   // No login is left: it cannot work at all, and says why where the user looks, and the user hears it at once.
   await left('YEC', 100)
@@ -145,7 +145,7 @@ test('the wake-ups of a day have their limit, but questions and the user always 
   ).toEqual(['task.asks', 'task.finished', 'task.handed'])
   await answer('A')
   // Unlimited, as the user may choose.
-  await client().request('settings.set', { mainBot: { wakesADay: null } })
+  await client().request('settings.set', { vecdoBot: { wakesADay: null } })
   await woken(12)
 })
 
@@ -166,7 +166,7 @@ test('woken too often in an hour it is no longer woken, until the user writes to
   await settled()
   expect(wakesOf()).toHaveLength(WAKES_AN_HOUR)
   const notes = chat.events.flatMap(({ event }) => (event.type === 'notice' && event.needsYou ? [event.text] : []))
-  expect(notes).toEqual([expect.stringContaining(`Vecdo woke the Main Bot ${WAKES_AN_HOUR} times in the last hour.`)])
+  expect(notes).toEqual([expect.stringContaining(`Vecdo Bot was woken ${WAKES_AN_HOUR} times in the last hour.`)])
   // Its tasks work on: nothing was paused, and what it wrote at the last wake-up was done.
   expect((await get()).stopped).toMatchObject({ tasks: 0 })
   const rounds = await Promise.all([0, 1, 2].map((n) => chatNamed(`Round ${n}`)))
@@ -308,7 +308,7 @@ test('turned off while tasks run: they work on as the user’s own, and it is wo
   await has('Long', 'finished')
   await settled()
   expect(wakesOf()).toEqual([])
-  await expect(write('Hello')).rejects.toThrow('The Main Bot is off.')
+  await expect(write('Hello')).rejects.toThrow('Vecdo Bot is off.')
   const { board } = await get()
   expect(board.finished).toMatchObject([{ name: 'Long', led: false }])
   // Now its chat may go, like every other, and turning it on again makes a new one.
@@ -421,11 +421,11 @@ test('a task that it started in a project with Full access gets no further than 
   expect(await run('Parent', tool('new_task', { task: 'Hi', name: 'Grandchild' }))).toContain('Started the task')
   expect((await get()).board.brakes.tasks.used).toBe(3)
   expect(await run('Names', tool('new_task', { task: 'Hi', name: 'No', account: 'Spare' }))).toContain(
-    'Spare is not ticked in Settings › Main Bot, and the Main Bot leads this task',
+    'Spare is not ticked in Settings › Vecdo Bot, and Vecdo Bot leads this task',
   )
-  await client().request('settings.set', { mainBot: { tasksADay: 5 } })
+  await client().request('settings.set', { vecdoBot: { tasksADay: 5 } })
   expect(await run('Over', tool('new_task', { task: 'Hi', name: 'No' }))).toContain('the owner allows 5 a day')
-  await client().request('settings.set', { mainBot: { tasksADay: 100 } })
+  await client().request('settings.set', { vecdoBot: { tasksADay: 100 } })
   // What reaches beyond what the bot leads is asked of the user there too.
   for (const [name, line, title] of [
     ['Writes', tool('message_task', { task: 'Theirs', message: 'Go' }), 'Send a message to the task "Theirs"'],
@@ -523,7 +523,7 @@ test('a limit that resets takes nothing of what the user keeps', async () => {
   await vi.waitFor(async () => {
     const notes = (await eventsOf(one.id)).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
     expect(notes).toContainEqual(
-      'Saya has 40% left, and 50% are kept for you in Settings › Main Bot. So the task waits for you.',
+      'Saya has 40% left, and 50% are kept for you in Settings › Vecdo Bot. So the task waits for you.',
     )
   }, PATIENTLY)
   expect((await has('One', 'failed')).lastTurn.text).toBe('Build one')
@@ -546,7 +546,7 @@ test('a follow-up of a task that it leads waits while as many agents work as the
   clock.ahead += 2 * 60 * 60_000
   await vi.waitFor(async () => {
     const [one] = await client().request('followup.list', {})
-    expect(one).toMatchObject({ status: 'waiting', reason: 'As many agents of the Main Bot work as you allow.' })
+    expect(one).toMatchObject({ status: 'waiting', reason: 'As many agents of Vecdo Bot work as you allow.' })
   }, PATIENTLY)
   // One of the user is not held by it.
   const mine = await task('Mine', 'Hello')

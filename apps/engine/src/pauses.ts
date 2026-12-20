@@ -11,10 +11,10 @@ import {
   type Turn,
 } from '@vecdo/protocol'
 import { inPlaceOf, stoppedWithAccount } from './account-pauses.ts'
-import { maySwitch } from './main-bot-rules.ts'
 import type { Online } from './online.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Store } from './store.ts'
+import { maySwitch } from './vecdo-bot-rules.ts'
 
 // Pause all, Pause selected and Resume all, as the owner decided on 2026-12-18: by hand only, never by itself when the
 // internet is lost. A paused task ends its running step first (`Runner.pause`), keeps what it waited for and the messages
@@ -23,7 +23,7 @@ import type { Store } from './store.ts'
 // "Resume all" (`Store.held`). Resuming goes on with each task on the account, model and effort it had. Only "Resume
 // all" does not go on with an account that was paused since: nobody chose it for this, so another login goes on.
 //
-// The Main Bot has its own button (main-bot.ts): what its stop paused is left out of "Resume all" and goes on when the
+// Vecdo Bot has its own button (vecdo-bot.ts): what its stop paused is left out of "Resume all" and goes on when the
 // bot does. Its own chat is never resumed, because each of its turns begins anew.
 
 /** The id of the turn that a request to resume starts in a chat: the same request starts the same turn, so only once. */
@@ -72,7 +72,7 @@ export class Pauses {
   /** The chats whose turn runs now, also while it waits for the user. */
   #working(chatIds: string[] | null) {
     const { chatId: botId } = this.#store.getBot()
-    // The chat of the Main Bot is paused only with everything: by itself it is stopped, with its own button.
+    // The chat of Vecdo Bot is paused only with everything: by itself it is stopped, with its own button.
     const meant = (id: string) => !chatIds || (chatIds.includes(id) && id !== botId)
     return this.#store
       .listChats()

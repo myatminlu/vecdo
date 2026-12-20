@@ -13,7 +13,7 @@ import { WAKE_TELLS, type WakeNews, wakeBrake, wakeText } from './instructions.t
 import { withoutSecrets } from './masking.ts'
 import type { Store, Wake } from './store.ts'
 
-// Telling the lead, as the owner decided on 2026-12-19 (phase P0 of the Main Bot): a chat that split off tasks is told
+// Telling the lead, as the owner decided on 2026-12-19 (phase P0 of Vecdo Bot): a chat that split off tasks is told
 // when one of them finishes, asks or fails, so that neither its agent has to poll nor the user to carry the news.
 //
 // What happened is stored in the wake queue before anything is sent, so it survives the end of the engine. Nothing in
@@ -67,11 +67,11 @@ export interface Ready {
 }
 
 /**
- * What the Main Bot does in its own way (main-bot.ts): its chat is told of the same things from the same queue, but it
+ * What Vecdo Bot does in its own way (vecdo-bot.ts): its chat is told of the same things from the same queue, but it
  * has brakes of its own, works in a new session each time, and is told of more kinds.
  */
 export interface BotWakes {
-  /** Whether a chat is the one of the Main Bot. */
+  /** Whether a chat is the one of Vecdo Bot. */
   is(chatId: string): boolean
   isAwake(): boolean
   /** What is so now of a row of one of its own kinds, `null` for one that the queue knows. */
@@ -168,10 +168,10 @@ export class Wakes {
     if (this.#store.addWake(wake, what.again)) this.plan(lead)
   }
 
-  /** Whether a chat is told of its tasks: the Main Bot while it is on, every other one while the user wants it. */
+  /** Whether a chat is told of its tasks: Vecdo Bot while it is on, every other one while the user wants it. */
   #isTold(leadId: string): boolean {
-    // The Main Bot keeps what happens while it is stopped, for when it goes on.
-    if (this.#bot?.is(leadId)) return this.#store.getSettings().mainBot?.on === true
+    // Vecdo Bot keeps what happens while it is stopped, for when it goes on.
+    if (this.#bot?.is(leadId)) return this.#store.getSettings().vecdoBot?.on === true
     return this.#store.getSettings().wakeLeads === true
   }
 
@@ -179,7 +179,7 @@ export class Wakes {
   tells(chatId: string, accountId: string): string {
     const { workspaceId } = this.#store.getChat(chatId)
     const { leadChatId } = this.#store.getWorkspace(workspaceId)
-    // The Main Bot hears of the tasks of its tasks, also while the other leads are not told.
+    // Vecdo Bot hears of the tasks of its tasks, also while the other leads are not told.
     const ofBot = leadChatId !== null && this.#bot?.is(leadChatId) && this.#isTold(leadChatId)
     if (!ofBot && !this.#store.getSettings().wakeLeads) return WAKE_TELLS.off
     // The task of a task belongs to the chat at the top.
@@ -305,7 +305,7 @@ export class Wakes {
     return ready
   }
 
-  /** The Main Bot is told in its own way. Whether there is more to look at for it at a time to come. */
+  /** Vecdo Bot is told in its own way. Whether there is more to look at for it at a time to come. */
   #tellBot(bot: BotWakes, leadId: string, waiting: Wake[]): boolean {
     const lead = this.#store.findChat(leadId)
     if (!lead) {

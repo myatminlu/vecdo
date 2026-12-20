@@ -107,7 +107,7 @@ export class Decisions {
    * and proves the copy, once, and gives the backup. `null` when there is none: the engine could not tell from the
    * command exactly what goes, it does not fit, it could not be proven, or it is the user's to answer whatever is kept,
    * like a worktree that no task made. Whoever may answer the question for the user
-   * asks this first, like the gate of the Main Bot (rule R4, as the owner decided on 2026-12-19): it goes by what the
+   * asks this first, like the gate of Vecdo Bot (rule R4, as the owner decided on 2026-12-19): it goes by what the
    * engine made and proved, never by what an agent says. Answering stays the caller's.
    */
   keepFor(decisionId: string): Promise<Backup | null> {
@@ -479,7 +479,7 @@ export class Decisions {
 
   /**
    * Asks before a command that the data guard blocked runs outside it: once, or with Full access for the whole project
-   * from now on, where it does not have that yet, like a project in which the Main Bot leads the task. Only the user
+   * from now on, where it does not have that yet, like a project in which Vecdo Bot leads the task. Only the user
    * answers it, like every permission, never the Decider or the time.
    */
   async outsideGuard(

@@ -399,13 +399,13 @@ const FULL_ACCESS_NOTE = `# Full access
 The user gave this project Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Nothing stops you from changing files outside this task, so stay inside it unless the work needs more, and say what you changed outside it. Vecdo still asks the user before you delete data, also any file or folder outside this task, rewrite history of git that it could not keep first, spend money or show a password, a key or a token.`
 
 /**
- * The same for an agent of a task that the Main Bot leads in a project with Full access, which works in the minimum
+ * The same for an agent of a task that Vecdo Bot leads in a project with Full access, which works in the minimum
  * guard (`minimumGuard` of guard.ts): what that refuses and what to do, so that an agent is not left at "Operation not
- * permitted" without knowing why. What the Main Bot lets run outside a guard runs in the same one, so the way out is
+ * permitted" without knowing why. What Vecdo Bot lets run outside a guard runs in the same one, so the way out is
  * the user.
  */
 const MINIMUM_GUARD_NOTE = `# The minimum guard
-The user gave this project Full access, and the Main Bot leads this task in the user's place, so Vecdo runs you in its minimum guard. The computer is open as in the user's own terminal, and files are made, changed, moved and removed everywhere, so stay inside this task unless the work needs more, and say what you changed outside it. But Vecdo's own files and the logins of other accounts cannot be read, nothing is made or changed that starts a program later, like in the folders of PATH or the startup files of a shell, container engines like Docker are closed, and asking the system to open another app or to start something later, like with open, osascript or launchctl, fails. Nor do you reach another program of the user through its socket or its named pipe, like a tmux, a screen, an editor or a daemon that runs: a server on a socket and a named pipe work only in the folders of this task and in $TMPDIR, which is a folder of your own, while a server on a port works as always. And a folder outside this task, the caches and the temporary folders is not moved or removed, like with rm -rf or mv, though the files in it are. When a command fails because of it, like with "Operation not permitted", do not work around it, and never skip or weaken a test to get past it. Running it with run_outside_guard of ${HUB} helps only when the user says yes themselves: what the Main Bot allows runs in this same guard. So say what you need and why, and ask the user. Vecdo still asks the user before you delete data, rewrite history of git that it could not keep first, spend money or show a password, a key or a token.`
+The user gave this project Full access, and Vecdo Bot leads this task in the user's place, so the app, Vecdo, runs you in its minimum guard. The computer is open as in the user's own terminal, and files are made, changed, moved and removed everywhere, so stay inside this task unless the work needs more, and say what you changed outside it. But Vecdo's own files and the logins of other accounts cannot be read, nothing is made or changed that starts a program later, like in the folders of PATH or the startup files of a shell, container engines like Docker are closed, and asking the system to open another app or to start something later, like with open, osascript or launchctl, fails. Nor do you reach another program of the user through its socket or its named pipe, like a tmux, a screen, an editor or a daemon that runs: a server on a socket and a named pipe work only in the folders of this task and in $TMPDIR, which is a folder of your own, while a server on a port works as always. And a folder outside this task, the caches and the temporary folders is not moved or removed, like with rm -rf or mv, though the files in it are. When a command fails because of it, like with "Operation not permitted", do not work around it, and never skip or weaken a test to get past it. Running it with run_outside_guard of ${HUB} helps only when the user says yes themselves: what Vecdo Bot allows runs in this same guard. So say what you need and why, and ask the user. Vecdo still asks the user before you delete data, rewrite history of git that it could not keep first, spend money or show a password, a key or a token.`
 
 /**
  * How every final answer ends, so that the user always knows where the task stands: what is done, what still runs,
@@ -481,8 +481,8 @@ export interface Repository {
  * Everything an agent is told before the conversation. Each adapter passes it on in the way of its CLI. `folder`: the
  * folder of the user, when it has no git and the agent works in a copy of it. `repositories`: the other repositories of
  * the same product. `main`: the branch that the Changes of the task compare it with, when it is known. `skills`: the
- * names of the skills of Vecdo that the agent has now as Vecdo wrote them, for those it is told when to read. `led`: the
- * Main Bot leads the task, so that with Full access it works in the minimum guard (`TurnInput.led`), not without one.
+ * names of the skills of Vecdo that the agent has now as Vecdo wrote them, for those it is told when to read. `led`:
+ * Vecdo Bot leads the task, so that with Full access it works in the minimum guard (`TurnInput.led`), not without one.
  */
 export function instructions(
   notes: Notes | null,

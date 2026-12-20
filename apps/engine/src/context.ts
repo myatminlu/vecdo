@@ -26,13 +26,13 @@ import {
 } from '@vecdo/protocol'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
-import { toldAccess } from './main-bot-rules.ts'
 import { withoutSecrets } from './masking.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import { linkFolder, linkTargetOf, samePath } from './platform.ts'
 import { execFile } from './processes.ts'
 import { addedIn, brief, conversation, decisionLog, progress, taskList, wokeIn } from './reports.ts'
 import type { Store } from './store.ts'
+import { toldAccess } from './vecdo-bot-rules.ts'
 
 /** The file of each kind of artifact. */
 const ARTIFACT_FILES: Record<ArtifactKind, string> = { html: 'html', markdown: 'md' }
@@ -120,7 +120,7 @@ export class Context {
    * Brings the notes of a task up to date. Agents may only change those in `writable`. `more`: the checks of the other
    * repositories that the task may change, by repository. `linked`: what `link` gave, when it has run already. `skills`:
    * the names of the skills of Vecdo that its agent has now, as Vecdo wrote them (`Skills.own`). `chatId`: the chat whose
-   * agent it is for, which is told how it runs: in a guard also with Full access where the Main Bot leads the task.
+   * agent it is for, which is told how it runs: in a guard also with Full access where Vecdo Bot leads the task.
    */
   async prepare(
     workspaceId: string,
@@ -470,7 +470,7 @@ export class Context {
     return read(join(this.#root, 'style.md'), this.#root).trim()
   }
 
-  /** What counts in every project, for the Main Bot: the rules of the user, how to talk to them and what they like. */
+  /** What counts in every project, for Vecdo Bot: the rules of the user, how to talk to them and what they like. */
   rulesForAll(): { all: string; style: string; likes: string[] } {
     const { likes = [] } = this.#likes()
     return { all: read(join(this.#root, 'rules.md'), this.#root).trim(), style: this.style(), likes }

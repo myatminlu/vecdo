@@ -53,7 +53,7 @@ export interface TurnInput {
   /** It may only look, like a reviewer: the guard keeps `cwd` closed. Its CLI's own folders stay open. */
   readOnly: boolean
   /**
-   * It has the tools of the hub and no other, like the Main Bot: the CLI leaves out its own, so there is no shell, no
+   * It has the tools of the hub and no other, like Vecdo Bot: the CLI leaves out its own, so there is no shell, no
    * file and no web that it could reach, whatever a text asks it to do.
    */
   onlyHub?: boolean
@@ -63,7 +63,7 @@ export interface TurnInput {
    */
   unguarded?: boolean
   /**
-   * The Main Bot leads the task (`Store.ledByBot`): with Full access its agent runs in the minimum guard, never without
+   * Vecdo Bot leads the task (`Store.ledByBot`): with Full access its agent runs in the minimum guard, never without
    * one, so that what the bot starts cannot reach what Vecdo keeps to itself.
    */
   led?: boolean
@@ -295,7 +295,7 @@ export interface AgentAdapter {
 
 /**
  * The data guard for a turn: none for an agent of a project with Full access, the minimum guard for one of a task that
- * the Main Bot leads there (`fullAccessGuard`), but always the data guard for one that only looks. One
+ * Vecdo Bot leads there (`fullAccessGuard`), but always the data guard for one that only looks. One
  * that only looks, like a reviewer, cannot make new files in the workspace, which the guard keeps closed, so on macOS
  * the tools that would make caches there, like Python and pytest, are told not to.
  */

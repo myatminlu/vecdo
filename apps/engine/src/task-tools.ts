@@ -24,8 +24,6 @@ import type { Context } from './context.ts'
 import { type Decisions, TurnEnded } from './decisions.ts'
 import type { FollowUps } from './follow-ups.ts'
 import { handedArtifacts, repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
-import type { MainBot } from './main-bot.ts'
-import { accessOf, botSettings, closedFor, goesOnWith } from './main-bot-rules.ts'
 import type { Network } from './network.ts'
 import type { OpenHere } from './open-here.ts'
 import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
@@ -45,6 +43,8 @@ import {
   trashRefusal,
 } from './trash.ts'
 import { asTheUserLet } from './turn-git.ts'
+import type { VecdoBot } from './vecdo-bot.ts'
+import { accessOf, botSettings, closedFor, goesOnWith } from './vecdo-bot-rules.ts'
 import type { Wakes } from './wakes.ts'
 import { jobbed } from './windows-helper.ts'
 import { slug, type Workspaces } from './workspaces.ts'
@@ -75,11 +75,11 @@ const ARTIFACT_NAMES = {
 const notByAgents = ({ label }: Account) =>
   `"${label}" is paused by the user, so only they can start something on it, by hand. Choose another account with list_accounts, or ask them.`
 
-/** What tells an agent that it has no say in the chat of the Main Bot. */
+/** What tells an agent that it has no say in the chat of Vecdo Bot. */
 const NOT_THE_BOT =
-  'This is the Main Bot, to which only the user writes. Say in your answer what it should know: it hears when your task ends.'
+  'This is Vecdo Bot, to which only the user writes. Say in your answer what it should know: it hears when your task ends.'
 
-type Brakes = Pick<MainBot, 'is' | 'leads' | 'mayAct' | 'mayStart' | 'mayTell' | 'reserve' | 'noteAction'>
+type Brakes = Pick<VecdoBot, 'is' | 'leads' | 'mayAct' | 'mayStart' | 'mayTell' | 'reserve' | 'noteAction'>
 
 /** The turn that uses a tool, and its project. */
 export interface Caller {
@@ -739,16 +739,16 @@ export class TaskTools {
     return goesOnWith(this.#store, turn.chatId, account, model)[0]
   }
 
-  /** Whether the Main Bot leads the task that asks: then its brakes and its logins count here too. */
+  /** Whether Vecdo Bot leads the task that asks: then its brakes and its logins count here too. */
   #isLed({ turn }: Caller): boolean {
     return this.#bot.leads(turn.chatId)
   }
 
-  /** Throws when a task of the Main Bot names a login that the user did not tick for the bot, or one that is kept. */
+  /** Throws when a task of Vecdo Bot names a login that the user did not tick for the bot, or one that is kept. */
   #ledMayUse(caller: Caller, account: Account, model: string): void {
     const closed = this.#isLed(caller) && closedFor(account, model, botSettings(this.#store.getSettings()))
     if (closed)
-      throw new Refused(`${account.label} ${closed}, and the Main Bot leads this task. Name another login, or none.`)
+      throw new Refused(`${account.label} ${closed}, and Vecdo Bot leads this task. Name another login, or none.`)
   }
 
   /** Whether this chat hears when a task that it started finishes, asks or fails, as it is now. */
@@ -757,7 +757,7 @@ export class TaskTools {
     return this.#wakes.tells(own.chatId, own.accountId)
   }
 
-  /** Makes a task that the user has allowed, or the brakes of the Main Bot in a task of it, and starts its agent. */
+  /** Makes a task that the user has allowed, or the brakes of Vecdo Bot in a task of it, and starts its agent. */
   async #begin(caller: Caller, plan: Plan, text: string): Promise<string> {
     const { account, model, effort, name, create, modelName, project } = plan
     const free = this.#isLed(caller) ? this.#bot.reserve(1, 1) : null
@@ -803,7 +803,7 @@ export class TaskTools {
     if (led) {
       this.#bot.mayTell(chat.id, workspace.name, again)
       if (again) this.#bot.mayStart(1, 0)
-      // Like the Main Bot itself: an agent that the user lets work without a guard takes nothing from it.
+      // Like Vecdo Bot itself: an agent that the user lets work without a guard takes nothing from it.
       if (turn && this.#runner.isUnguarded(turn.id))
         throw new Refused(
           `"${workspace.name}" works with the user's Full access now. Write to it when its turn has ended.`,
@@ -968,7 +968,7 @@ export class TaskTools {
     let given = ''
     // What the chat says once it has run well, like data of a database here that went without a question.
     let told: string[] = []
-    // In a task of the Main Bot, Full access is a guard too (`accessOf`), so the user is asked as without Full access:
+    // In a task of Vecdo Bot, Full access is a guard too (`accessOf`), so the user is asked as without Full access:
     // nothing that the bot began runs without a guard, but the one command that they allow.
     const { unguarded, led } = accessOf(this.#store, project.id, caller.turn.chatId)
     if (!unguarded || led) {
@@ -979,7 +979,7 @@ export class TaskTools {
       if (answer.ran === 'full') {
         this.#store.setProjectAccess(project.id, 'full')
         given = led
-          ? `The user gave ${project.name} Full access: from the next message on you work in Vecdo's minimum guard, as a task that the Main Bot leads. What it blocks goes with this tool, which asks each time.\n\n`
+          ? `The user gave ${project.name} Full access: from the next message on you work in Vecdo's minimum guard, as a task that Vecdo Bot leads. What it blocks goes with this tool, which asks each time.\n\n`
           : `The user gave ${project.name} Full access: from the next message on you work without the data guard. Until then, run what it blocks with this tool, which no longer asks.\n\n`
       }
     } else {
@@ -1217,7 +1217,7 @@ export class TaskTools {
 
   /**
    * Asks the user, unless they have allowed the same for this task or for good in this project, or gave the project Full
-   * access. `alsoFull`: not even then, like when a task of the Main Bot reaches beyond what the bot leads, so that nothing
+   * access. `alsoFull`: not even then, like when a task of Vecdo Bot reaches beyond what the bot leads, so that nothing
    * gets further through a project with Full access than through the bot itself.
    */
   async #allow(caller: Caller, title: string, detail: string, alsoFull = false): Promise<void> {
@@ -1297,7 +1297,7 @@ const OUTSIDE_STOP_MS = 3_000
  * Runs a command as the user, outside the data guard, in `cwd`, until it ends, `ended` says so, or the time is up. What
  * it prints, the end of it when it is long.
  *
- * `within`: the guard that it runs in all the same, when not the user allowed it but the Main Bot (phase P2 of its
+ * `within`: the guard that it runs in all the same, when not the user allowed it but Vecdo Bot (phase P2 of its
  * design), which lets nothing run without a guard: the minimum guard, with the folders of the task (`fullAccessGuard`).
  * When that guard cannot be made, it throws and nothing runs.
  */

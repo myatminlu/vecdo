@@ -706,7 +706,7 @@ test('claude: no task signs in itself inside the data guard, which keeps the key
   expect(events.map(({ event }) => event)).toContainEqual({ type: 'notice', text: KEYCHAIN_CLOSED })
 })
 
-test('claude: an agent with only the tools of the hub, like the Main Bot, has nothing of its own nor of its folder', async () => {
+test('claude: an agent with only the tools of the hub, like Vecdo Bot, has nothing of its own nor of its folder', async () => {
   const folder = temporaryFolder()
   const claude = new ClaudeAdapter({
     ...{ guard: (command: string[]) => command, historyDir: join(folder, 'history'), linkDir: join(folder, 'links') },

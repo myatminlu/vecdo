@@ -1342,12 +1342,12 @@ export class Workspaces {
     return { kept }
   }
 
-  /** The chat of the Main Bot stays while the user has the bot on, so that it never goes by accident or by itself. */
+  /** The chat of Vecdo Bot stays while the user has the bot on, so that it never goes by accident or by itself. */
   #notBot({ id }: Workspace): void {
     if (this.#store.botIsOn() && this.#store.getBot().workspaceId === id)
       throw new RequestError(
         'invalid',
-        'This is the chat of the Main Bot. Turn the bot off in Settings › Main Bot first.',
+        'This is the chat of Vecdo Bot. Turn the bot off in Settings › Vecdo Bot first.',
       )
   }
 

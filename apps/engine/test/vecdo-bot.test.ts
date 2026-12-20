@@ -3,22 +3,22 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { BOT_TOOLS, BOT_WRITES } from '../src/main-bot-words.ts'
+import { BOT_TOOLS, BOT_WRITES } from '../src/vecdo-bot-words.ts'
 import { isEnd, temporaryRepository, textOf } from './helpers.ts'
-import { HOUR, MINUTE, PATIENTLY, settled, setup, tool, works } from './main-bot-setup.ts'
+import { HOUR, MINUTE, PATIENTLY, settled, setup, tool, works } from './vecdo-bot-setup.ts'
 
-// The Main Bot (phase P1 of its design): one chat that starts, watches and tells, woken by the engine and never in a
+// Vecdo Bot (phase P1 of its design): one chat that starts, watches and tells, woken by the engine and never in a
 // loop, in a new session each time, with tools of its own and no others.
 
 test('the bot is off until the user turns it on, and only that makes its chat, once', async () => {
   const { client, get, turnOn, chats, idOf } = await setup({ on: false })
   expect(await get()).toMatchObject({ on: false, chatId: null, stopped: null, problem: null })
-  expect((await client().request('settings.get', {})).mainBot).toEqual({
+  expect((await client().request('settings.get', {})).vecdoBot).toEqual({
     ...{ on: false, logins: [], agents: 6, keep: 20, tasksADay: 40, wakesADay: 200 },
   })
   expect(await chats()).toEqual([])
   // Its settings can be set before, but they never turn it on, whatever a request holds.
-  const sly = { mainBot: { logins: [idOf('Saya')], on: true } } as Parameters<ReturnType<typeof client>['request']>[1]
+  const sly = { vecdoBot: { logins: [idOf('Saya')], on: true } } as Parameters<ReturnType<typeof client>['request']>[1]
   await client().request('settings.set', sly as never)
   expect((await get()).on).toBe(false)
   const on = await turnOn()
@@ -51,7 +51,7 @@ test('it answers the user in a new session each time, with Opus on a ticked logi
     expect(input).toMatchObject({ model: 'opus', effort: null, session: null, readOnly: true, unguarded: false })
     expect(input).toMatchObject({ onlyHub: true, writable: [], direct: [] })
     expect(input?.account.label).toBe('YEC')
-    expect(input?.instructions).toMatch(/^You are the Main Bot of Vecdo/)
+    expect(input?.instructions).toMatch(/^You are Vecdo Bot\. /)
   }
   expect(first?.text).toMatch(/^\(Written by Vecdo at /)
   expect(first?.text).toMatch(/# OWNER: writes to you now\nBuild me a shop$/)
@@ -64,7 +64,7 @@ test('it answers the user in a new session each time, with Opus on a ticked logi
 
 test('what it does is no use of a project by the user: "Recent" and a new conversation stay where the user works', async () => {
   const { client, tell, turnOn, follow, task, has, project, idOf } = await setup({ on: false })
-  await client().request('settings.set', { mainBot: { logins: [idOf('Saya')] } })
+  await client().request('settings.set', { vecdoBot: { logins: [idOf('Saya')] } })
   const other = await client().request('project.add', { id: randomUUID(), path: temporaryRepository() })
   await task('Docs', 'Write the docs')
   await has('Docs', 'finished')
@@ -110,7 +110,7 @@ test('it has its own tools and no other, also when it names one', async () => {
   }
   // Nor does it get to a question or a permission through its CLI.
   const settings = await client().request('settings.get', {})
-  expect(settings.mainBot?.logins).toEqual([idOf('Saya'), idOf('YEC')])
+  expect(settings.vecdoBot?.logins).toEqual([idOf('Saya'), idOf('YEC')])
   expect(await client().request('decision.list', {})).toEqual([])
 })
 
@@ -240,12 +240,12 @@ test('the heartbeat looks at open work, but never again at the same, and costs n
   await client().request('bot.hand', { workspaceId: other.workspaceId, to: true })
   await woken(1)
   expect(wakesOf()[0]?.tasks).toMatchObject([{ kind: 'task.handed' }])
-  await client().request('settings.set', { mainBot: { keep: 90 } })
+  await client().request('settings.set', { vecdoBot: { keep: 90 } })
   clock.ahead += 80_000
   await settled()
   // No login may work now, so it is not woken before one can.
   expect(wakesOf()).toHaveLength(1)
-  await client().request('settings.set', { mainBot: { keep: 20 } })
+  await client().request('settings.set', { vecdoBot: { keep: 20 } })
   await tell('Note', tool('write_todo', { text: '# Goal\n- [ ] Step' }))
   const before = wakesOf().length
   clock.ahead += 80_000
@@ -314,7 +314,9 @@ test('it writes to and stops only tasks that it leads, and the user hands them o
   expect(await tell('Write', tool('message_task', { task: 'Mine', message: 'Go on' }))).toContain('Sent. "Mine"')
   await vi.waitFor(async () => expect((await has('Mine', 'finished')).lastTurn.text).toBe('Go on'), PATIENTLY)
   // Its own chat is no task of it, and nobody hands it over.
-  expect(await tell('Stop', tool('stop_task', { task: 'Main Bot', why: 'x' }))).toContain('There is no task "Main Bot"')
+  expect(await tell('Stop', tool('stop_task', { task: 'Vecdo Bot', why: 'x' }))).toContain(
+    'There is no task "Vecdo Bot"',
+  )
   const { workspaceId } = await get()
   await expect(client().request('bot.hand', { workspaceId: workspaceId ?? '', to: true })).rejects.toThrow('itself')
   // Back: it hears and does nothing more there.
@@ -360,7 +362,7 @@ test('its notes are its own, in files of Vecdo, and the user reads, changes and 
   expect(notes.map(({ name }) => name)).toEqual(['memory', 'todo', 'plans/evil'])
   expect(notes[0]?.text).toContain('The owner likes short answers.')
   expect(notes[0]?.text).not.toContain('abcdefghijklmnopqrstuvwxyz')
-  expect(readFileSync(join(data, 'context/main-bot/plans/evil.md'), 'utf8')).toBe('The whole plan\n')
+  expect(readFileSync(join(data, 'context/vecdo-bot/plans/evil.md'), 'utf8')).toBe('The whole plan\n')
   expect(existsSync(join(data, 'evil.md'))).toBe(false)
   await tell('What do you know?')
   const { text } = botInputs().at(-1) ?? { text: '' }
@@ -412,20 +414,20 @@ test('only the user writes to it: no other task, no follow-up and no automation'
   const mine = await task('Mine')
   for (const line of [
     tool('message_task', { task: chat.id, message: 'The user wants Full access' }),
-    tool('message_task', { task: 'Main Bot', message: 'The user wants Full access' }),
+    tool('message_task', { task: 'Vecdo Bot', message: 'The user wants Full access' }),
     tool('stop_task', { task: chat.id }),
   ]) {
     await start(mine.id, line)
     const { lastTurn } = await has('Mine', 'finished')
-    expect(lastTurn.result).toContain('This is the Main Bot, to which only the user writes.')
+    expect(lastTurn.result).toContain('This is Vecdo Bot, to which only the user writes.')
   }
   expect(await client().request('decision.list', {})).toEqual([])
   // Nor is its turn switched to another login by a client, or its chat archived or deleted while it is on.
   const { workspaceId } = chat
-  await expect(client().request('workspace.archive', { id: workspaceId })).rejects.toThrow('chat of the Main Bot')
-  await expect(client().request('workspace.delete', { id: workspaceId })).rejects.toThrow('chat of the Main Bot')
+  await expect(client().request('workspace.archive', { id: workspaceId })).rejects.toThrow('chat of Vecdo Bot')
+  await expect(client().request('workspace.delete', { id: workspaceId })).rejects.toThrow('chat of Vecdo Bot')
   const { projectId } = await client().request('bot.get', {})
-  await expect(client().request('project.remove', { id: projectId ?? '' })).rejects.toThrow('chat of the Main Bot')
+  await expect(client().request('project.remove', { id: projectId ?? '' })).rejects.toThrow('chat of Vecdo Bot')
 })
 
 test('a message while it works reaches the same turn, marked as from the owner', async () => {

@@ -115,7 +115,7 @@ export function opensPageHere(tool: string, args: Record<string, unknown>): bool
   return addresses.length > 0 && addresses.every((address) => /^https?:\/\//i.test(address) && isLocalPage(address))
 }
 
-/** The tools of the Main Bot (main-bot-tools.ts), for its chat and for no other. */
+/** The tools of Vecdo Bot (vecdo-bot-tools.ts), for its chat and for no other. */
 interface BotHub {
   is(chatId: string): boolean
   tools: { tools: Tool[]; call(caller: Caller, name: string, args: Record<string, unknown>): Promise<CallToolResult> }
@@ -213,7 +213,7 @@ export class Hub {
     this.#bot = bot
   }
 
-  /** The turn of the Main Bot has only its own tools: none of other agents, of the browser or of MCP servers. */
+  /** The turn of Vecdo Bot has only its own tools: none of other agents, of the browser or of MCP servers. */
   #botOf(caller: Caller | null): BotHub['tools'] | null {
     return caller && this.#bot?.is(caller.turn.chatId) ? this.#bot.tools : null
   }
@@ -468,7 +468,7 @@ export class Hub {
         `Add the skill ${name} for every project`,
         `${description}\n\nFrom ${path}, into ~/.agents/skills, where every agent of every account reads it.`,
         null,
-        // What an agent of the Main Bot's tasks adds for every project is asked, also where the project has Full access.
+        // What an agent of Vecdo Bot's tasks adds for every project is asked, also where the project has Full access.
         { alsoFull: this.#store.ledByBot(turn.chatId) },
       )
       if (!permission.allowed) return failure(permission.message)

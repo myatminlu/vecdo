@@ -43,7 +43,7 @@ test('a kind of news that this client does not know yet is still told, and one t
   })
 })
 
-test('a wake-up of the Main Bot also says that nothing ran, what its tasks and pull requests do, or that it only looks', () => {
+test('a wake-up of Vecdo Bot also says that nothing ran, what its tasks and pull requests do, or that it only looks', () => {
   const away = { from: 1, to: 2, why: 'slept' as const, limits: [], wentOn: 2 }
   expect(wokeLine({ tasks: [task('task.asks', 'One')], away })).toBe('Vecdo woke this chat: the computer slept, 1 asks')
   expect(wokeLine({ tasks: [], away: { ...away, why: 'off' } })).toBe('Vecdo woke this chat: Vecdo did not run')

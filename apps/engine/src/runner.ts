@@ -102,8 +102,6 @@ import {
   withoutConversation,
   writtenMeanwhile,
 } from './instructions.ts'
-import { accessOf, fullGuardOf, goesOnWith, maySwitch, toldAccess } from './main-bot-rules.ts'
-import { BOT_WRITES, OWNER_WRITES } from './main-bot-words.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
@@ -116,6 +114,8 @@ import type { Skills } from './skills.ts'
 import type { Store, TurnBy } from './store.ts'
 import { Thoughts } from './thoughts.ts'
 import { afterTurn, type GitAtStart, gitAtStart, toldAfterTurn } from './turn-git.ts'
+import { accessOf, fullGuardOf, goesOnWith, maySwitch, toldAccess } from './vecdo-bot-rules.ts'
+import { BOT_WRITES, OWNER_WRITES } from './vecdo-bot-words.ts'
 import { askedIn } from './wakes.ts'
 import { sealPrivate } from './windows-helper.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
@@ -582,7 +582,7 @@ export class Runner {
    * after a limit or a shutdown. `automation`: Vecdo sends the words of an automation at one of its times, after `note`,
    * which tells the agent about the run. A follow-up: Vecdo sends what an agent planned for this time, after `note`.
    * `task`: the agent of another task writes, as the user allowed, so it counts like the user but is not their words.
-   * `bot`: the Main Bot writes to a task that it leads, like `task`, and the agent there is told that it is the bot.
+   * `bot`: Vecdo Bot writes to a task that it leads, like `task`, and the agent there is told that it is the bot.
    * `correction`: what the user wants instead of an answer of the Decider, in a message that Vecdo puts together.
    * `resume`: the user resumed the task that they had paused, and Vecdo sends the words to go on: the turn may do what
    * the paused one could, no more, and gets what that one waited for.
@@ -604,10 +604,10 @@ export class Runner {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
-    // The Main Bot works for its user and for what happened, and for nobody else who could write in its chat.
+    // Vecdo Bot works for its user and for what happened, and for nobody else who could write in its chat.
     const bot = this.#isBot(params.chatId)
     if (bot && by !== 'user' && !(by === 'vecdo' && woke))
-      throw new RequestError('invalid', 'Only its user writes to the Main Bot, and only Vecdo wakes it')
+      throw new RequestError('invalid', 'Only its user writes to Vecdo Bot, and only the app wakes it')
     // While the agent works, the message goes to it, and it takes it in at its next step.
     const { lastTurn, workspaceId: taskId } = this.#store.getChat(params.chatId)
     // A wake-up is a turn of its own, which says that Vecdo wrote it: never a message in a turn that someone else began.
@@ -661,7 +661,7 @@ export class Runner {
     const followUp = typeof by === 'object' ? by : goesOn
     const mode = bot || followUp?.onlyReads ? 'report' : run && automation.mode !== 'ask' ? automation.mode : null
     // A run that only reports works in the data guard with its folders closed, also in a project with Full access, and so
-    // does the Main Bot, always.
+    // does Vecdo Bot, always.
     const readOnly = mode === 'report'
     // With the repositories that hold their commits, of whose history only the task's branch may change. A broken
     // folder of another repository stays closed.
@@ -678,7 +678,7 @@ export class Runner {
         ]
     const paths = folders.map(({ path }) => path)
     // A chat that continues one of a CLI takes over that conversation, until it has one of its own.
-    // The Main Bot begins anew each time, with what the engine wrote for this turn (main-bot.ts).
+    // Vecdo Bot begins anew each time, with what the engine wrote for this turn (vecdo-bot.ts).
     const session = bot
       ? null
       : (this.#store.findSession(params.chatId, account.family) ??
@@ -710,7 +710,7 @@ export class Runner {
     this.#writingLogs.set(turn.id, written)
     const token = this.#hub.open(turn, { id: run?.id ?? null, onlyReads: readOnly })
     // Full access, which the user gave the project: its agent works without the data guard, as in their own terminal.
-    // A task that the Main Bot leads works in the minimum guard then, or in the data guard where there is no such one.
+    // A task that Vecdo Bot leads works in the minimum guard then, or in the data guard where there is no such one.
     const { unguarded, led } = accessOf(this.#store, task.projectId, params.chatId)
     // What git has before a turn in the guard, to keep after it what the guard leaves open to git (turn-git.ts).
     const gitBefore =
@@ -732,7 +732,7 @@ export class Runner {
           : this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, toolDetail(args)),
       signedIn: (server: string, signedIn: boolean) => this.#hub.heard(account.id, server, signedIn),
       log: (line: string) => void log.write(`${line}\n`),
-      // A question would keep the Main Bot waiting, and everything that happens with it: it asks in its answer.
+      // A question would keep Vecdo Bot waiting, and everything that happens with it: it asks in its answer.
       ask: (question: Question) =>
         bot
           ? Promise.reject(new Error('Ask the owner at the end of your answer.'))
@@ -832,7 +832,7 @@ export class Runner {
     return turn
   }
 
-  /** Whether a chat is the one of the Main Bot. */
+  /** Whether a chat is the one of Vecdo Bot. */
   #isBot(chatId: string): boolean {
     return this.#store.getBot().chatId === chatId
   }
@@ -842,12 +842,12 @@ export class Runner {
     return this.#unguarded.has(turnId)
   }
 
-  /** What tells the agent of the Main Bot who it is (main-bot.ts). */
+  /** What tells the agent of Vecdo Bot who it is (vecdo-bot.ts). */
   useBot(bot: { instructions(): string }): void {
     this.#bot = bot
   }
 
-  /** The conversation of a CLI that a turn goes on with. For the Main Bot only one that this turn began itself. */
+  /** The conversation of a CLI that a turn goes on with. For Vecdo Bot only one that this turn began itself. */
   #sessionOf(turn: Turn, family: Account['family']): Session | null {
     const session = this.#store.findSession(turn.chatId, family) ?? null
     return session && this.#isBot(turn.chatId) && session.turnId !== turn.id ? null : session
@@ -962,7 +962,10 @@ export class Runner {
     if (!turn) throw new RequestError('not_found', `No turn ${id}`)
     const running = this.#running.get(id)
     if (this.#isBot(turn.chatId))
-      throw new RequestError('invalid', 'Vecdo chooses the login of the Main Bot, among those ticked in its settings')
+      throw new RequestError(
+        'invalid',
+        'The app chooses the login of Vecdo Bot, among those ticked in Settings › Vecdo Bot',
+      )
     if (!running || running.stoppedBy)
       throw new RequestError('invalid', 'The agent has ended its answer. The next message goes to what you chose.')
     const account = this.#mayWork({ accountId, model, effort }, true)
@@ -1249,7 +1252,7 @@ export class Runner {
     if (goOn && !this.#closing && ended.status === 'finished') return this.goOnBy(ended, goOn, 'vecdo')
     if (this.#closing) return
     // While the task is held the Decider does not look at it either: it would start the task again.
-    // The Decider answers for the user in their tasks, never in the chat of the Main Bot, which is told by them alone.
+    // The Decider answers for the user in their tasks, never in the chat of Vecdo Bot, which is told by them alone.
     if (this.#isBot(ended.chatId)) return
     if (!this.#store.held(ended.chatId)) this.#decider?.next(ended)
     else if (ended.status === 'finished') this.#heldAfter.set(ended.chatId, { ended, text: null, by: 'decider' })
@@ -1505,7 +1508,7 @@ export class Runner {
     input: TurnInput,
     folders: Checked[],
   ): Promise<{ input: TurnInput; trees: Trees | null }> {
-    // The Main Bot changes no file, so there is nothing to keep, and its notes come with each message.
+    // Vecdo Bot changes no file, so there is nothing to keep, and its notes come with each message.
     if (this.#isBot(turn.chatId))
       return {
         input: { ...input, instructions: this.#bot?.instructions() ?? '', withoutConversation: '' },
@@ -2178,7 +2181,7 @@ export class Runner {
     step({ kind: 'local', state: 'running', text: `${names} ${commands.length === 1 ? 'runs' : 'run'} on ${short}` })
     const running = this.#runningFor(signal)
     // With Full access the checks run as the agents do, without the guard, like the tests of Vecdo itself need.
-    // Those of a task of the Main Bot in the minimum guard, like its agent.
+    // Those of a task of Vecdo Bot in the minimum guard, like its agent.
     const guard =
       fullGuardOf(this.#store, projectId, turn.chatId) ?? throughProxy(this.#guard, await this.#proxyOf(workspaceId))
     for (const { name, command, container, image } of commands) {
@@ -2413,7 +2416,7 @@ export class Runner {
           // With Full access the checks run as the agents do, without the guard, like the tests of Vecdo itself need.
           const { workspaceId } = this.#store.getChat(turn.chatId)
           const { projectId } = this.#store.getWorkspace(workspaceId)
-          // Those of a task of the Main Bot in the minimum guard, like its agent.
+          // Those of a task of Vecdo Bot in the minimum guard, like its agent.
           const guard =
             fullGuardOf(this.#store, projectId, turn.chatId) ??
             throughProxy(this.#guard, await this.#proxyOf(workspaceId))
@@ -2913,8 +2916,8 @@ export class Runner {
   }
 
   /**
-   * The account that goes on at a limit, by the one rule of `nextAccounts`, with what is left now. In the tasks of the
-   * Main Bot only one that the user ticked for it.
+   * The account that goes on at a limit, by the one rule of `nextAccounts`, with what is left now. In the tasks of
+   * Vecdo Bot only one that the user ticked for it.
    */
   async #nextAccount(chatId: string, { account, model }: TurnInput, tried: Set<string>): Promise<Account | null> {
     if (!maySwitch(this.#store, chatId)) return null

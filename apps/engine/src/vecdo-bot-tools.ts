@@ -12,17 +12,17 @@ import {
   type Turn,
   type Workspace,
 } from '@vecdo/protocol'
-import { BotRefused, type MainBot } from './main-bot.ts'
-import { inLine, shortId } from './main-bot-board.ts'
-import { BOT_FAMILY, botSettings, closedFor, openLogins, taskModelOf } from './main-bot-rules.ts'
-import { BOT_TOOLS, untrusted } from './main-bot-words.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Runner } from './runner.ts'
 import type { Found, Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
+import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
+import { inLine, shortId } from './vecdo-bot-board.ts'
+import { BOT_FAMILY, botSettings, closedFor, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
+import { BOT_TOOLS, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
-// The tools of the Main Bot, which are all that it has: the hub gives it no other, and refuses every other name. They
+// The tools of Vecdo Bot, which are all that it has: the hub gives it no other, and refuses every other name. They
 // start, write to and stop tasks without a question, as the owner decided on 2026-12-19 (R2), because its brakes hold
 // instead, which are asked here before anything happens. None of them changes a setting, a brake, an account or the
 // access of a project, answers a decision, or runs anything itself.
@@ -45,7 +45,7 @@ interface Caller {
 
 export class BotTools {
   readonly tools: Tool[] = BOT_TOOLS
-  readonly #bot: MainBot
+  readonly #bot: VecdoBot
   readonly #store: Store
   readonly #workspaces: Workspaces
   readonly #runner: Runner
@@ -53,7 +53,7 @@ export class BotTools {
   readonly #now: () => number
 
   constructor(parts: {
-    bot: MainBot
+    bot: VecdoBot
     store: Store
     workspaces: Workspaces
     runner: Runner
@@ -320,7 +320,7 @@ export class BotTools {
     const reason = inLine(why, 300)
     this.#bot.noteAction('stop', `Stopped "${inLine(workspace.name, 80)}": ${reason}`, chat.id)
     await this.#runner.stop(turn.id, 'user')
-    this.#runner.notice(turn.id, `The Main Bot stopped this task: ${reason}`)
+    this.#runner.notice(turn.id, `Vecdo Bot stopped this task: ${reason}`)
     return `Stopped "${workspace.name}". What it has done stays.`
   }
 
@@ -375,7 +375,7 @@ export class BotTools {
     const task = this.#task(which)
     if (!this.#bot.leads(task.chat.id)) {
       throw new BotRefused(
-        `You do not lead "${task.workspace.name}": it is the owner's own. They can give it to you with "Hand to Main Bot".`,
+        `You do not lead "${task.workspace.name}": it is the owner's own. They can give it to you with "Hand to Vecdo Bot".`,
       )
     }
     return task

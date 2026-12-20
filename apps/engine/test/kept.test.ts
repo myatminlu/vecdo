@@ -1152,7 +1152,7 @@ notOnWindowsYet(
       return PERMISSION.no
     })
     expect(nothing.asked[0]?.backup?.kept).toBe(false)
-    // Files too, which stay a question for the user until the Main Bot exists.
+    // Files too, which stay a question for the user until Vecdo Bot exists.
     const files = await say(`do rm ${join(repository, 'x.log')}`, async (asked) => {
       expect(await gate(asked.id)).toMatchObject({ kind: 'files', what: 'File x.log' })
       return PERMISSION.no

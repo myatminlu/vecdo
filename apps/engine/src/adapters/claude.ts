@@ -1304,7 +1304,7 @@ function skillOf(input: Record<string, unknown>): string | null {
  * Claude's own sign-in tools of the servers it connects to itself (`SIGN_IN_TOOLS`).
  */
 /**
- * An agent with the tools of the hub and no other, like the Main Bot: none of the CLI's own, so no shell, no files and no
+ * An agent with the tools of the hub and no other, like Vecdo Bot: none of the CLI's own, so no shell, no files and no
  * web. Nor does it take anything from the folder it runs in, where a task with Full access could put a `CLAUDE.md`, which
  * it would follow like words of Vecdo, or a hook, which would run (both measured with 2.1.353 on 2026-12-20): that is
  * what the empty `--setting-sources` is for. The words of Vecdo take the place of those that tell Claude Code to work on

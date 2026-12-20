@@ -12,12 +12,12 @@ import {
   leftNow,
   RequestError,
 } from '@vecdo/protocol'
-import { botSettings, closedFor, taskModelOf } from './main-bot-rules.ts'
 import { withoutSecrets } from './masking.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import type { Store } from './store.ts'
+import { botSettings, closedFor, taskModelOf } from './vecdo-bot-rules.ts'
 
-// What the Main Bot knows: the board, which the engine makes from its database each time, and the notes that the bot
+// What Vecdo Bot knows: the board, which the engine makes from its database each time, and the notes that the bot
 // wrote itself. Every part has a limit of its own, so that a chat that lives for months costs as much at every wake-up
 // as on its first day. Nothing here asks a model, and nothing of the board comes from what an agent claims.
 
@@ -281,7 +281,7 @@ export class BotNotes {
 
   constructor(root: string) {
     this.#root = root
-    this.#folder = join(root, 'main-bot')
+    this.#folder = join(root, 'vecdo-bot')
   }
 
   get memory(): string {
