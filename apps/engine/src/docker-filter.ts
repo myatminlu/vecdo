@@ -110,12 +110,19 @@ export class DockerFilter {
   readonly #folder: string
   readonly #upstream: () => string | null
   readonly #ports: () => number[]
+  readonly #lookMs: number
   readonly #opened = new Map<string, Opened>()
 
-  constructor(options: { folder: string; upstream?: () => string | null; ports?: () => number[] }) {
+  constructor(options: {
+    folder: string
+    upstream?: () => string | null
+    ports?: () => number[]
+    lookMs?: number
+  }) {
     this.#folder = options.folder
     this.#upstream = options.upstream ?? (() => dockerSocket())
     this.#ports = options.ports ?? (() => containerEngines().ports)
+    this.#lookMs = options.lookMs ?? LOOK_MS
   }
 
   /**
@@ -233,7 +240,7 @@ export class DockerFilter {
   /** What the rules ask of Docker and of the disk. */
   #look(upstream: string): DockerLook {
     const look = async (path: string) => {
-      const { status, json, said } = await askDocker(upstream, 'GET', path)
+      const { status, json, said } = await askDocker(upstream, 'GET', path, undefined, this.#lookMs)
       if (status === 200) return json as never
       if (status === 404) return null
       throw new Error(said)
@@ -244,6 +251,7 @@ export class DockerFilter {
       execution: (id) => look(`/exec/${named(id)}/json`),
       volume: (name) => look(`/volumes/${named(name)}`),
       network: (id) => look(`/networks/${named(id)}`),
+      image: (name) => look(`/images/${name.split('/').map(named).join('/')}/json`),
       version: async () => ((await look('/version')) as { ApiVersion?: string } | null)?.ApiVersion ?? '0.0',
       openPort: async () => {
         const open = await Promise.all(this.#ports().map(async (port) => ((await isDocker(port)) ? port : null)))
@@ -278,6 +286,13 @@ export class DockerFilter {
       answer.on('error', () => outgoing.destroy())
     })
     forward.on('error', (error) => reply(502, notRunning(error)))
+    // While Docker starts, or when it hangs, it takes a request and says nothing. One that takes long, like a build, goes
+    // on for as long as Docker itself still answers.
+    const waiting = setInterval(() => {
+      askDocker(upstream, 'GET', '/_ping', undefined, this.#lookMs).catch((error) => forward.destroy(error))
+    }, this.#lookMs)
+    forward.on('response', () => clearInterval(waiting))
+    forward.on('close', () => clearInterval(waiting))
     outgoing.on('close', () => forward.destroy())
     if (sent.body === 'stream') incoming.pipe(forward)
     else forward.end(sent.body ?? undefined)
@@ -428,6 +443,9 @@ function headersBack(answer: IncomingMessage): OutgoingHttpHeaders {
 const NOT_RUNNING =
   'Docker does not run on this computer. Ask the user to start it, like Docker Desktop, and then try again.'
 
+const SILENT =
+  'it takes requests and says nothing, like while it starts. Try again in a minute, then ask the user to look'
+
 /** What an agent hears when Docker does not answer, like while it starts or after it was quit. */
 const notRunning = (error: Error) =>
   ['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE'].includes((error as NodeJS.ErrnoException).code ?? '')
@@ -440,31 +458,29 @@ function askDocker(
   method: string,
   path: string,
   body?: object,
+  timeout = LOOK_MS,
 ): Promise<{ status: number; json: unknown; said: string }> {
   return new Promise((done, fail) => {
     const sent = body === undefined ? undefined : Buffer.from(JSON.stringify(body))
     const headers = { host: 'docker', 'content-type': 'application/json', 'content-length': String(sent?.length ?? 0) }
-    const asking = request(
-      { socketPath: upstream, agent: false, method, path, headers, timeout: LOOK_MS },
-      (answer) => {
-        const parts: Buffer[] = []
-        answer.on('data', (part: Buffer) => parts.push(part))
-        answer.on('error', fail)
-        answer.on('end', () => {
-          const status = answer.statusCode ?? 0
-          const all = Buffer.concat(parts).toString('utf8')
-          let json: unknown = null
-          try {
-            json = JSON.parse(all)
-          } catch {
-            // Said as it is.
-          }
-          const message = text((json as { message?: unknown } | null)?.message)
-          done({ status, json, said: message || `Docker answered ${status} ${all.slice(0, 200)}`.trim() })
-        })
-      },
-    )
-    asking.on('timeout', () => asking.destroy(new Error('it takes too long')))
+    const asking = request({ socketPath: upstream, agent: false, method, path, headers, timeout }, (answer) => {
+      const parts: Buffer[] = []
+      answer.on('data', (part: Buffer) => parts.push(part))
+      answer.on('error', fail)
+      answer.on('end', () => {
+        const status = answer.statusCode ?? 0
+        const all = Buffer.concat(parts).toString('utf8')
+        let json: unknown = null
+        try {
+          json = JSON.parse(all)
+        } catch {
+          // Said as it is.
+        }
+        const message = text((json as { message?: unknown } | null)?.message)
+        done({ status, json, said: message || `Docker answered ${status} ${all.slice(0, 200)}`.trim() })
+      })
+    })
+    asking.on('timeout', () => asking.destroy(new Error(SILENT)))
     asking.on('error', fail)
     asking.end(sent)
   })

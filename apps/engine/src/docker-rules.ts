@@ -34,6 +34,7 @@ export interface DockerLook {
   container(id: string): Promise<ContainerInfo | null>
   volume(name: string): Promise<VolumeInfo | null>
   network(id: string): Promise<NetworkInfo | null>
+  image(name: string): Promise<{ Config?: { Labels?: Labels } | null } | null>
   /** The container that a command of `docker exec` is for. */
   execution(id: string): Promise<{ ContainerID?: string } | null>
   /** A port of this computer on which a Docker answers, which a container would reach without the filter. */
@@ -239,7 +240,7 @@ const RULES: Rule[] = [
     judge: joinNetwork,
   })),
 
-  // Images. Deleting one is not asked, as it is pulled or built again.
+  // Images.
   {
     method: 'POST',
     path: route('/images/create'),
@@ -248,7 +249,7 @@ const RULES: Rule[] = [
   },
   { method: 'POST', path: route('/images/load'), query: ['quiet', 'platform'], body: 'tar' },
   { method: 'POST', path: route('/images/(.+)/tag'), query: ['repo', 'tag'] },
-  { method: 'DELETE', path: route('/images/(.+)'), query: ['force', 'noprune', 'platforms'] },
+  { method: 'DELETE', path: route('/images/(.+)'), query: ['force', 'noprune', 'platforms'], judge: removeImage },
   {
     method: 'POST',
     path: route('/images/(.+)/push'),
@@ -278,6 +279,7 @@ const RULES: Rule[] = [
     judge: build,
   },
   { method: 'POST', path: route('/build/cancel'), query: ['id'] },
+  // The cache of builds is of every build of the computer, and holds nothing that a build does not make again.
   { method: 'POST', path: route('/build/prune'), query: ['all', 'filters', 'keep-storage', 'reserved-space'] },
   { method: 'POST', path: route('/session'), query: [], joins: 'raw' },
   { method: 'POST', path: route('/grpc'), query: [], joins: 'build', judge: runs },
@@ -723,6 +725,18 @@ async function commit({ query, json, task, look }: Asked): Promise<Change> {
   const labels = { ...imageLabels(task), [TASK_LABEL]: '', [PROJECT_LABEL]: '' }
   for (const [name, value] of Object.entries(labels)) changed.append('changes', `LABEL ${name}="${value}"`)
   return { query: changed }
+}
+
+/**
+ * Only an image that a task of this project built: one that the user built or pulled may be the only one of its kind,
+ * like the backup that `docker commit` made of a container.
+ */
+async function removeImage({ names: [name = ''], task, look }: Asked): Promise<Change> {
+  const image = await look.image(name)
+  if (image && image.Config?.Labels?.[IMAGE_PROJECT_LABEL] !== task.projectId) {
+    throw new Refused(`removing the image ${name}, which no task of this project built`)
+  }
+  return {}
 }
 
 export const imageLabels = (task: DockerTask): Record<string, string> => ({

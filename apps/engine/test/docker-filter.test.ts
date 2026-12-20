@@ -42,7 +42,7 @@ function taskFolder(): string {
 
 const nothing: DockerLook = {
   ...{ container: async () => null, volume: async () => null, network: async () => null, execution: async () => null },
-  ...{ openPort: async () => null, version: async () => '1.56' },
+  ...{ image: async () => null, openPort: async () => null, version: async () => '1.56' },
   ...{ folderVolume: async () => 'the-folder', makeFolder: async () => {} },
 }
 const task = (folder: string): DockerTask => ({ workspaceId: 'task-1', projectId: 'project-1', folders: [folder] })
@@ -467,6 +467,38 @@ test('a Docker that does not run is one clear line, and works once it does, on t
   expect(told).toEqual([])
 })
 
+test('a Docker that takes a request and says nothing is one clear line too, and a long answer is waited for', async () => {
+  const dir = mkdtempSync('/tmp/vd-')
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  let hangs = true
+  const docker = createServer((incoming, outgoing) => {
+    if (hangs) return
+    if (incoming.url === '/_ping') return void outgoing.end('OK')
+    setTimeout(() => outgoing.end('[]'), 700)
+  })
+  const upstream = join(dir, 'docker.sock')
+  await new Promise<void>((done) => docker.listen(upstream, done))
+  onTestFinished(() => {
+    docker.closeAllConnections()
+    docker.close()
+  })
+  const filter = new DockerFilter({ folder: join(dir, 'f'), upstream: () => upstream, ports: () => [], lookMs: 200 })
+  onTestFinished(() => filter.closeAll())
+  folder = taskFolder()
+  const socket = filter.open(task(folder), () => {})
+  await filter.ready('task-1')
+  for (const [method, path] of [
+    ['GET', '/containers/json'],
+    ['POST', '/containers/x/stop'],
+  ] as const) {
+    const { status, text } = await ask(socket, method, path)
+    expect(status).toBe(502)
+    expect(text).toContain('it takes requests and says nothing, like while it starts. Try again in a minute')
+  }
+  hangs = false
+  expect(await ask(socket, 'GET', '/containers/json')).toEqual({ status: 200, text: '[]' })
+})
+
 test('the chat hears each refusal once in a turn, and the socket goes with its task, with every connection', async () => {
   const docker = await fakeDocker()
   const { filter, socket, told } = await filterOf(() => docker.socket, docker.dir)
@@ -870,8 +902,10 @@ live(
     onTestFinished(() => {
       docker('rm', '-fv', theirs)
       docker('volume', 'rm', theirs)
+      docker('rmi', '-f', `${theirs}:backup`)
     })
     docker('run', '-d', '--name', theirs, '-v', `${theirs}:/db`, 'alpine:3', 'sh', '-c', 'echo rows > /db/t; sleep 60')
+    docker('commit', theirs, `${theirs}:backup`)
     expect((await mine.run(`docker exec ${theirs} cat /db/t`)).stdout).toBe('rows\n')
     for (const command of [
       ...[
@@ -882,11 +916,15 @@ live(
       ],
       ...[`docker update --memory 64m ${theirs}`, `docker rename ${theirs} x`, `docker pause ${theirs}`],
       `docker run --rm -v ${theirs}:/d alpine:3 rm -rf /d/t`,
-      ...[`docker run --rm --volumes-from ${theirs} alpine:3 rm -rf /db/t`, 'docker system prune -af --volumes'],
+      `docker run --rm --volumes-from ${theirs} alpine:3 rm -rf /db/t`,
+      // Not docker system prune, which also clears the cache of builds of this computer.
+      ...['container prune -f', 'volume prune -af', 'network prune -f', 'image prune -af'].map((of) => `docker ${of}`),
+      ...[`docker rmi -f ${theirs}:backup`, `docker rmi -f $(docker images -q ${theirs})`],
     ]) {
       await mine.run(command)
     }
     expect(docker('inspect', '-f', '{{.State.Status}} {{.HostConfig.Memory}}', theirs)).toBe('running 0')
+    expect(listed('images', '-q', `${theirs}:backup`)).toHaveLength(1)
     expect((await mine.run(`docker run --rm -v ${theirs}:/d:ro alpine:3 cat /d/t`)).stdout).toBe('rows\n')
 
     // Two tasks with the same name of a compose project and the same port: the second is told, and takes nothing away.

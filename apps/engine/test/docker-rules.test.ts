@@ -28,12 +28,13 @@ beforeEach(() => {
 const ours = { [TASK_LABEL]: 'task-1', [PROJECT_LABEL]: 'project-1' }
 
 /** A Docker in which there is nothing but what a test gives it. */
-function look(has: Partial<Record<'container' | 'volume' | 'network', Record<string, object>>> = {}) {
+function look(has: Partial<Record<'container' | 'volume' | 'network' | 'image', Record<string, object>>> = {}) {
   const find = (kind: keyof typeof has) => async (id: string) => (has[kind]?.[id] as never) ?? null
   return {
     container: find('container'),
     volume: find('volume'),
     network: find('network'),
+    image: find('image'),
     execution: async () => null,
     openPort: async () => null,
     version: async () => '1.56',
@@ -464,4 +465,17 @@ test('builds, images and pruning: nothing leaves this computer, and only what th
   expect(prune.type).toBeUndefined()
   const images = JSON.parse((await query('/images/prune')).get('filters') ?? '')
   expect(images).toEqual({ label: [`${IMAGE_TASK_LABEL}=task-1`] })
+
+  // An image that the user built or pulled may be the only one of its kind.
+  const built = (projectId: string) => ({ Config: { Labels: { [IMAGE_PROJECT_LABEL]: projectId } } })
+  const has = look({
+    image: { 'shop/backup:1': { Config: { Labels: null } }, mine: built('project-1'), other: built('project-2') },
+  })
+  expect(await refused(ask('DELETE', '/images/shop/backup:1?force=1', null, has))).toBe(
+    'removing the image shop/backup:1, which no task of this project built',
+  )
+  expect(await refused(ask('DELETE', '/images/shop%2Fbackup:1', null, has))).toMatch(/^removing the image shop\/backup/)
+  expect(await refused(ask('DELETE', '/images/other', null, has))).toMatch(/^removing the image other/)
+  expect((await sent(ask('DELETE', '/images/mine?force=1', null, has))).path).toBe('/images/mine?force=1')
+  await sent(ask('DELETE', '/images/none', null, has)) // Docker says itself that there is none.
 })

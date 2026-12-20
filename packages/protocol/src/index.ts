@@ -2688,7 +2688,8 @@ export type ProjectChecks = z.infer<typeof ProjectChecks>
 /**
  * A command of the CI of a project on this computer. `container`: it runs in a Linux container that Vecdo starts itself
  * from `image`, like node:26, with a copy of exactly the commit and no folder of this computer in it, since the data
- * guard closes Docker and the like, or opens it only through the filter of a task. Else it runs like the checks: in the data guard unless the project has Full access.
+ * guard closes Docker and the like, or opens it only through the filter of a task. Else it runs like the checks: in the
+ * data guard unless the project has Full access.
  */
 export const CiCommand = Check.extend({
   container: z.boolean(),
