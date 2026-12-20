@@ -30,10 +30,10 @@ test('a wake-up says in one line how many tasks finished, ask, failed or wait', 
 })
 
 test('a kind of news that this client does not know yet is still told, and one that is broken breaks no turn', () => {
-  // A later engine tells of more, like a pull request that went red: an older client says that there is news.
-  const later: Woke = { tasks: [task('task.finished', 'One'), task('pull.red', 'Two', 'CI failed')] }
+  // A later engine tells of more, like a deploy that ended: an older client says that there is news.
+  const later: Woke = { tasks: [task('task.finished', 'One'), task('deploy.ended', 'Two', 'It is live')] }
   expect(wokeLine(later)).toBe('Vecdo woke this chat: 1 task finished, 1 with news')
-  expect(wokeTaskLine(later.tasks[1] as Woke['tasks'][number])).toBe('has news: CI failed')
+  expect(wokeTaskLine(later.tasks[1] as Woke['tasks'][number])).toBe('has news: It is live')
   expect(wokeLine({ tasks: [] })).toBe('Vecdo woke this chat: its tasks have news')
   const started = { type: 'turn.started', accountId: crypto.randomUUID(), model: 'm1', text: 'Vecdo woke you.' }
   expect(TurnEvent.parse({ ...started, byVecdo: true, woke: later })).toMatchObject({ woke: later })
@@ -41,4 +41,16 @@ test('a kind of news that this client does not know yet is still told, and one t
     ...{ type: 'turn.started', byVecdo: true },
     woke: undefined,
   })
+})
+
+test('a wake-up of Vecdo Bot also says that nothing ran, what its tasks and pull requests do, or that it only looks', () => {
+  const away = { from: 1, to: 2, why: 'slept' as const, limits: [], wentOn: 2 }
+  expect(wokeLine({ tasks: [task('task.asks', 'One')], away })).toBe('Vecdo woke this chat: the computer slept, 1 asks')
+  expect(wokeLine({ tasks: [], away: { ...away, why: 'off' } })).toBe('Vecdo woke this chat: Vecdo did not run')
+  expect(wokeLine({ tasks: [], heartbeat: true })).toBe('Vecdo woke this chat: a look at the open work')
+  const pulls = [task('pull.red', 'One', '#12 is red'), task('pull.green', 'Two'), task('pull.green', 'Three')]
+  expect(wokeLine({ tasks: [...pulls, task('task.handed', 'Four'), task('task.stuck', 'Five')] })).toBe(
+    'Vecdo woke this chat: 1 task has not moved, 1 task was handed over, 1 pull request is red, 2 pull requests are green',
+  )
+  expect(wokeTaskLine(pulls[0] as Woke['tasks'][number])).toBe('pull request is red: #12 is red')
 })

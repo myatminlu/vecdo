@@ -32,6 +32,7 @@ import { linkFolder, linkTargetOf, samePath } from './platform.ts'
 import { execFile } from './processes.ts'
 import { addedIn, brief, conversation, decisionLog, progress, taskList, wokeIn } from './reports.ts'
 import type { Store } from './store.ts'
+import { toldAccess } from './vecdo-bot-rules.ts'
 
 /** The file of each kind of artifact. */
 const ARTIFACT_FILES: Record<ArtifactKind, string> = { html: 'html', markdown: 'md' }
@@ -118,7 +119,8 @@ export class Context {
   /**
    * Brings the notes of a task up to date. Agents may only change those in `writable`. `more`: the checks of the other
    * repositories that the task may change, by repository. `linked`: what `link` gave, when it has run already. `skills`:
-   * the names of the skills of Vecdo that its agent has now, as Vecdo wrote them (`Skills.own`).
+   * the names of the skills of Vecdo that its agent has now, as Vecdo wrote them (`Skills.own`). `chatId`: the chat whose
+   * agent it is for, which is told how it runs: in a guard also with Full access where Vecdo Bot leads the task.
    */
   async prepare(
     workspaceId: string,
@@ -126,6 +128,7 @@ export class Context {
     more: Map<string, Check[]> = new Map(),
     linked: Notes | null = null,
     skills: ReadonlySet<string> = new Set(),
+    chatId: string | null = null,
   ): Promise<{ instructions: string; notes: Notes; writable: string[] }> {
     const { workspace, project, folders } = this.#find(workspaceId)
     await this.refresh(workspaceId)
@@ -147,8 +150,9 @@ export class Context {
     // The branch that the Changes compare the task with, which its agent compares with too.
     const main = folder || computer ? null : await mainOf(workspace.path).catch(() => null)
     const rules = this.#rules(project)
+    const { access, led } = toldAccess(this.#store, project.id, chatId)
     return {
-      instructions: instructions(notes, rules, checks, folder, repositories, project.access, computer, main, skills),
+      instructions: instructions(notes, rules, checks, folder, repositories, access, computer, main, skills, led),
       notes,
       writable: [folders.task, ...(kept ? [kept] : [])],
     }
@@ -464,6 +468,12 @@ export class Context {
   /** How the user wants to be talked to, like "Always reply in Burmese", for the Decider too. */
   style(): string {
     return read(join(this.#root, 'style.md'), this.#root).trim()
+  }
+
+  /** What counts in every project, for Vecdo Bot: the rules of the user, how to talk to them and what they like. */
+  rulesForAll(): { all: string; style: string; likes: string[] } {
+    const { likes = [] } = this.#likes()
+    return { all: read(join(this.#root, 'rules.md'), this.#root).trim(), style: this.style(), likes }
   }
 
   /** How the user likes to work, and what was noticed once, when agents look for more. */

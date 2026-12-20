@@ -1,0 +1,955 @@
+import { createHash, randomUUID } from 'node:crypto'
+import {
+  type Account,
+  BOT_DEFAULTS,
+  type BotAction,
+  type BotNote,
+  type BotPull,
+  type BotSettings,
+  type Change,
+  type ChatEvent,
+  type Decision,
+  FAMILY_NAMES,
+  isPaused,
+  leftNow,
+  type Params,
+  RequestError,
+  type Result,
+  type Turn,
+  type VecdoBot as VecdoBotState,
+  WAKES_AN_HOUR,
+  type Woke,
+  type Workspace,
+  wokeLine,
+} from '@vecdo/protocol'
+import { withoutSecrets } from './masking.ts'
+import type { Pauses } from './pauses.ts'
+import type { Runner } from './runner.ts'
+import type { Store, Wake } from './store.ts'
+import {
+  authorityText,
+  BOT_LIMITS,
+  BotNotes,
+  boardText,
+  count,
+  cutTo,
+  dayStart,
+  fitting,
+  hasOpenSteps,
+  inLine,
+  makeBoard,
+  shortId,
+  todoText,
+  tokensOf,
+} from './vecdo-bot-board.ts'
+import type { BotPulls } from './vecdo-bot-pulls.ts'
+import { botSettings, botWorker, workingForBot } from './vecdo-bot-rules.ts'
+import {
+  BOT_WAKE_STATUS,
+  botBrake,
+  botInstructions,
+  NOBODY_WRITES,
+  OWNER_WRITES,
+  STOPPED_NOTE,
+  stateText,
+  untrusted,
+} from './vecdo-bot-words.ts'
+import type { BotWakes, Looked, Ready, Wakes } from './wakes.ts'
+import type { Workspaces } from './workspaces.ts'
+
+// Vecdo Bot, as the owner decided on 2026-12-19: one chat of This computer that leads tasks in every project and
+// changes no code itself. It is off until the user turns it on. It does not loop: the engine wakes it on what happened,
+// through the wake queue (wakes.ts), and now and then while work is open, each time in a new session that reads what
+// the engine made from its database (vecdo-bot-board.ts). Its brakes are counted from what is written down before it
+// happens (`bot_log`), so they hold when the engine ends in the middle or the clock jumps, and only the user changes
+// them. One button stops it and pauses everything that it started.
+
+const HOUR_MS = 60 * 60_000
+
+/** How long Vecdo Bot waits for what. Shorter in tests. */
+export interface BotDelays {
+  /** How often it looks at the clock, and after how long without a look the computer must have slept. */
+  tickMs: number
+  sleptMs: number
+  /** For how long nothing ran, before the bot is told about it. A lid that was closed for a minute is nothing to tell. */
+  awayMs: number
+  /** How often it looks at the open work by itself, when nothing happened. */
+  heartbeatMs: number
+  /** For how long nothing has moved in a task that works, before the bot looks at it. */
+  stuckMs: number
+  /** How long something of its own kinds gathers with the rest, and how long it waits for a login or a new day. */
+  soonMs: number
+  laterMs: number
+  /** How often the engine asks GitHub about the pull requests of its tasks. */
+  pullsMs: number
+  /** How long changes of the board gather before clients are told. */
+  boardMs: number
+}
+
+const DELAYS: BotDelays = {
+  ...{ tickMs: 30_000, sleptMs: 90_000, awayMs: 10 * 60_000, heartbeatMs: 30 * 60_000, stuckMs: 20 * 60_000 },
+  ...{ soonMs: 5_000, laterMs: 5 * 60_000, pullsMs: 5 * 60_000, boardMs: 1_000 },
+}
+
+/** How often a tick writes down that the engine runs, so that it knows later for how long it did not. */
+const SEEN_MS = 5 * 60_000
+/** What it did is kept this long. */
+const LOG_MS = 90 * 24 * HOUR_MS
+/** How old what a login has left may be, before its CLI is asked again for a new task. */
+const FRESH_MS = 5 * 60_000
+/** How often it may write to one task in a day, and how often that may start the task again. */
+export const TELLS_A_DAY = 30
+export const RESTARTS_A_DAY = 10
+/** After a task failed this often in a row, only the user starts it again. */
+export const FAILS_IN_A_ROW = 3
+
+/** Something that the bot can do something about, said to it as the result of its tool. */
+export class BotRefused extends Error {}
+
+export class VecdoBot implements BotWakes {
+  readonly notes: BotNotes
+  /** New tasks that are being made, which the log does not count yet. */
+  #startingTasks = 0
+  readonly #store: Store
+  readonly #workspaces: Workspaces
+  readonly #runner: Runner
+  readonly #pauses: Pauses
+  readonly #rules: () => { all: string; style: string; likes: string[] }
+  readonly #pulls: BotPulls
+  /** What waited while its tasks were held goes on: limits that reset, the Decider, and the wake queue. */
+  readonly #released: () => void
+  readonly #delays: BotDelays
+  readonly #now: () => number
+  #wakes: Wakes | null = null
+  #timer: NodeJS.Timeout | null = null
+  #telling: NodeJS.Timeout | null = null
+  /** The last state that clients were told, without its time, so that they are told only what changed. */
+  #told = ''
+  #last = 0
+  #lookedAtPulls = 0
+  /** Since when the computer is awake, so that a task is not taken for stuck because all of it slept. */
+  #awakeSince = 0
+  /** Agents that are being started, whose chats the database does not have yet. */
+  #starting = 0
+  #switching: Promise<unknown> = Promise.resolve()
+  #closed = false
+
+  constructor(parts: {
+    store: Store
+    workspaces: Workspaces
+    runner: Runner
+    pauses: Pauses
+    /** The folder of all notes of Vecdo. */
+    notes: string
+    rules: () => { all: string; style: string; likes: string[] }
+    pulls: (ended: (pull: BotPull, chatId: string) => void) => BotPulls
+    released: () => void
+    delays?: Partial<BotDelays> | undefined
+    now?: (() => number) | undefined
+  }) {
+    this.notes = new BotNotes(parts.notes)
+    this.#store = parts.store
+    this.#workspaces = parts.workspaces
+    this.#runner = parts.runner
+    this.#pauses = parts.pauses
+    this.#rules = parts.rules
+    this.#pulls = parts.pulls((pull, chatId) => this.#pullEnded(pull, chatId))
+    this.#released = parts.released
+    this.#delays = { ...DELAYS, ...parts.delays }
+    this.#now = parts.now ?? Date.now
+  }
+
+  useWakes(wakes: Wakes): void {
+    this.#wakes = wakes
+  }
+
+  /** When the engine has started, before the wake queue does. */
+  begin(): void {
+    const now = this.#now()
+    this.#last = now
+    this.#awakeSince = now
+    this.#store.forgetBotLog(now - LOG_MS)
+    this.#store.onChange((change) => this.#heardChange(change))
+    const { chatId, seenAt } = this.#store.getBot()
+    if (chatId && this.#isOn()) {
+      if (seenAt !== null && now - seenAt >= this.#delays.awayMs + SEEN_MS) this.#away(seenAt, now, 'off')
+      const last = this.#store.findChat(chatId)?.lastTurn
+      if (last?.status === 'interrupted') this.#cutOff(last.id)
+      this.#store.changeBot({ seenAt: now })
+    }
+    this.#timer = setInterval(() => this.tick(), this.#delays.tickMs)
+    this.#timer.unref()
+  }
+
+  close(): void {
+    if (this.#closed) return
+    this.#closed = true
+    if (this.#timer) clearInterval(this.#timer)
+    if (this.#telling) clearTimeout(this.#telling)
+    if (this.#store.getBot().chatId && this.#isOn()) this.#store.changeBot({ seenAt: this.#now() })
+  }
+
+  // ---- What clients see and do ----
+
+  /** Whether a chat is the one of Vecdo Bot. */
+  is(chatId: string): boolean {
+    return this.#store.getBot().chatId === chatId
+  }
+
+  /** Whether Vecdo Bot leads the task of a chat. */
+  leads(chatId: string): boolean {
+    return this.#store.ledByBot(chatId)
+  }
+
+  get(): VecdoBotState {
+    const { vecdoBot = BOT_DEFAULTS } = this.#store.getSettings()
+    const { chatId, workspaceId, stopped } = this.#store.getBot()
+    const now = this.#now()
+    const place = workspaceId ? this.#store.findWorkspace(workspaceId) : undefined
+    const worker = botWorker(this.#store, { now })
+    const brakes = this.#brakes(vecdoBot, now)
+    const spent = brakes.wakes.of !== null && brakes.wakes.used >= brakes.wakes.of
+    const problem = !vecdoBot.on
+      ? null
+      : 'problem' in worker
+        ? worker.problem
+        : spent
+          ? `It was woken ${brakes.wakes.used} times today. Until midnight only your messages and the questions of its tasks wake it.`
+          : null
+    const paused = (stopped?.chatIds ?? []).filter((id) => this.#store.findChat(id)?.lastTurn?.status === 'paused')
+    return {
+      on: vecdoBot.on,
+      projectId: place?.projectId ?? null,
+      workspaceId: place ? workspaceId : null,
+      chatId: place ? chatId : null,
+      stopped: stopped && {
+        ...{ at: stopped.at, by: stopped.by, tasks: paused.length },
+        kept: paused.reduce((sum, id) => sum + this.#store.heldDecisions(id).length, 0),
+        events: chatId ? this.#store.listWakes({ chatId, status: ['waiting'] }).length : 0,
+      },
+      worksOn: 'problem' in worker ? null : { accountId: worker.account.id, model: worker.model },
+      problem,
+      board: makeBoard(this.#store, { pulls: this.#pulls.list(dayStart(now)), brakes, todo: this.notes.todo }, now),
+    }
+  }
+
+  /** Turns it on or off. One request after the other, so that two of them never make two chats. */
+  switch(params: Params<'bot.switch'>): Promise<VecdoBotState> {
+    const switching = this.#switching.then(() => (params.on ? this.#turnOn(params) : this.#turnOff()))
+    this.#switching = switching.catch(() => {})
+    return switching
+  }
+
+  async #turnOn({ projectId, workspaceId, chatId }: Params<'bot.switch'>): Promise<VecdoBotState> {
+    const known = this.#store.getBot()
+    const place = known.workspaceId ? this.#store.findWorkspace(known.workspaceId) : undefined
+    if (place && place.archivedAt !== null) await this.#workspaces.restore(place.id)
+    if (!place || !known.chatId || !this.#store.findChat(known.chatId)) {
+      const project = await this.#workspaces.computer(projectId)
+      // Before it is made, so that the store knows whose it is: nobody used This computer now.
+      this.#store.changeBot({ workspaceId, chatId: null })
+      const workspace = await this.#workspaces.create({ id: workspaceId, projectId: project.id, name: 'Vecdo Bot' })
+      const chat = this.#store.createChat({ id: chatId, workspaceId: workspace.id, title: 'Vecdo Bot' }, null, true)
+      this.#store.changeBot({ chatId: chat.id, workspaceId: workspace.id, stopped: null, lookedAt: null, saw: null })
+    }
+    const now = this.#now()
+    if (!this.#isOn()) {
+      this.#store.changeBot({ stopped: null, seenAt: now, lookedAt: now })
+      this.#store.switchBot(true)
+      this.#log('on', 'You turned it on.')
+    }
+    this.#awakeSince = now
+    return this.get()
+  }
+
+  /** Nothing wakes it any more, and what it does now ends. Its tasks work on, as tasks of the user. */
+  async #turnOff(): Promise<VecdoBotState> {
+    if (!this.#isOn()) return this.get()
+    this.#store.switchBot(false)
+    this.#log('off', 'You turned it off.')
+    const { chatId } = this.#store.getBot()
+    if (chatId) {
+      const waiting = this.#store.listWakes({ chatId, status: ['waiting', 'held'] })
+      const dropped = { status: 'dropped' as const, reason: 'Vecdo Bot was turned off.', endedAt: this.#now() }
+      this.#store.changeWakes(
+        waiting.map(({ id }) => id),
+        dropped,
+      )
+      const last = this.#store.findChat(chatId)?.lastTurn
+      if (last?.status === 'running') await this.#runner.stop(last.id, 'user')
+    }
+    // Its stop ends with it: what it paused stays paused, and the user goes on with each task themselves.
+    this.#store.changeBot({ stopped: null })
+    return this.get()
+  }
+
+  /** The one button: it is not woken, and all that it started pauses at a safe point. */
+  stop({ id }: Params<'bot.stop'>): VecdoBotState {
+    const { chatId, stopped } = this.#store.getBot()
+    if (!chatId || !this.#isOn()) throw new RequestError('invalid', 'Vecdo Bot is off')
+    // The same request again, like of a client whose connection broke, also when the bot goes on by now.
+    if (stopped?.by === 'user' || this.#store.didBot(id)) return this.get()
+    const { pausing } = this.#store.getPause()
+    // What the user is pausing themselves stays theirs, also when the bot goes on.
+    const chatIds = this.#working().filter((id) => pausing[id]?.by !== 'user')
+    // Written down before anything stops: from here on nothing of it starts, whatever comes first.
+    this.#store.changeBot({ stopped: { at: this.#now(), by: 'user', chatIds } })
+    this.#log('stopped', `You stopped it and ${count(chatIds.length, 'task')}.`, null, id)
+    const own = this.#store.findChat(chatId)?.lastTurn
+    // It only has tools of Vecdo, so nothing half done is left when its turn just ends.
+    if (own?.status === 'running') void this.#runner.stop(own.id, 'user').catch(() => {})
+    this.#pauses.start({ id, chatIds })
+    return this.get()
+  }
+
+  /** It goes on, with the tasks that its stop paused, and is told once what happened meanwhile. */
+  async resume({ id, keys, offline }: Params<'bot.resume'>): Promise<Result<'bot.resume'>> {
+    const { chatId, stopped } = this.#store.getBot()
+    if (!chatId || !this.#isOn()) throw new RequestError('invalid', 'Vecdo Bot is off')
+    const nothing = { resumed: [], offline: false, keys: [], failed: [], pause: this.#pauses.state() }
+    if (this.#store.didBot(id)) return { bot: this.get(), resumed: nothing }
+    const chatIds = stopped?.chatIds.filter((one) => this.#store.findChat(one)) ?? []
+    const asked = { id, chatIds, ...(keys === undefined ? {} : { keys }), ...(offline ? { offline } : {}) }
+    // After "Pause all" too, only its own stop ends here: its tasks go on when the user resumes everything.
+    const everything = this.#store.getPause().all !== null
+    // Nobody chose the accounts for this one by one: one that the user paused since is not gone on with.
+    const resumed = everything ? nothing : await this.#pauses.resume(asked, { chosen: false })
+    if (!stopped || resumed.offline || (resumed.keys.length > 0 && keys === undefined)) {
+      return { bot: this.get(), resumed }
+    }
+    const now = this.#now()
+    this.#store.changeBot({ stopped: null, lookedAt: now })
+    this.#awakeSince = now
+    this.#log('resumed', `You resumed it and ${count(resumed.resumed.length, 'task')}.`, null, id)
+    const about = { chatId, turnId: '', away: { from: stopped.at, to: now, why: 'off' as const } }
+    const wake = { id: `resumed:${stopped.at}`, chatId, kind: 'bot.resumed', about, dueAt: now + this.#delays.soonMs }
+    this.#store.addWake(wake)
+    this.#released()
+    return { bot: this.get(), resumed }
+  }
+
+  /** "Hand to Vecdo Bot", and back. */
+  hand({ workspaceId, to }: Params<'bot.hand'>): Workspace {
+    const workspace = this.#store.getWorkspace(workspaceId)
+    const { chatId: botId, workspaceId: own } = this.#store.getBot()
+    if (!botId || !own) throw new RequestError('invalid', 'Turn on Vecdo Bot in Settings first')
+    if (workspaceId === own) throw new RequestError('invalid', 'This is Vecdo Bot itself')
+    if (!to) {
+      if (workspace.leadChatId === null) return workspace
+      this.#log('taken', `You took back "${inLine(workspace.name, 80)}".`)
+      return this.#store.setLead(workspaceId, null)
+    }
+    if (!this.#isOn()) throw new RequestError('invalid', 'Vecdo Bot is off. Turn it on in Settings first.')
+    if (workspace.archivedAt !== null) throw new RequestError('invalid', `"${workspace.name}" is archived`)
+    if (workspace.leadChatId === botId) return workspace
+    const chat = this.#store.listChats(workspaceId).at(-1)
+    this.#log('handed', `You handed over "${inLine(workspace.name, 80)}".`, chat?.id)
+    const handed = this.#store.setLead(workspaceId, botId)
+    const now = this.#now()
+    // Somebody who hands over one task often hands over more, so it waits a little and is told of them together.
+    if (chat) this.#wake('task.handed', `handed:${workspaceId}:${now}`, chat.id, {}, now + 6 * this.#delays.soonMs)
+    return handed
+  }
+
+  log(limit = 100): BotAction[] {
+    return this.#store.listBotLog(limit)
+  }
+
+  /** The user changes a note of the bot, which it reads at its next turn. */
+  writeNote({ name, text }: Params<'bot.note'>): BotNote[] {
+    this.notes.write(name, text)
+    this.#touch()
+    return this.notes.list()
+  }
+
+  /**
+   * The user writes to Vecdo Bot. It answers at once, on the login that the engine chooses: what the message names is
+   * not looked at, so that a client never makes it work with another model or with a key. What happened meanwhile and
+   * was not told yet comes along.
+   */
+  say(params: Params<'turn.start'>): Turn {
+    const { chatId } = params
+    const known = this.#store.findTurn(params.id) ?? this.#store.findMessage(chatId, params.id)
+    if (known) return known
+    if (!this.#isOn())
+      throw new RequestError('invalid', 'Vecdo Bot is off. Turn it on in Settings › Vecdo Bot to write to it.')
+    const { stopped } = this.#store.getBot()
+    // Vecdo had stopped waking it, because something went in circles. The user looks at it now, so it goes on.
+    if (stopped?.by === 'vecdo') this.#store.changeBot({ stopped: null })
+    const last = this.#store.getChat(chatId).lastTurn
+    if (last?.status === 'running') return this.#runner.start(params)
+    const worker = botWorker(this.#store, { byUser: true, now: this.#now() })
+    if ('problem' in worker) throw new RequestError('invalid', worker.problem)
+    // While it is stopped it only answers: what happened is told when it goes on.
+    const ready = stopped?.by === 'user' ? [] : (this.#wakes?.ready(chatId) ?? [])
+    const { account, model } = worker
+    this.#store.changeBot({ lookedAt: this.#now() })
+    const turn = this.#runner.start(
+      { ...params, accountId: account.id, model, effort: null },
+      'user',
+      this.#state(ready, account, OWNER_WRITES),
+    )
+    const told = { status: 'sent' as const, turnId: turn.id, endedAt: this.#now() }
+    this.#store.changeWakes(
+      ready.map(({ wake }) => wake.id),
+      told,
+    )
+    return turn
+  }
+
+  // ---- What the engine asks ----
+
+  /** What the agent of the bot is told before its turn. The same each time, but for the rules of the user. */
+  instructions(): string {
+    return botInstructions(this.#rules())
+  }
+
+  /** Whether Vecdo may wake it now. */
+  isAwake(): boolean {
+    return this.#isOn() && this.#store.getBot().stopped === null
+  }
+
+  /** Every event the engine has stored, before the wake queue hears it. */
+  heard({ chatId, turnId, event }: ChatEvent): void {
+    if (this.#closed || !this.is(chatId)) return
+    if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped') {
+      // While nothing works, it looks once at the steps that are open, and then not again at the same ones.
+      const looked = this.#store.listWakes({ turnId }).some(({ kind }) => kind === 'bot.heartbeat')
+      const idle = looked && this.#working().length === 0
+      this.#store.changeBot({ lookedAt: this.#now(), saw: this.#fingerprint(idle) })
+    }
+    // Cut off in the middle: it looks again at what it was doing, once for each turn. After an error that no try could
+    // get over, it does so only for a limit, because then another login or the reset helps.
+    if (event.type === 'turn.paused' || (event.type === 'turn.failed' && event.reason === 'limit'))
+      this.#cutOff(turnId, event.type === 'turn.failed' ? this.#delays.laterMs : this.#delays.soonMs)
+  }
+
+  #cutOff(turnId: string, inMs = this.#delays.soonMs): void {
+    const { chatId } = this.#store.getBot()
+    if (!chatId || !this.#isOn()) return
+    const about = { chatId, turnId }
+    this.#store.addWake({ id: `cut:${turnId}`, chatId, kind: 'bot.cut', about, dueAt: this.#now() + inMs })
+    this.#wakes?.plan(chatId)
+  }
+
+  /** What is so now of a row of its own kinds, see `Wakes`. `null`: one that the queue itself knows. */
+  look(wake: Wake, now: number): Looked | null {
+    const { chatId, turnId, away, pull } = wake.about
+    if (wake.kind.startsWith('bot.')) {
+      const detail = away ? `${clock(away.from)} – ${clock(away.to)}` : null
+      return { ready: { kind: wake.kind, name: '', chatId, workspaceId: '', branch: '', detail, said: null } }
+    }
+    const chat = this.#store.findChat(chatId)
+    const task = chat && this.#store.getWorkspace(chat.workspaceId)
+    if (!chat || !task || task.archivedAt !== null) return { gone: 'Its task is gone or put away.' }
+    // Taken back by the user since: it is told nothing more of it.
+    if (!this.leads(chatId)) return { gone: 'Vecdo Bot does not lead it any more.' }
+    const ready = (detail: string | null) => ({
+      ready: {
+        ...{ kind: wake.kind, name: task.name, chatId, workspaceId: task.id, branch: task.branch },
+        ...{ detail, said: null },
+      },
+    })
+    if (wake.kind === 'task.handed') return ready(null)
+    if (wake.kind === 'task.stuck') {
+      const last = chat.lastTurn
+      if (last?.id !== turnId || chat.status !== 'running' || !this.#isStuck(turnId, now)) return { gone: 'It moved.' }
+      return ready(null)
+    }
+    if (wake.kind === 'pull.red' || wake.kind === 'pull.green') {
+      return ready(pull ? `#${pull.number} ${pull.url}` : null)
+    }
+    return null
+  }
+
+  /**
+   * Wakes the bot once for all that waits, when its brakes allow it. `null` when it was woken, else in how many
+   * milliseconds to look again.
+   */
+  tell(chatId: string, ready: Ready[]): number | null {
+    const now = this.#now()
+    const settings = botSettings(this.#store.getSettings())
+    if (!this.isAwake()) return this.#delays.laterMs
+    // Not more than this in an hour, also without a limit for the day: then something goes in circles.
+    const since = Math.max(now - HOUR_MS, this.#freshSince(chatId))
+    if (this.#store.countBotLog(['wake'], since) >= WAKES_AN_HOUR) {
+      this.#store.changeBot({ stopped: { at: now, by: 'vecdo', chatIds: [] } })
+      this.#log(
+        'stopped',
+        `Vecdo Bot was woken ${WAKES_AN_HOUR} times in an hour, so Vecdo, the app, stopped waking it.`,
+      )
+      const last = this.#store.findChat(chatId)?.lastTurn
+      if (last) this.#store.append(last, { type: 'notice', text: botBrake(WAKES_AN_HOUR), needsYou: true })
+      return this.#delays.laterMs
+    }
+    const { used, of } = this.#brakes(settings, now).wakes
+    // Questions of its tasks always wake it, because someone waits there, and take along what else there is.
+    if (of !== null && used >= of && !ready.some(({ news }) => news.kind === 'task.asks')) return this.#delays.laterMs
+    const worker = botWorker(this.#store, { now })
+    if ('problem' in worker) {
+      this.#touch()
+      return this.#delays.laterMs
+    }
+    const { account, model } = worker
+    const turnId = randomUUID()
+    const tasks = ready
+      .filter(({ news }) => !news.kind.startsWith('bot.'))
+      .map(({ news: { kind, workspaceId, chatId: id, name, detail } }) => {
+        return { kind, workspaceId, chatId: id, name, detail }
+      })
+    const away = ready.find(({ wake }) => wake.kind === 'bot.away')?.wake.about.away
+    const heartbeat = tasks.length === 0 && !away
+    const woke: Woke = {
+      tasks,
+      ...(away ? { away: { ...away, ...this.#meanwhile(away) } } : {}),
+      ...(heartbeat ? { heartbeat } : {}),
+    }
+    // Written down before the turn, so that it counts whatever becomes of it.
+    this.#log('wake', wakeWords(ready, woke))
+    this.#store.changeBot({ lookedAt: now })
+    const rows = ready.map(({ wake }) => wake.id)
+    this.#store.changeWakes(rows, { turnId })
+    try {
+      this.#runner.start(
+        {
+          id: turnId,
+          chatId,
+          accountId: account.id,
+          model,
+          effort: null,
+          text: newsText(ready, this.#meanwhileOf(away)),
+        },
+        'vecdo',
+        // What happened comes last, as the words of this turn, which the chat keeps.
+        this.#state([], account, NOBODY_WRITES, this.#untrusted(ready)),
+        [],
+        woke,
+      )
+    } catch (error) {
+      console.error('Vecdo could not wake Vecdo Bot', error)
+      this.#store.changeWakes(rows, { turnId: null })
+      return this.#delays.laterMs
+    }
+    this.#store.changeWakes(rows, { status: 'sent', endedAt: now })
+    return null
+  }
+
+  // ---- Its brakes ----
+
+  /**
+   * A place for the agents of new work, taken at once so that two calls never take the same one. Throws what is in the
+   * way. Give it back with what it returns, once the database has the work or it did not start.
+   */
+  reserve(agents: number, tasks: number): () => void {
+    this.mayStart(agents, tasks)
+    this.#starting += agents
+    this.#startingTasks += tasks
+    let open = true
+    return () => {
+      if (!open) return
+      open = false
+      this.#starting -= agents
+      this.#startingTasks -= tasks
+    }
+  }
+
+  /** Throws when so much new work cannot start now, with which brake holds. */
+  mayStart(agents: number, tasks: number): void {
+    this.mayAct()
+    const settings = botSettings(this.#store.getSettings())
+    const brakes = this.#brakes(settings, this.#now())
+    if (brakes.agents.used + agents > brakes.agents.of) {
+      throw new BotRefused(
+        `${brakes.agents.used} agents work now, and the owner allows ${brakes.agents.of} at once. Put it into the todo list: you are woken when one ends.`,
+      )
+    }
+    if (tasks > 0 && brakes.tasks.used + tasks > brakes.tasks.of) {
+      throw new BotRefused(
+        `${brakes.tasks.used} tasks were started today, and the owner allows ${brakes.tasks.of} a day. Put it into the todo list for tomorrow, or write to a task that is there.`,
+      )
+    }
+  }
+
+  /** Throws while the bot may do nothing to tasks, because the user stopped it or turned it off. */
+  mayAct(): void {
+    if (!this.#isOn()) throw new BotRefused('The owner has turned Vecdo Bot off.')
+    const { stopped } = this.#store.getBot()
+    if (stopped?.by === 'user' || this.#store.held()) throw new BotRefused(STOPPED_NOTE)
+  }
+
+  /**
+   * Throws when a task was written to or started again too often today, or failed too often in a row: by the bot or by
+   * another task of it, so that two tasks that write to each other never go on without an end. `again`: it has ended,
+   * so the message starts it again.
+   */
+  mayTell(chatId: string, name: string, again: boolean): void {
+    const today = dayStart(this.#now())
+    const told = this.#store.countBotLog(['tell', 'again'], today, chatId)
+    if (told >= TELLS_A_DAY)
+      throw new BotRefused(`"${name}" was written to ${told} times today. Tell the owner what is wrong there.`)
+    if (!again) return
+    const times = this.#store.countBotLog(['again'], today, chatId)
+    if (times >= RESTARTS_A_DAY)
+      throw new BotRefused(`"${name}" was started again ${times} times today. Tell the owner what is wrong there.`)
+    const { workspaceId } = this.#store.getChat(chatId)
+    const turns = this.#store.listTurns(workspaceId).filter((turn) => turn.chatId === chatId)
+    const last = turns.slice(-FAILS_IN_A_ROW)
+    if (last.length === FAILS_IN_A_ROW && last.every(({ status }) => status === 'failed')) {
+      throw new BotRefused(
+        `"${name}" failed ${FAILS_IN_A_ROW} times in a row, so only the owner starts it again. Tell them why it fails.`,
+      )
+    }
+  }
+
+  #brakes(settings: BotSettings, now: number): VecdoBotState['board']['brakes'] {
+    const today = dayStart(now)
+    return {
+      agents: { used: this.#working().length + this.#starting, of: settings.agents },
+      tasks: { used: this.#store.countBotLog(['start'], today) + this.#startingTasks, of: settings.tasksADay },
+      wakes: { used: this.#store.countBotLog(['wake'], today), of: settings.wakesADay },
+    }
+  }
+
+  /** Asks the CLIs of the ticked logins what is left, when that was said too long ago to start something on it. */
+  async freshen(): Promise<void> {
+    const { logins } = botSettings(this.#store.getSettings())
+    const now = this.#now()
+    const old = this.#store.listAccounts().filter((account) => {
+      if (!logins.includes(account.id) || account.kind !== 'login' || isPaused(account, now)) return false
+      const { sure, at } = leftNow(account, null, now)
+      return !sure || (at !== null && now - at > FRESH_MS)
+    })
+    await Promise.all(old.map(({ id }) => this.#runner.check(id).catch(() => null)))
+  }
+
+  /** Its notes have changed, so the board may look different. */
+  changed(): void {
+    this.#touch()
+  }
+
+  /** Writes down what the bot does. Before it does it, see `bot_log`. */
+  noteAction(kind: string, text: string, chatId?: string): void {
+    this.#log(kind, text, chatId)
+  }
+
+  // ---- The clock ----
+
+  /** Looks at the clock: whether the computer slept, what stands still, and whether it is time to look by itself. */
+  tick(): void {
+    if (this.#closed) return
+    const now = this.#now()
+    const before = this.#last
+    this.#last = now
+    const { chatId, seenAt, stopped, lookedAt, saw } = this.#store.getBot()
+    if (!chatId || !this.#isOn()) return
+    if (seenAt === null || Math.abs(now - seenAt) >= SEEN_MS) this.#store.changeBot({ seenAt: now })
+    if (now - before > this.#delays.sleptMs) {
+      this.#awakeSince = now
+      if (now - before >= this.#delays.awayMs) this.#away(before, now, 'slept')
+    }
+    if (stopped || this.#store.held()) return
+    if (now - this.#lookedAtPulls >= this.#delays.pullsMs) {
+      this.#lookedAtPulls = now
+      void this.#pulls.look(this.#led(), now).then(() => this.#touch())
+    }
+    for (const id of this.#working()) {
+      const turnId = this.#store.findChat(id)?.lastTurn?.id
+      if (turnId && this.#store.findChat(id)?.status === 'running' && this.#isStuck(turnId, now))
+        this.#wake('task.stuck', `stuck:${turnId}`, id, { turnId }, now)
+    }
+    // Only while work is open, and only when something is different from when it last looked: a night in which
+    // everything waits for the user costs nothing.
+    if (now - (lookedAt ?? 0) < this.#delays.heartbeatMs || this.#store.findChat(chatId)?.status === 'running') return
+    const working = this.#working().length > 0
+    const steps = hasOpenSteps(this.notes.todo)
+    if (!working && !steps) return
+    if (this.#fingerprint(!working) === saw) return
+    this.#store.changeBot({ lookedAt: now })
+    this.#wake('bot.heartbeat', `beat:${now}`, chatId, {}, now)
+  }
+
+  #isStuck(turnId: string, now: number): boolean {
+    const moved = Math.max(this.#store.lastEventAt(turnId) ?? now, this.#awakeSince)
+    return now - moved >= this.#delays.stuckMs
+  }
+
+  /** Nothing ran for a while: the bot is told once, and no heartbeat that was missed is made up for. */
+  #away(from: number, to: number, why: 'slept' | 'off'): void {
+    const { chatId, stopped } = this.#store.getBot()
+    if (!chatId) return
+    this.#store.changeBot({ lookedAt: to })
+    const open = this.#led().some((id) => this.#isOpen(id)) || hasOpenSteps(this.notes.todo)
+    if (stopped || (!open && this.#store.listWakes({ chatId, status: ['waiting'] }).length === 0)) return
+    // A moment later, so that what went on and which limits have reset is known when it is told.
+    this.#wake('bot.away', `away:${from}`, chatId, { away: { from, to, why } }, to + 2 * this.#delays.soonMs)
+  }
+
+  #pullEnded(pull: BotPull, chatId: string): void {
+    if (pull.state !== 'red' && pull.state !== 'green') return
+    const { number, title, url, sha, state } = pull
+    // Green ones gather like tasks that finish. A red one waits for someone.
+    const inMs = state === 'red' ? this.#delays.soonMs : 12 * this.#delays.soonMs
+    const id = `pull:${pull.workspaceId}:${sha}:${state}`
+    this.#wake(`pull.${state}`, id, chatId, { pull: { number, title, url } }, this.#now() + inMs)
+  }
+
+  /** Puts something of its own kinds into the queue of the bot. */
+  #wake(kind: string, id: string, chatId: string, about: Partial<Wake['about']>, dueAt: number): void {
+    const { chatId: botId } = this.#store.getBot()
+    if (!botId || !this.#isOn()) return
+    const added = this.#store.addWake({ id, chatId: botId, kind, about: { chatId, turnId: '', ...about }, dueAt })
+    if (added) this.#wakes?.plan(botId)
+  }
+
+  // ---- What it reads ----
+
+  /**
+   * All that the bot reads before its turn, each part within its limit. `ready`: what happened, when its user writes.
+   * `ends`: how it ends, with who writes.
+   */
+  #state(ready: Ready[], account: Account, ends: string, said = this.#untrusted(ready)): string {
+    const bot = this.get()
+    const { board, stopped } = bot
+    const { board: boardTokens, memory, todo, said: words, news } = BOT_LIMITS
+    const all = [...board.working, ...board.waiting, ...board.failed, ...board.paused, ...board.finished]
+    const happened = ready.length > 0 ? cutTo(newsText(ready), news) : ''
+    const state = stateText({
+      at: clock(board.at),
+      news: stopped?.by === 'user' ? `${STOPPED_NOTE}\n${happened}`.trim() : happened,
+      authority: authorityText(board, `${account.label} (${FAMILY_NAMES[account.family]})`),
+      board: boardText(board, boardTokens),
+      memory: cutTo(this.notes.memory, memory),
+      todo: cutTo(todoText(this.notes.todo, all), todo),
+      plans: this.notes.plans(),
+      said: this.#said(words),
+      untrusted: said,
+    })
+    return `${state}\n\n${ends}`
+  }
+
+  /** The last words of the owner and of the bot, word for word, the oldest first, as many as fit. */
+  #said(tokens: number): string {
+    const { workspaceId, chatId } = this.#store.getBot()
+    if (!workspaceId) return ''
+    const turns = this.#store
+      .listTurns(workspaceId)
+      .filter((turn) => turn.chatId === chatId)
+      .slice(-40)
+      .toReversed()
+    const parts: string[] = []
+    let used = 0
+    for (const turn of turns) {
+      const events = this.#store.readTurn(turn.id)
+      const [started] = events
+      const words = [
+        ...(started?.type === 'turn.started' && !started.byVecdo && !started.byTask ? [turn.text] : []),
+        ...events.flatMap((event) => (event.type === 'message.added' && !event.byTask ? [event.text] : [])),
+      ]
+      const answer = turn.result?.trim()
+      // A wake-up that only ended with a short word is nothing that was said between the two.
+      if (words.length === 0 && (!answer || tokensOf(answer) < 12)) continue
+      const part = [
+        ...words.map((text) => `OWNER (${clock(turn.createdAt)}): ${text}`),
+        ...(answer ? [`YOU: ${answer}`] : []),
+      ].join('\n')
+      used += tokensOf(part)
+      if (used > tokens) {
+        // The newest exchange is never left out, only cut.
+        if (parts.length === 0) parts.push(cutTo(part, tokens))
+        break
+      }
+      parts.push(part)
+    }
+    return parts.toReversed().join('\n\n')
+  }
+
+  /** What tasks said: the questions that wait, why one failed and how its last answer ended, each quoted as content. */
+  #untrusted(ready: Ready[]): string {
+    const asked = new Set(ready.flatMap(({ news }) => (news.kind === 'task.asks' ? [news.chatId] : [])))
+    const told = ready
+      .filter(({ news }) => !news.kind.startsWith('bot.') && !news.kind.startsWith('pull.'))
+      .flatMap(({ news: { kind, chatId, name, detail, command, said } }) => {
+        const parts = [
+          ...(kind === 'task.asks' ? [] : [detail]),
+          ...(command ? [`The command: ${inLine(command, 400)}`] : []),
+          ...(said ? [end(said, 900)] : []),
+        ].filter((text): text is string => Boolean(text))
+        if (parts.length === 0) return []
+        return [`${shortId(chatId)} "${inLine(name, 70)}" said last:\n${untrusted(withoutSecrets(parts.join('\n')))}`]
+      })
+    const questions = this.#store
+      .listDecisions({ status: 'waiting' })
+      .filter(({ chatId }) => asked.has(chatId) || this.leads(chatId))
+      .map((decision) => questionText(decision, this.#nameOf(decision.chatId)))
+    const { lines, left } = fitting([...questions, ...told], BOT_LIMITS.untrusted)
+    return [...lines, ...(left > 0 ? [`… and ${left} more, which read_task shows.`] : [])].join('\n\n')
+  }
+
+  #nameOf(chatId: string): string {
+    const chat = this.#store.findChat(chatId)
+    return chat ? this.#store.getWorkspace(chat.workspaceId).name : ''
+  }
+
+  /** What went on by itself after nothing had run for a while, from the database. */
+  #meanwhile({ from, to }: { from: number; to: number }): { limits: string[]; wentOn: number } {
+    const { logins } = botSettings(this.#store.getSettings())
+    const limits = this.#store
+      .listAccounts()
+      .filter(({ id, info }) => {
+        if (!logins.includes(id)) return false
+        return (info?.limits ?? []).some(({ resetsAt, minutes }) => {
+          // Asked since, the CLI says the next reset: this one was a whole period before it.
+          const reset = resetsAt !== null && resetsAt > to && minutes !== null ? resetsAt - minutes * 60_000 : resetsAt
+          return reset !== null && reset >= from && reset <= to
+        })
+      })
+      .map(({ label }) => label)
+    const wentOn = this.#led().filter((id) => {
+      const last = this.#store.findChat(id)?.lastTurn
+      return last && (last.status === 'running' || last.createdAt >= to)
+    }).length
+    return { limits, wentOn }
+  }
+
+  #meanwhileOf(away: { from: number; to: number; why: 'slept' | 'off' } | undefined) {
+    return away ? { ...away, ...this.#meanwhile(away) } : undefined
+  }
+
+  // ---- Small things ----
+
+  #isOn(): boolean {
+    return this.#store.botIsOn()
+  }
+
+  /** The chats of the tasks that it leads, which are not archived. */
+  #led(): string[] {
+    const led = this.#store.ledChats()
+    const open = this.#store.listWorkspaces().filter(({ archivedAt }) => archivedAt === null)
+    const places = new Set(open.map(({ id }) => id))
+    return this.#store
+      .listChats()
+      .flatMap(({ id, workspaceId }) => (led.has(id) && places.has(workspaceId) ? [id] : []))
+  }
+
+  /** Those of its tasks whose agent has a turn now, also while it waits for the user. */
+  #working(): string[] {
+    return workingForBot(this.#store)
+  }
+
+  #isOpen(chatId: string): boolean {
+    const status = this.#store.findChat(chatId)?.status
+    return status === 'running' || status === 'waiting' || status === 'failed' || status === 'interrupted'
+  }
+
+  /**
+   * From when its wake-ups of the last hour count: since the user did something there themselves, like wrote, turned or
+   * pressed it on again or handed a task over, because what they cause does not go in circles.
+   */
+  #freshSince(chatId: string): number {
+    const pressed = this.#store.listBotLog(200).find(({ kind }) => ['on', 'resumed', 'handed'].includes(kind))
+    return Math.max(this.#store.userWroteAt(chatId) ?? 0, pressed?.at ?? 0)
+  }
+
+  /** What its work looks like, so that a heartbeat can tell whether anything is different. */
+  #fingerprint(idle: boolean): string {
+    const { board } = this.get()
+    const of = (tasks: typeof board.working) =>
+      tasks.filter(({ led }) => led).map(({ chatId, status }) => chatId + status)
+    const looks = [
+      ...[board.working, board.waiting, board.failed, board.paused, board.finished].map(of),
+      board.logins.map(({ accountId, closed }) => accountId + (closed === null)),
+      board.pulls.map(({ url, state }) => url + state),
+      dayStart(board.at),
+      idle,
+    ]
+    return createHash('sha256').update(JSON.stringify(looks)).digest('hex').slice(0, 16)
+  }
+
+  /** `id`: that of the request of a client that asked for it, so that the same one again does nothing. */
+  #log(kind: string, text: string, chatId: string | null = null, id: string = randomUUID()): void {
+    this.#store.logBot({ id, kind, text: withoutSecrets(text), chatId, at: this.#now() })
+    this.#touch()
+  }
+
+  #heardChange({ kind }: Change): void {
+    if (kind !== 'bot') this.#touch()
+  }
+
+  /** Clients hear how it is now, once for all that changed in a moment, and only when something did. */
+  #touch(): void {
+    if (this.#closed || this.#telling || !this.#store.getBot().chatId) return
+    this.#telling = setTimeout(() => {
+      this.#telling = null
+      if (this.#closed) return
+      const bot = this.get()
+      const now = JSON.stringify({ ...bot, board: { ...bot.board, at: 0 } })
+      if (now === this.#told) return
+      this.#told = now
+      this.#store.botChanged(bot)
+    }, this.#delays.boardMs)
+    this.#telling.unref()
+  }
+}
+
+const pad = (n: number) => String(n).padStart(2, '0')
+
+/** A time as the user's clock shows it. */
+export function clock(at: number): string {
+  const day = new Date(at)
+  return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())} ${pad(day.getHours())}:${pad(day.getMinutes())}`
+}
+
+const end = (text: string, most: number) => (text.length > most ? `…${text.slice(-most)}` : text)
+
+/** What only the bot itself is woken for, besides its tasks and the time when nothing ran. */
+const OWN_REASONS: Record<string, string> = {
+  'bot.resumed': 'you resumed it',
+  'bot.cut': 'its last turn was cut off',
+}
+
+/** What a wake-up was for, in a line for the log, with the same words as in its chat. */
+function wakeWords(ready: Ready[], woke: Woke): string {
+  const own = ready.flatMap(({ news }) => OWN_REASONS[news.kind] ?? [])
+  const only = own.length > 0 && woke.tasks.length === 0 && !woke.away
+  const rest = only ? [] : [wokeLine(woke).replace(/^[^:]*: /, '')]
+  return `Vecdo woke it: ${[...own, ...rest].join(', ')}.`
+}
+
+/** The question or permission of a task, as content of it, with what the bot can do about it. */
+function questionText({ title, detail, options, category, chatId }: Decision, name: string): string {
+  const permission = category !== 'question'
+  const asks = permission
+    ? 'asks the owner for a permission, which you cannot suggest anything for'
+    : 'asks the owner a question, for which you can suggest an answer'
+  const lines = [
+    inLine(title, 400),
+    ...(detail && !permission ? [inLine(detail, 500)] : []),
+    ...(permission ? [] : options.map(({ label }) => `- ${inLine(label, 120)}`)),
+  ]
+  return `${shortId(chatId)} "${inLine(name, 70)}" ${asks}:\n${untrusted(lines.join('\n'))}`
+}
+
+/** What happened, as the engine knows it. What tasks said about it stands apart, see `#untrusted`. */
+export function newsText(ready: Ready[], meanwhile?: { limits: string[]; wentOn: number }): string {
+  const lines = ready.map(({ wake, news }) => {
+    const { kind, chatId, name, detail } = news
+    if (kind === 'bot.away') {
+      const { from, to, why } = wake.about.away ?? { from: 0, to: 0, why: 'off' }
+      const hours = Math.floor((to - from) / HOUR_MS)
+      const minutes = Math.round(((to - from) % HOUR_MS) / 60_000)
+      const went = meanwhile ? ` ${count(meanwhile.wentOn, 'task')} went on since.` : ''
+      const reset = meanwhile?.limits.length ? ` Limits that reset meanwhile: ${meanwhile.limits.join(', ')}.` : ''
+      return `- While you were away: ${why === 'slept' ? 'the computer slept' : 'Vecdo did not run'} from ${clock(from)} to ${clock(to)}, so nothing ran for ${hours} h ${minutes} min.${went}${reset} Tell the owner in short what that means for the work.`
+    }
+    if (kind === 'bot.resumed')
+      return `- The owner had stopped you and your tasks (${detail}), and pressed Resume now. Go on where things stand.`
+    if (kind === 'bot.cut')
+      return '- Your last turn was cut off before its end. Look at what it was doing, in the last words and on the board, and do what is left of it.'
+    if (kind === 'bot.heartbeat')
+      return '- Nothing happened. This is the look at the open work that you get now and then: see whether something can go on that nobody started, and end your turn when there is nothing.'
+    const status = BOT_WAKE_STATUS[kind] ?? 'has news'
+    const pull = kind.startsWith('pull.') && detail ? `: ${inLine(detail, 160)}` : ''
+    return `- ${shortId(chatId)} "${inLine(name, 70)}" ${status}${pull}.`
+  })
+  return lines.join('\n')
+}
