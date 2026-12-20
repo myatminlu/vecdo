@@ -641,11 +641,22 @@ test('every agent understands by itself when the user wants to see it first, and
   expect(input.instructions).toContain(
     'Only when those tools say that the app of Vecdo is not open, or when one of them still fails',
   )
+  // The hub gives the tools of chrome-devtools only while the app is closed, as the owner decided on 2026-12-11 (4a):
+  // what only they can do has another way, and no sentence sends an agent to them as if they were always there.
+  expect(input.instructions).toContain(
+    'The tools of chrome-devtools are there only while the app of Vecdo is not open, so that the user is never asked about a second browser beside this one: for what the browser tools cannot do, like a performance trace or a Lighthouse audit, use them when you have them, else run a command, like npx lighthouse with a headless Chrome, or say in your answer that it is left.',
+  )
+  expect(input.instructions.replaceAll('the tools of chrome-devtools when you have them', '')).not.toMatch(
+    /(use|with|or) the tools of chrome-devtools/,
+  )
   expect(input.instructions).toContain('never as a gallery or a page that they have to open in another browser')
   // What it made opens in Vecdo, not with open in another app, also in a chat that did so before.
   expect(input.instructions).toContain('# Show it in Vecdo')
   expect(input.instructions).toContain(
     'Do not run open, xdg-open, start, explorer, Invoke-Item or Start-Process to show the user something',
+  )
+  expect(input.instructions).toContain(
+    'Vecdo does not run such a command and shows what it names itself, the file in the chat or the page in the browser of this task; one that names the other app, like open -a Preview on macOS, stays as it is.',
   )
   expect(input.instructions).toContain('a server of yours that does not run are no such failure')
   // The size of the page as it is: a laptop's while the user does not look, the panel's while they do.

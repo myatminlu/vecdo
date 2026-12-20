@@ -228,7 +228,8 @@ export class Delivery {
       const [now] = await this.#attachments.look([{ path: disk }])
       return now?.kind === 'file' ? large(now.size) : 'missing'
     }
-    if (typeof copy === 'string') return copy
+    // A file with passwords, keys or tokens is never kept for the chat: agents never read it, like what is closed.
+    if (typeof copy === 'string') return copy === 'secret' ? 'closed' : copy
     const { path: _copy, ...file } = copy
     known.copied += file.size
     return { kind: 'file', file, from: disk, title }
