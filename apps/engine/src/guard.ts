@@ -1097,7 +1097,18 @@ function unmadeByStartup(home: string, own: string[]): string {
  * So the guard refuses the requests themselves, and a command that needs one runs outside the guard, when the user
  * says yes. A program that a command starts itself, like the Electron of a project or the browser of a test, stays in
  * the guard and needs none of them. The jobs of cron and at are files, closed with `SYSTEM_AUTORUN`.
+ *
+ * Two services of the system run something for a command outside the guard as well, by their own commands and with no
+ * app opened (`SERVICES_OUTSIDE`): the Simulator, where `xcrun simctl spawn` runs a program of the simulator, which
+ * reads the files of the computer as the user, and which a command also starts itself, and Shortcuts, where
+ * `shortcuts run` runs a shortcut of the user. Measured on 2026-12-20: in both guards a fake `engine.json` was read
+ * through a simulator, and the shortcuts were listed. So the services themselves are not found, by every name that
+ * begins like theirs, also of a simulator that runs: `simctl` and a test on a simulator then say that the service of
+ * CoreSimulator is not there, and `shortcuts` that it cannot reach its helper. Building for macOS and for a simulator,
+ * the tests of a Mac, `swift build`, `swiftc` and `clang` need none of them (measured there too).
  */
+const SERVICES_OUTSIDE = ['CoreSimulator\\.', 'shortcuts', 'WorkflowKit', 'siri\\.VoiceShortcuts']
+
 const ASKED_OUTSIDE = [
   '(deny lsopen)',
   '(deny appleevent-send)',
@@ -1110,6 +1121,10 @@ const ASKED_OUTSIDE = [
     'com.apple.backgroundtaskmanagement.sfl',
   ]
     .map((name) => `(global-name ${JSON.stringify(name)})`)
+    .join(' ')})`,
+  // Both by the name that launchd knows and by the name of a service that comes with a framework.
+  `(deny mach-lookup ${['global-name-regex', 'xpc-service-name-regex']
+    .map((by) => `(${by} #"^com\\.apple\\.(${SERVICES_OUTSIDE.join('|')})")`)
     .join(' ')})`,
 ].join('\n')
 
@@ -2531,13 +2546,15 @@ export const hasMinimumGuard = (): boolean => process.platform === 'darwin'
  *   folder but in the folders of the task, the caches and the temporary folders (`reachKept`), so that no folder of
  *   another program comes into a place of its own. So a server on a socket elsewhere does not start in it, and a
  *   folder of a build in another project is not removed.
+ * - Nor does it reach the services of the Simulator and of Shortcuts, as in the data guard (`SERVICES_OUTSIDE`): a
+ *   program of a simulator and a shortcut run outside every guard, as the user.
  *
  * A program that brings a sandbox of its own, like Chrome, Electron or `swift build`, does not start in it, as in the
  * data guard, and neither does one that macOS starts with rights of its own, like sudo. What it cannot close: a file of
  * another project that the user runs later themselves, like a script, a program of the user that takes orders on a
- * port of this computer, which is no place, or through a service of the system, a socket or pipe in a cache or in a
- * folder of the temporary folders that `socketsKept` does not know, and a file descriptor that was open before. So an
- * answer as the user needs more than the key in `engine.json` (`devices.ts`).
+ * port of this computer, which is no place, or through another service of the system, a socket or pipe in a cache or
+ * in a folder of the temporary folders that `socketsKept` does not know, and a file descriptor that was open before.
+ * So an answer as the user needs more than the key in `engine.json` (`devices.ts`).
  *
  * Only macOS can make it for now. Bubblewrap on Linux hides a file only until the engine writes it again, when a
  * process that still runs reads the new one, and closes a place that is not there by making it on the disk (measured
