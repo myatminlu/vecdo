@@ -13,6 +13,7 @@
   width: 860px;
   max-width: 100%;
   margin: 0 auto;
+  container-type: inline-size;
 }
 
 .header {
@@ -158,6 +159,11 @@
   width: 16px;
 }
 
+/* The words of a column in a narrow window, whose columns are narrow too. */
+.narrow {
+  display: none;
+}
+
 /* The list of one group */
 .list {
   display: flex;
@@ -172,8 +178,8 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 52px;
-  padding: 0 16px;
+  min-height: 54px;
+  padding: 6px 16px;
 }
 
 .entry + .entry {
@@ -229,19 +235,30 @@
   gap: 8px;
 }
 
+/* The name, then its pause, which keeps its whole width, and below them its plan. All rows are equally high. */
 .names {
   flex: 1;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template: 21px 18px / minmax(0, auto) 1fr;
+  align-items: center;
+  column-gap: 8px;
   min-width: 0;
 }
 
+.names[data-renaming] {
+  grid-template-columns: 1fr;
+}
+
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
 .name {
   composes: uiStrong main cut from "../type.module.css";
+  margin-block: -5px;
+  padding-block: 5px;
 }
 
 .plan {
   composes: meta quiet cut from "../type.module.css";
+  grid-column: 1 / -1;
 }
 
 .planOut {
@@ -308,32 +325,73 @@
   color: var(--text-soft);
 }
 
-/* An account that the user has paused: quiet, with the way back */
-.line[data-paused] > :first-child,
-.line[data-paused] .name {
-  opacity: 0.55;
+/* An account that the user has paused, or will: quiet, because amber is for what is low or waits for the user. */
+.line[data-paused] > :first-child {
+  filter: saturate(0.25);
+  opacity: 0.7;
 }
 
-.paused {
-  composes: meta from "../type.module.css";
+.state {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: max-content;
+}
+
+.pill {
   flex: none;
-  padding: 1px 8px;
-  border: 1px solid var(--line-waiting);
-  border-radius: 999px;
-  color: var(--status-waiting);
-}
-
-.day {
-  composes: ui main from "../type.module.css";
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--line-card);
-  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px 0 6px;
+  border-radius: 6px;
   background: var(--bg-control);
-  color-scheme: inherit;
+  font: 500 11.5px / 18px var(--font-ui);
+  color: var(--text-soft);
+  white-space: nowrap;
 }
 
-.day:focus-visible {
+/* Still to come: only an outline, with the way to take it back in it. */
+.pill[data-pause="soon"] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--line-card);
+  font-weight: 400;
+  color: var(--text-quiet);
+}
+
+.takeBack {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-right: -5px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+}
+
+.resume {
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font: 500 12px / 18px var(--font-ui);
+  color: var(--text-main);
+}
+
+.takeBack:hover,
+.resume:hover {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+.takeBack:focus-visible,
+.resume:focus-visible {
   outline: 2px solid var(--line-focus);
   outline-offset: 1px;
 }
@@ -386,10 +444,11 @@
   z-index: 10;
   display: flex;
   flex-direction: column;
-  width: 270px;
-  padding: 8px;
+  width: max-content;
+  min-width: 230px;
+  padding: 6px;
   border: 1px solid var(--line-card);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--bg-raised);
   filter: drop-shadow(0 16px 20px rgb(0 0 0 / calc(0.55 * var(--shadow))));
 }
@@ -399,7 +458,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 16px;
   height: 30px;
   white-space: nowrap;
   padding: 0 10px;
@@ -413,6 +472,20 @@
   composes: meta quiet from "../type.module.css";
 }
 
+/* A thin line above what begins another kind of things. */
+.item[data-apart] {
+  position: relative;
+  margin-top: 13px;
+}
+
+.item[data-apart]::before {
+  content: "";
+  position: absolute;
+  inset: -7px 4px auto;
+  height: 1px;
+  background: var(--line-card);
+}
+
 .item:disabled {
   color: var(--text-quiet);
 }
@@ -424,4 +497,62 @@
 .dangerItem {
   composes: item;
   color: var(--status-danger);
+}
+
+/* In a narrow window the names keep room next to what is left, whose reset stands whole below it. A pause takes the place
+   of the plan below the name, so that the row stays as high as the others. */
+@container (max-width: 760px) {
+  .wide {
+    display: none;
+  }
+
+  .narrow {
+    display: inline;
+  }
+
+  .nowColumn,
+  .now {
+    width: 128px;
+  }
+
+  .now {
+    flex-wrap: wrap;
+    gap: 0 10px;
+    height: auto;
+  }
+
+  .resets {
+    flex: 0 0 100%;
+    font-size: 12px;
+    line-height: 17px;
+  }
+
+  .weekColumn,
+  .week,
+  .workingColumn,
+  .working {
+    width: 56px;
+  }
+
+  .name {
+    grid-column: 1 / -1;
+  }
+
+  .state {
+    display: none;
+    grid-column: 1 / -1;
+  }
+
+  .names[data-pause] {
+    grid-template-rows: 21px 20px;
+  }
+
+  .names[data-pause] .state {
+    display: flex;
+  }
+
+  .names[data-pause] .plan,
+  .names[data-pause] .planOut {
+    display: none;
+  }
 }

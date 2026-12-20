@@ -1,4 +1,12 @@
-import { type Account, EFFORT_NAMES, type Effort, FAMILY_NAMES, type Family, type Settings } from '@vecdo/protocol'
+import {
+  type Account,
+  EFFORT_NAMES,
+  type Effort,
+  FAMILY_NAMES,
+  type Family,
+  isPaused,
+  type Settings,
+} from '@vecdo/protocol'
 import { createContext, type KeyboardEvent, type RefObject, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { resetOf } from '../accounts/plan.ts'
@@ -10,7 +18,7 @@ import iconSearch from '../assets/icon-search-14.svg'
 import modelAntigravity from '../assets/model-antigravity.svg'
 import modelClaude from '../assets/model-claude.svg'
 import modelCodex from '../assets/model-codex.svg'
-import { Icon, logoColour, Tile } from '../parts/parts.tsx'
+import { Icon, logoColour, PauseMark, Tile } from '../parts/parts.tsx'
 import { MARGIN, usePlacement, useSidePlacement } from '../parts/placement.ts'
 import { useSortable } from '../parts/sortable.ts'
 import {
@@ -264,6 +272,7 @@ export function ModelMenu({
                   >
                     <Tile name={account.label} family={account.family} />
                     <span className={styles.name}>{account.label}</span>
+                    {isPaused(account) && <PauseMark />}
                     {lastModelOf(account, settings) && (
                       <span className={styles.quiet}>{lastModelOf(account, settings)}</span>
                     )}
@@ -571,6 +580,7 @@ function AccountList({
       >
         <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} />
         <span className={styles.name}>{account.label}</span>
+        {isPaused(account) && <PauseMark />}
         <span className={styles.space} />
         <span className={left.low ? styles.low : styles.soft}>{left.text}</span>
         {resets !== null && (

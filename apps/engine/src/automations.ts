@@ -352,6 +352,8 @@ export class Automations {
         'automation',
         startedByAutomation(note),
         run.news,
+        null,
+        run.dueAt === null, // "Run now", which only the user presses, also with an account that they paused
       )
       return this.#store.changeAutomationRun(run.id, { status: 'started', reason: null })
     } catch (error) {

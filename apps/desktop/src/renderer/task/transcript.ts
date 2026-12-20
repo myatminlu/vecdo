@@ -210,6 +210,8 @@ export type Block =
       key: string
       note:
         | { kind: 'switched'; from: string; to: string; at: number; byUser?: { model: string; effort: Effort | null } }
+        /** The user paused the account that worked on it, and Vecdo goes on with another one. */
+        | { kind: 'moved'; from: string; to: string; at: number }
         /** `retry`: Vecdo tries the turn again by itself at that time, or waits for the internet (`null`). */
         | { kind: 'notice'; text: string; retry?: { at: number | null } }
         | { kind: 'failed'; reason: FailureReason; message: string; ms?: number }
@@ -311,6 +313,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         handed = null
         skills = new Map()
         unanswered('turn')
+        if (event.movedFrom) note(`${key}:moved`, { kind: 'moved', from: event.movedFrom, to: event.accountId, at })
         blocks.push({
           ...{ type: 'user', key, id: turnId, text: event.text, about: event.about ?? null, at },
           ...(event.byDecider ? { byDecider: true } : {}),

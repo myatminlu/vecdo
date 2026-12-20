@@ -46,11 +46,11 @@ export const TASK_TOOLS = {
     'Lists the tasks of a project, the newest first: what each was asked, its status, branch, account and model, and its last answer. Without a project, the one of this task.',
   read_task: 'Reads what was said and done in a task, the newest last.',
   list_accounts:
-    'Lists the accounts of the user that can work on tasks, with their models and how much of their usage is left.',
+    'Lists the accounts of the user that can work on tasks, with their models and how much of their usage is left. One that the user paused is theirs to use by hand: you cannot start anything on it.',
   new_task:
-    'Starts a new task in Vecdo. A task is a chat with a workspace of its own, a worktree and a branch, and an agent that works on it beside this one. Use it when the user asks for a new task, chat or workspace, or has allowed you to split the work when it helps. To go on with this work in a fresh chat, give from "this", so that its branch starts where this task is. Give it everything it needs, because it does not see this conversation, and name the artifacts it should read. The user is asked first. Without an account and model, it gets what the user set for tasks that are split off, else those of this task: name them only when the user asked for them. The new task belongs to this chat: the user follows it, answers its questions and writes to it from here. Its result says whether Vecdo wakes this chat when the task finishes, asks or fails: when it does, do not poll for it.',
+    'Starts a new task in Vecdo. A task is a chat with a workspace of its own, a worktree and a branch, and an agent that works on it beside this one. Use it when the user asks for a new task, chat or workspace, or has allowed you to split the work when it helps. To go on with this work in a fresh chat, give from "this", so that its branch starts where this task is. Give it everything it needs, because it does not see this conversation, and name the artifacts it should read. The user is asked first. It works with the account, the model and the effort of this task, or with the model that the user set for tasks that are split off: name others only when the user asked for them, and never a paused account. When the account of this task is paused or used up, Vecdo takes another login of the same agent, if the user turned that on, or says that you have to ask. The new task belongs to this chat: the user follows it, answers its questions and writes to it from here. Its result says whether Vecdo wakes this chat when the task finishes, asks or fails: when it does, do not poll for it.',
   new_tasks:
-    'Starts several tasks at once, each a chat with a workspace of its own, a worktree and a branch, which all work beside each other: up to 10. Use it when the user asks to split work into tasks, chats or workspaces, or to do things in parallel, or has allowed you to split the work when it helps: then decide yourself whether the parts are big and separate enough to be worth it. Give each everything it needs, because it does not see this conversation, name the artifacts it should read, and its own account and model only when the user asked for them: without them it gets what the user set for tasks that are split off. The user is asked once for all of them. They belong to this chat: the user follows them, answers their questions and writes to them from here. The result says whether Vecdo wakes this chat when one of them finishes, asks or fails: when it does, do not poll for them.',
+    'Starts several tasks at once, each a chat with a workspace of its own, a worktree and a branch, which all work beside each other: up to 10. Use it when the user asks to split work into tasks, chats or workspaces, or to do things in parallel, or has allowed you to split the work when it helps: then decide yourself whether the parts are big and separate enough to be worth it. Give each everything it needs, because it does not see this conversation, name the artifacts it should read, and an account, a model or an effort only when the user asked for them: without them each works with those of this task, or with the model that the user set for tasks that are split off. The user is asked once for all of them. They belong to this chat: the user follows them, answers their questions and writes to them from here. The result says whether Vecdo wakes this chat when one of them finishes, asks or fails: when it does, do not poll for them.',
   show_artifact:
     'Shows the user a page in the chat, which opens beside it, when something is easier to see than to read: a plan, a comparison, a diagram, a report, a design or a mock-up of a screen. Give a whole HTML page with its CSS and JavaScript inside it, which is shown in a frame that reaches nothing outside of it, or Markdown. It is kept in the notes of the project, where every agent of the project can read it later; the same name again replaces it. It is also how context goes to another agent: show it, then name it in new_task, new_tasks or message_task.',
   run_outside_guard:
@@ -339,6 +339,15 @@ const FULL_ACCESS_NOTE = `# Full access
 The user gave this project Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Nothing stops you from changing files outside this task, so stay inside it unless the work needs more, and say what you changed outside it. Vecdo still asks the user before you delete data, also any file or folder outside this task, rewrite history of git that it could not keep first, spend money or show a password, a key or a token.`
 
 /**
+ * The same for an agent of a task that the Main Bot leads in a project with Full access, which works in the minimum
+ * guard (`minimumGuard` of guard.ts): what that refuses and what to do, so that an agent is not left at "Operation not
+ * permitted" without knowing why. What the Main Bot lets run outside a guard runs in the same one, so the way out is
+ * the user.
+ */
+const MINIMUM_GUARD_NOTE = `# The minimum guard
+The user gave this project Full access, and the Main Bot leads this task in the user's place, so Vecdo runs you in its minimum guard. The computer is open as in the user's own terminal, and files are made, changed, moved and removed everywhere, so stay inside this task unless the work needs more, and say what you changed outside it. But Vecdo's own files and the logins of other accounts cannot be read, nothing is made or changed that starts a program later, like in the folders of PATH or the startup files of a shell, container engines like Docker are closed, and asking the system to open another app or to start something later, like with open, osascript or launchctl, fails. Nor do you reach another program of the user through its socket or its named pipe, like a tmux, a screen, an editor or a daemon that runs: a server on a socket and a named pipe work only in the folders of this task and in $TMPDIR, which is a folder of your own, while a server on a port works as always. And a folder outside this task, the caches and the temporary folders is not moved or removed, like with rm -rf or mv, though the files in it are. When a command fails because of it, like with "Operation not permitted", do not work around it, and never skip or weaken a test to get past it. Running it with run_outside_guard of ${HUB} helps only when the user says yes themselves: what the Main Bot allows runs in this same guard. So say what you need and why, and ask the user. Vecdo still asks the user before you delete data, rewrite history of git that it could not keep first, spend money or show a password, a key or a token.`
+
+/**
  * How every final answer ends, so that the user always knows where the task stands: what is done, what still runs,
  * what is left, what they decide, and what they should know. It is a block that Vecdo draws as a checklist with a colour
  * for each kind, as the owner chose on 2026-12-09; the agent sorts each point itself. The rules of the user come after it
@@ -412,7 +421,8 @@ export interface Repository {
  * Everything an agent is told before the conversation. Each adapter passes it on in the way of its CLI. `folder`: the
  * folder of the user, when it has no git and the agent works in a copy of it. `repositories`: the other repositories of
  * the same product. `main`: the branch that the Changes of the task compare it with, when it is known. `skills`: the
- * names of the skills of Vecdo that the agent has now as Vecdo wrote them, for those it is told when to read.
+ * names of the skills of Vecdo that the agent has now as Vecdo wrote them, for those it is told when to read. `led`: the
+ * Main Bot leads the task, so that with Full access it works in the minimum guard (`TurnInput.led`), not without one.
  */
 export function instructions(
   notes: Notes | null,
@@ -424,6 +434,7 @@ export function instructions(
   computer: ComputerPlace | null = null,
   main: MainBranch | null = null,
   skills: ReadonlySet<string> = new Set(),
+  led = false,
 ) {
   if (computer) {
     const guard = access === 'full' ? COMPUTER_FULL_ACCESS : COMPUTER_GUARD
@@ -435,7 +446,7 @@ export function instructions(
   }
   const parts = [
     ...[WORK, aboutSkills(skills), SHOW_FIRST, CHECK_IT, SHOW_HERE],
-    access === 'full' ? FULL_ACCESS_NOTE : GUARD_NOTE,
+    access === 'full' ? (led ? MINIMUM_GUARD_NOTE : FULL_ACCESS_NOTE) : GUARD_NOTE,
     // A copy of a folder without git has no branch and no main.
     ...[folder ? aboutFolder(folder) : aboutBranchAndMain(main), aboutRepositories(repositories)],
     ...[aboutChecks(checks), notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],
@@ -901,10 +912,14 @@ export function cutOff(whose: 'Your' | 'The', { status }: Turn, events: TurnEven
   if (status === 'stopped' && !unknown) return '' // the CLIs notice a stop themselves
   // Notices and the wait for a limit may come after the failure.
   const end = events.findLast((event) => event.type === 'turn.failed')
+  const pause = events.findLast((event) => event.type === 'turn.paused')
+  const byAccount = pause?.type === 'turn.paused' && pause.by === 'account'
   const why = {
     stopped: 'by the user',
     // Not an error and nothing to worry about: the user held the work for a while.
-    paused: 'because the user paused the task for a while, and it goes on now',
+    paused: byAccount
+      ? 'because the user paused the account that worked on it, and it goes on now'
+      : 'because the user paused the task for a while, and it goes on now',
     interrupted: 'because the computer or Vecdo was shut down',
     failed: `by an error: ${end?.type === 'turn.failed' ? end.message : 'unknown'}`,
   }[status]

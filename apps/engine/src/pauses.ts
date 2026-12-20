@@ -2,12 +2,15 @@ import { createHash } from 'node:crypto'
 import {
   type Account,
   CONTINUE,
+  chosenWhilePaused,
+  isPaused,
   type Params,
   type PauseLook,
   type PauseState,
   type Resumed,
   type Turn,
 } from '@vecdo/protocol'
+import { inPlaceOf, stoppedWithAccount } from './account-pauses.ts'
 import type { Online } from './online.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Store } from './store.ts'
@@ -16,7 +19,8 @@ import type { Store } from './store.ts'
 // internet is lost. A paused task ends its running step first (`Runner.pause`), keeps what it waited for and the messages
 // its agent has not read, and gets the status `paused`, which nothing wakes: not its follow-ups, a limit that resets or a
 // restart of the engine. After "Pause all" nothing else starts by itself either, like the runs of automations, until
-// "Resume all" (`Store.held`). Resuming goes on with each task on the account, model and effort it had.
+// "Resume all" (`Store.held`). Resuming goes on with each task on the account, model and effort it had. Only "Resume
+// all" does not go on with an account that was paused since: nobody chose it for this, so another login goes on.
 
 /** The id of the turn that a request to resume starts in a chat: the same request starts the same turn, so only once. */
 function turnOf(requestId: string, chatId: string): string {
@@ -73,6 +77,14 @@ export class Pauses {
     // The same request again: nothing is paused again, also when tasks were resumed meanwhile.
     if (this.#store.findPauseRequest(id)) return this.state()
     const now = Date.now()
+    // A task that stopped with its account, and that the user pauses before it has gone on, is theirs now. Its chat says
+    // so, and that is what keeps it paused, also after a restart of the engine.
+    for (const chatId of chatIds ?? []) {
+      const turn = this.#store.findChat(chatId)?.lastTurn
+      if (!turn || except.includes(chatId) || !stoppedWithAccount(this.#store, turn)) continue
+      const text = 'You paused this task, so it does not go on with another account by itself. Press Continue to go on.'
+      this.#store.append(turn, { type: 'notice', text, stays: true })
+    }
     const turns = this.#working(chatIds).flatMap(({ id: chatId, lastTurn }) =>
       lastTurn && !except.includes(chatId) ? [lastTurn] : [],
     )
@@ -83,12 +95,27 @@ export class Pauses {
 
   /**
    * Pauses every task that an account works on, each at a safe point, and gives their turns when all have ended as
-   * `paused`: for an account that is paused at a time. Its tasks can then go on with another account, by a turn with
-   * that account and "resume" (`Runner.start`), which gets what the paused turn waited for.
+   * `paused`: for an account that is paused at a time. Its tasks then go on with another account (`AccountPauses`), by a
+   * turn that gets what the paused one waited for. `before`: only turns that began before this time. `ended` hears of
+   * each that has ended. A task that the user is pausing already stays theirs.
    */
-  pauseAccount(accountId: string): Promise<Turn[]> {
-    const turns = this.#working(null).flatMap(({ lastTurn }) => (lastTurn?.accountId === accountId ? [lastTurn] : []))
-    return Promise.all(this.#begin(turns, 'account', null))
+  pauseAccount(
+    accountId: string,
+    { before = Number.POSITIVE_INFINITY, ended = () => {} }: { before?: number; ended?: (turn: Turn) => void } = {},
+  ): Promise<Turn[]> {
+    const { pausing } = this.#store.getPause()
+    const turns = this.#working(null).flatMap(({ id, lastTurn }) =>
+      lastTurn && !(id in pausing) && lastTurn.createdAt < before && this.#runner.worksOn(lastTurn) === accountId
+        ? [lastTurn]
+        : [],
+    )
+    return Promise.all(
+      this.#begin(turns, 'account', null).map(async (pausing) => {
+        const turn = await pausing
+        ended(turn)
+        return turn
+      }),
+    )
   }
 
   /**
@@ -171,6 +198,17 @@ export class Pauses {
     // paused first, and goes on like the others. One with a key that the user said no to pauses as it was asked to.
     const kept = pausingNow().filter(({ account }) => goesOn(account))
     await Promise.all(kept.map(({ chat }) => this.#runner.keepOn(chat.id)))
+    // "Resume all" chooses no account, so it never goes on with one that was paused since: another login does, like at
+    // that pause. What the user began by hand on a paused account goes on there, and so does what they resume by name.
+    const moves = ({ turn, account }: { turn: Turn; account: Account }) =>
+      chatIds === null && isPaused(account) && !chosenWhilePaused(account, turn)
+    const { autoSwitch } = this.#store.getSettings()
+    if (autoSwitch) {
+      const from = paused().filter(moves)
+      await Promise.all(
+        [...new Map(from.map(({ account }) => [account.id, account])).values()].map((a) => this.#runner.checkOthers(a)),
+      )
+    }
     const tasks = paused()
     const { all, pausing } = this.#store.getPause()
     const worksOn = new Set(kept.map(({ chat }) => chat.id))
@@ -179,8 +217,14 @@ export class Pauses {
     const failed: Resumed['failed'] = []
     for (const { chat, turn, account } of tasks) {
       if (!goesOn(account)) continue
-      const { accountId, model, effort } = turn
+      const { model, effort } = turn
+      const other = moves({ turn, account })
+      const accountId = other ? autoSwitch && inPlaceOf(this.#store, account, model)[0]?.id : turn.accountId
       try {
+        if (!accountId) {
+          const why = autoSwitch ? 'no other account can go on with it now' : 'going on with another account is off'
+          throw new Error(`${account.label} is paused, and ${why}. Continue in its chat goes on with it all the same.`)
+        }
         this.#runner.start(
           { id: turnOf(id, chat.id), chatId: chat.id, accountId, model, effort, text: CONTINUE },
           'resume',
