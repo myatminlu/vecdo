@@ -141,7 +141,9 @@ test('it starts a task without a question, on a ticked login, and the agent ther
 })
 
 test('five tasks that finish within 30 seconds wake it once', async () => {
-  const { tell, plan, has, woken, wakesOf, botInputs, project, log } = await setup({ wakes: { finishedMs: 1500 } })
+  // Longer on Windows, where the runners of the CI needed more than three seconds between the first and the last.
+  const finishedMs = process.platform === 'win32' ? 8000 : 3000
+  const { tell, plan, has, woken, wakesOf, botInputs, project, log } = await setup({ wakes: { finishedMs } })
   let release = () => {}
   const released = new Promise<void>((resolve) => (release = resolve))
   plan.tasks.set('Part', async function* () {
@@ -315,23 +317,13 @@ async function standing(sleptMs = 24 * HOUR) {
 }
 
 test('a standstill that ended before the bot was told does not stand for the next one', async () => {
-  const { tell, plan, chats, chat, move, pass, rows, woken, kinds } = await standing()
+  const { busy, move, pass, rows, woken, kinds } = await standing()
   // It cannot be told at once, because it answers the user. The same goes for a login at its limit or a spent brake.
-  let release = () => {}
-  const released = new Promise<void>((resolve) => (release = resolve))
-  const told = tell('Busy', async function* (_, stopped) {
-    await Promise.race([released, stopped])
-    yield { type: 'turn.finished' }
-  })
-  await vi.waitFor(async () => {
-    expect((await chats()).find(({ id }) => id === chat.id)?.status).toBe('running')
-  }, PATIENTLY)
-  expect(plan.owner).toEqual([])
+  const free = await busy()
   await pass(6 * MINUTE)
   expect(rows()).toEqual(['waiting'])
   await move()
-  release()
-  await told
+  await free()
   await vi.waitFor(() => expect(rows()).toEqual(['dropped']), PATIENTLY)
   expect(kinds()).toEqual([])
   // The same turn stands still again, and now for good.
