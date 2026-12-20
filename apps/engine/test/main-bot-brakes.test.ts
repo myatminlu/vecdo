@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { dirname } from 'node:path'
 import { PERMISSION, WAKES_AN_HOUR } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
@@ -428,7 +429,7 @@ test('a task that it started in a project with Full access gets no further than 
   // What reaches beyond what the bot leads is asked of the user there too.
   for (const [name, line, title] of [
     ['Writes', tool('message_task', { task: 'Theirs', message: 'Go' }), 'Send a message to the task "Theirs"'],
-    ['Adds', tool('add_project', { path: project.path.replace(/[^/]+$/, '') }), 'Add the folder'],
+    ['Adds', tool('add_project', { path: dirname(project.path) }), 'Add the folder'],
   ] as const) {
     await tell('Go', tool('new_task', { project: project.name, name, task: line }))
     const [question] = await asked()
