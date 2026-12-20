@@ -269,7 +269,7 @@ async function fakeDocker() {
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
   const socket = join(dir, 'docker.sock')
   const got: { method: string; path: string; body: string; headers: IncomingHttpHeaders }[] = []
-  const fake = { socket, got, dir, refuses: false }
+  const fake = { socket, got, dir, refuses: false, quits: false }
   const keep = (incoming: IncomingMessage, then: () => void) => {
     const parts: Buffer[] = []
     incoming.on('data', (part: Buffer) => parts.push(part))
@@ -281,6 +281,7 @@ async function fakeDocker() {
   }
   const yes = '{"Id":"abc"}'
   const server = createServer((incoming, outgoing) => {
+    if (fake.quits) return void incoming.socket.destroy()
     // What the filter looks up for itself, like the container of an exec, is not there.
     if (/^\/(exec|containers)\/[^/]+\/json$/.test(incoming.url ?? '')) {
       return void outgoing.writeHead(404).end('{"message":"No such thing"}')
@@ -464,6 +465,10 @@ test('a Docker that does not run is one clear line, and works once it does, on t
   expect(joining).toContain('Docker does not run on this computer')
   upstream = docker.socket
   expect(await ask(socket, 'GET', '/containers/json')).toMatchObject({ status: 201 })
+  // Quit while a request waits for its answer.
+  docker.quits = true
+  expect(await ask(socket, 'GET', '/containers/json')).toEqual(line)
+  expect(await ask(socket, 'POST', '/containers/create', '{"HostConfig":{}}')).toEqual(line)
   expect(told).toEqual([])
 })
 
