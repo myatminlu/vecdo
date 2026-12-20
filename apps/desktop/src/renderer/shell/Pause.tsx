@@ -85,14 +85,17 @@ export function usePause({
   client,
   tasks,
   pause,
+  withBot,
   onProblem,
 }: {
   client: EngineClient
   tasks: readonly Task[]
   pause: PauseState
+  /** The tasks that the stop of Vecdo Bot holds, by their workspaces, which go on with it. */
+  withBot?: ReadonlySet<string>
   onProblem: (problem: string | null) => void
 }): Pausing {
-  const view = pauseView(tasks, pause)
+  const view = pauseView(tasks, pause, withBot)
   const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null)
   const [asking, setAsking] = useState<Asking | null>(null)
   const [busy, setBusy] = useState(false)
