@@ -1,6 +1,7 @@
 import {
   type Account,
   ago,
+  BEFORE_RESET_MS,
   type Chat,
   type Family,
   isPaused,
@@ -10,11 +11,15 @@ import {
   leftNow,
   loginChanged,
   type McpServer,
+  nextAccounts,
+  type Pause,
+  pauseBeforeReset,
   pausesAt,
   percentLeft,
   runsOutAt,
+  weekResetsAt,
 } from '@vecdo/protocol'
-import { budgetRow, clock } from '../composer/limits.ts'
+import { budgetRow, clock, moment } from '../composer/limits.ts'
 import { missingLogins } from '../settings/plan.ts'
 
 // What the Accounts page shows, without React, so that tests can check it.
@@ -95,10 +100,8 @@ export interface Line {
   signedIn: boolean
   /** What is left is not known now: `left` says so, and `resets` what it was the last time, like "34% 2h ago". */
   unsure?: boolean
-  /** The user has paused it, and nothing new starts on it. Until when, like "Until Jan 4", `''` until they resume it. */
-  paused?: string
-  /** When a pause starts that the user has set for later, like "Pauses Thu 9:00 am". */
-  pauses?: string
+  /** The user has paused it, so Vecdo never chooses it by itself: "Paused", or from when, like "Pauses Sat 8:45 am". */
+  pause?: { words: string; now: boolean }
 }
 
 /** The model a line is about: the default model of the account, or its first. */
@@ -121,17 +124,45 @@ export function weekOf(account: Account, now = Date.now()): { left: number; rese
   return { left, resets, low: left <= LOW_LEFT }
 }
 
-/** An account works on the chats that run or wait for the user with its id in their last turn. */
-export const workingOn = (account: Account, chats: Chat[]) =>
-  chats.filter(
-    ({ status, lastTurn }) => (status === 'running' || status === 'waiting') && lastTurn?.accountId === account.id,
-  ).length
+/** The last turns of the chats that run or wait for the user with this account. */
+const turnsOn = (account: Account, chats: Chat[]) =>
+  chats.flatMap(({ status, lastTurn }) =>
+    (status === 'running' || status === 'waiting') && lastTurn?.accountId === account.id ? [lastTurn] : [],
+  )
+
+/** How many tasks an account works on. */
+export const workingOn = (account: Account, chats: Chat[]) => turnsOn(account, chats).length
+
+/**
+ * Whether the tasks of an account go on with another one by themselves when it is paused: the user lets them, and there
+ * is an account that can go on with the model of each, as it is now.
+ */
+export function goOnWithout(account: Account, accounts: Account[], chats: Chat[], autoSwitch: boolean): boolean {
+  const working = turnsOn(account, chats).map(({ model }) => model)
+  const models = working.length > 0 ? working : [modelOf(account) ?? '']
+  return autoSwitch && models.every((model) => nextAccounts(accounts, account, model).length > 0)
+}
 
 /** What the line of an account says of a pause: that it is paused now, or from when. */
-function pauseOf(account: Account, now: number): Pick<Line, 'paused' | 'pauses'> {
-  if (isPaused(account, now)) return { paused: account.pause?.until ? `Until ${clock(account.pause.until, now)}` : '' }
+function pauseOf(account: Account, now: number): Pick<Line, 'pause'> {
+  if (isPaused(account, now)) return { pause: { words: 'Paused', now: true } }
   const from = pausesAt(account, now)
-  return from === null ? {} : { pauses: `Pauses ${clock(from, now)}` }
+  return from === null ? {} : { pause: { words: `Pauses ${moment(from, now)}`, now: false } }
+}
+
+/** What the pause of a line means, for who points at it. `moves`: tasks go on with another account by themselves. */
+export function pauseTitle({ pause }: Account, moves: boolean, now = Date.now()): string {
+  if (!pause) return ''
+  const until = pause.until ? ` Until ${moment(pause.until, now)}.` : ''
+  if (pause.from <= now) return `Vecdo does not choose it by itself. You still can.${until}`
+  if (pause.stop === false) return `What works on it finishes then, and only you can choose it.${until}`
+  return `Its agents stop then, and their tasks ${moves ? 'go on with another account' : 'wait for Continue'}.${until}`
+}
+
+/** When the next pause of an account begins or ends. `null` when none will. */
+export function nextChange(accounts: Account[], now = Date.now()): number | null {
+  const times = accounts.flatMap(({ pause }) => (pause ? [pause.from, pause.until ?? 0] : [])).filter((at) => at > now)
+  return times.length > 0 ? Math.min(...times) : null
 }
 
 export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line {
@@ -155,7 +186,7 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
   }
   if (!account.info?.signedIn) {
     const signedOut = { plan: 'Not signed in', email: '', bars: 0, left: '', low: true, resets: '', week: '–' }
-    return { ...signedOut, working, signedIn: false }
+    return { ...signedOut, working, signedIn: false, ...pauseOf(account, now) }
   }
   const model = modelOf(account)
   const limits = account.info.limits
@@ -209,8 +240,8 @@ export const sharedLogins = (accounts: Account[]) =>
 /** Whether an account shares the login of the terminal's CLI, which the terminal can change. */
 export const isShared = (account: Account) => sharedLogins([account]).length === 1
 
-/** The pause that is to come, the plan and the email of a line, like "Ultra plan · me@example.com". */
-export const planAndEmail = (line: Line) => [line.pauses, line.plan, line.email].filter(Boolean).join(' · ')
+/** The plan and the email of a line, like "Ultra plan · me@example.com". */
+export const planAndEmail = (line: Line) => [line.plan, line.email].filter(Boolean).join(' · ')
 
 /**
  * The servers that let only certain apps sign in, like Figma, that a new login can sign in to now as well: each login
@@ -221,12 +252,83 @@ export const signInsToOffer = (servers: McpServer[], accountId: string): McpServ
     ({ status, logins }) => status === 'direct' && missingLogins(logins).some((login) => login.accountId === accountId),
   )
 
-/** When a day that the user picked starts, like "2026-12-23" from a date field. `null` without one, or for a past one. */
-export function dayStart(value: string, now = Date.now()): number | null {
-  const [year, month, day] = value.split('-').map(Number)
-  if (!year || !month || !day) return null
-  const at = new Date(year, month - 1, day).getTime()
-  return at > now ? at : null
+/**
+ * What the dialog "Pause" holds: shortly before the week of the account starts again, now, or a date and time of this
+ * computer, as its two fields have it. `stop`: whether the agents that work on it are stopped then; `null` while the user
+ * has not said, which is yes for a time to come and no for now, whose agents finish.
+ */
+export interface PauseDraft {
+  when: 'reset' | 'now' | 'other'
+  day: string
+  time: string
+  stop: boolean | null
+}
+
+const two = (value: number) => String(value).padStart(2, '0')
+
+/** A time of this computer as date and time fields have it, like "2026-12-19" and "08:45". */
+export function fieldsOf(at: number): Pick<PauseDraft, 'day' | 'time'> {
+  const date = new Date(at)
+  return {
+    day: `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`,
+    time: `${two(date.getHours())}:${two(date.getMinutes())}`,
+  }
+}
+
+/** The time of this computer that the two fields say. `null` while one is empty. */
+export function timeOfFields({ day, time }: Pick<PauseDraft, 'day' | 'time'>): number | null {
+  const at =
+    /^\d{4,}-\d\d-\d\d$/.test(day) && /^\d\d:\d\d/.test(time) ? new Date(`${day}T${time}`).getTime() : Number.NaN
+  return Number.isNaN(at) ? null : at
+}
+
+/**
+ * How the dialog opens: with the pause that is to come already, else shortly before the week starts again, and with
+ * "Now" when nobody knows when that is. Its fields have the time to begin with.
+ */
+export function pauseDraft(account: Account, now = Date.now()): PauseDraft {
+  const planned = pausesAt(account, now) === null ? null : account.pause
+  const before = pauseBeforeReset(account, now)
+  const at = planned?.from ?? before?.from ?? new Date(now + 60 * 60_000).setMinutes(0, 0, 0)
+  const follows = planned ? planned.beforeReset === BEFORE_RESET_MS : true
+  const when = before && follows ? 'reset' : planned ? 'other' : 'now'
+  return { when, ...fieldsOf(at), stop: planned?.stop ?? null }
+}
+
+/** Whether the agents are stopped when the pause begins, also while the user has not said. */
+export const stopsAgents = ({ when, stop }: PauseDraft) => stop ?? when !== 'now'
+
+/** The pause that the dialog asks for. `null` while it cannot be, and `passed` when that is because its time has passed. */
+export function pauseOfDraft(
+  draft: PauseDraft,
+  account: Account,
+  now = Date.now(),
+): { pause: Pause | null; passed: boolean } {
+  const stop = stopsAgents(draft)
+  if (draft.when === 'now') return { pause: { from: now, until: null, stop }, passed: false }
+  if (draft.when === 'reset') {
+    const before = pauseBeforeReset(account, now)
+    return { pause: before && { ...before, stop }, passed: false }
+  }
+  const from = timeOfFields(draft)
+  if (from === null) return { pause: null, passed: false }
+  return from > now ? { pause: { from, until: null, stop }, passed: false } : { pause: null, passed: true }
+}
+
+/** Under "Before this week resets": what it does, or why it cannot be chosen. */
+export function resetWords(account: Account, now = Date.now()): string {
+  if (pauseBeforeReset(account, now)) return '15 minutes before, and moves with the reset'
+  return weekResetsAt(account, now) === null ? 'Its CLI has not said when that is' : 'It resets in less than 15 minutes'
+}
+
+/** Under "Stop its agents": how many tasks work on the account now, and what happens to them. */
+export function tasksWords(working: number, stops: boolean, moves: boolean): string {
+  if (working === 0) return 'Nothing works on it now.'
+  const one = working === 1
+  const now = `${working} ${one ? 'task' : 'tasks'} now.`
+  if (!stops) return `${now} ${one ? 'It finishes its' : 'They finish their'} work on this one.`
+  if (moves) return `${now} ${one ? 'It goes' : 'They go'} on with another account.`
+  return `${now} ${one ? 'It stops and waits' : 'They stop and wait'} for Continue.`
 }
 
 /** What the header says of the last check: when the oldest answer is from, and which accounts could not be asked. */

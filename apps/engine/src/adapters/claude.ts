@@ -178,13 +178,15 @@ export class ClaudeAdapter implements AgentAdapter {
         // A second net. The engine counts what all tasks spend and stops them earlier.
         ...(input.key ? ['--max-budget-usd', String(input.key.left)] : []),
         // Only Claude Code wakes an agent when a command of its own ends in the background, so only it is told about it.
-        ...['--append-system-prompt', input.readOnly ? input.instructions : `${input.instructions}\n\n${BACKGROUND}`],
+        ...(input.onlyHub
+          ? onlyHub(input)
+          : ['--append-system-prompt', input.readOnly ? input.instructions : `${input.instructions}\n\n${BACKGROUND}`]),
         // Every account has to behave the same, so its own settings, skills and servers are left out. The hub and the
         // skills of Vecdo take their place.
-        ...['--setting-sources', 'project', '--strict-mcp-config'],
+        ...['--setting-sources', input.onlyHub ? '' : 'project', '--strict-mcp-config'],
         ...disallowedTools(input),
         ...(input.hub || input.direct.length > 0 ? ['--mcp-config', JSON.stringify(mcpConfig(input))] : []),
-        ...showSkills(this.#options.linkDir, input.skills).flatMap((folder) => ['--add-dir', folder]),
+        ...(input.onlyHub ? [] : showSkills(this.#options.linkDir, input.skills)).flatMap((dir) => ['--add-dir', dir]),
       ]
       // Its temporary files, in a folder of the task's own, never in /tmp/claude-<uid> of the user's sessions (`tmpDir`).
       const scratch = this.#scratch(input)
@@ -208,7 +210,9 @@ export class ClaudeAdapter implements AgentAdapter {
         ),
         {
           cwd: input.cwd,
-          env: { ...env(input.account), CLAUDE_CODE_TMPDIR: scratch, ...hub },
+          // The agents that this one starts work with the model of the chat, unless it or their own file names another.
+          // The built-in Explore keeps the model that Claude Code gives it, which this setting does not reach.
+          env: { ...env(input.account), CLAUDE_CODE_TMPDIR: scratch, CLAUDE_CODE_SUBAGENT_MODEL: input.model, ...hub },
         },
       )
       // A conversation also counts what it has cost before, so the cost of this run starts from there.
@@ -1299,6 +1303,15 @@ function skillOf(input: Record<string, unknown>): string | null {
  * The tools a turn leaves out: Git Bash in the guard of Windows, whose commands go through the PowerShell tool there, and
  * Claude's own sign-in tools of the servers it connects to itself (`SIGN_IN_TOOLS`).
  */
+/**
+ * An agent with the tools of the hub and no other, like Vecdo Bot: none of the CLI's own, so no shell, no files and no
+ * web. Nor does it take anything from the folder it runs in, where a task with Full access could put a `CLAUDE.md`, which
+ * it would follow like words of Vecdo, or a hook, which would run (both measured with 2.1.353 on 2026-12-20): that is
+ * what the empty `--setting-sources` is for. The words of Vecdo take the place of those that tell Claude Code to work on
+ * code, which it does not, and which cost about 2,400 tokens in each of its turns.
+ */
+const onlyHub = ({ instructions }: TurnInput): string[] => ['--tools', '', '--system-prompt', instructions]
+
 function disallowedTools(input: TurnInput): string[] {
   const tools = [
     ...(ON_WINDOWS && (!input.unguarded || input.readOnly) ? ['Bash'] : []),

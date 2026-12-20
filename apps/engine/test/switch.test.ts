@@ -91,11 +91,11 @@ test('another agent takes the turn over with what was asked, said and done', asy
   expect(await turn()).toMatchObject({ status: 'finished', accountId: codex })
 })
 
-test('a switch back changes nothing, and a paused account or an answer that has ended is refused', async () => {
+test('a switch back changes nothing, also from an account that the user paused, and one after the end is refused', async () => {
   const { client, inputs, command, work, codex, events, id } = await setup()
-  await client.request('account.pause', { id: codex, pause: { from: 0, until: null } })
-  const paused = client.request('turn.switch', { id, accountId: codex, model: 'echo', effort: null })
-  await expect(paused).rejects.toMatchObject({ code: 'busy' })
+  // Pausing keeps an account from what Vecdo chooses by itself. The user still can, by hand.
+  await client.request('account.pause', { id: codex, pause: { from: Date.now(), until: null } })
+  await client.request('turn.switch', { id, accountId: codex, model: 'echo', effort: null })
   await client.request('turn.switch', { id, accountId: work, model: 'echo', effort: 'high' })
   await client.request('turn.switch', { id, accountId: work, model: 'echo', effort: 'low' })
   command.end()

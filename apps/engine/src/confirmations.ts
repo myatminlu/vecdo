@@ -150,6 +150,24 @@ export function settingInWords(key: string, value: unknown): string[] {
       return `set ${part} of the Decider to ${JSON.stringify(each)}`
     })
   }
+  if (key === 'vecdoBot' && value && typeof value === 'object') {
+    return Object.entries(value).map(([part, each]) => {
+      if (part === 'on') return each ? 'turn Vecdo Bot on' : 'turn Vecdo Bot off'
+      if (part === 'logins') {
+        const logins = Array.isArray(each) ? each.length : 0
+        return `let Vecdo Bot use ${logins} ${logins === 1 ? 'login' : 'logins'} that you ticked`
+      }
+      if (part === 'agents') return `let ${String(each)} agents of Vecdo Bot work at once at most`
+      if (part === 'keep') return `keep ${String(each)} percent of every login from Vecdo Bot`
+      if (part === 'tasksADay') return `let Vecdo Bot start ${String(each)} tasks a day at most`
+      if (part === 'wakesADay') {
+        return each === null
+          ? 'wake Vecdo Bot with no daily limit'
+          : `wake Vecdo Bot ${String(each)} times a day at most`
+      }
+      return `set ${part} of Vecdo Bot to ${JSON.stringify(each)}`
+    })
+  }
   if (key === 'askBefore' && value && typeof value === 'object') {
     return Object.entries(value).map(([part, each]) => {
       const words = SWITCHES[`askBefore.${part}`]
@@ -241,6 +259,10 @@ export function describe(store: Store, method: string, params: unknown): { title
     'decider.forget': 'make the Decider forget a lesson',
     'decider.pause': given.paused ? 'pause the Decider for a topic' : 'let the Decider decide a topic again',
     'allowed.remove': 'ask again for a command that is always allowed',
+    'bot.switch': given.on ? 'turn Vecdo Bot on' : 'turn Vecdo Bot off',
+    'bot.resume': 'let Vecdo Bot go on, with the tasks that its stop paused',
+    'bot.hand': given.to ? 'hand a task to Vecdo Bot' : 'take a task back from Vecdo Bot',
+    'bot.note': given.text ? `change the note ${String(given.name ?? '')} of Vecdo Bot` : 'delete a note of Vecdo Bot',
   }
   return { title: titles[method] ?? method, detail }
 }

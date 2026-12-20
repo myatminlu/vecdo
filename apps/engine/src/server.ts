@@ -52,6 +52,7 @@ import type { Skills } from './skills.ts'
 import type { StorageOfData } from './storage.ts'
 import type { Store } from './store.ts'
 import type { Terminals, Viewer } from './terminals.ts'
+import type { VecdoBot } from './vecdo-bot.ts'
 import type { Workspaces } from './workspaces.ts'
 
 const HELLO_TIMEOUT_MS = 5_000
@@ -86,6 +87,7 @@ interface Parts {
   storage: StorageOfData
   automations: Automations
   followUps: FollowUps
+  vecdoBot: VecdoBot
   pauses: Pauses
   ideas: Ideas
   preferences: Preferences
@@ -205,6 +207,7 @@ class Connection implements Viewer {
       storage,
       automations,
       followUps,
+      vecdoBot,
       pauses,
       ideas,
       preferences,
@@ -395,7 +398,8 @@ class Connection implements Viewer {
         this.#watches.set(chatId, (this.#watches.get(chatId) ?? 0) + 1)
         return {}
       },
-      'turn.start': (params) => runner.start(params),
+      // Vecdo Bot works on the login that the engine chooses, with what happened meanwhile.
+      'turn.start': (params) => (vecdoBot.is(params.chatId) ? vecdoBot.say(params) : runner.start(params)),
       'attachment.read': ({ id }) => attachments.read(id),
       'folder.describe': ({ path }) => runner.describeFolder(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
@@ -403,6 +407,14 @@ class Connection implements Viewer {
       'pause.look': ({ chatIds }) => ({ tasks: pauses.look(chatIds) }),
       'pause.start': (params) => pauses.start(params),
       'pause.resume': (params) => pauses.resume(params),
+      'bot.get': () => vecdoBot.get(),
+      'bot.switch': (params) => vecdoBot.switch(params),
+      'bot.stop': (params) => vecdoBot.stop(params),
+      'bot.resume': (params) => vecdoBot.resume(params),
+      'bot.hand': (params) => vecdoBot.hand(params),
+      'bot.log': ({ limit }) => vecdoBot.log(limit),
+      'bot.notes': () => vecdoBot.notes.list(),
+      'bot.note': (params) => vecdoBot.writeNote(params),
       'turn.switch': (params) => runner.switch(params),
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),

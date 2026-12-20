@@ -212,6 +212,9 @@ const methods = {
             answerWith(`off: ${off.join(',')} approval: ${approval} tools: ${tools}`),
           )
         }
+      } else if (request === 'agents') {
+        // What it is told about the agents that it starts.
+        answerWith(settings.filter((setting) => setting.startsWith('agents.')).join('; '))
       } else if (request === 'servers') {
         // The servers it connects to itself besides the hub, with how it asks before their tools, and those that are off.
         const own = settings.flatMap((setting) => {

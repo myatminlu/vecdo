@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "1cfd1f59-623e-4518-b58f-85e4b972faac",
+  "id": "0943f5b0-03fd-4791-ac5f-7c574df7f3a2",
   "prevIds": [
     "e8aa6093-2b9c-4d00-9ed5-82d3d207bb51"
   ],
@@ -20,6 +20,10 @@
     },
     {
       "name": "automation",
+      "entityType": "tables"
+    },
+    {
+      "name": "bot_log",
       "entityType": "tables"
     },
     {
@@ -47,19 +51,11 @@
       "entityType": "tables"
     },
     {
-      "name": "device",
-      "entityType": "tables"
-    },
-    {
       "name": "event",
       "entityType": "tables"
     },
     {
       "name": "follow_up",
-      "entityType": "tables"
-    },
-    {
-      "name": "granted",
       "entityType": "tables"
     },
     {
@@ -104,10 +100,6 @@
     },
     {
       "name": "project",
-      "entityType": "tables"
-    },
-    {
-      "name": "proof",
       "entityType": "tables"
     },
     {
@@ -625,6 +617,56 @@
       "name": "removed_at",
       "type": "integer",
       "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "bot_log",
+      "name": "id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "bot_log",
+      "name": "kind",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "bot_log",
+      "name": "text",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "bot_log",
+      "name": "chat_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "bot_log",
+      "name": "at",
+      "type": "integer",
+      "notNull": true,
       "autoincrement": false,
       "default": null,
       "generated": null,
@@ -1312,118 +1354,8 @@
     },
     {
       "table": "decision",
-      "name": "from_terminal",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": "false",
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "decision",
-      "name": "lasting",
+      "name": "suggestion",
       "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": "'{}'",
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "device",
-      "name": "id",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "device",
-      "name": "kind",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "device",
-      "name": "name",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "device",
-      "name": "public_key",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "device",
-      "name": "state",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "device",
-      "name": "tied",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": "false",
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "device",
-      "name": "added_at",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "device",
-      "name": "added_by",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "device",
-      "name": "introduction",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "device",
-      "name": "seen_at",
-      "type": "integer",
       "notNull": false,
       "autoincrement": false,
       "default": null,
@@ -1574,36 +1506,6 @@
       "table": "follow_up",
       "name": "created_at",
       "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "granted",
-      "name": "what",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "granted",
-      "name": "value",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "granted",
-      "name": "proof_id",
-      "type": "text",
       "notNull": true,
       "autoincrement": false,
       "default": null,
@@ -2491,66 +2393,6 @@
       "entityType": "columns"
     },
     {
-      "table": "proof",
-      "name": "id",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "proof",
-      "name": "device_id",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "proof",
-      "name": "at",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "proof",
-      "name": "method",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "proof",
-      "name": "params",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "proof",
-      "name": "signature",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
       "table": "setting",
       "name": "key",
       "type": "text",
@@ -3096,6 +2938,20 @@
       "columns": [
         {
           "value": "project_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "bot_log",
+      "name": "bot_log_at",
+      "columns": [
+        {
+          "value": "at",
           "isExpression": false
         }
       ],
@@ -3719,21 +3575,6 @@
       "entityType": "fks"
     },
     {
-      "table": "granted",
-      "name": "fk_granted_proof_id_proof_id_fk",
-      "columns": [
-        "proof_id"
-      ],
-      "tableTo": "proof",
-      "columnsTo": [
-        "id"
-      ],
-      "onUpdate": "NO ACTION",
-      "onDelete": "NO ACTION",
-      "nameExplicit": false,
-      "entityType": "fks"
-    },
-    {
       "table": "key_allowance",
       "name": "fk_key_allowance_chat_id_chat_id_fk",
       "columns": [
@@ -4007,6 +3848,15 @@
       "entityType": "pks"
     },
     {
+      "table": "bot_log",
+      "name": "bot_log_pk",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
       "table": "chat",
       "name": "chat_pk",
       "columns": [
@@ -4052,28 +3902,10 @@
       "entityType": "pks"
     },
     {
-      "table": "device",
-      "name": "device_pk",
-      "columns": [
-        "id"
-      ],
-      "nameExplicit": false,
-      "entityType": "pks"
-    },
-    {
       "table": "follow_up",
       "name": "follow_up_pk",
       "columns": [
         "id"
-      ],
-      "nameExplicit": false,
-      "entityType": "pks"
-    },
-    {
-      "table": "granted",
-      "name": "granted_pk",
-      "columns": [
-        "what"
       ],
       "nameExplicit": false,
       "entityType": "pks"
@@ -4135,15 +3967,6 @@
     {
       "table": "project",
       "name": "project_pk",
-      "columns": [
-        "id"
-      ],
-      "nameExplicit": false,
-      "entityType": "pks"
-    },
-    {
-      "table": "proof",
-      "name": "proof_pk",
       "columns": [
         "id"
       ],

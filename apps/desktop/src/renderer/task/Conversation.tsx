@@ -207,7 +207,11 @@ export function Conversation({
     if (!next.delete(key)) next.add(key)
     setOpened(next)
   }
-  const lastKey = blocks.at(-1)?.key
+  // How the last turn ended keeps its Continue, also with a card after it that says what the user can do, or a note of
+  // Vecdo, like why its task stays paused.
+  const lastKey = blocks.findLast(
+    (block) => block.type !== 'left' && !(block.type === 'note' && block.note.kind === 'notice'),
+  )?.key
   // An answer of the Decider keeps its own look, with how it was decided.
   const byDecider = (block: AnswerBlock) =>
     decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided'
@@ -506,6 +510,14 @@ export function Conversation({
                 return (
                   <Note key={block.key} account={to.account}>
                     {`${from.name} reached its limit at ${timeOfDay(note.at)}. Continued on ${to.name} with the full history.`}
+                  </Note>
+                )
+              }
+              if (note.kind === 'moved') {
+                const to = nameOf(note.to)
+                return (
+                  <Note key={block.key} account={to.account}>
+                    {`${nameOf(note.from).name} is paused. ${to.name} went on at ${timeOfDay(note.at)} from where it stopped.`}
                   </Note>
                 )
               }

@@ -108,6 +108,7 @@ export const PROVEN = [
   'grant.adopt',
   'device.accept',
   'device.add',
+  'bot.switch',
 ] as const
 export type Proven = (typeof PROVEN)[number]
 export const isProven = (method: string): method is Proven => (PROVEN as readonly string[]).includes(method)
@@ -134,11 +135,12 @@ export const GOVERNING = [
   'defaults',
   'splitDefaults',
   'decider',
+  'vecdoBot',
 ] as const
 export const isGoverning = (key: string): boolean => (GOVERNING as readonly string[]).includes(key)
 
 /** The settings of which each switch is granted by itself, since one request can change only some of them. */
-const IN_PARTS = new Set(['askBefore', 'decider'])
+const IN_PARTS = new Set(['askBefore', 'decider', 'vecdoBot'])
 
 /** What a value of a governing setting grants: one subject, or one for each of its switches. */
 export function settingSubjects(key: string, value: unknown): Subject[] {
@@ -149,6 +151,12 @@ export function settingSubjects(key: string, value: unknown): Subject[] {
     .filter(([, each]) => each !== undefined)
     .map(([part, each]) => ({ what: `setting ${key}.${part}`, value: canonical(each) }))
 }
+
+/**
+ * Whether Vecdo Bot is on, which is a part of the setting `vecdoBot` that only `bot.switch` changes: on and off, so
+ * that the newest of the two is what a device of the user said.
+ */
+export const botSubject = (on: boolean): Subject => ({ what: 'setting vecdoBot.on', value: canonical(on) })
 
 /** A project with Full access. */
 export const accessSubject = (projectId: string): Subject => ({ what: `access ${projectId}`, value: 'full' })
@@ -190,6 +198,7 @@ export function covers(method: string, params: unknown): Subject[] {
     if (typeof given.id !== 'string' || typeof given.answer !== 'string') return []
     return [answerSubject(given.id, given.answer.trim()), ...subjects(given.grants)]
   }
+  if (method === 'bot.switch') return typeof given.on === 'boolean' ? [botSubject(given.on)] : []
   if (method === 'grant.adopt') return subjects(given.subjects)
   if (method === 'device.accept' || method === 'device.add') {
     return typeof given.id === 'string' && typeof given.publicKey === 'string'

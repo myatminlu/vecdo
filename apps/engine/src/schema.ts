@@ -359,6 +359,8 @@ export const decisions = sqliteTable(
     fromTerminal: integer('from_terminal', { mode: 'boolean' }).notNull().default(false),
     /** What an answer grants beyond this once, by the label of its option. */
     lasting: text({ mode: 'json' }).$type<Decision['lasting']>().notNull().default({}),
+    /** What Vecdo Bot would answer, which it only suggests (vecdo-bot.ts). */
+    suggestion: text({ mode: 'json' }).$type<Decision['suggestion']>(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )
@@ -713,6 +715,10 @@ export interface WakeAbout {
   chatId: string
   turnId: string
   decisionId?: string
+  /** For Vecdo Bot: nothing ran between these times (`bot.away`). */
+  away?: { from: number; to: number; why: 'slept' | 'off' }
+  /** For Vecdo Bot: the pull request of the task, as GitHub said it. */
+  pull?: { number: number; title: string; url: string }
 }
 
 /**
@@ -743,4 +749,22 @@ export const wakes = sqliteTable(
     endedAt: integer('ended_at'),
   },
   (t) => [index('wake_chat').on(t.chatId, t.status), index('wake_turn').on(t.turnId)],
+)
+
+/**
+ * What Vecdo Bot did by itself and what was done with it, written down before it happens (vecdo-bot.ts). The brakes
+ * count from here, so that they hold when the engine restarts in the middle: how often it was woken, also when that
+ * failed, how many tasks it started, and how often it started a task again.
+ */
+export const botLog = sqliteTable(
+  'bot_log',
+  {
+    id: text().primaryKey(),
+    kind: text().notNull(),
+    text: text().notNull(),
+    /** The chat that it is about, without a reference, so that the count stays when a task is deleted. */
+    chatId: text('chat_id'),
+    at: integer().notNull(),
+  },
+  (t) => [index('bot_log_at').on(t.at)],
 )

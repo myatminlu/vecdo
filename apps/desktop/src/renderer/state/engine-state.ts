@@ -155,6 +155,8 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       return { ...data, confirmations: change.confirmations }
     case 'pause':
       return { ...data, pause: change.pause }
+    case 'bot':
+      return data
     case 'backup': {
       // Until the list has come, which will have it.
       if (!data.backups) return data

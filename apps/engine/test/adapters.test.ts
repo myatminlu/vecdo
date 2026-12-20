@@ -181,7 +181,7 @@ test('claude: an agent that checks a page while no app shows the browser hears w
   const one = await account('claude', 'one')
   const calls = JSON.stringify([['browser_open', { url: 'localhost:3000' }]])
   expect((await say(one, `hubtools ${calls}`)).text).toBe(
-    'browser_open: The browser of Vecdo is in its desktop app, which is not open now. Use the tools of chrome-devtools or a script of Playwright or Puppeteer instead, with --no-sandbox for Chrome, and show_file for the screenshots.',
+    'browser_open: The browser of Vecdo is in its desktop app, which is not open now. Use a script of Playwright or Puppeteer instead, with --no-sandbox for Chrome, or the tools of chrome-devtools when you have them, and show_file for the screenshots.',
   )
 })
 
@@ -399,6 +399,7 @@ test('agents do not see variables that would change the account, only the key fo
   expect(names.sort()).toEqual(
     [
       'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
+      'CLAUDE_CODE_SUBAGENT_MODEL',
       'CLAUDE_CODE_TMPDIR',
       'CLAUDE_CONFIG_DIR',
       ...windows,
@@ -703,6 +704,49 @@ test('claude: no task signs in itself inside the data guard, which keeps the key
   // A CLI that tried anyway, which makes macOS show "Keychain Not Found": the chat says what it was, in plain words.
   await say(id, 'keychain')
   expect(events.map(({ event }) => event)).toContainEqual({ type: 'notice', text: KEYCHAIN_CLOSED })
+})
+
+test('claude: an agent with only the tools of the hub, like Vecdo Bot, has nothing of its own nor of its folder', async () => {
+  const folder = temporaryFolder()
+  const claude = new ClaudeAdapter({
+    ...{ guard: (command: string[]) => command, historyDir: join(folder, 'history'), linkDir: join(folder, 'links') },
+    ...{ checkDir: join(folder, 'cli'), tmpDir: join(folder, 'claude-tmp'), command: fake('claude') },
+  })
+  const home = join(folder, 'claude-one')
+  const skill = join(folder, 'skills', 'one')
+  for (const path of [home, skill]) mkdirSync(path, { recursive: true })
+  const own = async (onlyHub: boolean) => {
+    const input = {
+      ...{ account: { id: 'one', family: 'claude', label: 'one', home, kind: 'login' } as Account, model: 'opus' },
+      ...{ effort: null, key: null, instructions: 'Rules.', text: 'own', attachments: [], withoutConversation: '' },
+      ...{ cwd: folder, writable: [], readOnly: true, unguarded: false, onlyHub, hub: null, direct: [], session: null },
+      skills: { user: join(folder, 'skills'), project: null, builtin: null, off: [] },
+      ...{ useTool: async () => ({ allowed: false, message: 'no' }), ask: async () => '', log: () => {} },
+      permit: async () => ({ allowed: false, message: 'no' }),
+    } as unknown as TurnInput
+    let said = ''
+    for await (const event of claude.run(input).events) if (event.type === 'text.delta') said += event.text
+    return JSON.parse(said)
+  }
+  // A `CLAUDE.md` or a hook in its folder would be followed, whoever put it there.
+  expect(await own(true)).toEqual({
+    ...{ '--tools': '', '--setting-sources': '', '--system-prompt': 'Rules.' },
+    ...{ '--append-system-prompt': null, '--add-dir': null },
+  })
+  expect(await own(false)).toMatchObject({
+    ...{ '--tools': null, '--setting-sources': 'project', '--system-prompt': null, '--append-system-prompt': 'Rules.' },
+    '--add-dir': expect.any(String),
+  })
+})
+
+test('codex: the agents that it starts work like its chat, also when the login names another model for them', async () => {
+  const { account, folder, say } = await setup()
+  const id = await account('codex', 'one')
+  // By itself Codex gives them the model and effort of the chat, so nothing has to be said.
+  expect((await say(id, 'agents')).text).toBe('')
+  const own = '[agents]\ndefault_subagent_model = "small"\ndefault_subagent_reasoning_effort = "low"\n'
+  writeFileSync(join(folder, 'codex-one/config.toml'), own)
+  expect((await say(id, 'agents')).text).toBe('agents.default_subagent_model="any"')
 })
 
 test('claude: a task signs in to Figma from the chat, and Claude connects again while the agent works', async () => {

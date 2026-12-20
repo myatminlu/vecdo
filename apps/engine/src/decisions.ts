@@ -110,7 +110,7 @@ export class Decisions {
    * and proves the copy, once, and gives the backup. `null` when there is none: the engine could not tell from the
    * command exactly what goes, it does not fit, it could not be proven, or it is the user's to answer whatever is kept,
    * like a worktree that no task made. Whoever may answer the question for the user
-   * asks this first, like the gate of the Main Bot (rule R4, as the owner decided on 2026-12-19): it goes by what the
+   * asks this first, like the gate of Vecdo Bot (rule R4, as the owner decided on 2026-12-19): it goes by what the
    * engine made and proved, never by what an agent says. Answering stays the caller's.
    */
   keepFor(decisionId: string): Promise<Backup | null> {
@@ -451,13 +451,15 @@ export class Decisions {
 
   /**
    * Asks before an agent uses a tool of an MCP server that may change or delete something, or that says it only reads
-   * when the server is not trusted. Then `trust` offers to believe the server from now on.
+   * when the server is not trusted. Then `trust` offers to believe the server from now on. `alsoFull`: asked also in a
+   * project with Full access, which answers everything else of this kind.
    */
   allowTool(
     turn: Turn,
     title: string,
     detail: string,
     trust: { server: string; trust: () => void } | null = null,
+    { alsoFull = false } = {},
   ): Promise<Permission> {
     const extra = trust && {
       label: trustLabel(trust.server),
@@ -465,7 +467,7 @@ export class Decisions {
         'Believe what it says about its tools: those it marks as only reading run without asking from now on.',
       chosen: trust.trust,
     }
-    return this.#allow(turn, { category: 'tool', title, detail, about: null }, null, '', extra)
+    return this.#allow(turn, { category: 'tool', title, detail, about: null }, null, '', extra, null, alsoFull)
   }
 
   /**
@@ -480,7 +482,8 @@ export class Decisions {
 
   /**
    * Asks before a command that the data guard blocked runs outside it: once, or with Full access for the whole project
-   * from now on. Only the user answers it, like every permission, never the Decider or the time.
+   * from now on, where it does not have that yet, like a project in which Vecdo Bot leads the task. Only the user
+   * answers it, like every permission, never the Decider or the time.
    */
   async outsideGuard(
     turn: Turn,
@@ -497,12 +500,13 @@ export class Decisions {
       null,
     )
     const also = distinct(line.open.map(({ category, title }) => ({ category, title })))
+    const full = {
+      label: FULL_ACCESS,
+      description: `Every agent of ${project.name} works without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting the history of git, spending money and showing passwords, keys or tokens are still asked. You can change it in the settings of the project.`,
+    }
     const options: DecisionOption[] = [
       { label: PERMISSION.once, description: 'Only this command runs outside the guard, as you.' },
-      {
-        label: FULL_ACCESS,
-        description: `Every agent of ${project.name} works without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting the history of git, spending money and showing passwords, keys or tokens are still asked. You can change it in the settings of the project.`,
-      },
+      ...(project.access === 'full' ? [] : [full]),
       { label: PERMISSION.no, description: null },
     ]
     const decision = {
@@ -573,9 +577,10 @@ export class Decisions {
     extra: { label: string; description: string; chosen: () => void } | null = null,
     /** What "Always" allows, in words, when it is not the rule or one tool, like a site of the browser. */
     covering: string | null = null,
+    alsoFull = false,
   ): Promise<Permission> {
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
-    const given = this.#given(turn, decision, rule, before)
+    const given = this.#given(turn, decision, rule, before, alsoFull)
     if (given) {
       // A tool says what it is by its name; its arguments, like {} or a long JSON, say nothing to the user.
       const text = noticeOf(given, decision.category === 'tool' ? decision.title : (decision.detail ?? decision.title))
@@ -596,6 +601,7 @@ export class Decisions {
     { category, title, detail }: Pick<Decision, 'category' | 'title' | 'detail'>,
     rule: string | null,
     before: readonly Decision[],
+    alsoFull = false,
   ): Given | null {
     // What can lose data is asked every time, as the card of the app says: not even "for this task" lets it pass.
     if (ALWAYS_ASKED.has(category)) return null
@@ -612,7 +618,7 @@ export class Decisions {
     const secret = category === 'secret'
     // A project with Full access works as in the user's own terminal: only what can lose data is still asked, and money
     // has its own question, as the owner decided on 2026-12-09.
-    if (!secret && this.#store.getProject(projectId).access === 'full') return { by: 'full' }
+    if (!secret && !alsoFull && this.#store.getProject(projectId).access === 'full') return { by: 'full' }
     // The user bypassed all permissions in this task: only what can lose data is still asked, and money has its own
     // question. Also the answer of older versions, which said "Allow everything in this task". Only where it was offered:
     // the same words to another question, or in the user's own words where it was not offered, bypass nothing.

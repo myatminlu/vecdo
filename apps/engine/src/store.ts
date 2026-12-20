@@ -12,6 +12,9 @@ import {
   accessSubject,
   allowedSubject,
   type Backup,
+  BOT_DEFAULTS,
+  type BotAction,
+  botSubject,
   type Change,
   type Chat,
   type ChatEvent,
@@ -30,6 +33,7 @@ import {
   type Family,
   type FollowUp,
   type FoundChat,
+  followReset,
   type Idea,
   isGoverning,
   isPaused,
@@ -55,8 +59,10 @@ import {
   type Turn,
   type TurnEvent,
   type Usage,
+  type VecdoBot,
   type Woke,
   type Workspace,
+  weekResetsAt,
 } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import {
@@ -86,6 +92,7 @@ import {
   allowedCommands,
   automationRuns,
   automations,
+  botLog,
   chats,
   costs,
   deciderLessons,
@@ -155,12 +162,35 @@ const REMOVED_MCP = 'removedMcpServers'
 const SKILL_ORIGINS = 'skillOrigins'
 /** The key of what is paused, beside the settings. */
 const PAUSE = 'pause'
+/** The key of what the engine keeps of Vecdo Bot, beside the settings, which clients see. */
+const BOT = 'vecdoBotState'
 
 /**
  * What is paused, as the engine keeps it: since when everything is held (`all`), and the chats that are pausing, whose
  * agents still end a step, so that a turn that an end of the engine cuts off meanwhile is paused and not interrupted.
  */
 export type Paused = { all: number | null; pausing: Record<string, { by: 'user' | 'account'; at: number }> }
+
+/** What the engine keeps of Vecdo Bot (vecdo-bot.ts). Whether it is on, and its brakes, are in `Settings.vecdoBot`. */
+export interface BotState {
+  /** Its chat, of This computer, since it was turned on for the first time. */
+  chatId: string | null
+  workspaceId: string | null
+  /**
+   * Since when it is stopped, by the user with its button or by Vecdo, which had woken it too often. `chatIds`: the
+   * tasks that the button paused, which go on when it does. Only the user's stop holds its tasks.
+   */
+  stopped: { at: number; by: 'user' | 'vecdo'; chatIds: string[] } | null
+  /** When the engine last looked at the clock, so that it knows for how long nothing ran. */
+  seenAt: number | null
+  /** When its last turn began or ended, and the board then, so that it does not look at the same again. */
+  lookedAt: number | null
+  saw: string | null
+}
+
+const NO_BOT: BotState = {
+  ...{ chatId: null, workspaceId: null, stopped: null, seenAt: null, lookedAt: null, saw: null },
+}
 
 /** Events after which a chat looks different: another status, decision, account or fullness of the context window. */
 const CHANGES_CHAT = new Set<TurnEvent['type']>([
@@ -187,7 +217,20 @@ function endStatus(event: TurnEvent): Turn['status'] | undefined {
 export type Wake = typeof wakes.$inferSelect
 
 /** Who writes a message: see `start` of the runner. */
-export type TurnBy = 'user' | 'task' | 'correction' | 'decider' | 'vecdo' | 'resume' | 'automation' | FollowUp
+export type TurnBy =
+  | 'user'
+  | 'task'
+  | 'bot'
+  | 'correction'
+  | 'decider'
+  | 'vecdo'
+  | 'resume'
+  | 'moved'
+  | 'automation'
+  | FollowUp
+
+/** A time to pause an account at may be this long ago, for the way of the request and a clock that is a little behind. */
+const LATE_MS = 5 * 60_000
 
 /** All engine data. An event is on disk before anyone hears about it. */
 export class Store {
@@ -303,6 +346,7 @@ export class Store {
       defaults: {},
       splitDefaults: {},
       decider: DECIDER_DEFAULTS,
+      vecdoBot: BOT_DEFAULTS,
     }
     const all = Object.fromEntries(changed.map((row) => [row.key, row.value]))
     // What says what agents may do counts only as a device of the user granted it: else it is as Vecdo starts.
@@ -310,7 +354,146 @@ export class Store {
     // A switch that came later is missing in what was stored before.
     const askBefore = { ...ASK_BEFORE, ...(stored.askBefore as object | undefined) }
     const decider = { ...DECIDER_DEFAULTS, ...(stored.decider as object | undefined) }
-    return Settings.parse({ ...defaults, ...stored, askBefore, decider })
+    const vecdoBot = { ...BOT_DEFAULTS, ...(stored.vecdoBot as object | undefined) }
+    return Settings.parse({ ...defaults, ...stored, askBefore, decider, vecdoBot })
+  }
+
+  /** What the engine keeps of Vecdo Bot. */
+  getBot(): BotState {
+    const value = this.#db.select().from(settings).where(eq(settings.key, BOT)).get()?.value
+    return { ...NO_BOT, ...(value as Partial<BotState> | undefined) }
+  }
+
+  changeBot(changes: Partial<BotState>): BotState {
+    const value = { ...this.getBot(), ...changes }
+    this.#db
+      .insert(settings)
+      .values({ key: BOT, value })
+      .onConflictDoUpdate({ target: settings.key, set: { value } })
+      .run()
+    return value
+  }
+
+  /** Turns Vecdo Bot on or off. Not through `changeSettings`, because turning it on also makes its chat. */
+  switchBot(on: boolean): Settings {
+    const value = { ...(this.getSettings().vecdoBot ?? BOT_DEFAULTS), on }
+    this.#db
+      .insert(settings)
+      .values({ key: 'vecdoBot', value })
+      .onConflictDoUpdate({ target: settings.key, set: { value } })
+      .run()
+    const now = this.getSettings()
+    this.#changed({ kind: 'settings', settings: now })
+    return now
+  }
+
+  /** Tells clients how Vecdo Bot and its board are now. */
+  botChanged(bot: VecdoBot): void {
+    this.#changed({ kind: 'bot', bot })
+  }
+
+  /** Writes down what Vecdo Bot does, before it does it, so that its brakes count it whatever happens then. */
+  logBot(action: BotAction): void {
+    this.#db.insert(botLog).values(action).onConflictDoNothing().run()
+  }
+
+  /** What Vecdo Bot did, the newest first. */
+  listBotLog(limit: number): BotAction[] {
+    return this.#db.select().from(botLog).orderBy(desc(botLog.at), desc(sql`rowid`)).limit(limit).all()
+  }
+
+  /**
+   * How often Vecdo Bot did something since a time, also in one chat. Also what is written down for a time to come,
+   * like after the clock was set back, so that a clock never gives it more than its brakes.
+   */
+  countBotLog(kinds: string[], since: number, chatId?: string): number {
+    const counted = and(
+      inArray(botLog.kind, kinds),
+      gte(botLog.at, since),
+      chatId ? eq(botLog.chatId, chatId) : undefined,
+    )
+    return this.#db.select({ id: botLog.id }).from(botLog).where(counted).all().length
+  }
+
+  /** Whether a request of a client to stop Vecdo Bot or to let it go on was done already. */
+  didBot(id: string): boolean {
+    return this.#db.select({ id: botLog.id }).from(botLog).where(eq(botLog.id, id)).get() !== undefined
+  }
+
+  /** Forgets what Vecdo Bot did before a time. */
+  forgetBotLog(before: number): void {
+    this.#db.delete(botLog).where(lt(botLog.at, before)).run()
+  }
+
+  /**
+   * Whether Vecdo Bot is on, without all the other settings: only as a device of the user turned it on (`bot.switch`),
+   * like every setting of what Vecdo may do. A row that says so without that is as Vecdo starts, off.
+   */
+  botIsOn(): boolean {
+    return this.botRowIsOn() && this.isGranted(botSubject(true))
+  }
+
+  /** Whether its row says that it is on, whoever wrote that: what turning it off has to end. */
+  botRowIsOn(): boolean {
+    const value = this.#db.select().from(settings).where(eq(settings.key, 'vecdoBot')).get()?.value
+    return (value as { on?: boolean } | undefined)?.on === true
+  }
+
+  /**
+   * The chats of the tasks that Vecdo Bot leads: those that have its chat as their main chat, or a main chat that
+   * has, like a task that the user handed over with the tasks of its own. Never the chat of the bot itself. None while
+   * the bot is off: then they are the user's, as every other task.
+   */
+  ledChats(): Set<string> {
+    const { chatId: botId } = this.getBot()
+    if (!botId || !this.botIsOn()) return new Set()
+    const rows = this.#db
+      .select({ id: chats.id, lead: workspaces.leadChatId })
+      .from(chats)
+      .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
+      .all()
+    const leads = new Map(rows.map(({ id, lead }) => [id, lead]))
+    const led = (chatId: string) => {
+      const seen = new Set([chatId])
+      for (let at = leads.get(chatId) ?? null; at && !seen.has(at); at = leads.get(at) ?? null) {
+        if (at === botId) return true
+        seen.add(at)
+      }
+      return false
+    }
+    return new Set(rows.flatMap(({ id }) => (id !== botId && led(id) ? [id] : [])))
+  }
+
+  /** Whether Vecdo Bot leads the task of a chat. */
+  ledByBot(chatId: string): boolean {
+    return this.ledChats().has(chatId)
+  }
+
+  /** Gives a task another main chat, like Vecdo Bot when the user hands it over, or none. */
+  setLead(workspaceId: string, leadChatId: string | null): Workspace {
+    this.getWorkspace(workspaceId)
+    this.#db.update(workspaces).set({ leadChatId }).where(eq(workspaces.id, workspaceId)).run()
+    const workspace = this.getWorkspace(workspaceId)
+    this.#changed({ kind: 'workspace', workspace })
+    return workspace
+  }
+
+  /** What Vecdo Bot would answer to a question that waits. Whether it still waits. */
+  suggestAnswer(id: string, suggestion: NonNullable<Decision['suggestion']>): boolean {
+    const waits = and(eq(decisions.id, id), eq(decisions.status, 'waiting'))
+    const { changes } = this.#db.update(decisions).set({ suggestion }).where(waits).run()
+    if (changes > 0) this.#publishDecision(id)
+    return changes > 0
+  }
+
+  /** When something last happened in a turn. */
+  lastEventAt(turnId: string): number | null {
+    const row = this.#db
+      .select({ at: max(events.at) })
+      .from(events)
+      .where(eq(events.turnId, turnId))
+      .get()
+    return row?.at ?? null
   }
 
   /** The stored settings without what no device of the user granted. What is as Vecdo starts needs nobody. */
@@ -327,16 +510,36 @@ export class Store {
         if (canonical(value) === canonical(start) || this.isGranted(first)) kept[key] = value
         continue
       }
-      const parts = Object.entries(value as Record<string, unknown>).filter(([part, each]) => {
+      const parts = Object.entries(value as Record<string, unknown>).flatMap(([part, each]): [string, unknown][] => {
         const begins = (start as Record<string, unknown> | undefined)?.[part]
-        return (
-          canonical(each) === canonical(begins) ||
-          this.isGranted({ what: `setting ${key}.${part}`, value: canonical(each) })
-        )
+        const what = `setting ${key}.${part}`
+        if (canonical(each) === canonical(begins) || this.isGranted({ what, value: canonical(each) })) {
+          return [[part, each]]
+        }
+        // The logins of Vecdo Bot that the user ticked: the engine takes one out itself when its account is removed, so
+        // fewer of them than a device granted still count, and never one more.
+        if (key === 'vecdoBot' && part === 'logins' && Array.isArray(each)) {
+          const ticked = this.#grantedList(what)
+          const left = each.filter((login) => ticked.includes(login))
+          return left.length > 0 ? [[part, left]] : []
+        }
+        return []
       })
       kept[key] = Object.fromEntries(parts)
     }
     return kept
+  }
+
+  /** The list that a device of the user granted for this, or none. */
+  #grantedList(what: string): unknown[] {
+    const row = this.findGranted(what)
+    if (!row || !this.isGranted({ what, value: row.value })) return []
+    try {
+      const list: unknown = JSON.parse(row.value)
+      return Array.isArray(list) ? list : []
+    } catch {
+      return []
+    }
   }
 
   /**
@@ -375,14 +578,23 @@ export class Store {
   }
 
   /**
-   * Whether nothing may start by itself now: anywhere, after "Pause all", or in this chat, which is paused or pausing.
-   * What the user starts themselves is not held.
+   * Whether nothing may start by itself now: anywhere, after "Pause all", in this chat, which is paused or pausing, or
+   * in a task of Vecdo Bot while the user has stopped it and all that it started. What the user starts themselves is
+   * not held.
    */
   held(chatId?: string): boolean {
     const { all, pausing } = this.getPause()
     if (all !== null) return true
     if (!chatId) return false
-    return chatId in pausing || this.findChat(chatId)?.lastTurn?.status === 'paused'
+    if (chatId in pausing || this.heldWithBot(chatId)) return true
+    // Vecdo Bot begins anew at each wake-up: a turn of it that "Pause all" ended is nothing that has to go on.
+    return this.findChat(chatId)?.lastTurn?.status === 'paused' && chatId !== this.getBot().chatId
+  }
+
+  /** Whether the user stopped Vecdo Bot, and with it this chat: its own, or one of a task that it leads. */
+  heldWithBot(chatId: string): boolean {
+    const { stopped, chatId: botId } = this.getBot()
+    return stopped?.by === 'user' && (chatId === botId || this.ledByBot(chatId))
   }
 
   /** What clients know of what is paused. */
@@ -441,9 +653,11 @@ export class Store {
   }
 
   changeSettings(changes: Params<'settings.set'>): Settings {
-    const { reviewer, decider, cliPaths = {} } = changes
-    // A key would be charged for every review and every decision, which the user did not choose to pay for.
-    for (const agent of [reviewer, decider?.thinker, decider?.second]) {
+    const { reviewer, decider, vecdoBot, cliPaths = {} } = changes
+    // A key would be charged for every review and every decision, which the user did not choose to pay for, and for
+    // everything that Vecdo Bot does.
+    const ticked = (vecdoBot?.logins ?? []).map((accountId) => ({ accountId }))
+    for (const agent of [reviewer, decider?.thinker, decider?.second, ...ticked]) {
       if (!agent) continue
       const account = this.usableAccount(agent.accountId)
       if (account.kind === 'key') throw new RequestError('invalid', `"${account.label}" is an API key. Choose a login.`)
@@ -460,6 +674,10 @@ export class Store {
     const merged = {
       ...changes,
       ...(decider ? { decider: { ...set.decider, ...decider } } : {}),
+      // Whether it is on is never changed here, whatever the request holds (`switchBot`).
+      ...(vecdoBot
+        ? { vecdoBot: { ...BOT_DEFAULTS, ...set.vecdoBot, ...vecdoBot, on: set.vecdoBot?.on ?? false } }
+        : {}),
       // A client that does not know a question of "When to ask" leaves it as the user set it.
       ...(changes.askBefore ? { askBefore: { ...set.askBefore, ...changes.askBefore } } : {}),
     }
@@ -517,19 +735,40 @@ export class Store {
     return account
   }
 
-  /** An account that something new may start on: one that can be used, and that the user has not paused. */
-  startableAccount(id: string): Account {
+  /**
+   * An account that something new may start on. One that the user has paused only `byHand`, when the user chose it
+   * themselves: neither Vecdo nor an agent ever starts on it.
+   */
+  startableAccount(id: string, byHand = false): Account {
     const account = this.usableAccount(id)
-    if (isPaused(account))
-      throw new RequestError('busy', `"${account.label}" is paused. Resume it in Accounts, or choose another one.`)
+    if (!byHand && isPaused(account))
+      throw new RequestError(
+        'busy',
+        `"${account.label}" is paused, so nothing starts on it by itself. You can still choose it by hand, or another one.`,
+      )
     return account
   }
 
   /** Pauses an account, also from a time to come, or resumes it with `null`. */
-  pauseAccount(id: string, pause: Pause | null): Account {
-    this.usableAccount(id)
-    if (pause?.until && pause.until <= Math.max(pause.from, Date.now()))
+  pauseAccount(id: string, pause: Pause | null, now = Date.now()): Account {
+    const account = this.usableAccount(id)
+    if (pause && pause.from < now - LATE_MS)
+      throw new RequestError('invalid', 'That time has passed already. Pause it now, or at a time still to come.')
+    if (pause?.until && pause.until <= Math.max(pause.from, now))
       throw new RequestError('invalid', 'A pause has to end after it starts, and later than now')
+    if (!pause) return this.#setPause(id, null)
+    const from = Math.max(pause.from, now)
+    const set = { ...pause, from, stop: pause.stop ?? from > now }
+    return this.#setPause(id, followReset(set, weekResetsAt(account, now), now))
+  }
+
+  /** What the pause of an account still has to do, see `Pause.stop`. */
+  setPauseStop(id: string, stop: boolean): Account {
+    const { pause } = this.getAccount(id)
+    return pause ? this.#setPause(id, { ...pause, stop }) : this.getAccount(id)
+  }
+
+  #setPause(id: string, pause: Pause | null): Account {
     this.#db.update(accounts).set({ pause }).where(eq(accounts.id, id)).run()
     return this.#accountChanged(id)
   }
@@ -560,7 +799,13 @@ export class Store {
     const own = !email || !info.email || info.email === email
     const same = before.info?.signedIn === true && before.info.email === info.email
     const kept = withKnownLimits(info, same ? before.info : null, before.checkedAt)
-    const { changes } = this.#db.update(accounts).set({ info: kept, email, checkedAt: Date.now() }).where(usable).run()
+    // A pause that was chosen as a time before the reset of the week moves with it.
+    const pause = before.pause && own ? followReset(before.pause, weekResetsAt({ info: kept })) : before.pause
+    const { changes } = this.#db
+      .update(accounts)
+      .set({ info: kept, email, checkedAt: Date.now(), pause })
+      .where(usable)
+      .run()
     if (changes > 0 && info.signedIn && own) this.#noteLimits(id, info.limits)
     return changes > 0 ? this.#accountChanged(id) : this.getAccount(id)
   }
@@ -940,7 +1185,7 @@ export class Store {
     )
   }
 
-  /** A task of the project was made or got a message, for "Recent". */
+  /** A task of the project was made or got a message, for "Recent". Not from Vecdo Bot, see `addWorkspace`. */
   #projectUsed(id: string): void {
     this.#db.update(projects).set({ usedAt: Date.now() }).where(eq(projects.id, id)).run()
     this.#projectChanged(id)
@@ -985,7 +1230,11 @@ export class Store {
     }
     this.#db.insert(workspaces).values(row).run()
     this.#changed({ kind: 'workspace', workspace: row })
-    this.#projectUsed(workspace.projectId)
+    // Not for Vecdo Bot, its chat and the tasks that it starts: "Recent" is where the user works, and what a new
+    // conversation begins with.
+    const bot = this.getBot()
+    const byBot = row.id === bot.workspaceId || (row.leadChatId !== null && row.leadChatId === bot.chatId)
+    if (!byBot) this.#projectUsed(workspace.projectId)
     return row
   }
 
@@ -1421,7 +1670,8 @@ export class Store {
     woke: Woke | null = null,
   ): Turn {
     const byDecider = by === 'decider'
-    const { automationId } = this.getWorkspace(this.getChat(chatId).workspaceId)
+    const { workspaceId, lastTurn: before } = this.getChat(chatId)
+    const { automationId } = this.getWorkspace(workspaceId)
     const turn: Turn = {
       ...{ id, chatId, accountId, model, effort, text, about, status: 'running', createdAt: Date.now() },
       ...{ endedAt: null, head: null, result: null, failure: null, byDecider },
@@ -1437,11 +1687,16 @@ export class Store {
       const started = {
         ...{ type: 'turn.started' as const, accountId, model, effort, text },
         ...(byDecider ? { byDecider } : {}),
-        ...(by === 'vecdo' ? { byVecdo: true } : {}),
-        ...(by === 'resume' ? { resumed: true } : {}),
+        ...(by === 'vecdo' || by === 'moved' ? { byVecdo: true } : {}),
+        ...(by === 'resume' || (by === 'moved' && before?.status === 'paused') ? { resumed: true } : {}),
+        ...((by === 'moved' || by === 'resume') && before && before.accountId !== accountId
+          ? { movedFrom: before.accountId }
+          : {}),
         // Only Vecdo wakes a chat: never marked on what anybody else wrote.
         ...(by === 'vecdo' && woke ? { woke } : {}),
-        ...(by === 'task' ? { byTask: true } : {}),
+        // What Vecdo Bot writes is marked like what another task writes: nothing takes it for words of the user.
+        ...(by === 'task' || by === 'bot' ? { byTask: true } : {}),
+        ...(by === 'bot' ? { byBot: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
         ...(by === 'automation' && automationId ? { automationId } : {}),
         ...(typeof by === 'object' ? { followUp: { id: by.id, title: by.title } } : {}),
@@ -1455,7 +1710,7 @@ export class Store {
     })
     this.#publish(record)
     this.#chatChanged(chatId)
-    this.#projectUsed(this.getWorkspace(this.getChat(chatId).workspaceId).projectId)
+    if (by !== 'bot' && chatId !== this.getBot().chatId) this.#projectUsed(this.getWorkspace(workspaceId).projectId)
     return turn
   }
 
@@ -1489,7 +1744,8 @@ export class Store {
       if (turn?.status !== 'running') return null
       const added = {
         ...{ type: 'message.added' as const, id, text },
-        ...(by === 'task' ? { byTask: true } : {}),
+        ...(by === 'task' || by === 'bot' ? { byTask: true } : {}),
+        ...(by === 'bot' ? { byBot: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
         ...(about ? { about } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),

@@ -1275,6 +1275,27 @@ function socketsKept(own: string[], engines: string[]): string {
   ].join('\n')
 }
 
+/**
+ * macOS, in the minimum guard, where every folder is open: a program of the user is reached in two more ways there
+ * (measured on 2026-12-20). Through a named pipe, like the one on which `screen` takes its commands, which is no
+ * socket: so a command writes to a pipe, and takes one away, only in its own places; a hard link to one elsewhere is not
+ * made either, for which the system asks the same as for writing to it (measured). And by moving the folder of such a
+ * program into a place of its own, where its socket or pipe is then the command's: so no folder is moved or removed but
+ * in the open places, the folders of the task, the caches and the temporary folders, where `socketsKept` keeps those of
+ * apps. The system cannot tell moving a folder from removing it. Files are made, moved and removed everywhere, as
+ * before, and folders are made everywhere.
+ */
+function reachKept(own: string[], open: string[]): string {
+  const pipe =
+    own.length === 0
+      ? '(vnode-type FIFO)'
+      : `(require-all (vnode-type FIFO) (require-not (require-any ${own.map(filter).join(' ')})))`
+  return [
+    `(deny file-write-data file-write-unlink ${pipe})`,
+    `(deny file-write-unlink (require-all (vnode-type DIRECTORY) (require-not (require-any ${open.map(filter).join(' ')}))))`,
+  ].join('\n')
+}
+
 /** A command with its own temporary folder: env takes a first word with `=` for a variable, so then it is run by sh. */
 function withTemporary(command: string[], folder: string | null): string[] {
   if (folder === null) return command
@@ -2482,10 +2503,14 @@ function notLinked(): void {
  */
 export class NoMinimumGuard extends Error {}
 
+/** Whether this computer can make the minimum guard, see `minimumGuard`. */
+export const hasMinimumGuard = (): boolean => process.platform === 'darwin'
+
 /**
- * The minimum guard, as the owner decided on 2026-12-19: for what the Main Bot lets run outside the data guard, and for
+ * The minimum guard, as the owner decided on 2026-12-19: for what Vecdo Bot lets run outside the data guard, and for
  * the agents and checks of a task that it leads in a project with Full access. The rest of the computer is open as in
- * the user's own terminal, so a build, an install in the project or a commit in another repository works. But:
+ * the user's own terminal, so a build, an install in the project or a commit in another repository works: files are
+ * made, changed, moved and removed everywhere. But:
  *
  * - Vecdo's own files cannot be read, changed, moved or linked by any name: `engine.json`, the database and what else
  *   `keepUnreadable` names, the folders of the other accounts (`keepPrivate`) and the default logins of the other CLIs
@@ -2499,12 +2524,20 @@ export class NoMinimumGuard extends Error {}
  *   LaunchServices, an Apple event to one, a job of launchd or a login item. Nor does anything reach the places
  *   through which programs of the user take orders, as far as the data guard knows them (`keepOut`).
  *   Nor is the memory of another process looked into, where the engine has its key, so no debugger attaches in it.
+ * - Nor does it reach another program of the user through its socket or its named pipe, like a tmux, a screen, an
+ *   editor or a daemon that runs, which would read those files for it: as in the data guard, it connects, listens and
+ *   writes to a pipe only in the folders of the task and its own temporary folder (`socketsByPlace`, `ownTemporary`),
+ *   with the sockets of the system, the databases in /tmp and the agents of keys as there. And it moves or removes no
+ *   folder but in the folders of the task, the caches and the temporary folders (`reachKept`), so that no folder of
+ *   another program comes into a place of its own. So a server on a socket elsewhere does not start in it, and a
+ *   folder of a build in another project is not removed.
  *
  * A program that brings a sandbox of its own, like Chrome, Electron or `swift build`, does not start in it, as in the
  * data guard, and neither does one that macOS starts with rights of its own, like sudo. What it cannot close: a file of
- * another project that the user runs later themselves, like a script, a program of the user that takes commands on a
- * socket that `keepOut` does not name, like a tmux that runs, and a file descriptor that was open before. So an answer as the user needs more than
- * the key in `engine.json` (`devices.ts`).
+ * another project that the user runs later themselves, like a script, a program of the user that takes orders on a
+ * port of this computer, which is no place, or through a service of the system, a socket or pipe in a cache or in a
+ * folder of the temporary folders that `socketsKept` does not know, and a file descriptor that was open before. So an
+ * answer as the user needs more than the key in `engine.json` (`devices.ts`).
  *
  * Only macOS can make it for now. Bubblewrap on Linux hides a file only until the engine writes it again, when a
  * process that still runs reads the new one, and closes a place that is not there by making it on the disk (measured
@@ -2512,7 +2545,7 @@ export class NoMinimumGuard extends Error {}
  * `NoMinimumGuard`, and what would run in it does not run.
  */
 export const minimumGuard: Guard = (command, writable, more = [], logins = []) => {
-  if (process.platform !== 'darwin') {
+  if (!hasMinimumGuard()) {
     throw new NoMinimumGuard(
       "This computer cannot keep Vecdo's own files closed outside the data guard, which only macOS can for now. So nothing runs outside the data guard here unless the user allows it themselves.",
     )
@@ -2523,9 +2556,13 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = []) =
   // The open folders as in the data guard (`macGuard`): here they only say which folders in the data folder are the
   // command's own, which account is its own, and where a new git folder may be made.
   const caches = CACHES.map((cache) => join(home, cache))
-  const opened = [...writable.flatMap((path) => asFound(path)), ...caches.flatMap((path) => asFound(path, home))]
+  const own = writable.flatMap((path) => asFound(path))
+  const opened = [...own, ...caches.flatMap((path) => asFound(path, home))]
   const open = [...opened, ...[tmpdir(), '/tmp', '/var/tmp', '/dev'].map(real)]
   const gits = gitFolders(opened)
+  // Its own places for sockets, as in the data guard: the folders of the task and a temporary folder of its own.
+  const temporary = temporaryOf(writable)
+  const sockets = [...own, ...(temporary === null ? [] : [temporary.real])]
   // Not where the command works on Vecdo itself, in the folder that the engine runs from, as a developer may: then its
   // task is to change that code.
   const programs = [...PROGRAMS].filter((folder) => !opened.some((path) => isInside(folder, path)))
@@ -2546,6 +2583,9 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = []) =
     // guard: an app through LaunchServices, like with `open`, an Apple event to one that runs, a job of launchd or a
     // login item (measured on 2026-12-19).
     ASKED_OUTSIDE,
+    // Nor does it reach another program of the user through its socket, as in the data guard (`socketsByPlace`): one
+    // that takes orders there, like tmux, an editor or a daemon, would read for the command, outside the guard.
+    socketsByPlace(sockets, home),
     // Nor is the memory of another process looked into, like that of the engine, where its key is: the tools of
     // macOS for that, like leaks and vmmap, get it of a process of the user also from a sandbox (measured on 2026-12-19).
     '(deny mach-priv-task-port)',
@@ -2555,6 +2595,10 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = []) =
     // From here on as in the data guard, in the same order, so that each rule wins over the open folders as it does there.
     closedData(opened),
     pinned(open, gits),
+    // Nor a socket of another app taken away, nor the folder of an app with its sockets, in the temporary folders.
+    socketsKept(sockets, engines.sockets),
+    // Nor its named pipe, nor a folder elsewhere moved into a place of the command's own, with what is in it.
+    reachKept(sockets, open),
     `(deny ${WRITES} ${closed.map(real).map(filter).join(' ')})`,
     aboveAutorun(home),
     aboveClosed([...CLOSED, ...more, ...programs], open, home),
@@ -2573,12 +2617,12 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = []) =
   ]
     .filter((rule) => rule !== '')
     .join('\n')
-  return ['/usr/bin/sandbox-exec', '-p', profile, ...command]
+  return ['/usr/bin/sandbox-exec', '-p', profile, ...withTemporary(command, temporary?.named ?? null)]
 }
 
 /**
  * The guard for what runs in a project with Full access: none, as in the user's own terminal, but the minimum guard
- * where the Main Bot decides in the user's place (`led`), which never lets anything run without a guard.
+ * where Vecdo Bot decides in the user's place (`led`), which never lets anything run without a guard.
  */
 export function fullAccessGuard(led: boolean): Guard {
   return led ? minimumGuard : (command) => command

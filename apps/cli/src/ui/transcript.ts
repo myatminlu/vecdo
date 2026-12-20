@@ -100,6 +100,11 @@ export class Transcript extends Container {
       case 'turn.started': {
         this.#cost = 0
         this.#skills.clear()
+        if (event.movedFrom)
+          this.say(
+            `${this.#accountName(event.movedFrom)} is paused. ${this.#accountName(event.accountId)} goes on.`,
+            amber,
+          )
         // Above the message, like in the composer of the app.
         if (event.about) this.#add(new Text(quiet(describeAbout(event.about)), 3, 0))
         if (event.byDecider) this.#add(new Text(quiet('The Decider, in your place:'), 3, 0))

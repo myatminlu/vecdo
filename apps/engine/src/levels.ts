@@ -111,6 +111,20 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   // Like stopping and starting a turn: by hand, from an app or a terminal.
   'pause.start': 'work',
   'pause.resume': 'work',
+  // Vecdo Bot decides in the user's place, like the Decider: turning it on, and what it leads, is said from an app, or
+  // from a terminal after a yes in an app. Off and taking a task back too, because a task that it led in a project
+  // with Full access then runs without the minimum guard. Its brakes and its logins are in `settings.set`.
+  'bot.get': 'read',
+  'bot.switch': 'authority',
+  // The one button that always works, also from a terminal while no app is open: it only pauses, and grants nothing.
+  'bot.stop': 'work',
+  // Lets it decide again after the user stopped it.
+  'bot.resume': 'authority',
+  'bot.hand': 'authority',
+  'bot.log': 'read',
+  'bot.notes': 'read',
+  // Its notes are what it goes by the next time, like those of an automation.
+  'bot.note': 'authority',
   'turn.switch': 'work',
   'turn.undo': 'work',
   'context.read': 'read',

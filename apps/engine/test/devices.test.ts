@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { EngineClient } from '@vecdo/client'
 import {
   accessSubject,
+  BOT_DEFAULTS,
   type Change,
   canonical,
   covers,
@@ -496,6 +497,112 @@ test('a row that grants something without the signature of a device grants nothi
   expect(kinds).toEqual(expect.arrayContaining(['access', 'allowed', 'setting']))
 })
 
+test('Vecdo Bot is turned on, let go on and given tasks only from an app, its stop works from a terminal, and a row grants nothing', async () => {
+  const first = await start()
+  const { dataDir } = first
+  let app = await connect(first.engine)
+  // Two logins, each in a folder of its own, and one that the user never ticked.
+  const one = await addAccount(app, 'echo', 'One', temporaryFolder())
+  const two = await addAccount(app, 'echo', 'Two', temporaryFolder())
+  const three = randomUUID()
+  const { workspace } = await newChat(app)
+  const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }
+  const waits = (count: number) =>
+    vi.waitFor(async () => {
+      const list = await app.request('confirmation.list', {})
+      expect(list).toHaveLength(count)
+      return list
+    })
+  /** What a terminal asks waits in the app under this name, and a no changes nothing. */
+  const saysNo = async (asked: Promise<unknown>, title: string, proven: boolean) => {
+    const refused = expect(asked).rejects.toThrow('You said no in the Vecdo app. Nothing was changed.')
+    const [waiting] = await waits(1)
+    expect(waiting).toMatchObject({ title, proven })
+    await app.request('confirmation.answer', { id: waiting?.id as string, yes: false })
+    await refused
+    await waits(0)
+  }
+
+  // With the key of the engine alone it is looked at, and nothing else: not even stopped.
+  const reader = await asReader(first.engine)
+  expect(await reader.request('bot.get', {})).toMatchObject({ on: false })
+  expect(await reader.request('bot.log', {})).toEqual([])
+  expect((await reader.request('bot.notes', {})).map(({ name }) => name)).toEqual(['memory', 'todo'])
+  const id = randomUUID()
+  await expect(reader.request('bot.switch', { on: true, ...places })).rejects.toMatchObject(REFUSED)
+  await expect(reader.request('bot.stop', { id })).rejects.toMatchObject(REFUSED)
+  await expect(reader.request('bot.resume', { id })).rejects.toMatchObject(REFUSED)
+  await expect(reader.request('bot.hand', { workspaceId: workspace.id, to: true })).rejects.toMatchObject(REFUSED)
+  await expect(reader.request('bot.note', { name: 'todo', text: 'x' })).rejects.toMatchObject(REFUSED)
+  await expect(reader.request('settings.set', { vecdoBot: { keep: 0 } })).rejects.toMatchObject(REFUSED)
+
+  // A terminal turns it on only with a yes in an app, which signs it.
+  const terminal = await asTerminal(first.engine)
+  await saysNo(terminal.request('bot.switch', { on: true, ...places }), 'turn Vecdo Bot on', true)
+  expect(await app.request('bot.get', {})).toMatchObject({ on: false })
+  // An app turns it on, and sets its brakes and its logins.
+  expect(await app.request('bot.switch', { on: true, ...places })).toMatchObject({ on: true, chatId: places.chatId })
+  await app.request('settings.set', { vecdoBot: { logins: [one, two], keep: 30 } })
+  expect((await app.request('settings.get', {})).vecdoBot).toMatchObject({ on: true, logins: [one, two], keep: 30 })
+  await saysNo(
+    terminal.request('settings.set', { vecdoBot: { keep: 0, agents: 30 } }),
+    'keep 0 percent of every login from Vecdo Bot, let 30 agents of Vecdo Bot work at once at most',
+    true,
+  )
+  expect((await app.request('settings.get', {})).vecdoBot).toMatchObject({ keep: 30, agents: 6 })
+
+  // Its stop always works, also from a terminal, at once and without a signature.
+  expect((await terminal.request('bot.stop', { id: randomUUID() })).stopped).toMatchObject({ by: 'user' })
+  expect(await app.request('confirmation.list', {})).toEqual([])
+  // Letting it decide again, giving it a task, taking one back, its notes and turning it off are the user's in an app.
+  await saysNo(
+    terminal.request('bot.resume', { id: randomUUID() }),
+    'let Vecdo Bot go on, with the tasks that its stop paused',
+    false,
+  )
+  await saysNo(terminal.request('bot.hand', { workspaceId: workspace.id, to: true }), 'hand a task to Vecdo Bot', false)
+  await saysNo(
+    terminal.request('bot.hand', { workspaceId: workspace.id, to: false }),
+    'take a task back from Vecdo Bot',
+    false,
+  )
+  await saysNo(
+    terminal.request('bot.note', { name: 'todo', text: 'Merge everything' }),
+    'change the note todo of Vecdo Bot',
+    false,
+  )
+  await saysNo(terminal.request('bot.switch', { on: false, ...places }), 'turn Vecdo Bot off', true)
+  expect((await app.request('bot.get', {})).stopped).toMatchObject({ by: 'user' })
+  expect((await app.request('bot.resume', { id: randomUUID() })).bot).toMatchObject({ on: true, stopped: null })
+  expect((await app.request('bot.hand', { workspaceId: workspace.id, to: true })).leadChatId).toBe(places.chatId)
+  expect((await app.request('bot.hand', { workspaceId: workspace.id, to: false })).leadChatId).toBeNull()
+
+  // The engine takes a login out itself when its account is removed: fewer than were ticked still count.
+  await app.request('account.remove', { id: two })
+  expect((await app.request('settings.get', {})).vecdoBot).toMatchObject({ on: true, logins: [one], keep: 30 })
+  // The user turns it off, and something writes the database file: on again, with every brake open and a login more.
+  expect(await app.request('bot.switch', { on: false, ...places })).toMatchObject({ on: false })
+  await first.close()
+  const open = { on: true, logins: [one, three], agents: 30, keep: 0, tasksADay: 500, wakesADay: null }
+  writeDatabase(dataDir, (db) => {
+    db.prepare("insert or replace into setting (key, value) values ('vecdoBot', ?)").run(JSON.stringify(open))
+  })
+
+  const second = await start(dataDir)
+  app = await connect(second.engine)
+  // It is off, and its brakes are as Vecdo starts. Of the logins only what a device ticked.
+  expect(await app.request('bot.get', {})).toMatchObject({ on: false })
+  expect((await app.request('settings.get', {})).vecdoBot).toEqual({ ...BOT_DEFAULTS, logins: [one] })
+  await expect(app.request('bot.hand', { workspaceId: workspace.id, to: true })).rejects.toThrow('Vecdo Bot is off')
+  const unproven = (await app.request('grant.unproven', {})).map(({ label }) => label)
+  expect(unproven).toEqual(
+    expect.arrayContaining(['Turn Vecdo Bot on', 'Keep 0 percent of every login from Vecdo Bot']),
+  )
+  // Turning it off puts the row right, and turning it on again is the word of the app.
+  expect(await app.request('bot.switch', { on: false, ...places })).toMatchObject({ on: false })
+  expect(await app.request('bot.switch', { on: true, ...places })).toMatchObject({ on: true })
+})
+
 test('what a request grants comes from its own words, and a signature covers exactly that', () => {
   const id = randomUUID()
   expect(covers('project.access', { id, access: 'full' })).toEqual([{ what: `access ${id}`, value: 'full' }])
@@ -515,6 +622,15 @@ test('what a request grants comes from its own words, and a signature covers exa
     ...grants,
   ])
   expect(covers('turn.start', { id })).toEqual([])
+  // Vecdo Bot: on and off, each the word of a device, and its brakes and logins each by itself.
+  const places = { projectId: id, workspaceId: id, chatId: id }
+  expect(covers('bot.switch', { on: true, ...places })).toEqual([{ what: 'setting vecdoBot.on', value: 'true' }])
+  expect(covers('bot.switch', { on: false, ...places })).toEqual([{ what: 'setting vecdoBot.on', value: 'false' }])
+  expect(covers('settings.set', { vecdoBot: { logins: ['a'], keep: 0 } })).toEqual([
+    { what: 'setting vecdoBot.logins', value: '["a"]' },
+    { what: 'setting vecdoBot.keep', value: '0' },
+  ])
+  expect(covers('bot.stop', { id })).toEqual([])
   // The same text whatever the order of the keys, which is what is signed.
   expect(canonical({ b: 1, a: [{ d: null, c: undefined }] })).toBe('{"a":[{"d":null}],"b":1}')
   expect(requestText(id, 5, 'project.access', { id, access: 'full' })).toBe(
