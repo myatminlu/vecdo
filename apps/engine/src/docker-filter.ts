@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import {
   createServer,
   type IncomingMessage,
@@ -112,6 +112,8 @@ export class DockerFilter {
   readonly #ports: () => number[]
   readonly #lookMs: number
   readonly #opened = new Map<string, Opened>()
+  /** The tasks that this engine already noted as using Docker (`#note`). */
+  readonly #noted = new Set<string>()
 
   constructor(options: {
     folder: string
@@ -195,24 +197,51 @@ export class DockerFilter {
    * When a task is archived or deleted: its socket goes, and the containers that it left running in its folders stop
    * before the folders go, so that none goes on with them. Only stopped: a container and its data stay, and one that
    * sees no folder of the task, like a database, goes on, because other tasks of the project may use it. Never throws.
+   * Docker is asked only about a task that asked it something (`#note`): every other one, which is most of them, goes
+   * at once, also when Docker is slow or does not answer, and also each task of a project that is removed.
    */
   async leave(workspaceId: string): Promise<void> {
     this.close(workspaceId)
+    const used = this.#usedPath(workspaceId)
     const upstream = this.#upstream()
-    if (!upstream) return
+    if (!upstream || !existsSync(used)) return
     let late: NodeJS.Timeout | undefined
-    await Promise.race([
+    const done = await Promise.race([
       this.#stopThoseOf(workspaceId, upstream).catch((error: unknown) => {
         console.error(`The containers of task ${workspaceId} were not looked at`, error)
+        return false
       }),
-      new Promise<void>((done) => {
-        late = setTimeout(done, LEAVE_MS)
+      new Promise<false>((given) => {
+        late = setTimeout(() => given(false), LEAVE_MS)
       }),
     ])
     clearTimeout(late)
+    // Until nothing of it is left to look at: a folder as a volume that a stopped container still has goes when the task
+    // leaves again, like when it is deleted after it was archived.
+    if (done) {
+      rmSync(used, { force: true })
+      this.#noted.delete(workspaceId)
+    }
   }
 
-  async #stopThoseOf(workspaceId: string, upstream: string): Promise<void> {
+  /**
+   * Notes that a task asks Docker something, before Docker hears of it: only then can it leave containers and folders as
+   * volumes behind, which `leave` looks for. In the folder of the filter, where nothing in the guard writes, so that it
+   * holds over a restart of the engine.
+   */
+  #note(workspaceId: string): void {
+    if (this.#noted.has(workspaceId)) return
+    mkdirSync(join(this.#folder, 'used'), { recursive: true, mode: 0o700 })
+    writeFileSync(this.#usedPath(workspaceId), '')
+    this.#noted.add(workspaceId)
+  }
+
+  #usedPath(workspaceId: string): string {
+    return join(this.#folder, 'used', createHash('sha256').update(workspaceId).digest('hex').slice(0, 32))
+  }
+
+  /** Stops the containers of a task in its folders, and removes its folders as volumes: whether all of it went. */
+  async #stopThoseOf(workspaceId: string, upstream: string): Promise<boolean> {
     const filters = (of: object) => encodeURIComponent(JSON.stringify(of))
     const label = [`${TASK_LABEL}=${workspaceId}`]
     const list = async (path: string) => (await askDocker(upstream, 'GET', path)).json
@@ -227,14 +256,17 @@ export class DockerFilter {
       Volumes?: { Name: string }[] | null
     } | null
     const folders = new Set((found?.Volumes ?? []).map(({ Name }) => Name))
-    await Promise.all(
+    const stopped = await Promise.all(
       running
         .filter(({ HostConfig }) => HostConfig?.Annotations?.[TASK_LABEL] === workspaceId)
         .filter(({ Mounts }) => Mounts?.some(({ Type, Name }) => Type === 'bind' || folders.has(Name ?? '')))
         .map(({ Id }) => askDocker(upstream, 'POST', `/containers/${Id}/stop?t=${STOP_S}`)),
     )
     // The folders of the task as volumes, which hold nothing themselves. One that a stopped container has stays.
-    await Promise.all([...folders].map((name) => askDocker(upstream, 'DELETE', `/volumes/${encodeURIComponent(name)}`)))
+    const removed = await Promise.all(
+      [...folders].map((name) => askDocker(upstream, 'DELETE', `/volumes/${encodeURIComponent(name)}`)),
+    )
+    return [...stopped, ...removed].every(({ status }) => status < 300 || status === 304 || status === 404)
   }
 
   /** What the rules ask of Docker and of the disk. */
@@ -378,6 +410,12 @@ export class DockerFilter {
       if (!body) return { answer: { status: 413, text: 'The request to Docker is too big for Vecdo to read' } }
     } else if (reads !== 'tar') incoming.resume()
     if (!upstream) return { answer: { status: 502, text: NOT_RUNNING } }
+    try {
+      this.#note(task.workspaceId)
+    } catch (error) {
+      const text = `Vecdo could not note that this task uses Docker, so it asked Docker nothing: ${(error as Error).message}`
+      return { answer: { status: 500, text } }
+    }
     try {
       return await decide(method, url, body, task, this.#look(upstream))
     } catch (error) {

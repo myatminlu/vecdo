@@ -24,6 +24,9 @@ import {
 // through is in docker-rules.test.ts and docker-filter.test.ts.
 const test = anyTest.skipIf(process.platform === 'win32')
 
+/** A check runs in the real guard after the turn, and a review after that: on a busy computer that takes seconds. */
+const PATIENTLY = { timeout: 30_000, interval: 50 }
+
 /** A Docker that runs nothing, and says what it was asked to make. */
 async function pretendDocker() {
   const dir = mkdtempSync('/tmp/vd-')
@@ -31,9 +34,11 @@ async function pretendDocker() {
   const socket = join(dir, 'docker.sock')
   const made: { Labels?: Record<string, string> }[] = []
   const stopped: string[] = []
-  const docker = { dir, socket, made, stopped, runs: '' }
+  const asked: string[] = []
+  const docker = { dir, socket, made, stopped, asked, runs: '' }
   const server = createServer((incoming, outgoing) => {
     const { method, url = '' } = incoming
+    asked.push(`${method} ${url}`)
     let body = ''
     incoming.on('data', (part) => {
       body += part
@@ -180,22 +185,54 @@ test('This computer, a project with Full access and a run that only reads get no
     const found = inputs.find(({ instructions: told }) => told === REVIEW_INSTRUCTIONS)
     if (!found) throw new Error('No review yet')
     return found
-  })
+  }, PATIENTLY)
   expect(reviewer).toMatchObject({ readOnly: true, docker: null })
 })
 
-test('when a task is archived its socket goes, and of the containers only its own stop', async () => {
+test('when a task is archived its socket goes, and of the containers only its own stop, also after a restart', async () => {
   const docker = await pretendDocker()
-  const { client, inputs, say } = await setup(docker)
-  const account = await addAccount(client, 'echo')
-  const { workspace, chat } = await newChat(client)
-  await say(chat.id, account, 'one')
-  const socket = inputs[0]?.docker ?? ''
+  const first = await setup(docker)
+  const account = await addAccount(first.client, 'echo')
+  const { workspace, chat } = await newChat(first.client)
+  await first.say(chat.id, account, 'one')
+  const socket = first.inputs[0]?.docker ?? ''
   expect(existsSync(socket)).toBe(true)
+  expect(await run(socket)).toBe(201)
+  // A task that asked Docker nothing, whose agent had it as well.
+  const quiet = await newChat(first.client)
+  await first.say(quiet.chat.id, account, 'two')
+  await first.engine.close()
+
+  const { client } = await setup(docker, first.data)
+  const asked = docker.asked.length
+  await client.request('workspace.archive', { id: quiet.workspace.id })
+  expect(docker.asked.length).toBe(asked)
   docker.runs = workspace.id
   await client.request('workspace.archive', { id: workspace.id })
   expect(existsSync(socket)).toBe(false)
   expect(docker.stopped).toEqual(['/containers/abc/stop?t=3'])
+})
+
+test('archiving, deleting or removing tasks that asked Docker nothing does not wait for Docker, which may say nothing', async () => {
+  const docker = await pretendDocker()
+  const { client, say } = await setup(docker)
+  const account = await addAccount(client, 'echo')
+  const { project, workspace, chat } = await newChat(client)
+  const chatIn = async (name: string) => {
+    const made = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name })
+    return (await client.request('chat.create', { id: randomUUID(), workspaceId: made.id, title: name })).id
+  }
+  for (const id of [chat.id, await chatIn('Two'), await chatIn('Three')]) await say(id, account, 'one')
+  // From now on Docker takes every request and says nothing, like while it starts: each task that asked it would wait.
+  let reached = 0
+  const silent = createServer(() => {}).on('connection', () => reached++)
+  rmSync(docker.socket)
+  await new Promise<void>((done) => silent.listen(docker.socket, done))
+  onTestFinished(() => void silent.close())
+  await client.request('workspace.archive', { id: workspace.id })
+  await client.request('workspace.delete', { id: workspace.id })
+  await client.request('project.remove', { id: project.id })
+  expect(reached).toBe(0)
 })
 
 anyTest.runIf(process.platform === 'darwin')('the checks of a task in the guard get its Docker too', async () => {
@@ -236,7 +273,7 @@ anyTest.runIf(process.platform === 'darwin')('the checks of a task in the guard 
     const found = events.find(({ event }) => event.type === 'check.finished')
     if (!found) throw new Error('No check yet')
     return found.event
-  })
+  }, PATIENTLY)
   expect(checked).toMatchObject({ ok: false, output: `docker at unix://${inputs[0]?.docker}` })
 })
 
