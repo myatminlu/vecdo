@@ -128,6 +128,27 @@
   -webkit-app-region: no-drag;
 }
 
+/* The panel button, with room for its dot at the corner of the icon. */
+.panelButton {
+  composes: action;
+  position: relative;
+}
+
+/* Something new in the closed panel, like what an agent did in the browser: a quiet dot, with a ring in the colour of
+   the window behind the bar, so that it stands clear of the icon. */
+.panelDot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  display: grid;
+  place-items: center;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--bg-window);
+  pointer-events: none;
+}
+
 /* The panel button while the panel is open: the same icon in text/main. */
 .lit {
   display: block;

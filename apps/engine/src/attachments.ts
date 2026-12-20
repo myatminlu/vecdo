@@ -8,10 +8,11 @@ import {
   openSync,
   readdirSync,
   readSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, extname, join } from 'node:path'
+import { basename, extname, join, parse, resolve } from 'node:path'
 import {
   ATTACHMENT_BYTES,
   type Attachment,
@@ -20,8 +21,10 @@ import {
   RequestError,
   type TextChip,
 } from '@vecdo/protocol'
-import { type Copied, copyAsAgent, lookAsAgent, readFileItself, type Seen } from './as-agent.ts'
+import { type Copied, copyAsAgent, isElsewhere, lookAsAgent, readFileItself, type Seen } from './as-agent.ts'
 import type { Guard } from './guard.ts'
+import { isWindows } from './platform.ts'
+import { concernsOf } from './policy.ts'
 
 /** A file of a message as the engine keeps it: where an agent reads it. */
 export type Kept = Attachment & { path: string }
@@ -65,24 +68,33 @@ export class Attachments {
    * Keeps a copy of a file that an agent shows the user, like a screenshot of the app it tested, so that the chat still
    * has it when the agent's file is gone. Agents read the kept files where they are, so the engine does not even look
    * at the file itself: it is looked at and copied in the data guard (see as-agent.ts), and what nothing in the guard
-   * may read, like the key of the engine or the login of another account, is not kept. `path` is a whole path. `most`:
-   * at most this many bytes, less than 50 MB for what a window reads many of at once, like the pictures of a question.
+   * may read, like the key of the engine or the login of another account, is not kept. Neither is a file with passwords,
+   * keys or tokens, like a key of ssh or the login of a CLI, which agents never read and Vecdo never stores: the kept
+   * files are open to every agent. `path` is a whole path. `most`: at most this many bytes, less than 50 MB for what a
+   * window reads many of at once, like the pictures of a question.
    */
   async keepFile(path: string, most: number = SHOWN_BYTES): Promise<Kept> {
     const kept = await this.copyOf(path, most)
     if (typeof kept !== 'string') return kept
-    throw new RequestError(kept === 'missing' ? 'not_found' : 'invalid', NOT_KEPT[kept](path, most))
+    throw new RequestError(kept === 'missing' ? 'not_found' : 'invalid', notKept(kept, path, most))
   }
 
-  /** The same, for who goes on without the file: how the copy ended when the file is not kept. */
-  async copyOf(path: string, most: number = SHOWN_BYTES): Promise<Kept | Exclude<Copied, 'copied'>> {
+  /**
+   * The same, for a caller that goes on without the file, like a command that then runs as the agent wrote it, or the
+   * list of what an answer hands over: it says why a file is not kept instead of failing.
+   */
+  async copyOf(path: string, most: number = SHOWN_BYTES): Promise<Kept | NotKept> {
+    // Not even looked at: see `isElsewhere`. Nor what is named by its number, of which no path says what it is.
+    if (isElsewhere(path) || isByNumber(path)) return 'missing'
+    // By its path, before anything of it is read or copied.
+    if (isSecretFile(path)) return 'secret'
     const id = randomUUID()
     const name = safeName(basename(path))
     const mediaType = mediaTypeOf(name)
     const folder = join(this.#root, id)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const copy = join(folder, name)
-    let kept: Kept | Exclude<Copied, 'copied'> = 'failed'
+    let kept: Kept | NotKept = 'failed'
     try {
       // In the same step as its folder, and only as a new file: while the file is copied, nothing can put a link in
       // its place, through which the engine would write into another file.
@@ -173,12 +185,59 @@ function bytesItself(path: string, most: number): Buffer | null {
 /** At most this big is a file that an agent shows, like a short video of the app. */
 export const SHOWN_BYTES = 50 * 1024 * 1024
 
-/** Why a file is not kept, for the agent that named it. */
-const NOT_KEPT: Record<Exclude<Copied, 'copied'>, (path: string, most: number) => string> = {
+/** Why a file that an agent named is not kept. `secret`: it holds passwords, keys or tokens, see `isSecretFile`. */
+export type NotKept = Exclude<Copied, 'copied'> | 'secret'
+
+/**
+ * Whether a file, by its whole path, holds passwords, keys or tokens, like `~/.ssh/id_ed25519` or the login of a CLI:
+ * what agents never read with `cat` either. Asked of the rules for the commands of agents (policy.ts), so that a file is
+ * never free to show that is never read: like there, by its name in any capitals and by where a link leads (see
+ * secret-paths.ts), and nothing of the file itself is read. And also by the name that the system has for the file now:
+ * those rules do not look behind a name with a line end in it, and remember for ten seconds what they found of any
+ * other. What no path says, like that a hard link under another name is a key, is not found here either.
+ */
+export function isSecretFile(path: string): boolean {
+  const file = isWindows ? withoutExtras(path) : path
+  // The same file under the name that macOS also has for it, on the volume with the data.
+  const names = [path, file, path.replace(/^\/System\/Volumes\/Data(?=\/)/, '')]
+  try {
+    // Behind its links, and on Windows with the long name for a short one, like `AUTH~1.JSO`.
+    names.push(realpathSync.native(file))
+  } catch {
+    // Not there.
+  }
+  // In single quotes of sh, in which only the quote itself has to be written another way. Asked as of the top folder,
+  // so that the rules look into no folder that an agent named.
+  return [...new Set(names)].some((name) =>
+    concernsOf(`cat -- '${name.replaceAll("'", "'\\''")}'`, parse(name).root || '/').some(
+      ({ category }) => category === 'secret',
+    ),
+  )
+}
+
+/**
+ * A path of Windows without what programs there may write after the name of the same file: its stream, like in
+ * `auth.json::$DATA`, and dots and blanks at the end, like in `auth.json.`. Node itself opens no file by the latter.
+ */
+export const withoutExtras = (path: string) =>
+  path.replace(/(?<=[\\/][^\\/:]*):[^\\/]*$/, '').replace(/(?<=[^\\/. ])[. ]+$/, '')
+
+/**
+ * Whether a path names a file of macOS by the numbers of its disk and of itself, like `/.vol/16777231/336149142`: the
+ * name that it has, like `id_ed25519`, is not in it, and the system does not say it either. Nobody shows a file so.
+ */
+const isByNumber = (path: string) => /^\/\.vol(\/|$)/.test(resolve(path))
+
+/** Why a file is not kept, in words for the agent that named it. `most`: how many bytes it could have at most. */
+export const notKept = (why: NotKept, path: string, most: number = SHOWN_BYTES) => NOT_KEPT[why](path, most)
+
+const NOT_KEPT: Record<NotKept, (path: string, most: number) => string> = {
   missing: (path) => `No file ${path}`,
   large: (path, most) => `${basename(path)} is larger than ${Math.round(most / 1024 / 1024)} MB`,
   closed: (path) =>
     `Vecdo does not show ${basename(path)}: agents may not read it, like the key of the engine or the login of another account`,
+  secret: (path) =>
+    `Vecdo does not show ${basename(path)}: it holds passwords, keys or logins, which agents never read and the chat never keeps`,
   failed: (path) => `${basename(path)} could not be copied for the chat`,
 }
 

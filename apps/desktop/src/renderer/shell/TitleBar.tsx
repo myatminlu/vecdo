@@ -5,7 +5,7 @@ import iconPanelLeft from '../assets/icon-panel-left.svg'
 import iconPanelRight from '../assets/icon-panel-right.svg'
 import iconRename from '../assets/icon-square-pen.svg'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
-import { Icon } from '../parts/parts.tsx'
+import { Dot, Icon } from '../parts/parts.tsx'
 import { RenameField } from '../parts/RenameField.tsx'
 import styles from './TitleBar.module.css'
 
@@ -28,13 +28,20 @@ export type TitleBarProps =
     /** A page of its own, like New conversation, or one in a part of the app, like "Settings / Agents". */
     | { kind: 'page'; icon: string; title: string; parent?: string }
   ) & {
-    /** The tool panel of a task: the panel button opens and closes it, and is lit while it is open. */
-    panel?: { open: boolean; onToggle: () => void }
+    /**
+     * The tool panel of a task: the panel button opens and closes it, and is lit while it is open. `dot`: a quiet dot
+     * on the button for something new in the closed panel, like what an agent did in the browser, as the owner chose on
+     * 2026-12-11 (5a). Its words are for screen readers and the tooltip.
+     */
+    panel?: { open: boolean; onToggle: () => void; dot?: string | undefined }
     /** While the sidebar is hidden: a button that shows it, after the buttons of macOS. */
     sidebar?: { macOS: boolean; onShow: () => void }
     /** What the ··· menu does, after Rename. Without it and without Rename there is no ··· button. */
     more?: MenuRow[]
   }
+
+/** What the panel button says it opens. */
+const PANEL_TITLE = 'Changes, files, terminal and browser'
 
 /**
  * Title bar of the design: the bar above the panel. The window moves by it, like by the bar of the sidebar. A task has
@@ -144,13 +151,18 @@ export function TitleBar(props: TitleBarProps) {
         {props.panel && (
           <button
             type="button"
-            className={styles.action}
+            className={styles.panelButton}
             aria-label="Tool panel"
             aria-pressed={props.panel.open}
-            title="Changes, files and terminal"
+            title={props.panel.dot ? `${PANEL_TITLE}. ${props.panel.dot}` : PANEL_TITLE}
             onClick={props.panel.onToggle}
           >
             {props.panel.open ? <span className={styles.lit} /> : <Icon src={iconPanelRight} />}
+            {props.panel.dot && (
+              <span className={styles.panelDot}>
+                <Dot colour="var(--status-running)" label={props.panel.dot} />
+              </span>
+            )}
           </button>
         )}
       </span>

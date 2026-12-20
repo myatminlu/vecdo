@@ -51,6 +51,7 @@ import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
+import { OpenHere } from './open-here.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
 import { Pauses } from './pauses.ts'
 import { realPath, systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
@@ -399,12 +400,11 @@ export async function startEngine(
     held: (chatId) => store.held(chatId) || options.wakes?.held?.(chatId) === true,
     ...{ delays: options.wakes, now: options.wakes?.now },
   })
-  hub.useTasks(
-    new TaskTools({
-      ...{ store, workspaces, runner, decisions, context, attachments, dataDir, followUps, preferences, wakes },
-      ...{ trash: options.trash, network: options.network },
-    }),
-  )
+  const taskTools = new TaskTools({
+    ...{ store, workspaces, runner, decisions, context, attachments, dataDir, followUps, preferences, wakes },
+    ...{ trash: options.trash, network: options.network },
+  })
+  hub.useTasks(taskTools)
   hub.useRunner(runner)
   hub.useSkills(installer)
   const github = new GitHub(options.githubCommand)
@@ -433,7 +433,12 @@ export async function startEngine(
     ...options.automations,
   })
   const browser = new Browser()
-  hub.useBrowser(new BrowserTools({ store, decisions, attachments, browser }))
+  const browserTools = new BrowserTools({ store, decisions, attachments, browser })
+  hub.useBrowser(browserTools)
+  // What a command of an agent would open in another app, like `open report.pdf`, is shown in Vecdo instead.
+  const openHere = new OpenHere({ store, attachments, browser: browserTools })
+  runner.useOpenHere(openHere)
+  taskTools.useOpenHere(openHere)
   runner.useDecider(decider)
   // What the Decider decided to merge, as the user allowed: the engine verifies everything itself first.
   decider.useMerging(

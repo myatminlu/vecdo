@@ -26,6 +26,7 @@ import { type Decisions, TurnEnded } from './decisions.ts'
 import type { FollowUps } from './follow-ups.ts'
 import { handedArtifacts, repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
 import type { Network } from './network.ts'
+import type { OpenHere } from './open-here.ts'
 import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
 import type { Preferences } from './preferences.ts'
 import { spawn } from './processes.ts'
@@ -440,6 +441,7 @@ export class TaskTools {
   readonly #preferences: Preferences
   readonly #wakes: Pick<Wakes, 'tells'>
   readonly #trashCan: Trash
+  #openHere: OpenHere | null = null
 
   constructor(parts: {
     store: Store
@@ -468,6 +470,11 @@ export class TaskTools {
     this.#preferences = parts.preferences
     this.#wakes = parts.wakes
     this.#trashCan = parts.trash ?? hostTrash()
+  }
+
+  /** What shows in Vecdo what a command of an agent would open in another app. */
+  useOpenHere(openHere: OpenHere): void {
+    this.#openHere = openHere
   }
 
   has(name: string): boolean {
@@ -892,6 +899,13 @@ export class TaskTools {
     if (!why) throw new Refused('Say why it has to run outside the data guard.')
     const project = this.#store.getProject(caller.projectId)
     const workspaceId = this.#store.getChat(caller.turn.chatId).workspaceId
+    const { path } = this.#store.getWorkspace(workspaceId)
+    // What it would open in another app, Vecdo shows itself, like for a command in the guard: nothing is asked for it.
+    // Read in the language in which it would run here, see `runOutside`.
+    const shell = isWindows ? 'powershell' : 'sh'
+    const instead = await this.#openHere?.instead(caller.turn, command, path, path, shell)
+    if (instead?.shown) return instead.message
+    if (instead) throw new Refused(instead.message)
     const folders = this.#workspaces.folders(workspaceId).map(({ path }) => path)
     let given = ''
     // What the chat says once it has run well, like data of a database here that went without a question.
@@ -911,7 +925,6 @@ export class TaskTools {
       if (!permission.allowed) throw new Refused(permission.message)
       told = permission.told ?? []
     }
-    const { path } = this.#store.getWorkspace(workspaceId)
     // It ends with the turn, so that Stop also stops what runs outside the guard.
     const ended = () => this.#store.findTurn(caller.turn.id)?.status !== 'running'
     // What it changes in git is what the user let it do: no turn puts it back (turn-git.ts).
