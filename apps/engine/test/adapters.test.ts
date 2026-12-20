@@ -706,6 +706,39 @@ test('claude: no task signs in itself inside the data guard, which keeps the key
   expect(events.map(({ event }) => event)).toContainEqual({ type: 'notice', text: KEYCHAIN_CLOSED })
 })
 
+test('claude: an agent with only the tools of the hub, like the Main Bot, has nothing of its own nor of its folder', async () => {
+  const folder = temporaryFolder()
+  const claude = new ClaudeAdapter({
+    ...{ guard: (command: string[]) => command, historyDir: join(folder, 'history'), linkDir: join(folder, 'links') },
+    ...{ checkDir: join(folder, 'cli'), tmpDir: join(folder, 'claude-tmp'), command: fake('claude') },
+  })
+  const home = join(folder, 'claude-one')
+  const skill = join(folder, 'skills', 'one')
+  for (const path of [home, skill]) mkdirSync(path, { recursive: true })
+  const own = async (onlyHub: boolean) => {
+    const input = {
+      ...{ account: { id: 'one', family: 'claude', label: 'one', home, kind: 'login' } as Account, model: 'opus' },
+      ...{ effort: null, key: null, instructions: 'Rules.', text: 'own', attachments: [], withoutConversation: '' },
+      ...{ cwd: folder, writable: [], readOnly: true, unguarded: false, onlyHub, hub: null, direct: [], session: null },
+      skills: { user: join(folder, 'skills'), project: null, builtin: null, off: [] },
+      ...{ useTool: async () => ({ allowed: false, message: 'no' }), ask: async () => '', log: () => {} },
+      permit: async () => ({ allowed: false, message: 'no' }),
+    } as unknown as TurnInput
+    let said = ''
+    for await (const event of claude.run(input).events) if (event.type === 'text.delta') said += event.text
+    return JSON.parse(said)
+  }
+  // A `CLAUDE.md` or a hook in its folder would be followed, whoever put it there.
+  expect(await own(true)).toEqual({
+    ...{ '--tools': '', '--setting-sources': '', '--system-prompt': 'Rules.' },
+    ...{ '--append-system-prompt': null, '--add-dir': null },
+  })
+  expect(await own(false)).toMatchObject({
+    ...{ '--tools': null, '--setting-sources': 'project', '--system-prompt': null, '--append-system-prompt': 'Rules.' },
+    '--add-dir': expect.any(String),
+  })
+})
+
 test('codex: the agents that it starts work like its chat, also when the login names another model for them', async () => {
   const { account, folder, say } = await setup()
   const id = await account('codex', 'one')

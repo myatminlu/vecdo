@@ -437,7 +437,7 @@ export function instructions(
   led = false,
 ) {
   if (computer) {
-    const guard = access === 'full' ? COMPUTER_FULL_ACCESS : COMPUTER_GUARD
+    const guard = access === 'full' ? (led ? MINIMUM_GUARD_NOTE : COMPUTER_FULL_ACCESS) : COMPUTER_GUARD
     const parts = [
       ...[WORK_ANYWHERE, SHOW_FIRST, SHOW_HERE, guard, aboutComputer(computer)],
       ...[notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],

@@ -414,6 +414,11 @@ test('a message while it works reaches the same turn, marked as from the owner',
   expect((await write('Two')).id).toBe(first.id)
   release()
   await vi.waitFor(() => expect(chat.events.filter(isEnd)).toHaveLength(1), PATIENTLY)
+  // The same request again, like of a client whose connection broke, is the same turn and does nothing.
+  const again = { id: first.id, chatId: chat.id, accountId: idOf('Saya'), model: 'x', text: 'One' }
+  expect((await client().request('turn.start', again)).id).toBe(first.id)
+  await settled()
+  expect(chat.events.filter(isEnd)).toHaveLength(1)
   expect(inputs.at(-1)?.text).toContain('# OWNER: writes to you now\nTwo')
   // What it goes on with belongs to the same turn, so its own session may go on.
   expect(textOf(chat.events)).toContain('Thinking.')

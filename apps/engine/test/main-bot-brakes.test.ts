@@ -173,6 +173,21 @@ test('woken too often in an hour it is no longer woken, until the user writes to
   await has(`Task ${WAKES_AN_HOUR}`, 'finished')
 }, 90_000)
 
+test('many tasks that the user hands over one after the other are no circle, and wake it together', async () => {
+  const { task, client, wakesOf, woken, get } = await setup({ delays: { soonMs: 30 } })
+  const made: string[] = []
+  for (let n = 1; n <= WAKES_AN_HOUR + 7; n++) made.push((await task(`Task ${n}`)).workspaceId)
+  const hand = (workspaceId: string) => client().request('bot.hand', { workspaceId, to: true })
+  await Promise.all(made.slice(0, 5).map(hand))
+  await woken(1)
+  expect(wakesOf()[0]?.tasks).toHaveLength(5)
+  for (const [n, workspaceId] of made.slice(5).entries()) {
+    await hand(workspaceId)
+    await woken(n + 2)
+  }
+  expect((await get()).stopped).toBeNull()
+}, 60_000)
+
 test('a task that fails again and again is started again only so often, then only by the user', async () => {
   const { tell, plan, project, has, start } = await setup({ bot: { wakesADay: null } })
   plan.tasks.set('Break', fails)
@@ -229,10 +244,13 @@ test('the stop button pauses it and everything that it started, and nothing else
     expect(await tell('Go', line)).toContain('The owner has stopped you and all your tasks.')
   expect(botInputs().at(-1)?.text).toContain('The owner has stopped you and all your tasks.')
   expect((await get()).stopped).toMatchObject({ by: 'user' })
-  // Twice the same is once.
-  const { bot, resumed } = await client().request('bot.resume', { id: randomUUID() })
+  const go = { id: randomUUID() }
+  const { bot, resumed } = await client().request('bot.resume', go)
   expect(bot.stopped).toBeNull()
   expect(resumed.resumed).toHaveLength(3)
+  // The same requests again, like of a client whose connection broke, stop nothing again and resume nothing again.
+  expect((await client().request('bot.stop', { id })).stopped).toBeNull()
+  expect((await client().request('bot.resume', go)).resumed.resumed).toEqual([])
   await has('Long', 'running')
   await vi.waitFor(async () => expect(await decisions()).toHaveLength(1), PATIENTLY)
   await vi.waitFor(() => expect(wakesOf().length).toBeGreaterThan(before), PATIENTLY)
@@ -420,21 +438,30 @@ test('a task that it started in a project with Full access gets no further than 
   expect((await has('Own', 'finished')).lastTurn.result).toContain('Sent.')
 }, 60_000)
 
-test.runIf(hasMinimumGuard())(
-  'in Full access a task of the bot runs outside the data guard only in the minimum guard, a task of the user in none',
+test.skipIf(process.platform === 'win32')(
+  'in Full access a task of the bot runs outside its guard only what the user allows, a task of the user without a question',
   async () => {
-    const { tell, project, has, client, data, task, start } = await setup()
+    const { tell, project, has, client, data, task, start, asked, answer, inputs } = await setup()
     await client().request('project.access', { id: project.id, access: 'full' })
     // The address and the key of the engine, with which a task could answer its own questions as the user. The test only
     // looks whether the file opens, and reads nothing of it.
     const opens = `test -e "${data}/engine.json" && (exec 3< "${data}/engine.json") 2>/dev/null && echo opened || echo closed`
     const line = tool('run_outside_guard', { command: opens, why: 'To look' })
     await tell('Go', tool('new_task', { project: project.name, name: 'Looks', task: line }))
-    expect((await has('Looks', 'finished')).lastTurn.result).toContain('closed')
+    // Only the user answers, for this one command, and the project has Full access already.
+    const [question] = await asked()
+    expect(question).toMatchObject({ category: 'guard', detail: opens })
+    expect(question?.options.map(({ label }) => label)).toEqual([PERMISSION.once, PERMISSION.no])
+    await answer(PERMISSION.no)
+    expect((await has('Looks', 'finished')).lastTurn.result).toContain('did not let this run outside')
+    // Its agent is told of its guard.
+    const told = inputs.find(({ text }) => text.endsWith(line))?.instructions ?? ''
+    expect(told).toContain(hasMinimumGuard() ? '# The minimum guard' : '# The data guard')
     const own = await task('Own')
     await start(own.id, line)
     expect((await has('Own', 'finished')).lastTurn.result).toContain('opened')
-    expect(await client().request('decision.list', {})).toEqual([])
+    expect(inputs.find(({ text }) => text === line)?.instructions).toContain('# Full access')
+    expect(await client().request('decision.list', { status: 'waiting' })).toEqual([])
   },
 )
 
@@ -491,4 +518,32 @@ test('a limit that resets takes nothing of what the user keeps', async () => {
     )
   }, PATIENTLY)
   expect((await has('One', 'failed')).lastTurn.text).toBe('Build one')
+})
+
+test('a follow-up of a task that it leads waits while as many agents work as the user allows', async () => {
+  const { tell, plan, project, has, client, clock, task, eventsOf, idOf, nameOf } = await setup({ bot: { agents: 1 } })
+  const at = Date.now() + 60 * 60_000
+  const when = new Date(at - new Date(at).getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+  await tell('Go', newTask(project, 'Later', { task: tool('follow_up', { when, title: 'Look', task: 'Look again' }) }))
+  await has('Later', 'finished')
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  plan.tasks.set('Long', async function* () {
+    await released
+    yield { type: 'turn.finished' }
+  })
+  await tell('Go', newTask(project, 'Long'))
+  await has('Long', 'running')
+  clock.ahead += 2 * 60 * 60_000
+  await vi.waitFor(async () => {
+    const [one] = await client().request('followup.list', {})
+    expect(one).toMatchObject({ status: 'waiting', reason: 'As many agents of the Main Bot work as you allow.' })
+  }, PATIENTLY)
+  // One of the user is not held by it.
+  const mine = await task('Mine', 'Hello')
+  expect((await has('Mine', 'finished')).lastTurn.accountId).toBe(idOf('Saya'))
+  expect(await eventsOf(mine.id)).not.toHaveLength(0)
+  release()
+  await vi.waitFor(async () => expect((await has('Later', 'finished')).lastTurn.text).toBe('Look again'), PATIENTLY)
+  expect(['Saya', 'YEC']).toContain(nameOf((await has('Later', 'finished')).lastTurn.accountId))
 })

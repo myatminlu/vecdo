@@ -26,6 +26,7 @@ import {
 } from '@vecdo/protocol'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
+import { toldAccess } from './main-bot-rules.ts'
 import { withoutSecrets } from './masking.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import { linkFolder, linkTargetOf, samePath } from './platform.ts'
@@ -118,7 +119,8 @@ export class Context {
   /**
    * Brings the notes of a task up to date. Agents may only change those in `writable`. `more`: the checks of the other
    * repositories that the task may change, by repository. `linked`: what `link` gave, when it has run already. `skills`:
-   * the names of the skills of Vecdo that its agent has now, as Vecdo wrote them (`Skills.own`).
+   * the names of the skills of Vecdo that its agent has now, as Vecdo wrote them (`Skills.own`). `chatId`: the chat whose
+   * agent it is for, which is told how it runs: in a guard also with Full access where the Main Bot leads the task.
    */
   async prepare(
     workspaceId: string,
@@ -126,6 +128,7 @@ export class Context {
     more: Map<string, Check[]> = new Map(),
     linked: Notes | null = null,
     skills: ReadonlySet<string> = new Set(),
+    chatId: string | null = null,
   ): Promise<{ instructions: string; notes: Notes; writable: string[] }> {
     const { workspace, project, folders } = this.#find(workspaceId)
     await this.refresh(workspaceId)
@@ -147,8 +150,9 @@ export class Context {
     // The branch that the Changes compare the task with, which its agent compares with too.
     const main = folder || computer ? null : await mainOf(workspace.path).catch(() => null)
     const rules = this.#rules(project)
+    const { access, led } = toldAccess(this.#store, project.id, chatId)
     return {
-      instructions: instructions(notes, rules, checks, folder, repositories, project.access, computer, main, skills),
+      instructions: instructions(notes, rules, checks, folder, repositories, access, computer, main, skills, led),
       notes,
       writable: [folders.task, ...(kept ? [kept] : [])],
     }

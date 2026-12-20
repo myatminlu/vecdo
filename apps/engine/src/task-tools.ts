@@ -954,17 +954,19 @@ export class TaskTools {
     let given = ''
     // What the chat says once it has run well, like data of a database here that went without a question.
     let told: string[] = []
-    // In a task of the Main Bot, Full access is the minimum guard, and where this computer cannot make that one, the
-    // user is asked as without Full access.
+    // In a task of the Main Bot, Full access is a guard too (`accessOf`), so the user is asked as without Full access:
+    // nothing that the bot began runs without a guard, but the one command that they allow.
     const { unguarded, led } = accessOf(this.#store, project.id, caller.turn.chatId)
-    if (!unguarded) {
+    if (!unguarded || led) {
       // One question for the whole line, which also names what else in it is asked, like a forced push.
       const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders)
       if ('refused' in answer) throw new Refused(answer.refused)
       told = answer.told
       if (answer.ran === 'full') {
         this.#store.setProjectAccess(project.id, 'full')
-        given = `The user gave ${project.name} Full access: from the next message on you work without the data guard. Until then, run what it blocks with this tool, which no longer asks.\n\n`
+        given = led
+          ? `The user gave ${project.name} Full access: from the next message on you work in Vecdo's minimum guard, as a task that the Main Bot leads. What it blocks goes with this tool, which asks each time.\n\n`
+          : `The user gave ${project.name} Full access: from the next message on you work without the data guard. Until then, run what it blocks with this tool, which no longer asks.\n\n`
       }
     } else {
       // Full access asks nothing else, but deleting data and rewriting the history of git are still asked, here too.
@@ -973,12 +975,10 @@ export class TaskTools {
       told = permission.told ?? []
     }
     const { path } = this.#store.getWorkspace(workspaceId)
-    // What the user allowed for this one command runs as they were told, and all else of such a task in its guard.
-    const within = unguarded && led ? this.#runner.minimumGuardOf(workspaceId) : null
     // It ends with the turn, so that Stop also stops what runs outside the guard.
     const ended = () => this.#store.findTurn(caller.turn.id)?.status !== 'running'
     // What it changes in git is what the user let it do: no turn puts it back (turn-git.ts).
-    const { output, code, stopped } = await asTheUserLet(folders, () => runOutside(command, path, ended, within))
+    const { output, code, stopped } = await asTheUserLet(folders, () => runOutside(command, path, ended))
     if (code === 0 && !stopped) for (const text of told) this.#store.append(caller.turn, { type: 'notice', text })
     const end =
       stopped === 'time'

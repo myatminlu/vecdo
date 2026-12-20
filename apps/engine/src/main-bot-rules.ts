@@ -8,6 +8,7 @@ import {
   loginChanged,
   newTaskModel,
   nextAccounts,
+  type ProjectAccess,
   type Settings,
 } from '@vecdo/protocol'
 import { fullAccessGuard, type Guard, hasMinimumGuard } from './guard.ts'
@@ -153,6 +154,17 @@ export const isFull = (store: Store, chatId: string): boolean =>
 export function accessOf(store: Store, projectId: string, chatId: string): { unguarded: boolean; led: boolean } {
   const led = store.ledByBot(chatId)
   return { unguarded: store.getProject(projectId).access === 'full' && (!led || hasMinimumGuard()), led }
+}
+
+/** The same as the agent of a chat is told (instructions.ts): `full` only where it does not run in the data guard. */
+export function toldAccess(
+  store: Store,
+  projectId: string,
+  chatId: string | null,
+): { access: ProjectAccess; led: boolean } {
+  if (chatId === null) return { access: store.getProject(projectId).access, led: false }
+  const { unguarded, led } = accessOf(store, projectId, chatId)
+  return { access: unguarded ? 'full' : 'guarded', led }
 }
 
 /** The guard that Full access leaves the checks of a chat, `null` where they run in the data guard, see `accessOf`. */

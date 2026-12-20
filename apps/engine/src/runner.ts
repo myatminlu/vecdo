@@ -51,7 +51,7 @@ import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import { type Decisions, onlyLooking } from './decisions.ts'
 import { Delivery } from './delivered.ts'
-import { fullAccessGuard, type Guard, ownBranch, throughProxy } from './guard.ts'
+import { type Guard, ownBranch, throughProxy } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
 import {
@@ -102,7 +102,7 @@ import {
   withoutConversation,
   writtenMeanwhile,
 } from './instructions.ts'
-import { accessOf, fullGuardOf, goesOnWith, maySwitch } from './main-bot-rules.ts'
+import { accessOf, fullGuardOf, goesOnWith, maySwitch, toldAccess } from './main-bot-rules.ts'
 import { BOT_WRITES, OWNER_WRITES } from './main-bot-words.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
@@ -826,14 +826,6 @@ export class Runner {
     return this.#store.getBot().chatId === chatId
   }
 
-  /** The minimum guard with the folders of a task, for what a task of the Main Bot runs outside the data guard. */
-  minimumGuardOf(workspaceId: string): (command: string[]) => string[] {
-    const open = this.#workspaces
-      .folders(workspaceId)
-      .flatMap((folder) => openFolder(folder, this.#store.madeBranches(workspaceId, folder.path)))
-    return (command) => fullAccessGuard(true)(command, open)
-  }
-
   /** Whether the agent of a turn runs without any guard, as the user chose with Full access for a task of theirs. */
   isUnguarded(turnId: string): boolean {
     return this.#unguarded.has(turnId)
@@ -1522,14 +1514,14 @@ export class Runner {
         (head) => this.#store.setHead(turn.id, head),
         () => {}, // the copy of the files has the same problem and reports it
       ),
-      this.#context.prepare(workspaceId, checks, more, linked, skills).catch(failed),
+      this.#context.prepare(workspaceId, checks, more, linked, skills, turn.chatId).catch(failed),
       this.#workspaces.save(workspaceId, turn.id).catch(failed),
     ])
     // In the same order as when one came after the other.
     if (prepared instanceof Error)
       this.#notice(turn, `The notes for the agent could not be written: ${prepared.message}`)
     if (saved instanceof Error) this.#notice(turn, `This turn cannot be undone: ${saved.message}`)
-    const context = prepared instanceof Error ? this.#withoutNotes(workspaceId, checks, skills) : prepared
+    const context = prepared instanceof Error ? this.#withoutNotes(workspaceId, checks, skills, turn.chatId) : prepared
     const trees = saved instanceof Error ? null : saved
     const earlier = this.#store
       .listTurns(workspaceId)
@@ -1562,14 +1554,16 @@ export class Runner {
     workspaceId: string,
     checks: Check[],
     skills: ReadonlySet<string>,
+    chatId: string,
   ): { instructions: string; notes: null; writable: string[] } {
     const none = { all: '', project: '', style: '' }
     const workspace = this.#store.getWorkspace(workspaceId)
     const project = this.#store.getProject(workspace.projectId)
     const computer = project.computer ? computerPlace(workspace.path, this.#dataDir) : null
     const folder = workspace.copy && !computer ? project.path : null
+    const { access, led } = toldAccess(this.#store, project.id, chatId)
     return {
-      instructions: instructions(null, none, checks, folder, [], project.access, computer, null, skills),
+      instructions: instructions(null, none, checks, folder, [], access, computer, null, skills, led),
       notes: null,
       writable: [],
     }

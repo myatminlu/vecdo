@@ -284,13 +284,14 @@ export class MainBot implements BotWakes {
   stop({ id }: Params<'bot.stop'>): MainBotState {
     const { chatId, stopped } = this.#store.getBot()
     if (!chatId || !this.#isOn()) throw new RequestError('invalid', 'The Main Bot is off')
-    if (stopped?.by === 'user') return this.get()
+    // The same request again, like of a client whose connection broke, also when the bot goes on by now.
+    if (stopped?.by === 'user' || this.#store.didBot(id)) return this.get()
     const { pausing } = this.#store.getPause()
     // What the user is pausing themselves stays theirs, also when the bot goes on.
     const chatIds = this.#working().filter((id) => pausing[id]?.by !== 'user')
     // Written down before anything stops: from here on nothing of it starts, whatever comes first.
     this.#store.changeBot({ stopped: { at: this.#now(), by: 'user', chatIds } })
-    this.#log('stopped', `You stopped it and ${count(chatIds.length, 'task')}.`)
+    this.#log('stopped', `You stopped it and ${count(chatIds.length, 'task')}.`, null, id)
     const own = this.#store.findChat(chatId)?.lastTurn
     // It only has tools of Vecdo, so nothing half done is left when its turn just ends.
     if (own?.status === 'running') void this.#runner.stop(own.id, 'user').catch(() => {})
@@ -302,21 +303,21 @@ export class MainBot implements BotWakes {
   async resume({ id, keys, offline }: Params<'bot.resume'>): Promise<Result<'bot.resume'>> {
     const { chatId, stopped } = this.#store.getBot()
     if (!chatId || !this.#isOn()) throw new RequestError('invalid', 'The Main Bot is off')
+    const nothing = { resumed: [], offline: false, keys: [], failed: [], pause: this.#pauses.state() }
+    if (this.#store.didBot(id)) return { bot: this.get(), resumed: nothing }
     const chatIds = stopped?.chatIds.filter((one) => this.#store.findChat(one)) ?? []
     const asked = { id, chatIds, ...(keys === undefined ? {} : { keys }), ...(offline ? { offline } : {}) }
     // After "Pause all" too, only its own stop ends here: its tasks go on when the user resumes everything.
     const everything = this.#store.getPause().all !== null
     // Nobody chose the accounts for this one by one: one that the user paused since is not gone on with.
-    const resumed = everything
-      ? { resumed: [], offline: false, keys: [], failed: [], pause: this.#pauses.state() }
-      : await this.#pauses.resume(asked, { chosen: false })
+    const resumed = everything ? nothing : await this.#pauses.resume(asked, { chosen: false })
     if (!stopped || resumed.offline || (resumed.keys.length > 0 && keys === undefined)) {
       return { bot: this.get(), resumed }
     }
     const now = this.#now()
     this.#store.changeBot({ stopped: null, lookedAt: now })
     this.#awakeSince = now
-    this.#log('resumed', `You resumed it and ${count(resumed.resumed.length, 'task')}.`)
+    this.#log('resumed', `You resumed it and ${count(resumed.resumed.length, 'task')}.`, null, id)
     const about = { chatId, turnId: '', away: { from: stopped.at, to: now, why: 'off' as const } }
     const wake = { id: `resumed:${stopped.at}`, chatId, kind: 'bot.resumed', about, dueAt: now + this.#delays.soonMs }
     this.#store.addWake(wake)
@@ -342,7 +343,8 @@ export class MainBot implements BotWakes {
     this.#log('handed', `You handed over "${inLine(workspace.name, 80)}".`, chat?.id)
     const handed = this.#store.setLead(workspaceId, botId)
     const now = this.#now()
-    if (chat) this.#wake('task.handed', `handed:${workspaceId}:${now}`, chat.id, {}, now + this.#delays.soonMs)
+    // Somebody who hands over one task often hands over more, so it waits a little and is told of them together.
+    if (chat) this.#wake('task.handed', `handed:${workspaceId}:${now}`, chat.id, {}, now + 6 * this.#delays.soonMs)
     return handed
   }
 
@@ -833,9 +835,12 @@ export class MainBot implements BotWakes {
     return status === 'running' || status === 'waiting' || status === 'failed' || status === 'interrupted'
   }
 
-  /** From when its wake-ups of the last hour count: since the user wrote there, or turned or pressed it on again. */
+  /**
+   * From when its wake-ups of the last hour count: since the user did something there themselves, like wrote, turned or
+   * pressed it on again or handed a task over, because what they cause does not go in circles.
+   */
   #freshSince(chatId: string): number {
-    const pressed = this.#store.listBotLog(200).find(({ kind }) => kind === 'on' || kind === 'resumed')
+    const pressed = this.#store.listBotLog(200).find(({ kind }) => ['on', 'resumed', 'handed'].includes(kind))
     return Math.max(this.#store.userWroteAt(chatId) ?? 0, pressed?.at ?? 0)
   }
 
@@ -854,8 +859,9 @@ export class MainBot implements BotWakes {
     return createHash('sha256').update(JSON.stringify(looks)).digest('hex').slice(0, 16)
   }
 
-  #log(kind: string, text: string, chatId: string | null = null): void {
-    this.#store.logBot({ id: randomUUID(), kind, text: withoutSecrets(text), chatId, at: this.#now() })
+  /** `id`: that of the request of a client that asked for it, so that the same one again does nothing. */
+  #log(kind: string, text: string, chatId: string | null = null, id: string = randomUUID()): void {
+    this.#store.logBot({ id, kind, text: withoutSecrets(text), chatId, at: this.#now() })
     this.#touch()
   }
 

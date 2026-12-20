@@ -375,6 +375,11 @@ export class Store {
     return this.#db.select({ id: botLog.id }).from(botLog).where(counted).all().length
   }
 
+  /** Whether a request of a client to stop the Main Bot or to let it go on was done already. */
+  didBot(id: string): boolean {
+    return this.#db.select({ id: botLog.id }).from(botLog).where(eq(botLog.id, id)).get() !== undefined
+  }
+
   /** Forgets what the Main Bot did before a time. */
   forgetBotLog(before: number): void {
     this.#db.delete(botLog).where(lt(botLog.at, before)).run()

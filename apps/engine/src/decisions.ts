@@ -479,7 +479,8 @@ export class Decisions {
 
   /**
    * Asks before a command that the data guard blocked runs outside it: once, or with Full access for the whole project
-   * from now on. Only the user answers it, like every permission, never the Decider or the time.
+   * from now on, where it does not have that yet, like a project in which the Main Bot leads the task. Only the user
+   * answers it, like every permission, never the Decider or the time.
    */
   async outsideGuard(
     turn: Turn,
@@ -496,12 +497,13 @@ export class Decisions {
       null,
     )
     const also = distinct(line.open.map(({ category, title }) => ({ category, title })))
+    const full = {
+      label: FULL_ACCESS,
+      description: `Every agent of ${project.name} works without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting the history of git, spending money and showing passwords, keys or tokens are still asked. You can change it in the settings of the project.`,
+    }
     const options: DecisionOption[] = [
       { label: PERMISSION.once, description: 'Only this command runs outside the guard, as you.' },
-      {
-        label: FULL_ACCESS,
-        description: `Every agent of ${project.name} works without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting the history of git, spending money and showing passwords, keys or tokens are still asked. You can change it in the settings of the project.`,
-      },
+      ...(project.access === 'full' ? [] : [full]),
       { label: PERMISSION.no, description: null },
     ]
     const decision = {
