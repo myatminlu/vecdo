@@ -28,7 +28,10 @@ vi.mock('node:fs', async (original) => {
 
 test('the diagnostics saved right after a turn failed have what its CLI said last, also while its log is written', async () => {
   const echo = echoAdapter()
-  // A CLI that says a few hundred lines, and then why it ends, right before its turn fails.
+  // A CLI that says a few hundred lines, and then why it ends, right before its turn fails. For a reason that is not
+  // tried again (`retriesOf`): so its log is these lines once, written in about two seconds, with those words as its
+  // last line, and only waiting for the log brings them. A turn that is tried again ten times would write for longer
+  // than anything waits, and the words of an earlier try could stand in for those of the last.
   const verbose: AgentAdapter = {
     ...echo,
     run(input) {
@@ -37,7 +40,7 @@ test('the diagnostics saved right after a turn failed have what its CLI said las
       return {
         stop: () => {},
         events: (async function* () {
-          yield { type: 'turn.failed' as const, reason: 'crashed' as const, message: 'The CLI ended' }
+          yield { type: 'turn.failed' as const, reason: 'invalid' as const, message: 'The CLI ended' }
         })(),
       }
     },
@@ -57,4 +60,6 @@ test('the diagnostics saved right after a turn failed have what its CLI said las
   // The user saves them as soon as they see that it failed.
   const { text } = await client.request('diagnostics.collect', {})
   expect(text).toContain('The last words of the CLI')
+  // Once: the turn ran once, so these are the words of the end of its log and of no earlier try.
+  expect(text.split('The last words of the CLI')).toHaveLength(2)
 })

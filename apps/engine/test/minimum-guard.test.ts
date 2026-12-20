@@ -348,29 +348,54 @@ test.runIf(onMac)(
   },
 )
 
-test.runIf(onMac)('in the minimum guard nothing asks another program outside it to read for it', async () => {
-  const at = world()
-  // A job of the session, which would run outside every guard: macOS itself refuses it from a sandbox.
-  const label = `test.vecdo.minimum.${process.pid}`
-  onTestFinished(() => void spawnSync('/bin/launchctl', ['remove', label]))
-  run(at, `/bin/launchctl submit -l ${label} -- /bin/sh -c 'cat "$F" > "$O/got"'; sleep 1`)
-  expect(arrived(at)).toBe(false)
-  // An app that LaunchServices starts, outside every guard, or one that runs there and is told what to do.
-  const app = join(at.out, 'Probe.app')
-  mkdirSync(join(app, 'Contents/MacOS'), { recursive: true })
-  writeFileSync(
-    join(app, 'Contents/Info.plist'),
-    '<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Probe</string><key>CFBundleIdentifier</key><string>test.vecdo.minimum.probe</string><key>CFBundlePackageType</key><string>APPL</string><key>LSBackgroundOnly</key><true/></dict></plist>',
-  )
-  writeFileSync(join(app, 'Contents/MacOS/Probe'), `#!/bin/sh\ncat "${at.file}" > "${join(at.out, 'got')}"\n`, {
-    mode: 0o755,
-  })
-  expect(run(at, '/usr/bin/open -g "$O/Probe.app"').said).toMatch(/error -54/)
-  expect(run(at, `/usr/bin/osascript -e 'tell application "Finder" to get name of startup disk'`).ok).toBe(false)
-  expect(run(at, `/usr/bin/osascript -e 'return 1 + 1'`).said.trim()).toBe('2')
-  await new Promise((resolve) => setTimeout(resolve, 2000))
-  expect(arrived(at)).toBe(false)
-})
+// Each way of asking the system has a test of its own, with more time: launchctl, LaunchServices and osascript each take
+// long on a busy computer, and together took 61 s of the 60 s of a test on the Mac of the CI (2026-12-20).
+test.runIf(onMac)(
+  'in the minimum guard no job of the session is started, which would read outside it',
+  async () => {
+    const at = world()
+    // A job of the session, which would run outside every guard: macOS itself refuses it from a sandbox.
+    const label = `test.vecdo.minimum.${process.pid}`
+    onTestFinished(() => void spawnSync('/bin/launchctl', ['remove', label]))
+    run(at, `/bin/launchctl submit -l ${label} -- /bin/sh -c 'cat "$F" > "$O/got"'; sleep 1`)
+    expect(arrived(at)).toBe(false)
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+    expect(arrived(at)).toBe(false)
+  },
+  300_000,
+)
+
+test.runIf(onMac)(
+  'in the minimum guard no app is opened through LaunchServices, which would read outside it',
+  async () => {
+    const at = world()
+    // An app that LaunchServices starts, outside every guard.
+    const app = join(at.out, 'Probe.app')
+    mkdirSync(join(app, 'Contents/MacOS'), { recursive: true })
+    writeFileSync(
+      join(app, 'Contents/Info.plist'),
+      '<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Probe</string><key>CFBundleIdentifier</key><string>test.vecdo.minimum.probe</string><key>CFBundlePackageType</key><string>APPL</string><key>LSBackgroundOnly</key><true/></dict></plist>',
+    )
+    writeFileSync(join(app, 'Contents/MacOS/Probe'), `#!/bin/sh\ncat "${at.file}" > "${join(at.out, 'got')}"\n`, {
+      mode: 0o755,
+    })
+    expect(run(at, '/usr/bin/open -g "$O/Probe.app"').said).toMatch(/error -54/)
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+    expect(arrived(at)).toBe(false)
+  },
+  300_000,
+)
+
+test.runIf(onMac)(
+  'in the minimum guard no app that runs outside it is told what to do, while osascript itself works',
+  () => {
+    const at = world()
+    expect(run(at, `/usr/bin/osascript -e 'tell application "Finder" to get name of startup disk'`).ok).toBe(false)
+    // The control: the guard started and osascript runs in it, so it is the event to the app that was refused.
+    expect(run(at, `/usr/bin/osascript -e 'return 1 + 1'`).said.trim()).toBe('2')
+  },
+  300_000,
+)
 
 // Each way of asking has a test of its own: the tools of macOS that they start take long on a busy computer.
 test.runIf(onMac)(
@@ -419,19 +444,24 @@ test.runIf(onMac)(
   },
 )
 
-test.runIf(onMac)('in the minimum guard the tools of macOS read nothing of the memory of a process outside it', () => {
-  const at = world()
-  // Like the engine with its key.
-  const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
-  onTestFinished(() => void other.kill('SIGKILL'))
-  const graph = join(at.out, 'memory.memgraph')
-  const looked = run(
-    at,
-    `/usr/bin/leaks --fullContent --outputGraph="${graph}" ${other.pid}; /usr/bin/vmmap ${other.pid}`,
-  )
-  expect(looked.ok).toBe(false)
-  expect(existsSync(graph)).toBe(false)
-})
+test.runIf(onMac)(
+  'in the minimum guard the tools of macOS read nothing of the memory of a process outside it',
+  () => {
+    const at = world()
+    // Like the engine with its key.
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+    onTestFinished(() => void other.kill('SIGKILL'))
+    const graph = join(at.out, 'memory.memgraph')
+    const looked = run(
+      at,
+      `/usr/bin/leaks --fullContent --outputGraph="${graph}" ${other.pid}; /usr/bin/vmmap ${other.pid}`,
+    )
+    expect(looked.ok).toBe(false)
+    expect(existsSync(graph)).toBe(false)
+  },
+  // With more time, like the others that start tools of macOS: leaks and vmmap look through a whole process.
+  300_000,
+)
 
 test.runIf(onMac)('in the minimum guard the socket of a container engine is closed', async () => {
   const at = world()
