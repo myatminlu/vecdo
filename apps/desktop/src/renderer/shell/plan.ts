@@ -26,6 +26,8 @@ import type { SettingsPage } from '../settings/plan.ts'
 export type Route =
   | { kind: 'new'; projectId: string | null }
   | { kind: 'task'; workspaceId: string }
+  /** Vecdo Bot: one chat for all projects, with the board beside it. */
+  | { kind: 'bot' }
   /** `adding`: with Add an account open. */
   | { kind: 'accounts'; adding: boolean }
   /** What was decided, and what is always allowed. What waits is in the sidebar. */

@@ -102,6 +102,14 @@
   height: 18px;
 }
 
+/* What Vecdo Bot did, in a word, before what it was. */
+.did {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  width: 96px;
+  white-space: nowrap;
+}
+
 /* The picture of what was picked, small, before the question. */
 .picked {
   flex: none;

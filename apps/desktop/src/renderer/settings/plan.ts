@@ -27,6 +27,7 @@ export type SettingsPage =
   | 'agents'
   | 'instructions'
   | 'about'
+  | 'bot'
   | 'models'
   | 'decider'
   | 'skills'

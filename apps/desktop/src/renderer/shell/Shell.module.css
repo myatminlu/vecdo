@@ -50,3 +50,10 @@
   composes: ui quiet from "../type.module.css";
   margin: auto;
 }
+
+/* The words of a button with an icon before them. */
+.withIcon {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

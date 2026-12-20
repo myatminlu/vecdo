@@ -324,7 +324,7 @@ async function drawn(projects: Project[], accounts: Account[], tasks: Task[]) {
   act(() => {
     root.render(
       createElement(Sidebar, {
-        data: engineData(projects, accounts, tasks),
+        data: { ...engineData(projects, accounts, tasks), bot: null },
         tasks,
         route: { kind: 'new', projectId: null },
         macOS: true,
