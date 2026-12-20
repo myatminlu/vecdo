@@ -510,12 +510,15 @@ test('a limit that resets takes nothing of what the user keeps', async () => {
   const { tell, plan, project, has, client, idOf, eventsOf } = await setup({
     ...{ goOnRetryMs: 30, bot: { keep: 50 } },
   })
-  plan.tasks.set('Build', atLimit)
+  // What is left changes with the failure itself, so that no look of the engine in between finds enough and goes on.
+  plan.tasks.set('Build', (...asked) => {
+    plan.used.set('Saya', 60)
+    return atLimit(...asked)
+  })
   plan.used.set('YEC', 100)
   await client().request('account.check', { id: idOf('YEC') })
   await tell('Go', tool('new_task', { project: project.name, name: 'One', task: 'Build one', login: 'Saya' }))
   const one = await has('One', 'failed')
-  plan.used.set('Saya', 60)
   await vi.waitFor(async () => {
     const notes = (await eventsOf(one.id)).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
     expect(notes).toContainEqual(
