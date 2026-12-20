@@ -183,6 +183,8 @@ export class ClaudeAdapter implements AgentAdapter {
         // skills of Vecdo take their place.
         ...['--setting-sources', 'project', '--strict-mcp-config'],
         ...disallowedTools(input),
+        // None of its own tools at all: no shell, no files, no web.
+        ...(input.onlyHub ? ['--tools', ''] : []),
         ...(input.hub || input.direct.length > 0 ? ['--mcp-config', JSON.stringify(mcpConfig(input))] : []),
         ...showSkills(this.#options.linkDir, input.skills).flatMap((folder) => ['--add-dir', folder]),
       ]

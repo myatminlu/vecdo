@@ -466,6 +466,12 @@ export class Context {
     return read(join(this.#root, 'style.md'), this.#root).trim()
   }
 
+  /** What counts in every project, for the Main Bot: the rules of the user, how to talk to them and what they like. */
+  rulesForAll(): { all: string; style: string; likes: string[] } {
+    const { likes = [] } = this.#likes()
+    return { all: read(join(this.#root, 'rules.md'), this.#root).trim(), style: this.style(), likes }
+  }
+
   /** How the user likes to work, and what was noticed once, when agents look for more. */
   #likes(): Pick<Rules, 'likes' | 'noticed'> {
     const all = this.#store.listPreferences()

@@ -58,7 +58,27 @@ export interface WakeDelays {
 /** Whether Vecdo goes on with a chat by itself, like when its limit resets: it does, it still finds out, or it does not. */
 export type GoesOn = 'yes' | 'finding' | 'no'
 
-type Looked = { ready: WakeNews & { workspaceId: string } } | { later: true } | { gone: string }
+export type Looked = { ready: WakeNews & { workspaceId: string } } | { later: true } | { gone: string }
+
+/** A row that is still so, with what it tells. */
+export interface Ready {
+  wake: Wake
+  news: WakeNews & { workspaceId: string }
+}
+
+/**
+ * What the Main Bot does in its own way (main-bot.ts): its chat is told of the same things from the same queue, but it
+ * has brakes of its own, works in a new session each time, and is told of more kinds.
+ */
+export interface BotWakes {
+  /** Whether a chat is the one of the Main Bot. */
+  is(chatId: string): boolean
+  isAwake(): boolean
+  /** What is so now of a row of one of its own kinds, `null` for one that the queue knows. */
+  look(wake: Wake, now: number): Looked | null
+  /** Wakes it for all of this. `null`: it was woken, else in how many milliseconds to look again. */
+  tell(chatId: string, ready: Ready[]): number | null
+}
 
 export class Wakes {
   readonly #store: Store
@@ -67,6 +87,7 @@ export class Wakes {
   readonly #held: (chatId: string) => boolean
   readonly #delays: WakeDelays
   readonly #now: () => number
+  readonly #bot: BotWakes | null
   /** When each lead is looked at next, by its chat. */
   readonly #timers = new Map<string, NodeJS.Timeout>()
   #closed = false
@@ -83,8 +104,10 @@ export class Wakes {
     held?: ((chatId: string) => boolean) | undefined
     delays?: Partial<WakeDelays> | undefined
     now?: (() => number) | undefined
+    bot?: BotWakes | undefined
   }) {
     this.#store = parts.store
+    this.#bot = parts.bot ?? null
     this.#start = parts.start
     this.#goesOn = parts.goesOn
     this.#held = parts.held ?? (() => false)
@@ -109,17 +132,16 @@ export class Wakes {
     }
     // A shutdown cut a task off a moment ago, which no event said while anyone listened: its lead is told when Vecdo
     // does not go on with it by itself.
-    if (this.#store.getSettings().wakeLeads) {
-      for (const { id, lastTurn } of this.#store.listChats()) {
-        if (lastTurn?.status !== 'interrupted' || this.#now() - (lastTurn.endedAt ?? 0) > JUST_NOW_MS) continue
-        const lead = this.#leadOf(id)
-        const about = { chatId: id, turnId: lastTurn.id }
-        const dueAt = this.#now() + this.#delays.soonMs
-        if (lead) this.#store.addWake({ id: `waits:${lastTurn.id}`, chatId: lead, kind: 'task.waits', about, dueAt })
-      }
+    for (const { id, lastTurn } of this.#store.listChats()) {
+      if (lastTurn?.status !== 'interrupted' || this.#now() - (lastTurn.endedAt ?? 0) > JUST_NOW_MS) continue
+      const lead = this.#leadOf(id)
+      const about = { chatId: id, turnId: lastTurn.id }
+      const dueAt = this.#now() + this.#delays.soonMs
+      if (!lead || !this.#isTold(lead)) continue
+      this.#store.addWake({ id: `waits:${lastTurn.id}`, chatId: lead, kind: 'task.waits', about, dueAt })
     }
     for (const chatId of new Set(this.#store.listWakes({ status: ['waiting'] }).map((wake) => wake.chatId))) {
-      this.#plan(chatId)
+      this.plan(chatId)
     }
   }
 
@@ -137,22 +159,31 @@ export class Wakes {
     // A wake-up that failed or that the user paused before its agent read it has told nobody.
     if (event.type === 'turn.failed' || event.type === 'turn.paused') this.#unread(turnId)
     // A chat that is told may rest now.
-    if (isEnd(event)) this.#plan(chatId)
+    if (isEnd(event)) this.plan(chatId)
     const what = this.#happened(turnId, event)
-    if (!what || !this.#store.getSettings().wakeLeads) return
-    const lead = this.#leadOf(chatId)
-    if (!lead) return
+    const lead = what && this.#leadOf(chatId)
+    if (!what || !lead || !this.#isTold(lead)) return
     const about = { chatId, turnId, ...(what.decisionId ? { decisionId: what.decisionId } : {}) }
     const wake = { id: what.id, chatId: lead, kind: what.kind, about, dueAt: this.#now() + what.inMs }
-    if (this.#store.addWake(wake, what.again)) this.#plan(lead)
+    if (this.#store.addWake(wake, what.again)) this.plan(lead)
+  }
+
+  /** Whether a chat is told of its tasks: the Main Bot while it is on, every other one while the user wants it. */
+  #isTold(leadId: string): boolean {
+    // The Main Bot keeps what happens while it is stopped, for when it goes on.
+    if (this.#bot?.is(leadId)) return this.#store.getSettings().mainBot?.on === true
+    return this.#store.getSettings().wakeLeads === true
   }
 
   /** What the agent of a chat is told when it starts a task: whether it hears of it, which is only said when it is so. */
   tells(chatId: string, accountId: string): string {
-    if (!this.#store.getSettings().wakeLeads) return WAKE_TELLS.off
     const { workspaceId } = this.#store.getChat(chatId)
+    const { leadChatId } = this.#store.getWorkspace(workspaceId)
+    // The Main Bot hears of the tasks of its tasks, also while the other leads are not told.
+    const ofBot = leadChatId !== null && this.#bot?.is(leadChatId) && this.#isTold(leadChatId)
+    if (!ofBot && !this.#store.getSettings().wakeLeads) return WAKE_TELLS.off
     // The task of a task belongs to the chat at the top.
-    if (this.#store.getWorkspace(workspaceId).leadChatId) return WAKE_TELLS.lead
+    if (leadChatId) return WAKE_TELLS.lead
     return this.#store.getAccount(accountId).kind === 'key' ? WAKE_TELLS.key : WAKE_TELLS.here
   }
 
@@ -194,7 +225,7 @@ export class Wakes {
   }
 
   /** Looks at a lead when the first of what waits for it is due, or `inMs` from now. */
-  #plan(leadId: string, inMs?: number): void {
+  plan(leadId: string, inMs?: number): void {
     if (this.#closed) return
     clearTimeout(this.#timers.get(leadId))
     this.#timers.delete(leadId)
@@ -244,7 +275,7 @@ export class Wakes {
     const held = this.#store.listWakes({ chatId: leadId, status: ['held'] })
     if (held.length === 0) return
     this.#store.changeWakes(ids(held), { status: 'waiting', reason: null, dueAt: this.#now() + this.#delays.soonMs })
-    this.#plan(leadId)
+    this.plan(leadId)
   }
 
   /**
@@ -253,8 +284,45 @@ export class Wakes {
    */
   #flush(leadId: string): void {
     // Nothing says when everything is no longer held, so it looks again by itself, and `begin` looks at once.
-    if (this.#held(leadId)) this.#plan(leadId, this.#delays.laterMs)
-    else if (this.#tell(leadId)) this.#plan(leadId)
+    const sleeps = this.#bot?.is(leadId) && !this.#bot.isAwake()
+    if (this.#held(leadId) || sleeps) this.plan(leadId, this.#delays.laterMs)
+    else if (this.#tell(leadId)) this.plan(leadId)
+  }
+
+  /**
+   * What waits for a chat and is still so, with what it tells. What is no longer so is dropped, and what Vecdo itself
+   * still decides about waits a little longer.
+   */
+  ready(leadId: string): Ready[] {
+    const now = this.#now()
+    const ready: Ready[] = []
+    for (const wake of this.#store.listWakes({ chatId: leadId, status: ['waiting'] })) {
+      const looked = (this.#bot?.is(leadId) ? this.#bot.look(wake, now) : null) ?? this.#look(wake, now)
+      if ('ready' in looked) ready.push({ wake, news: looked.ready })
+      else if ('gone' in looked) this.#drop([wake], looked.gone)
+      else this.#later([wake], this.#delays.againMs)
+    }
+    return ready
+  }
+
+  /** The Main Bot is told in its own way. Whether there is more to look at for it at a time to come. */
+  #tellBot(bot: BotWakes, leadId: string, waiting: Wake[]): boolean {
+    const lead = this.#store.findChat(leadId)
+    if (!lead) {
+      this.#drop(waiting, 'Its chat is gone.')
+      return false
+    }
+    // It is told when it rests, however its last turn ended: the next one is a new session.
+    if (lead.lastTurn?.status === 'running') return false
+    const ready = this.ready(leadId)
+    if (ready.every(({ wake }) => wake.dueAt > this.#now())) return true
+    const again = bot.tell(leadId, ready)
+    if (again !== null)
+      this.#later(
+        ready.map(({ wake }) => wake),
+        again,
+      )
+    return true
   }
 
   /** Whether there is more to look at for this lead at a time to come. */
@@ -262,6 +330,7 @@ export class Wakes {
     const now = this.#now()
     const waiting = this.#store.listWakes({ chatId: leadId, status: ['waiting'] })
     if (waiting.length === 0) return false
+    if (this.#bot?.is(leadId)) return this.#tellBot(this.#bot, leadId, waiting)
     if (!this.#store.getSettings().wakeLeads) {
       this.#drop(waiting, 'The user turned it off.')
       return false
@@ -285,13 +354,7 @@ export class Wakes {
       this.#later(waiting, this.#delays.againMs)
       return true
     }
-    const ready: { wake: Wake; news: WakeNews & { workspaceId: string } }[] = []
-    for (const wake of waiting) {
-      const looked = this.#look(wake, now)
-      if ('ready' in looked) ready.push({ wake, news: looked.ready })
-      else if ('gone' in looked) this.#drop([wake], looked.gone)
-      else this.#later([wake], this.#delays.againMs)
-    }
+    const ready = this.ready(leadId)
     const rows = ready.map(({ wake }) => wake)
     // Nothing of it is due yet, like after the question that was due was answered: the rest waits for its own time.
     if (rows.every(({ dueAt }) => dueAt > now)) return true

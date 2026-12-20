@@ -1242,6 +1242,7 @@ export class Workspaces {
   async archive(id: string): Promise<Workspace> {
     const workspace = this.#store.getWorkspace(id)
     if (workspace.archivedAt !== null) return workspace
+    this.#notBot(workspace)
     this.#notBusy(workspace)
     await this.#leaving(workspace)
     const parts = this.#allParts(workspace).filter((part) => existsSync(part.path))
@@ -1299,6 +1300,7 @@ export class Workspaces {
    */
   async delete(id: string): Promise<{ kept: string[] }> {
     const workspace = this.#store.getWorkspace(id)
+    this.#notBot(workspace)
     this.#notBusy(workspace)
     await this.#leaving(workspace)
     const aside = await this.#setAside(this.#goingOf(workspace), {
@@ -1321,6 +1323,7 @@ export class Workspaces {
       throw new RequestError('busy', `A task of ${project.name} works or waits for you now. Stop it first.`)
     }
     const workspaces = this.#store.listWorkspaces(id)
+    for (const workspace of workspaces) this.#notBot(workspace)
     for (const workspace of workspaces) await this.#leaving(workspace)
     const going: Going[] = [
       ...workspaces.flatMap((workspace) => this.#goingOf(workspace, `the folder of its task "${workspace.name}"`)),
@@ -1337,6 +1340,15 @@ export class Workspaces {
     this.#store.removeProject(id)
     await removeAside(aside)
     return { kept }
+  }
+
+  /** The chat of the Main Bot stays while the user has the bot on, so that it never goes by accident or by itself. */
+  #notBot({ id }: Workspace): void {
+    if (this.#store.botIsOn() && this.#store.getBot().workspaceId === id)
+      throw new RequestError(
+        'invalid',
+        'This is the chat of the Main Bot. Turn the bot off in Settings › Main Bot first.',
+      )
   }
 
   /**

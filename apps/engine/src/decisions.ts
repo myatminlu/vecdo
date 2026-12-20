@@ -448,13 +448,15 @@ export class Decisions {
 
   /**
    * Asks before an agent uses a tool of an MCP server that may change or delete something, or that says it only reads
-   * when the server is not trusted. Then `trust` offers to believe the server from now on.
+   * when the server is not trusted. Then `trust` offers to believe the server from now on. `alsoFull`: asked also in a
+   * project with Full access, which answers everything else of this kind.
    */
   allowTool(
     turn: Turn,
     title: string,
     detail: string,
     trust: { server: string; trust: () => void } | null = null,
+    { alsoFull = false } = {},
   ): Promise<Permission> {
     const extra = trust && {
       label: trustLabel(trust.server),
@@ -462,7 +464,7 @@ export class Decisions {
         'Believe what it says about its tools: those it marks as only reading run without asking from now on.',
       chosen: trust.trust,
     }
-    return this.#allow(turn, { category: 'tool', title, detail, about: null }, null, '', extra)
+    return this.#allow(turn, { category: 'tool', title, detail, about: null }, null, '', extra, null, alsoFull)
   }
 
   /**
@@ -568,9 +570,10 @@ export class Decisions {
     extra: { label: string; description: string; chosen: () => void } | null = null,
     /** What "Always" allows, in words, when it is not the rule or one tool, like a site of the browser. */
     covering: string | null = null,
+    alsoFull = false,
   ): Promise<Permission> {
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
-    const given = this.#given(turn, decision, rule, before)
+    const given = this.#given(turn, decision, rule, before, alsoFull)
     if (given) {
       // A tool says what it is by its name; its arguments, like {} or a long JSON, say nothing to the user.
       const text = noticeOf(given, decision.category === 'tool' ? decision.title : (decision.detail ?? decision.title))
@@ -591,6 +594,7 @@ export class Decisions {
     { category, title, detail }: Pick<Decision, 'category' | 'title' | 'detail'>,
     rule: string | null,
     before: readonly Decision[],
+    alsoFull = false,
   ): Given | null {
     // What can lose data is asked every time, as the card of the app says: not even "for this task" lets it pass.
     if (ALWAYS_ASKED.has(category)) return null
@@ -604,7 +608,7 @@ export class Decisions {
     const secret = category === 'secret'
     // A project with Full access works as in the user's own terminal: only what can lose data is still asked, and money
     // has its own question, as the owner decided on 2026-12-09.
-    if (!secret && this.#store.getProject(projectId).access === 'full') return { by: 'full' }
+    if (!secret && !alsoFull && this.#store.getProject(projectId).access === 'full') return { by: 'full' }
     // The user bypassed all permissions in this task: only what can lose data is still asked, and money has its own
     // question. Also the answer of older versions, which said "Allow everything in this task". Only where it was offered:
     // the same words to another question, or in the user's own words where it was not offered, bypass nothing.

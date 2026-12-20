@@ -53,13 +53,18 @@ export interface TurnInput {
   /** It may only look, like a reviewer: the guard keeps `cwd` closed. Its CLI's own folders stay open. */
   readOnly: boolean
   /**
+   * It has the tools of the hub and no other, like the Main Bot: the CLI leaves out its own, so there is no shell, no
+   * file and no web that it could reach, whatever a text asks it to do.
+   */
+  onlyHub?: boolean
+  /**
    * The project has Full access, as the user chose: the agent runs without the data guard. Never for one that may only
    * look, like a reviewer or the Decider.
    */
   unguarded?: boolean
   /**
-   * The Main Bot leads the task and decides in the user's place there (phase P2 of its design): with Full access its
-   * agent runs in the minimum guard, never without one. Nothing sets it before the Main Bot is there.
+   * The Main Bot leads the task (`Store.ledByBot`): with Full access its agent runs in the minimum guard, never without
+   * one, so that what the bot starts cannot reach what Vecdo keeps to itself.
    */
   led?: boolean
   /** The folders with skills. Each adapter shows them to its CLI in its own way. */

@@ -12,6 +12,7 @@ import {
   type Turn,
 } from '@vecdo/protocol'
 import { dueFollowUp } from './instructions.ts'
+import { goesOnWith, isFull, keptFrom, ofBot } from './main-bot-rules.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -156,6 +157,7 @@ export class FollowUps {
       if (!byHand && this.#store.held(chatId))
         return waits(chat.status === 'paused' ? 'Its task is paused.' : 'Everything is paused.')
       if (chat.status === 'running' || chat.status === 'waiting') return waits('Its chat still works.')
+      if (!byHand && isFull(this.#store, chatId)) return waits('As many agents of the Main Bot work as you allow.')
       const atLimit = chat.status === 'failed' && chat.lastTurn?.failure?.reason === 'limit'
       const by = this.#login(chat)
       if (!by || (atLimit && this.#store.getSettings().goOnAtReset))
@@ -180,7 +182,7 @@ export class FollowUps {
    * Who works on it: the login that worked in the chat last, with its model, else another login of the same agent with
    * something left. `null` when there is none now. Never another agent or a key, which only the user chooses.
    */
-  #login({ lastTurn }: Chat): { account: Account; model: string; effort: Turn['effort'] } | null {
+  #login({ id: chatId, lastTurn }: Chat): { account: Account; model: string; effort: Turn['effort'] } | null {
     if (!lastTurn) return null
     const { accountId, model, effort } = lastTurn
     const last = this.#store.getAccount(accountId)
@@ -189,7 +191,12 @@ export class FollowUps {
       const { left, sure } = leftNow(account, model)
       return !sure || left !== 0
     }
-    const account = [last, ...loginsByLeft(this.#store.listAccounts(), last.family, model)].find(works)
+    // In a task of the Main Bot only the logins that the user ticked for it, and none below what they keep.
+    const account = ofBot(this.#store, chatId)
+      ? keptFrom(this.#store, chatId, last, model) === null && works(last)
+        ? last
+        : goesOnWith(this.#store, chatId, last, model)[0]
+      : [last, ...loginsByLeft(this.#store.listAccounts(), last.family, model)].find(works)
     return account ? { account, model, effort } : null
   }
 }

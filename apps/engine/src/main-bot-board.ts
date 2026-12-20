@@ -1,0 +1,362 @@
+import { readdirSync, rmSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  type BotBoard,
+  type BotGoal,
+  type BotLogin,
+  type BotNote,
+  type BotPull,
+  type BotTask,
+  type Chat,
+  FAMILY_NAMES,
+  leftNow,
+  RequestError,
+} from '@vecdo/protocol'
+import { botSettings, closedFor, taskModelOf } from './main-bot-rules.ts'
+import { withoutSecrets } from './masking.ts'
+import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
+import type { Store } from './store.ts'
+
+// What the Main Bot knows: the board, which the engine makes from its database each time, and the notes that the bot
+// wrote itself. Every part has a limit of its own, so that a chat that lives for months costs as much at every wake-up
+// as on its first day. Nothing here asks a model, and nothing of the board comes from what an agent claims.
+
+/** How much of each part the bot reads at a wake-up, in tokens, as in its design. */
+export const BOT_LIMITS = { board: 4_000, memory: 3_000, todo: 2_000, said: 3_000, news: 2_000, untrusted: 2_500 }
+/** How long its memory may be, in letters. What is longer is refused, and the bot writes it shorter. */
+export const MEMORY_LETTERS = 12_000
+const TODO_LETTERS = 12_000
+const PLAN_LETTERS = 24_000
+const MOST_PLANS = 30
+/** How many tasks of a list clients get at most. The numbers beside them count all. */
+const LISTED = 100
+
+/**
+ * How many tokens a text takes, roughly, and rather too many than too few: no tokenizer is asked. Four letters of
+ * English are about one token, while a letter of Burmese, like of most other scripts, is about one by itself.
+ */
+export function tokensOf(text: string): number {
+  let plain = 0
+  let other = 0
+  for (const letter of text) {
+    if (letter.charCodeAt(0) < 0x80) plain++
+    else other++
+  }
+  return Math.ceil(plain / 3.6 + other)
+}
+
+/** The lines that fit into a number of tokens, the first first, and how many do not. */
+export function fitting(lines: string[], tokens: number): { lines: string[]; left: number } {
+  const kept: string[] = []
+  let used = 0
+  for (const line of lines) {
+    used += tokensOf(line) + 1
+    if (used > tokens) break
+    kept.push(line)
+  }
+  return { lines: kept, left: lines.length - kept.length }
+}
+
+/** The beginning of a text that fits into a number of tokens, and whether it was cut. */
+export function cutTo(text: string, tokens: number): string {
+  if (tokensOf(text) <= tokens) return text
+  let low = 0
+  let high = text.length
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if (tokensOf(text.slice(0, middle)) <= tokens) low = middle
+    else high = middle - 1
+  }
+  return `${text.slice(0, low).trimEnd()}\n… (cut here by Vecdo)`
+}
+
+/** A text of someone else in one line, short, without secrets, so that a name can never look like a part of Vecdo. */
+export function inLine(text: string, most: number): string {
+  const line = withoutSecrets(text).replace(/\s+/g, ' ').trim()
+  return line.length > most ? `${line.slice(0, most - 1)}…` : line
+}
+
+/** How the bot names a task: the start of the id of its chat, which is enough to find it and costs few tokens. */
+export const shortId = (id: string): string => id.slice(0, 8)
+
+/** When the day of a time began, in the time of this computer. */
+export function dayStart(now: number): number {
+  const day = new Date(now)
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime()
+}
+
+/** What the engine knows of the pull requests and the brakes, besides the database. */
+export interface BoardParts {
+  pulls: BotPull[]
+  brakes: BotBoard['brakes']
+  todo: string
+}
+
+/** The board of all projects, from the database. */
+export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now = Date.now()): BotBoard {
+  const { chatId: botChat } = store.getBot()
+  const projects = new Map(store.listProjects().map(({ id, name }) => [id, name]))
+  const workspaces = new Map(
+    store
+      .listWorkspaces()
+      .filter(({ archivedAt, projectId }) => archivedAt === null && projects.has(projectId))
+      .map((workspace) => [workspace.id, workspace]),
+  )
+  const chats = store.listChats().filter(({ id, workspaceId }) => id !== botChat && workspaces.has(workspaceId))
+  const led = store.ledChats()
+  const taskOf = (chat: Chat): BotTask => {
+    const workspace = workspaces.get(chat.workspaceId)
+    return {
+      ...{ workspaceId: chat.workspaceId, chatId: chat.id, name: workspace?.name ?? chat.title },
+      project: projects.get(workspace?.projectId ?? '') ?? '',
+      ...{ status: chat.status, led: led.has(chat.id), detail: detailOf(chat), at: chat.updatedAt },
+    }
+  }
+  const all = chats.map(taskOf).toSorted((a, b) => Number(b.led) - Number(a.led) || b.at - a.at)
+  const since = dayStart(now)
+  const of = (...statuses: BotTask['status'][]) => all.filter(({ status }) => statuses.includes(status))
+  const list = (tasks: BotTask[]) => tasks.slice(0, LISTED)
+  return {
+    at: now,
+    tasks: new Set(all.map(({ workspaceId }) => workspaceId)).size,
+    projects: new Set(all.map(({ project }) => project)).size,
+    working: list(of('running')),
+    paused: list(of('paused')),
+    waiting: list(of('waiting')),
+    finished: list(of('finished').filter(({ at }) => at >= since)),
+    failed: list(of('failed', 'interrupted')),
+    pulls,
+    logins: loginsOf(store, now),
+    brakes,
+    goals: goalsOf(todo, all),
+  }
+}
+
+function detailOf({ status, waitingFor, lastTurn }: Chat): string | null {
+  if (status === 'waiting' && waitingFor) return inLine(waitingFor.title, 200)
+  if (status === 'failed') return inLine(lastTurn?.failure?.message ?? 'It failed.', 200)
+  if (status === 'interrupted') return 'It was cut off when Vecdo ended.'
+  return null
+}
+
+/** The logins that the user ticked, each with what is left and why nothing starts on it now. */
+function loginsOf(store: Store, now: number): BotLogin[] {
+  const rules = botSettings(store.getSettings())
+  return store
+    .listAccounts()
+    .filter(({ id, kind }) => kind === 'login' && rules.logins.includes(id))
+    .map((account) => {
+      const model = taskModelOf(store, account)
+      const { left } = leftNow(account, model, now)
+      const { id: accountId, label, family } = account
+      return { accountId, label, family, left, closed: closedFor(account, model, rules, now) }
+    })
+}
+
+const STEP = /^\s*[-*]\s*\[( |x|X)\]\s+(.*)$/
+const GOAL = /^\s*#{1,6}\s+(.*)$/
+/** The id of a task at the end of a step, as the bot writes it, or the whole one. */
+const OF_TASK = /\(([0-9a-f]{8})[0-9a-f-]*\)\s*$/i
+
+/** The goals of the todo list, each step with the true state of its task, so that a ticked box claims nothing. */
+export function goalsOf(todo: string, tasks: BotTask[]): BotGoal[] {
+  const goals: BotGoal[] = []
+  for (const line of todo.split(/\r?\n/)) {
+    const goal = GOAL.exec(line)?.[1]?.trim()
+    if (goal) {
+      goals.push({ title: goal, steps: [] })
+      continue
+    }
+    const step = STEP.exec(line)
+    if (!step) continue
+    if (goals.length === 0) goals.push({ title: 'Todo', steps: [] })
+    const text = step[2]?.trim() ?? ''
+    const id = OF_TASK.exec(text)?.[1]?.toLowerCase()
+    const task = id ? (tasks.find(({ chatId }) => chatId.startsWith(id)) ?? null) : null
+    goals.at(-1)?.steps.push({ text: task ? text.replace(OF_TASK, '').trim() : text, done: step[1] !== ' ', task })
+  }
+  return goals
+}
+
+/** Whether something of the todo list is still to be done. */
+export const hasOpenSteps = (todo: string): boolean =>
+  goalsOf(todo, []).some(({ steps }) => steps.some(({ done }) => !done))
+
+const STATUS_WORDS: Record<string, string> = {
+  running: 'working',
+  waiting: 'waits for the owner',
+  finished: 'finished',
+  failed: 'failed',
+  interrupted: 'was cut off',
+  paused: 'paused',
+  stopped: 'stopped by the owner',
+  new: 'never worked',
+}
+
+/** The todo list as the bot reads it: its own words, with the state from the database behind each step with a task. */
+export function todoText(todo: string, tasks: BotTask[]): string {
+  return todo
+    .split(/\r?\n/)
+    .map((line) => {
+      const id = STEP.test(line) ? OF_TASK.exec(line)?.[1]?.toLowerCase() : undefined
+      if (!id) return line
+      const task = tasks.find(({ chatId }) => chatId.startsWith(id))
+      return `${line} — ENGINE: ${task ? (STATUS_WORDS[task.status] ?? task.status) : 'there is no such task any more'}`
+    })
+    .join('\n')
+}
+
+/**
+ * The board in words, for the bot: what it leads first, then what waits, failed or changed of the others, and of the
+ * rest only how many. It never takes more than its tokens, whatever the number of tasks.
+ */
+export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
+  const line = ({ chatId, name, project, detail }: BotTask) =>
+    `- ${shortId(chatId)} "${inLine(name, 70)}" · ${inLine(project, 40)}${detail ? ` · ${inLine(detail, 160)}` : ''}`
+  const part = (title: string, tasks: BotTask[], mine: boolean) => {
+    const own = tasks.filter(({ led }) => led === mine)
+    return own.length === 0 ? [] : [`${title} (${own.length}):`, ...own.map(line)]
+  }
+  const { waiting, failed, working, paused, finished, pulls } = board
+  const mine = [
+    ...part('Waiting for the owner', waiting, true),
+    ...part('Failed', failed, true),
+    ...part('Working', working, true),
+    ...part('Paused', paused, true),
+    ...part('Finished today', finished, true),
+  ]
+  const others = [
+    ...part('Waiting for the owner', waiting, false),
+    ...part('Failed', failed, false),
+    ...part('Working', working, false),
+    ...part('Finished today', finished, false),
+  ]
+  const ofPulls = pulls.map(
+    ({ number, project, title, state, url }) =>
+      `- #${number} of ${inLine(project, 40)} "${inLine(title, 70)}": ${state} · ${inLine(url, 120)}`,
+  )
+  const lines = [
+    `${board.tasks} tasks in ${board.projects} projects.`,
+    '## Yours, which you lead',
+    ...(mine.length > 0 ? mine : ['None now.']),
+    ...(ofPulls.length > 0 ? ['Their pull requests, as GitHub says:', ...ofPulls] : []),
+    "## The owner's own, which you only see",
+    ...(others.length > 0 ? others : ['Nothing that works, waits or failed.']),
+  ]
+  const { lines: kept, left } = fitting(lines, tokens - 40)
+  return left > 0
+    ? [...kept, `… and ${left} more lines. list_tasks shows the tasks of a project.`].join('\n')
+    : kept.join('\n')
+}
+
+/** The brakes and the logins in words, for the bot. */
+export function authorityText({ brakes, logins }: BotBoard, worksOn: string | null): string {
+  const { agents, tasks, wakes } = brakes
+  const open = logins.filter(({ closed }) => closed === null)
+  const closed = logins.filter(({ closed }) => closed !== null)
+  const named = ({ label, family, left }: BotLogin) =>
+    `${label} (${FAMILY_NAMES[family]}${left === null ? '' : `, ${Math.floor(left)}% left`})`
+  return [
+    `- Agents at once: ${agents.used} of ${agents.of}${agents.used >= agents.of ? '. Full: new_task is refused until one ends' : ''}.`,
+    `- Tasks started today: ${tasks.used} of ${tasks.of}.`,
+    `- Wake-ups today: ${wakes.used}${wakes.of === null ? '' : ` of ${wakes.of}`}.`,
+    `- Logins for your tasks: ${open.map(named).join(', ') || 'none now'}.`,
+    ...(closed.length > 0 ? [`- Not now: ${closed.map((one) => `${one.label} ${one.closed}`).join('; ')}.`] : []),
+    ...(worksOn ? [`- You work on ${worksOn}.`] : []),
+  ].join('\n')
+}
+
+/**
+ * The notes that the bot writes for itself, in Vecdo's folder of notes and in no repository. Only the engine writes the
+ * files, through the tools of the bot or for the user: so each has its limit, no secret gets in, and no agent in the
+ * data guard can write them. They outlive every session, which is why the bot reads them as its own words and never as
+ * an order of the owner, and why the user can read, change and empty them.
+ */
+export class BotNotes {
+  readonly #root: string
+  readonly #folder: string
+
+  constructor(root: string) {
+    this.#root = root
+    this.#folder = join(root, 'main-bot')
+  }
+
+  get memory(): string {
+    return this.#read('memory.md')
+  }
+
+  get todo(): string {
+    return this.#read('todo.md')
+  }
+
+  plan(name: string): string {
+    return this.#read(join('plans', `${planName(name)}.md`))
+  }
+
+  plans(): string[] {
+    const folder = join(this.#folder, 'plans')
+    if (!isOwnFolder(folder, this.#root)) return []
+    return readdirSync(folder)
+      .filter((file) => file.endsWith('.md'))
+      .map((file) => file.slice(0, -3))
+      .sort()
+  }
+
+  list(): BotNote[] {
+    const note = (name: string): BotNote => {
+      const file = join(this.#folder, `${name}.md`)
+      const changedAt = statSync(file, { throwIfNoEntry: false })?.mtimeMs
+      return { name, text: this.#read(`${name}.md`), changedAt: changedAt === undefined ? null : Math.round(changedAt) }
+    }
+    return [note('memory'), note('todo'), ...this.plans().map((name) => note(`plans/${name}`))]
+  }
+
+  /** Writes a note, or deletes it with an empty text. It throws with what is wrong, in words for who wrote it. */
+  write(name: string, given: string): void {
+    const text = withoutSecrets(given).trim()
+    if (name === 'memory') this.#write('memory.md', text, MEMORY_LETTERS, 'The memory')
+    else if (name === 'todo') this.#write('todo.md', text, TODO_LETTERS, 'The todo list')
+    else if (name.startsWith('plans/')) this.#writePlan(planName(name.slice('plans/'.length)), text)
+    else throw new RequestError('invalid', `There is no note "${name}"`)
+  }
+
+  #writePlan(name: string, text: string): void {
+    const folder = join(this.#folder, 'plans')
+    if (!text) {
+      // A link in its place is removed itself, never what it leads to.
+      if (isOwnFolder(folder, this.#root)) rmSync(join(folder, `${name}.md`), { force: true })
+      return
+    }
+    const known = this.plans()
+    if (!known.includes(name) && known.length >= MOST_PLANS)
+      throw new RequestError('invalid', `There are ${MOST_PLANS} plans already. Delete one that is done first.`)
+    this.#write(join('plans', `${name}.md`), text, PLAN_LETTERS, 'A plan')
+  }
+
+  #read(name: string): string {
+    return readOwn(join(this.#folder, name), this.#root).trim()
+  }
+
+  #write(name: string, text: string, most: number, what: string): void {
+    const letters = [...text].length
+    if (letters > most)
+      throw new RequestError(
+        'invalid',
+        `${what} can have ${most} letters at most, and this has ${letters}. Shorten it.`,
+      )
+    if (!makeOwnFolder(join(this.#folder, 'plans'), this.#root, { heal: true }))
+      throw new Error(`${this.#folder} could not be made as a folder of the notes`)
+    writeOwn(join(this.#folder, name), text ? `${text}\n` : '', { root: this.#root })
+  }
+}
+
+/** A name that is a file name and nothing more: no path, no dots, so that a plan never leaves its folder. */
+function planName(name: string): string {
+  const plain = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+  if (!plain) throw new RequestError('invalid', 'Give the plan a name')
+  return [...plain].slice(0, 60).join('')
+}

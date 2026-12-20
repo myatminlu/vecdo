@@ -35,6 +35,7 @@ import type { GitHub } from './github.ts'
 import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
 import { findGit } from './install.ts'
+import type { MainBot } from './main-bot.ts'
 import type { McpServers } from './mcp-servers.ts'
 import type { Pauses } from './pauses.ts'
 import type { Preferences } from './preferences.ts'
@@ -79,6 +80,7 @@ interface Parts {
   storage: StorageOfData
   automations: Automations
   followUps: FollowUps
+  mainBot: MainBot
   pauses: Pauses
   ideas: Ideas
   preferences: Preferences
@@ -177,6 +179,7 @@ class Connection implements Viewer {
       storage,
       automations,
       followUps,
+      mainBot,
       pauses,
       ideas,
       preferences,
@@ -330,7 +333,8 @@ class Connection implements Viewer {
         this.#watches.set(chatId, (this.#watches.get(chatId) ?? 0) + 1)
         return {}
       },
-      'turn.start': (params) => runner.start(params),
+      // The Main Bot works on the login that the engine chooses, with what happened meanwhile.
+      'turn.start': (params) => (mainBot.is(params.chatId) ? mainBot.say(params) : runner.start(params)),
       'attachment.read': ({ id }) => attachments.read(id),
       'folder.describe': ({ path }) => runner.describeFolder(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
@@ -338,6 +342,14 @@ class Connection implements Viewer {
       'pause.look': ({ chatIds }) => ({ tasks: pauses.look(chatIds) }),
       'pause.start': (params) => pauses.start(params),
       'pause.resume': (params) => pauses.resume(params),
+      'bot.get': () => mainBot.get(),
+      'bot.switch': (params) => mainBot.switch(params),
+      'bot.stop': (params) => mainBot.stop(params),
+      'bot.resume': (params) => mainBot.resume(params),
+      'bot.hand': (params) => mainBot.hand(params),
+      'bot.log': ({ limit }) => mainBot.log(limit),
+      'bot.notes': () => mainBot.notes.list(),
+      'bot.note': (params) => mainBot.writeNote(params),
       'turn.switch': (params) => runner.switch(params),
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),

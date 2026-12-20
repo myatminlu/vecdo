@@ -2482,6 +2482,9 @@ function notLinked(): void {
  */
 export class NoMinimumGuard extends Error {}
 
+/** Whether this computer can make the minimum guard, see `minimumGuard`. */
+export const hasMinimumGuard = (): boolean => process.platform === 'darwin'
+
 /**
  * The minimum guard, as the owner decided on 2026-12-19: for what the Main Bot lets run outside the data guard, and for
  * the agents and checks of a task that it leads in a project with Full access. The rest of the computer is open as in
@@ -2512,7 +2515,7 @@ export class NoMinimumGuard extends Error {}
  * `NoMinimumGuard`, and what would run in it does not run.
  */
 export const minimumGuard: Guard = (command, writable, more = [], logins = []) => {
-  if (process.platform !== 'darwin') {
+  if (!hasMinimumGuard()) {
     throw new NoMinimumGuard(
       "This computer cannot keep Vecdo's own files closed outside the data guard, which only macOS can for now. So nothing runs outside the data guard here unless the user allows it themselves.",
     )

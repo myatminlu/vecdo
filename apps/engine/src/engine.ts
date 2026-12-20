@@ -47,6 +47,9 @@ import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
 import { type CliFamily, ensureCliReady, install } from './install.ts'
 import { LimitWatch } from './limit-watch.ts'
+import { type BotDelays, MainBot } from './main-bot.ts'
+import { BotPulls } from './main-bot-pulls.ts'
+import { BotTools } from './main-bot-tools.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import type { Network } from './network.ts'
@@ -166,6 +169,8 @@ interface Options {
    * which always holds it.
    */
   wakes?: Partial<WakeDelays> & { now?: () => number; held?: (chatId: string) => boolean }
+  /** How long the Main Bot waits for what, and its clock, which are others in tests. */
+  mainBot?: Partial<BotDelays> & { now?: () => number }
 }
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
@@ -389,6 +394,23 @@ export async function startEngine(
     ...{ store, runner, pauses, tickMs: options.accountPauseMs },
     waits: (chatId) => goingOn.goesOn(chatId) === 'yes',
   })
+  const github = new GitHub(options.githubCommand)
+  // What waited while something was held goes on: what waited for a limit or was cut off, what is due, and the chats that
+  // have news of their tasks. The wake queue after going on, which may have gone on with what a shutdown cut off.
+  const released = () => {
+    goingOn.begin()
+    accountPauses.move()
+    wakes.begin()
+    void automations.tick()
+    void followUps.tick()
+  }
+  // The Main Bot, off until the user turns it on (main-bot.ts).
+  const mainBot = new MainBot({
+    ...{ store, workspaces, runner, pauses, released, notes: join(dataDir, 'context') },
+    rules: () => context.rulesForAll(),
+    pulls: (ended) => new BotPulls({ store, github, ended, origin: (id) => workspaces.origin(id) }),
+    ...{ delays: options.mainBot, now: options.mainBot?.now },
+  })
   // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.
   // Nothing wakes a chat that the user paused, nor any chat after "Pause all": what waits stays in the queue, and is
   // looked at again where everything is released.
@@ -397,17 +419,21 @@ export async function startEngine(
     start: (params, woke) => void runner.start(params, 'vecdo', '', [], woke),
     goesOn: (chatId) => goingOn.goesOn(chatId),
     held: (chatId) => store.held(chatId) || options.wakes?.held?.(chatId) === true,
-    ...{ delays: options.wakes, now: options.wakes?.now },
+    ...{ delays: options.wakes, now: options.wakes?.now, bot: mainBot },
   })
-  hub.useTasks(
-    new TaskTools({
-      ...{ store, workspaces, runner, decisions, context, attachments, dataDir, followUps, preferences, wakes },
-      ...{ trash: options.trash, network: options.network },
-    }),
-  )
+  mainBot.useWakes(wakes)
+  const tasks = new TaskTools({
+    ...{ store, workspaces, runner, decisions, context, attachments, dataDir, followUps, preferences, wakes },
+    ...{ trash: options.trash, network: options.network, bot: mainBot },
+  })
+  hub.useTasks(tasks)
+  hub.useBot({
+    is: (chatId) => mainBot.is(chatId),
+    tools: new BotTools({ ...{ bot: mainBot, store, workspaces, runner, tasks }, now: options.mainBot?.now }),
+  })
+  runner.useBot(mainBot)
   hub.useRunner(runner)
   hub.useSkills(installer)
-  const github = new GitHub(options.githubCommand)
   // What commands take away is kept first and proven by the engine itself, from what it finds itself (`Backups.keep`).
   backups.attach({
     store,
@@ -505,7 +531,10 @@ export async function startEngine(
     // Before anything waits, so that no turn can start with it in between.
     store.removeAccount(id)
     automations.accountRemoved(id)
-    if (store.getSettings().reviewer?.accountId === id) store.changeSettings({ reviewer: null })
+    const { reviewer, mainBot: bot } = store.getSettings()
+    if (reviewer?.accountId === id) store.changeSettings({ reviewer: null })
+    if (bot?.logins.includes(id))
+      store.changeSettings({ mainBot: { logins: bot.logins.filter((login) => login !== id) } })
     if (account.kind === 'key') await secrets.remove(id)
     return {}
   }
@@ -770,6 +799,7 @@ export async function startEngine(
       storage,
       automations,
       followUps,
+      mainBot,
       pauses,
       ideas,
       preferences,
@@ -795,21 +825,17 @@ export async function startEngine(
 
   // Going on hears of an event first, so that the wake queue knows whether Vecdo goes on with a task by itself.
   store.onEvent((event) => goingOn.heard(event))
+  // The bot before the queue, which may wake it again at once when its turn ends.
+  store.onEvent((event) => mainBot.heard(event))
   store.onEvent((event) => wakes.heard(event))
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
   })
   goingOn.begin()
   accountPauses.begin()
-  // After "Resume all": what waited for a limit or was cut off goes on, what is due starts, and the chats that have
-  // news of their tasks are told. The wake queue after going on, which may have gone on with what a shutdown cut off.
-  pauses.onReleased(() => {
-    goingOn.begin()
-    accountPauses.move()
-    wakes.begin()
-    void automations.tick()
-    void followUps.tick()
-  })
+  // After "Resume all".
+  pauses.onReleased(released)
+  mainBot.begin()
   wakes.begin()
   // Tasks that start by themselves at the times the user set. After going on, which may need the same folders.
   automations.begin()
@@ -911,6 +937,7 @@ export async function startEngine(
       accountPauses.close()
       automations.close()
       followUps.close()
+      mainBot.close()
       wakes.close()
       await decider.close()
       await runner.close()
