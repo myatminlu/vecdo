@@ -1019,7 +1019,8 @@ test('what is a secret to show is what is a secret to read, also by the other na
   // A path of another computer is not even looked at, nor the number that macOS opens a file by, which names no key.
   const root = join(temporaryFolder(), 'attachments')
   const { dev, ino } = statSync(key)
-  for (const path of ['//server/share/auth.json', `/.vol/${dev}/${ino}`, `/tmp/../.vol/${dev}/${ino}`]) {
+  const numbers = process.platform === 'win32' ? [] : [`/.vol/${dev}/${ino}`, `/tmp/../.vol/${dev}/${ino}`]
+  for (const path of ['//server/share/auth.json', ...numbers]) {
     expect(await new Attachments(root).copyOf(path), path).toBe('missing')
   }
   if (process.platform === 'darwin') expect(readFileSync(`/.vol/${dev}/${ino}`, 'utf8')).toBe('a text')
