@@ -1,12 +1,14 @@
 import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Turn } from '@vecdo/protocol'
+import type { Attachment, Turn } from '@vecdo/protocol'
 import { isElsewhere } from './as-agent.ts'
 import { type Attachments, type Kept, notKept } from './attachments.ts'
 import type { BrowserTools } from './browser.ts'
+import { TurnEnded } from './decisions.ts'
 import { notOpened, notThere, openAlone, shownInstead } from './instructions.ts'
-import { callsIn, type Dialect, dialectOf, withoutShell, withoutWay } from './shell.ts'
+import { isWindows } from './platform.ts'
+import { type Call, callsIn, type Dialect, dialectOf, UnreadableLine, withoutShell, withoutWay } from './shell.ts'
 import type { Store } from './store.ts'
 
 // An agent that runs `open report.pdf` or `open http://localhost:3000` shows its work outside Vecdo: the PDF in the
@@ -275,13 +277,28 @@ export function openedBy(
       ? { how: 'alone', ...alone }
       : { how: 'usual' }
   }
-  for (const call of callsIn(text, dialect)) {
-    const words = call.words.map((word) => ({ text: word, quoted: false }))
+  for (const call of callsOf(text, dialect)) {
+    // What it writes with > or reads with < is nothing that it opens, like the log of `open docs > open.log`.
+    const files = [...(call.inputs ?? []), ...(call.outputs ?? [])]
+    const words = call.words.filter((word) => !files.includes(word)).map((word) => ({ text: word, quoted: false }))
     const among = namedBy(words, dialect, platform)
     // `cd docs && open .` shows a folder in Finder, as asked.
     if (among?.named.some(looksShown)) return { how: 'among', program: among.program }
   }
   return { how: 'usual' }
+}
+
+/**
+ * The calls of a command line. None of one that Vecdo cannot read, like one that nests too deep: it goes its usual way,
+ * where the rules for the commands of agents ask about it.
+ */
+function callsOf(text: string, dialect: Dialect): Call[] {
+  try {
+    return callsIn(text, dialect)
+  } catch (error) {
+    if (error instanceof UnreadableLine) return []
+    throw error
+  }
 }
 
 /** What keeps a command quiet at its end, in each language, and changes nothing of what it opens. */
@@ -321,12 +338,18 @@ function withoutQuiet(text: string, dialect: Dialect): string {
  * What a word names: a page of the web, or a file by its whole path, with whether the word left its folder to `folder`.
  * `null` for what Vecdo does not show.
  */
-export function targetOf(named: string, folder: string): { page: string } | { file: string; relative: boolean } | null {
+export function targetOf(
+  named: string,
+  folder: string,
+  windows = isWindows,
+): { page: string } | { file: string; relative: boolean } | null {
   if (isWeb(named)) return { page: named }
   if (/^file:/i.test(named)) {
     // The path that it is, for the copy in the guard: the browser never loads a file.
     try {
-      return { file: fileURLToPath(named), relative: false }
+      const file = fileURLToPath(named, { windows })
+      // `file://server/share/report.pdf` is a path of another computer on Windows, which is not even looked at.
+      return isElsewhere(file) ? null : { file, relative: false }
     } catch {
       return null
     }
@@ -388,37 +411,52 @@ export class OpenHere {
     // One that Vecdo does not show, like `open report.pdf mailto:…`: the whole command runs as written.
     if (targets.some((target) => target === null)) return null
 
-    // The files first, each copied in the data guard, before anything is shown.
-    const kept: { file: Kept; from: string; guessed: boolean }[] = []
-    const forget = () => this.#attachments.forget(kept.map(({ file }) => file.id))
+    // The files first, each copied in the data guard, before anything is shown. One that the user sees already from this
+    // work, and that has not changed since, is not shown twice, like by an agent that runs its command again after a
+    // pause: `copy` is missing then.
+    const files: { name: string; from: string; guessed: boolean; copy?: Kept }[] = []
+    const shown = this.#shown(turn)
+    const forget = () => this.#attachments.forget(files.flatMap(({ copy }) => (copy ? [copy.id] : [])))
     for (const target of targets) {
       if (!target || !('file' in target)) continue
       const guessed = target.relative && at === undefined
+      const before = shown.findLast(({ from }) => from === target.file)?.file
+      if (before && (await this.#unchanged(target.file, before))) {
+        files.push({ name: before.name, from: target.file, guessed })
+        continue
+      }
       // Whatever goes wrong with the copy, like a disk that is full, is no reason to hold up the command.
-      const file = await this.#attachments.copyOf(target.file).catch((error: unknown) => {
+      const copy = await this.#attachments.copyOf(target.file).catch((error: unknown) => {
         console.error(`What ${program} names could not be kept for the chat`, error)
         return 'failed' as const
       })
-      if (typeof file !== 'string') kept.push({ file, from: target.file, guessed })
+      if (typeof copy !== 'string') files.push({ name: copy.name, from: target.file, guessed, copy })
       else {
         forget()
         // Closed to agents, like the key of the engine: not shown, and not opened in another app either.
-        if (file === 'closed') return { shown: false, message: notOpened(program, notKept(file, target.file)) }
+        if (copy === 'closed') return { shown: false, message: notOpened(program, notKept(copy, target.file)) }
         // Not in the folder of the task, and nobody said that the command runs there: it may be in another folder, where
         // the command would open it outside Vecdo. With its whole path Vecdo shows it.
-        if (file === 'missing' && guessed) return { shown: false, message: notThere(program, target.file, workspace) }
+        if (copy === 'missing' && guessed) return { shown: false, message: notThere(program, target.file, workspace) }
         // A folder, a file that is too large, one with passwords or keys, or one that is not there: as the agent wrote
         // it, with what is asked about such a command.
         return null
       }
     }
-    for (const { file, from } of kept) {
-      const { path: _copy, ...shown } = file
-      this.#store.append(turn, { type: 'file.shown', file: shown, title: null, from })
+    // The user stopped or paused the turn while its files were copied, which waits for no command that has not run yet:
+    // a turn that ended shows nothing more, and the agent runs the command again when its task goes on.
+    if (this.#store.findTurn(turn.id)?.status !== 'running') {
+      forget()
+      throw new TurnEnded()
     }
-    const files = kept.map(({ file }) => file.name)
+    for (const { copy, from } of files) {
+      if (!copy) continue
+      const { path: _copy, ...file } = copy
+      this.#store.append(turn, { type: 'file.shown', file, title: null, from })
+    }
+    const names = files.map(({ name }) => name)
     // The agent hears where a file came from when Vecdo had to take the folder of the task for it.
-    const taken = kept.filter(({ guessed }) => guessed).map(({ from }) => from)
+    const taken = files.filter(({ guessed }) => guessed).map(({ from }) => from)
 
     // Then the pages, in the browser of the task, like browser_open: a site that is not on this computer is asked.
     const pages: string[] = []
@@ -428,10 +466,38 @@ export class OpenHere {
       const result = await this.#browser.call(caller, 'browser_open', { url: target.page })
       const said = result.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
       if (result.isError) {
-        return { shown: false, message: shownInstead(program, files, pages, { page: target.page, said }, taken) }
+        return { shown: false, message: shownInstead(program, names, pages, { page: target.page, said }, taken) }
       }
       pages.push(said)
     }
-    return { shown: true, message: shownInstead(program, files, pages, null, taken) }
+    return { shown: true, message: shownInstead(program, names, pages, null, taken) }
+  }
+
+  /**
+   * The files that the user sees from this work, each with the whole path of its original: those of the turn, and of the
+   * turns before it that it goes on with, because they were paused or cut off.
+   */
+  #shown(turn: Turn): { file: Attachment; from: string }[] {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const turns = this.#store.listTurns(workspaceId).filter(({ chatId }) => chatId === turn.chatId)
+    const shown: { file: Attachment; from: string }[] = []
+    for (let at = turns.findIndex(({ id }) => id === turn.id); at >= 0; at--) {
+      const events = this.#store.readTurn(turns[at]?.id ?? '')
+      const own = events.flatMap((event) =>
+        event.type === 'file.shown' && event.from ? [{ file: event.file, from: event.from }] : [],
+      )
+      shown.unshift(...own)
+      const [started] = events
+      const before = turns[at - 1]?.status
+      const goesOn = started?.type === 'turn.started' && (started.resumed || started.byVecdo)
+      if (!goesOn || (before !== 'paused' && before !== 'interrupted')) break
+    }
+    return shown
+  }
+
+  /** Whether a file still has the bytes of the copy that the chat keeps of it, looked at in the data guard. */
+  async #unchanged(path: string, kept: Attachment): Promise<boolean> {
+    const [seen] = await this.#attachments.look([{ path, like: kept }])
+    return seen?.kind === 'file' && seen.same
   }
 }

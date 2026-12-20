@@ -8,10 +8,11 @@ import {
   openSync,
   readdirSync,
   readSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { basename, extname, join, parse } from 'node:path'
+import { basename, extname, join, parse, resolve } from 'node:path'
 import {
   ATTACHMENT_BYTES,
   type Attachment,
@@ -20,8 +21,9 @@ import {
   RequestError,
   type TextChip,
 } from '@vecdo/protocol'
-import { type Copied, copyAsAgent, lookAsAgent, readFileItself, type Seen } from './as-agent.ts'
+import { type Copied, copyAsAgent, isElsewhere, lookAsAgent, readFileItself, type Seen } from './as-agent.ts'
 import type { Guard } from './guard.ts'
+import { isWindows } from './platform.ts'
 import { concernsOf } from './policy.ts'
 
 /** A file of a message as the engine keeps it: where an agent reads it. */
@@ -82,6 +84,8 @@ export class Attachments {
    * list of what an answer hands over: it says why a file is not kept instead of failing.
    */
   async copyOf(path: string, most: number = SHOWN_BYTES): Promise<Kept | NotKept> {
+    // Not even looked at: see `isElsewhere`. Nor what is named by its number, of which no path says what it is.
+    if (isElsewhere(path) || isByNumber(path)) return 'missing'
     // By its path, before anything of it is read or copied.
     if (isSecretFile(path)) return 'secret'
     const id = randomUUID()
@@ -188,12 +192,22 @@ export type NotKept = Exclude<Copied, 'copied'> | 'secret'
  * Whether a file, by its whole path, holds passwords, keys or tokens, like `~/.ssh/id_ed25519` or the login of a CLI:
  * what agents never read with `cat` either. Asked of the rules for the commands of agents (policy.ts), so that a file is
  * never free to show that is never read: like there, by its name in any capitals and by where a link leads (see
- * secret-paths.ts), and nothing of the file itself is read. What those rules cannot know from a path, like a hard link
- * to a key under another name, is not found here either.
+ * secret-paths.ts), and nothing of the file itself is read. And also by the name that the system has for the file now:
+ * those rules do not look behind a name with a line end in it, and remember for ten seconds what they found of any
+ * other. What no path says, like that a hard link under another name is a key, is not found here either.
  */
 export function isSecretFile(path: string): boolean {
+  // Windows opens the same file by its name with a stream, like `auth.json::$DATA`.
+  const file = isWindows ? path.replace(/(?<=[\\/][^\\/:]*):[^\\/]*$/, '') : path
   // The same file under the name that macOS also has for it, on the volume with the data.
-  const names = [path, path.replace(/^\/System\/Volumes\/Data(?=\/)/, '')]
+  const names = [path, file, path.replace(/^\/System\/Volumes\/Data(?=\/)/, '')]
+  try {
+    // Behind its links, and on Windows without the dots and blanks at the end of a name that it leaves out, and with the
+    // long name for a short one, like `AUTH~1.JSO`.
+    names.push(realpathSync.native(file))
+  } catch {
+    // Not there.
+  }
   // In single quotes of sh, in which only the quote itself has to be written another way. Asked as of the top folder,
   // so that the rules look into no folder that an agent named.
   return [...new Set(names)].some((name) =>
@@ -202,6 +216,12 @@ export function isSecretFile(path: string): boolean {
     ),
   )
 }
+
+/**
+ * Whether a path names a file of macOS by the numbers of its disk and of itself, like `/.vol/16777231/336149142`: the
+ * name that it has, like `id_ed25519`, is not in it, and the system does not say it either. Nobody shows a file so.
+ */
+const isByNumber = (path: string) => /^\/\.vol(\/|$)/.test(resolve(path))
 
 /** Why a file is not kept, in words for the agent that named it. `most`: how many bytes it could have at most. */
 export const notKept = (why: NotKept, path: string, most: number = SHOWN_BYTES) => NOT_KEPT[why](path, most)

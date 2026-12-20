@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   truncateSync,
   writeFileSync,
@@ -13,15 +14,17 @@ import {
 import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { BrowserMessage } from '@vecdo/client'
-import type { BrowserCommand, BrowserReply, ChatEvent } from '@vecdo/protocol'
+import type { AgentEvent, BrowserCommand, BrowserReply, ChatEvent } from '@vecdo/protocol'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { Attachments, isSecretFile } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
 import { type Guard, macGuard } from '../src/guard.ts'
 import { notThere, openAlone, shownInstead } from '../src/instructions.ts'
 import { openedBy, plainWords, targetOf } from '../src/open-here.ts'
+import { concernsOf } from '../src/policy.ts'
 import {
   addAccount,
   collect,
@@ -50,8 +53,12 @@ function shop(command: BrowserCommand): Extract<BrowserReply, { ok: true }> {
   return { ok: true, url, title: 'Shop', text: '- button "Add to cart" [e1]', picture: null }
 }
 
-async function setup({ app = true, guard = ((command: string[]) => command) as Guard } = {}) {
-  const echo = echoAdapter({ delayMs: 0 })
+async function setup({
+  app = true,
+  guard = ((command: string[]) => command) as Guard,
+  adapter = echoAdapter({ delayMs: 0 }),
+} = {}) {
+  const echo = adapter
   const data = join(temporaryFolder(), 'data')
   const engine = await startEngine(
     data,
@@ -104,7 +111,7 @@ async function setup({ app = true, guard = ((command: string[]) => command) as G
   const shown = () => events.filter(isShown).map(({ event }) => event)
   /** The kept files, which agents read. Their folder is made with the first of them. */
   const kept = () => (existsSync(join(data, 'attachments')) ? readdirSync(join(data, 'attachments')) : [])
-  return { client, data, accountId, project, workspace, events, commands, say, openApp, asWritten, shown, kept }
+  return { client, data, accountId, project, workspace, chat, events, commands, say, openApp, asWritten, shown, kept }
 }
 
 /**
@@ -327,6 +334,97 @@ test('while the app of Vecdo is not open, where nothing could show it, the comma
   )
   expect(commands).toEqual([])
 })
+
+/** An agent that runs the command of each message and then waits. It ends at once when it is stopped, like a CLI. */
+function waitingAgent(): AgentAdapter {
+  const echo = echoAdapter({ delayMs: 0 })
+  return {
+    ...echo,
+    run(input) {
+      // Its message after a pause is another one, and it runs the same command again.
+      const command = /open [^\n]*\.pdf/.exec(input.text)?.[0] ?? 'open report.pdf'
+      let stop = () => {}
+      const stopped = new Promise<null>((resolve) => (stop = () => resolve(null)))
+      const events = (async function* (): AsyncGenerator<AgentEvent> {
+        yield { type: 'tool.started', id: 's1', kind: 'command', title: command }
+        const answer = await Promise.race([input.permit(command, input.cwd, null, 'sh', 's1'), stopped])
+        if (!answer) return
+        yield { type: 'tool.finished', id: 's1', ok: answer.allowed }
+        yield { type: 'text.delta', text: answer.allowed ? 'It ran.' : answer.message }
+        await stopped
+      })()
+      return { events, stop }
+    },
+  }
+}
+
+notOnWindows(
+  'a file is shown once when its task is paused and goes on: not after the turn ended, and not again until it changed',
+  async () => {
+    // The copy waits in the guard until the test lets it go on.
+    const gate = join(temporaryFolder(), 'gate')
+    let copies = 0
+    const guard: Guard = (command) => {
+      copies++
+      return ['/bin/sh', '-c', `while [ ! -e '${gate}' ]; do sleep 0.02; done; exec "$@"`, 'sh', ...command]
+    }
+    const { client, accountId, chat, workspace, events, shown, kept } = await setup({ guard, adapter: waitingAgent() })
+    await client.request('settings.set', { review: false })
+    const report = join(workspace.path, 'report.pdf')
+    writeFileSync(report, 'a report')
+    const patiently = { timeout: 20_000, interval: 30 }
+    const last = () => events.at(-1)?.event
+    const start = (text: string) =>
+      client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text })
+    const pause = () => client.request('pause.start', { id: randomUUID(), chatIds: [chat.id], except: [] })
+    const resume = () => client.request('pause.resume', { id: randomUUID(), chatIds: [chat.id] })
+    const said = () => events.filter(({ event }) => event.type === 'text.delta').map(({ event }) => event)
+
+    // Paused while the file is copied: the command waits for its permission, which a pause does not wait for.
+    await start('open report.pdf')
+    await vi.waitFor(() => expect(copies).toBe(1), patiently)
+    expect(kept()).toHaveLength(1)
+    await pause()
+    await ended(events)
+    expect(last()).toMatchObject({ type: 'turn.paused' })
+    // The copy ends after the turn: it goes, and a turn that ended shows nothing more.
+    writeFileSync(gate, '')
+    await vi.waitFor(() => expect(kept()).toEqual([]), patiently)
+    expect(last()).toMatchObject({ type: 'turn.paused' })
+    expect(shown()).toEqual([])
+
+    // The task goes on, the agent runs its command again, and the user sees the file.
+    await resume()
+    await vi.waitFor(() => expect(said()).toHaveLength(1), patiently)
+    expect(shown()).toMatchObject([{ from: report, file: { name: 'report.pdf', size: 8 } }])
+
+    // Paused again before its agent could go on, which then runs the same command once more: the user sees the file
+    // already, so the agent hears the same, and no second card and no second copy comes.
+    await pause()
+    await ended(events, 2)
+    await resume()
+    await vi.waitFor(() => expect(said()).toHaveLength(2), patiently)
+    expect(said()[1]).toEqual({ type: 'text.delta', text: shownInstead('open', ['report.pdf'], [], null) })
+    expect(shown()).toHaveLength(1)
+    expect(kept()).toHaveLength(1)
+
+    // When it has changed meanwhile, it is shown as it is now.
+    await pause()
+    await ended(events, 3)
+    writeFileSync(report, 'a new report')
+    await resume()
+    await vi.waitFor(() => expect(said()).toHaveLength(3), patiently)
+    expect(shown()).toMatchObject([{ file: { size: 8 } }, { file: { size: 12 } }])
+    await pause()
+    await ended(events, 4)
+    // What the user asks for anew is shown anew, also when it is the same file.
+    await start('open report.pdf')
+    await vi.waitFor(() => expect(said()).toHaveLength(4), patiently)
+    expect(shown()).toHaveLength(3)
+    await pause()
+    await ended(events, 5)
+  },
+)
 
 test('run_outside_guard shows it too, without asking to run it outside the guard', async () => {
   const { client, workspace, say, shown } = await setup()
@@ -692,6 +790,11 @@ test('what a command would open in another app, on each system', () => {
     'cd docs && open .',
     'open $DIR',
     'npm run build && open -a Preview dist/report.pdf',
+    // A log that it writes is nothing that it opens.
+    'open docs > open.log 2>&1',
+    'open . >> "$LOGS/open.log"',
+    // A line that nests too deep to be read: the rules for commands ask about it.
+    `${'$('.repeat(70)}open report.pdf${')'.repeat(70)}`,
   ]) {
     expect(mac(text), text).toEqual(usual)
   }
@@ -853,4 +956,72 @@ test('what a word of such a command names: a page, a file by its whole path, or 
   ]) {
     expect(targetOf(named, folder), named).toBeNull()
   }
+  // On Windows the address of a file can name another computer, which looking at it would sign the user in to.
+  expect(targetOf('file:///C:/Users/me/report.pdf', folder, true)).toEqual({
+    file: 'C:\\Users\\me\\report.pdf',
+    relative: false,
+  })
+  expect(targetOf('file://server/share/report.pdf', folder, true)).toBeNull()
+  expect(targetOf('file://server/share/report.pdf', folder, false)).toBeNull()
+})
+
+test('what is a secret to show is what is a secret to read, also by the other names of the same file', async () => {
+  const home = temporaryFolder()
+  vi.stubEnv('HOME', home)
+  vi.stubEnv('USERPROFILE', home)
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const file = (...names: string[]) => {
+    const path = join(home, ...names)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, 'a text')
+    return path
+  }
+  const key = file('.ssh', 'id_ed25519')
+  const login = file('.codex', 'auth.json')
+  const secrets = [
+    ...[key, login, file('.aws', 'credentials'), file('.netrc'), file('.npmrc'), file('.config', 'gh', 'hosts.yml')],
+    ...[file('.claude', '.credentials.json'), file('.docker', 'config.json'), file('vecdo', 'engine.json')],
+    ...[file('vecdo', 'data.db'), file('vecdo', 'backups', 'kept', '1', '.env'), file('.kube', 'config')],
+  ]
+  const others = [
+    ...[file('shop', 'auth.json'), file('shop', '.npmrc'), file('shop', 'config.json'), file('shop', 'report.pdf')],
+    ...[file('.ssh', 'id_ed25519.pub'), file('.ssh', 'config'), file('shop', 'cookies.md'), file('.codex', 'a.md')],
+  ]
+  // With the rules of the commands as they are now, whatever they call a secret.
+  const asked = (path: string) =>
+    concernsOf(`cat '${path}'`, join(home, 'shop')).some(({ category }) => category === 'secret')
+  for (const path of secrets) expect([path, isSecretFile(path), asked(path)]).toEqual([path, true, true])
+  for (const path of others) expect([path, isSecretFile(path), asked(path)]).toEqual([path, false, false])
+  if (process.platform !== 'win32') {
+    for (const path of secrets) {
+      const link = join(home, 'shop', `to-${secrets.indexOf(path)}.txt`)
+      symlinkSync(path, link)
+      expect([path, isSecretFile(link), asked(link)]).toEqual([path, true, true])
+    }
+    // A link whose name has what a shell fills in, or a line end, behind which the rules for commands do not look.
+    for (const name of ['a$b.txt', '100%.txt', 'two\nlines.txt', 'a`b.txt']) {
+      symlinkSync(key, join(home, 'shop', name))
+      expect(isSecretFile(join(home, 'shop', name)), name).toBe(true)
+    }
+    // And one that was a file of the task a moment ago, which the rules remember for a while.
+    const report = file('shop', 'swapped.txt')
+    expect(isSecretFile(report)).toBe(false)
+    rmSync(report)
+    symlinkSync(login, report)
+    expect(isSecretFile(report)).toBe(true)
+  } else {
+    // Windows opens the same file with a dot or a blank after its name, and by the name of its stream.
+    for (const name of ['auth.json.', 'auth.json ', 'auth.json::$DATA', 'AUTH.JSON']) {
+      expect(isSecretFile(`${dirname(login)}\\${name}`), name).toBe(true)
+    }
+    expect(isSecretFile(`${others[3]}::$DATA`)).toBe(false)
+  }
+  // A path of another computer is not even looked at, nor the number that macOS opens a file by, which names no key.
+  const root = join(temporaryFolder(), 'attachments')
+  const { dev, ino } = statSync(key)
+  for (const path of ['//server/share/auth.json', `/.vol/${dev}/${ino}`, `/tmp/../.vol/${dev}/${ino}`]) {
+    expect(await new Attachments(root).copyOf(path), path).toBe('missing')
+  }
+  if (process.platform === 'darwin') expect(readFileSync(`/.vol/${dev}/${ino}`, 'utf8')).toBe('a text')
+  expect(existsSync(root)).toBe(false)
 })
