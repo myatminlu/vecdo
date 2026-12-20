@@ -28,7 +28,7 @@ import {
   textOf,
 } from './helpers.ts'
 
-// Telling the lead (P0 of the Main Bot): a chat that split off tasks is woken once for all that finished, ask or failed
+// Telling the lead (P0 of Vecdo Bot): a chat that split off tasks is woken once for all that finished, ask or failed
 // meanwhile, from a queue in the database, and only while it rests.
 
 const PATIENTLY = { timeout: 15_000, interval: 20 }

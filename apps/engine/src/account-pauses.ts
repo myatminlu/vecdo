@@ -1,17 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import {
-  type Account,
-  CONTINUE,
-  FAMILY_NAMES,
-  isPaused,
-  leftNow,
-  nextAccounts,
-  percentLeft,
-  type Turn,
-} from '@vecdo/protocol'
+import { type Account, CONTINUE, FAMILY_NAMES, isPaused, leftNow, percentLeft, type Turn } from '@vecdo/protocol'
 import type { Pauses } from './pauses.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
+import { goesOnWith, maySwitch, ofBot } from './vecdo-bot-rules.ts'
 
 // What happens when the time comes at which the user pauses an account, as the owner decided on 2026-12-19: like shortly
 // before its week starts again, so that the rest of this week is used and nothing of the next. Its agents stop at a safe
@@ -118,8 +110,12 @@ export class AccountPauses {
     }
   }
 
-  /** Whether the task of a turn is to go on with another account: it stopped with its own, and is not archived. */
+  /**
+   * Whether the task of a turn is to go on with another account: it stopped with its own, and is not archived. Never
+   * Vecdo Bot, which is woken anew with a login that it may use, nor its tasks while the user has stopped it with them.
+   */
   #isOpen(turn: Turn): boolean {
+    if (this.#store.getBot().chatId === turn.chatId || this.#store.heldWithBot(turn.chatId)) return false
     if (!stoppedWithAccount(this.#store, turn)) return false
     const { workspaceId } = this.#store.getChat(turn.chatId)
     return this.#store.getWorkspace(workspaceId).archivedAt === null
@@ -152,17 +148,18 @@ export class AccountPauses {
   async instead(turn: Turn): Promise<string | null> {
     const paused = this.#store.getAccount(turn.accountId)
     const stays = `Continue goes on with ${paused.label} all the same, or choose another account.`
-    if (!this.#store.getSettings().autoSwitch)
+    if (!maySwitch(this.#store, turn.chatId))
       return `${paused.label} is paused, and Vecdo goes on with another account only when you turn that on in Settings. ${stays}`
     await this.#runner.checkOthers(paused)
-    if (this.#closed || this.#store.held()) return null
+    if (this.#closed || this.#store.held() || this.#store.heldWithBot(turn.chatId)) return null
     const last = this.#store.findChat(turn.chatId)?.lastTurn
     if (last?.id !== turn.id || last.status === 'running') return null
     // The user paused the task themselves meanwhile: it stays paused.
     if (last.status === 'paused' && !stoppedWithAccount(this.#store, last)) return null
     const { chatId, model, effort } = turn
-    let why = `${paused.label} is paused, and no other account of ${FAMILY_NAMES[paused.family]} can go on with this model now.`
-    for (const { id: accountId } of inPlaceOf(this.#store, paused, model)) {
+    const which = ofBot(this.#store, chatId) ? ' that you ticked for Vecdo Bot' : ''
+    let why = `${paused.label} is paused, and no other account of ${FAMILY_NAMES[paused.family]}${which} can go on with this model now.`
+    for (const { id: accountId } of inPlaceOf(this.#store, chatId, paused, model)) {
       try {
         this.#runner.start({ id: randomUUID(), chatId, accountId, model, effort, text: CONTINUE }, 'moved')
         return null
@@ -188,11 +185,11 @@ export function stoppedWithAccount(store: Store, { id, status }: Turn): boolean 
 }
 
 /**
- * The logins that can go on in the place of a paused account, the best one first: the one with the most left, divided
+ * The logins that can go on in a chat in the place of a paused account, the best one first: the one with the most left, divided
  * among the tasks that moved to it from that account and still work, so that many tasks do not all go to one. Those of
  * which nobody knows what is left come last.
  */
-export function inPlaceOf(store: Store, paused: Account, model: string): Account[] {
+export function inPlaceOf(store: Store, chatId: string, paused: Account, model: string): Account[] {
   const moved = new Map<string, number>()
   for (const { lastTurn } of store.listChats()) {
     if (lastTurn?.status !== 'running') continue
@@ -200,7 +197,7 @@ export function inPlaceOf(store: Store, paused: Account, model: string): Account
     if (started?.type !== 'turn.started' || started.movedFrom !== paused.id) continue
     moved.set(lastTurn.accountId, (moved.get(lastTurn.accountId) ?? 0) + 1)
   }
-  return nextAccounts(store.listAccounts(), paused, model)
+  return goesOnWith(store, chatId, paused, model)
     .map((account) => ({
       account,
       known: leftNow(account, model).sure,

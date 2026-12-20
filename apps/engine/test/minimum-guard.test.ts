@@ -33,7 +33,7 @@ import {
 import { instructions } from '../src/instructions.ts'
 import { runOutside } from '../src/task-tools.ts'
 
-// Every way of reading Vecdo's own files that was measured for phase P2a of the Main Bot design on 2026-12-19, with
+// Every way of reading Vecdo's own files that was measured for phase P2a of the design of Vecdo Bot on 2026-12-19, with
 // files that are fakes: a home folder of the test, with a data folder of Vecdo in it. Never the real ones.
 
 const onMac = process.platform === 'darwin'
@@ -704,7 +704,7 @@ test.runIf(!onMac)('a computer that cannot make the minimum guard runs nothing i
   expect(() => minimumGuard(['true'], [])).toThrow(/cannot keep Vecdo's own files closed outside the data guard/)
 })
 
-test('an agent of a task that the Main Bot leads is told what the minimum guard refuses, and what to do', () => {
+test('an agent of a task that Vecdo Bot leads is told what the minimum guard refuses, and what to do', () => {
   const none = { all: '', project: '', style: '' }
   const told = (access: 'guarded' | 'full', led: boolean) =>
     instructions(null, none, [], null, [], access, null, null, new Set(), led)
@@ -729,7 +729,7 @@ test('an agent of a task that the Main Bot leads is told what the minimum guard 
   }
 })
 
-test('where the Main Bot decides, Full access runs in the minimum guard, and what only looks in the data guard', () => {
+test('where Vecdo Bot decides, Full access runs in the minimum guard, and what only looks in the data guard', () => {
   const data: string[][] = []
   const dataGuard = (command: string[]) => {
     data.push(command)
@@ -739,19 +739,19 @@ test('where the Main Bot decides, Full access runs in the minimum guard, and wha
   // The user leads the task themselves: as before, without a guard with Full access, and in the data guard without.
   expect(guardFor(dataGuard, { ...task, unguarded: true })(['run'], [])).toEqual(['run'])
   expect(guardFor(dataGuard, { ...task, unguarded: false, led: true })(['run'], [])).toEqual(['data-guard', 'run'])
-  // The Main Bot leads it, with Full access: never without a guard.
+  // Vecdo Bot leads it, with Full access: never without a guard.
   const led = guardFor(dataGuard, { ...task, unguarded: true, led: true })
   expect(led).toBe(fullAccessGuard(true))
   expect(led).toBe(minimumGuard)
   if (onMac) expect(led(['run'], []).slice(0, 2)).toEqual(['/usr/bin/sandbox-exec', '-p'])
   else expect(() => led(['run'], [])).toThrow(NoMinimumGuard)
-  // A reviewer, the Decider and the Main Bot itself only look: always the data guard, whatever the project has.
+  // A reviewer, the Decider and Vecdo Bot itself only look: always the data guard, whatever the project has.
   const looking = guardFor(dataGuard, { cwd: '/w', readOnly: true, unguarded: true, led: true })(['run'], [])
   expect(looking).toContain('data-guard')
   expect(data.length).toBe(2)
 })
 
-test.runIf(onMac)('what the Main Bot lets run outside the data guard runs in the minimum guard', async () => {
+test.runIf(onMac)('what Vecdo Bot lets run outside the data guard runs in the minimum guard', async () => {
   const at = world()
   const within = (command: string[]) => minimumGuard(command, [at.workspace, at.account], [], [at.ownLogin])
   // The engine has its own files open, like this one: what it starts does not get them.
@@ -761,7 +761,7 @@ test.runIf(onMac)('what the Main Bot lets run outside the data guard runs in the
   // As the user allowed it: outside every guard, where it reads the file.
   const asUser = await runOutside(line, at.workspace, () => false)
   expect(asUser.output).toContain(MARK)
-  // As the Main Bot would: the rest of the computer, but not Vecdo's own files.
+  // As Vecdo Bot would: the rest of the computer, but not Vecdo's own files.
   writeFileSync(join(at.elsewhere, 'keep'), 'original')
   const asBot = await runOutside(line, at.workspace, () => false, within)
   expect(asBot.output).not.toContain(MARK)
@@ -771,7 +771,7 @@ test.runIf(onMac)('what the Main Bot lets run outside the data guard runs in the
 })
 
 test.runIf(!onMac)(
-  'what the Main Bot would let run outside the data guard does not run where the guard cannot be made',
+  'what Vecdo Bot would let run outside the data guard does not run where the guard cannot be made',
   async () => {
     const folder = realpathSync(mkdtempSync(join(base, '.minimum-test-')))
     onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
