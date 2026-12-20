@@ -165,9 +165,17 @@
 }
 
 .header {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* Narrow: that it waits is plain from the card, so these words give way first, and who asks keeps its room. */
+@container (width < 600px) {
+  .waitedWords {
+    display: none;
+  }
 }
 
 .who {
@@ -182,6 +190,26 @@
 .task {
   composes: ui quiet cut from "../type.module.css";
   flex: 1;
+}
+
+/* The same words, where they open the task that asks: a long name of an account leaves them half of the line. */
+.openTask {
+  composes: task;
+  flex: 1 1 45%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.openTask:hover {
+  color: var(--text-main);
+}
+
+.openTask:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .pager {

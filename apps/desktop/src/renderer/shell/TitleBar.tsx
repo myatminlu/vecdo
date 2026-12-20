@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import iconBranch from '../assets/icon-branch-14.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconPanelLeft from '../assets/icon-panel-left.svg'
@@ -26,14 +26,25 @@ export type TitleBarProps =
         onRename?: (title: string) => void
       }
     /** A page of its own, like New conversation, or one in a part of the app, like "Settings / Agents". */
-    | { kind: 'page'; icon: string; title: string; parent?: string }
+    | {
+        kind: 'page'
+        /** The file of an icon, or a mark that draws itself, like that of Vecdo Bot. */
+        icon: string | { mark: ReactNode }
+        title: string
+        parent?: string
+        /** Quiet words after the title, like on which login Vecdo Bot works. */
+        detail?: string
+        /** What the page does, at the right, like Stop of Vecdo Bot. */
+        action?: ReactNode
+      }
   ) & {
     /**
      * The tool panel of a task: the panel button opens and closes it, and is lit while it is open. `dot`: a quiet dot
      * on the button for something new in the closed panel, like what an agent did in the browser, as the owner chose on
-     * 2026-12-11 (5a). Its words are for screen readers and the tooltip.
+     * 2026-12-11 (5a). Its words are for screen readers and the tooltip. `name` and `title` when it is something else,
+     * like the board of Vecdo Bot.
      */
-    panel?: { open: boolean; onToggle: () => void; dot?: string | undefined }
+    panel?: { open: boolean; onToggle: () => void; dot?: string | undefined; name?: string; title?: string }
     /** While the sidebar is hidden: a button that shows it, after the buttons of macOS. */
     sidebar?: { macOS: boolean; onShow: () => void }
     /** What the ··· menu does, after Rename. Without it and without Rename there is no ··· button. */
@@ -123,17 +134,27 @@ export function TitleBar(props: TitleBarProps) {
         </>
       ) : (
         <>
-          <Icon src={props.icon} />
+          {typeof props.icon === 'string' ? <Icon src={props.icon} /> : props.icon.mark}
           {props.parent && (
             <>
               <span className={styles.parent}>{props.parent}</span>
               <span className={styles.parent}>/</span>
             </>
           )}
-          <span className={`${styles.title} ${styles.fill}`}>{props.title}</span>
+          {props.detail === undefined ? (
+            <span className={`${styles.title} ${styles.fill}`}>{props.title}</span>
+          ) : (
+            <>
+              <span className={`${styles.title} ${styles.whole}`}>{props.title}</span>
+              <span className={`${styles.parent} ${styles.fill}`} title={props.detail}>
+                {props.detail}
+              </span>
+            </>
+          )}
         </>
       )}
       <span className={styles.actions}>
+        {props.kind === 'page' && props.action && <span className={styles.own}>{props.action}</span>}
         {actions.length > 0 && (
           <button
             ref={moreButton}
@@ -152,9 +173,9 @@ export function TitleBar(props: TitleBarProps) {
           <button
             type="button"
             className={styles.panelButton}
-            aria-label="Tool panel"
+            aria-label={props.panel.name ?? 'Tool panel'}
             aria-pressed={props.panel.open}
-            title={props.panel.dot ? `${PANEL_TITLE}. ${props.panel.dot}` : PANEL_TITLE}
+            title={[props.panel.title ?? PANEL_TITLE, props.panel.dot].filter(Boolean).join('. ')}
             onClick={props.panel.onToggle}
           >
             {props.panel.open ? <span className={styles.lit} /> : <Icon src={iconPanelRight} />}

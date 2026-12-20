@@ -1,8 +1,12 @@
 import { type Woke, wokeLine, wokeTaskLine } from '@vecdo/protocol'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
+import { awayLines } from '../bot/plan.ts'
 import { Icon } from '../parts/parts.tsx'
 import { timeOfDay } from './transcript.ts'
 import styles from './WakeLine.module.css'
+
+/** The address of a pull request, which its number says already. */
+const LINK_AT_END = / https:\/\/\S+$/
 
 const LIT = [
   [true, false, true],
@@ -15,6 +19,9 @@ const TONE: Record<string, string | undefined> = {
   'task.asks': styles.waiting,
   'task.failed': styles.failed,
   'task.waits': styles.waiting,
+  'task.stuck': styles.waiting,
+  'pull.red': styles.failed,
+  'pull.green': styles.done,
 }
 
 // The squares of the mark of Vecdo (docs/brand), row by row: those that are lit make its "V".
@@ -49,17 +56,29 @@ export function WakeLine({
   onToggle: () => void
   onOpenTask?: ((workspaceId: string) => void) | undefined
 }) {
+  // Vecdo Bot after the computer slept: a short card of what that time was, as the owner chose on 2026-12-19.
+  const away = woke.away ? awayLines({ ...woke, away: woke.away }) : null
+  const words = away ? away.title : wokeLine(woke)
+  // A look at the open work tells of no task, so there is nothing to open.
+  const opens = woke.tasks.length > 0
   return (
-    <div className={styles.wake} data-copy-text={wokeLine(woke)}>
-      <button type="button" className={styles.line} aria-expanded={open} onClick={onToggle}>
+    <div className={away ? styles.away : styles.wake} data-copy-text={away ? [words, ...away.lines].join('\n') : words}>
+      <button type="button" className={styles.line} aria-expanded={opens && open} disabled={!opens} onClick={onToggle}>
         <VecdoMark />
-        <span className={styles.words}>{wokeLine(woke)}</span>
-        <span className={open ? styles.chevronOpen : styles.chevron}>
-          <Icon src={iconChevronRight} size={12} />
-        </span>
-        <span className={styles.time}>{timeOfDay(at)}</span>
+        <span className={away ? styles.awayTitle : styles.words}>{words}</span>
+        {opens && (
+          <span className={open ? styles.chevronOpen : styles.chevron}>
+            <Icon src={iconChevronRight} size={12} />
+          </span>
+        )}
+        {!away && <span className={styles.time}>{timeOfDay(at)}</span>}
       </button>
-      {open && (
+      {away?.lines.map((line) => (
+        <p key={line} className={styles.awayLine}>
+          {line}
+        </p>
+      ))}
+      {opens && open && (
         <div className={styles.tasks}>
           {woke.tasks.map((task) => (
             <button
@@ -72,7 +91,7 @@ export function WakeLine({
             >
               <span className={`${styles.dot} ${TONE[task.kind] ?? ''}`} />
               <span className={styles.name}>{task.name}</span>
-              <span className={styles.what}>{wokeTaskLine(task)}</span>
+              <span className={styles.what}>{wokeTaskLine(task).replace(LINK_AT_END, '')}</span>
               {onOpenTask && <span className={styles.open}>Open</span>}
             </button>
           ))}

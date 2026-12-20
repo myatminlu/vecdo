@@ -38,6 +38,11 @@ export interface Seen {
   accounts: Account[]
   automations: Automation[]
   followUps: FollowUp[]
+  /**
+   * The chats of Vecdo Bot and of the tasks that it leads. It looks after them, so that they are done is no news: it
+   * comes back to the user with what needs them. What they ask and why they failed is.
+   */
+  looked?: ReadonlySet<string>
 }
 
 /** Permissions that can be answered in a notification. Deleting, passwords and money are only answered in the window. */
@@ -125,7 +130,7 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
     if (!was || !turn || was.lastTurn?.id !== turn.id) continue
     const worked = was.status === 'running' || was.status === 'waiting'
     const silent = { sound: false, actions: [], reply: false, group: chat.id }
-    if (worked && chat.status === 'finished' && prefs.kinds.done) {
+    if (worked && chat.status === 'finished' && prefs.kinds.done && !after.looked?.has(chat.id)) {
       const said = turn.result?.split('\n').find((line) => line.trim())
       show.push({
         id: `done:${chat.id}:${turn.id}`,

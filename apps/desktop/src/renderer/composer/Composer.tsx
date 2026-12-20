@@ -199,6 +199,11 @@ export interface ComposerProps {
     readSent: (id: string) => Promise<{ name: string; mediaType: string; data: string }>
     /** What went wrong, like a file larger than 10 MB, `null` once all went well. */
     onProblem: (problem: string | null) => void
+    /**
+     * Only pictures can be added, for an agent that can open no files, like Vecdo Bot: what is said when something
+     * else is. Long words that are pasted stay words then.
+     */
+    onlyPictures?: string
   }
   /** What "/" and "@" offer. Without it they are only letters. */
   mentions?: Mentions
@@ -348,8 +353,14 @@ export function Composer({
   }
 
   /** Adds files and folders as chips where they were dropped or pasted, or where the cursor is. */
-  const add = async ({ files, folders }: Added, range: Range | null) => {
+  const add = async (added: Added, range: Range | null) => {
     if (!chips) return
+    const { onlyPictures } = chips
+    const files = onlyPictures ? added.files.filter(({ type }) => type.startsWith('image/')) : added.files
+    const folders = onlyPictures ? [] : added.folders
+    if (onlyPictures && files.length + folders.length < added.files.length + added.folders.length)
+      chips.onProblem(onlyPictures)
+    if (files.length === 0 && folders.length === 0) return
     const parts: Part[] = []
     const room = MOST_FILES - filesNow().length
     if (files.length > room) chips.onProblem(`At most ${MOST_FILES} files go with a message`)
@@ -395,7 +406,10 @@ export function Composer({
     const out: Part[] = []
     for (const part of parts) {
       if (typeof part === 'string') out.push(part)
-      else if (part.k === 'folder') {
+      else if (chips.onlyPictures && (part.k === 'folder' || !keptFile(part.id)?.mediaType.startsWith('image/'))) {
+        chips.onProblem(chips.onlyPictures)
+        out.push(part.k === 'folder' ? part.path : part.name)
+      } else if (part.k === 'folder') {
         const folder =
           folders < MOST_FOLDERS ? (keptFolder(part.path) ?? (await chips.describe(part.path).catch(() => null))) : null
         if (folder) keepFolder(folder)
@@ -596,7 +610,7 @@ export function Composer({
           shortcut="⌘L"
           onKeyDown={keys}
           onTextPaste={
-            chips
+            chips && !chips.onlyPictures
               ? (words, range) => {
                   if (!shouldAttachPastedText(words)) return false
                   const file = pastedTextFile(
@@ -667,13 +681,17 @@ export function Composer({
           ref={addButton}
           type="button"
           className={styles.add}
-          aria-label="Add files or a folder"
-          aria-haspopup="menu"
+          aria-label={chips?.onlyPictures ? 'Add pictures' : 'Add files or a folder'}
+          aria-haspopup={chips?.onlyPictures ? undefined : 'menu'}
           title={
-            chips ? 'Add files or pictures, or a folder. You can also drop or paste them.' : 'Adding files comes later'
+            chips?.onlyPictures
+              ? 'Add pictures. You can also drop or paste them.'
+              : chips
+                ? 'Add files or pictures, or a folder. You can also drop or paste them.'
+                : 'Adding files comes later'
           }
           disabled={!chips}
-          onClick={() => setAdding(!adding)}
+          onClick={() => (chips?.onlyPictures ? filePicker.current?.click() : setAdding(!adding))}
         >
           <Icon src={iconPlus} size={14} />
         </button>
@@ -717,6 +735,7 @@ export function Composer({
         <input
           ref={filePicker}
           type="file"
+          accept={chips?.onlyPictures ? 'image/*' : undefined}
           multiple
           hidden
           onChange={(event) => {

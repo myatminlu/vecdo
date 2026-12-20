@@ -921,6 +921,10 @@ test("only the user's own words close what is left to them: the Decider, Vecdo o
       automationId: crypto.randomUUID(),
     }),
   ).toEqual([true])
+  // Vecdo Bot, which leads the task, went on with it: also when it wrote while the agent worked.
+  const bot = { type: 'turn.started', accountId: work, model: 'm1', text: 'Fix the checks', byBot: true } as const
+  expect(after(bot)).toEqual([true])
+  expect(after(bot, { type: 'message.added', id: crypto.randomUUID(), text: 'And push', byBot: true })).toEqual([true])
   expect(after({ type: 'turn.started', accountId: work, model: 'm1', text: 'Admin first — no' })).toEqual([false])
 })
 

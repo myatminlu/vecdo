@@ -1,0 +1,35 @@
+/* The state of Vecdo Bot at the right of its row. */
+.off {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.asks {
+  composes: meta from "../type.module.css";
+  flex: none;
+  color: var(--status-waiting);
+  font-variant-numeric: tabular-nums;
+}
+
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 3px;
+  border-radius: 50%;
+}
+
+.dot[data-look="working"],
+.dot[data-look="unread"] {
+  background: var(--status-running);
+}
+
+.dot[data-look="asking"],
+.dot[data-look="problem"] {
+  background: var(--status-waiting);
+}
+
+/* Stopped: an empty ring, like a paused task. */
+.dot[data-look="stopped"] {
+  box-shadow: inset 0 0 0 1.5px var(--text-quiet);
+}

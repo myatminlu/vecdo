@@ -1,0 +1,42 @@
+/* What Vecdo Bot would answer, in a question of one of its tasks. */
+.suggestion {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-panel);
+}
+
+.title {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.words {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.answer {
+  composes: uiMedium main from "../type.module.css";
+}
+
+.why {
+  composes: ui soft from "../type.module.css";
+  padding-left: 14px;
+  overflow-wrap: anywhere;
+}
+
+/* On the choice itself, like that of the Decider. */
+.tag {
+  composes: meta soft from "../type.module.css";
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 8px;
+  white-space: nowrap;
+}

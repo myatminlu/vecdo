@@ -17,6 +17,27 @@
   text-align: left;
 }
 
+/* What happened while nothing ran: one quiet card of Vecdo. */
+.away {
+  composes: wake;
+  gap: 4px;
+  padding: 10px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.awayTitle {
+  composes: uiMedium main cut from "../type.module.css";
+  font-variant-numeric: tabular-nums;
+}
+
+.awayLine {
+  composes: ui soft from "../type.module.css";
+  padding-left: 22px;
+  overflow-wrap: anywhere;
+}
+
 .mark {
   flex: none;
   width: 14px;
@@ -36,7 +57,7 @@
   composes: ui quiet cut from "../type.module.css";
 }
 
-.line:hover .words {
+.line:enabled:hover .words {
   color: var(--text-soft);
 }
 
