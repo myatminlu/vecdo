@@ -112,7 +112,7 @@ export const TASK_TOOLS = {
   show_artifact:
     'Shows the user a page in the chat, which opens beside it, when something is easier to see than to read: a plan, a comparison, a diagram, a report, a design or a mock-up of a screen. Give a whole HTML page with its CSS and JavaScript inside it, which is shown in a frame that reaches nothing outside of it, or Markdown. It is kept in the notes of the project, where every agent of the project can read it later; the same name again replaces it. It is also how context goes to another agent: show it, then name it in new_task, new_tasks or message_task.',
   run_outside_guard:
-    'Runs a shell command outside the data guard of Vecdo, as the user, in the folder of this task, and gives its output and exit code. Only for what the guard blocks, like changing a file outside the task, a sandbox inside the sandbox, ps, a simulator, brew, the keychain, or Docker and other container engines: never to get around a refusal of the user. Say why it is needed, in the language and the way that the user wants to be talked to. The user decides: once, or Full access for the whole project. It runs at most 10 minutes; for a server that stays running, start it in the background and say so.',
+    'Runs a shell command outside the data guard of Vecdo, as the user, in the folder of this task, and gives its output and exit code. Only for what the guard blocks, like changing a file outside the task, a sandbox inside the sandbox, ps, a simulator, brew, the keychain, or what the guard refuses in Docker and other container engines: never to get around a refusal of the user. Say why it is needed, in the language and the way that the user wants to be talked to. The user decides: once, or Full access for the whole project. It runs at most 10 minutes; for a server that stays running, start it in the background and say so.',
   forward:
     'Gives a port on 127.0.0.1 that leads to a host and port elsewhere, for a program in the data guard that takes no proxy, like the client of a database on another computer: connect the program to that port, and Vecdo connects it on. Never to this computer itself, whose servers the guard reaches directly. It asks nothing.',
   move_to_trash:
@@ -288,13 +288,22 @@ const SHOW_HERE = `# Show it in Vecdo
 Show the user what you made in Vecdo, not in another app: a file, like a PDF, a picture, a video or a document, with show_file of ${HUB}, which opens it in the chat and its viewer; a page of HTML that you wrote, like a report, with show_artifact; and a page of a server, like the app on localhost, in the browser of this task. Do not run open, xdg-open, start, explorer, Invoke-Item or Start-Process to show the user something, unless they ask for another app by name: it opens outside Vecdo, like a PDF in their own browser. While the app of Vecdo is open, Vecdo does not run such a command and shows what it names itself, the file in the chat or the page in the browser of this task; one that names the other app, like open -a Preview on macOS, stays as it is. This counts also when earlier answers in this chat did it another way.`
 
 /**
- * Docker in the data guard, as the owner decided on 2026-12-10: through Vecdo's filter of the task, which refuses only what
- * reaches the files of this computer or leaves it, and the way out that the user decides.
+ * Why Docker fails in the data guard where no filter of Vecdo opens it, and what to do: a container could change every
+ * file of the computer, so the guard closes the container engines, and the user decides each time.
  */
-const CONTAINERS =
+const NO_CONTAINERS =
   process.platform === 'win32'
     ? ''
-    : ' Docker and docker compose work through Vecdo, which labels what you make with this task, so that the user can see and clean it. It refuses only what reaches the files of this computer or leaves it: a container that sees a folder outside this task or the git of the task, a privileged one, the network, processes or devices of this computer, reaching into a container that sees such a folder, and pushing an image. Podman and the other container engines stay closed. When Docker refuses and the work needs it, run that command with run_outside_guard and say why, instead of skipping it.'
+    : ' Docker, Podman and the other container engines are closed in it too, because a container can change or delete every file of this computer: docker fails there with "permission denied while trying to connect to the docker API" or "Cannot connect to the Docker daemon", also when Docker runs. When the work needs a container, like tests that start a database in one, run that command with run_outside_guard and say why, instead of skipping it.'
+
+/**
+ * Docker in the data guard of macOS, as the owner decided on 2026-12-10: through the filter of Vecdo for the task
+ * (`docker-filter.ts`), and the way out that the user decides.
+ */
+const CONTAINERS =
+  process.platform === 'darwin'
+    ? " Docker works in it, also docker compose and docker buildx, through a filter of Vecdo for this task, which DOCKER_HOST names: leave that and the context as they are. A container sees only the folders of this task, and its git only to read. The filter refuses what would reach further and says why in one line: a folder elsewhere on this computer, a privileged container, the network, the processes or the devices of this computer, pushing an image, and whatever Vecdo does not know of Docker. Containers, volumes and networks that this task did not make belong to the user or to another task: look at them, read their logs, start them and use docker exec in one that sees no folder of this computer, like a database, but you cannot stop, change or remove them, nor change the data of such a volume from a container of your own. A compose project gets the name of your folder by itself, so it is in nobody's way. When the work needs what the filter refuses, run that one command with run_outside_guard and say why, instead of skipping it, and what you make that way you also remove that way. Podman and the other container engines stay closed."
+    : NO_CONTAINERS
 
 /**
  * Why a CLI that keeps its login in a file says in the data guard that it has none: the guard of macOS closes files with
@@ -372,7 +381,7 @@ Vecdo runs you in a data guard: you cannot change or delete files outside this t
 
 /** The data guard in a chat of This computer, where everything outside the agent's folder is the user's. */
 const COMPUTER_GUARD = `# The data guard
-Vecdo runs you in a data guard: you can read the files of this computer and make new ones, but you cannot change or delete existing files outside your own folder, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS}${UNMADE}${SOCKETS}${WINDOWS_IN_GUARD}${NETWORK} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it: run the command with run_outside_guard of ${HUB}, with why it is needed, and when it deletes something, what and how big. The user decides, and may give This computer Full access.`
+Vecdo runs you in a data guard: you can read the files of this computer and make new ones, but you cannot change or delete existing files outside your own folder, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${NO_CONTAINERS}${SECRETS}${OTHER_APPS}${UNMADE}${SOCKETS}${WINDOWS_IN_GUARD}${NETWORK} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it: run the command with run_outside_guard of ${HUB}, with why it is needed, and when it deletes something, what and how big. The user decides, and may give This computer Full access.`
 
 /** The same for This computer with Full access. */
 const COMPUTER_FULL_ACCESS = `# Full access

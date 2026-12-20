@@ -210,8 +210,10 @@ export class DockerFilter {
     const label = [`${TASK_LABEL}=${workspaceId}`]
     const list = async (path: string) => (await askDocker(upstream, 'GET', path)).json
     const status = ['running', 'paused', 'restarting']
-    const running = ((await list(`/containers/json?filters=${filters({ label, status })}`)) ?? []) as {
+    const listed = ((await list(`/containers/json?filters=${filters({ label, status })}`)) ?? []) as { Id: string }[]
+    const running = (await Promise.all(listed.map(({ Id }) => list(`/containers/${Id}/json`)))) as {
       Id: string
+      HostConfig?: { Annotations?: Record<string, string> | null }
       Mounts?: { Type?: string; Name?: string }[]
     }[]
     const found = (await list(`/volumes?filters=${filters({ label: [...label, FOLDER_LABEL] })}`)) as {
@@ -220,6 +222,7 @@ export class DockerFilter {
     const folders = new Set((found?.Volumes ?? []).map(({ Name }) => Name))
     await Promise.all(
       running
+        .filter(({ HostConfig }) => HostConfig?.Annotations?.[TASK_LABEL] === workspaceId)
         .filter(({ Mounts }) => Mounts?.some(({ Type, Name }) => Type === 'bind' || folders.has(Name ?? '')))
         .map(({ Id }) => askDocker(upstream, 'POST', `/containers/${Id}/stop?t=${STOP_S}`)),
     )
@@ -238,7 +241,6 @@ export class DockerFilter {
     const named = encodeURIComponent
     return {
       container: (id) => look(`/containers/${named(id)}/json`),
-      image: (id) => look(`/images/${named(id)}/json`),
       execution: (id) => look(`/exec/${named(id)}/json`),
       volume: (name) => look(`/volumes/${named(name)}`),
       network: (id) => look(`/networks/${named(id)}`),

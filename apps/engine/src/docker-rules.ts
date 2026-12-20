@@ -14,7 +14,7 @@ export const TASK_LABEL = 'vecdo.task'
 export const PROJECT_LABEL = 'vecdo.project'
 /**
  * The same for an image. A name of its own, because a container takes over the labels of its image: one that the user
- * starts from an image that a task built would else look like one of the task.
+ * starts from an image that a task built would else look like one of the task, like in Settings › Storage.
  */
 export const IMAGE_TASK_LABEL = 'vecdo.image.task'
 export const IMAGE_PROJECT_LABEL = 'vecdo.image.project'
@@ -34,7 +34,6 @@ export interface DockerLook {
   container(id: string): Promise<ContainerInfo | null>
   volume(name: string): Promise<VolumeInfo | null>
   network(id: string): Promise<NetworkInfo | null>
-  image(id: string): Promise<{ Config?: { Labels?: Labels } } | null>
   /** The container that a command of `docker exec` is for. */
   execution(id: string): Promise<{ ContainerID?: string } | null>
   /** A port of this computer on which a Docker answers, which a container would reach without the filter. */
@@ -52,8 +51,6 @@ type Json = Record<string, unknown>
 
 interface ContainerInfo {
   Id?: string
-  Image?: string
-  Config?: { Labels?: Labels }
   HostConfig?: Json
   Mounts?: { Type?: string; Name?: string; Source?: string; Destination?: string; RW?: boolean }[] | null
 }
@@ -317,28 +314,21 @@ export interface Found {
  * with an empty part or a `..` in it is not known: what is judged here is exactly what Docker then runs.
  */
 export function findRule(method: string, address: string): Found | null {
-  let url: URL
+  const [, asked = '', search = ''] = /^([^?#]*)(\?[^#]*)?/.exec(address) ?? []
   let path: string
   try {
-    if (!address.startsWith('/') || address.startsWith('//')) return null
-    url = new URL(address, 'http://docker')
-    path = decodeURIComponent(url.pathname)
+    path = decodeURIComponent(asked)
   } catch {
     return null
   }
   const version = /^\/v(\d+\.\d+)(?=\/)/.exec(path)?.[1] ?? null
   const rest = version === null ? path : path.slice(version.length + 2)
-  if (
-    rest
-      .slice(1)
-      .split('/')
-      .some((part) => part === '' || part === '.' || part === '..')
-  )
-    return null
+  const [first, ...parts] = rest.split('/')
+  if (first !== '' || parts.some((part) => ['', '.', '..'].includes(part))) return null
   for (const rule of RULES) {
     if (rule.method !== method && !(rule.method === 'GET' && rule.query === undefined && method === 'HEAD')) continue
     const names = rule.path.exec(rest)
-    if (names) return { rule, version, path: rest, names: names.slice(1), query: url.searchParams }
+    if (names) return { rule, version, path: rest, names: names.slice(1), query: new URLSearchParams(search) }
   }
   return null
 }
@@ -411,9 +401,7 @@ const older = (a: string, b: string) => {
 async function versionFor(given: string | null, needs: string | undefined, look: DockerLook): Promise<string | null> {
   if (!needs || (given !== null && older(given, needs) >= 0)) return given
   if (older(await look.version(), needs) < 0) {
-    throw new Refused(
-      `a container that sees a folder inside this task: this Docker is older than 26, so it cannot open one safely, only the whole folder of the task`,
-    )
+    throw new Refused('a container, because this Docker is older than 26 and cannot keep it in the folders of the task')
   }
   return needs
 }
@@ -508,7 +496,6 @@ const HOST_CHECKS: Record<string, (value: unknown) => string | null> = {
     )
       ? null
       : 'a container whose logs go elsewhere (--log-driver)',
-  Annotations: (value) => (saysNothing(value) ? null : 'a container with annotations, which Vecdo does not know'),
   Tmpfs: (value) =>
     Object.values((value as Record<string, string> | null) ?? {}).every((options) => isTmpfs(text(options)))
       ? null
@@ -524,7 +511,7 @@ const SHARED: Record<string, { own: string[]; what: string; of: string }> = {
 }
 
 const HOST = new Set([...HOST_FREE, ...RESOURCES, ...Object.keys(HOST_CHECKS), ...Object.keys(SHARED)])
-for (const name of ['Binds', 'Mounts', 'VolumesFrom']) HOST.add(name)
+for (const name of ['Annotations', 'Binds', 'Mounts', 'VolumesFrom']) HOST.add(name)
 
 /** Why a container of these settings reaches what it should not, `null` when it does not. Its folders are looked at apart. */
 function hostRefusal(host: Json): string | null {
@@ -537,20 +524,13 @@ function hostRefusal(host: Json): string | null {
 }
 
 /**
- * Whether a container is one that this task made. Its labels say so, but it takes those of its image too, so one whose
- * image has the same label is nobody's.
+ * Who made a container: the annotations that Vecdo gives it, not its labels, which it takes from its image as well, like
+ * one that the user starts from an image that a task built. Nobody can give one to a container through the filter, nor
+ * change it later.
  */
-async function isOurs(info: ContainerInfo | null, task: DockerTask, look: DockerLook): Promise<boolean> {
-  return (await makerOf(info, look))?.[TASK_LABEL] === task.workspaceId
-}
+const makerOf = (info: ContainerInfo | null) => (info?.HostConfig?.Annotations ?? null) as Labels
 
-/** The labels of Vecdo on a container, `null` when it has none that Vecdo put there. */
-async function makerOf(info: ContainerInfo | null, look: DockerLook): Promise<Record<string, string> | null> {
-  const labels = info?.Config?.Labels
-  if (!labels?.[TASK_LABEL] || !info?.Image) return null
-  const image = await look.image(info.Image)
-  return image && !image.Config?.Labels?.[TASK_LABEL] ? labels : null
-}
+const isOurs = (info: ContainerInfo | null, task: DockerTask) => makerOf(info)?.[TASK_LABEL] === task.workspaceId
 
 /** Whether what has these labels is the task's, or of one of its project that is gone, whose place it may take. */
 const isOfTask = (labels: Labels | undefined, task: DockerTask) =>
@@ -561,7 +541,7 @@ const isOfTask = (labels: Labels | undefined, task: DockerTask) =>
 async function changes(what: string, { names: [id = ''], task, look }: Asked): Promise<Change> {
   const info = await look.container(id)
   if (!info) return {} // Docker says itself that there is none.
-  if (isOfTask(await makerOf(info, look), task)) return { id: info.Id }
+  if (isOfTask(makerOf(info), task)) return { id: info.Id }
   throw new Refused(`${what} the container ${id}, which this task did not make`)
 }
 
@@ -577,7 +557,7 @@ async function reaches({ names: [id = ''], task, look }: Asked): Promise<Change>
 }
 
 async function mayReach(info: ContainerInfo, task: DockerTask, look: DockerLook): Promise<void> {
-  if (await isOurs(info, task, look)) return
+  if (isOurs(info, task)) return
   const refuse = (why: string) => {
     throw new Refused(why.replace(/^a container/, 'reaching into a container'))
   }
@@ -605,12 +585,13 @@ async function createContainer({ json, task, look }: Asked): Promise<Change> {
   const host = only((config.HostConfig ?? {}) as Json, HOST, 'a container')
   const why = hostRefusal(host)
   if (why) throw new Refused(why)
+  if (!saysNothing(host.Annotations)) throw new Refused('a container with annotations, which Vecdo does not know')
   // Only `null` asks for what Docker protects by itself.
   if (host.MaskedPaths || host.ReadonlyPaths) throw new Refused(SYSTEM_FOLDERS)
   /** The whole id of another container, only of one that the task made. */
   const ours = async (id: string, what: string) => {
     const info = await look.container(id)
-    if (info?.Id && (await isOurs(info, task, look))) return info.Id
+    if (info?.Id && isOurs(info, task)) return info.Id
     throw new Refused(`a container with ${what} of the container ${id}, which this task did not make`)
   }
   for (const [name, { own, what }] of Object.entries(SHARED)) {
@@ -644,11 +625,11 @@ async function createContainer({ json, task, look }: Asked): Promise<Change> {
     json: {
       ...config,
       Labels: labelled(config.Labels, task),
-      HostConfig: { ...host, VolumesFrom: volumesFrom, Binds: null, Mounts: mounts },
+      HostConfig: { ...host, Annotations: ownLabels(task), VolumesFrom: volumesFrom, Binds: null, Mounts: mounts },
       ...(config.NetworkingConfig ? { NetworkingConfig: networking } : {}),
     },
-    // An older one leaves the Subpath out, and mounts the whole folder.
-    ...(mounts.some((mount) => mount.VolumeOptions?.Subpath) ? { needs: '1.45' } : {}),
+    // An older one leaves out which part of a folder is meant, and would mount all of it, and who made the container.
+    needs: '1.45',
   }
 }
 
@@ -792,7 +773,7 @@ async function joinNetwork({ names: [network = ''], json, task, look }: Asked): 
   const given = only(json, names('Container EndpointConfig Force'), 'a network')
   const id = text(given.Container)
   const info = await look.container(id)
-  if (info && !isOfTask(await makerOf(info, look), task)) {
+  if (info && !isOfTask(makerOf(info), task)) {
     throw new Refused(`changing the networks of the container ${id}, which this task did not make`)
   }
   await mayJoin(network, look)
@@ -1000,6 +981,15 @@ async function folderMount(
 /** Whether a path in a folder of the task is in a git folder, in any capitals, which a disk of macOS does not tell apart. */
 const isGit = (inside: string) => inside.split('/').some((part) => part.toLowerCase() === '.git')
 
+/** Whether something is at a path itself, also a link to nowhere. Not below a file, or where nobody may look. */
+function isThere(path: string): boolean {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) !== undefined
+  } catch {
+    return false
+  }
+}
+
 /** Where a path is in the folders of the task, as the disk finds it and spells it, and whether it is there. */
 function placeIn(path: string, task: DockerTask): { folder: string; inside: string; there: boolean } {
   const outside = () => new Refused(`a container that would see ${path || 'a folder'}, a folder outside this task`)
@@ -1007,7 +997,7 @@ function placeIn(path: string, task: DockerTask): { folder: string; inside: stri
   const whole = resolve(path)
   let existing = whole
   // Itself, not what it leads to: a link to nowhere yet may lead out of the task later.
-  while (!lstatSync(existing, { throwIfNoEntry: false }) && dirname(existing) !== existing) existing = dirname(existing)
+  while (!isThere(existing) && dirname(existing) !== existing) existing = dirname(existing)
   let real: string
   try {
     real = join(realpathSync.native(existing), relative(existing, whole))

@@ -233,7 +233,7 @@ function read(file: string): string {
 
 /**
  * Runs a command of the CI of a project in a Linux container that the engine starts itself, outside the data guard,
- * which closes Docker for everything else: the files of exactly the commit `sha` go into the container as a copy, and
+ * which gives Docker to nothing else but through the filter of a task (docker-filter.ts): the files of exactly the commit `sha` go into the container as a copy, and
  * no folder of this computer is mounted in it, so nothing in it can change a file here. A stop or the time limit removes
  * the container. Needs Docker, and an image with a shell, like node:26.
  */

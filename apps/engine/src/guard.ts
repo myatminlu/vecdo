@@ -231,9 +231,13 @@ function aboveClosed(places: string[], open: string[], home: string): string {
 /**
  * The same outside the home folder: the jobs of cron and at, and the settings of Homebrew's programs, which are the
  * user's and so open to new files: the system settings and attributes of its git, with which the git of the engine and
- * of the user would run a filter of an agent (C6, the review of 2026-12-11), and those of its npm and shells.
+ * of the user would run a filter of an agent (C6, the review of 2026-12-11), and those of its npm and shells. And where
+ * docker finds its plugins, which it runs by their names, like `docker compose`.
  */
-const SYSTEM_AUTORUN = ['/private/var/at', '/opt/homebrew/etc', '/usr/local/etc']
+const SYSTEM_AUTORUN = [
+  ...['/private/var/at', '/opt/homebrew/etc', '/usr/local/etc'],
+  ...['/opt/homebrew/lib/docker', '/usr/local/lib/docker'],
+]
 
 /**
  * Where container engines listen, in the home folder: Docker Desktop with its contexts and raw sockets, OrbStack, colima
@@ -1370,6 +1374,8 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     ...SYSTEM_AUTORUN,
     ...opened.flatMap(worktreeFiles),
     ...gits.flatMap(settingsOf),
+    // The settings of the container engines as well, with their contexts and the plugins that docker runs.
+    ...engines.sockets,
     ...CLOSED,
     ...more,
   ]
