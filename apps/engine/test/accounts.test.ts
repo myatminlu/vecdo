@@ -192,7 +192,7 @@ test('the login, model and effort of the last message are kept for each agent, a
   expect(lastUsed).toEqual({ echo: { accountId: login, model: 'echo', effort: 'low', at: expect.any(Number) } })
 })
 
-test('a paused account finishes its work and starts nothing new until it is resumed', async () => {
+test('a paused account finishes its work, and only the user starts something on it, by hand', async () => {
   const { client, changes } = await setup({ delayMs: 60_000 })
   const id = await addAccount(client, 'echo', 'Parrot')
   const { chat } = await newChat(client)
@@ -205,16 +205,19 @@ test('a paused account finishes its work and starts nothing new until it is resu
   await say(chat.id, 'One more thing')
   expect((await client.request('chat.list', {}))[0]?.status).toBe('running')
   const { chat: other } = await newChat(client)
-  const refused = { code: 'busy', message: '"Parrot" is paused. Resume it in Accounts, or choose another one.' }
-  await expect(say(other.id, 'New work')).rejects.toMatchObject(refused)
+  await say(other.id, 'New work')
   // Its limits are still asked, so that the user sees when it is whole again.
   await client.request('account.check', { id })
-  // A pause that is still to come changes nothing yet.
-  await client.request('account.pause', { id, pause: { from: Date.now() + 60_000, until: null } })
-  await say(other.id, 'New work')
+  expect((await client.request('account.list', {}))[0]?.pause).toMatchObject({ stop: false })
   const { pause } = await client.request('account.pause', { id, pause: null })
   expect(pause).toBeNull()
   const now = Date.now()
   const backwards = { id, pause: { from: now + 60_000, until: now + 30_000 } }
   await expect(client.request('account.pause', backwards)).rejects.toMatchObject({ code: 'invalid' })
+  // A time that has passed is said to be one, and not taken as now.
+  const passed = { id, pause: { from: now - 60 * 60_000, until: null } }
+  await expect(client.request('account.pause', passed)).rejects.toMatchObject({
+    code: 'invalid',
+    message: 'That time has passed already. Pause it now, or at a time still to come.',
+  })
 })

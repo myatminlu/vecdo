@@ -11,6 +11,8 @@ export const PROTOCOL_VERSION = 1
 
 // Clients create the ids, so a request that is repeated after a lost connection is not done twice.
 const Id = z.uuid()
+const DAY_MS = 24 * 60 * 60_000
+const WEEK_MS = 7 * DAY_MS
 const Name = z.string().trim().min(1).max(200)
 const Secret = z.string().trim().min(1).max(500)
 const Budget = z.number().positive().max(100_000)
@@ -245,13 +247,16 @@ export const AgentEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('usage'), tokens: Tokens, usd: z.number().min(0).nullable() }),
   // Something the user should know, while the work goes on. What only they can decide or do is shown open, in the
   // colour of what waits for them: `left`, what the Decider leaves to them, with everything they need to decide, or
-  // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words.
+  // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words. `stays`:
+  // why the task did not go on with another login when its account was paused, or that the user paused it themselves
+  // before it did. It is said once, and the task then waits for the user.
   z.object({
     type: z.literal('notice'),
     text: z.string(),
     // A `left` or `needsYou` that a client cannot read leaves the notice as words, which it always is too.
     left: LeftToYou.optional().catch(undefined),
     needsYou: z.literal(true).optional().catch(undefined),
+    stays: z.literal(true).optional().catch(undefined),
   }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),
@@ -450,6 +455,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byVecdo: z.boolean().optional(),
     /** Written by Vecdo when the user resumed the task that they had paused: it goes on where it stopped. */
     resumed: z.boolean().optional(),
+    /** The account that worked on the task before and that the user paused, so that this one goes on in its place. */
+    movedFrom: Id.optional(),
     /**
      * Vecdo woke the chat, because tasks that it started have news: the turn is `byVecdo`, its `text` is what the engine
      * wrote for the agent from its database, and this is the same for clients, which show it as a line of Vecdo.
@@ -527,8 +534,9 @@ export const TurnEvent = z.discriminatedUnion('type', [
   // "engine" means the engine was shut down or crashed while the turn was running.
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
   // The task was paused (`pause.start`): its agent ended the step that ran, and stopped. Nothing wakes it until it is
-  // resumed. `by`: the user, or an account that was paused at its time. `kept`: how many questions and permissions
-  // waited, which are kept and come back when it goes on. `cut`: the step did not end in time, so it was stopped.
+  // resumed. `by`: the user, or an account that was paused at its time, whose task then goes on with another login when
+  // one can, and else says why not and waits for the user. `kept`: how many questions and permissions waited, which are
+  // kept and come back when it goes on. `cut`: the step did not end in time, so it was stopped.
   z.object({
     type: z.literal('turn.paused'),
     by: z.enum(['user', 'account']),
@@ -923,10 +931,25 @@ export const AccountInfo = z.object({
 export type AccountInfo = z.infer<typeof AccountInfo>
 
 /**
- * When the user pauses an account: from `from`, which may be later, like when its week starts again, until `until`, or
- * until they resume it. Nothing new starts on a paused account, and no task moves to it. What works then finishes.
+ * When the user pauses an account: from `from`, which may be later, like shortly before its week starts again, until
+ * `until`, or until they resume it. As the owner decided on 2026-12-19, Vecdo never chooses a paused account by itself:
+ * no automatic switch, follow-up, automation, wake-up or agent starts on it. The user still can, by hand.
  */
-export const Pause = z.object({ from: z.int(), until: z.int().nullable() })
+export const Pause = z.object({
+  from: z.int(),
+  until: z.int().nullable(),
+  /**
+   * Chosen as this long before its week starts again, in ms: `from` then follows the time of the reset, see
+   * `followReset`. `null` or missing: `from` is a time that the user chose, and stays.
+   */
+  beforeReset: z.int().min(0).max(WEEK_MS).nullable().optional(),
+  /**
+   * The agents that work on it when `from` comes are stopped then, each at a safe point, and their tasks go on with
+   * another login. `false` again once that was done, so that it happens once. Missing in a request: stopped for a pause
+   * that is still to come, and not for one from now on, whose agents finish.
+   */
+  stop: z.boolean().optional(),
+})
 export type Pause = z.infer<typeof Pause>
 
 export const Account = z.object({
@@ -1101,18 +1124,48 @@ export function leftNow(
   return { left: percentLeft(info.limits, model, sure ? now : (at ?? now)), sure, at }
 }
 
-/** Whether the user has paused an account now: nothing new starts on it, and nothing moves to it. */
+/** Whether the user has paused an account now: Vecdo does not choose it by itself, and only the user can, by hand. */
 export const isPaused = ({ pause }: Pick<Account, 'pause'>, now = Date.now()): boolean =>
   !!pause && pause.from <= now && (pause.until === null || pause.until > now)
+
+/**
+ * Whether a turn began while its account was paused already: only the user can start one then, so they chose that
+ * account for this work although it is paused.
+ */
+export const chosenWhilePaused = (account: Pick<Account, 'pause'>, turn: Pick<Turn, 'createdAt'>): boolean =>
+  isPaused(account) && !!account.pause && turn.createdAt >= account.pause.from
 
 /** When a pause of the user starts that is still to come, else `null`. */
 export const pausesAt = ({ pause }: Pick<Account, 'pause'>, now = Date.now()): number | null =>
   pause && pause.from > now ? pause.from : null
 
-/** When the week of a login starts again, from which "Pause after this week" pauses it. `null` while it is not known. */
-export function weekResetsAt({ info }: Account, now = Date.now()): number | null {
+/** When the week of a login starts again. `null` while it is not known. */
+export function weekResetsAt({ info }: Pick<Account, 'info'>, now = Date.now()): number | null {
   const week = info?.limits.find(({ period, model }) => period === 'week' && model === null)
   return week?.resetsAt && week.resetsAt > now ? week.resetsAt : null
+}
+
+/** How long before its week starts again an account is paused, so that nothing of the next week is used. */
+export const BEFORE_RESET_MS = 15 * 60_000
+
+/** The pause of an account shortly before its week starts again. `null` while that is not known, or too close. */
+export function pauseBeforeReset(account: Pick<Account, 'info'>, now = Date.now()): Pause | null {
+  const resets = weekResetsAt(account, now)
+  const from = resets === null ? 0 : resets - BEFORE_RESET_MS
+  return from > now ? { from, until: null, beforeReset: BEFORE_RESET_MS, stop: true } : null
+}
+
+/**
+ * A pause that was chosen as a time before the reset of the week, after the CLI said when that is (`resets`): it moves
+ * with the reset, also to now when the reset is closer than that. Not once it has begun, and not when the reset is a day
+ * or more later: then the week began anew early, and a pause that moved along would let all of the new week be used. It
+ * stays at the time that the user saw.
+ */
+export function followReset(pause: Pause, resets: number | null, now = Date.now()): Pause {
+  const before = pause.beforeReset ?? null
+  if (before === null || resets === null || pause.from <= now) return pause
+  const from = Math.max(now, resets - before)
+  return from === pause.from || from - pause.from >= DAY_MS ? pause : { ...pause, from }
 }
 
 /**
@@ -1165,20 +1218,25 @@ export function loginsByLeft(accounts: Account[], family: Family, model: string 
 }
 
 /**
- * The account that goes on with a model when `from` reaches its limit, by the one rule of Vecdo: the login of the same
- * family with the most left, that has something left and was not tried yet. Never another family, never an API key.
- * Whether it goes on by itself is up to `Settings.autoSwitch`; without it the task stops and asks.
+ * The accounts that can go on with a model in the place of `from`, by the one rule of Vecdo: the logins of the same
+ * family that have something left and were not tried yet, the one with the most left first. Never another family, never
+ * an API key, and never one that the user paused.
  */
-export function nextAccount(accounts: Account[], from: Account, model: string, tried = new Set([from.id])) {
+export function nextAccounts(accounts: Account[], from: Account, model: string, tried = new Set([from.id])): Account[] {
   // A model that the first account does not list either is one the CLI knows under another name.
   const listed = from.info?.models.some((m) => m.id === model) ?? false
-  return (
-    loginsByLeft(accounts, from.family, model)
-      .filter((a) => !tried.has(a.id))
-      .filter((a) => !listed || a.info?.models.some((m) => m.id === model))
-      .find((a) => percentLeft(a.info?.limits ?? [], model) > 0) ?? null
-  )
+  return loginsByLeft(accounts, from.family, model)
+    .filter((a) => !tried.has(a.id))
+    .filter((a) => !listed || a.info?.models.some((m) => m.id === model))
+    .filter((a) => percentLeft(a.info?.limits ?? [], model) > 0)
 }
+
+/**
+ * The account that goes on with a model when `from` reaches its limit: the first of `nextAccounts`. Whether it goes on by
+ * itself is up to `Settings.autoSwitch`; without it the task stops and asks.
+ */
+export const nextAccount = (accounts: Account[], from: Account, model: string, tried = new Set([from.id])) =>
+  nextAccounts(accounts, from, model, tried)[0] ?? null
 
 /** How a model is named in `Settings.modelOrder`, like "claude:opus". */
 export const modelKey = (family: Family, model: string) => `${family}:${model}`
@@ -2720,7 +2778,11 @@ export const PauseLook = z.object({
 })
 export type PauseLook = z.infer<typeof PauseLook>
 
-/** What `pause.resume` did, or what it has to know first. */
+/**
+ * What `pause.resume` did, or what it has to know first. With `chatIds`, the user goes on with those tasks by hand, on the
+ * account that each has, also when it is paused. "Resume all" chooses for nobody: a task whose account was paused since
+ * goes on with another login, as at that pause, and when none can, it stays paused and is in `failed`.
+ */
 export const Resumed = z.object({
   pause: PauseState,
   /** The chats that go on now. */
@@ -2842,7 +2904,10 @@ export const methods = {
   'account.remove': { params: z.object({ id: Id }), result: z.object({}) },
   /** Asks the CLI for the plan, the models and the limits. Takes a moment, but uses nothing of the plan. */
   'account.check': { params: z.object({ id: Id }), result: Account },
-  /** Pauses an account, now or from a time to come, or resumes it with `null`. What works on it finishes. */
+  /**
+   * Pauses an account, now or from a time to come, or resumes it with `null`. What works on it finishes, unless the pause
+   * says to stop it (`Pause.stop`). A time that has passed is refused.
+   */
   'account.pause': { params: z.object({ id: Id, pause: Pause.nullable() }), result: Account },
   /** Opens the sign-in page of the CLI in the browser and answers when the user is done. */
   'account.login': { params: z.object({ id: Id }), result: Account },

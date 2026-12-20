@@ -180,7 +180,7 @@ test('a paused account gives way to nobody of another agent, and a chat waits fo
   expect(await say(tool('follow_up', { when: '2020-01-01', title: 'Old', task: 'x' }))).toContain('has passed already')
   expect(await say(tool('follow_up', { when: 'soon', title: 'Old', task: 'x' }))).toContain('Give the time like')
   await addAccount(client, 'claude', 'Other')
-  await client.request('account.pause', { id: accountId, pause: { from: 0, until: null } })
+  await client.request('account.pause', { id: accountId, pause: { from: Date.now(), until: null } })
   clock.now += 7 * DAY
   await vi.waitFor(
     async () =>

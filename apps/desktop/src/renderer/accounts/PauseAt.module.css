@@ -1,0 +1,137 @@
+/* "Pause Saya", over the dimmed window: when, whether its agents stop, and what the button does. */
+.dialog.dialog {
+  gap: 16px;
+  width: 460px;
+  padding: 20px;
+}
+
+.title {
+  overflow-wrap: anywhere;
+}
+
+/* One frame around the three times, and one around "Stop its agents". */
+.box {
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.option + .option {
+  border-top: 1px solid var(--line-soft);
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+}
+
+.choice:hover:not([data-disabled]) {
+  background: color-mix(in srgb, var(--bg-control) 45%, transparent);
+}
+
+.choice > input {
+  flex: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid var(--line-focus);
+  border-radius: 50%;
+}
+
+.choice > input:checked {
+  border: 5px solid var(--action-fill);
+}
+
+.choice > input:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.words {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.what {
+  composes: uiMedium main from "../type.module.css";
+}
+
+.choice[data-disabled] .what,
+.choice[data-disabled] > input {
+  opacity: 0.45;
+}
+
+.detail {
+  composes: meta quiet from "../type.module.css";
+}
+
+.at {
+  composes: ui soft from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+/* Below "At a date and time", where its words begin. */
+.more {
+  padding: 0 14px 12px 42px;
+}
+
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.field {
+  composes: ui main from "../type.module.css";
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-control);
+  color-scheme: inherit;
+}
+
+.field:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}
+
+.passed,
+.problem {
+  composes: meta from "../type.module.css";
+  color: var(--status-danger);
+  overflow-wrap: anywhere;
+}
+
+.passed {
+  margin: 6px 0 0;
+}
+
+.problem {
+  margin: 0;
+}
+
+.stop {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 11px 14px;
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.means {
+  composes: meta quiet from "../type.module.css";
+  flex: 1;
+  margin: 0;
+}

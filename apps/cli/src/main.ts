@@ -19,10 +19,10 @@ import {
   newTaskModel,
   PERMISSION,
   type Workspace,
-  weekResetsAt,
 } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
 import { editText } from './edit.ts'
+import { describePausing, pauseFrom } from './pause-time.ts'
 import {
   bold,
   describeAgents,
@@ -78,8 +78,12 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo accounts key <account>            replace the key
   vecdo accounts login <account>          sign in again
   vecdo accounts rename <account> "New"   give it another name
-  vecdo accounts pause <account> [week|date]  use it no more: now, when its week starts again, or from 2026-12-23
-  vecdo accounts resume <account>         use a paused account again
+  vecdo accounts pause <account>          Vecdo does not choose it by itself any more. You can still choose it yourself.
+                                          What works on it finishes, with --stop it stops and goes on elsewhere
+  vecdo accounts pause <account> week     15 minutes before its week starts again, or at a time: "2026-12-23 08:45".
+                                          What works on it then stops, and goes on with another account when
+                                          auto-switch is on, else it waits for: vecdo resume
+  vecdo accounts resume <account>         Vecdo may choose it again. Also takes a pause back that is still to come
   vecdo accounts separate <account>       give the first login of your CLI a folder of its own (sign in once more)
   vecdo accounts remove <account>         remove it from Vecdo. Old chats keep its name, its login folder stays
   vecdo auto-switch on                    at a limit, go on with the account that has the most left
@@ -238,6 +242,7 @@ const OPTIONS = {
   copy: { type: 'boolean' },
   container: { type: 'string', multiple: true },
   image: { type: 'string' },
+  stop: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } as const
 
@@ -299,19 +304,13 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     }
     if (action === 'pause') {
       const account = await pick()
-      const week = weekResetsAt(await client.request('account.check', { id: account.id }).catch(() => account))
-      const when = rest[1] ?? 'now'
-      const from = when === 'now' ? Date.now() : when === 'week' ? week : new Date(`${when}T00:00`).getTime()
-      if (from === null)
-        throw new Error(`${account.label} has not said when its week starts again. Say a date instead.`)
-      if (Number.isNaN(from))
-        throw new Error('Say when: now, week (when its week starts again) or a date like 2026-12-23')
-      await client.request('account.pause', { id: account.id, pause: { from, until: null } })
-      return console.log(
-        from > Date.now()
-          ? `${account.label} pauses on ${new Date(from).toLocaleString('en-GB')}. Until then it is used as before.`
-          : `${account.label} is paused. What works on it finishes, and nothing new starts on it.`,
-      )
+      const words = rest.slice(1)
+      // Its CLI says when its week starts again.
+      const asked = words[0] === 'week' ? client.request('account.check', { id: account.id }) : null
+      const pause = pauseFrom((await asked?.catch(() => null)) ?? account, words, options.stop ?? false)
+      const { autoSwitch } = await client.request('settings.get', {})
+      await client.request('account.pause', { id: account.id, pause })
+      return console.log(describePausing(account.label, pause, autoSwitch))
     }
     if (action === 'resume') {
       const { id, label } = await pick()

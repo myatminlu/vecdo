@@ -1,22 +1,17 @@
-import {
-  type Account,
-  AGENT_NAMES,
-  FAMILY_NAMES,
-  isPaused,
-  loginChanged,
-  pausesAt,
-  weekResetsAt,
-} from '@vecdo/protocol'
+import { type Account, AGENT_NAMES, FAMILY_NAMES, isPaused, loginChanged, type Pause, pausesAt } from '@vecdo/protocol'
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import headingAntigravity from '../assets/heading-antigravity.svg'
 import headingClaude from '../assets/heading-claude.svg'
 import headingCodex from '../assets/heading-codex.svg'
+import iconClock from '../assets/icon-clock-12.svg'
+import iconClose from '../assets/icon-close-12.svg'
 import iconKey from '../assets/icon-key-18.svg'
 import iconMore from '../assets/icon-more.svg'
+import iconPause from '../assets/icon-pause-12.svg'
 import iconReload from '../assets/icon-reload.svg'
 import iconSwitch from '../assets/icon-switch.svg'
-import { clock } from '../composer/limits.ts'
+import { moment } from '../composer/limits.ts'
 import { bridge } from '../engine.ts'
 import { Button, Icon, logoColour, Tile, Toggle } from '../parts/parts.tsx'
 import { usePlacement } from '../parts/placement.ts'
@@ -29,16 +24,20 @@ import { AddAccount } from './AddAccount.tsx'
 import { CliProgramAction, CliUpdateNote } from './CliProgramAction.tsx'
 import { updateNote, useCliPrograms } from './cli-programs.ts'
 import { KeepAccounts } from './KeepAccounts.tsx'
+import { PauseAt } from './PauseAt.tsx'
 import {
   BARS,
   checkedText,
-  dayStart,
   type Group,
+  goOnWithout,
   groupsOf,
   isShared,
   lineOf,
+  nextChange,
+  pauseTitle,
   planAndEmail,
   sharedLogins,
+  workingOn,
 } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -66,7 +65,8 @@ export function AccountsPage({
   const [problem, setProblem] = useState<string | null>(null)
   const [keeping, setKeeping] = useState(false)
   const [checking, setChecking] = useState(false)
-  const now = useNow(30_000)
+  // Also right when the next pause begins or ends, so that its row never says "Pauses" of a time that has come.
+  const now = useNow(30_000, nextChange(data.accounts))
   const groups = groupsOf(data.accounts)
   const programs = useCliPrograms(client, data.settings?.cliPaths)
   const fail = (error: unknown) => setProblem(messageOf(error))
@@ -121,7 +121,15 @@ export function AccountsPage({
         {problem && <p className={styles.problem}>{problem}</p>}
         {groups.length === 0 && <p className={styles.empty}>No accounts yet. Add one to start a task.</p>}
         {groups.map((group, index) => (
-          <GroupRows key={group.key} group={group} first={index === 0} state={state} data={data} onProblem={fail} />
+          <GroupRows
+            key={group.key}
+            group={group}
+            first={index === 0}
+            state={state}
+            data={data}
+            now={now}
+            onProblem={fail}
+          />
         ))}
         <SettingsHeading title="Agents on this computer" />
         {programs.problem && programs.agents !== null && <p className={styles.problem}>{programs.problem}</p>}
@@ -188,12 +196,14 @@ function GroupRows({
   first,
   state,
   data,
+  now,
   onProblem,
 }: {
   group: Group
   first: boolean
   state: EngineState
   data: EngineData
+  now: number
   onProblem: (error: unknown) => void
 }) {
   return (
@@ -202,8 +212,14 @@ function GroupRows({
         <div className={styles.columns}>
           <Heading group={group} />
           <span className={styles.nowColumn}>Left now</span>
-          <span className={styles.weekColumn}>Left this week</span>
-          <span className={styles.workingColumn}>Working on</span>
+          <span className={styles.weekColumn}>
+            <span className={styles.wide}>Left this week</span>
+            <span className={styles.narrow}>Week</span>
+          </span>
+          <span className={styles.workingColumn}>
+            <span className={styles.wide}>Working on</span>
+            <span className={styles.narrow}>Tasks</span>
+          </span>
           <span className={styles.moreColumn} />
         </div>
       ) : (
@@ -213,7 +229,7 @@ function GroupRows({
       )}
       <div className={styles.list}>
         {group.accounts.map((account) => (
-          <AccountLine key={account.id} account={account} state={state} data={data} onProblem={onProblem} />
+          <AccountLine key={account.id} account={account} state={state} data={data} now={now} onProblem={onProblem} />
         ))}
       </div>
     </>
@@ -225,17 +241,20 @@ function AccountLine({
   account,
   state,
   data,
+  now,
   onProblem,
 }: {
   account: Account
   state: EngineState
   data: EngineData
+  /** The time now, so that a pause whose time comes shows without another change. */
+  now: number
   onProblem: (error: unknown) => void
 }) {
   const { client } = state
-  const line = lineOf(account, data.chats)
+  const line = lineOf(account, data.chats, now)
   const [menu, setMenu] = useState(false)
-  const [picksDay, setPicksDay] = useState(false)
+  const [pausing, setPausing] = useState(false)
   const moreButton = useRef<HTMLButtonElement>(null)
   const [renaming, setRenaming] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
@@ -252,17 +271,28 @@ function AccountLine({
     }
   }
 
-  const pause = (from: number | null) =>
-    void run(from === null ? 'Resuming…' : 'Pausing…', () =>
-      client.request('account.pause', { id: account.id, pause: from === null ? null : { from, until: null } }),
+  const pause = (pause: Pause | null) =>
+    void run(pause === null ? 'Resuming…' : 'Pausing…', () =>
+      client.request('account.pause', { id: account.id, pause }),
     )
-  const week = weekResetsAt(account)
+  const planned = pausesAt(account, now)
+  const pauses = line.pause && (line.pause.now ? 'paused' : 'soon')
+  const moves = goOnWithout(account, data.accounts, data.chats, data.settings?.autoSwitch ?? false)
+  // What was clicked goes with the pause: the focus stays in the row.
+  const resume = () => {
+    pause(null)
+    moreButton.current?.focus()
+  }
   const changed = loginChanged(account)
   return (
     <div className={styles.entry}>
-      <div className={styles.line} data-paused={line.paused !== undefined || undefined}>
+      <div className={styles.line} data-paused={line.pause?.now || undefined}>
         <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} size="medium" />
-        <div className={styles.names}>
+        <div
+          className={styles.names}
+          data-pause={(!busy && !renaming && pauses) || undefined}
+          data-renaming={renaming || undefined}
+        >
           {renaming ? (
             <RenameField
               value={account.label}
@@ -275,22 +305,38 @@ function AccountLine({
               }}
             />
           ) : (
-            <p className={styles.name}>{account.label}</p>
+            <p className={styles.name} title={account.label}>
+              {account.label}
+            </p>
+          )}
+          {line.pause && !renaming && (
+            <span className={styles.state}>
+              <span className={styles.pill} data-pause={pauses} title={pauseTitle(account, moves, now)}>
+                <Icon src={line.pause.now ? iconPause : iconClock} size={12} colour="currentColor" />
+                {line.pause.words}
+                {!line.pause.now && (
+                  <button
+                    type="button"
+                    className={styles.takeBack}
+                    aria-label="Do not pause it"
+                    title="Do not pause it"
+                    onClick={resume}
+                  >
+                    <Icon src={iconClose} size={10} colour="currentColor" />
+                  </button>
+                )}
+              </span>
+              {line.pause.now && (
+                <button type="button" className={styles.resume} title="Vecdo may choose it again" onClick={resume}>
+                  Resume
+                </button>
+              )}
+            </span>
           )}
           <p className={line.signedIn ? styles.plan : styles.planOut}>{busy ?? planAndEmail(line)}</p>
         </div>
         <div className={styles.now}>
-          {line.paused !== undefined ? (
-            <>
-              <span className={styles.paused} title="Nothing new starts on it, and no task moves to it">
-                Paused
-              </span>
-              <Button look="secondary" onClick={() => pause(null)}>
-                Resume
-              </Button>
-              <span className={styles.resets}>{line.paused}</span>
-            </>
-          ) : line.signedIn ? (
+          {line.signedIn ? (
             <>
               <span className={styles.level} aria-hidden>
                 {Array.from({ length: BARS }, (_, index) => (
@@ -355,33 +401,6 @@ function AccountLine({
                       },
                     ]
                   : []),
-                ...(isPaused(account) || pausesAt(account) !== null
-                  ? [{ label: isPaused(account) ? 'Resume' : 'Do not pause it', run: () => pause(null) }]
-                  : []),
-                ...(isPaused(account)
-                  ? []
-                  : [
-                      {
-                        label: 'Pause now',
-                        title: 'What works on it finishes. Nothing new starts on it, and no task moves to it.',
-                        run: () => pause(Date.now()),
-                      },
-                      ...(account.kind === 'login'
-                        ? [
-                            {
-                              label: 'Pause after this week',
-                              note: week === null ? undefined : clock(week),
-                              title:
-                                week === null
-                                  ? 'Its CLI has not said when its week starts again'
-                                  : 'Use what is left of this week, then pause it when its limit resets',
-                              disabled: week === null,
-                              run: () => week !== null && pause(week),
-                            },
-                          ]
-                        : []),
-                      { label: 'Pause on a date…', run: () => setPicksDay(true) },
-                    ]),
                 // The first login of the computer shares the folder of the user's own CLI.
                 ...(account.kind === 'login' && account.home === null && account.family !== 'antigravity'
                   ? [
@@ -396,9 +415,23 @@ function AccountLine({
                       },
                     ]
                   : []),
+                ...(isPaused(account, now)
+                  ? [{ label: 'Resume', apart: true, run: resume }]
+                  : planned === null
+                    ? [{ label: 'Pause…', apart: true, run: () => setPausing(true) }]
+                    : [
+                        {
+                          label: 'Change the pause…',
+                          note: moment(planned, now),
+                          apart: true,
+                          run: () => setPausing(true),
+                        },
+                        { label: 'Do not pause it', run: resume },
+                      ]),
                 {
                   label: line.working === 'None' ? 'Remove' : 'Remove (it works on a task)',
                   danger: true,
+                  apart: true,
                   disabled: line.working !== 'None',
                   run: () => void run('Removing…', () => client.request('account.remove', { id: account.id })),
                 },
@@ -407,13 +440,16 @@ function AccountLine({
           )}
         </span>
       </div>
-      {picksDay && (
-        <PauseDay
-          label={account.label}
-          onClose={() => setPicksDay(false)}
-          onPick={(from) => {
-            setPicksDay(false)
-            pause(from)
+      {pausing && (
+        <PauseAt
+          client={client}
+          account={account}
+          working={workingOn(account, data.chats)}
+          moves={moves}
+          now={now}
+          onClose={() => {
+            setPausing(false)
+            moreButton.current?.focus()
           }}
         />
       )}
@@ -474,47 +510,33 @@ function AccountLine({
   )
 }
 
-/** From which day an account is paused. */
-function PauseDay({ label, onPick, onClose }: { label: string; onPick: (from: number) => void; onClose: () => void }) {
-  const [day, setDay] = useState('')
-  const from = dayStart(day)
-  return (
-    <form
-      className={styles.shared}
-      onSubmit={(event) => {
-        event.preventDefault()
-        if (from !== null) onPick(from)
-      }}
-      onKeyDown={(event) => event.key === 'Escape' && onClose()}
-    >
-      <p className={styles.sharedText}>{`Use ${label} until a day, and pause it from then on.`}</p>
-      <input
-        type="date"
-        className={styles.day}
-        aria-label="The day from which it is paused"
-        value={day}
-        // biome-ignore lint/a11y/noAutofocus: it opens because the user wants to pick a day
-        autoFocus
-        onChange={(event) => setDay(event.target.value)}
-      />
-      <Button look="secondary" onClick={onClose}>
-        Cancel
-      </Button>
-      <Button type="submit" disabled={from === null}>
-        Pause from then
-      </Button>
-    </form>
-  )
-}
-
-/** The time now, again and again, for words like "Checked 3m ago". */
-function useNow(every: number): number {
+/** The time now, again and again, for words like "Checked 3m ago", and at the time `next`. */
+function useNow(every: number, next: number | null): number {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), every)
-    return () => clearInterval(timer)
-  }, [every])
+    const wait = () => {
+      const left = next === null ? every : next - Date.now()
+      return left > 0 ? Math.min(every, left + 50) : every // a timer can come a moment early
+    }
+    const tick = () => {
+      setNow(Date.now())
+      timer = setTimeout(tick, wait())
+    }
+    let timer = setTimeout(tick, wait())
+    return () => clearTimeout(timer)
+  }, [every, next])
   return now
+}
+
+interface MenuItem {
+  label: string
+  note?: string
+  run: () => void
+  danger?: boolean
+  disabled?: boolean
+  title?: string
+  /** A thin line above it: it begins another kind of things, like those about pausing. */
+  apart?: boolean
 }
 
 /** The small menu of "…". Removing is asked again in the menu, because the key of an API key leaves the keychain. */
@@ -525,7 +547,7 @@ function LineMenu({
 }: {
   /** The "…" that opened it, which it opens next to, like every menu. */
   anchor: RefObject<HTMLElement | null>
-  items: { label: string; note?: string; run: () => void; danger?: boolean; disabled?: boolean; title?: string }[]
+  items: MenuItem[]
   onClose: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
@@ -549,6 +571,7 @@ function LineMenu({
       {items.map((item) => (
         <button
           key={item.label}
+          data-apart={item.apart}
           type="button"
           role="menuitem"
           className={item.danger ? styles.dangerItem : styles.item}

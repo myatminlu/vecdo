@@ -2,7 +2,6 @@ import {
   type Account,
   type Effort,
   type Family,
-  isPaused,
   LOW_LEFT,
   leftNow,
   loginChanged,
@@ -51,7 +50,7 @@ export const pickedOf = ({ account, model, effort }: Choice): Picked => ({ accou
 /** The choice again, while its account is still there. */
 export function resolvePicked(picked: Picked | null, accounts: Account[]): Choice | null {
   const account = picked && accounts.find((a) => a.id === picked.accountId)
-  if (!picked || !account || account.removedAt !== null || loginChanged(account) || isPaused(account)) return null
+  if (!picked || !account || account.removedAt !== null || loginChanged(account)) return null
   if (account.kind === 'key' && !account.info) return { account, model: picked.model, effort: picked.effort }
   if (account.kind === 'login' && !account.info?.signedIn) return null
   const listed = account.info?.models.find((m) => m.id === picked.model)
@@ -65,12 +64,9 @@ export function activeChoice(picked: Picked | null, accounts: Account[], fallbac
   return picked ? resolvePicked(picked, accounts) : fallback()
 }
 
-/** Whether an account is active and allowed to run turns. */
+/** Whether the user can choose an account. Also one that they paused, which only Vecdo never chooses by itself. */
 const usableAccount = (account: Account) =>
-  account.removedAt === null &&
-  !loginChanged(account) &&
-  !isPaused(account) &&
-  (account.kind === 'key' || account.info?.signedIn === true)
+  account.removedAt === null && !loginChanged(account) && (account.kind === 'key' || account.info?.signedIn === true)
 
 /** Whether at least one account currently offers a model that can be chosen in the picker. */
 export function hasSelectableChoice(accounts: Account[]): boolean {
@@ -217,7 +213,6 @@ export function pickModel(
 
 /** What is left of an account, for its row: the percent of a login for the model, or the dollars of a key. */
 export function leftLabel(account: Account, model: string | null): { text: string; low: boolean } {
-  if (isPaused(account)) return { text: 'Paused', low: true }
   if (account.kind === 'key') {
     const left = Math.max(0, (account.budget ?? 0) - account.spent)
     return { text: `$${Math.floor(left)}`, low: left <= ((account.budget ?? 0) * LOW_LEFT) / 100 }
