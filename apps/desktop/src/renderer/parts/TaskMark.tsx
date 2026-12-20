@@ -12,7 +12,7 @@ const NAMES: Partial<Record<ChatStatus, string>> = {
   finished: 'Done',
   stopped: 'Stopped',
   interrupted: 'Stopped',
-  paused: 'Paused by you',
+  paused: 'Paused',
   failed: 'Stopped by a problem',
 }
 

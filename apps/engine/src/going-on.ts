@@ -1,5 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import { type Account, type ChatEvent, CONTINUE, isPaused, type Params, percentLeft, type Turn } from '@vecdo/protocol'
+import {
+  type Account,
+  type ChatEvent,
+  CONTINUE,
+  chosenWhilePaused,
+  isPaused,
+  type Params,
+  percentLeft,
+  type Turn,
+} from '@vecdo/protocol'
 import { systemProgram, windowsPowerShell } from './platform.ts'
 import { type ChildProcess, spawn } from './processes.ts'
 import type { Store } from './store.ts'
@@ -33,7 +42,8 @@ export interface Awake {
 export class GoingOn {
   readonly #store: Store
   readonly #check: (accountId: string) => Promise<Account>
-  readonly #start: (params: Params<'turn.start'>) => void
+  readonly #start: (params: Params<'turn.start'>, byHand: boolean) => void
+  readonly #instead: (turn: Turn) => Promise<string | null>
   readonly #awake: Awake
   readonly #retryMs: number
   /** The plans to go on, by chat. */
@@ -46,14 +56,17 @@ export class GoingOn {
     store: Store
     /** Asks the CLI what is left of an account, which uses nothing of its plan. */
     check: (accountId: string) => Promise<Account>
-    /** Starts a turn in the place of the user. */
-    start: (params: Params<'turn.start'>) => void
+    /** Starts a turn in the place of the user. `byHand`: with an account that the user chose although it is paused. */
+    start: (params: Params<'turn.start'>, byHand: boolean) => void
+    /** Goes on with another login in the place of a paused account, or gives why not (`AccountPauses.instead`). */
+    instead: (turn: Turn) => Promise<string | null>
     awake: Awake
     retryMs?: number | undefined
   }) {
     this.#store = parts.store
     this.#check = parts.check
     this.#start = parts.start
+    this.#instead = parts.instead
     this.#awake = parts.awake
     this.#retryMs = parts.retryMs ?? RETRY_MS
   }
@@ -188,7 +201,7 @@ export class GoingOn {
       this.#waitsForYou(turn, text)
       return
     }
-    this.#goOn(turn)
+    this.#goOn(turn, true)
   }
 
   #byVecdo(turn: Turn): boolean {
@@ -197,13 +210,25 @@ export class GoingOn {
   }
 
   /**
-   * With the login, model and effort of the turn, like the user's "Continue". When that cannot start, like with a login
-   * that is someone else now, the chat says why, so that the user is not left waiting.
+   * With the login, model and effort of the turn, like the user's "Continue", or with another login when the user paused
+   * that one meanwhile. When that cannot start, like with a login that is someone else now, the chat says why, so that
+   * the user is not left waiting. `same`: it only goes on with what was cut off, so also with an account that the user
+   * chose by hand although it is paused.
    */
-  #goOn(turn: Turn): void {
+  #goOn(turn: Turn, same = false): void {
     const { chatId, accountId, model, effort } = turn
+    const account = this.#store.getAccount(accountId)
+    const byHand = same && chosenWhilePaused(account, turn)
+    if (isPaused(account) && !byHand) {
+      this.#finding.add(chatId)
+      void this.#instead(turn)
+        .then((why) => why && !this.#closed && this.#waitsForYou(turn, why))
+        .catch((error) => console.error(`Vecdo could not go on in ${chatId}`, error))
+        .finally(() => this.#finding.delete(chatId))
+      return
+    }
     try {
-      this.#start({ id: randomUUID(), chatId, accountId, model, effort, text: CONTINUE })
+      this.#start({ id: randomUUID(), chatId, accountId, model, effort, text: CONTINUE }, byHand)
     } catch (error) {
       console.error(`Vecdo could not go on in ${chatId}`, error)
       const text = `Vecdo could not go on by itself: ${error instanceof Error ? error.message : String(error)}`
@@ -213,7 +238,9 @@ export class GoingOn {
 
   /** Says once that the task waits for the user, who has to go on with it: the chat shows it open, never folded. */
   #waitsForYou(turn: Turn, text: string): void {
-    if (this.#store.readTurn(turn.id).at(-1)?.type === 'notice') return
+    const last = this.#store.readTurn(turn.id).at(-1)
+    // Not a note that asks nothing of the user, like of what Vecdo put back in git after the turn (turn-git.ts).
+    if (last?.type === 'notice' && last.needsYou) return
     this.#store.append(turn, { type: 'notice', text, needsYou: true })
   }
 }

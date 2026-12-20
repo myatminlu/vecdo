@@ -30,6 +30,7 @@ import {
   Effort,
   FAMILY_NAMES,
   type FileChange,
+  isPaused,
   LOW_LEFT,
   leftNow,
   modelKey,
@@ -51,6 +52,7 @@ import {
   describeSkills,
   describeTakenOut,
   dollars,
+  pauseWords,
 } from '../print.ts'
 import { focusIn, Reading } from '../reading.ts'
 import {
@@ -366,7 +368,10 @@ class App {
   #footer(width: number): string[] {
     const account = this.#account
     const who = account
-      ? [this.#nameOf(account.id), this.#modelName(), this.#effortName(), this.#leftOf(account)].filter(Boolean)
+      ? [
+          ...[this.#nameOf(account.id), this.#modelName(), this.#effortName(), this.#leftOf(account)],
+          isPaused(account) && amber('paused'),
+        ].filter(Boolean)
       : [usualAccounts(this.#accounts).length ? 'looking for the account with the most left' : 'no account chosen']
     const others = this.#waiting.filter((d) => d.chatId !== this.#task?.chat.id).length
     const task = this.#task ? taskName(this.#task.workspace) : 'new task'
@@ -921,15 +926,22 @@ class App {
     return this.#accounts.map((account) => {
       const { id, info } = account
       if (account.kind === 'key') {
-        const description = `${describeKey(account)}, costs money · ${describeBudget(account).text}`
+        const description = [`${describeKey(account)}, costs money`, describeBudget(account).text, pauseWords(account)]
+          .filter(Boolean)
+          .join(' · ')
         return { value: id, label: this.#nameOf(id), description }
       }
       const all = info?.limits ?? []
       const general = all.filter(({ model }) => model === null)
       const limits = (general.length > 0 ? general : all).map(describeLimit)
       const left = limits.map(({ text, resets }) => `${text}${resets && `, ${resets}`}`).join(' · ')
-      const description = !info ? 'did not answer' : info.signedIn ? left || 'no limits reported' : 'not signed in'
-      return { value: id, label: this.#nameOf(id), description }
+      const said = !info ? 'did not answer' : info.signedIn ? left || 'no limits reported' : 'not signed in'
+      // First, because what is left can be cut off: the user can still choose it, which only Vecdo itself never does.
+      return {
+        value: id,
+        label: this.#nameOf(id),
+        description: [pauseWords(account), said].filter(Boolean).join(' · '),
+      }
     })
   }
 
@@ -1041,7 +1053,7 @@ class App {
     const account = this.#account
     if (account) {
       const left = this.#leftOf(account) || 'no limits reported'
-      rows.push(['Account', `${this.#nameOf(account.id)} · ${left}`])
+      rows.push(['Account', [this.#nameOf(account.id), left, pauseWords(account)].filter(Boolean).join(' · ')])
       rows.push([
         'Model',
         [this.#modelName(), this.#effortName() && `effort ${this.#effortName()}`].filter(Boolean).join(' · '),
