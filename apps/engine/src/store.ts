@@ -1071,7 +1071,7 @@ export class Store {
     )
   }
 
-  /** A task of the project was made or got a message, for "Recent". */
+  /** A task of the project was made or got a message, for "Recent". Not from the Main Bot, see `addWorkspace`. */
   #projectUsed(id: string): void {
     this.#db.update(projects).set({ usedAt: Date.now() }).where(eq(projects.id, id)).run()
     this.#projectChanged(id)
@@ -1116,7 +1116,11 @@ export class Store {
     }
     this.#db.insert(workspaces).values(row).run()
     this.#changed({ kind: 'workspace', workspace: row })
-    this.#projectUsed(workspace.projectId)
+    // Not for the Main Bot, its chat and the tasks that it starts: "Recent" is where the user works, and what a new
+    // conversation begins with.
+    const bot = this.getBot()
+    const byBot = row.id === bot.workspaceId || (row.leadChatId !== null && row.leadChatId === bot.chatId)
+    if (!byBot) this.#projectUsed(workspace.projectId)
     return row
   }
 
@@ -1592,7 +1596,7 @@ export class Store {
     })
     this.#publish(record)
     this.#chatChanged(chatId)
-    this.#projectUsed(this.getWorkspace(workspaceId).projectId)
+    if (by !== 'bot' && chatId !== this.getBot().chatId) this.#projectUsed(this.getWorkspace(workspaceId).projectId)
     return turn
   }
 

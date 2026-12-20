@@ -246,6 +246,8 @@ export class MainBot implements BotWakes {
     if (place && place.archivedAt !== null) await this.#workspaces.restore(place.id)
     if (!place || !known.chatId || !this.#store.findChat(known.chatId)) {
       const project = await this.#workspaces.computer(projectId)
+      // Before it is made, so that the store knows whose it is: nobody used This computer now.
+      this.#store.changeBot({ workspaceId, chatId: null })
       const workspace = await this.#workspaces.create({ id: workspaceId, projectId: project.id, name: 'Main Bot' })
       const chat = this.#store.createChat({ id: chatId, workspaceId: workspace.id, title: 'Main Bot' }, null, true)
       this.#store.changeBot({ chatId: chat.id, workspaceId: workspace.id, stopped: null, lookedAt: null, saw: null })

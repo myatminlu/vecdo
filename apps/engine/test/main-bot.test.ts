@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { BOT_TOOLS, BOT_WRITES } from '../src/main-bot-words.ts'
-import { isEnd, textOf } from './helpers.ts'
+import { isEnd, temporaryRepository, textOf } from './helpers.ts'
 import { HOUR, MINUTE, PATIENTLY, settled, setup, tool, works } from './main-bot-setup.ts'
 
 // The Main Bot (phase P1 of its design): one chat that starts, watches and tells, woken by the engine and never in a
@@ -60,6 +60,29 @@ test('it answers the user in a new session each time, with Opus on a ticked logi
   // The chat keeps what the user wrote, not what Vecdo put in front of it.
   const texts = chat.events.flatMap(({ event }) => (event.type === 'turn.started' ? [event.text] : []))
   expect(texts).toEqual(['Build me a shop', 'And now?'])
+})
+
+test('what it does is no use of a project by the user: "Recent" and a new conversation stay where the user works', async () => {
+  const { client, tell, turnOn, follow, task, has, project, idOf } = await setup({ on: false })
+  await client().request('settings.set', { mainBot: { logins: [idOf('Saya')] } })
+  const other = await client().request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  await task('Docs', 'Write the docs')
+  await has('Docs', 'finished')
+  const usedAt = async (id: string | null) =>
+    (await client().request('project.list', {})).find((one) => one.id === id)?.usedAt ?? null
+  const before = await usedAt(project.id)
+  expect(before).not.toBeNull()
+  // Its chat is in This computer, where the user did nothing, and its task in a project that they did not open.
+  const { projectId } = await turnOn()
+  await follow()
+  await tell('Go', tool('new_task', { project: other.name, name: 'Build', task: 'Build it' }))
+  await has('Build', 'finished')
+  expect(projectId).not.toBeNull()
+  expect([await usedAt(projectId), await usedAt(other.id), await usedAt(project.id)]).toEqual([null, null, before])
+  // What the user does in such a project counts, like everywhere.
+  await task('Own', 'Say it', { in: other.id })
+  await has('Own', 'finished')
+  expect(await usedAt(other.id)).toBeGreaterThanOrEqual(before ?? 0)
 })
 
 test('it has its own tools and no other, also when it names one', async () => {
