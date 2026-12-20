@@ -117,7 +117,7 @@ test('it starts a task without a question, on a ticked login, and the agent ther
 })
 
 test('five tasks that finish within 30 seconds wake it once', async () => {
-  const { tell, plan, has, woken, wakesOf, botInputs, project } = await setup({ wakes: { finishedMs: 1500 } })
+  const { tell, plan, has, woken, wakesOf, botInputs, project, log } = await setup({ wakes: { finishedMs: 1500 } })
   let release = () => {}
   const released = new Promise<void>((resolve) => (release = resolve))
   plan.tasks.set('Part', async function* () {
@@ -138,6 +138,8 @@ test('five tasks that finish within 30 seconds wake it once', async () => {
       ?.tasks.map(({ name }) => name)
       .sort(),
   ).toEqual([1, 2, 3, 4, 5].map((n) => `Part ${n}`))
+  // The log of the user says why, in the words of the chat.
+  expect(await log('wake')).toMatchObject([{ text: 'Vecdo woke it: 5 tasks finished.' }])
   const { text } = botInputs().at(-1) ?? { text: '' }
   expect(text).toContain('# Now\nVecdo woke you because of what happened, which stands below.')
   // What tasks said is there once, quoted, below the heading that says what it is.
@@ -147,7 +149,7 @@ test('five tasks that finish within 30 seconds wake it once', async () => {
 })
 
 test('the queue is still there after a restart, and a turn that was cut off is looked at again', async () => {
-  const { tell, plan, project, has, restart, woken, wakesOf, botInputs, clock } = await setup({
+  const { tell, plan, project, has, restart, woken, wakesOf, botInputs, clock, log } = await setup({
     wakes: { finishedMs: 5 * MINUTE },
   })
   await tell('Go', tool('new_task', { project: project.name, name: 'One', task: 'One' }))
@@ -168,6 +170,10 @@ test('the queue is still there after a restart, and a turn that was cut off is l
   await settled()
   expect(wakesOf()).toHaveLength(2)
   expect(botInputs().at(-1)?.text).toContain('- Your last turn was cut off before its end.')
+  expect((await log('wake')).map(({ text }) => text)).toEqual([
+    'Vecdo woke it: its last turn was cut off.',
+    'Vecdo woke it: 1 task finished.',
+  ])
 })
 
 test('while it was away it is told once and in short, and no look that was missed is made up for', async () => {

@@ -20,6 +20,7 @@ import {
   WAKES_AN_HOUR,
   type Woke,
   type Workspace,
+  wokeLine,
 } from '@vecdo/protocol'
 import {
   authorityText,
@@ -499,7 +500,7 @@ export class MainBot implements BotWakes {
       ...(heartbeat ? { heartbeat } : {}),
     }
     // Written down before the turn, so that it counts whatever becomes of it.
-    this.#log('wake', wakeWords(ready))
+    this.#log('wake', wakeWords(ready, woke))
     this.#store.changeBot({ lookedAt: now })
     const rows = ready.map(({ wake }) => wake.id)
     this.#store.changeWakes(rows, { turnId })
@@ -895,11 +896,18 @@ export function clock(at: number): string {
 
 const end = (text: string, most: number) => (text.length > most ? `…${text.slice(-most)}` : text)
 
-/** What a wake-up was for, in a line for the log. */
-function wakeWords(ready: Ready[]): string {
-  const kinds = new Map<string, number>()
-  for (const { news } of ready) kinds.set(news.kind, (kinds.get(news.kind) ?? 0) + 1)
-  return `Vecdo woke it: ${[...kinds].map(([kind, n]) => `${kind}${n > 1 ? ` ×${n}` : ''}`).join(', ')}.`
+/** What only the bot itself is woken for, besides its tasks and the time when nothing ran. */
+const OWN_REASONS: Record<string, string> = {
+  'bot.resumed': 'you resumed it',
+  'bot.cut': 'its last turn was cut off',
+}
+
+/** What a wake-up was for, in a line for the log, with the same words as in its chat. */
+function wakeWords(ready: Ready[], woke: Woke): string {
+  const own = ready.flatMap(({ news }) => OWN_REASONS[news.kind] ?? [])
+  const only = own.length > 0 && woke.tasks.length === 0 && !woke.away
+  const rest = only ? [] : [wokeLine(woke).replace(/^[^:]*: /, '')]
+  return `Vecdo woke it: ${[...own, ...rest].join(', ')}.`
 }
 
 /** The question or permission of a task, as content of it, with what the bot can do about it. */

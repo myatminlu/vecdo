@@ -15,6 +15,7 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import type { BotDelays } from '../src/main-bot.ts'
+import { OWNER_WRITES } from '../src/main-bot-words.ts'
 import type { WakeDelays } from '../src/wakes.ts'
 import {
   addAccount,
@@ -77,6 +78,8 @@ export async function setup({
     resetsAt: real() + 3 * DAY,
     /** What the bot does in its next turns, one after the other: a line for the echo agent, or a script. */
     bot: [] as (string | Script)[],
+    /** What it does with the next message of the owner, see `tell`. A wake-up that comes just before takes none of it. */
+    owner: [] as (string | Script)[],
     /** What the agent of a task does with its next turn, by the beginning of its words. */
     tasks: new Map<string, Script>(),
   }
@@ -100,7 +103,8 @@ export async function setup({
     run(input) {
       inputs.push(input)
       const said = (text: string) => echo.run({ ...input, text })
-      const asked = input.onlyHub ? (plan.bot.shift() ?? 'Nothing to do.') : scriptOf(input.text)
+      const own = input.text.includes(OWNER_WRITES) ? plan.owner.shift() : undefined
+      const asked = input.onlyHub ? (own ?? plan.bot.shift() ?? 'Nothing to do.') : scriptOf(input.text)
       if (asked === null) return echo.run(input)
       if (typeof asked === 'string') return said(asked)
       let stop = () => {}
@@ -169,15 +173,27 @@ export async function setup({
       expect(wakesOf()).toHaveLength(times)
       expect(endsOf(chat.events)).toHaveLength(turnsOf(chat.events).length)
     }, PATIENTLY)
-  /** The owner writes to the bot, which does this. What it said. */
+  /**
+   * The owner writes to the bot, which does this. What it said. When Vecdo had just woken it, the message joins that turn,
+   * which has its own things to do: then they write once more, so that nothing depends on which of them was first.
+   */
   const tell = async (text: string, ...does: (string | Script)[]) => {
-    plan.bot.unshift(...does)
-    const from = chat.events.length
-    await client.request('turn.start', {
-      ...{ id: randomUUID(), chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text },
-    })
-    await vi.waitFor(() => expect(endsOf(chat.events.slice(from)).length).toBeGreaterThan(0), PATIENTLY)
-    return textOf(chat.events.slice(from))
+    const [first, ...later] = does
+    plan.bot.unshift(...later)
+    for (;;) {
+      plan.owner = first === undefined ? [] : [first]
+      const id = randomUUID()
+      await client.request('turn.start', {
+        ...{ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text },
+      })
+      const isOurs = ({ turnId, event }: ChatEvent) =>
+        turnId === id || (event.type === 'message.added' && event.id === id)
+      await vi.waitFor(() => expect(chat.events.some(isOurs)).toBe(true), PATIENTLY)
+      const turnId = chat.events.find(isOurs)?.turnId ?? id
+      const own = () => chat.events.filter((event) => event.turnId === turnId)
+      await vi.waitFor(() => expect(endsOf(own())).toHaveLength(1), PATIENTLY)
+      if (turnId === id || first === undefined) return textOf(own())
+    }
   }
   /** What the bot was given in each of its turns. */
   const botInputs = () => inputs.filter(({ onlyHub }) => onlyHub)

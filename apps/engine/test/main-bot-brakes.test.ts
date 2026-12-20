@@ -149,29 +149,34 @@ test('the wake-ups of a day have their limit, but questions and the user always 
 })
 
 test('woken too often in an hour it is no longer woken, until the user writes to it', async () => {
-  const { tell, project, wakesOf, get, chat, plan, has } = await setup({
-    bot: { wakesADay: null, tasksADay: 100 },
+  const { tell, project, wakesOf, get, chat, plan, eventsOf, chatNamed } = await setup({
+    bot: { wakesADay: null },
     wakes: { finishedMs: 20 },
   })
-  // In a circle: each wake-up starts a task, whose end wakes it again.
-  for (let n = 1; n <= WAKES_AN_HOUR + 5; n++) plan.bot.push(newTask(project, `Task ${n}`))
-  await tell('Go', newTask(project, 'Task 0'))
+  // In a circle: at each wake-up it goes on with another of its three tasks, whose end wakes it again.
+  plan.bot.push(newTask(project, 'Round 1'), newTask(project, 'Round 2'))
+  for (let n = 0; n < WAKES_AN_HOUR + 5; n++)
+    plan.bot.push(tool('message_task', { task: `Round ${n % 3}`, message: 'Once more' }))
+  await tell('Go', newTask(project, 'Round 0'))
   await vi.waitFor(async () => expect((await get()).stopped).toMatchObject({ by: 'vecdo' }), {
     ...PATIENTLY,
-    timeout: 60_000,
+    timeout: 100_000,
   })
   await settled()
   expect(wakesOf()).toHaveLength(WAKES_AN_HOUR)
   const notes = chat.events.flatMap(({ event }) => (event.type === 'notice' && event.needsYou ? [event.text] : []))
   expect(notes).toEqual([expect.stringContaining(`Vecdo woke the Main Bot ${WAKES_AN_HOUR} times in the last hour.`)])
-  // Its tasks work on: nothing was paused.
+  // Its tasks work on: nothing was paused, and what it wrote at the last wake-up was done.
   expect((await get()).stopped).toMatchObject({ tasks: 0 })
+  const rounds = await Promise.all([0, 1, 2].map((n) => chatNamed(`Round ${n}`)))
+  const worked = (await Promise.all(rounds.map((chat) => eventsOf(chat?.id ?? '')))).flat()
+  expect(rounds.map((chat) => chat?.status)).toEqual(['finished', 'finished', 'finished'])
+  expect(worked.filter(({ event }) => event.type === 'turn.started')).toHaveLength(WAKES_AN_HOUR + 1)
   plan.bot.length = 0
   await tell('What happened?')
   expect((await get()).stopped).toBeNull()
-  await vi.waitFor(() => expect(wakesOf().length).toBeGreaterThanOrEqual(WAKES_AN_HOUR), PATIENTLY)
-  await has(`Task ${WAKES_AN_HOUR}`, 'finished')
-}, 90_000)
+  expect(wakesOf().length).toBeGreaterThanOrEqual(WAKES_AN_HOUR)
+}, 120_000)
 
 test('many tasks that the user hands over one after the other are no circle, and wake it together', async () => {
   const { task, client, wakesOf, woken, get } = await setup({ delays: { soonMs: 30 } })
