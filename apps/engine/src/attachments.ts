@@ -197,13 +197,11 @@ export type NotKept = Exclude<Copied, 'copied'> | 'secret'
  * other. What no path says, like that a hard link under another name is a key, is not found here either.
  */
 export function isSecretFile(path: string): boolean {
-  // Windows opens the same file by its name with a stream, like `auth.json::$DATA`.
-  const file = isWindows ? path.replace(/(?<=[\\/][^\\/:]*):[^\\/]*$/, '') : path
+  const file = isWindows ? withoutExtras(path) : path
   // The same file under the name that macOS also has for it, on the volume with the data.
   const names = [path, file, path.replace(/^\/System\/Volumes\/Data(?=\/)/, '')]
   try {
-    // Behind its links, and on Windows without the dots and blanks at the end of a name that it leaves out, and with the
-    // long name for a short one, like `AUTH~1.JSO`.
+    // Behind its links, and on Windows with the long name for a short one, like `AUTH~1.JSO`.
     names.push(realpathSync.native(file))
   } catch {
     // Not there.
@@ -216,6 +214,13 @@ export function isSecretFile(path: string): boolean {
     ),
   )
 }
+
+/**
+ * A path of Windows without what programs there may write after the name of the same file: its stream, like in
+ * `auth.json::$DATA`, and dots and blanks at the end, like in `auth.json.`. Node itself opens no file by the latter.
+ */
+export const withoutExtras = (path: string) =>
+  path.replace(/(?<=[\\/][^\\/:]*):[^\\/]*$/, '').replace(/(?<=[^\\/. ])[. ]+$/, '')
 
 /**
  * Whether a path names a file of macOS by the numbers of its disk and of itself, like `/.vol/16777231/336149142`: the

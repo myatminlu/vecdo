@@ -19,7 +19,7 @@ import { PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
-import { Attachments, isSecretFile } from '../src/attachments.ts'
+import { Attachments, isSecretFile, withoutExtras } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
 import { type Guard, macGuard } from '../src/guard.ts'
 import { notThere, openAlone, shownInstead } from '../src/instructions.ts'
@@ -1018,7 +1018,15 @@ test('what is a secret to show is what is a secret to read, also by the other na
       expect(isSecretFile(`${dirname(login)}\\${name}`), name).toBe(true)
     }
     expect(isSecretFile(`${others[3]}::$DATA`)).toBe(false)
+    // And by the short name that some disks give it.
+    const short = join(dirname(login), 'AUTH~1.JSO')
+    if (existsSync(short)) expect(isSecretFile(short)).toBe(true)
   }
+  const named = String.raw`C:\Users\me\.codex\auth.json`
+  for (const extra of ['', '.', ' ', '. .', '::$DATA', ':$DATA', '.::$DATA']) {
+    expect(withoutExtras(named + extra), extra).toBe(named)
+  }
+  for (const path of [String.raw`C:\work\..`, 'C:\\', String.raw`C:\a.b\c`]) expect(withoutExtras(path)).toBe(path)
   // A path of another computer is not even looked at, nor the number that macOS opens a file by, which names no key.
   const root = join(temporaryFolder(), 'attachments')
   const { dev, ino } = statSync(key)
