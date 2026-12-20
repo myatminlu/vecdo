@@ -6,6 +6,7 @@ import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { LazyPicture } from '../task/ShownFiles.tsx'
 import { pickedPicture } from '../task/shown.ts'
 import { timeOfDay } from '../task/transcript.ts'
+import { BotLog } from './BotLog.tsx'
 import { DeciderLearned } from './DeciderLearned.tsx'
 import { DeciderLog } from './DeciderLog.tsx'
 import styles from './DecisionsPage.module.css'
@@ -30,7 +31,7 @@ export function DecisionsPage({
   const { client } = state
   // The same while the page shows, so that a picture that could not be read is not read again with every change.
   const read = useCallback((id: string) => client.request('attachment.read', { id }), [client])
-  const [tab, setTab] = useState<'decided' | 'decider' | 'allowed'>('decided')
+  const [tab, setTab] = useState<'decided' | 'decider' | 'bot' | 'allowed'>('decided')
   const [decided, setDecided] = useState<Decision[] | null>(null)
   const [allowed, setAllowed] = useState<Allowed[] | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -92,6 +93,17 @@ export function DecisionsPage({
           >
             Decider
           </button>
+          {data.bot?.chatId && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'bot'}
+              className={tab === 'bot' ? styles.chipSelected : styles.chip}
+              onClick={() => setTab('bot')}
+            >
+              By the bot
+            </button>
+          )}
           <button
             type="button"
             role="tab"
@@ -160,6 +172,8 @@ export function DecisionsPage({
             }}
           />
         )}
+
+        {tab === 'bot' && <BotLog state={state} data={data} onOpen={onOpen} />}
 
         {tab === 'allowed' && allowed?.length === 0 && (
           <p className={styles.empty}>

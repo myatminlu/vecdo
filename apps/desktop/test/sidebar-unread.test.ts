@@ -162,7 +162,7 @@ test('Sidebar marks unread finished tasks, shows collapsed project badges, and f
   act(() => {
     root.render(
       createElement(Sidebar, {
-        data: engineData([vecdo, mobile], tasks),
+        data: { ...engineData([vecdo, mobile], tasks), bot: null },
         tasks,
         route: { kind: 'task', workspaceId: seenWhileOpen.workspace.id },
         macOS: true,

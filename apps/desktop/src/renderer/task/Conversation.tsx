@@ -276,6 +276,7 @@ export function Conversation({
                     chips={block.chips}
                     readAttachment={readAttachment}
                     byDecider={block.byDecider ?? false}
+                    byBot={block.byBot ?? false}
                     byVecdo={block.byVecdo ?? false}
                     followUp={block.followUp ?? null}
                     byAutomation={block.byAutomation ?? false}
@@ -848,6 +849,7 @@ const UserMessage = memo(function UserMessage({
   chips = [],
   readAttachment,
   byDecider = false,
+  byBot = false,
   byVecdo = false,
   fromTerminal = false,
   followUp = null,
@@ -866,6 +868,8 @@ const UserMessage = memo(function UserMessage({
   readAttachment?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
   /** Written by the Decider in the place of the user. */
   byDecider?: boolean
+  /** Written by Vecdo Bot, which leads this task. */
+  byBot?: boolean
   /** Written by Vecdo, to go on while the user was away. */
   byVecdo?: boolean
   /** An answer given with `vecdo` in a terminal. */
@@ -936,6 +940,11 @@ const UserMessage = memo(function UserMessage({
         </div>
         <div className={styles.metadata} data-copy="skip">
           {byDecider && <span className={styles.byDecider}>The Decider, in your place</span>}
+          {byBot && (
+            <span className={styles.byDecider} title="Vecdo Bot leads this task and wrote this to it">
+              Vecdo Bot
+            </span>
+          )}
           {byVecdo && <span className={styles.byDecider}>Vecdo, while you were away</span>}
           {fromTerminal && <span className={styles.fromTerminal}>{FROM_TERMINAL}</span>}
           {followUp && <span className={styles.byDecider}>Follow-up · {followUp}</span>}
