@@ -1,0 +1,70 @@
+/* Settings / Vecdo Bot: its logins and its numbers. */
+.hindered {
+  composes: meta from "../type.module.css";
+  padding: 8px 4px 0;
+  color: var(--status-waiting);
+}
+
+.empty {
+  composes: meta quiet from "../type.module.css";
+  padding: 18px 16px;
+}
+
+/* A login with a tick: the whole row ticks it. */
+.login {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 50px;
+  padding: 0 16px;
+}
+
+.login:hover {
+  background: color-mix(in srgb, var(--bg-control) 40%, transparent);
+}
+
+.loginText {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.loginName {
+  composes: uiMedium main cut from "../type.module.css";
+}
+
+.loginDetail {
+  composes: meta quiet cut from "../type.module.css";
+}
+
+.number {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--bg-control);
+}
+
+.number:focus-within {
+  border-color: var(--line-focus);
+}
+
+.digits {
+  composes: uiMedium main from "../type.module.css";
+  width: 38px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.unit {
+  composes: ui quiet from "../type.module.css";
+}
