@@ -719,6 +719,14 @@ test('an agent of a task that the Main Bot leads is told what the minimum guard 
   expect(told('full', false)).not.toContain('# The minimum guard')
   expect(told('guarded', true)).toContain('# The data guard')
   expect(told('guarded', true)).not.toContain('# The minimum guard')
+  // In both, on a Mac, the Simulator and Shortcuts are named, so that an agent knows why simctl says its service is gone.
+  if (onMac) {
+    for (const note of [led, told('guarded', false)]) {
+      expect(note).toContain('xcrun simctl, a test on a simulator and shortcuts')
+      expect(note).not.toContain('xcrun simctl boot is not refused')
+      expect(note).toContain('CoreSimulatorService connection became invalid')
+    }
+  }
 })
 
 test('where the Main Bot decides, Full access runs in the minimum guard, and what only looks in the data guard', () => {

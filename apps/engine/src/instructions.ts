@@ -247,11 +247,12 @@ const SECRETS =
 
 /**
  * Why `open` and `osascript` fail in the data guard of a Mac, and what to do: what another app does when it is asked is
- * outside the guard, so the guard refuses the asking, also of an app that the user named. See `ASKED_OUTSIDE` of guard.ts.
+ * outside the guard, so the guard refuses the asking, also of an app that the user named, and of the Simulator and
+ * Shortcuts through their services. See `ASKED_OUTSIDE` and `SERVICES_OUTSIDE` of guard.ts.
  */
 const OTHER_APPS =
   process.platform === 'darwin'
-    ? ` Asking the system to open something with another app, like with open, also with open -a, to drive another app, like with osascript and "tell application", or to start something later, like with launchctl, crontab, at or a login item, fails in it too, open with "failed with error -54", because what that app or job then does is outside the guard. Show a file with show_file of ${HUB} and a page in the browser of this task, and start the programs of the project yourself. Only when the user asked for another app by name, or the work truly needs one, like the Simulator, run that command with run_outside_guard and say why.`
+    ? ` Asking the system to open something with another app, like with open, also with open -a, to drive another app, like with osascript and "tell application", or to start something later, like with launchctl, crontab, at or a login item, fails in it too, open with "failed with error -54", because what that app or job then does is outside the guard. The Simulator and Shortcuts cannot be reached from it either, so xcrun simctl, a test on a simulator and shortcuts fail in it, simctl with "CoreSimulatorService connection became invalid". Show a file with show_file of ${HUB} and a page in the browser of this task, and start the programs of the project yourself. Only when the user asked for another app by name, or the work truly needs one, like the Simulator, run that command with run_outside_guard and say why.`
     : ''
 
 /**
@@ -274,11 +275,22 @@ const SOCKETS =
 
 /**
  * What `CHECK_IT` says of apps with a window, in the data guard of a Mac: `open -g` asks the system to open an app, which
- * the guard refuses like every open (`OTHER_APPS`). Without the guard, and on Linux and Windows, it stays as it is.
+ * the guard refuses like every open (`OTHER_APPS`), and `xcrun simctl` asks the service of the Simulator, which the
+ * guard does not let it find (`SERVICES_OUTSIDE` of guard.ts). Without the guard, and on Linux and Windows, it stays
+ * as it is.
  */
 const WINDOWS_IN_GUARD =
   process.platform === 'darwin'
-    ? ' Only open -g of that is refused in it, like every open, so an app with a window that only open starts goes through run_outside_guard, and only when the work truly needs one; xcrun simctl boot is not refused.'
+    ? ' Only open -g of that is refused in it, like every open, and xcrun simctl, like every use of the Simulator, so an app with a window that only open starts, and a simulator, go through run_outside_guard, and only when the work truly needs one.'
+    : ''
+
+/**
+ * What the minimum guard keeps from the Simulator and Shortcuts, as the data guard does (`SERVICES_OUTSIDE` of guard.ts),
+ * said after its note: what they run for a command is outside every guard, so only the user lets it run.
+ */
+const SERVICES_IN_MINIMUM =
+  process.platform === 'darwin'
+    ? ' The Simulator and Shortcuts cannot be reached from it either, so xcrun simctl, a test on a simulator and shortcuts fail in it, simctl with "CoreSimulatorService connection became invalid": ask the user for those as well.'
     : ''
 
 /**
@@ -446,7 +458,7 @@ export function instructions(
   }
   const parts = [
     ...[WORK, aboutSkills(skills), SHOW_FIRST, CHECK_IT, SHOW_HERE],
-    access === 'full' ? (led ? MINIMUM_GUARD_NOTE : FULL_ACCESS_NOTE) : GUARD_NOTE,
+    access === 'full' ? (led ? MINIMUM_GUARD_NOTE + SERVICES_IN_MINIMUM : FULL_ACCESS_NOTE) : GUARD_NOTE,
     // A copy of a folder without git has no branch and no main.
     ...[folder ? aboutFolder(folder) : aboutBranchAndMain(main), aboutRepositories(repositories)],
     ...[aboutChecks(checks), notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],
