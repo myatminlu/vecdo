@@ -288,13 +288,13 @@ const SHOW_HERE = `# Show it in Vecdo
 Show the user what you made in Vecdo, not in another app: a file, like a PDF, a picture, a video or a document, with show_file of ${HUB}, which opens it in the chat and its viewer; a page of HTML that you wrote, like a report, with show_artifact; and a page of a server, like the app on localhost, in the browser of this task. Do not run open, xdg-open, start, explorer, Invoke-Item or Start-Process to show the user something, unless they ask for another app by name: it opens outside Vecdo, like a PDF in their own browser. While the app of Vecdo is open, Vecdo does not run such a command and shows what it names itself, the file in the chat or the page in the browser of this task; one that names the other app, like open -a Preview on macOS, stays as it is. This counts also when earlier answers in this chat did it another way.`
 
 /**
- * Why Docker fails in the data guard, and what to do: a container could change every file of the computer, so the guard
- * closes the container engines, and the user decides each time.
+ * Docker in the data guard, as the owner decided on 2026-12-10: through Vecdo's filter of the task, which refuses only what
+ * reaches the files of this computer or leaves it, and the way out that the user decides.
  */
 const CONTAINERS =
   process.platform === 'win32'
     ? ''
-    : ' Docker, Podman and the other container engines are closed in it too, because a container can change or delete every file of this computer: docker fails there with "permission denied while trying to connect to the docker API" or "Cannot connect to the Docker daemon", also when Docker runs. When the work needs a container, like tests that start a database in one, run that command with run_outside_guard and say why, instead of skipping it.'
+    : ' Docker and docker compose work through Vecdo, which labels what you make with this task, so that the user can see and clean it. It refuses only what reaches the files of this computer or leaves it: a container that sees a folder outside this task or the git of the task, a privileged one, the network, processes or devices of this computer, reaching into a container that sees such a folder, and pushing an image. Podman and the other container engines stay closed. When Docker refuses and the work needs it, run that command with run_outside_guard and say why, instead of skipping it.'
 
 /**
  * Why a CLI that keeps its login in a file says in the data guard that it has none: the guard of macOS closes files with

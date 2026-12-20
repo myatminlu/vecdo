@@ -22,6 +22,7 @@ import { Context } from './context.ts'
 import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
 import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
+import { DockerFilter } from './docker-filter.ts'
 import { FileFinder } from './find-files.ts'
 import { FollowUps } from './follow-ups.ts'
 import { GitHub, repositoryOf } from './github.ts'
@@ -96,6 +97,11 @@ interface Options {
   guard?: Guard
   /** The proxy through which the guard of Windows reaches the network, which keeps the hosts of each task. */
   network?: Network
+  /**
+   * Docker for the agents in the guard, through a socket of Vecdo for each task (`docker-filter.ts`). On macOS by
+   * default, where the guard closes Docker otherwise; `null` for none.
+   */
+  docker?: DockerFilter | null
   /** Also look for chats in the CLIs' own folders, for logins that are not accounts yet. Not in tests. */
   defaultLogins?: boolean
   /** The shell of the terminals of the tool panel, and how long one stays without a client. The user's own by default. */
@@ -194,6 +200,7 @@ export async function startEngine(
     openBrowser = openInBrowser,
     guard = hostGuard(),
     defaultLogins = false,
+    docker = process.platform === 'darwin' ? new DockerFilter({ folder: join(dataDir, 'docker') }) : null,
     ...options
   }: Options = {},
 ): Promise<Engine> {
@@ -367,6 +374,7 @@ export async function startEngine(
     skills,
     hub,
     guard,
+    docker,
     logDir,
     dataDir,
     ...options,
@@ -738,10 +746,12 @@ export async function startEngine(
     })
   }
   const terminals = new Terminals(store, options.terminals)
-  // The shells of a task end before its folders go. A deleted task takes its notes and the files of its chats along,
+  // The shells of a task end before its folders go, and so do its containers that see them. A deleted task takes its notes and the files of its chats along,
   // once its folders have gone.
   workspaces.useLeaving(
-    (workspace) => terminals.closeTask(workspace.id),
+    async (workspace) => {
+      await Promise.all([terminals.closeTask(workspace.id), docker?.leave(workspace.id)])
+    },
     (workspace) => {
       attachments.forget(store.attachmentsOf(workspace.id))
       context.forgetTask(workspace.id)
@@ -920,6 +930,7 @@ export async function startEngine(
       await decider.close()
       await runner.close()
       await Promise.allSettled(installing.values())
+      docker?.closeAll()
       goingOn.close()
       await server.close()
       await mcp.close()

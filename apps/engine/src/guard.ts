@@ -30,6 +30,8 @@ import { sealClosed } from './windows-helper.ts'
  *
  * `looked`: the folders that the command works in without writing them, like the worktree of a task for its reviewer.
  * On macOS, where a new file may be made outside the open folders, none is made in their git folders (`gitElsewhere`).
+ *
+ * `docker`: the socket of Vecdo's filter of Docker for the task (`withDocker`).
  */
 export type Guard = ((
   command: string[],
@@ -37,6 +39,7 @@ export type Guard = ((
   closed?: string[],
   logins?: string[],
   looked?: string[],
+  docker?: string | null,
 ) => string[]) & {
   /**
    * The same guard, whose programs reach the network through `proxy`, the proxy of the engine for one task, which keeps
@@ -48,6 +51,18 @@ export type Guard = ((
 /** `guard`, through the proxy of a task when it has one. */
 export const throughProxy = (guard: Guard, proxy: string | null | undefined): Guard =>
   proxy && guard.through ? guard.through(proxy) : guard
+
+/**
+ * `guard`, in which a command also reaches `socket`, the one of Vecdo's filter of Docker for its task
+ * (`docker-filter.ts`). Only the data guard of macOS opens it, and only to connect to: every other socket of the filter
+ * stays closed, because a container of another task sees the folders of that one, and nothing in the guard removes or
+ * replaces one, since they are in the data folder (`closedData`). The minimum guard takes no notice of it: there every
+ * container engine stays closed.
+ */
+export const withDocker = (guard: Guard, socket: string | null | undefined): Guard =>
+  socket
+    ? (command, writable, closed, logins, looked) => guard(command, writable, closed, logins, looked, socket)
+    : guard
 
 /**
  * What the engine adds to every git command that it runs itself, outside the guard, so that nothing an agent has put in
@@ -1296,11 +1311,32 @@ function reachKept(own: string[], open: string[]): string {
   ].join('\n')
 }
 
-/** A command with its own temporary folder: env takes a first word with `=` for a variable, so then it is run by sh. */
-function withTemporary(command: string[], folder: string | null): string[] {
-  if (folder === null) return command
+/**
+ * A command with its own temporary folder, and with Docker through the filter of its task, where it has one: env takes a
+ * first word with `=` for a variable, so then it is run by sh.
+ */
+function withTemporary(command: string[], folder: string | null, docker: string | null = null): string[] {
+  const variables = [
+    ...(folder === null ? [] : [`TMPDIR=${folder}/`]),
+    ...(docker === null ? [] : dockerVariables(docker, folder)),
+  ]
+  if (variables.length === 0) return command
   const program = (command[0] ?? '').includes('=') ? ['/bin/sh', '-c', 'exec "$0" "$@"'] : []
-  return ['/usr/bin/env', `TMPDIR=${folder}/`, ...program, ...command]
+  return ['/usr/bin/env', ...variables, ...program, ...command]
+}
+
+/**
+ * What sends docker, docker compose and the libraries of tests to the filter of Docker of the task. buildx writes a file
+ * at every build, in ~/.docker by default, where the guard lets nothing write. Ryuk, with which Testcontainers cleans
+ * up, needs the socket of Docker in a container, which the filter refuses: the containers of the tests are removed by
+ * the tests.
+ */
+function dockerVariables(socket: string, temporary: string | null): string[] {
+  return [
+    `DOCKER_HOST=unix://${socket}`,
+    ...(temporary === null ? [] : [`BUILDX_CONFIG=${temporary}/buildx`]),
+    'TESTCONTAINERS_RYUK_DISABLED=true',
+  ]
 }
 
 /**
@@ -1311,7 +1347,7 @@ function withTemporary(command: string[], folder: string | null): string[] {
  * reach another app through its socket (`socketsByPlace`), and it has a temporary folder of its own (`ownTemporary`).
  * The system enforces it for every process the command starts, also one that leaves it.
  */
-export const macGuard: Guard = (command, writable, more = [], logins = [], looked = []) => {
+export const macGuard: Guard = (command, writable, more = [], logins = [], looked = [], docker = null) => {
   const home = homedir()
   makeHomeFolders(home)
   // As the system finds them, but never through a link that something in the guard put there (`asFound`). A cache only
@@ -1368,8 +1404,12 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     aboveClosed([...CLOSED, ...more], open, home),
     // The folders of the programs that the engine and the user run by their names.
     closedPrograms(),
-    // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
+    // Docker and the like, through which a container could change every file of this computer.
     closedEngines(engines),
+    // But the filter of Vecdo for this task, which lets a container see only the folders of the task.
+    ...(docker === null
+      ? []
+      : [`(allow network-outbound (remote unix-socket (literal ${JSON.stringify(real(docker))})))`]),
     // Nor an app or a job that the system would start for it, outside the guard.
     ASKED_OUTSIDE,
     // The key of the engine, with which a task could do what only the user may.
@@ -1385,7 +1425,7 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     // The places through which programs of the user take orders: last, so that no open folder lets anything through.
     keptOut(),
   ].join('\n')
-  return ['/usr/bin/sandbox-exec', '-p', profile, ...withTemporary(command, temporary?.named ?? null)]
+  return ['/usr/bin/sandbox-exec', '-p', profile, ...withTemporary(command, temporary?.named ?? null, docker)]
 }
 
 /**

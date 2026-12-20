@@ -52,7 +52,8 @@ import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import { type Decisions, onlyLooking } from './decisions.ts'
 import { Delivery } from './delivered.ts'
-import { type Guard, ownBranch, throughProxy } from './guard.ts'
+import type { DockerFilter } from './docker-filter.ts'
+import { type Guard, ownBranch, throughProxy, withDocker } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
 import {
@@ -335,6 +336,7 @@ export class Runner {
   readonly #guard: Guard
   /** The proxy of the engine on Windows, through which the guard of each task reaches the network (network.ts). */
   readonly #network: Network | null
+  readonly #docker: DockerFilter | null
   readonly #attachments: Attachments
   /** What agents hand over at the end of their answers. */
   readonly #delivery: Delivery
@@ -392,6 +394,8 @@ export class Runner {
     /** For the checks, because an agent may have changed what they run. */
     guard: Guard
     network?: Network
+    /** Docker for the agents and checks in the guard, through a socket of Vecdo for each task. */
+    docker?: DockerFilter | null | undefined
     attachments: Attachments
     logDir: string
     /** The data of Vecdo, which a folder added to a message must not hold. */
@@ -418,6 +422,7 @@ export class Runner {
     this.#hub = parts.hub
     this.#guard = parts.guard
     this.#network = parts.network ?? null
+    this.#docker = parts.docker ?? null
     this.#attachments = parts.attachments
     this.#delivery = new Delivery(parts)
     this.#logDir = parts.logDir
@@ -433,6 +438,29 @@ export class Runner {
       if (status === 'waiting') this.#running.get(turnId)?.settle?.()
     })
     this.#titles = parts.titles ?? false
+  }
+
+  /**
+   * The socket of the filter of Docker for the agent and the checks of a turn, whose chat hears what it refuses. `null`
+   * where nobody gets Docker: This computer, whose agents have no folder of a project, and a project with Full access,
+   * where it is open as in the user's own terminal, or closed by the minimum guard. Also without the filter, and when it
+   * cannot open: then Docker is closed in the guard.
+   */
+  #dockerOf(turn: Turn): string | null {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const { projectId } = this.#store.getWorkspace(workspaceId)
+    const { access, computer } = this.#store.getProject(projectId)
+    if (!this.#docker || access === 'full' || computer) return null
+    const task = {
+      ...{ workspaceId, projectId, folders: this.#workspaces.folders(workspaceId).map(({ path }) => path) },
+      isGone: (id: string) => this.#store.findWorkspace(id)?.archivedAt !== null,
+    }
+    try {
+      return this.#docker.open(task, (text) => this.#notice(turn, text), turn.id)
+    } catch (error) {
+      console.error('The filter of Docker did not open', error)
+      return null
+    }
   }
 
   /**
@@ -701,8 +729,9 @@ export class Runner {
         : [{ path: cwd, branch }, ...repositories].flatMap(
             ({ path, branch }) => gitAtStart(path, [branch, ...made(path)]) ?? [],
           )
+    const docker = readOnly ? null : this.#dockerOf(turn)
     const input = {
-      ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly, unguarded, key: null },
+      ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly, unguarded, key: null, docker },
       ...{ instructions: '', withoutConversation: '', skills: this.#skills.folders(cwd) },
       hub: { url: `${this.#hub.url}/mcp`, token },
       // Like Figma, which lets only certain apps sign in: the CLIs on its list connect themselves.
@@ -2121,7 +2150,7 @@ export class Runner {
     const guard =
       this.#store.getProject(projectId).access === 'full'
         ? (command: string[]) => command
-        : throughProxy(this.#guard, await this.#proxyOf(workspaceId))
+        : withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId)), this.#dockerOf(turn))
     for (const { name, command, container, image } of commands) {
       const shown = `${name} (CI here)`
       this.#store.append(turn, { type: 'check.started', name: shown, command })
@@ -2129,7 +2158,7 @@ export class Runner {
       const writable = [path, gitCommonDir(path)]
       const { signal: stop } = running.check
       // A container of the CI is started by the engine itself, with a copy of the commit and no folder of this
-      // computer: the guard closes Docker for everything else, also for a script of the project that starts one.
+      // computer. A script of the project that starts one gets it through the filter of Docker of the task.
       const { ok, seconds, output } = await (container
         ? runInContainer({ repository: path, sha, image: image ?? '', command, signal: stop, timeoutMs: LOCAL_CI_MS })
         : runCheck(command, path, guard, writable, stop, LOCAL_CI_MS)
@@ -2357,7 +2386,7 @@ export class Runner {
           const guard =
             this.#store.getProject(projectId).access === 'full'
               ? (command: string[]) => command
-              : throughProxy(this.#guard, await this.#proxyOf(workspaceId))
+              : withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId)), this.#dockerOf(turn))
           result = await runCheck(check.command, path, guard, [path, gitCommonDir(path)], running.check.signal)
         } catch (error) {
           // Like on a computer without the data guard.
