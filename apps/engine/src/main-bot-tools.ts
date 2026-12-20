@@ -196,10 +196,9 @@ export class BotTools {
       const same = (text: string) => text.toLowerCase() === which.toLowerCase()
       const account = this.#store.listAccounts().find(({ id, label }) => same(label) || id === which)
       if (!account) throw new BotRefused(`There is no login "${which}". You may use: ${others()}.`)
-      const model = this.#modelOf(account, wanted)
-      const closed = closedFor(account, model, rules)
+      const closed = closedFor(account, usable(account), rules)
       if (closed) throw new BotRefused(`${account.label} ${closed}. You may use: ${others()}.`)
-      return { account, model }
+      return { account, model: this.#modelOf(account, wanted) }
     }
     const fit = open.filter(({ info }) => !wanted || info?.models.some(({ id }) => id === wanted))
     if (fit.length === 0) {

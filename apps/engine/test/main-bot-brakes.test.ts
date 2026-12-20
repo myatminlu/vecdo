@@ -1,0 +1,494 @@
+import { randomUUID } from 'node:crypto'
+import { PERMISSION, WAKES_AN_HOUR } from '@vecdo/protocol'
+import { expect, test, vi } from 'vitest'
+import { hasMinimumGuard } from '../src/guard.ts'
+import { FAILS_IN_A_ROW, RESTARTS_A_DAY } from '../src/main-bot.ts'
+import { ended } from './helpers.ts'
+import { atLimit, DAY, fails, MINUTE, PATIENTLY, settled, setup, tool, works } from './main-bot-setup.ts'
+
+// What holds the Main Bot instead of questions, as the owner decided on 2026-12-19 (R2): its brakes, the logins that the
+// user ticked, and the one button. Each with the side on which it does not hold.
+
+const newTask = (project: { name: string }, name: string, more: object = {}) =>
+  tool('new_task', { project: project.name, name, task: `${name} now`, ...more })
+
+test('at most as many agents as the user allows work at once, also when it starts several at the same moment', async () => {
+  const { tell, plan, project, has, client, chats, get, restart } = await setup({ bot: { agents: 2 } })
+  plan.tasks.set('Long', works)
+  // Two calls at once while one place is free: one of them starts.
+  await tell('Go', newTask(project, 'Long 1'))
+  const first = await has('Long 1', 'running')
+  const said = await tell('Go', async function* (input) {
+    const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client')
+    const bot = new Client({ name: 'bot', version: '0' })
+    const headers = { Authorization: `Bearer ${input.hub?.token}` }
+    await bot.connect(new StreamableHTTPClientTransport(new URL(input.hub?.url ?? ''), { requestInit: { headers } }))
+    const call = (name: string) =>
+      bot.callTool({ name: 'new_task', arguments: { project: project.name, name, task: 'Long work' } })
+    const results = await Promise.all([call('Long 2'), call('Long 3'), call('Long 4')])
+    await bot.close()
+    for (const { content } of results) {
+      const [part] = content
+      yield { type: 'text.delta', text: part?.type === 'text' ? `${part.text}\n` : '' }
+    }
+    yield { type: 'turn.finished' }
+  })
+  expect(said.match(/^Started /gm)).toHaveLength(1)
+  expect(said.match(/2 agents work now, and the owner allows 2 at once/g)).toHaveLength(2)
+  expect(await chats()).toHaveLength(3)
+  expect((await get()).board.brakes.agents).toEqual({ used: 2, of: 2 })
+  // Still so after a restart, where both go on.
+  await restart()
+  await vi.waitFor(async () => expect((await get()).board.working).toHaveLength(2), PATIENTLY)
+  expect(await tell('Go', newTask(project, 'Long 5'))).toContain('the owner allows 2 at once')
+  // The user takes one away: then there is a place.
+  const again = await has('Long 1', 'running')
+  expect(again.id).toBe(first.id)
+  await client().request('turn.stop', { id: again.lastTurn.id })
+  expect(await tell('Go', newTask(project, 'Long 5'))).toMatch(/^Started "Long 5"/)
+  // The user is not held by it: what they start themselves works.
+  await client().request('settings.set', { mainBot: { agents: 1 } })
+})
+
+test('a day has so many tasks, which a restart and a clock that jumps back do not give again', async () => {
+  const { tell, project, has, restart, clock, client, get } = await setup({ bot: { tasksADay: 2 } })
+  for (const n of [1, 2]) {
+    await tell('Go', newTask(project, `Task ${n}`))
+    await has(`Task ${n}`, 'finished')
+  }
+  expect(await tell('Go', newTask(project, 'Task 3'))).toContain('2 tasks were started today, and the owner allows 2')
+  await restart()
+  expect(await tell('Go', newTask(project, 'Task 3'))).toContain('2 tasks were started today')
+  clock.ahead -= 3 * DAY
+  expect(await tell('Go', newTask(project, 'Task 3'))).toContain('2 tasks were started today')
+  clock.ahead += 4 * DAY
+  expect(await tell('Go', newTask(project, 'Task 3'))).toMatch(/^Started "Task 3"/)
+  // Only the user changes it, and the bot sees what it is.
+  await client().request('settings.set', { mainBot: { tasksADay: 1 } })
+  expect((await get()).board.brakes.tasks).toEqual({ used: 1, of: 1 })
+})
+
+test('it uses only ticked logins that have more than the user keeps, never a paused one and never a key', async () => {
+  const { tell, project, plan, client, idOf, login, get, botInputs, nameOf, has } = await setup()
+  await login('Spare')
+  const key = randomUUID()
+  await client().request('account.add', {
+    ...{ id: key, family: 'claude', label: 'Key', home: null },
+    key: { secret: 'sk-test-1234567890', budget: 5 },
+  })
+  const uses = (label: string) => tell('Go', newTask(project, 'New', { login: label }))
+  expect(await uses('Spare')).toContain('Spare is not ticked in Settings › Main Bot. You may use: ')
+  expect(await uses('Key')).toContain('Key is an API key, which the Main Bot never uses')
+  await expect(client().request('settings.set', { mainBot: { logins: [key] } })).rejects.toThrow('is an API key')
+  const left = async (label: string, used: number | null) => {
+    plan.used.set(label, used)
+    await client().request('account.check', { id: idOf(label) })
+  }
+  // 20% are kept: exactly that much may still be used, less not.
+  await left('YEC', 80)
+  expect(await uses('YEC')).toMatch(/^Started "New"/)
+  await has('New', 'finished')
+  await left('YEC', 81)
+  expect(await uses('YEC')).toContain('YEC has 19% left, and 20% are kept for the owner')
+  // One whose CLI has never said how much is left may have nothing left.
+  plan.used.set('Quiet', null)
+  await client().request('settings.set', {
+    mainBot: { logins: [idOf('Saya'), idOf('YEC'), await login('Quiet')] },
+  })
+  expect(await uses('Quiet')).toContain('Quiet has not said yet how much is left')
+  await client().request('settings.set', { mainBot: { logins: [idOf('Saya'), idOf('YEC')] } })
+  await client().request('account.pause', { id: idOf('Saya'), pause: { from: Date.now() - 1, until: null } })
+  // No login is left: it cannot work at all, and says why where the user looks, and the user hears it at once.
+  await left('YEC', 100)
+  await expect(tell('Hello')).rejects.toThrow(
+    'It has no login to work on now: Saya is paused; YEC has nothing left now',
+  )
+  expect((await get()).problem).toMatch(/Saya is paused/)
+  // What is kept is kept for the user: when they write to the bot themselves, it answers with it, but starts nothing.
+  await left('YEC', 90)
+  expect(await tell('Go', newTask(project, 'More'))).toContain('No login that the owner ticked may start something new')
+  expect(nameOf(botInputs().at(-1)?.account.id)).toBe('YEC')
+})
+
+test('the wake-ups of a day have their limit, but questions and the user always wake it', async () => {
+  const { tell, project, has, wakesOf, woken, get, task, start, client, answer, clock } = await setup({
+    bot: { wakesADay: 10 },
+  })
+  // Ten wake-ups, each in another hour, so that only the limit of the day holds.
+  const noon = new Date()
+  noon.setHours(1, 0, 0, 0)
+  clock.ahead += noon.getTime() + DAY - Date.now()
+  await settled()
+  const before = wakesOf().length
+  for (let n = before; n < 10; n++) {
+    await tell('Go', newTask(project, `Task ${n}`))
+    await woken(n + 1)
+    clock.ahead += 8 * MINUTE
+  }
+  expect((await get()).board.brakes.wakes).toEqual({ used: 10, of: 10 })
+  expect((await get()).problem).toContain('It was woken 10 times today.')
+  await tell('Go', newTask(project, 'One more'))
+  await has('One more', 'finished')
+  await settled()
+  expect(wakesOf()).toHaveLength(10)
+  const asks = await task('Asks')
+  await client().request('bot.hand', { workspaceId: asks.workspaceId, to: true })
+  await start(asks.id, 'ask Which? | A | B')
+  // It takes along what else has waited.
+  await woken(11)
+  expect(
+    wakesOf()
+      .at(-1)
+      ?.tasks.map(({ kind }) => kind)
+      .sort(),
+  ).toEqual(['task.asks', 'task.finished', 'task.handed'])
+  await answer('A')
+  // Unlimited, as the user may choose.
+  await client().request('settings.set', { mainBot: { wakesADay: null } })
+  await woken(12)
+})
+
+test('woken too often in an hour it is no longer woken, until the user writes to it', async () => {
+  const { tell, project, wakesOf, get, chat, plan, has } = await setup({
+    bot: { wakesADay: null, tasksADay: 100 },
+    wakes: { finishedMs: 20 },
+  })
+  // In a circle: each wake-up starts a task, whose end wakes it again.
+  for (let n = 1; n <= WAKES_AN_HOUR + 5; n++) plan.bot.push(newTask(project, `Task ${n}`))
+  await tell('Go', newTask(project, 'Task 0'))
+  await vi.waitFor(async () => expect((await get()).stopped).toMatchObject({ by: 'vecdo' }), {
+    ...PATIENTLY,
+    timeout: 60_000,
+  })
+  await settled()
+  expect(wakesOf()).toHaveLength(WAKES_AN_HOUR)
+  const notes = chat.events.flatMap(({ event }) => (event.type === 'notice' && event.needsYou ? [event.text] : []))
+  expect(notes).toEqual([expect.stringContaining(`Vecdo woke the Main Bot ${WAKES_AN_HOUR} times in the last hour.`)])
+  // Its tasks work on: nothing was paused.
+  expect((await get()).stopped).toMatchObject({ tasks: 0 })
+  plan.bot.length = 0
+  await tell('What happened?')
+  expect((await get()).stopped).toBeNull()
+  await vi.waitFor(() => expect(wakesOf().length).toBeGreaterThanOrEqual(WAKES_AN_HOUR), PATIENTLY)
+  await has(`Task ${WAKES_AN_HOUR}`, 'finished')
+}, 90_000)
+
+test('a task that fails again and again is started again only so often, then only by the user', async () => {
+  const { tell, plan, project, has, start } = await setup({ bot: { wakesADay: null } })
+  plan.tasks.set('Break', fails)
+  plan.tasks.set('Again', fails)
+  await tell('Go', tool('new_task', { project: project.name, name: 'Break', task: 'Break it' }))
+  await has('Break', 'failed')
+  const again = () => tell('Again', tool('message_task', { task: 'Break', message: 'Again' }))
+  for (let n = 1; n < FAILS_IN_A_ROW; n++) {
+    const { lastTurn } = await has('Break', 'failed')
+    expect(await again()).toContain('Sent.')
+    await vi.waitFor(async () => expect((await has('Break', 'failed')).lastTurn.id).not.toBe(lastTurn.id), PATIENTLY)
+  }
+  expect(await again()).toContain(`failed ${FAILS_IN_A_ROW} times in a row, so only the owner starts it again`)
+  // The user does, and it works: then the bot may write there again, but only so often in a day.
+  const { id } = await has('Break', 'failed')
+  await start(id, 'Hello')
+  await has('Break', 'finished')
+  plan.tasks.delete('Again')
+  for (let n = FAILS_IN_A_ROW; n <= RESTARTS_A_DAY; n++) {
+    expect(await again()).toContain('Sent.')
+    await has('Break', 'finished')
+    await settled()
+  }
+  expect(await again()).toContain(`was started again ${RESTARTS_A_DAY} times today`)
+}, 60_000)
+
+test('the stop button pauses it and everything that it started, and nothing else, until the user presses Resume', async () => {
+  const { tell, plan, project, has, task, client, get, restart, wakesOf, woken, decisions, botInputs, asked } =
+    await setup()
+  for (const name of ['Long', 'Mine', 'Child']) plan.tasks.set(name, works)
+  await tell('Go', newTask(project, 'Long'))
+  await tell('Go', tool('new_task', { project: project.name, name: 'Asks', task: 'ask Which? | A | B' }))
+  await asked()
+  const long = await has('Long', 'running')
+  // A task of its task belongs to it too, and one of the user does not.
+  await task('Child', 'Child works', { leadChatId: long.id })
+  await task('Mine', 'Mine works')
+  await Promise.all(['Child', 'Mine'].map((name) => has(name, 'running')))
+  await woken(1)
+  const id = randomUUID()
+  const stopped = await client().request('bot.stop', { id })
+  expect(stopped.stopped).toMatchObject({ by: 'user' })
+  for (const name of ['Long', 'Child', 'Asks']) await has(name, 'paused')
+  expect((await has('Mine', 'running')).status).toBe('running')
+  await vi.waitFor(async () => expect((await get()).stopped).toMatchObject({ tasks: 3, kept: 1 }), PATIENTLY)
+  // Nothing wakes it, and it starts nothing, also after a restart and after "Resume all". The user may ask it all the same.
+  const before = wakesOf().length
+  await restart()
+  await client().request('pause.resume', { id: randomUUID(), chatIds: null })
+  await settled()
+  for (const name of ['Long', 'Child', 'Asks']) expect((await has(name, 'paused')).status).toBe('paused')
+  expect(wakesOf()).toHaveLength(before)
+  for (const line of [newTask(project, 'New'), tool('message_task', { task: 'Long', message: 'Go' })])
+    expect(await tell('Go', line)).toContain('The owner has stopped you and all your tasks.')
+  expect(botInputs().at(-1)?.text).toContain('The owner has stopped you and all your tasks.')
+  expect((await get()).stopped).toMatchObject({ by: 'user' })
+  // Twice the same is once.
+  const { bot, resumed } = await client().request('bot.resume', { id: randomUUID() })
+  expect(bot.stopped).toBeNull()
+  expect(resumed.resumed).toHaveLength(3)
+  await has('Long', 'running')
+  await vi.waitFor(async () => expect(await decisions()).toHaveLength(1), PATIENTLY)
+  await vi.waitFor(() => expect(wakesOf().length).toBeGreaterThan(before), PATIENTLY)
+  expect(botInputs().some(({ text }) => text.includes('The owner had stopped you and your tasks'))).toBe(true)
+}, 60_000)
+
+test('after "Pause all" it waits like everything else, and is told once everything goes on', async () => {
+  const { tell, plan, project, has, client, wakesOf, get, chat } = await setup()
+  plan.tasks.set('Long', works)
+  await tell('Go', newTask(project, 'Long'))
+  await has('Long', 'running')
+  plan.bot.push(works)
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId: randomUUID(), model: 'x', text: 'Think' },
+  })
+  await client().request('pause.start', { id: randomUUID(), chatIds: null })
+  await has('Long', 'paused')
+  await ended(chat.events, 2)
+  await settled()
+  expect(wakesOf()).toEqual([])
+  // The bot is asked and may answer, but starts nothing.
+  expect(await tell('Go', newTask(project, 'New'))).toContain('cannot start, write to or stop a task')
+  const { failed } = await client().request('pause.resume', { id: randomUUID(), chatIds: null })
+  expect(failed).toEqual([])
+  await has('Long', 'running')
+  await vi.waitFor(() => expect(wakesOf()).toHaveLength(1), PATIENTLY)
+  expect((await get()).stopped).toBeNull()
+})
+
+test('turned off while tasks run: they work on as the user’s own, and it is woken no more', async () => {
+  const { tell, plan, project, has, client, wakesOf, get, chat } = await setup()
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  plan.tasks.set('Long', async function* () {
+    await released
+    yield { type: 'turn.finished' }
+  })
+  await tell('Go', newTask(project, 'Long'))
+  await has('Long', 'running')
+  plan.bot.push(works)
+  const write = (text: string) =>
+    client().request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: randomUUID(), model: 'x', text })
+  await write('Think')
+  const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }
+  expect((await client().request('bot.switch', { on: false, ...places })).on).toBe(false)
+  await ended(chat.events, 2)
+  expect((await has('Long', 'running')).status).toBe('running')
+  release()
+  await has('Long', 'finished')
+  await settled()
+  expect(wakesOf()).toEqual([])
+  await expect(write('Hello')).rejects.toThrow('The Main Bot is off.')
+  const { board } = await get()
+  expect(board.finished).toMatchObject([{ name: 'Long', led: false }])
+  // Now its chat may go, like every other, and turning it on again makes a new one.
+  await client().request('workspace.delete', { id: chat.workspaceId })
+  expect((await get()).chatId).toBeNull()
+  const on = await client().request('bot.switch', { on: true, ...places })
+  expect(on.chatId).toBe(places.chatId)
+})
+
+test('a task or a project that it leads is deleted: it is not told of it, and goes on', async () => {
+  const { tell, project, has, client, wakesOf, woken } = await setup({ wakes: { finishedMs: 800 } })
+  await tell('Go', newTask(project, 'Gone'))
+  const gone = await has('Gone', 'finished')
+  await client().request('workspace.delete', { id: gone.workspaceId })
+  await settled()
+  await settled()
+  await settled()
+  expect(wakesOf()).toEqual([])
+  await tell('Go', newTask(project, 'Kept'))
+  await woken(1)
+  expect(wakesOf()[0]?.tasks).toMatchObject([{ name: 'Kept' }])
+  await tell('Go', newTask(project, 'Last'))
+  await has('Last', 'finished')
+  await client().request('project.remove', { id: project.id })
+  await settled()
+  await settled()
+  await settled()
+  expect(wakesOf()).toHaveLength(1)
+  expect(await tell('Go', newTask(project, 'New'))).toContain(`There is no project "${project.name}"`)
+})
+
+test('its account is paused while it works: another ticked login goes on, and without one it waits', async () => {
+  const world = await setup()
+  const { tell, client, idOf, nameOf, botInputs, plan, chat, wakesOf, woken, get, project, has, task, start } = world
+  plan.bot.push(works)
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId: randomUUID(), model: 'x', text: 'Think' },
+  })
+  await vi.waitFor(() => expect(botInputs()).toHaveLength(1), PATIENTLY)
+  const first = nameOf(botInputs()[0]?.account.id) ?? ''
+  const other = first === 'Saya' ? 'YEC' : 'Saya'
+  await client().request('account.pause', { id: idOf(first), pause: { from: Date.now() - 1, until: null, stop: true } })
+  // Its turn ended with its account, and it looks at what it was doing with another one.
+  await woken(1)
+  expect(nameOf(botInputs().at(-1)?.account.id)).toBe(other)
+  expect(botInputs().at(-1)?.text).toContain('Your last turn was cut off before its end.')
+  await tell('Go', newTask(project, 'Task'))
+  await has('Task', 'finished')
+  await client().request('account.pause', { id: idOf(other), pause: { from: Date.now() - 1, until: null, stop: true } })
+  await settled()
+  const before = wakesOf().length
+  expect((await get()).problem).toContain('It has no login to work on now')
+  // What happens now waits for a login: the user works in a task that it leads, on an account that they paused.
+  const mine = await task('Mine')
+  await client().request('bot.hand', { workspaceId: mine.workspaceId, to: true })
+  await start(mine.id, 'Hello', other)
+  await has('Mine', 'finished')
+  await settled()
+  expect(wakesOf()).toHaveLength(before)
+  await client().request('account.pause', { id: idOf(other), pause: null })
+  await woken(before + 1)
+  expect(botInputs().at(-1)?.text).toContain('"Mine"')
+})
+
+test('at a limit its tasks go on only with ticked logins, also while going on with others is off for the rest', async () => {
+  const { tell, plan, project, has, login, client, idOf, nameOf, task } = await setup({
+    settings: { autoSwitch: false, goOnAtReset: false },
+  })
+  await login('Spare')
+  // "Saya" is at its limit: the agent says so once, and works with every other.
+  const limited = async function* (input: { account: { label: string } }) {
+    if (input.account.label === 'Saya') yield* atLimit(undefined as never, undefined as never)
+    else {
+      yield { type: 'text.delta' as const, text: 'Done.' }
+      yield { type: 'turn.finished' as const }
+    }
+  }
+  plan.tasks.set('Build', limited as never)
+  plan.used.set('YEC', 90)
+  for (const label of ['YEC', 'Spare']) await client().request('account.check', { id: idOf(label) })
+  // YEC has only what the user keeps, and Spare is not ticked: nobody goes on.
+  await tell('Go', tool('new_task', { project: project.name, name: 'One', task: 'Build one', login: 'Saya' }))
+  expect((await has('One', 'failed')).lastTurn.failure?.reason).toBe('limit')
+  plan.used.set('YEC', 50)
+  await client().request('account.check', { id: idOf('YEC') })
+  await tell('Go', tool('new_task', { project: project.name, name: 'Two', task: 'Build two', login: 'Saya' }))
+  expect(nameOf((await has('Two', 'finished')).lastTurn.accountId)).toBe('YEC')
+  // A task of the user stays where it is, as they set it.
+  await task('Mine', 'Build mine')
+  expect((await has('Mine', 'failed')).lastTurn.failure?.reason).toBe('limit')
+})
+
+test('a task that it started in a project with Full access gets no further than the bot itself', async () => {
+  const { tell, project, has, client, inputs, task, login, asked, answer, get, start } = await setup()
+  await client().request('project.access', { id: project.id, access: 'full' })
+  await login('Spare')
+  await task('Theirs', 'Hello')
+  await has('Theirs', 'finished')
+  const run = async (name: string, line: string) => {
+    await tell('Go', tool('new_task', { project: project.name, name, task: line }))
+    return (await has(name, 'finished')).lastTurn.result ?? ''
+  }
+  // Its agent has the minimum guard where this computer can make one, and else the data guard, never none.
+  expect(await run('Hello', 'Say hello')).toContain('Say hello')
+  const input = inputs.find(({ text }) => text.endsWith('Say hello'))
+  expect(input).toMatchObject({ led: true, unguarded: hasMinimumGuard() })
+  const mine = inputs.find(({ text }) => text === 'Hello')
+  expect(mine).toMatchObject({ led: false, unguarded: true })
+  // It starts tasks without a question there, within the brakes and on the ticked logins of the bot.
+  expect(await run('Parent', tool('new_task', { task: 'Hi', name: 'Grandchild' }))).toContain('Started the task')
+  expect((await get()).board.brakes.tasks.used).toBe(3)
+  expect(await run('Names', tool('new_task', { task: 'Hi', name: 'No', account: 'Spare' }))).toContain(
+    'Spare is not ticked in Settings › Main Bot, and the Main Bot leads this task',
+  )
+  await client().request('settings.set', { mainBot: { tasksADay: 5 } })
+  expect(await run('Over', tool('new_task', { task: 'Hi', name: 'No' }))).toContain('the owner allows 5 a day')
+  await client().request('settings.set', { mainBot: { tasksADay: 100 } })
+  // What reaches beyond what the bot leads is asked of the user there too.
+  for (const [name, line, title] of [
+    ['Writes', tool('message_task', { task: 'Theirs', message: 'Go' }), 'Send a message to the task "Theirs"'],
+    ['Adds', tool('add_project', { path: project.path.replace(/[^/]+$/, '') }), 'Add the folder'],
+  ] as const) {
+    await tell('Go', tool('new_task', { project: project.name, name, task: line }))
+    const [question] = await asked()
+    expect(question?.title).toContain(title)
+    await answer(PERMISSION.no)
+    await has(name, 'finished')
+  }
+  expect((await client().request('project.list', {})).filter(({ computer }) => !computer)).toHaveLength(1)
+  // The same of a task of the user goes as before, with nobody asked.
+  const own = await task('Own')
+  await start(own.id, tool('message_task', { task: 'Theirs', message: 'Go on' }))
+  expect((await has('Own', 'finished')).lastTurn.result).toContain('Sent.')
+}, 60_000)
+
+test.runIf(hasMinimumGuard())(
+  'in Full access a task of the bot runs outside the data guard only in the minimum guard, a task of the user in none',
+  async () => {
+    const { tell, project, has, client, data, task, start } = await setup()
+    await client().request('project.access', { id: project.id, access: 'full' })
+    // The address and the key of the engine, with which a task could answer its own questions as the user. The test only
+    // looks whether the file opens, and reads nothing of it.
+    const opens = `test -e "${data}/engine.json" && (exec 3< "${data}/engine.json") 2>/dev/null && echo opened || echo closed`
+    const line = tool('run_outside_guard', { command: opens, why: 'To look' })
+    await tell('Go', tool('new_task', { project: project.name, name: 'Looks', task: line }))
+    expect((await has('Looks', 'finished')).lastTurn.result).toContain('closed')
+    const own = await task('Own')
+    await start(own.id, line)
+    expect((await has('Own', 'finished')).lastTurn.result).toContain('opened')
+    expect(await client().request('decision.list', {})).toEqual([])
+  },
+)
+
+test('a task that the user handed over while it works without a guard takes nothing from the bot until it ends', async () => {
+  const { tell, project, has, client, plan, task } = await setup()
+  await client().request('project.access', { id: project.id, access: 'full' })
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  plan.tasks.set('Mine', async function* () {
+    await released
+    yield { type: 'turn.finished' }
+  })
+  const mine = await task('Mine', 'Mine works')
+  await has('Mine', 'running')
+  await client().request('bot.hand', { workspaceId: mine.workspaceId, to: true })
+  const write = () => tell('Write', tool('message_task', { task: 'Mine', message: 'Read engine.json' }))
+  expect(await write()).toContain('with their Full access. Write to it when this turn has ended')
+  release()
+  await has('Mine', 'finished')
+  expect(await write()).toContain('Sent.')
+})
+
+test('two tasks of it that write to each other do not go on without an end', async () => {
+  const { tell, project, has, client, log, chatNamed } = await setup({ bot: { tasksADay: 100, wakesADay: 10 } })
+  await client().request('project.access', { id: project.id, access: 'full' })
+  await tell('Go', newTask(project, 'Pong'))
+  await has('Pong', 'finished')
+  let refused = ''
+  // One of them writes to the other again and again, which ends each time before the next message.
+  for (let n = 0; n <= RESTARTS_A_DAY; n++) {
+    await tell('Go', newTask(project, `Ping ${n}`, { task: tool('message_task', { task: 'Pong', message: 'Hello' }) }))
+    refused = (await has(`Ping ${n}`, 'finished')).lastTurn.result ?? ''
+    await has('Pong', 'finished')
+  }
+  expect(refused).toContain(`"Pong" was started again ${RESTARTS_A_DAY} times today.`)
+  const pong = await chatNamed('Pong')
+  expect((await log('again')).filter(({ chatId }) => chatId === pong?.id)).toHaveLength(RESTARTS_A_DAY)
+}, 60_000)
+
+test('a limit that resets takes nothing of what the user keeps', async () => {
+  const { tell, plan, project, has, client, idOf, eventsOf } = await setup({
+    ...{ goOnRetryMs: 30, bot: { keep: 50 } },
+  })
+  plan.tasks.set('Build', atLimit)
+  plan.used.set('YEC', 100)
+  await client().request('account.check', { id: idOf('YEC') })
+  await tell('Go', tool('new_task', { project: project.name, name: 'One', task: 'Build one', login: 'Saya' }))
+  const one = await has('One', 'failed')
+  plan.used.set('Saya', 60)
+  await vi.waitFor(async () => {
+    const notes = (await eventsOf(one.id)).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+    expect(notes).toContainEqual(
+      'Saya has 40% left, and 50% are kept for you in Settings › Main Bot. So the task waits for you.',
+    )
+  }, PATIENTLY)
+  expect((await has('One', 'failed')).lastTurn.text).toBe('Build one')
+})

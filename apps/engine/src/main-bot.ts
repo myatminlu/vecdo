@@ -26,6 +26,7 @@ import {
   BOT_LIMITS,
   BotNotes,
   boardText,
+  count,
   cutTo,
   dayStart,
   fitting,
@@ -180,6 +181,7 @@ export class MainBot implements BotWakes {
   }
 
   close(): void {
+    if (this.#closed) return
     this.#closed = true
     if (this.#timer) clearInterval(this.#timer)
     if (this.#telling) clearTimeout(this.#telling)
@@ -249,7 +251,7 @@ export class MainBot implements BotWakes {
     }
     const now = this.#now()
     if (!this.#isOn()) {
-      this.#store.changeBot({ stopped: null, seenAt: now })
+      this.#store.changeBot({ stopped: null, seenAt: now, lookedAt: now })
       this.#store.switchBot(true)
       this.#log('on', 'You turned it on.')
     }
@@ -376,6 +378,7 @@ export class MainBot implements BotWakes {
     // While it is stopped it only answers: what happened is told when it goes on.
     const ready = stopped?.by === 'user' ? [] : (this.#wakes?.ready(chatId) ?? [])
     const { account, model } = worker
+    this.#store.changeBot({ lookedAt: this.#now() })
     const turn = this.#runner.start(
       { ...params, accountId: account.id, model, effort: null },
       'user',
@@ -405,8 +408,9 @@ export class MainBot implements BotWakes {
   heard({ chatId, turnId, event }: ChatEvent): void {
     if (this.#closed || !this.is(chatId)) return
     if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped') {
-      const last = this.#store.listWakes({ turnId })
-      const idle = last.some(({ kind }) => kind === 'bot.heartbeat')
+      // While nothing works, it looks once at the steps that are open, and then not again at the same ones.
+      const looked = this.#store.listWakes({ turnId }).some(({ kind }) => kind === 'bot.heartbeat')
+      const idle = looked && this.#working().length === 0
       this.#store.changeBot({ lookedAt: this.#now(), saw: this.#fingerprint(idle) })
     }
     // Cut off in the middle: it looks again at what it was doing, once for each turn. After an error that no try could
@@ -494,6 +498,7 @@ export class MainBot implements BotWakes {
     }
     // Written down before the turn, so that it counts whatever becomes of it.
     this.#log('wake', wakeWords(ready))
+    this.#store.changeBot({ lookedAt: now })
     const rows = ready.map(({ wake }) => wake.id)
     this.#store.changeWakes(rows, { turnId })
     try {
@@ -507,7 +512,8 @@ export class MainBot implements BotWakes {
           text: newsText(ready, this.#meanwhileOf(away)),
         },
         'vecdo',
-        this.#state(ready, account, NOBODY_WRITES),
+        // What happened comes last, as the words of this turn, which the chat keeps.
+        this.#state([], account, NOBODY_WRITES, this.#untrusted(ready)),
         [],
         woke,
       )
@@ -645,7 +651,7 @@ export class MainBot implements BotWakes {
     }
     // Only while work is open, and only when something is different from when it last looked: a night in which
     // everything waits for the user costs nothing.
-    if (now - (lookedAt ?? 0) < this.#delays.heartbeatMs) return
+    if (now - (lookedAt ?? 0) < this.#delays.heartbeatMs || this.#store.findChat(chatId)?.status === 'running') return
     const working = this.#working().length > 0
     const steps = hasOpenSteps(this.notes.todo)
     if (!working && !steps) return
@@ -689,23 +695,26 @@ export class MainBot implements BotWakes {
 
   // ---- What it reads ----
 
-  /** All that the bot reads before its turn, each part within its limit. `ends`: how it ends, with who writes. */
-  #state(ready: Ready[], account: Account, ends: string): string {
+  /**
+   * All that the bot reads before its turn, each part within its limit. `ready`: what happened, when its user writes.
+   * `ends`: how it ends, with who writes.
+   */
+  #state(ready: Ready[], account: Account, ends: string, said = this.#untrusted(ready)): string {
     const bot = this.get()
     const { board, stopped } = bot
-    const { board: boardTokens, memory, todo, said, news } = BOT_LIMITS
+    const { board: boardTokens, memory, todo, said: words, news } = BOT_LIMITS
     const all = [...board.working, ...board.waiting, ...board.failed, ...board.paused, ...board.finished]
-    const happened = ready.length > 0 ? cutTo(newsText(ready), news) : 'Nothing that you were not told yet.'
+    const happened = ready.length > 0 ? cutTo(newsText(ready), news) : ''
     const state = stateText({
       at: clock(board.at),
-      news: stopped?.by === 'user' ? `${STOPPED_NOTE}\n${happened}` : happened,
+      news: stopped?.by === 'user' ? `${STOPPED_NOTE}\n${happened}`.trim() : happened,
       authority: authorityText(board, `${account.label} (${FAMILY_NAMES[account.family]})`),
       board: boardText(board, boardTokens),
       memory: cutTo(this.notes.memory, memory),
       todo: cutTo(todoText(this.notes.todo, all), todo),
       plans: this.notes.plans(),
-      said: this.#said(said),
-      untrusted: this.#untrusted(ready),
+      said: this.#said(words),
+      untrusted: said,
     })
     return `${state}\n\n${ends}`
   }
@@ -869,8 +878,6 @@ export class MainBot implements BotWakes {
     this.#telling.unref()
   }
 }
-
-const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`
 
 const pad = (n: number) => String(n).padStart(2, '0')
 

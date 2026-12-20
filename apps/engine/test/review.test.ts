@@ -2,7 +2,14 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
-import { type AgentEvent, type ChatEvent, DECIDER_DEFAULTS, type Turn, TurnReviews } from '@vecdo/protocol'
+import {
+  type AgentEvent,
+  BOT_DEFAULTS,
+  type ChatEvent,
+  DECIDER_DEFAULTS,
+  type Turn,
+  TurnReviews,
+} from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -345,6 +352,7 @@ test('reviews are on at first, and only a login can review', async () => {
     ...{ cleanUpFinished: false, skillsOff: [] },
     ...{ askBefore: { push: true, publish: true, branch: false, backedUp: false }, answerAfter: null },
     ...{ lastUsed: {}, modelOrder: [], menuModels: [], defaults: {}, splitDefaults: {}, decider: DECIDER_DEFAULTS },
+    mainBot: BOT_DEFAULTS,
   })
   const key = await client.request('account.add', {
     ...{ id: randomUUID(), family: 'claude', label: 'Key' },

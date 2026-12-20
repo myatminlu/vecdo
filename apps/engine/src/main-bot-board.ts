@@ -76,6 +76,9 @@ export function inLine(text: string, most: number): string {
   return line.length > most ? `${line.slice(0, most - 1)}…` : line
 }
 
+/** A number with what it counts, like "1 task". */
+export const count = (n: number, what: string): string => `${n} ${what}${n === 1 ? '' : 's'}`
+
 /** How the bot names a task: the start of the id of its chat, which is enough to find it and costs few tokens. */
 export const shortId = (id: string): string => id.slice(0, 8)
 
@@ -208,11 +211,12 @@ export function todoText(todo: string, tasks: BotTask[]): string {
 
 /**
  * The board in words, for the bot: what it leads first, then what waits, failed or changed of the others, and of the
- * rest only how many. It never takes more than its tokens, whatever the number of tasks.
+ * rest only how many. It never takes more than its tokens, whatever the number of tasks. What tasks ask or why they
+ * failed, and the titles of pull requests, are words of agents and not here, where everything is of Vecdo.
  */
 export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
-  const line = ({ chatId, name, project, detail }: BotTask) =>
-    `- ${shortId(chatId)} "${inLine(name, 70)}" · ${inLine(project, 40)}${detail ? ` · ${inLine(detail, 160)}` : ''}`
+  const line = ({ chatId, name, project }: BotTask) =>
+    `- ${shortId(chatId)} "${inLine(name, 70)}" · ${inLine(project, 40)}`
   const part = (title: string, tasks: BotTask[], mine: boolean) => {
     const own = tasks.filter(({ led }) => led === mine)
     return own.length === 0 ? [] : [`${title} (${own.length}):`, ...own.map(line)]
@@ -232,11 +236,10 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
     ...part('Finished today', finished, false),
   ]
   const ofPulls = pulls.map(
-    ({ number, project, title, state, url }) =>
-      `- #${number} of ${inLine(project, 40)} "${inLine(title, 70)}": ${state} · ${inLine(url, 120)}`,
+    ({ number, project, state, url }) => `- #${number} of ${inLine(project, 40)}: ${state} · ${inLine(url, 120)}`,
   )
   const lines = [
-    `${board.tasks} tasks in ${board.projects} projects.`,
+    `${count(board.tasks, 'task')} in ${count(board.projects, 'project')}.`,
     '## Yours, which you lead',
     ...(mine.length > 0 ? mine : ['None now.']),
     ...(ofPulls.length > 0 ? ['Their pull requests, as GitHub says:', ...ofPulls] : []),
