@@ -2530,6 +2530,13 @@ export class Store {
     if (ids.length > 0) this.#db.update(wakes).set(changes).where(inArray(wakes.id, ids)).run()
   }
 
+  /** How often chats were told something of a kind about a turn. */
+  countWakes(kind: string, turnId: string): number {
+    const about = eq(sql`json_extract(${wakes.about}, '$.turnId')`, turnId)
+    const told = and(eq(wakes.status, 'sent'), eq(wakes.kind, kind), about)
+    return this.#db.select({ id: wakes.id }).from(wakes).where(told).all().length
+  }
+
   /** How often a chat was woken since a time: the turns that told it something. */
   wokenSince(chatId: string, since: number): number {
     const sent = and(

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { BOT_TOOLS, BOT_WRITES } from '../src/vecdo-bot-words.ts'
@@ -264,6 +265,162 @@ test('a task that stands still wakes it once', async () => {
   expect(wakesOf()[0]?.tasks).toMatchObject([{ kind: 'task.stuck', name: 'Wait' }])
   await settled()
   expect(wakesOf()).toHaveLength(1)
+})
+
+/**
+ * A task of the bot that moves only when the test says so, with a clock that the test moves. So nothing here depends on
+ * how fast the computer is: 6 minutes pass only when the test lets them.
+ */
+async function standing(sleptMs = 24 * HOUR) {
+  const delays = { stuckMs: 6 * MINUTE, heartbeatMs: 24 * HOUR, sleptMs }
+  const world = await setup({ delays })
+  const { plan, tell, project, has, eventsOf, data, clock, wakesOf } = world
+  // What the engine has stored, with a look of its own each time, so that it is what is there now.
+  const read = (query: string) => {
+    const database = new DatabaseSync(join(data, 'data.db'), { readOnly: true })
+    try {
+      return database.prepare(query).all()
+    } finally {
+      database.close()
+    }
+  }
+  const gates: (() => void)[] = []
+  plan.tasks.set('Wait', async function* (_, stopped) {
+    for (let step = 0; ; step++) {
+      yield { type: 'text.delta', text: `Step ${step}.` }
+      const open = new Promise<'on'>((resolve) => gates.push(() => resolve('on')))
+      if ((await Promise.race([open, stopped])) !== 'on') return
+    }
+  })
+  await tell('Go', tool('new_task', { project: project.name, name: 'Wait', task: 'Wait here' }))
+  const { id } = await has('Wait', 'running')
+  const events = await eventsOf(id)
+  const at = (step: number) => vi.waitFor(() => expect(textOf(events)).toContain(`Step ${step}.`), PATIENTLY)
+  await at(0)
+  let step = 0
+  return {
+    ...world,
+    /** Something happens in the task. */
+    move: async () => {
+      gates.at(-1)?.()
+      await at(++step)
+    },
+    /** Time passes, at least 5 minutes, and the bot has looked at the clock since. */
+    pass: async (ms: number) => {
+      clock.ahead += ms
+      const now = Date.now()
+      const seen = () => Number(read("select value ->> 'seenAt' as at from setting where key = 'vecdoBotState'")[0]?.at)
+      await vi.waitFor(() => expect(seen()).toBeGreaterThanOrEqual(now), PATIENTLY)
+    },
+    /** The rows of its queue about a standstill. */
+    rows: () =>
+      read("select status from wake where kind = 'task.stuck' order by created_at, id").map(({ status }) => status),
+    kinds: () => wakesOf().map(({ tasks }) => tasks.map(({ kind }) => kind)),
+  }
+}
+
+test('a standstill that ended before the bot was told does not stand for the next one', async () => {
+  const { tell, plan, chats, chat, move, pass, rows, woken, kinds } = await standing()
+  // It cannot be told at once, because it answers the user. The same goes for a login at its limit or a spent brake.
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  const told = tell('Busy', async function* () {
+    await released
+    yield { type: 'turn.finished' }
+  })
+  await vi.waitFor(async () => {
+    expect((await chats()).find(({ id }) => id === chat.id)?.status).toBe('running')
+  }, PATIENTLY)
+  expect(plan.owner).toEqual([])
+  await pass(6 * MINUTE)
+  expect(rows()).toEqual(['waiting'])
+  await move()
+  release()
+  await told
+  await vi.waitFor(() => expect(rows()).toEqual(['dropped']), PATIENTLY)
+  expect(kinds()).toEqual([])
+  // The same turn stands still again, and now for good.
+  await pass(6 * MINUTE)
+  await woken(1)
+  expect(kinds()).toEqual([['task.stuck']])
+  expect(rows()).toEqual(['dropped', 'sent'])
+})
+
+test('a turn that moves and stands still all day wakes it ever more seldom, each time after twice as long', async () => {
+  const { move, pass, woken, kinds } = await standing()
+  await pass(6 * MINUTE)
+  await woken(1)
+  // 7 minutes each time, for more than an hour: it was told once, so the next has to last 12.
+  for (let times = 0; times < 10; times++) {
+    await move()
+    await pass(7 * MINUTE)
+  }
+  await settled()
+  expect(kinds()).toHaveLength(1)
+  await pass(5 * MINUTE)
+  await woken(2)
+  // The same one is not told again, however long it lasts.
+  await pass(HOUR)
+  await settled()
+  expect(kinds()).toHaveLength(2)
+  await move()
+  await pass(13 * MINUTE)
+  await settled()
+  expect(kinds()).toHaveLength(2)
+  await pass(11 * MINUTE)
+  await woken(3)
+})
+
+test('after the computer slept, a standstill that the bot was told of is no new one, and one that it was not told of is', async () => {
+  const { tell, move, pass, rows, woken, kinds, client } = await standing(7 * MINUTE)
+  await pass(6 * MINUTE)
+  await woken(1)
+  // It sleeps for 8 minutes, and then nothing moves for longer than it takes the second time.
+  await pass(8 * MINUTE)
+  for (let times = 0; times < 3; times++) await pass(6 * MINUTE)
+  await settled()
+  expect(kinds()).toEqual([['task.stuck']])
+  // Another one waits for the bot, which has no login to work on, when the computer sleeps. Nothing moved since, so it
+  // is told once the task has stood still for long enough while the computer was awake.
+  await move()
+  const { vecdoBot } = await client().request('settings.get', {})
+  await client().request('settings.set', { vecdoBot: { logins: [] } })
+  for (let times = 0; times < 2; times++) await pass(6 * MINUTE)
+  expect(rows()).toEqual(['sent', 'waiting'])
+  await pass(8 * MINUTE)
+  await vi.waitFor(() => expect(rows()).toEqual(['sent', 'dropped']), PATIENTLY)
+  await client().request('settings.set', { vecdoBot: { logins: vecdoBot?.logins ?? [] } })
+  for (let times = 0; times < 2; times++) await pass(6 * MINUTE)
+  await woken(2)
+  expect(rows()).toEqual(['sent', 'sent'])
+  await tell('Thanks')
+})
+
+test('turned off and on again, it is told of the questions that wait, but of none twice', async () => {
+  const { client, tell, task, start, asked, woken, wakesOf, get, plan, idOf } = await setup()
+  const own = await task('Colors')
+  await client().request('bot.hand', { workspaceId: own.workspaceId, to: true })
+  await woken(1)
+  // It is asked while the bot has no login to work on, so its question waits in the queue when it is turned off.
+  await client().request('settings.set', { vecdoBot: { logins: [] } })
+  await start(own.id, 'ask Which colour? | Red | Blue')
+  await asked()
+  const { projectId, workspaceId, chatId } = await get()
+  const turn = (on: boolean) =>
+    client().request('bot.switch', {
+      ...{ on, projectId: projectId ?? '', workspaceId: workspaceId ?? '', chatId: chatId ?? '' },
+    })
+  await turn(false)
+  await client().request('settings.set', { vecdoBot: { logins: [idOf('Saya')] } })
+  await turn(true)
+  await woken(2)
+  expect(wakesOf()[1]?.tasks).toMatchObject([{ kind: 'task.asks', name: 'Colors' }])
+  await turn(false)
+  await turn(true)
+  await settled()
+  expect(wakesOf()).toHaveLength(2)
+  expect(plan.bot).toEqual([])
+  await tell('Thanks')
 })
 
 test('questions of its tasks wake it, and it says what it would answer, which answers nothing', async () => {
