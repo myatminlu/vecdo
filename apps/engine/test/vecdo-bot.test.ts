@@ -454,3 +454,53 @@ test('a message while it works reaches the same turn, marked as from the owner',
   // What it goes on with belongs to the same turn, so its own session may go on.
   expect(textOf(chat.events)).toContain('Thinking.')
 })
+
+test('its chat says whether the user asked for its last turn, so that the end of a wake-up is no news', async () => {
+  const { tell, plan, client, idOf, chat, chats, chatNamed, has, woken, wakesOf, project } = await setup()
+  const byUser = async () => (await chats()).find(({ id }) => id === chat.id)?.byUser
+  expect(await byUser()).toBeUndefined()
+  const held = () => {
+    let release = () => {}
+    const released = new Promise<void>((resolve) => (release = resolve))
+    return { release, released }
+  }
+  const part = held()
+  plan.tasks.set('Part', async function* () {
+    await part.released
+    yield { type: 'turn.finished' }
+  })
+  const newTask = (name: string, task: string) => tool('new_task', { project: project.name, name, task })
+  await tell('Go', newTask('Part', 'Part'))
+  expect(await byUser()).toBe(true)
+  part.release()
+  await woken(1)
+  expect(await byUser()).toBe(false)
+  // It is said of no other chat, also of none that the user began.
+  expect(await chatNamed('Part')).not.toHaveProperty('byUser')
+
+  // The user writes while it works for a wake-up: its end is the answer to them.
+  const look = held()
+  plan.bot.push(async function* () {
+    yield { type: 'text.delta', text: 'Looking.' }
+    await look.released
+    yield { type: 'turn.finished' }
+  })
+  await client().request('workspace.create', {
+    ...{ id: randomUUID(), projectId: project.id, name: 'Second', leadChatId: chat.id },
+  })
+  const { workspaceId } = (await chatNamed('Part')) ?? { workspaceId: '' }
+  const second = await client().request('chat.create', { id: randomUUID(), workspaceId, title: 'Second' })
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: second.id, accountId: idOf('Saya'), model: 'sonnet', text: 'Say it' },
+  })
+  await has('Second', 'finished')
+  await vi.waitFor(() => expect(wakesOf()).toHaveLength(2), PATIENTLY)
+  expect(await byUser()).toBe(false)
+  const turn = await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: 'And now?' },
+  })
+  look.release()
+  await woken(2)
+  expect(chat.events.find(({ turnId, event }) => turnId === turn.id && event.type === 'turn.started')).toBeDefined()
+  expect(await byUser()).toBe(true)
+})

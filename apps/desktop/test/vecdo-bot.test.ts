@@ -14,8 +14,10 @@ import {
   ledByBot,
   loginDetail,
   loginWord,
+  lookedAfter,
   lookOf,
   noteName,
+  problemHere,
   pullWord,
   sideOf,
   stoppedWords,
@@ -121,6 +123,43 @@ test('it leads what it started and what that split off, not the tasks of the use
   a.workspace.leadChatId = b.chat.id
   b.workspace.leadChatId = a.chat.id
   expect(ledByBot(main, [a.workspace, b.workspace], [a.chat, b.chat]).size).toBe(0)
+})
+
+test('that it or a task of it is done is no news, unless the user asked it themselves or leads the task', () => {
+  const { data, main, own, started, split, mine } = world()
+  const of = (byUser: boolean | undefined, bot: VecdoBot = main) =>
+    lookedAfter({
+      ...data,
+      bot,
+      chats: data.chats.map((chat) => (chat.id === own.chat.id ? { ...chat, byUser } : chat)),
+    })
+  // Vecdo woke it.
+  expect(of(false)).toEqual(new Set([own, started, split].map(({ chat }) => chat.id)))
+  // The user wrote to it, and went away: they hear of the end of that, and not of the tasks that it started for it.
+  expect(of(true)).toEqual(new Set([started, split].map(({ chat }) => chat.id)))
+  expect(of(true).has(mine.chat.id)).toBe(false)
+  // Off: its tasks are the user's own.
+  expect(of(true, { ...main, on: false })).toEqual(new Set())
+})
+
+test('on its own settings page the problem says what to tick there, not on which page', () => {
+  const { main } = world()
+  const problem = 'No Claude login is ticked in Settings › Vecdo Bot.'
+  const login = (id: string, more: Partial<Account> = {}) =>
+    ({ id, label: id, family: 'claude', kind: 'login', ...more }) as Account
+  const all = [login('work'), login('codex', { family: 'codex' }), login('key', { kind: 'key' })]
+  const at = { ...main, problem }
+  expect(problemHere(at, all, [])).toBe(
+    'It works itself only on a login of Claude, and none is ticked. Tick one below.',
+  )
+  expect(problemHere(at, all, ['codex'])).toContain('Tick one below.')
+  expect(problemHere(at, all.slice(1), [])).toContain('Add one in Settings › Accounts, then tick it below.')
+  // Just ticked, and the bot has not said yet that it can work: still nothing that sends the user to this page.
+  expect(problemHere(at, all, ['work'])).toBe('No Claude login is ticked.')
+  const full = 'It has no login to work on now: work is paused.'
+  expect(problemHere({ ...main, problem: full }, all, ['work'])).toBe(full)
+  expect(problemHere({ ...at, on: false }, all, [])).toBeNull()
+  expect(problemHere(main, all, ['work'])).toBeNull()
 })
 
 test('the questions of its tasks come together, the first asked first, without those of the own tasks of the user', () => {

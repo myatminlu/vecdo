@@ -1460,8 +1460,11 @@ export class Store {
       ...{ family: continues.family, title: continues.title },
       ...{ path: continues.path, updatedAt: continues.updatedAt },
     }
+    // Only for the one chat that needs it, because it reads the events of the turn.
+    const isBot = lastTurn !== null && chat.id === this.getBot().chatId
+    const byUser = isBot ? { byUser: this.#userWroteLast(eq(events.turnId, lastTurn.id)) !== null } : {}
     return {
-      ...{ ...chat, context, lastTurn, lastSeq: last?.seq ?? 0, status, waitingFor: waiting ?? null },
+      ...{ ...chat, ...byUser, context, lastTurn, lastSeq: last?.seq ?? 0, status, waitingFor: waiting ?? null },
       ...{ updatedAt: Math.max(...times.map((time) => time ?? 0)), continues: about },
     }
   }
@@ -2544,6 +2547,11 @@ export class Store {
    * resumes what they paused. `null`: never.
    */
   userWroteAt(chatId: string): number | null {
+    return this.#userWroteLast(eq(events.chatId, chatId))
+  }
+
+  /** The same within some events, like those of one turn. */
+  #userWroteLast(within: SQL): number | null {
     const type = sql`json_extract(${events.event}, '$.type')`
     const flag = (name: string) => sql`json_extract(${events.event}, ${`$.${name}`})`
     const byUser = or(
@@ -2561,7 +2569,7 @@ export class Store {
     const row = this.#db
       .select({ at: max(events.at) })
       .from(events)
-      .where(and(eq(events.chatId, chatId), byUser))
+      .where(and(within, byUser))
       .get()
     return row?.at ?? null
   }

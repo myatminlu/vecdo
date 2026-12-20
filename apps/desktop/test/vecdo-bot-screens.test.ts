@@ -13,7 +13,7 @@ import {
   type VecdoBot,
   type Workspace,
 } from '@vecdo/protocol'
-import { act, createElement, type ReactNode } from 'react'
+import { act, type ComponentProps, createElement, type ReactNode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import type { Task } from '../src/renderer/shell/plan.ts'
@@ -507,6 +507,56 @@ test('its settings tick only logins, send only what changed, and turn it on with
   // The same ids with every click of this page, so that a request sent twice makes one chat.
   expect(new Set(turned.map(({ chatId }) => chatId)).size).toBe(1)
   expect(own.chat.id).not.toBe(turned[0]?.chatId)
+})
+
+/** Its settings in a window that hears of what the engine keeps only when the test says so. */
+function SettingsWindow({
+  hear,
+  ...props
+}: Omit<ComponentProps<typeof app.VecdoBotPage>, 'settings'> & { hear: { now: (logins: string[]) => void } }) {
+  const [logins, setLogins] = useState<string[]>([])
+  hear.now = setLogins
+  const settings = { vecdoBot: { ...BOT_DEFAULTS, logins } } as unknown as Settings
+  return createElement(app.VecdoBotPage, { ...props, settings })
+}
+
+test('logins ticked quickly one after the other are all kept, also before the engine has answered the first', async () => {
+  const { data } = world()
+  const [first, second, third] = [account('One'), account('Two'), account('Three')]
+  const of = { ...data, accounts: [first, second, third], allAccounts: [first, second, third] }
+  const waits: { answer: () => void; refuse: () => void }[] = []
+  const { client, of: asked } = engine({
+    'settings.set': () =>
+      new Promise<void>((answer, refuse) => waits.push({ answer, refuse: () => refuse(new Error('It is gone')) })),
+  })
+  const props = { state: new EngineState(client), busy: false, onOpen: () => {}, onStop: () => {}, onResume: () => {} }
+  const hear = { now: (_: string[]) => {} }
+  const holder = await draw(createElement(SettingsWindow, { ...props, data: of, hear }))
+  const box = (one: Account) => holder.querySelector<HTMLInputElement>(`[id="bot-${one.id}"]`) as HTMLInputElement
+  const sent = () => asked('settings.set').map(({ vecdoBot }) => (vecdoBot as { logins: string[] }).logins)
+  // Three clicks, and the window has heard nothing of the engine in between.
+  for (const one of [first, second, third]) await click(box(one))
+  expect(sent()).toEqual([[first.id], [first.id, second.id], [first.id, second.id, third.id]])
+  expect(holder.textContent).toContain('3 of 3 ticked')
+  // One is taken off again before its tick was answered, and does not come back with what the engine says meanwhile.
+  await click(box(first))
+  expect(sent().at(-1)).toEqual([second.id, third.id])
+  await act(async () => {
+    hear.now([first.id])
+    waits[0]?.answer()
+  })
+  expect([first, second, third].map((one) => box(one).checked)).toEqual([false, true, true])
+  await act(async () => {
+    hear.now([second.id, third.id])
+    for (const { answer } of waits) answer()
+  })
+  expect([first, second, third].map((one) => box(one).checked)).toEqual([false, true, true])
+  // What the engine refuses shows again as it is there, with why.
+  await click(box(first))
+  expect(box(first).checked).toBe(true)
+  await act(async () => waits.at(-1)?.refuse())
+  expect(box(first).checked).toBe(false)
+  expect(holder.textContent).toContain('It is gone')
 })
 
 test('its log tells what it did by itself, by day, and opens the task that it is about', async () => {

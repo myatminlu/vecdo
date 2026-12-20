@@ -39,8 +39,8 @@ export interface Seen {
   automations: Automation[]
   followUps: FollowUp[]
   /**
-   * The chats of Vecdo Bot and of the tasks that it leads. It looks after them, so that they are done is no news: it
-   * comes back to the user with what needs them. What they ask and why they failed is.
+   * The chats that Vecdo Bot looks after (`lookedAfter`), so that they are done is no news: it comes back to the user
+   * with what needs them. What they ask and why they failed is.
    */
   looked?: ReadonlySet<string>
 }

@@ -704,7 +704,10 @@ function Card({
       ) : (
         <div className={styles.header} data-copy="skip">
           <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
-          <span className={styles.who}>{account} asks you</span>
+          <span className={onOpenTask ? styles.whoBeside : styles.who}>
+            {account}
+            <span className={styles.asks}> asks you</span>
+          </span>
           {onOpenTask ? (
             <button type="button" className={styles.openTask} title="Open this task by itself" onClick={onOpenTask}>
               {task}
