@@ -34,6 +34,7 @@ import { findOnPath, findPrograms, powerShell, realPath, startsInHelper, windows
 import { testCredentials } from '../src/secrets.ts'
 import { SkillInstaller } from '../src/skill-install.ts'
 import type { Store } from '../src/store.ts'
+import { TaskSecrets } from '../src/task-secrets.ts'
 import { isAppExecutionAlias, sealClosed, sealPrivate, windowsHelper } from '../src/windows-helper.ts'
 import { memorySecrets, temporaryFolder } from './helpers.ts'
 
@@ -148,6 +149,74 @@ test.runIf(guarded)(
 )
 
 test.runIf(guarded)(
+  'in the guard of Windows an agent reads the secrets of its own task, cannot change them, and never those of others',
+  async () => {
+    const data = temporaryFolder()
+    const dataDir = join(data, 'vecdo')
+    const engine = await startEngine(
+      dataDir,
+      { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+      { guard: (command) => command, secrets: memorySecrets() },
+    )
+    onTestFinished(() => engine.close())
+    const secrets = new TaskSecrets(join(dataDir, 'secrets'))
+    const [mine, theirs] = [randomUUID(), randomUUID()]
+    secrets.keep(mine, { name: 'test-admin', value: 'own password', note: '', by: 'user' })
+    secrets.keep(theirs, { name: 'test-admin', value: 'their password', note: '', by: 'user' })
+    const log = join(dataDir, 'logs', `${randomUUID()}.jsonl`)
+    writeFileSync(log, '{"name":"save_secret","input":{"value":"their password"}}')
+    const guard = windowsGuard(helper as string, join(data, 'policies'))
+    const start = [
+      "const fs = require('node:fs')",
+      "const tryTo = (what, act) => { try { act(); console.log(what + ' yes') } catch { console.log(what + ' no') } }",
+    ]
+    const script = [
+      ...start,
+      `tryTo('own', () => fs.readFileSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}))`,
+      `tryTo('change', () => fs.writeFileSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}, 'changed'))`,
+      `tryTo('other', () => fs.readFileSync(${JSON.stringify(secrets.pathOf(theirs, 'test-admin'))}))`,
+      // Nor does it put anything into the folder of the secrets, where the engine would find it in the place of a file
+      // or a folder of its own: in the folder of its own task, of another task or next to them.
+      `tryTo('new', () => fs.writeFileSync(${JSON.stringify(join(secrets.folderOf(mine), 'new'))}, 'x'))`,
+      `tryTo('remove', () => fs.rmSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}))`,
+      `tryTo('theirs', () => fs.writeFileSync(${JSON.stringify(join(secrets.folderOf(theirs), 'new'))}, 'x'))`,
+      `tryTo('folder', () => fs.mkdirSync(${JSON.stringify(join(secrets.root, randomUUID()))}))`,
+      // The log of a turn has what its CLI said as it said it, like a value given to save_secret: no task reads it.
+      `tryTo('log', () => fs.readFileSync(${JSON.stringify(log)}))`,
+    ].join('; ')
+    // The data of Vecdo lies in the folder of temporary files here, which the guard opens: what is closed in it wins.
+    const [file = '', ...args] = guard([process.execPath, '-e', script], [], [], [], [], null, [secrets.folderOf(mine)])
+    const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
+    expect(said.trim().split(/\r?\n/)).toEqual([
+      'own yes',
+      'change no',
+      'other no',
+      'new no',
+      'remove no',
+      'theirs no',
+      'folder no',
+      'log no',
+    ])
+    expect(readFileSync(secrets.pathOf(mine, 'test-admin'), 'utf8')).toBe('own password')
+    expect(readdirSync(secrets.folderOf(mine)).sort()).toEqual(['.secrets.json', 'test-admin'])
+    expect(readdirSync(secrets.root).sort()).toEqual([mine, theirs].sort())
+    // A junction in the place of the folder of its own task, which only something outside the guard could put there,
+    // opens nothing: the guard never goes through it to the secrets of another task.
+    rmSync(secrets.folderOf(mine), { recursive: true })
+    symlinkSync(secrets.folderOf(theirs), secrets.folderOf(mine), 'junction')
+    const through = `tryTo('through', () => fs.readFileSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}))`
+    const [again = '', ...more] = guard(
+      [process.execPath, '-e', [...start, through].join('; ')],
+      ...[[], [], [], []],
+      null,
+      [secrets.folderOf(mine)],
+    )
+    expect(execFileSync(again, more, { encoding: 'utf8', windowsHide: true }).trim()).toBe('through no')
+  },
+  120_000,
+)
+
+test.runIf(guarded)(
   'in the guard of Windows what a later Vecdo keeps keys in is closed before it is there',
   async () => {
     const data = temporaryFolder()
@@ -162,6 +231,8 @@ test.runIf(guarded)(
       join(dataDir, 'seal.key'),
       join(dataDir, 'private', 'secret.json'),
       join(dataDir, 'turn-keys', 'turn'),
+      join(dataDir, 'device-keys', 'Vecdo.key'),
+      join(dataDir, 'terminal.key'),
     ]
     const guard = windowsGuard(helper as string, join(data, 'policies'))
     const script = [
@@ -178,7 +249,13 @@ test.runIf(guarded)(
       writeFileSync(path, 'key')
     }
     const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
-    expect(said.trim().split(/\r?\n/)).toEqual(['seal.key no', 'secret.json no', 'turn no'])
+    expect(said.trim().split(/\r?\n/)).toEqual([
+      'seal.key no',
+      'secret.json no',
+      'turn no',
+      'Vecdo.key no',
+      'terminal.key no',
+    ])
   },
   120_000,
 )
@@ -233,7 +310,7 @@ async function closedAndOpen() {
 test.runIf(guarded)(
   'in the guard of Windows the engine keeps no file for an agent that is closed to agents, also behind a link',
   async () => {
-    const { dataDir, key, other, work, hasLink, guard } = await closedAndOpen()
+    const { data, dataDir, key, other, work, hasLink, guard } = await closedAndOpen()
     // What the guard gives a program that opens what is closed: EPERM, by which the copy says "closed" and not "failed".
     const opening = (name: string, path: string) =>
       `try { fs.closeSync(fs.openSync(${JSON.stringify(path)}, 'r')); console.log('${name} opened') } catch (error) { console.log('${name} ' + error.code) }`
@@ -253,14 +330,22 @@ test.runIf(guarded)(
     const attachments = new Attachments(kept, guard)
     const closed = (name: string) =>
       `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account`
-    const refused: [name: string, path: string][] = [
-      ['engine.json', key],
-      ['auth.json', join(other, 'auth.json')],
-      ['auth.json', join(work, 'others', 'other', 'auth.json')],
-      ...(hasLink ? [['notes.json', join(work, 'notes.json')] as [string, string]] : []),
+    // The key of the engine is known by its path, also behind a link, before the guard is asked (see `isSecretFile`).
+    const known = (name: string) =>
+      `Vecdo does not show ${name}: it holds passwords, keys or logins, which agents never read and the chat never keeps`
+    const refused: [said: string, path: string][] = [
+      [known('engine.json'), key],
+      [closed('auth.json'), join(other, 'auth.json')],
+      [closed('auth.json'), join(work, 'others', 'other', 'auth.json')],
+      ...(hasLink ? [[known('notes.json'), join(work, 'notes.json')] as [string, string]] : []),
     ]
     const ended: string[] = []
+    const copied: string[] = []
+    const into = join(data, 'into')
+    mkdirSync(into)
     for (const [, path] of refused) {
+      // And the guard refuses each of them to the copy itself, also what no path would say.
+      copied.push(await copyAsAgent(guard, 'file', path, join(into, basename(path)), into))
       ended.push(
         await attachments.keepFile(path).then(
           () => 'kept',
@@ -279,9 +364,11 @@ test.runIf(guarded)(
       'own opened',
       'gone ENOENT',
     ])
-    expect(ended).toEqual(refused.map(([name]) => closed(name)))
+    expect(ended).toEqual(refused.map(([said]) => said))
+    expect(copied).toEqual(refused.map(() => 'closed'))
     // Nothing of them is left where agents read the kept files.
     expect(readdirSync(kept)).toEqual([])
+    expect(readdirSync(into)).toEqual([])
     // A file of the task is kept as before, and one that is not there says so.
     const shot = await attachments.keepFile(join(work, 'shot.txt'))
     expect(readFileSync(shot.path, 'utf8')).toBe('the result')

@@ -6,16 +6,20 @@ import type {
   Change,
   Chat,
   ChatEvent,
+  Confirmation,
   DeciderRun,
   Decision,
+  Device,
   FollowUp,
   Idea,
+  Level,
   McpServer,
   PauseState,
   Preference,
   Project,
   Settings,
   Skill,
+  VecdoBot,
   Workspace,
 } from '@vecdo/protocol'
 import { useCallback, useRef, useSyncExternalStore } from 'react'
@@ -49,10 +53,18 @@ export interface EngineData {
   ideas: Idea[]
   /** How the user likes to work, also what was noticed once and what they took out. */
   preferences: Preference[]
+  /** The devices that the engine knows, the first added first: what proves that an answer comes from the user. */
+  devices: Device[]
+  /** What `vecdo` in a terminal asked that grants something, which waits for a yes in an app. */
+  confirmations: Confirmation[]
+  /** The decisions that were answered with `vecdo` in a terminal, which the chat marks. */
+  fromTerminal: Decision[]
   /** What the user paused: since when everything is held, which tasks are pausing, and how many questions are kept. */
   pause: PauseState
   /** What Vecdo kept before a command took it away, for Undo, the newest first. `null` until known. */
   backups: Backup[] | null
+  /** Vecdo Bot with its board. `null` for an engine from before it, which knows none. */
+  bot: VecdoBot | null
 }
 
 export const NO_DATA: EngineData = {
@@ -71,8 +83,12 @@ export const NO_DATA: EngineData = {
   followUps: [],
   ideas: [],
   preferences: [],
+  devices: [],
+  confirmations: [],
+  fromTerminal: [],
   pause: { all: null, pausing: [], kept: 0 },
   backups: null,
+  bot: null,
 }
 
 /** Puts `item` in place of the one with its id, or adds it at the end. */
@@ -136,8 +152,15 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       return { ...data, preferences: upsert(data.preferences, change.preference) }
     case 'followup':
       return { ...data, followUps: upsert(data.followUps, change.followUp) }
+    // Both always come as the whole list, as it is now.
+    case 'devices':
+      return { ...data, devices: change.devices }
+    case 'confirmations':
+      return { ...data, confirmations: change.confirmations }
     case 'pause':
       return { ...data, pause: change.pause }
+    case 'bot':
+      return { ...data, bot: change.bot }
     case 'backup': {
       // Until the list has come, which will have it.
       if (!data.backups) return data
@@ -150,7 +173,11 @@ export function applyChange(data: EngineData, change: Change): EngineData {
 /** A decision that is asked stays until it is answered or dropped. */
 export function applyDecision(data: EngineData, decision: Decision): EngineData {
   const others = without(data.waiting, decision.id)
-  if (decision.status !== 'waiting') return { ...data, waiting: others }
+  if (decision.status !== 'waiting') {
+    // An answer from the terminal is kept, so that the chat can say where it came from.
+    const fromTerminal = decision.fromTerminal ? upsert(data.fromTerminal, decision) : data.fromTerminal
+    return { ...data, waiting: others, fromTerminal }
+  }
   return { ...data, waiting: [...others, decision].sort((a, b) => a.createdAt - b.createdAt) }
 }
 
@@ -183,6 +210,13 @@ interface Feed {
    */
   live: boolean
   rest: ReturnType<typeof setTimeout> | undefined
+  /** The chat is read after this event, which is 0 for all of it. */
+  start: number
+  /**
+   * While it is read anew from `start`: the events before stay until all of it has come, so that the chat does not jump.
+   * `begun`: whether its first event has come. What was on its way from the reading before is not taken.
+   */
+  anew: { begun: boolean } | null
   /** Takes the events that came, and tells those who show the chat. */
   draw: () => void
 }
@@ -198,6 +232,8 @@ export class EngineState {
   #timer: ReturnType<typeof setInterval> | undefined
   #started: Promise<void> | null = null
   readonly #feeds = new Map<string, Feed>()
+  /** Where the reading of a chat begins that is not read from its first event, see `readFrom`. */
+  readonly #starts = new Map<string, number>()
   /** The terminal of each task in this window, so that a task gets its shell back after another task was shown. */
   readonly #terminals = new Map<string, string>()
   readonly #terminalListeners = new Map<string, Set<(message: TerminalMessage) => void>>()
@@ -294,6 +330,25 @@ export class EngineState {
       load('automations', client.request('automation.list', {})),
       load('followUps', client.request('followup.list', {})),
       load('ideas', client.request('idea.list', {})),
+      // An engine before the devices had keys knows none.
+      load(
+        'devices',
+        client.request('device.list', {}).catch(() => []),
+      ),
+      // A connection that only reads is told nothing of what the terminal asked.
+      ...(client.level === 'read'
+        ? []
+        : [
+            load(
+              'confirmations',
+              client.request('confirmation.list', {}).catch(() => []),
+            ),
+          ]),
+      // With the first picture, so that its chat is never shown as a task. An older engine knows no Vecdo Bot.
+      load(
+        'bot',
+        client.request('bot.get', {}).catch(() => null),
+      ),
     ])
     this.#change((data) => ({ ...data, loaded: true }))
     // Not needed for the first picture.
@@ -302,14 +357,43 @@ export class EngineState {
     void load('backups', client.request('backup.list', {})).catch(() => {})
     void load('servers', client.request('mcp.list', {})).catch(() => {})
     // The MCP servers of the user's other agents come in by themselves as soon as the app opens. They come as changes.
-    void client.request('mcp.importFound', {}).catch(() => {})
+    // Only as the user: an app that is not accepted asks for nothing by itself.
+    if (client.level === 'app') void client.request('mcp.importFound', {}).catch(() => {})
     void load('deciderRuns', client.request('decider.list', { limit: 300 })).catch(() => {})
+    void load(
+      'fromTerminal',
+      client.request('decision.list', { status: 'answered' }).then((all) => all.filter((each) => each.fromTerminal)),
+    ).catch(() => {})
     // An engine that is older than this app, like one on another computer, knows no pausing: then nothing is paused.
     const paused = client
       .request('pause.get', {})
       .then((state) => (Array.isArray(state?.pausing) ? state : NO_DATA.pause))
     void load('pause', paused).catch(() => {})
     this.#checkOld(CHECKED_MS)
+  }
+
+  /** What this connection may do: only an `app` changes settings and grants something (`devices.ts` of the protocol). */
+  get level(): Level {
+    return this.client.level
+  }
+
+  /** The device of this app as the engine knew it when it connected, `null` without one, like in a browser. */
+  get device(): Device | null {
+    return this.client.device
+  }
+
+  /**
+   * Connects again, so that the engine says anew what this app may do, like after it was accepted or started over. The
+   * app connects again by itself when its connection closes, with what is open kept.
+   */
+  reconnect(): void {
+    this.client.close()
+  }
+
+  /** Asks for the devices again, after one was accepted or removed: their change comes only to a proven connection. */
+  async refreshDevices(): Promise<void> {
+    const devices = await this.client.request('device.list', {})
+    this.#change((data) => ({ ...data, devices }))
   }
 
   /** Asks for the skills again, after one was added, written, taken away or updated, which come as no change. */
@@ -323,6 +407,26 @@ export class EngineState {
 
   /** Why the events of a chat could not be read, `null` while nothing went wrong. */
   eventsProblem = (chatId: string): string | null => this.#feeds.get(chatId)?.problem ?? null
+
+  /**
+   * Reads a chat only after `seq`, for one that goes on for months, like that of Vecdo Bot: nothing when that much of
+   * it is read already, else all after it anew. Call it before the chat is shown, and again for more of its beginning.
+   */
+  readFrom = (chatId: string, seq: number): void => {
+    const feed = this.#feeds.get(chatId)
+    if (!feed) {
+      this.#starts.set(chatId, seq)
+      return
+    }
+    // Read from there or before, and without a gap to it, like after the chat went on for days while nothing showed it.
+    if (feed.start <= seq && seq <= Math.max(feed.start, feed.events.at(-1)?.seq ?? 0)) return
+    clearTimeout(feed.timer)
+    feed.timer = undefined
+    feed.waiting = []
+    feed.start = seq
+    feed.anew = { begun: false }
+    this.#followChat(chatId, feed)
+  }
 
   /** Starts watching `chatId` early and resolves once its existing events are flushed into `events(chatId)`. */
   preload = (chatId: string): Promise<void> => this.#feed(chatId).ready
@@ -354,9 +458,13 @@ export class EngineState {
       ready: Promise.resolve(),
       live: false,
       rest: undefined,
+      start: this.#starts.get(chatId) ?? 0,
+      anew: null,
       draw: () => {
         feed.timer = undefined
-        let newest = feed.events.at(-1)?.seq ?? 0
+        const before = feed.anew ? NO_EVENTS : feed.events
+        feed.anew = null
+        let newest = before.at(-1)?.seq ?? feed.start
         // An event is never shown twice, also not one that was on its way when the chat was followed again.
         const fresh = feed.waiting.filter((event) => {
           if (event.seq <= newest) return false
@@ -365,7 +473,7 @@ export class EngineState {
         })
         feed.waiting = []
         if (fresh.length === 0) return
-        feed.events = [...feed.events, ...fresh]
+        feed.events = [...before, ...fresh]
         for (const listener of feed.listeners) listener()
       },
     }
@@ -382,9 +490,16 @@ export class EngineState {
       feed.problem = null
       for (const listener of feed.listeners) listener()
     }
-    const after = Math.max(feed.events.at(-1)?.seq ?? 0, feed.waiting.at(-1)?.seq ?? 0)
+    const known = feed.anew ? feed.start : (feed.events.at(-1)?.seq ?? feed.start)
+    const after = Math.max(known, feed.waiting.at(-1)?.seq ?? feed.start)
     feed.ready = this.client
       .watch(chatId, after, (event) => {
+        if (feed.anew) {
+          if (!feed.anew.begun && event.seq !== feed.start + 1) return
+          feed.anew.begun = true
+          feed.waiting.push(event)
+          return
+        }
         feed.waiting.push(event)
         feed.timer ??= setTimeout(feed.draw, DRAW_EVERY_MS)
       })

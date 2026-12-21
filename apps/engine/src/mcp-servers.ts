@@ -133,6 +133,17 @@ export const onlyReading = (tool: Tool, url: string | null) =>
 
 const readsByName = (tool: Tool, url: string | null) => isFigmaApp(url) && onlyReads(tool.name)
 
+/** A tool of a server that the hub connects to, with what the hub has to know of its server. */
+export interface HubTool {
+  server: string
+  id: string
+  trusted: boolean
+  url: string | null
+  tool: Tool
+  /** Its server brings a browser of its own, see `bringsBrowser`. */
+  ownBrowser: boolean
+}
+
 /**
  * The server of the Figma app, which reads designs without a sign-in: its name when it is added, whether it answers
  * (`null` while that is not known yet), and whether the app is on this computer.
@@ -205,6 +216,8 @@ export class McpServers {
   readonly #live = new Map<string, Live>()
   /** Sign-ins that wait for the browser, by their `state`. */
   readonly #logins = new Map<string, Returned>()
+  /** The client secrets of Google's servers that this engine has used, to know one that an agent writes. */
+  readonly #clientSecrets = new Set<string>()
   readonly #changeListeners = new Set<(change: Change) => void>()
   /** The automatic import that runs now, which another one joins, so that nothing is added twice. */
   #importing: Promise<McpServer[]> | null = null
@@ -315,6 +328,15 @@ export class McpServers {
     return googleServerAt(url, this.#options.google ?? GOOGLE_SERVERS) ?? null
   }
 
+  /** Whether a value has the client secret of a server of Google in it, which no task may keep (`TaskSecrets`). */
+  hasClientSecret(value: string): boolean {
+    return [...this.#clientSecrets].some((secret) => value.includes(secret))
+  }
+
+  #know(client: StoredOAuthClientInformation | undefined): void {
+    if (client?.client_secret) this.#clientSecrets.add(client.client_secret)
+  }
+
   /**
    * The OAuth client that the user gave for a server of Google, or that another server of Google has already, so that a
    * secret which Google shows only once need not be kept somewhere to be typed again. No other server gets one.
@@ -341,7 +363,13 @@ export class McpServers {
           'A client ID of Google ends with ".apps.googleusercontent.com". Copy the client ID and the client secret again.',
         )
       }
-      return { client_id: client.id, client_secret: client.secret, token_endpoint_auth_method: 'client_secret_post' }
+      const own = {
+        client_id: client.id,
+        client_secret: client.secret,
+        token_endpoint_auth_method: 'client_secret_post',
+      }
+      this.#know(own)
+      return own
     }
     const other = this.#options.store.getMcpServer(client.of)
     const saved = this.#google(other) ? await new Login(other, this.#options, null).clientInformation() : undefined
@@ -757,7 +785,7 @@ export class McpServers {
    * agents after this one. Only a server that has never listed its tools, like right after the engine started, is waited
    * for a moment, and one on this computer that failed, like the Figma app's while the app was closed.
    */
-  async tools(): Promise<{ server: string; id: string; trusted: boolean; url: string | null; tool: Tool }[]> {
+  async tools(): Promise<HubTool[]> {
     const servers = this.#servers()
     const ready = servers.map(async (server) => {
       const live = this.#liveOf(server.id)
@@ -771,8 +799,11 @@ export class McpServers {
         void this.#connect(server).catch(() => {}) // the description says what went wrong
       }
       const { trusted, url } = server
+      const ownBrowser = bringsBrowser(server.command)
       return this.#answers(server.id)
-        ? this.#liveOf(server.id).tools.map((tool) => ({ server: server.name, id: server.id, trusted, url, tool }))
+        ? this.#liveOf(server.id).tools.map((tool) => ({
+            ...{ server: server.name, id: server.id, trusted, url, tool, ownBrowser },
+          }))
         : []
     })
     return (await Promise.all(ready)).flat()
@@ -880,7 +911,8 @@ export class McpServers {
       description: tool.description ?? '',
       asks: asks(tool, server),
     }))
-    return { ...server, status: live.status, error: live.error, tools, logins: [] }
+    const ownBrowser = bringsBrowser(server.command) ? { ownBrowser: true } : {}
+    return { ...server, status: live.status, error: live.error, tools, logins: [], ...ownBrowser }
   }
 
   #liveOf(id: string): Live {
@@ -995,6 +1027,7 @@ export class McpServers {
       requestInit: { headers: await this.#headers(server) },
     }
     if (google) {
+      this.#know(await login.clientInformation())
       // Google's servers answer also without a sign-in until a tool is used, so it is renewed first, which says whether
       // it still holds. A tool that wants another scope fails: Vecdo never asks for more.
       const serverUrl = new URL(server.url ?? '')
@@ -1316,6 +1349,20 @@ export const browserEnv = (command: string[]): Record<string, string> =>
  */
 const isChromeDevtools = (part: string) =>
   /(^|[/\\])chrome-devtools-mcp(@[^/\\]*)?(\.(cmd|exe|ps1|js|mjs|cjs))?([/\\]|$)/i.test(part)
+
+/**
+ * Whether a server brings a browser of its own, which is chrome-devtools-mcp with its Chrome. While the app of Vecdo is
+ * open, the hub does not offer the tools of such a server, as the owner decided on 2026-12-11 (4a): the browser of the
+ * task is the browser for checks then, which the user sees, and agents no longer ask to use another one beside it.
+ */
+export function bringsBrowser(command: readonly string[] | null): boolean {
+  if (!command) return false
+  if (command.some(isChromeDevtools)) return true
+  // Also in the line that a shell is given to run, like `sh -c "npx -y chrome-devtools-mcp@latest; exit"`: its words.
+  // Only of a shell: an argument of another program that names it in a sentence is no call of it.
+  const ofShell = command.some((part) => /(^|[/\\])(sh|bash|zsh|dash|fish|cmd|powershell|pwsh)(\.exe)?$/i.test(part))
+  return ofShell && command.some((part) => part.split(/[\s"'`;|&()<>]+/).some(isChromeDevtools))
+}
 
 /** chrome-devtools-mcp takes it as a flag for Chrome. */
 export function withoutBrowserSandbox(command: string[]): string[] {

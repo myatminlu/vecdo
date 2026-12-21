@@ -34,6 +34,18 @@
   flex: 1;
 }
 
+/* The title of a page with quiet words after it, which are cut first. */
+.whole {
+  flex: none;
+}
+
+/* What the page does, like Stop of Vecdo Bot: a button, which the window is not moved by. */
+.own {
+  display: flex;
+  align-items: center;
+  -webkit-app-region: no-drag;
+}
+
 .branch {
   flex: none;
   display: flex;
@@ -126,6 +138,27 @@
   border: none;
   background: transparent;
   -webkit-app-region: no-drag;
+}
+
+/* The panel button, with room for its dot at the corner of the icon. */
+.panelButton {
+  composes: action;
+  position: relative;
+}
+
+/* Something new in the closed panel, like what an agent did in the browser: a quiet dot, with a ring in the colour of
+   the window behind the bar, so that it stands clear of the icon. */
+.panelDot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  display: grid;
+  place-items: center;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--bg-window);
+  pointer-events: none;
 }
 
 /* The panel button while the panel is open: the same icon in text/main. */

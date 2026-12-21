@@ -26,11 +26,18 @@ export interface PauseView {
   kept: number
 }
 
-/** What is paused and what could be, of the tasks that are not archived. */
-export function pauseView(tasks: readonly Task[], pause: PauseState): PauseView {
+/**
+ * What is paused and what could be, of the tasks that are not archived. `withBot`: the tasks that the stop of Vecdo Bot
+ * holds, by their workspaces. They go on with the bot, not with "Resume all", so its banner says them and this one not.
+ */
+export function pauseView(
+  tasks: readonly Task[],
+  pause: PauseState,
+  withBot: ReadonlySet<string> = new Set(),
+): PauseView {
   const live = tasks.filter(({ workspace }) => workspace.archivedAt === null)
   const pausing = live.filter(({ chat }) => pause.pausing.includes(chat.id) && isWorking(chat))
-  const paused = live.filter(({ chat }) => chat.status === 'paused')
+  const paused = live.filter(({ workspace, chat }) => chat.status === 'paused' && !withBot.has(workspace.id))
   // Tasks that were paused one by one before "Pause all" are paused since then, not since "Pause all".
   const times = [
     ...paused.flatMap(({ chat }) => chat.lastTurn?.endedAt ?? []),

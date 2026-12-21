@@ -7,6 +7,12 @@ import type { UpdateStatus } from '../shared/updates.ts'
 // The only things the window gets from the app. It has no Node.js and no Electron of its own.
 const bridge: Bridge = {
   engine: (restart) => ipcRenderer.invoke('vecdo:engine', restart === true),
+  device: {
+    own: () => ipcRenderer.invoke('vecdo:device'),
+    prove: (challenge) => ipcRenderer.invoke('vecdo:device-prove', challenge),
+    sign: (at, method, params) => ipcRenderer.invoke('vecdo:device-sign', at, method, params),
+    note: (what) => ipcRenderer.invoke('vecdo:device-note', what),
+  },
   pickFolder: () => ipcRenderer.invoke('vecdo:pick-folder'),
   pickFile: (extensions) => ipcRenderer.invoke('vecdo:pick-file', extensions),
   newFolder: () => ipcRenderer.invoke('vecdo:new-folder'),
@@ -16,6 +22,8 @@ const bridge: Bridge = {
   opener: (name) => ipcRenderer.invoke('vecdo:opener', name),
   saveFile: (name, data, options) => ipcRenderer.invoke('vecdo:save-file', name, data, options?.onlyMe === true),
   reveal: (path) => ipcRenderer.invoke('vecdo:reveal', path),
+  copySecret: (value) => ipcRenderer.invoke('vecdo:copy-secret', value),
+  clipboardText: () => ipcRenderer.invoke('vecdo:clipboard-text'),
   page: (html) => ipcRenderer.invoke('vecdo:page', html),
   file: (mediaType, data) => ipcRenderer.invoke('vecdo:file', mediaType, data),
   pathOf: (file) => webUtils.getPathForFile(file),

@@ -1,11 +1,13 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EngineClient } from '@vecdo/client'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import { terminalSigner } from '../../engine/src/device-key.ts'
 import { realPath } from '../../engine/src/platform.ts'
 import { notOnWindowsYet } from '../../engine/test/helpers.ts'
 import { parseAnswer } from '../src/answer.ts'
@@ -213,6 +215,22 @@ test('effort and the changes of a task from the command line', async () => {
   writeFileSync(join(folder, 'README.md'), 'changed\n')
   const { output } = await vecdo('diff', 'fix-it')
   expect(output).toContain('-x\n\\ No newline at end of file\n+changed')
+}, 150_000)
+
+test('without an app the terminal takes over what was allowed before the devices had keys, and says what', async () => {
+  const { home, vecdo } = setup()
+  expect((await vecdo('ask')).output).not.toContain('Vecdo keeps')
+  await vecdo('quit')
+  // As a version before the keys left it: a setting of what agents may do, which no device signed.
+  const Database = createRequire(new URL('../../engine/package.json', import.meta.url))('better-sqlite3')
+  const db = new Database(join(home, 'data.db'))
+  db.prepare("insert or replace into setting (key, value) values ('review', 'false')").run()
+  db.close()
+  const first = (await vecdo('ask')).output
+  expect(first).toContain(
+    'Vecdo keeps what you allowed before, now with the key of this terminal:\n  Stop reviewing the work of agents',
+  )
+  expect((await vecdo('ask')).output).not.toContain('Vecdo keeps')
 }, 150_000)
 
 test('a typed answer is a number, several numbers or own words', () => {
@@ -468,7 +486,9 @@ test('automations are listed, started now and turned off from the command line',
   await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
   expect((await vecdo('automations')).output).toContain('No automations yet. Make one in the app, under Automations.')
   // They are made in the app.
-  const client = await EngineClient.connect(JSON.parse(readFileSync(join(home, 'engine.json'), 'utf8')))
+  const found = JSON.parse(readFileSync(join(home, 'engine.json'), 'utf8'))
+  // As the user, where there is no app: with the key of the terminal, which stands in for it.
+  const client = await EngineClient.connect({ ...found, device: terminalSigner(home) })
   onTestFinished(() => client.close())
   const [account] = await client.request('account.list', {})
   const project = await client.request('project.add', { id: randomUUID(), path: repository })
@@ -524,6 +544,51 @@ test('an account gets another name and is removed, and an old task still names i
   expect((await vecdo('accounts')).output).toContain('No accounts yet')
   expect((await vecdo('watch', 'fix-the-login')).output).toContain('> Fix the login\necho Magpie, echo')
   expect((await vecdo('say', 'fix-the-login', 'More')).output).toContain('No account is signed in')
+}, 150_000)
+
+test('the secrets of a task are listed without their values, and one is removed by its name', async () => {
+  const { home, vecdo } = setup()
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  await vecdo('new', 'Fix the login')
+  expect((await vecdo('secret', 'fix-the-login')).output).toBe('fix-the-login has no secrets.\n')
+  // A secret is given in the app, or kept by an agent. Its value is made of parts: no password of anyone.
+  const found = JSON.parse(readFileSync(join(home, 'engine.json'), 'utf8'))
+  const client = await EngineClient.connect({ ...found, device: terminalSigner(home) })
+  onTestFinished(() => client.close())
+  const [chat] = await client.request('chat.list', {})
+  const chatId = chat?.id ?? ''
+  const value = ['Xy7', 'pq9', 'Zz4'].join('-')
+  await client.request('secret.add', { chatId, name: 'test-admin', value })
+  await client.request('secret.add', { chatId, name: 'staging-db', value: `${value}-2` })
+  const listed = (await vecdo('secret', 'fix-the-login')).output
+  expect(listed).toContain('🔑 test-admin (hidden) · from you')
+  expect(listed).toContain('🔑 staging-db (hidden) · from you')
+  expect(listed).toContain('Remove it: vecdo secret rm')
+  expect(listed).not.toContain(value)
+
+  const which = await vecdo('secret', 'rm', 'fix-the-login')
+  expect(which.output).toBe('Which one: vecdo secret rm fix-the-login <name>\n')
+  expect(which.code).toBe(1)
+  const removed = await vecdo('secret', 'rm', 'fix-the-login', 'test-admin')
+  expect(removed.output).toBe('Removed test-admin. The agent of fix-the-login can no longer read it.\n')
+  expect(removed.code).toBe(0)
+  // Only that one is gone, with its value: the other stays as it was.
+  expect((await client.request('secret.list', { chatId })).map(({ name }) => name)).toEqual(['staging-db'])
+  expect((await client.request('secret.reveal', { chatId, name: 'staging-db' })).value).toBe(`${value}-2`)
+  await expect(client.request('secret.reveal', { chatId, name: 'test-admin' })).rejects.toThrow('no such secret')
+  const again = await vecdo('secret', 'rm', 'fix-the-login', 'test-admin')
+  expect(again.output).toBe('fix-the-login has no secret "test-admin". Its secrets: vecdo secret fix-the-login\n')
+  expect(again.code).toBe(1)
+  // Words that are no name of a secret are explained in one line too, whatever is asked of them.
+  for (const what of ['rm', 'reveal', 'copy']) {
+    const wrong = await vecdo('secret', what, 'fix-the-login', 'Not A Name')
+    expect(wrong.output).toBe('fix-the-login has no secret "Not A Name". Its secrets: vecdo secret fix-the-login\n')
+    expect(wrong.code).toBe(1)
+  }
+  expect((await vecdo('secret', 'rm', 'missing', 'x')).output).toContain('There is no task "missing"')
+  expect((await vecdo('--help')).output).toContain(
+    'vecdo secret rm <task> <name>           remove one that is no longer needed. Its agent can no longer read it',
+  )
 }, 150_000)
 
 notOnWindowsYet(

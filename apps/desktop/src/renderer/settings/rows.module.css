@@ -55,6 +55,14 @@
   composes: uiMedium main cut from "../type.module.css";
 }
 
+/* The name with what stands next to it, like the chips of a device. */
+.nameLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .detail {
   composes: meta quiet cut from "../type.module.css";
 }

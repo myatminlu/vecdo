@@ -18,6 +18,7 @@ import {
   type FoundProject,
   newTaskModel,
   PERMISSION,
+  SecretName,
   type Workspace,
 } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
@@ -49,6 +50,7 @@ import {
   printAccounts,
   printDecision,
 } from './print.ts'
+import { copySecret } from './secret.ts'
 import {
   accountWithMostLeft,
   createTask,
@@ -142,6 +144,10 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo edit memory                       what agents have learned about this repository
   vecdo notes                             all that agents know about this repository
   vecdo notes <task>                      what was asked and done in a task
+  vecdo secret <task>                     the passwords and keys of a task, without their values
+  vecdo secret reveal <task> <name>       show one, after your yes in the app, like copy and rm
+  vecdo secret copy <task> <name>         copy one. On a Mac the clipboard is cleared after 60 seconds
+  vecdo secret rm <task> <name>           remove one that is no longer needed. Its agent can no longer read it
 
   vecdo review                            who reviews a change in a clean session, after the checks
   vecdo review on                         review every change that is more than documentation (the default)
@@ -430,6 +436,38 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     for (const { name, text } of files.filter(({ text }) => text.trim())) {
       console.log(`\n${dim(`--- ${name}`)}\n${text.trim()}`)
     }
+  },
+
+  async secret(client, [what = '', task = '', name = '']) {
+    if (what !== 'reveal' && what !== 'copy' && what !== 'rm') {
+      const { chat, workspace } = await findTask(client, what)
+      const secrets = await client.request('secret.list', { chatId: chat.id })
+      if (secrets.length === 0) return console.log(`${taskName(workspace)} has no secrets.`)
+      for (const secret of secrets) {
+        const by = secret.by === 'user' ? 'from you' : 'from its agent'
+        console.log(`🔑 ${bold(secret.name)} (hidden)${dim(`${secret.note ? ` · ${secret.note}` : ''} · ${by}`)}`)
+      }
+      const how = `Show one: vecdo secret reveal ${taskName(workspace)} <name>`
+      return console.log(dim(`${how}. Copy it: vecdo secret copy. Remove it: vecdo secret rm`))
+    }
+    const { chat, workspace } = await findTask(client, task)
+    const its = taskName(workspace)
+    if (!name) throw new Error(`Which one: vecdo secret ${what} ${its} <name>`)
+    const none = new Error(`${its} has no secret "${name}". Its secrets: vecdo secret ${its}`)
+    // Words that are no name of a secret, like with a space, are the name of none.
+    if (!SecretName.safeParse(name).success) throw none
+    // Known before the app asks the user for a yes, see `CONFIRM_IN_APP`.
+    const secrets = await client.request('secret.list', { chatId: chat.id })
+    if (!secrets.some((secret) => secret.name === name)) throw none
+    if (what === 'rm') {
+      // Asked for by its name, like `rm`: the file of the value goes, and the chat keeps the name it was shown by.
+      const { removed } = await client.request('secret.remove', { chatId: chat.id, name })
+      if (!removed) throw none
+      return console.log(`Removed ${name}. The agent of ${its} can no longer read it.`)
+    }
+    const { value } = await client.request('secret.reveal', { chatId: chat.id, name })
+    if (what === 'reveal') return console.log(value)
+    console.log(`Copied ${name}. ${await copySecret(value)}`)
   },
 
   async models(client, [agent, model, effort]) {
@@ -882,8 +920,9 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       return printDecision(decision)
     }
     const answer = parseAnswer(decision, words.join(' '))
-    await client.request('decision.answer', { id: decision.id, answer })
-    console.log(`${decision.title} ${bold(answer)}`)
+    const answered = await client.request('decision.answer', { id: decision.id, answer })
+    console.log(`${decision.title} ${bold(answered.answer ?? answer)}`)
+    if (answered.fromTerminal && answered.answer !== answer) console.log(dim(COUNTED_ONCE))
   },
 
   async ask(client, [what, value]) {
@@ -1212,6 +1251,24 @@ const printPlace = (workspace: Workspace) => {
   )
 }
 
+/** A terminal answers once: what lasts longer, like "Always" or Full access, is given in the app. */
+export const COUNTED_ONCE =
+  'Counted once: an answer from a terminal never lasts longer. For the task, always or Full access, answer in the Vecdo app.'
+export const CONFIRM_IN_APP = 'Confirm it in the Vecdo app …'
+
+/**
+ * Where the terminal stands in for the app, like on a server, it takes over what was allowed before the devices had
+ * keys, and says what. Where an app of the user is known, the first app does this, and shows it there.
+ */
+async function takeOver(client: EngineClient): Promise<void> {
+  if (!client.standsIn) return
+  const unproven = await client.request('grant.unproven', {})
+  if (unproven.length === 0) return
+  await client.request('grant.adopt', { subjects: unproven.map(({ what, value }) => ({ what, value })) })
+  const lines = unproven.map(({ label }) => `  ${label}`)
+  console.error(dim(`Vecdo keeps what you allowed before, now with the key of this terminal:\n${lines.join('\n')}`))
+}
+
 async function main([name, ...args]: string[]): Promise<void> {
   const isInteractive = process.stdin.isTTY && process.stdout.isTTY
   if (options.help || (name === undefined && !isInteractive)) return console.log(HELP)
@@ -1221,6 +1278,9 @@ async function main([name, ...args]: string[]): Promise<void> {
   const command = name && Object.hasOwn(commands, name) ? commands[name] : undefined
   if (name && !command) throw new Error(`Unknown command "${name}". See: vecdo --help`)
   const client = await openEngine()
+  await takeOver(client)
+  // What says what agents may do waits for a yes in the app, where an app of the user is known.
+  if (command) client.onConfirming(() => console.error(dim(CONFIRM_IN_APP)))
   try {
     if (command) await command(client, args)
     else await openApp(client, { folder: options.project ?? process.cwd() })

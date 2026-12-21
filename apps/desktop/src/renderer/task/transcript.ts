@@ -94,6 +94,8 @@ export type Block =
       chips?: TextChip[]
       /** Written by the Decider in the place of the user. */
       byDecider?: boolean
+      /** Written by Vecdo Bot, which leads this task. */
+      byBot?: boolean
       /** Written by Vecdo, to go on after a limit or a shutdown while the user was away. */
       byVecdo?: boolean
       /** Vecdo woke the chat with it, about the tasks it split off: those it tells of. The user wrote none of it. */
@@ -158,6 +160,8 @@ export type Block =
       asked: boolean
     }
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
+  /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
+  | { type: 'secret'; key: string; name: string; note: string; by: 'agent' | 'user' }
   /**
    * A merge that the Decider decided, where it began, with how it is now: the engine verifies it, and merges only when
    * everything is green.
@@ -317,6 +321,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         blocks.push({
           ...{ type: 'user', key, id: turnId, text: event.text, about: event.about ?? null, at },
           ...(event.byDecider ? { byDecider: true } : {}),
+          ...(event.byBot ? { byBot: true } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
           ...(event.woke ? { woke: event.woke } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
@@ -330,6 +335,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         waiting.push(added)
         blocks.push({
           ...{ type: 'user', key, id: event.id, text: event.text, about: event.about ?? null, at, added },
+          ...(event.byBot ? { byBot: true } : {}),
           ...filesOf(event),
         })
         break
@@ -466,6 +472,9 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'artifact':
         blocks.push({ type: 'artifact', key, name: event.name, title: event.title, kind: event.kind })
         break
+      case 'secret.saved':
+        blocks.push({ type: 'secret', key, name: event.name, note: event.note, by: event.by })
+        break
       case 'merge': {
         // The review of a merge that could not run, that gave no answer or that was stopped did not finish.
         const review = event.merge.steps.find((step) => step.kind === 'review')
@@ -527,12 +536,12 @@ export function transcript(events: ChatEvent[]): Block[] {
     }
   }
   // What was left to the user is theirs no more once they wrote after it, or answered its question, or its question is
-  // no longer asked. Only the user's own words count: the Decider, Vecdo or an automation going on in their place leave
-  // what is left to them open, like the things the Decider left while it went on with the rest. A question waits until
-  // it is answered or no longer asked, also when the user wrote something else meanwhile. The agent's points are
-  // optional: any turn after them, also one of the Decider, closes them. What the Decider leaves at the end of a turn
-  // takes the place of the agent's points before it, and of what it left at the end of an earlier turn that the user has
-  // not answered yet, with the answers given in them, so that one card asks, and never an old one.
+  // no longer asked. Only the user's own words count: the Decider, Vecdo Bot, Vecdo or an automation going on in their
+  // place leave what is left to them open, like the things the Decider left while it went on with the rest. A question
+  // waits until it is answered or no longer asked, also when the user wrote something else meanwhile. The agent's
+  // points are optional: any turn after them, also one of the Decider, closes them. What the Decider leaves at the end
+  // of a turn takes the place of the agent's points before it, and of what it left at the end of an earlier turn that
+  // the user has not answered yet, with the answers given in them, so that one card asks, and never an old one.
   const endOfTurn = (other: Block): other is Extract<Block, { type: 'left' }> =>
     other.type === 'left' &&
     other.source === 'decider' &&
@@ -542,7 +551,13 @@ export function transcript(events: ChatEvent[]): Block[] {
     if (block.type !== 'left') continue
     const after = blocks.slice(n + 1)
     const own = after.find(
-      (other) => other.type === 'user' && !other.byDecider && !other.byVecdo && !other.byAutomation && !other.followUp,
+      (other) =>
+        other.type === 'user' &&
+        !other.byDecider &&
+        !other.byBot &&
+        !other.byVecdo &&
+        !other.byAutomation &&
+        !other.followUp,
     )
     const reply = block.source === 'agent' ? after.find((other) => other.type === 'user') : own
     if (reply?.type === 'user' && reply.id) block.replyId = reply.id

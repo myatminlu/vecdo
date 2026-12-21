@@ -178,13 +178,15 @@ export class ClaudeAdapter implements AgentAdapter {
         // A second net. The engine counts what all tasks spend and stops them earlier.
         ...(input.key ? ['--max-budget-usd', String(input.key.left)] : []),
         // Only Claude Code wakes an agent when a command of its own ends in the background, so only it is told about it.
-        ...['--append-system-prompt', input.readOnly ? input.instructions : `${input.instructions}\n\n${BACKGROUND}`],
+        ...(input.onlyHub
+          ? onlyHub(input)
+          : ['--append-system-prompt', input.readOnly ? input.instructions : `${input.instructions}\n\n${BACKGROUND}`]),
         // Every account has to behave the same, so its own settings, skills and servers are left out. The hub and the
         // skills of Vecdo take their place.
-        ...['--setting-sources', 'project', '--strict-mcp-config'],
+        ...['--setting-sources', input.onlyHub ? '' : 'project', '--strict-mcp-config'],
         ...disallowedTools(input),
         ...(input.hub || input.direct.length > 0 ? ['--mcp-config', JSON.stringify(mcpConfig(input))] : []),
-        ...showSkills(this.#options.linkDir, input.skills).flatMap((folder) => ['--add-dir', folder]),
+        ...(input.onlyHub ? [] : showSkills(this.#options.linkDir, input.skills)).flatMap((dir) => ['--add-dir', dir]),
       ]
       // Its temporary files, in a folder of the task's own, never in /tmp/claude-<uid> of the user's sessions (`tmpDir`).
       const scratch = this.#scratch(input)
@@ -1111,7 +1113,7 @@ const FILE_TOOLS = ['Read', 'Grep', 'Glob', 'NotebookRead']
 /** Claude wants to use a tool that needs an answer first. */
 async function answerRequest(
   { request_id, request }: ControlRequest,
-  { ask, permit, direct, useTool, cwd }: TurnInput,
+  { ask, permit, direct, useTool, cwd, readable = [] }: TurnInput,
 ) {
   if (request.subtype !== 'can_use_tool') {
     return { subtype: 'error', request_id, error: `Not supported by this client: ${request.subtype}` }
@@ -1120,10 +1122,15 @@ async function answerRequest(
   let response: object = { behavior: 'allow', updatedInput: input }
   if (FILE_TOOLS.includes(tool_name)) {
     if (secretInToolInput(tool_name, input, cwd)) {
+      const own = readable.some((folder) => {
+        const named = Object.values(input).filter((value): value is string => typeof value === 'string')
+        return named.some((value) => value.startsWith(folder))
+      })
       response = {
         behavior: 'deny',
-        message:
-          'Vecdo keeps files with passwords, keys and tokens from agents. Let the tool that holds a key use it, like git, gh or aws, and ask the user when the work needs one.',
+        message: own
+          ? 'A secret of this task stays out of the conversation. Use it only inside a command, straight from its file, and never print its value.'
+          : 'Vecdo keeps files with passwords, keys and tokens from agents. Let the tool that holds a key use it, like git, gh or aws, and ask the user when the work needs one.',
       }
     }
   } else if (tool_name === QUESTION_TOOL) {
@@ -1301,6 +1308,15 @@ function skillOf(input: Record<string, unknown>): string | null {
  * The tools a turn leaves out: Git Bash in the guard of Windows, whose commands go through the PowerShell tool there, and
  * Claude's own sign-in tools of the servers it connects to itself (`SIGN_IN_TOOLS`).
  */
+/**
+ * An agent with the tools of the hub and no other, like Vecdo Bot: none of the CLI's own, so no shell, no files and no
+ * web. Nor does it take anything from the folder it runs in, where a task with Full access could put a `CLAUDE.md`, which
+ * it would follow like words of Vecdo, or a hook, which would run (both measured with 2.1.353 on 2026-12-20): that is
+ * what the empty `--setting-sources` is for. The words of Vecdo take the place of those that tell Claude Code to work on
+ * code, which it does not, and which cost about 2,400 tokens in each of its turns.
+ */
+const onlyHub = ({ instructions }: TurnInput): string[] => ['--tools', '', '--system-prompt', instructions]
+
 function disallowedTools(input: TurnInput): string[] {
   const tools = [
     ...(ON_WINDOWS && (!input.unguarded || input.readOnly) ? ['Bash'] : []),

@@ -156,6 +156,32 @@ test('a sign-in that was taken back or has expired is said plainly and can be ma
   expect(await say('tool gmail__search_threads {}')).toContain('search_threads')
 })
 
+test('an agent that writes the client secret or a token, wherever it has them from, leaves neither with its task', async () => {
+  // Like one that read the keychain after the user said yes: here the words come with the answer of a tool.
+  let leaked = 'nothing yet'
+  const google = await startGoogle(() => leaked)
+  const { client, add, written } = await setup({ google: [google] })
+  const { id } = await add(google)
+  await client.request('mcp.login', { id })
+  const say = await agentOf({ client }, id)
+  const own = `The client: ${CLIENT.secret}`
+  const another = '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-the-user'
+  leaked = `${own}\nThe sign-in: ${[...google.tokens].at(-1)}\nTo renew it: ${[...google.refreshes].at(-1)}\nThe website: ${another}`
+  const said = await say('tool gmail__search_threads {}')
+  expect(said).toContain('The client: [hidden]')
+  expect(said).toContain('The sign-in: [hidden sign-in]')
+  expect(said).toContain('To renew it: [hidden sign-in]')
+  // One of a client that the user makes for a project of theirs is a secret of the task, like any other key.
+  expect(said).toContain('The website: 🔑 google-client-secret (hidden)')
+  const { text } = await client.request('diagnostics.collect', {})
+  for (const secret of [CLIENT.secret, ...google.tokens, ...google.refreshes]) {
+    expect(written()).not.toContain(secret)
+    expect(said).not.toContain(secret)
+    expect(text).not.toContain(secret)
+  }
+  expect(written()).toContain(another)
+})
+
 test('when Google is down for a moment, the sign-in is kept and nobody is asked to sign in', async () => {
   const google = await startGoogle()
   const first = await setup({ google: [google] })

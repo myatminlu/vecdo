@@ -32,6 +32,7 @@ import { linkFolder, linkTargetOf, samePath } from './platform.ts'
 import { execFile } from './processes.ts'
 import { addedIn, brief, conversation, decisionLog, progress, taskList, wokeIn } from './reports.ts'
 import type { Store } from './store.ts'
+import { toldAccess } from './vecdo-bot-rules.ts'
 
 /** The file of each kind of artifact. */
 const ARTIFACT_FILES: Record<ArtifactKind, string> = { html: 'html', markdown: 'md' }
@@ -118,7 +119,8 @@ export class Context {
   /**
    * Brings the notes of a task up to date. Agents may only change those in `writable`. `more`: the checks of the other
    * repositories that the task may change, by repository. `linked`: what `link` gave, when it has run already. `skills`:
-   * the names of the skills of Vecdo that its agent has now, as Vecdo wrote them (`Skills.own`).
+   * the names of the skills of Vecdo that its agent has now, as Vecdo wrote them (`Skills.own`). `chatId`: the chat whose
+   * agent it is for, which is told how it runs: in a guard also with Full access where Vecdo Bot leads the task.
    */
   async prepare(
     workspaceId: string,
@@ -126,6 +128,7 @@ export class Context {
     more: Map<string, Check[]> = new Map(),
     linked: Notes | null = null,
     skills: ReadonlySet<string> = new Set(),
+    chatId: string | null = null,
   ): Promise<{ instructions: string; notes: Notes; writable: string[] }> {
     const { workspace, project, folders } = this.#find(workspaceId)
     await this.refresh(workspaceId)
@@ -147,8 +150,9 @@ export class Context {
     // The branch that the Changes compare the task with, which its agent compares with too.
     const main = folder || computer ? null : await mainOf(workspace.path).catch(() => null)
     const rules = this.#rules(project)
+    const { access, led } = toldAccess(this.#store, project.id, chatId)
     return {
-      instructions: instructions(notes, rules, checks, folder, repositories, project.access, computer, main, skills),
+      instructions: instructions(notes, rules, checks, folder, repositories, access, computer, main, skills, led),
       notes,
       writable: [folders.task, ...(kept ? [kept] : [])],
     }
@@ -183,9 +187,7 @@ export class Context {
         .filter(({ automationId }) => automationId === automation.id)
         .map(({ id }) => id),
     )
-    const decided = this.#store
-      .listProjectDecisions(automation.projectId)
-      .filter(({ workspaceId }) => runs.has(workspaceId))
+    const decided = this.#decisions(automation.projectId).filter(({ workspaceId }) => runs.has(workspaceId))
     replace(join(folder, DECIDED), decisionLog(decided), this.#root)
     if (!lstatSync(join(folder, AUTOMATION_NOTES), { throwIfNoEntry: false })?.isFile()) {
       replace(join(folder, AUTOMATION_NOTES), `# Notes of the automation "${automation.name}"\n`, this.#root)
@@ -193,19 +195,34 @@ export class Context {
     return folder
   }
 
+  /** The turns of a task as the notes have them, which other tasks read too: without the values that it keeps. */
+  #turns(workspaceId: string): Turn[] {
+    return this.#store.listTurns(workspaceId).map((turn) => this.#store.quoted(turn.chatId, turn))
+  }
+
+  /** What the user decided in the tasks of a project, the same. */
+  #decisions(projectId: string): ReturnType<Store['listProjectDecisions']> {
+    return this.#store.listProjectDecisions(projectId).map((decision) => this.#store.quoted(decision.chatId, decision))
+  }
+
   /** Writes the notes that are made from the work log. */
   async refresh(workspaceId: string): Promise<void> {
     const { workspace, project, folders } = this.#find(workspaceId)
     this.#own(folders.task)
     this.#refreshProject(project)
-    const turns = this.#store.listTurns(workspaceId)
-    const decisions = this.#store.listProjectDecisions(project.id).filter((d) => d.workspaceId === workspaceId)
+    const turns = this.#turns(workspaceId)
+    const decisions = this.#decisions(project.id).filter((d) => d.workspaceId === workspaceId)
     const reading = turns.map(async (turn, n) => {
       const { family } = this.#store.getAccount(turn.accountId)
       const next = turns.slice(n + 1).find(({ head }) => head)?.head ?? 'HEAD'
       const recent = n >= turns.length - TURNS_WITH_COMMITS
       const commits = recent && turn.head !== next ? await commitsBetween(workspace.path, turn.head, next) : []
-      return { turn, who: `${family} ${turn.model}`, events: this.#store.readTurn(turn.id), commits }
+      return {
+        turn,
+        who: `${family} ${turn.model}`,
+        events: this.#store.quoted(turn.chatId, this.#store.readTurn(turn.id)),
+        commits,
+      }
     })
     const done = await Promise.all(reading)
     const added = new Map(done.map(({ turn, events }) => [turn.id, addedIn(events)]))
@@ -228,10 +245,10 @@ export class Context {
   #refreshProject(project: Project): void {
     const folder = this.#folderOf(project)
     this.#own(folder)
-    const decisions = this.#store.listProjectDecisions(project.id)
+    const decisions = this.#decisions(project.id)
     replace(join(folder, 'decisions.md'), decisionLog(decisions), this.#root)
     const workspaces = this.#store.listWorkspaces(project.id)
-    const tasks = workspaces.map((workspace) => ({ workspace, turns: this.#store.listTurns(workspace.id) }))
+    const tasks = workspaces.map((workspace) => ({ workspace, turns: this.#turns(workspace.id) }))
     replace(join(folder, 'tasks.md'), taskList(tasks), this.#root)
     if (!read(join(folder, 'memory.md'), this.#root))
       replace(join(folder, 'memory.md'), `${MEMORY_TITLE}\n\n## Pinned\n\n## Key Facts\n`, this.#root)
@@ -295,8 +312,11 @@ export class Context {
     const { workspace, project, folders } = this.#find(workspaceId)
     const file = join(folders.task, 'learned.md')
     const rawLearned = read(file, this.#root)
+    // Every task of the project reads it, so it has no value that this one keeps as a secret.
+    const chats = this.#store.listChats(workspaceId)
+    const quoted = (text: string) => chats.reduce((words, { id }) => this.#store.quoted(id, words), text)
     const extracted = extractLearnedFacts(rawLearned)
-      .map(({ text, pinned }) => ({ text: withoutSecrets(text).replace(/\s+/g, ' ').trim(), pinned }))
+      .map(({ text, pinned }) => ({ text: withoutSecrets(quoted(text)).replace(/\s+/g, ' ').trim(), pinned }))
       .filter(({ text }) => Boolean(text))
     if (extracted.length === 0) {
       rmSync(file, { force: true })
@@ -464,6 +484,12 @@ export class Context {
   /** How the user wants to be talked to, like "Always reply in Burmese", for the Decider too. */
   style(): string {
     return read(join(this.#root, 'style.md'), this.#root).trim()
+  }
+
+  /** What counts in every project, for Vecdo Bot: the rules of the user, how to talk to them and what they like. */
+  rulesForAll(): { all: string; style: string; likes: string[] } {
+    const { likes = [] } = this.#likes()
+    return { all: read(join(this.#root, 'rules.md'), this.#root).trim(), style: this.style(), likes }
   }
 
   /** How the user likes to work, and what was noticed once, when agents look for more. */

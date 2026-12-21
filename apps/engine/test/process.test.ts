@@ -32,7 +32,7 @@ async function connect(dataDir: string, child: ChildProcess) {
     },
     { timeout: 10_000 },
   )
-  return connectTo(info)
+  return connectTo({ ...info, dataDir })
 }
 
 test('history survives a killed engine, and the cut-off turn is marked', async () => {

@@ -30,10 +30,12 @@ export type SettingsPage =
   | 'agents'
   | 'instructions'
   | 'about'
+  | 'bot'
   | 'models'
   | 'decider'
   | 'skills'
   | 'when'
+  | 'devices'
   | `project:${string}`
 
 /** A tab of the Agents page: the logins of one agent, or every API key. */

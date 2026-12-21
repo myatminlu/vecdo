@@ -5,9 +5,11 @@ import iconAgents from '../assets/icon-agents.svg'
 import iconAppearance from '../assets/icon-appearance.svg'
 import iconArrowLeft from '../assets/icon-arrow-left.svg'
 import iconBell from '../assets/icon-bell.svg'
+import iconBot from '../assets/icon-bot.svg'
 import iconChart from '../assets/icon-chart.svg'
 import iconChat from '../assets/icon-chat.svg'
 import iconDecider from '../assets/icon-decider.svg'
+import iconKey from '../assets/icon-key-18.svg'
 import iconKeyboard from '../assets/icon-keyboard.svg'
 import iconModels from '../assets/icon-models.svg'
 import iconPanelLeft from '../assets/icon-panel-left.svg'
@@ -51,9 +53,11 @@ const GROUPS: { title: string; items: Item[] }[] = [
       { key: 'instructions', name: 'Instructions', icon: iconChat, page: 'instructions' },
       { key: 'about', name: 'About you', icon: iconYou, page: 'about' },
       { key: 'models', name: 'Default models', icon: iconModels, page: 'models' },
+      { key: 'bot', name: 'Vecdo Bot', icon: iconBot, page: 'bot' },
       { key: 'decider', name: 'Decider', icon: iconDecider, page: 'decider' },
       { key: 'skills', name: 'MCP and skills', icon: iconSkills, page: 'skills' },
       { key: 'when', name: 'When to ask', icon: iconShield, page: 'when' },
+      { key: 'devices', name: 'Devices', icon: iconKey, page: 'devices' },
     ],
   },
 ]

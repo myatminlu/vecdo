@@ -46,7 +46,7 @@ docker volume ls
 lsof -nP -iTCP -sTCP:LISTEN                                            # what listens on which port (macOS, Linux)
 ```
 
-On Windows, `Get-NetTCPConnection -State Listen` lists the ports. When Docker cannot be reached from inside Vecdo's data guard, that is the guard and not an empty computer: do not conclude that nothing runs. Read the compose file and the notes, and run the one command that looks with the tool `run_outside_guard` of vecdo, saying why.
+On Windows, `Get-NetTCPConnection -State Listen` lists the ports. When Docker cannot be reached from inside Vecdo's data guard, or refuses what you ask, that is the guard and not an empty computer: do not conclude that nothing runs. Read the compose file and the notes, and run the one command that looks with the tool `run_outside_guard` of vecdo, saying why.
 
 **What the user's own checkout has.** It is the first line of `git worktree list`, and it holds the files that your new worktree lacks:
 
@@ -59,7 +59,7 @@ Read the names of the variables in an env file, not their values aloud: never pr
 ## 2. Use it again
 
 - **The env file.** Your worktree has none because git ignores it. Copy the one of the user's checkout to the same place in your worktree, as a file, without showing what is in it. Do not write a new one with new values: new values mean a new database.
-- **Compose.** A compose project is named after its folder unless it is told otherwise, and your worktree's folder has another name than the user's checkout. So a plain `docker compose up` in a worktree makes a second set of containers and volumes. Start it under the name that `docker compose ls -a` shows: `docker compose -p <that name> up -d`. Then you join what runs.
+- **Compose.** A compose project is named after its folder unless it is told otherwise, and your worktree's folder has another name than the user's checkout. So a plain `docker compose up` in a worktree makes a second set of containers and volumes. Start it under the name that `docker compose ls -a` shows: `docker compose -p <that name> up -d --no-recreate`, which starts what is there as it is. Then you join what runs. In the data guard, Vecdo refuses to change, stop or remove what the user or another task started, and to use their volumes in a new container: when the service has to be made again, that is a command for `run_outside_guard`, with why.
 - **The database.** Use the development database of the project for reading and for ordinary work. Rows you add for a test: give them names that are clearly yours, and take them out again.
 - **A port that is taken** belongs to a server of the user or of another task. Do not stop it. `lsof -nP -iTCP:<port> -sTCP:LISTEN` shows which process it is. Either use that server, or start yours on another port the way the project allows, and stop yours when you are done. A port for one run needs no note.
 - **A service that is stopped,** like a container that exited: start that one again. Do not make another beside it.

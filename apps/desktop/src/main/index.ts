@@ -13,6 +13,7 @@ import {
   app,
   autoUpdater,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -27,9 +28,11 @@ import { appName, extensionOf, fileNameOf, OPENER_SCRIPT, opensSafely, shownPath
 import type { Note } from '../shared/notes.ts'
 import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES, withEscapeScript } from '../shared/page.ts'
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
+import { secretsOnClipboard } from '../shared/secrets.ts'
 import type { RestartWhen } from '../shared/updates.ts'
 import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
+import { ownSigner, serveDevice } from './device.ts'
 import { canImport, importCookies, importedSites, importProfiles, importSites, removeImported } from './imports.ts'
 import { keepKeyboard, startKeepingKeyboard, watchTyping } from './keyboard.ts'
 import { systemNoteId } from './note-ids.ts'
@@ -112,7 +115,8 @@ if (SECOND) app.exit(0)
 /** The engine, started first when needed. One of another version that runs turns is only restarted with `restart`. */
 async function engine(restart = false): Promise<{ url: string; token: string } | { otherVersion: number | null }> {
   try {
-    const client = await openEngine({ node: NODE, restart })
+    // With the key of this app, so that stopping an engine of another version is its own request.
+    const client = await openEngine({ node: NODE, restart, device: ownSigner() })
     client.close() // the window connects itself
   } catch (error) {
     if (error instanceof OtherVersion) return { otherVersion: error.running }
@@ -273,6 +277,7 @@ function capture(window: BrowserWindow, file: string): void {
 }
 
 ipcMain.handle('vecdo:engine', (_, restart: unknown) => engine(restart === true))
+serveDevice()
 ipcMain.handle('vecdo:pick-folder', async (event) => {
   if (CAPTURE && CAPTURE_FOLDER) return CAPTURE_FOLDER
   const window = BrowserWindow.fromWebContents(event.sender)
@@ -462,6 +467,19 @@ ipcMain.handle('vecdo:reveal', (_, path: unknown) => {
   if (shown) shell.showItemInFolder(shown)
 })
 
+/**
+ * A secret of a task on the clipboard, as the owner decided on 2026-12-10 (3a): after 60 seconds it is cleared, but only
+ * when the clipboard still holds exactly that secret, and when the app ends before that, then. The value is in this
+ * process for that minute alone.
+ */
+const secretClipboard = secretsOnClipboard(clipboard)
+ipcMain.handle('vecdo:copy-secret', async (_, value: unknown) => {
+  if (typeof value === 'string') await secretClipboard.copy(value)
+})
+
+/** The words on the clipboard, for ⌥⌘V, which keeps them as a secret of the task. */
+ipcMain.handle('vecdo:clipboard-text', () => clipboard.readText())
+
 /** A copy of a file of a message, or the diagnostics, where the user chooses. `onlyMe`: only the user may read it. */
 ipcMain.handle('vecdo:save-file', async (event, name: unknown, data: unknown, onlyMe: unknown) => {
   if (typeof name !== 'string' || typeof data !== 'string') return false
@@ -588,6 +606,8 @@ ipcMain.on('vecdo:badge', (event, count: number) => {
 let quitting = false
 app.on('before-quit', () => {
   quitting = true
+  // While the windows close: nothing is left to clear it later.
+  void secretClipboard.end()
   void keepBrowsingData()
 })
 // A restart into a new version closes the windows before the app hears before-quit.

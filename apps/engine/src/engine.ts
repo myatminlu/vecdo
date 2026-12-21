@@ -19,10 +19,14 @@ import { Automations } from './automations.ts'
 import { Backups, type Keeping } from './backups.ts'
 import { Browser, BrowserTools } from './browser.ts'
 import { codeOf } from './code.ts'
+import { Confirmations } from './confirmations.ts'
 import { Context } from './context.ts'
 import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
+import { DEVICE_KEYS, TERMINAL_KEY } from './device-key.ts'
+import { Devices } from './devices.ts'
 import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
+import { DockerFilter } from './docker-filter.ts'
 import { FileFinder } from './find-files.ts'
 import { FollowUps } from './follow-ups.ts'
 import { GitHub, repositoryOf } from './github.ts'
@@ -52,6 +56,7 @@ import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
+import { OpenHere } from './open-here.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
 import { Pauses } from './pauses.ts'
 import { realPath, systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
@@ -67,14 +72,20 @@ import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
 import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
+import { TaskSecrets } from './task-secrets.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
 import type { Trash } from './trash.ts'
+import { type BotDelays, VecdoBot } from './vecdo-bot.ts'
+import { BotPulls } from './vecdo-bot-pulls.ts'
+import { BotTools } from './vecdo-bot-tools.ts'
 import { type WakeDelays, Wakes } from './wakes.ts'
 import { sealClosed, sealPrivate } from './windows-helper.ts'
 import { isMadeAgain, Workspaces } from './workspaces.ts'
 
 export interface Engine extends EngineInfo {
+  /** Where it keeps everything, with the key of the terminal among its own files. */
+  dataDir: string
   close(): Promise<void>
   /**
    * Pauses every task that an account works on, each at a safe point like "Pause all", and gives their turns when all
@@ -98,6 +109,11 @@ interface Options {
   guard?: Guard
   /** The proxy through which the guard of Windows reaches the network, which keeps the hosts of each task. */
   network?: Network
+  /**
+   * Docker for the agents in the guard, through a socket of Vecdo for each task (`docker-filter.ts`). On macOS by
+   * default, where the guard closes Docker otherwise; `null` for none.
+   */
+  docker?: DockerFilter | null
   /** Also look for chats in the CLIs' own folders, for logins that are not accounts yet. Not in tests. */
   defaultLogins?: boolean
   /** The shell of the terminals of the tool panel, and how long one stays without a client. The user's own by default. */
@@ -106,6 +122,8 @@ interface Options {
   titles?: boolean
   /** How long a minute of the settings lasts, like "Answer questions after". Shorter in tests. */
   minuteMs?: number
+  /** How long a terminal waits for a yes in an app (`confirmations.ts`). Shorter in tests. */
+  confirmMs?: number
   /** What keeps the computer awake while agents work or wait. The program of the system by default. */
   awake?: Awake
   /** Whether the internet is there, for tries after an error and before tasks are resumed. A fake in tests. */
@@ -169,10 +187,14 @@ interface Options {
    * which always holds it.
    */
   wakes?: Partial<WakeDelays> & { now?: () => number; held?: (chatId: string) => boolean }
+  /** How long Vecdo Bot waits for what, and its clock, which are others in tests. */
+  vecdoBot?: Partial<BotDelays> & { now?: () => number }
 }
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
 const IMPORT_EVERY_MS = 15 * 60_000
+/** As many values of secrets as a diagnostics file looks for: far more than the tasks of a user have. */
+const MOST_KEPT_VALUES = 1000
 /** How often finished tasks are looked for, when the user lets them go by themselves. */
 const CLEAN_UP_EVERY_MS = 60 * 60_000
 /** How often what was kept for Undo longer than its days is removed. */
@@ -196,6 +218,7 @@ export async function startEngine(
     openBrowser = openInBrowser,
     guard = hostGuard(),
     defaultLogins = false,
+    docker = process.platform === 'darwin' ? new DockerFilter({ folder: join(dataDir, 'docker') }) : null,
     ...options
   }: Options = {},
 ): Promise<Engine> {
@@ -206,10 +229,16 @@ export async function startEngine(
   // that a process that a guard of this Vecdo started, and that still runs after an update made them, cannot read them.
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`, join(dataDir, 'seal.key'))
+  // Nor the key of the terminal, with which `vecdo` proves that it runs in a terminal of the user (devices.ts).
+  const terminalKey = join(dataDir, TERMINAL_KEY)
+  keepUnreadable(terminalKey, `${terminalKey}.new`)
   // Nor Vecdo's own database, with the chats and decisions of every project.
   // With the copies that are kept beside it, like data.db.before-15-18, which hold the same.
   keepUnreadable(...['data.db', 'data.db-wal', 'data.db-shm', 'data.db.*'].map((name) => join(dataDir, name)))
   keepPrivate(join(dataDir, 'accounts'), join(dataDir, 'private'), join(dataDir, 'turn-keys'))
+  // Nor the keys of the user's apps, which each app keeps in a file of its own there.
+  const deviceKeys = join(dataDir, DEVICE_KEYS)
+  keepPrivate(deviceKeys)
   // Nor what Vecdo kept of what commands took away, for Undo: it can hold an env file with secrets.
   keepPrivate(join(dataDir, 'backups', 'kept'))
   // Nor the folders of the CLIs there that are only for their own turns, like those of Antigravity for each workspace,
@@ -246,17 +275,36 @@ export async function startEngine(
   }
   const logDir = join(dataDir, 'logs')
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-  // Reading what Vecdo kept of what commands took away is reading a secret, also where no guard is (`secret-paths.ts`).
-  keepFromAgents(join(dataDir, 'backups', 'kept'), join(realPath(dataDir), 'backups', 'kept'))
+  // Nor the secrets of the tasks: the agent of a task reads only those of its own task (`readable` of its turn).
+  // And nothing in the guard changes or makes anything in their folder, which the engine alone writes: no link or
+  // pipe in the place of a file of the engine. It is made now, before anything runs in the guard.
+  const taskSecrets = new TaskSecrets(join(dataDir, 'secrets'))
+  taskSecrets.prepare()
+  // What a diagnostics file must not hold: the secrets of its task first, then those of the other tasks.
+  const keptValues = (chatId: string | null): string[] =>
+    [...new Set([...(chatId ? [chatId] : []), ...taskSecrets.chats()])]
+      .flatMap((chat) => taskSecrets.values(chat))
+      .slice(0, MOST_KEPT_VALUES)
+  // Reading what Vecdo kept of what commands took away is reading a secret, also where no guard is (`secret-paths.ts`),
+  // and so is reading the secrets of another task.
+  for (const at of [dataDir, realPath(dataDir)]) keepFromAgents(join(at, 'backups', 'kept'), join(at, 'secrets'))
   if (!makeOwnFolder(logDir, dataDir, { heal: true })) throw new Error(`${logDir} could not be made`)
+  // Nor the logs of the turns, which have all that a CLI said as it said it: also a value that an agent gave to
+  // save_secret or read from a secret of its task, which another task must not find there.
+  keepPrivate(taskSecrets.root, logDir)
+  keepClosed(taskSecrets.root)
   const accountsDir = join(dataDir, 'accounts')
   if (!makeOwnFolder(accountsDir, dataDir)) throw new Error(`${accountsDir} could not be made`)
+  if (!makeOwnFolder(deviceKeys, dataDir)) throw new Error(`${deviceKeys} could not be made`)
   const closedSecrets = [
     file,
     `${file}.new`,
     join(dataDir, 'seal.key'),
+    terminalKey,
+    `${terminalKey}.new`,
     join(dataDir, 'private'),
     join(dataDir, 'turn-keys'),
+    deviceKeys,
     join(dataDir, 'guard'),
   ].filter((path) => existsSync(path))
   sealClosed(closedSecrets)
@@ -268,6 +316,13 @@ export async function startEngine(
   }
   sealPrivate([accountsDir])
   const store = new Store(join(dataDir, 'data.db'))
+  // What an agent writes besides its answer, like a command it asks about, a note or what it found in a review, never
+  // reaches the database with a value that its task keeps as a secret.
+  store.hides = (chatId, text) => taskSecrets.known(chatId).hide(text)
+  // From here on, a row that grants something counts only with the signature of a device of the user.
+  const devices = new Devices(store, dataDir)
+  sealClosed([terminalKey])
+  const confirmations = new Confirmations(store, options.confirmMs)
   // Nor anything new in the user's own folders of the projects, where no task works (L1).
   keepKnown(() =>
     store
@@ -310,7 +365,10 @@ export async function startEngine(
   store.onChange((change) => {
     if (change.kind === 'settings') useClis(change.settings)
   })
-  const decisions = new Decisions(store, { minuteMs: options.minuteMs })
+  const decisions = new Decisions(store, {
+    minuteMs: options.minuteMs,
+    secretsOf: (chatId) => taskSecrets.folderOf(chatId),
+  })
   // Its words follow how the user wants to be talked to, like in Burmese, from the notes made below.
   const decider = new Decider(store, adapters, {
     style: () => context.style(),
@@ -354,6 +412,7 @@ export async function startEngine(
     figmaApp,
     ...(options.google ? { google: options.google } : {}),
   })
+  taskSecrets.isClientSecret = (value) => mcp.hasClientSecret(value)
   const hub = new Hub({ store, decisions, servers: mcp })
   await hub.start()
   mcp.connectAll()
@@ -367,9 +426,11 @@ export async function startEngine(
     decisions,
     adapters,
     secrets,
+    taskSecrets,
     skills,
     hub,
     guard,
+    docker,
     logDir,
     dataDir,
     ...options,
@@ -393,6 +454,23 @@ export async function startEngine(
     ...{ store, runner, pauses, tickMs: options.accountPauseMs },
     waits: (chatId) => goingOn.goesOn(chatId) === 'yes',
   })
+  const github = new GitHub(options.githubCommand)
+  // What waited while something was held goes on: what waited for a limit or was cut off, what is due, and the chats that
+  // have news of their tasks. The wake queue after going on, which may have gone on with what a shutdown cut off.
+  const released = () => {
+    goingOn.begin()
+    accountPauses.move()
+    wakes.begin()
+    void automations.tick()
+    void followUps.tick()
+  }
+  // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
+  const vecdoBot = new VecdoBot({
+    ...{ store, workspaces, runner, pauses, released, notes: join(dataDir, 'context') },
+    rules: () => context.rulesForAll(),
+    pulls: (ended) => new BotPulls({ store, github, ended, origin: (id) => workspaces.origin(id) }),
+    ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
+  })
   // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.
   // Nothing wakes a chat that the user paused, nor any chat after "Pause all": what waits stays in the queue, and is
   // looked at again where everything is released.
@@ -401,17 +479,25 @@ export async function startEngine(
     start: (params, woke) => void runner.start(params, 'vecdo', '', [], woke),
     goesOn: (chatId) => goingOn.goesOn(chatId),
     held: (chatId) => store.held(chatId) || options.wakes?.held?.(chatId) === true,
-    ...{ delays: options.wakes, now: options.wakes?.now },
+    ...{ delays: options.wakes, now: options.wakes?.now, bot: vecdoBot },
   })
-  hub.useTasks(
-    new TaskTools({
-      ...{ store, workspaces, runner, decisions, context, attachments, dataDir, followUps, preferences, wakes },
-      ...{ trash: options.trash, network: options.network },
+  vecdoBot.useWakes(wakes)
+  const taskTools = new TaskTools({
+    ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
+    ...{ followUps, preferences, wakes },
+    ...{ trash: options.trash, network: options.network, bot: vecdoBot },
+  })
+  hub.useTasks(taskTools)
+  hub.useBot({
+    is: (chatId) => vecdoBot.is(chatId),
+    tools: new BotTools({
+      ...{ bot: vecdoBot, store, workspaces, runner, tasks: taskTools },
+      now: options.vecdoBot?.now,
     }),
-  )
+  })
+  runner.useBot(vecdoBot)
   hub.useRunner(runner)
   hub.useSkills(installer)
-  const github = new GitHub(options.githubCommand)
   // What commands take away is kept first and proven by the engine itself, from what it finds itself (`Backups.keep`).
   backups.attach({
     store,
@@ -431,13 +517,19 @@ export async function startEngine(
     ...options.keeping,
   })
   decisions.useBackups(backups)
+  decisions.useHiding((turn, text, place) => runner.hidden(turn, text, place))
   options.keepGate?.((decisionId) => decisions.keepFor(decisionId))
   const automations = new Automations({
     ...{ store, workspaces, runner, github, githubCommand: options.githubCommand, servers: mcp },
     ...options.automations,
   })
   const browser = new Browser()
-  hub.useBrowser(new BrowserTools({ store, decisions, attachments, browser }))
+  const browserTools = new BrowserTools({ store, decisions, attachments, browser })
+  hub.useBrowser(browserTools)
+  // What a command of an agent would open in another app, like `open report.pdf`, is shown in Vecdo instead.
+  const openHere = new OpenHere({ store, attachments, browser: browserTools })
+  runner.useOpenHere(openHere)
+  taskTools.useOpenHere(openHere)
   runner.useDecider(decider)
   // What the Decider decided to merge, as the user allowed: the engine verifies everything itself first.
   decider.useMerging(
@@ -509,7 +601,10 @@ export async function startEngine(
     // Before anything waits, so that no turn can start with it in between.
     store.removeAccount(id)
     automations.accountRemoved(id)
-    if (store.getSettings().reviewer?.accountId === id) store.changeSettings({ reviewer: null })
+    const { reviewer, vecdoBot: bot } = store.getSettings()
+    if (reviewer?.accountId === id) store.changeSettings({ reviewer: null })
+    if (bot?.logins.includes(id))
+      store.changeSettings({ vecdoBot: { logins: bot.logins.filter((login) => login !== id) } })
     if (account.kind === 'key') await secrets.remove(id)
     return {}
   }
@@ -737,13 +832,16 @@ export async function startEngine(
     })
   }
   const terminals = new Terminals(store, options.terminals)
-  // The shells of a task end before its folders go. A deleted task takes its notes and the files of its chats along,
-  // once its folders have gone.
+  // The shells of a task end before its folders go, and so do its containers that see them. A deleted task takes its
+  // notes and the files of its chats along, once its folders have gone.
   workspaces.useLeaving(
-    (workspace) => terminals.closeTask(workspace.id),
+    async (workspace) => {
+      await Promise.all([terminals.closeTask(workspace.id), docker?.leave(workspace.id)])
+    },
     (workspace) => {
       attachments.forget(store.attachmentsOf(workspace.id))
       context.forgetTask(workspace.id)
+      for (const chat of store.listChats(workspace.id)) taskSecrets.forget(chat.id)
       for (const turn of store.listTurns(workspace.id)) rmSync(join(logDir, `${turn.id}.jsonl`), { force: true })
     },
   )
@@ -774,11 +872,15 @@ export async function startEngine(
       storage,
       automations,
       followUps,
+      vecdoBot,
       pauses,
       ideas,
       preferences,
       backups,
       browser,
+      devices,
+      confirmations,
+      taskSecrets,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     ...{ install: manageCli, cancelUpdate, agents },
@@ -789,7 +891,14 @@ export async function startEngine(
     quit: () => (options.quit ? options.quit() : void engine?.close()),
     diagnostics: (ask: DiagnosticsAsk) =>
       collectDiagnostics(
-        { store, adapters, dataDir, secrets: [token], logWritten: (turnId) => runner.logWritten(turnId) },
+        {
+          store,
+          adapters,
+          dataDir,
+          secrets: [token],
+          kept: (chatId) => keptValues(chatId),
+          logWritten: (turnId) => runner.logWritten(turnId),
+        },
         ask,
       ),
     diagnosticsTask: () => lastTaskOf(store),
@@ -799,21 +908,17 @@ export async function startEngine(
 
   // Going on hears of an event first, so that the wake queue knows whether Vecdo goes on with a task by itself.
   store.onEvent((event) => goingOn.heard(event))
+  // The bot before the queue, which may wake it again at once when its turn ends.
+  store.onEvent((event) => vecdoBot.heard(event))
   store.onEvent((event) => wakes.heard(event))
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
   })
   goingOn.begin()
   accountPauses.begin()
-  // After "Resume all": what waited for a limit or was cut off goes on, what is due starts, and the chats that have
-  // news of their tasks are told. The wake queue after going on, which may have gone on with what a shutdown cut off.
-  pauses.onReleased(() => {
-    goingOn.begin()
-    accountPauses.move()
-    wakes.begin()
-    void automations.tick()
-    void followUps.tick()
-  })
+  // After "Resume all".
+  pauses.onReleased(released)
+  vecdoBot.begin()
   wakes.begin()
   // Tasks that start by themselves at the times the user set. After going on, which may need the same folders.
   automations.begin()
@@ -900,6 +1005,7 @@ export async function startEngine(
 
   engine = {
     ...info,
+    dataDir,
     pauseAccount: (accountId) => pauses.pauseAccount(accountId),
     async close() {
       await options.network?.closeAll()
@@ -915,10 +1021,12 @@ export async function startEngine(
       accountPauses.close()
       automations.close()
       followUps.close()
+      vecdoBot.close()
       wakes.close()
       await decider.close()
       await runner.close()
       await Promise.allSettled(installing.values())
+      docker?.closeAll()
       goingOn.close()
       await server.close()
       await mcp.close()

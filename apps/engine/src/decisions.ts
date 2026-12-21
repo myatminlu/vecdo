@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import {
+  accessSubject,
+  allowedSubject,
   amountIn,
+  answerSubject,
   type Backup,
   type Decision,
   type DecisionOption,
@@ -12,20 +15,21 @@ import {
   type TrashItem,
   type Turn,
   trashChosen,
+  type WordsPlace,
 } from '@vecdo/protocol'
 import type { Permission, Question, TurnInput } from './adapter.ts'
 import type { Backups, Taking } from './backups.ts'
 import type { Decider } from './decider.ts'
 import { onlyReports } from './instructions.ts'
 import { type Concern, concernsOf, forReadOnlyTurns, type Goes, sinceChat } from './policy.ts'
+import { withOwnSecrets } from './secret-paths.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
+import { eachText, type Store } from './store.ts'
 import { bytesInWords, totalOf, trashLines } from './trash.ts'
 import { worktreeRemoval } from './worktree-removal.ts'
 
 /** The answers that bypass all permissions of a task, also the one of older versions. */
 const BYPASS_ANSWERS = new Set<string>([PERMISSION.everything, 'Allow everything in this task'])
-
-import type { Store } from './store.ts'
 
 /**
  * Never allowed for good, because they can lose data. The skill git-safely tells agents what is asked, and a test holds
@@ -54,6 +58,14 @@ const SEVERITY: Record<Decision['category'], number> = {
   ...{ data: 0, history: 1, spend: 2, secret: 3, deploy: 4, publish: 5, push: 6 },
   ...{ guard: 7, tool: 8, signIn: 9, question: 10 },
 }
+/** The words of an agent as they may be stored: a password or a key in them is kept first, and hidden (`Runner.hidden`). */
+type Hiding = (turn: Turn, text: string, place: WordsPlace) => string
+/** A command of an agent, which is read like a line of a shell: `TOKEN=…` names its value. */
+export const IN_SHELL: WordsPlace = { fence: { mark: '```', language: 'sh' }, command: true }
+/** The other words of a question: a sentence, or what a tool is given. */
+const IN_WORDS: WordsPlace = { fence: null }
+const IN_JSON: WordsPlace = { fence: { mark: '```', language: 'json' } }
+
 /** After this many answers that allowed the same once, "Always" is suggested. */
 const SUGGEST_AFTER = 2
 /** The answer that trusts an MCP server, so that the tools it marks as only reading stop asking. */
@@ -65,6 +77,8 @@ const RECOMMENDED = /\(recommended\)/i
 interface Options {
   /** How long a minute of the settings lasts. Shorter in tests. */
   minuteMs?: number
+  /** The folder with the secrets of a chat, which its own commands may read (`withOwnSecrets`). */
+  secretsOf?: (chatId: string) => string | null
 }
 
 /**
@@ -81,20 +95,33 @@ export class TurnEnded extends Error {
 export class Decisions {
   readonly #store: Store
   readonly #minuteMs: number
+  readonly #secretsOf: (chatId: string) => string | null
   readonly #waiting = new Map<
     string,
     { turnId: string; resolve: (answer: string) => void; reject: (e: Error) => void; timer?: NodeJS.Timeout }
   >()
   #decider: Decider | null = null
   #backups: Backups | null = null
+  #hide: Hiding = (_turn, text) => text
   /** What the command of a waiting question takes away, as the engine read it from the command, for `keepFor`. */
   readonly #taken = new Map<string, { goes: Goes; taking: Taking }>()
   /** The backups that are being made for waiting questions, so that none is made twice. */
   readonly #keeping = new Map<string, Promise<Backup | null>>()
 
-  constructor(store: Store, { minuteMs = 60_000 }: Options = {}) {
+  constructor(store: Store, { minuteMs = 60_000, secretsOf = () => null }: Options = {}) {
     this.#store = store
     this.#minuteMs = minuteMs
+    this.#secretsOf = secretsOf
+  }
+
+  /** What an agent asks with is stored without its passwords and keys, also those that the task did not have yet. */
+  useHiding(hide: Hiding): void {
+    this.#hide = hide
+  }
+
+  /** `value` as it may be stored: every password and key in its texts is kept as a secret of the task first, and hidden. */
+  #hidden<T>(turn: Turn, value: T, place: WordsPlace): T {
+    return eachText(value, (text) => this.#hide(turn, text, place))
   }
 
   /** What commands take away is kept first by these, when the engine can tell exactly what it is. */
@@ -107,7 +134,7 @@ export class Decisions {
    * and proves the copy, once, and gives the backup. `null` when there is none: the engine could not tell from the
    * command exactly what goes, it does not fit, it could not be proven, or it is the user's to answer whatever is kept,
    * like a worktree that no task made. Whoever may answer the question for the user
-   * asks this first, like the gate of the Main Bot (rule R4, as the owner decided on 2026-12-19): it goes by what the
+   * asks this first, like the gate of Vecdo Bot (rule R4, as the owner decided on 2026-12-19): it goes by what the
    * engine made and proved, never by what an agent says. Answering stays the caller's.
    */
   keepFor(decisionId: string): Promise<Backup | null> {
@@ -127,7 +154,13 @@ export class Decisions {
   /** Whose command it is, as the engine knows it. `decisionId`: the question that a backup is made for. */
   #taking(turn: Turn, decisionId: string, command: string): Taking {
     const { workspaceId } = this.#store.getChat(turn.chatId)
-    return { projectId: this.#store.projectOf(turn.chatId), workspaceId, chatId: turn.chatId, decisionId, command }
+    return {
+      projectId: this.#store.projectOf(turn.chatId),
+      workspaceId,
+      chatId: turn.chatId,
+      decisionId,
+      command: this.#hidden(turn, command, IN_SHELL),
+    }
   }
 
   /** Says in the chat, where it happened, what Vecdo kept, with Undo. `asked`: the user allowed the command. */
@@ -156,6 +189,7 @@ export class Decisions {
    * the agent recommends, so that the work goes on.
    */
   ask(turn: Turn, question: Question, id: string = randomUUID()): Promise<string> {
+    question = this.#hidden(turn, question, IN_WORDS)
     const options = question.options.map((option) =>
       RECOMMENDED.test(option.label) ? { ...option, recommended: true } : option,
     )
@@ -283,7 +317,8 @@ export class Decisions {
     const [first, ...rest] = open
     if (!first) {
       if (line.own) {
-        const text = `The automation changes code on its own branch, so nobody was asked: ${detail}`
+        const said = this.#hidden(turn, detail, IN_SHELL)
+        const text = `The automation changes code on its own branch, so nobody was asked: ${said}`
         this.#store.append(turn, { type: 'notice', text })
       }
       return allowedWith(line.ran())
@@ -400,9 +435,10 @@ export class Decisions {
     const ran = () => {
       // Beside a question about other parts, a part is named by itself, not by the whole line.
       const texts = new Set(
-        given.map(({ concern, given }) =>
-          noticeOf(given, open.length > 0 ? (concern.rule ?? concern.title.replace(/\?$/, '')) : detail),
-        ),
+        given.map(({ concern, given }) => {
+          const what = open.length > 0 ? (concern.rule ?? concern.title.replace(/\?$/, '')) : detail
+          return noticeOf(given, this.#hidden(turn, what, IN_SHELL))
+        }),
       )
       for (const text of texts) if (text) this.#store.append(turn, { type: 'notice', text })
       return [...new Set(told)].filter((text) => !texts.has(text))
@@ -429,7 +465,10 @@ export class Decisions {
     const outside = computer ? true : access === 'full' || unguarded ? 'full' : false
     // The files that set up a shell count without reading them only as they were before the chat began (R5-1).
     const began = this.#store.getChat(turn.chatId).createdAt
-    const concerns = sinceChat(began, () => concernsOf(command, workspace, folder, 0, outside, shell))
+    // And the secrets of its own task are the agent's to use in a command, never those of another task.
+    const concerns = withOwnSecrets(this.#secretsOf(turn.chatId), () =>
+      sinceChat(began, () => concernsOf(command, workspace, folder, 0, outside, shell)),
+    )
     if (!concerns.some((concern) => concern.worktree)) return bySeverity(concerns)
     // The folders of tasks and projects are always asked about, also when they would lose nothing, and so is every
     // worktree in a chat of This computer, where whatever deletes is asked every time.
@@ -448,13 +487,15 @@ export class Decisions {
 
   /**
    * Asks before an agent uses a tool of an MCP server that may change or delete something, or that says it only reads
-   * when the server is not trusted. Then `trust` offers to believe the server from now on.
+   * when the server is not trusted. Then `trust` offers to believe the server from now on. `alsoFull`: asked also in a
+   * project with Full access, which answers everything else of this kind.
    */
   allowTool(
     turn: Turn,
     title: string,
     detail: string,
     trust: { server: string; trust: () => void } | null = null,
+    { alsoFull = false } = {},
   ): Promise<Permission> {
     const extra = trust && {
       label: trustLabel(trust.server),
@@ -462,7 +503,7 @@ export class Decisions {
         'Believe what it says about its tools: those it marks as only reading run without asking from now on.',
       chosen: trust.trust,
     }
-    return this.#allow(turn, { category: 'tool', title, detail, about: null }, null, '', extra)
+    return this.#allow(turn, { category: 'tool', title, detail, about: null }, null, '', extra, null, alsoFull)
   }
 
   /**
@@ -477,7 +518,8 @@ export class Decisions {
 
   /**
    * Asks before a command that the data guard blocked runs outside it: once, or with Full access for the whole project
-   * from now on. Only the user answers it, like every permission, never the Decider or the time.
+   * from now on, where it does not have that yet, like a project in which Vecdo Bot leads the task. Only the user
+   * answers it, like every permission, never the Decider or the time.
    */
   async outsideGuard(
     turn: Turn,
@@ -494,20 +536,23 @@ export class Decisions {
       null,
     )
     const also = distinct(line.open.map(({ category, title }) => ({ category, title })))
+    const full = {
+      label: FULL_ACCESS,
+      description: `Every agent of ${project.name} works without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting the history of git, spending money and showing passwords, keys or tokens are still asked. You can change it in the settings of the project.`,
+    }
     const options: DecisionOption[] = [
       { label: PERMISSION.once, description: 'Only this command runs outside the guard, as you.' },
-      {
-        label: FULL_ACCESS,
-        description: `Every agent of ${project.name} works without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting the history of git, spending money and showing passwords, keys or tokens are still asked. You can change it in the settings of the project.`,
-      },
+      ...(project.access === 'full' ? [] : [full]),
       { label: PERMISSION.no, description: null },
     ]
     const decision = {
       category: 'guard' as const,
       title: 'Run outside the data guard',
-      detail: command,
-      about: why,
-      also,
+      detail: this.#hidden(turn, command, IN_SHELL),
+      about: this.#hidden(turn, why, IN_WORDS),
+      also: this.#hidden(turn, also, IN_SHELL),
+      // What Full access grants, which the app signs with that answer.
+      lasting: { [FULL_ACCESS]: [accessSubject(project.id)] },
     }
     const answer = await this.#wait(turn, { ...decision, options, multiple: false })
     // What goes without a question in the line, like data of a database here, is told once it has run well, by the
@@ -568,12 +613,14 @@ export class Decisions {
     extra: { label: string; description: string; chosen: () => void } | null = null,
     /** What "Always" allows, in words, when it is not the rule or one tool, like a site of the browser. */
     covering: string | null = null,
+    alsoFull = false,
   ): Promise<Permission> {
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
-    const given = this.#given(turn, decision, rule, before)
+    const given = this.#given(turn, decision, rule, before, alsoFull)
     if (given) {
       // A tool says what it is by its name; its arguments, like {} or a long JSON, say nothing to the user.
-      const text = noticeOf(given, decision.category === 'tool' ? decision.title : (decision.detail ?? decision.title))
+      const what = decision.category === 'tool' ? decision.title : (decision.detail ?? decision.title)
+      const text = noticeOf(given, this.#hidden(turn, what, IN_SHELL))
       if (text) this.#store.append(turn, { type: 'notice', text })
       return { allowed: true }
     }
@@ -591,27 +638,38 @@ export class Decisions {
     { category, title, detail }: Pick<Decision, 'category' | 'title' | 'detail'>,
     rule: string | null,
     before: readonly Decision[],
+    alsoFull = false,
   ): Given | null {
     // What can lose data is asked every time, as the card of the app says: not even "for this task" lets it pass.
     if (ALWAYS_ASKED.has(category)) return null
+    // As the store has the questions before and the rules of the project: without the values that the task keeps as
+    // secrets, so that a command with one is the same command again, and no rule has a value.
+    const hide = (text: string) => this.#store.hides(turn.chatId, text)
+    title = hide(title)
+    detail = detail === null ? null : hide(detail)
+    rule = rule === null ? null : hide(rule)
+    // An answer for the whole task counts only as a device of the user gave it (`devices.ts`).
+    const proven = (earlier: Decision) =>
+      earlier.answer !== null && this.#store.isGranted(answerSubject(earlier.id, earlier.answer))
     const permissions = before.filter(isPermission)
-    if (permissions.some((earlier) => earlier.answer === PERMISSION.forTask && asksAbout(earlier, category, title))) {
-      return { by: 'task' }
-    }
+    const forTask = (earlier: Decision) =>
+      earlier.answer === PERMISSION.forTask && asksAbout(earlier, category, title) && proven(earlier)
+    if (permissions.some(forTask)) return { by: 'task' }
     const projectId = this.#store.projectOf(turn.chatId)
     // Showing a password, a key or a token is never let through by Full access or a bypass of all permissions, as the
     // review of #167 asked: only by an answer about it, for this task or always in this project.
     const secret = category === 'secret'
     // A project with Full access works as in the user's own terminal: only what can lose data is still asked, and money
     // has its own question, as the owner decided on 2026-12-09.
-    if (!secret && this.#store.getProject(projectId).access === 'full') return { by: 'full' }
+    if (!secret && !alsoFull && this.#store.getProject(projectId).access === 'full') return { by: 'full' }
     // The user bypassed all permissions in this task: only what can lose data is still asked, and money has its own
     // question. Also the answer of older versions, which said "Allow everything in this task". Only where it was offered:
     // the same words to another question, or in the user's own words where it was not offered, bypass nothing.
     const bypassed = (earlier: Decision) =>
       earlier.answer !== null &&
       BYPASS_ANSWERS.has(earlier.answer) &&
-      earlier.options.some(({ label }) => BYPASS_ANSWERS.has(label))
+      earlier.options.some(({ label }) => BYPASS_ANSWERS.has(label)) &&
+      proven(earlier)
     if (!secret && permissions.some(bypassed)) return { by: 'bypass' }
     // Before, "Always" allowed only exactly the same command. Those rules still count.
     const allowed =
@@ -637,6 +695,11 @@ export class Decisions {
     id: string = randomUUID(),
   ): Promise<Permission> {
     const projectId = this.#store.projectOf(turn.chatId)
+    // As the store has them, without a password or a key, before anything is made of them: so a rule of the project
+    // never has one, and what the app signs for "Always" is exactly the rule that is kept.
+    const place = decision.category === 'tool' ? IN_JSON : IN_SHELL
+    decision = this.#hidden(turn, decision, place)
+    asked = this.#store.quoted(turn.chatId, this.#hidden(turn, asked, place))
     // What can lose data is asked every time: only once, never for the task or for good.
     const canAlways = asked.every((each) => !ALWAYS_ASKED.has(each.category))
     // Allowed again and again: the user probably wants it for good. Each part of the line, so that "Always" is never
@@ -644,7 +707,8 @@ export class Decisions {
     const allowedBefore = this.#store
       .listDecisions({ status: 'answered' })
       .filter(isPermission)
-      .filter((d) => d.answer === PERMISSION.once || d.answer === PERMISSION.forTask)
+      // Not what was answered from a terminal, which is never the user's for what Vecdo learns.
+      .filter((d) => !d.fromTerminal && (d.answer === PERMISSION.once || d.answer === PERMISSION.forTask))
       .filter((d) => this.#store.projectOf(d.chatId) === projectId)
     const times = Math.min(
       ...asked.map((each) => allowedBefore.filter((d) => asksAbout(d, each.category, each.title)).length),
@@ -673,15 +737,17 @@ export class Decisions {
       }
       options.splice(options.length - 1, 0, everything)
     }
-    const answer = await this.#wait(turn, { ...decision, options, multiple: false }, id)
+    // What "Always" grants, each rule of the line, which the app signs with that answer.
+    const rules = asked.map((each) => allowedSubject(projectId, { ...each, detail: each.rule }))
+    const lasting: Decision['lasting'] = canAlways ? { [PERMISSION.always]: rules } : {}
+    const answer = await this.#wait(turn, { ...decision, options, multiple: false, lasting }, id)
     if (extra && answer === extra.label) {
       extra.chosen()
       return { allowed: true }
     }
     if (answer === PERMISSION.always && canAlways) {
-      for (const each of asked) {
-        const rule = { category: each.category, title: each.title, detail: each.rule }
-        this.#store.addAllowed({ id: randomUUID(), projectId, ...rule, decisionId: id })
+      for (const { category, title, rule } of asked) {
+        this.#store.addAllowed({ id: randomUUID(), projectId, category, title, detail: rule, decisionId: id })
       }
       return { allowed: true }
     }
@@ -694,9 +760,15 @@ export class Decisions {
     }
   }
 
-  /** `vecdo`: with what the agent recommended, because nobody answered in time. `decider`: by the Decider. */
-  answer(id: string, answer: string, by: 'user' | 'vecdo' | 'decider' = 'user'): Decision {
-    if (!this.#store.answerDecision(id, answer, by)) {
+  /**
+   * `vecdo`: with what the agent recommended, because nobody answered in time. `decider`: by the Decider.
+   * `fromTerminal`: with `vecdo` in a terminal while an app of the user is known, as the owner decided on 2026-12-19: it
+   * counts once, whatever was picked, so for the whole task, always, Full access or trust become this once, and it is
+   * marked, so that nobody learns from it as from the user.
+   */
+  answer(id: string, said: string, by: 'user' | 'vecdo' | 'decider' = 'user', fromTerminal = false): Decision {
+    const answer = fromTerminal ? onceFrom(this.#store.getDecision(id), said) : said
+    if (!this.#store.answerDecision(id, answer, by, fromTerminal)) {
       const { status } = this.#store.getDecision(id)
       throw new RequestError(
         'invalid',
@@ -716,7 +788,7 @@ export class Decisions {
     turn: Turn,
     decision: Pick<Decision, 'category'> &
       Question &
-      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence'>>,
+      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting'>>,
     id: string = randomUUID(),
   ): Promise<string> {
     // Only the running turn can wait, as the store keeps it: what a turn waits for is dropped when it ends. A turn that
@@ -761,6 +833,22 @@ function noticeOf(given: Given, what: string): string | null {
  */
 const isPermission = (earlier: Decision) =>
   earlier.category !== 'question' && earlier.category !== 'signIn' && !earlier.byDecider && !earlier.byVecdo
+
+/**
+ * What an answer from the terminal counts as: a choice of a permission that would last longer than this once, for the
+ * task, for good, Full access or trusting a server, allows this once. Everything else is what was said.
+ */
+function onceFrom(decision: Decision, said: string): string {
+  if (decision.category === 'question' || decision.category === 'signIn' || decision.category === 'spend') return said
+  const once = decision.options.some(({ label }) => label === PERMISSION.once)
+  const lasts =
+    said === PERMISSION.forTask ||
+    said === PERMISSION.always ||
+    said === FULL_ACCESS ||
+    BYPASS_ANSWERS.has(said) ||
+    said.startsWith('Trust ')
+  return once && lasts && decision.options.some(({ label }) => label === said) ? PERMISSION.once : said
+}
 
 /** Whether an earlier answer was about this, also as one of the other things of a line that it allowed. */
 const asksAbout = (earlier: Decision, category: Decision['category'], title: string) =>

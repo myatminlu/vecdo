@@ -531,10 +531,14 @@ onMac('the tools of an agent that only looks make no caches, and the guard gets 
   }
   // Also one more than the guard has now, like the logins of #180, which a wrapper that names them would drop.
   const more = (wrapped: Guard) => wrapped as unknown as (...args: string[][]) => string[]
-  const task = { unguarded: false, cwd: '/task' }
-  more(guardFor(guard, { ...task, readOnly: true }))(['claude', '-p'], ['/w'], ['/c'], ['/logins'])
+  const task = { unguarded: false, cwd: '/task', readable: ['/secrets/of-the-task'] }
+  const looks = { ...task, readOnly: true }
+  more(guardFor(guard, looks))(['claude', '-p'], ['/w'], ['/c'], ['/logins'])
   more(guardFor(guard, { ...task, readOnly: false }))(['claude', '-p'], ['/w'], ['/c'], ['/logins'])
-  more(guardFor(guard, { ...task, readOnly: true }))(['claude'], ['/w'], ['/c'], ['/logins'], ['/also'], ['/later'])
+  const all = [['/w'], ['/c'], ['/logins'], ['/also'], null, ['/r'], ['/later']] as string[][]
+  more(guardFor(guard, looks))(['claude'], ...all)
+  more(guardFor(guard, { ...task, readOnly: false }))(['claude'], ...all)
+  more(guardFor(guard, { unguarded: false, cwd: '/task', readOnly: false }))(['claude'], ...all)
   expect(seen[0]?.[0]).toEqual([
     '/usr/bin/env',
     'PYTHONDONTWRITEBYTECODE=1',
@@ -542,10 +546,21 @@ onMac('the tools of an agent that only looks make no caches, and the guard gets 
     'claude',
     '-p',
   ])
-  // With the folder that it looks at, whose git folder the guard of macOS keeps it from making anything in.
-  expect(seen[0]?.slice(1)).toEqual([['/w'], ['/c'], ['/logins'], ['/task']])
-  expect(seen[1]).toEqual([['claude', '-p'], ['/w'], ['/c'], ['/logins']])
-  expect(seen[2]?.slice(1)).toEqual([['/w'], ['/c'], ['/logins'], ['/also', '/task'], ['/later']])
+  // With the folder that it looks at, whose git folder the guard of macOS keeps it from making anything in. One that only
+  // looks reads no folder that the guard opens, like the secrets of a task: neither what its turn names nor what the one
+  // that starts the command gives. The agent of the task reads both.
+  expect(seen[0]?.slice(1)).toEqual([['/w'], ['/c'], ['/logins'], ['/task'], null, []])
+  expect(seen[1]).toEqual([
+    ...[['claude', '-p'], ['/w'], ['/c'], ['/logins'], undefined, undefined],
+    ['/secrets/of-the-task'],
+  ])
+  expect(seen[2]?.slice(1)).toEqual([['/w'], ['/c'], ['/logins'], ['/also', '/task'], null, [], ['/later']])
+  expect(seen[3]).toEqual([
+    ...[['claude'], ['/w'], ['/c'], ['/logins'], ['/also'], null],
+    ...[['/secrets/of-the-task', '/r'], ['/later']],
+  ])
+  // An agent without secrets gets every argument as it is.
+  expect(seen[4]).toEqual([['claude'], ...all])
   // A program whose path has a =, which env would take for a variable, runs all the same.
   const folder = join(temporaryFolder(), 'a=b')
   mkdirSync(folder)

@@ -52,6 +52,14 @@ test('a text of a composer becomes an idea with its files in their places, and a
   expect(outgoing(used).words).toBe('The button in shot.png is too small')
 })
 
+test('an idea has the name of a secret, never where its file is, since every task may use it', () => {
+  const chatId = '44444444-4444-4444-8444-444444444444'
+  const secret = { k: 'secret' as const, chatId, name: 'shop-login', path: `/data/secrets/${chatId}/shop-login` }
+  const idea = savedIdea('i', textOf(['Sign in with ', secret, ' first']), null)
+  expect(idea).toMatchObject({ text: 'Sign in with shop-login first', chips: [] })
+  expect(JSON.stringify(idea)).not.toContain('/data/secrets')
+})
+
 test('an idea of a picture alone keeps the picture in its place', () => {
   keep(FILE)
   const text = textOf([{ k: 'file', id: FILE, name: 'shot.png' }])

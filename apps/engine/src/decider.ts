@@ -307,7 +307,8 @@ export class Decider {
   /** After a question was answered. When it was the user, the Decider learns how far it would have agreed. */
   answered(decision: Decision): void {
     // Its own answer, or the one Vecdo gave because nobody answered in time, are not the user's.
-    if (decision.byDecider || decision.byVecdo || decision.answer === null) return
+    // Nor one from a terminal, whose key every program of the user outside a guard can read (`devices.ts`).
+    if (decision.byDecider || decision.byVecdo || decision.fromTerminal || decision.answer === null) return
     for (const run of this.#store.listDeciderRuns({ decisionId: decision.id })) {
       if (run.status === 'skipped' || run.userAnswer !== null) continue
       const agreed = run.answer === null ? null : sameAnswer(run.answer, decision.answer, decision)
@@ -462,7 +463,8 @@ export class Decider {
     const { turn: own, woke } = askedIn(this.#store, started)
     const added = addedIn(this.#store.readTurn(turn.id))
     const asked = [...(own ? [askedAbout(own)] : []), ...added].join('\n\nThen the user wrote:\n')
-    return withoutSecrets(woke ? [asked, WOKE_ASKED].filter(Boolean).join('\n\n') : asked)
+    const all = woke ? [asked, WOKE_ASKED].filter(Boolean).join('\n\n') : asked
+    return withoutSecrets(this.#store.quoted(turn.chatId, all))
   }
 
   async #think(
@@ -474,7 +476,7 @@ export class Decider {
     by: DeciderAgent,
   ): Promise<void> {
     const { depth, sure } = this.#store.getSettings().decider
-    const before = withoutSecrets(workSoFar(this.#store.readTurn(turn.id)))
+    const before = withoutSecrets(this.#store.quoted(turn.chatId, workSoFar(this.#store.readTurn(turn.id))))
     const pictureAt = this.#pictureAt
     const text = deciderRequest(
       decision,
@@ -544,7 +546,7 @@ export class Decider {
     if (decides && !byAgreement) this.#learned(topic, turn.id)
     // The user may have answered while it thought, or while a merge was verified.
     now = this.#store.getDecision(decision.id)
-    const user = now.status === 'answered' && !now.byDecider && !now.byVecdo ? now.answer : null
+    const user = now.status === 'answered' && !now.byDecider && !now.byVecdo && !now.fromTerminal ? now.answer : null
     const agreed = user === null ? null : sameAnswer(answer, user, decision)
     this.#store.changeDeciderRun(id, {
       ...{ status: decides ? 'decided' : 'advised', topic, answer, confidence: read.confidence },
@@ -767,7 +769,7 @@ export class Decider {
     const run = this.#store.getDeciderRun(id)
     const items = run.items ?? []
     if (items.length === 0) return
-    const text = deciderCompareRequest(items, withoutSecrets(reply.text))
+    const text = deciderCompareRequest(items, withoutSecrets(this.#store.quoted(reply.chatId, reply.text)))
     const ended = this.#store.findTurn(run.turnId)
     if (!ended) return
     const input = this.#input(ended, { accountId: run.accountId, model: run.model }, DECIDER_COMPARE_INSTRUCTIONS, text)

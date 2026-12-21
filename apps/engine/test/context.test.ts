@@ -174,7 +174,7 @@ test('the notes tell what was asked, done and decided', async () => {
   expect(tasks).toMatch(/`vecdo\/price`, finished, .*: Show the price\n {2}Result: ok\n\n?- `vecdo\/tax`/)
 })
 
-test('a password in a message reaches its agent, but the notes have it hidden', async () => {
+test('a password in a message reaches its agent, but the notes have it hidden, and what the agent writes is kept', async () => {
   const { task, project, notes } = await setup()
   const { workspace, say } = await task('Cart')
   const { input, events } = await say('Log in as tester@example.com, Pa55word! and check the cart', () =>
@@ -188,9 +188,19 @@ test('a password in a message reaches its agent, but the notes have it hidden', 
     'conversation.md': readFileSync(join(workspace.path, '.context/task/conversation.md'), 'utf8'),
   }
   for (const [name, text] of Object.entries(written)) expect(text, name).not.toContain('Pa55word!')
-  expect(written['brief.md']).toContain('tester@example.com, [hidden password] and check the cart')
-  expect(written['conversation.md']).toContain('I logged in with password: [hidden password] and the cart works.')
+  // The agent's own words were kept as a secret of the task and hidden before they were stored, and what the user wrote
+  // before that has its name in the notes too.
+  expect(written['brief.md']).toContain('tester@example.com, 🔑 password (hidden) and check the cart')
+  expect(written['conversation.md']).toContain('I logged in with password: 🔑 password (hidden) and the cart works.')
+  const agentWrote = events.flatMap((event) => (event.type === 'text.delta' ? [event.text] : [])).join('')
+  expect(agentWrote).toBe('I logged in with password: 🔑 password (hidden) and the cart works.')
+  expect(events).toContainEqual(expect.objectContaining({ type: 'secret.saved', name: 'password', by: 'agent' }))
   expect(noticesIn((await say('Now the checkout')).events)).toEqual([])
+  // One that its agent never wrote again is no secret of the task, and hidden by its shape.
+  await say('Log in as other@example.com, Qa66word! and check it again', () => says('It works.'))
+  const later = (await notes({ workspaceId: workspace.id }))['brief.md'] ?? ''
+  expect(later).toContain('other@example.com, [hidden password] and check it again')
+  expect(later).not.toContain('Qa66word!')
 })
 
 test('a question about lines of a file names them for the agent, in the chat and in the notes', async () => {
@@ -641,11 +651,22 @@ test('every agent understands by itself when the user wants to see it first, and
   expect(input.instructions).toContain(
     'Only when those tools say that the app of Vecdo is not open, or when one of them still fails',
   )
+  // The hub gives the tools of chrome-devtools only while the app is closed, as the owner decided on 2026-12-11 (4a):
+  // what only they can do has another way, and no sentence sends an agent to them as if they were always there.
+  expect(input.instructions).toContain(
+    'The tools of chrome-devtools are there only while the app of Vecdo is not open, so that the user is never asked about a second browser beside this one: for what the browser tools cannot do, like a performance trace or a Lighthouse audit, use them when you have them, else run a command, like npx lighthouse with a headless Chrome, or say in your answer that it is left.',
+  )
+  expect(input.instructions.replaceAll('the tools of chrome-devtools when you have them', '')).not.toMatch(
+    /(use|with|or) the tools of chrome-devtools/,
+  )
   expect(input.instructions).toContain('never as a gallery or a page that they have to open in another browser')
   // What it made opens in Vecdo, not with open in another app, also in a chat that did so before.
   expect(input.instructions).toContain('# Show it in Vecdo')
   expect(input.instructions).toContain(
     'Do not run open, xdg-open, start, explorer, Invoke-Item or Start-Process to show the user something',
+  )
+  expect(input.instructions).toContain(
+    'Vecdo does not run such a command and shows what it names itself, the file in the chat or the page in the browser of this task; one that names the other app, like open -a Preview on macOS, stays as it is.',
   )
   expect(input.instructions).toContain('a server of yours that does not run are no such failure')
   // The size of the page as it is: a laptop's while the user does not look, the panel's while they do.
