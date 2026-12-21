@@ -18,9 +18,12 @@ import { Automations } from './automations.ts'
 import { Backups, type Keeping } from './backups.ts'
 import { Browser, BrowserTools } from './browser.ts'
 import { codeOf } from './code.ts'
+import { Confirmations } from './confirmations.ts'
 import { Context } from './context.ts'
 import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
+import { DEVICE_KEYS, TERMINAL_KEY } from './device-key.ts'
+import { Devices } from './devices.ts'
 import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
 import { DockerFilter } from './docker-filter.ts'
 import { FileFinder } from './find-files.ts'
@@ -79,6 +82,8 @@ import { sealClosed, sealPrivate } from './windows-helper.ts'
 import { isMadeAgain, Workspaces } from './workspaces.ts'
 
 export interface Engine extends EngineInfo {
+  /** Where it keeps everything, with the key of the terminal among its own files. */
+  dataDir: string
   close(): Promise<void>
   /**
    * Pauses every task that an account works on, each at a safe point like "Pause all", and gives their turns when all
@@ -113,6 +118,8 @@ interface Options {
   titles?: boolean
   /** How long a minute of the settings lasts, like "Answer questions after". Shorter in tests. */
   minuteMs?: number
+  /** How long a terminal waits for a yes in an app (`confirmations.ts`). Shorter in tests. */
+  confirmMs?: number
   /** What keeps the computer awake while agents work or wait. The program of the system by default. */
   awake?: Awake
   /** Whether the internet is there, for tries after an error and before tasks are resumed. A fake in tests. */
@@ -216,10 +223,16 @@ export async function startEngine(
   // that a process that a guard of this Vecdo started, and that still runs after an update made them, cannot read them.
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`, join(dataDir, 'seal.key'))
+  // Nor the key of the terminal, with which `vecdo` proves that it runs in a terminal of the user (devices.ts).
+  const terminalKey = join(dataDir, TERMINAL_KEY)
+  keepUnreadable(terminalKey, `${terminalKey}.new`)
   // Nor Vecdo's own database, with the chats and decisions of every project.
   // With the copies that are kept beside it, like data.db.before-15-18, which hold the same.
   keepUnreadable(...['data.db', 'data.db-wal', 'data.db-shm', 'data.db.*'].map((name) => join(dataDir, name)))
   keepPrivate(join(dataDir, 'accounts'), join(dataDir, 'private'), join(dataDir, 'turn-keys'))
+  // Nor the keys of the user's apps, which each app keeps in a file of its own there.
+  const deviceKeys = join(dataDir, DEVICE_KEYS)
+  keepPrivate(deviceKeys)
   // Nor what Vecdo kept of what commands took away, for Undo: it can hold an env file with secrets.
   keepPrivate(join(dataDir, 'backups', 'kept'))
   // Nor the folders of the CLIs there that are only for their own turns, like those of Antigravity for each workspace,
@@ -261,12 +274,16 @@ export async function startEngine(
   if (!makeOwnFolder(logDir, dataDir, { heal: true })) throw new Error(`${logDir} could not be made`)
   const accountsDir = join(dataDir, 'accounts')
   if (!makeOwnFolder(accountsDir, dataDir)) throw new Error(`${accountsDir} could not be made`)
+  if (!makeOwnFolder(deviceKeys, dataDir)) throw new Error(`${deviceKeys} could not be made`)
   const closedSecrets = [
     file,
     `${file}.new`,
     join(dataDir, 'seal.key'),
+    terminalKey,
+    `${terminalKey}.new`,
     join(dataDir, 'private'),
     join(dataDir, 'turn-keys'),
+    deviceKeys,
     join(dataDir, 'guard'),
   ].filter((path) => existsSync(path))
   sealClosed(closedSecrets)
@@ -278,6 +295,10 @@ export async function startEngine(
   }
   sealPrivate([accountsDir])
   const store = new Store(join(dataDir, 'data.db'))
+  // From here on, a row that grants something counts only with the signature of a device of the user.
+  const devices = new Devices(store, dataDir)
+  sealClosed([terminalKey])
+  const confirmations = new Confirmations(store, options.confirmMs)
   // Nor anything new in the user's own folders of the projects, where no task works (L1).
   keepKnown(() =>
     store
@@ -824,6 +845,8 @@ export async function startEngine(
       preferences,
       backups,
       browser,
+      devices,
+      confirmations,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     ...{ install: manageCli, cancelUpdate, agents },
@@ -941,6 +964,7 @@ export async function startEngine(
 
   engine = {
     ...info,
+    dataDir,
     pauseAccount: (accountId) => pauses.pauseAccount(accountId),
     async close() {
       await options.network?.closeAll()

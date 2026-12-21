@@ -152,7 +152,9 @@ function mockEngine(
         method === 'preference.list' ||
         method === 'skill.list' ||
         method === 'mcp.list' ||
-        method === 'decider.list'
+        method === 'decider.list' ||
+        method === 'device.list' ||
+        method === 'confirmation.list'
       ) {
         return []
       }
@@ -582,6 +584,9 @@ test('NewConversation triggers project.prefetch on mount and window focus only f
     followUps: [],
     ideas: [],
     preferences: [],
+    devices: [],
+    confirmations: [],
+    fromTerminal: [],
     pause: { all: null, pausing: [], kept: 0 },
     backups: [],
   }

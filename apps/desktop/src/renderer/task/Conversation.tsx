@@ -3,6 +3,7 @@ import {
   type ArtifactKind,
   type Attachment,
   type DeciderRun,
+  type Decision,
   EFFORT_NAMES,
   type Job,
   type News,
@@ -41,6 +42,7 @@ import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
 import { MergeCard } from '../decider/MergeCard.tsx'
 import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
+import { countedOnce, FROM_TERMINAL } from '../decisions/plan.ts'
 import { bridge } from '../engine.ts'
 import { modelName } from '../new-conversation/plan.ts'
 import type { TaskFile } from '../panel/files.ts'
@@ -104,6 +106,9 @@ import {
 } from './transcript.ts'
 import { WakeLine } from './WakeLine.tsx'
 
+/** The same list while a chat has no answer from the terminal, so that nothing is made again for it. */
+const NO_DECISIONS: Decision[] = []
+
 /** The name of an account, also of one that was removed. */
 export type NameOf = (accountId: string) => { name: string; account: Account | null }
 
@@ -126,6 +131,7 @@ export function Conversation({
   readAttachment,
   readArtifact,
   decider,
+  fromTerminal = NO_DECISIONS,
   onArtifact,
   beside = null,
   onOpenTask,
@@ -172,6 +178,8 @@ export function Conversation({
   readArtifact?: (name: string) => Promise<{ kind: ArtifactKind; text: string }>
   /** What the Decider thought in this chat, and how the user rates it. */
   decider?: { chatId: string; runs: DeciderRun[]; onRate: Rate }
+  /** The decisions that were answered with `vecdo` in a terminal, whose answers here say so. */
+  fromTerminal?: Decision[]
   /** Opens a page that the agent showed beside the chat, as a tab of the tool panel. */
   onArtifact?: (artifact: PageTab) => void
   /** The name of the page that the open panel shows beside the chat, whose card here says so. */
@@ -208,6 +216,7 @@ export function Conversation({
   const byDecider = (block: AnswerBlock) =>
     decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided'
   const shown = withAnswersTogether(blocks, byDecider)
+  const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
   // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
   const lastOfPage = new Map(
     blocks.flatMap((block) => (block.type === 'artifact' ? [[block.name, block.key] as const] : [])),
@@ -238,7 +247,7 @@ export function Conversation({
         {shown.map((block) => {
           switch (block.type) {
             case 'answers':
-              return <AnswersCard key={block.key} answers={block.answers} />
+              return <AnswersCard key={block.key} answers={block.answers} terminal={terminal} />
             case 'user': {
               // Vecdo woke the chat about its tasks: its own quiet line, never a message of the user.
               if (block.woke)
@@ -469,10 +478,17 @@ export function Conversation({
               const run = decider ? runOfDecision(decider.runs, block.decisionId) : null
               if (run?.status === 'decided' && decider)
                 return <DeciderAnswer key={block.key} run={run} question={block.question} onRate={decider.onRate} />
+              const from = terminal.get(block.decisionId)
               return (
                 <div key={block.key} className={styles.answered}>
                   {block.question && <p className={styles.question}>{block.question}</p>}
-                  <UserMessage text={block.answer} at={block.at} reference={null} added={null} />
+                  <UserMessage
+                    text={(from && countedOnce(from)) ?? block.answer}
+                    at={block.at}
+                    reference={null}
+                    added={null}
+                    fromTerminal={from !== undefined}
+                  />
                 </div>
               )
             }
@@ -835,6 +851,7 @@ const UserMessage = memo(function UserMessage({
   byDecider = false,
   byBot = false,
   byVecdo = false,
+  fromTerminal = false,
   followUp = null,
   byAutomation = false,
   news = [],
@@ -855,6 +872,8 @@ const UserMessage = memo(function UserMessage({
   byBot?: boolean
   /** Written by Vecdo, to go on while the user was away. */
   byVecdo?: boolean
+  /** An answer given with `vecdo` in a terminal. */
+  fromTerminal?: boolean
   followUp?: string | null
   /** The words of an automation, which Vecdo sent at one of its times. */
   byAutomation?: boolean
@@ -927,6 +946,7 @@ const UserMessage = memo(function UserMessage({
             </span>
           )}
           {byVecdo && <span className={styles.byDecider}>Vecdo, while you were away</span>}
+          {fromTerminal && <span className={styles.fromTerminal}>{FROM_TERMINAL}</span>}
           {followUp && <span className={styles.byDecider}>Follow-up · {followUp}</span>}
           {byAutomation && (
             <span
@@ -990,7 +1010,14 @@ function useLaterThanJustNow(at: number): void {
 }
 
 /** The answers of the user to questions asked one after another, in one card, numbered like the questions. */
-function AnswersCard({ answers }: { answers: AnswerBlock[] }) {
+function AnswersCard({
+  answers,
+  terminal,
+}: {
+  answers: AnswerBlock[]
+  /** The decisions that were answered with `vecdo` in a terminal, by their id. */
+  terminal: ReadonlyMap<string, Decision>
+}) {
   const [copied, setCopied] = useState(false)
   const copy = () => {
     const text = answers.map(({ question, answer }, index) => `${index + 1}. ${question}\n${answer}`).join('\n\n')
@@ -1008,8 +1035,9 @@ function AnswersCard({ answers }: { answers: AnswerBlock[] }) {
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      {answers.map(({ key, question, answer }, index) => {
-        const { words, recommended } = answerWords(answer)
+      {answers.map(({ key, decisionId, question, answer }, index) => {
+        const from = terminal.get(decisionId)
+        const { words, recommended } = answerWords((from && countedOnce(from)) ?? answer)
         return (
           <div
             key={key}
@@ -1021,6 +1049,11 @@ function AnswersCard({ answers }: { answers: AnswerBlock[] }) {
             <span className={styles.answerWords}>
               <Linked text={words} />
               {recommended && <span className={styles.answerRecommended}> · recommended</span>}
+              {from && (
+                <span className={styles.fromTerminal} data-copy="skip">
+                  {FROM_TERMINAL}
+                </span>
+              )}
             </span>
           </div>
         )

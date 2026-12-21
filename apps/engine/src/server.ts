@@ -7,13 +7,17 @@ import {
   type Change,
   type ChatEvent,
   ClientMessage,
+  covers,
   type Decision,
   excerpt,
+  isProven,
+  type Level,
   MESSAGE_ATTACHMENT_BYTES,
   type Method,
   methods,
   type Params,
   PROTOCOL_VERSION,
+  type Proof,
   RequestError,
   type Result,
   type ServerMessage,
@@ -25,9 +29,11 @@ import type { Attachments } from './attachments.ts'
 import type { Automations } from './automations.ts'
 import type { Backups } from './backups.ts'
 import type { Browser } from './browser.ts'
+import type { Confirmations } from './confirmations.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
+import type { Devices } from './devices.ts'
 import type { DiagnosticsAsk } from './diagnostics.ts'
 import type { FileFinder } from './find-files.ts'
 import type { FollowUps } from './follow-ups.ts'
@@ -35,6 +41,7 @@ import type { GitHub } from './github.ts'
 import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
 import { findGit } from './install.ts'
+import { may, needOf, refusal } from './levels.ts'
 import type { McpServers } from './mcp-servers.ts'
 import type { Pauses } from './pauses.ts'
 import type { Preferences } from './preferences.ts'
@@ -84,6 +91,8 @@ interface Parts {
   pauses: Pauses
   ideas: Ideas
   preferences: Preferences
+  devices: Devices
+  confirmations: Confirmations
   backups: Backups
   service: Service
   github: GitHub
@@ -111,7 +120,10 @@ export interface Server {
   close(): Promise<void>
 }
 
-/** Listens on this computer only. Every connection has to present the token first. */
+/**
+ * Listens on this computer only. Every connection has to present the token first, which lets it read. What it may do
+ * beyond that depends on the device it proves (`devices.ts`).
+ */
 export async function startServer(engine: Parts, token: string): Promise<Server> {
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, maxPayload: MAX_MESSAGE_BYTES })
   await once(wss, 'listening')
@@ -127,6 +139,13 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
   }
   engine.store.onChange(publishChange)
   engine.mcp.onChange(publishChange)
+  // Only for the connections of devices, which know these kinds of changes.
+  engine.devices.onChange((devices) => {
+    for (const connection of connections) connection.publishOwn({ kind: 'devices', devices })
+  })
+  engine.confirmations.onChange((confirmations) => {
+    for (const connection of connections) connection.publishOwn({ kind: 'confirmations', confirmations })
+  })
   wss.on('connection', (socket) => {
     const connection = new Connection(socket, engine, token)
     connections.add(connection)
@@ -134,6 +153,7 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
       connections.delete(connection)
       engine.terminals.leave(connection)
       engine.browser.leave(connection)
+      engine.confirmations.left(connection)
     })
   })
   return {
@@ -152,6 +172,10 @@ class Connection implements Viewer {
   readonly #store: Store
   readonly #handlers: Handlers
   readonly #live = new Set<string>()
+  readonly #devices: Devices
+  readonly #confirmations: Confirmations
+  /** What the device of this connection signs to prove itself, which no other connection gets. */
+  readonly #challenge: string
   /**
    * The number of the newest `chat.watch` or `chat.unwatch` of each chat. A watch that still sends old events stops when
    * another one or an unwatch came meanwhile, so that it neither goes on sending nor turns the chat live again.
@@ -160,6 +184,10 @@ class Connection implements Viewer {
   #trusted = false
   /** Whether the client wants to hear about every change. */
   #watching = false
+  /** The device that this connection proved. `null`: none, so it only reads. */
+  #deviceId: string | null = null
+  /** Whether the client knows of devices at all, and so of the changes about them. */
+  #proves = false
 
   constructor(socket: WebSocket, engine: Parts, token: string) {
     const {
@@ -183,6 +211,8 @@ class Connection implements Viewer {
       pauses,
       ideas,
       preferences,
+      devices,
+      confirmations,
       backups,
       service,
       github,
@@ -201,6 +231,14 @@ class Connection implements Viewer {
     }
     this.#socket = socket
     this.#store = store
+    this.#devices = devices
+    this.#confirmations = confirmations
+    this.#challenge = devices.challenge()
+    /** The device of this connection, for what only a device asks. */
+    const own = (): string => {
+      if (this.#deviceId === null) throw new RequestError('unauthorized', 'This connection proved no device')
+      return this.#deviceId
+    }
     this.#handlers = {
       hello: (params) => {
         if (!sameSecret(params.token, token)) throw new RequestError('unauthorized', 'Wrong token')
@@ -212,7 +250,34 @@ class Connection implements Viewer {
         }
         this.#trusted = true
         clearTimeout(timer)
-        return { protocol: PROTOCOL_VERSION }
+        return { protocol: PROTOCOL_VERSION, challenge: this.#challenge }
+      },
+      'device.prove': (params) => {
+        const proved = devices.prove(this.#challenge, params)
+        this.#proves = true
+        this.#deviceId = proved.device?.id ?? null
+        return proved
+      },
+      'device.list': () => devices.list(),
+      'device.accept': ({ id, publicKey }) => devices.accept(id, publicKey, own()),
+      'device.add': (params) => devices.add(params, own()),
+      'device.remove': ({ id }) => {
+        devices.remove(id, own())
+        return {}
+      },
+      'device.startOver': () => devices.startOver(own()),
+      'device.terminal': ({ on }) => devices.terminal(on),
+      'grant.unproven': () => devices.unproven(),
+      // Done where the signature of the request is kept with what it takes over (`#granting`): nothing waits here.
+      'grant.adopt': () => ({ adopted: 0 }),
+      'confirmation.list': () => confirmations.list(),
+      'confirmation.answer': ({ id, yes, proof }) => {
+        const waiting = confirmations.requestOf(id)
+        if (yes && waiting && isProven(waiting.method) && !proof) {
+          throw new RequestError('invalid', 'This needs the signature of your device')
+        }
+        confirmations.answer(id, yes, own(), proof)
+        return {}
       },
       'engine.watch': () => {
         this.#watching = true
@@ -411,7 +476,8 @@ class Connection implements Viewer {
         return {}
       },
       'decision.list': (params) => store.listDecisions(params),
-      'decision.answer': ({ id, answer }) => decisions.answer(id, answer),
+      // From a terminal, while an app is known, an answer counts once, whatever was picked.
+      'decision.answer': ({ id, answer }) => decisions.answer(id, answer, 'user', this.#level() === 'terminal'),
       'decider.list': ({ chatId, decisionId, limit }) => store.listDeciderRuns({ chatId, decisionId, limit }),
       'decider.rate': ({ id, rating, wanted = null, why = null }) => decider.rate(id, rating, wanted, why),
       'decider.lessons': () => store.listLessons(),
@@ -474,6 +540,16 @@ class Connection implements Viewer {
     if (this.#watching) this.#send({ type: 'change', change })
   }
 
+  /** A change about devices or what waits for a yes, which only a client that knows devices understands. */
+  publishOwn(change: Change): void {
+    if (this.#watching && this.#proves) this.#send({ type: 'change', change })
+  }
+
+  /** What this connection may do now: it changes when its device is accepted or forgotten. */
+  #level(): Level {
+    return this.#devices.levelOf(this.#deviceId)
+  }
+
   output(id: string, data: string): void {
     this.#send({ type: 'terminal.output', id, data })
   }
@@ -498,14 +574,37 @@ class Connection implements Viewer {
       this.#socket.close(1008, 'Not a valid message')
       return
     }
-    const { id, method, params } = message
+    const { id, method, params, proof } = message
     try {
       if (!this.#trusted && method !== 'hello') throw new RequestError('unauthorized', 'Say hello first')
       if (!Object.hasOwn(methods, method)) throw new RequestError('invalid', `Unknown method ${method}`)
       const parsed = methods[method as Method].params.safeParse(params)
       if (!parsed.success) throw new RequestError('invalid', parsed.error.message)
       const handler = this.#handlers[method as Method] as (params: unknown) => unknown
-      this.#send({ type: 'result', id, result: await handler(parsed.data) })
+      const level = this.#level()
+      const need = needOf(method as Method, parsed.data as never)
+      const allowed = may(level, need)
+      if (allowed === 'no') throw new RequestError('unauthorized', refusal(level, need))
+      if (allowed === 'confirm') {
+        // Only for `vecdo` in a terminal, where the user typed it: an app that waits to be accepted asks nobody.
+        if (!this.#devices.isTerminal(this.#deviceId)) {
+          throw new RequestError(
+            'unauthorized',
+            'This app is not accepted as yours yet. Say "It is mine" in one that is, in Settings › Devices.',
+          )
+        }
+        // The terminal waits, and an app of the user says yes or no. With a yes it is the request of that app.
+        this.#send({ type: 'confirming', id })
+        const said = await this.#confirmations.ask(this, method, isProven(method) ? params : parsed.data)
+        const result = await this.#granting(said.by, said.proof, method, params, parsed.data, handler)
+        this.#send({ type: 'result', id, result })
+        return
+      }
+      const result =
+        level === 'app' && this.#deviceId !== null
+          ? await this.#granting(this.#deviceId, proof, method, params, parsed.data, handler)
+          : await handler(parsed.data)
+      this.#send({ type: 'result', id, result })
     } catch (error) {
       const known = error instanceof RequestError
       if (!known) console.error(`${method} failed`, error)
@@ -515,6 +614,41 @@ class Connection implements Viewer {
       this.#send({ type: 'error', id, ...reply })
       if (!this.#trusted) this.#socket.close(1008, reply.code)
     }
+  }
+
+  /**
+   * Does the request of a device whose word counts, and keeps its signature with what the request grants: without the
+   * signature nothing that grants something is done. `raw`: the params as they came, which the device signed.
+   */
+  async #granting(
+    deviceId: string,
+    proof: Proof | undefined,
+    method: string,
+    raw: unknown,
+    params: unknown,
+    handler: (params: unknown) => unknown,
+  ): Promise<unknown> {
+    let subjects = isProven(method) ? covers(method, params) : []
+    if (subjects.length === 0) return handler(params)
+    if (!proof || !this.#devices.verified(deviceId, proof, method, raw)) {
+      throw new RequestError('unauthorized', 'This grants something, so it needs the signature of your device')
+    }
+    if (method === 'decision.answer') {
+      // Only what the question named for this answer, and only while it waits: an answer that comes too late grants nothing.
+      const { id, answer, grants = [] } = params as Params<'decision.answer'>
+      const decision = this.#store.getDecision(id)
+      if (decision.status !== 'waiting') return handler(params)
+      const named = decision.lasting?.[answer] ?? []
+      const strange = grants.find((each) => !named.some((one) => one.what === each.what && one.value === each.value))
+      if (strange) throw new RequestError('invalid', 'This answer does not grant that')
+    }
+    // Only what waits to be taken over is taken over, whatever else the request names.
+    if (method === 'grant.adopt') {
+      subjects = this.#devices.adoptable(subjects, deviceId)
+      await this.#devices.keeping(deviceId, proof, method, raw, subjects, () => undefined)
+      return { adopted: subjects.length }
+    }
+    return this.#devices.keeping(deviceId, proof, method, raw, subjects, () => handler(params))
   }
 
   async #watch({ chatId, afterSeq }: Params<'chat.watch'>): Promise<Result<'chat.watch'>> {
