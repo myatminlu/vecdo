@@ -171,9 +171,15 @@
   gap: 8px;
 }
 
-/* Narrow: that it waits is plain from the card, so these words give way first, and who asks keeps its room. */
+/* Narrow: that it waits and asks is plain from the card, so these words give way first, and the names keep their room. */
 @container (width < 600px) {
   .waitedWords {
+    display: none;
+  }
+}
+
+@container (width < 480px) {
+  .whoBeside > .asks {
     display: none;
   }
 }
@@ -192,14 +198,29 @@
   flex: 1;
 }
 
-/* The same words, where they open the task that asks: a long name of an account leaves them half of the line. */
+/*
+ * Where the name of the task opens it, both names have as much room as they need, and share it when there is too little:
+ * none is cut while the other leaves some free, and a long one leaves the other half of the line.
+ */
+.whoBeside {
+  composes: who;
+  flex: 1 1 0;
+  max-width: max-content;
+}
+
 .openTask {
   composes: task;
-  flex: 1 1 45%;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: max-content;
   padding: 0;
   border: none;
   background: transparent;
   text-align: left;
+}
+
+.openTask + * {
+  margin-left: auto;
 }
 
 .openTask:hover {

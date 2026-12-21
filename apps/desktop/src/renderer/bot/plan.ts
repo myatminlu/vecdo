@@ -69,6 +69,16 @@ export function ledByBot(
   return led
 }
 
+/**
+ * The chats whose end is no news, because Vecdo Bot looks after them: the tasks that it leads, and its own chat while
+ * it worked for what woke it. What the user asked it for themselves they hear of, like in any chat.
+ */
+export function lookedAfter({ bot, workspaces, chats }: Pick<EngineData, 'bot' | 'workspaces' | 'chats'>): Set<string> {
+  const led = ledByBot(bot, workspaces, chats)
+  const looked = chats.filter(({ id, workspaceId, byUser }) => (id === bot?.chatId ? !byUser : led.has(workspaceId)))
+  return new Set(looked.map(({ id }) => id))
+}
+
 /** The questions and permissions of its tasks that wait for the user, the one asked first first. */
 export function botQuestions(
   led: ReadonlySet<string>,
@@ -258,6 +268,20 @@ export function loginDetail(account: Account, bot: VecdoBot, keep: number): stri
   const left = known ? known.left : account.info.limits.length > 0 ? leftOf(account) : null
   const { text, why } = loginWord({ left, closed: known?.closed ?? (isPaused(account) ? 'Paused' : null) }, keep)
   return [text, why].filter(Boolean).join(' · ')
+}
+
+/**
+ * What keeps it from working, for its own settings page, where its logins stand below: there it says what to tick, not
+ * on which page. `null`: nothing does.
+ */
+export function problemHere(bot: VecdoBot, accounts: readonly Account[], ticked: readonly string[]): string | null {
+  if (!bot.on || bot.stopped || !bot.problem) return null
+  const own = accounts.filter(({ family, kind }) => family === 'claude' && kind === 'login')
+  if (own.length === 0)
+    return 'It works itself only on a login of Claude, and there is none. Add one in Settings › Accounts, then tick it below.'
+  if (!own.some(({ id }) => ticked.includes(id)))
+    return 'It works itself only on a login of Claude, and none is ticked. Tick one below.'
+  return bot.problem.replace(' in Settings › Vecdo Bot', '')
 }
 
 /** On what it works, for its settings: "Saya · Opus 5.5" now, or how the app chooses. */
