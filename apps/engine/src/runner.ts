@@ -682,6 +682,11 @@ export class Runner {
         const folder = shared[index]
         return folder ? [{ given, path: folder.path }] : []
       }),
+      (params.chips ?? []).some(({ secret }) => secret !== undefined)
+        ? this.#taskSecrets
+            .list(params.chatId)
+            .map(({ name }) => ({ name, path: this.#taskSecrets.pathOf(params.chatId, name) }))
+        : [],
     )
     const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips, by) : null
     if (added) return added
