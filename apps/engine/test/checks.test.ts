@@ -198,7 +198,11 @@ notOnWindowsYet('the gate stops code with a planted bug, and the agent fixes it 
   expect(told[0]?.instructions).toContain(`# Checks\nWhen you have changed something, Vecdo runs these commands`)
   expect(told[1]?.text).toContain(`## test: \`${NO_BUGS}\`\ncode.txt has a bug: one bug`)
   expect(told[1]?.text).toContain('Do not weaken, skip or remove a check to make it pass.')
-  expect(guard).toHaveBeenCalledWith(['/bin/sh', '-c', NO_BUGS], expect.arrayContaining([workspace.path]))
+  // On a Mac also with the Docker of the task (docker-tasks.test.ts).
+  expect(guard.mock.calls.map(([command, writable]) => [command, writable])).toContainEqual([
+    ['/bin/sh', '-c', NO_BUGS],
+    expect.arrayContaining([workspace.path]),
+  ])
   expect(textOf(events)).toBe('wrote code.txtwrote code.txt')
 })
 

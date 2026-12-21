@@ -51,7 +51,8 @@ import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import { type Decisions, onlyLooking } from './decisions.ts'
 import { Delivery } from './delivered.ts'
-import { type Guard, ownBranch, throughProxy } from './guard.ts'
+import type { DockerFilter } from './docker-filter.ts'
+import { type Guard, ownBranch, throughProxy, withDocker } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
 import {
@@ -336,6 +337,7 @@ export class Runner {
   readonly #guard: Guard
   /** The proxy of the engine on Windows, through which the guard of each task reaches the network (network.ts). */
   readonly #network: Network | null
+  readonly #docker: DockerFilter | null
   readonly #attachments: Attachments
   /** What agents hand over at the end of their answers. */
   readonly #delivery: Delivery
@@ -396,6 +398,8 @@ export class Runner {
     /** For the checks, because an agent may have changed what they run. */
     guard: Guard
     network?: Network
+    /** Docker for the agents and checks in the guard, through a socket of Vecdo for each task. */
+    docker?: DockerFilter | null | undefined
     attachments: Attachments
     logDir: string
     /** The data of Vecdo, which a folder added to a message must not hold. */
@@ -422,6 +426,7 @@ export class Runner {
     this.#hub = parts.hub
     this.#guard = parts.guard
     this.#network = parts.network ?? null
+    this.#docker = parts.docker ?? null
     this.#attachments = parts.attachments
     this.#delivery = new Delivery(parts)
     this.#logDir = parts.logDir
@@ -437,6 +442,29 @@ export class Runner {
       if (status === 'waiting') this.#running.get(turnId)?.settle?.()
     })
     this.#titles = parts.titles ?? false
+  }
+
+  /**
+   * The socket of the filter of Docker for the agent and the checks of a turn in the data guard, whose chat hears what
+   * it refuses. `null` where nobody gets one: for This computer, whose agents have no folder of a project, and with Full
+   * access (`accessOf`), where Docker is open as in the user's own terminal, or closed by the minimum guard. Also when
+   * it cannot open: then Docker is closed in the guard.
+   */
+  #dockerOf(turn: Turn): string | null {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const { projectId } = this.#store.getWorkspace(workspaceId)
+    if (!this.#docker || accessOf(this.#store, projectId, turn.chatId).unguarded) return null
+    if (this.#store.getProject(projectId).computer) return null
+    const task = {
+      ...{ workspaceId, projectId, folders: this.#workspaces.folders(workspaceId).map(({ path }) => path) },
+      isGone: (id: string) => this.#store.findWorkspace(id)?.archivedAt !== null,
+    }
+    try {
+      return this.#docker.open(task, (text) => this.#notice(turn, text), turn.id)
+    } catch (error) {
+      console.error('The filter of Docker did not open', error)
+      return null
+    }
   }
 
   /**
@@ -721,7 +749,7 @@ export class Runner {
           )
     const input = {
       ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly, unguarded, key: null },
-      ...{ led, onlyHub: bot },
+      ...{ led, onlyHub: bot, docker: readOnly ? null : this.#dockerOf(turn) },
       ...{ instructions: '', withoutConversation: '', skills: this.#skills.folders(cwd) },
       hub: { url: `${this.#hub.url}/mcp`, token },
       // Like Figma, which lets only certain apps sign in: the CLIs on its list connect themselves.
@@ -1314,7 +1342,7 @@ export class Runner {
         ...input,
         ...{ account, model: now.model, effort: low ? 'low' : null, key: null, session: null },
         // Like a reviewer: none of the task's servers, tools or permissions. It reads what the agent answered.
-        ...{ writable: [], readOnly: true, hub: null, direct: [], log: () => {} },
+        ...{ writable: [], readOnly: true, hub: null, direct: [], docker: null, log: () => {} },
         ...{ instructions: TITLE_INSTRUCTIONS, withoutConversation: '' },
         text: titleRequest(this.#asked(now), answer, this.#context.style()),
         attachments: [],
@@ -1781,7 +1809,7 @@ export class Runner {
     const tell: TurnInput = {
       ...this.#now(turn, input),
       ...{ account: teller, session, text: reviewLeft(left), attachments: [] },
-      ...{ readOnly: true, writable: [], unguarded: false, hub: null, direct: [] },
+      ...{ readOnly: true, writable: [], unguarded: false, hub: null, direct: [], docker: null },
       ask: async () => NO_QUESTIONS,
       useTool: async () => REPORT_ONLY,
       permit: onlyLooking(input.cwd, REPORT_ONLY.message, this.#store.getChat(turn.chatId).createdAt),
@@ -1866,8 +1894,8 @@ export class Runner {
       running,
       {
         ...input,
-        // A reviewer only looks, also in a project with Full access: the guard keeps the code closed.
-        ...{ account, model, effort: null, session: null, writable, readOnly: true, unguarded: false },
+        // A reviewer only looks, also in a project with Full access: the guard keeps the code closed, and Docker.
+        ...{ account, model, effort: null, session: null, writable, readOnly: true, unguarded: false, docker: null },
         ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
         text,
         attachments: [],
@@ -2183,7 +2211,8 @@ export class Runner {
     // With Full access the checks run as the agents do, without the guard, like the tests of Vecdo itself need.
     // Those of a task of Vecdo Bot in the minimum guard, like its agent.
     const guard =
-      fullGuardOf(this.#store, projectId, turn.chatId) ?? throughProxy(this.#guard, await this.#proxyOf(workspaceId))
+      fullGuardOf(this.#store, projectId, turn.chatId) ??
+      withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId)), this.#dockerOf(turn))
     for (const { name, command, container, image } of commands) {
       const shown = `${name} (CI here)`
       this.#store.append(turn, { type: 'check.started', name: shown, command })
@@ -2191,7 +2220,7 @@ export class Runner {
       const writable = [path, gitCommonDir(path)]
       const { signal: stop } = running.check
       // A container of the CI is started by the engine itself, with a copy of the commit and no folder of this
-      // computer: the guard closes Docker for everything else, also for a script of the project that starts one.
+      // computer. A script of the project that starts one gets it through the filter of Docker of the task.
       const { ok, seconds, output } = await (container
         ? runInContainer({ repository: path, sha, image: image ?? '', command, signal: stop, timeoutMs: LOCAL_CI_MS })
         : runCheck(command, path, guard, writable, stop, LOCAL_CI_MS)
@@ -2419,7 +2448,7 @@ export class Runner {
           // Those of a task of Vecdo Bot in the minimum guard, like its agent.
           const guard =
             fullGuardOf(this.#store, projectId, turn.chatId) ??
-            throughProxy(this.#guard, await this.#proxyOf(workspaceId))
+            withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId)), this.#dockerOf(turn))
           result = await runCheck(check.command, path, guard, [path, gitCommonDir(path)], running.check.signal)
         } catch (error) {
           // Like on a computer without the data guard.
