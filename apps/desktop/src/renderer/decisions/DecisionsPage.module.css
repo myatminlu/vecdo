@@ -138,6 +138,16 @@
   flex: 1;
 }
 
+/* Answered with vecdo in a terminal: a quiet chip before what was answered. */
+.fromTerminal {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-control);
+  white-space: nowrap;
+}
+
 .result {
   composes: ui quiet from "../type.module.css";
   flex: 0 1 auto;

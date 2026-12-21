@@ -28,6 +28,7 @@ import type { Command } from '../composer/commands.ts'
 import { readDraft, readPick, saveDraft, savePick } from '../composer/drafts.ts'
 import { EditModels } from '../composer/ModelMenu.tsx'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
+import { DeviceNotes } from '../devices/DeviceNotes.tsx'
 import { bridge } from '../engine.ts'
 import { IdeaCapture } from '../ideas/IdeaCapture.tsx'
 import { IdeasPage } from '../ideas/IdeasPage.tsx'
@@ -57,6 +58,7 @@ import { AppearancePage } from '../settings/AppearancePage.tsx'
 import { Preferences } from '../settings/about.ts'
 import { DeciderPage } from '../settings/DeciderPage.tsx'
 import { DefaultModelsPage } from '../settings/DefaultModelsPage.tsx'
+import { DevicesPage } from '../settings/DevicesPage.tsx'
 import { GeneralPage, WhenToAskPage } from '../settings/GeneralPages.tsx'
 import { InstructionsPage } from '../settings/InstructionsPage.tsx'
 import { KeptBackups } from '../settings/kept.ts'
@@ -184,6 +186,7 @@ const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string
   decider: 'Decider',
   skills: 'MCP and skills',
   when: 'When to ask',
+  devices: 'Devices',
 }
 
 /** The app after the first launch: the sidebar, and the title bar and the panel of what is open. */
@@ -1121,6 +1124,7 @@ export function Shell({ client }: { client: EngineClient }) {
                 }
               />
               <main className={styles.panel}>
+                <DeviceNotes state={state} data={data} device={bridge?.device ?? null} />
                 {pausing.banner}
                 {problem && <p className={styles.problem}>{problem}</p>}
                 {note && (
@@ -1273,6 +1277,13 @@ export function Shell({ client }: { client: EngineClient }) {
                 {route.kind === 'settings' && route.page === 'usage' && <UsagePage state={state} />}
                 {route.kind === 'settings' && data.settings && route.page === 'when' && (
                   <WhenToAskPage state={state} settings={data.settings} />
+                )}
+                {route.kind === 'settings' && data.loaded && route.page === 'devices' && (
+                  <DevicesPage
+                    client={client}
+                    devices={data.devices}
+                    onChanged={() => void state.refreshDevices().catch(() => {})}
+                  />
                 )}
                 {route.kind === 'settings' && data.loaded && data.settings && route.page === 'bot' && (
                   <VecdoBotPage

@@ -882,8 +882,9 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       return printDecision(decision)
     }
     const answer = parseAnswer(decision, words.join(' '))
-    await client.request('decision.answer', { id: decision.id, answer })
-    console.log(`${decision.title} ${bold(answer)}`)
+    const answered = await client.request('decision.answer', { id: decision.id, answer })
+    console.log(`${decision.title} ${bold(answered.answer ?? answer)}`)
+    if (answered.fromTerminal && answered.answer !== answer) console.log(dim(COUNTED_ONCE))
   },
 
   async ask(client, [what, value]) {
@@ -1212,6 +1213,24 @@ const printPlace = (workspace: Workspace) => {
   )
 }
 
+/** A terminal answers once: what lasts longer, like "Always" or Full access, is given in the app. */
+export const COUNTED_ONCE =
+  'Counted once: an answer from a terminal never lasts longer. For the task, always or Full access, answer in the Vecdo app.'
+export const CONFIRM_IN_APP = 'Confirm it in the Vecdo app …'
+
+/**
+ * Where the terminal stands in for the app, like on a server, it takes over what was allowed before the devices had
+ * keys, and says what. Where an app of the user is known, the first app does this, and shows it there.
+ */
+async function takeOver(client: EngineClient): Promise<void> {
+  if (!client.standsIn) return
+  const unproven = await client.request('grant.unproven', {})
+  if (unproven.length === 0) return
+  await client.request('grant.adopt', { subjects: unproven.map(({ what, value }) => ({ what, value })) })
+  const lines = unproven.map(({ label }) => `  ${label}`)
+  console.error(dim(`Vecdo keeps what you allowed before, now with the key of this terminal:\n${lines.join('\n')}`))
+}
+
 async function main([name, ...args]: string[]): Promise<void> {
   const isInteractive = process.stdin.isTTY && process.stdout.isTTY
   if (options.help || (name === undefined && !isInteractive)) return console.log(HELP)
@@ -1221,6 +1240,9 @@ async function main([name, ...args]: string[]): Promise<void> {
   const command = name && Object.hasOwn(commands, name) ? commands[name] : undefined
   if (name && !command) throw new Error(`Unknown command "${name}". See: vecdo --help`)
   const client = await openEngine()
+  await takeOver(client)
+  // What says what agents may do waits for a yes in the app, where an app of the user is known.
+  if (command) client.onConfirming(() => console.error(dim(CONFIRM_IN_APP)))
   try {
     if (command) await command(client, args)
     else await openApp(client, { folder: options.project ?? process.cwd() })

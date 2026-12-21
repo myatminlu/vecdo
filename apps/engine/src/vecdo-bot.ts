@@ -264,7 +264,9 @@ export class VecdoBot implements BotWakes {
 
   /** Nothing wakes it any more, and what it does now ends. Its tasks work on, as tasks of the user. */
   async #turnOff(): Promise<VecdoBotState> {
-    if (!this.#isOn()) return this.get()
+    // By its row: the word of the device that turns it off counts before this runs (`devices.ts`), so it no longer
+    // counts as on here, and a row that says on without such a word is put right too.
+    if (!this.#store.botRowIsOn()) return this.get()
     this.#store.switchBot(false)
     this.#log('off', 'You turned it off.')
     const { chatId } = this.#store.getBot()

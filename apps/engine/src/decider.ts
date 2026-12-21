@@ -307,7 +307,8 @@ export class Decider {
   /** After a question was answered. When it was the user, the Decider learns how far it would have agreed. */
   answered(decision: Decision): void {
     // Its own answer, or the one Vecdo gave because nobody answered in time, are not the user's.
-    if (decision.byDecider || decision.byVecdo || decision.answer === null) return
+    // Nor one from a terminal, whose key every program of the user outside a guard can read (`devices.ts`).
+    if (decision.byDecider || decision.byVecdo || decision.fromTerminal || decision.answer === null) return
     for (const run of this.#store.listDeciderRuns({ decisionId: decision.id })) {
       if (run.status === 'skipped' || run.userAnswer !== null) continue
       const agreed = run.answer === null ? null : sameAnswer(run.answer, decision.answer, decision)
@@ -544,7 +545,7 @@ export class Decider {
     if (decides && !byAgreement) this.#learned(topic, turn.id)
     // The user may have answered while it thought, or while a merge was verified.
     now = this.#store.getDecision(decision.id)
-    const user = now.status === 'answered' && !now.byDecider && !now.byVecdo ? now.answer : null
+    const user = now.status === 'answered' && !now.byDecider && !now.byVecdo && !now.fromTerminal ? now.answer : null
     const agreed = user === null ? null : sameAnswer(answer, user, decision)
     this.#store.changeDeciderRun(id, {
       ...{ status: decides ? 'decided' : 'advised', topic, answer, confidence: read.confidence },
