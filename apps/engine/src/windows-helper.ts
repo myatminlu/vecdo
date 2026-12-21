@@ -1,14 +1,14 @@
-import { existsSync } from 'node:fs'
-import { dirname, isAbsolute, join } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, join, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { execFile, execFileSync, type SpawnOptions } from './processes.ts'
+import { type ChildProcess, execFile, execFileSync, type SpawnOptions, spawn } from './processes.ts'
 
 const exec = promisify(execFile)
 
 // vecdo-windows.exe (apps/engine/native/windows) does on Windows what Node.js cannot do alone: it runs a program in a
-// job that ends all of it with the helper, keeps secrets in the Credential Manager, keeps Windows awake, and names the
-// programs that hold a folder.
+// job that ends all of it with the helper, asks such a job to stop before it is ended, keeps secrets in the Credential
+// Manager, keeps Windows awake, and names the programs that hold a folder.
 
 const NAME = 'vecdo-windows.exe'
 
@@ -150,6 +150,29 @@ export function shellStart(
   return { command: lineInJob(helper, command.join(' ')), options: { windowsHide: true } }
 }
 
+/**
+ * How long the helper gives its job to end by itself after it was asked to stop, before it ends it for sure: `GRACE_MS`
+ * in stop.rs of the helper.
+ */
+export const JOB_STOP_MS = 2_000
+
+/**
+ * Asks the helper that runs a program in its job (`jobbed`, `shellStart`) to stop it politely: it sends Ctrl+C to the
+ * consoles of the job, so that a git takes its `index.lock` away, and ends the job for sure after `JOB_STOP_MS`. Whether
+ * it was asked: not a process that is no such helper, one that has ended, or a helper that cannot be asked, all of which
+ * are then ended at once (`killTree` of platform.ts). By the helper that runs it, which knows how it listens.
+ */
+export function askJobToStop(child: ChildProcess): Promise<boolean> {
+  const [helper = '', run] = child.spawnargs
+  const isJob = helper === child.spawnfile && run === 'run' && win32.basename(helper).toLowerCase() === NAME
+  if (process.platform !== 'win32' || !isJob || child.pid === undefined) return Promise.resolve(false)
+  return new Promise((resolve) => {
+    const asking = spawn(helper, ['stop', String(child.pid)], { stdio: 'ignore', windowsHide: true, timeout: 5_000 })
+    asking.on('error', () => resolve(false))
+    asking.on('exit', (code) => resolve(code === 0))
+  })
+}
+
 function seal(mode: 'closed' | 'private', paths: string[], helper: string | null): void {
   if (process.platform !== 'win32' || !helper || !isAbsolute(helper) || !existsSync(helper) || paths.length === 0)
     return
@@ -170,4 +193,39 @@ export function sealClosed(paths: string[], helper = windowsHelper()): void {
  */
 export function sealPrivate(paths: string[], helper = windowsHelper()): void {
   seal('private', paths, helper)
+}
+
+/**
+ * The programs of the guard of Windows and their settings in `bin`, which the guard puts first on PATH: the helper as
+ * ssh.exe, which git gets too (net.rs), copied again when the helper has changed, like after an update, and the settings
+ * of curl, with which Windows' own curl goes on where it cannot ask whether a certificate was revoked (`CURL_HOME` of
+ * `networkEnvironment`). `null` when they cannot be there.
+ */
+export function guardBin(helper: string, bin: string): string | null {
+  const ssh = join(bin, 'ssh.exe')
+  try {
+    mkdirSync(bin, { recursive: true })
+    const source = statSync(helper)
+    const copy = statSync(ssh, { throwIfNoEntry: false })
+    if (!copy || copy.size !== source.size || copy.mtimeMs < source.mtimeMs)
+      replace(ssh, (part) => copyFileSync(helper, part))
+    const curl = join(bin, '_curlrc')
+    if (!existsSync(curl) || readFileSync(curl, 'utf8') !== CURL_SETTINGS) {
+      replace(curl, (part) => writeFileSync(part, CURL_SETTINGS))
+    }
+    return bin
+  } catch (error) {
+    console.error('Vecdo could not make the programs of the guard', error)
+    return existsSync(ssh) ? bin : null
+  }
+}
+
+/** The settings of curl in the guard of Windows. */
+const CURL_SETTINGS = 'ssl-revoke-best-effort\n'
+
+/** Makes `file` anew with `make`, which writes the file it is given, so that no program finds half of it. */
+function replace(file: string, make: (part: string) => void): void {
+  const part = `${file}.${process.pid}.new`
+  make(part)
+  renameSync(part, file)
 }

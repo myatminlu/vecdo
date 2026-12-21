@@ -1,4 +1,12 @@
-import { type Account, type Automation, type Chat, type Decision, dollars, PERMISSION } from '@vecdo/protocol'
+import {
+  type Account,
+  type Automation,
+  type Chat,
+  type Decision,
+  dollars,
+  type FollowUp,
+  PERMISSION,
+} from '@vecdo/protocol'
 import type { Note, NoteResponse } from '../../shared/notes.ts'
 
 // Which notifications the app shows, without React or Electron, so that tests can check them.
@@ -29,6 +37,12 @@ export interface Seen {
   chats: Chat[]
   accounts: Account[]
   automations: Automation[]
+  followUps: FollowUp[]
+  /**
+   * The chats that Vecdo Bot looks after (`lookedAfter`), so that they are done is no news: it comes back to the user
+   * with what needs them. What they ask and why they failed is.
+   */
+  looked?: ReadonlySet<string>
 }
 
 /** Permissions that can be answered in a notification. Deleting, passwords and money are only answered in the window. */
@@ -116,7 +130,7 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
     if (!was || !turn || was.lastTurn?.id !== turn.id) continue
     const worked = was.status === 'running' || was.status === 'waiting'
     const silent = { sound: false, actions: [], reply: false, group: chat.id }
-    if (worked && chat.status === 'finished' && prefs.kinds.done) {
+    if (worked && chat.status === 'finished' && prefs.kinds.done && !after.looked?.has(chat.id)) {
       const said = turn.result?.split('\n').find((line) => line.trim())
       show.push({
         id: `done:${chat.id}:${turn.id}`,
@@ -135,7 +149,7 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
       show.push({
         id: `switched:${chat.id}:${turn.id}:${turn.accountId}`,
         title: `${chat.title} goes on with ${name(turn.accountId)}`,
-        body: `${name(from)} reached its limit.`,
+        body: `${name(from)} worked on it before.`,
         ...silent,
       })
     }
@@ -151,6 +165,20 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
         title: `${name} is turned off`,
         body: short(stopped),
         ...{ sound: prefs.sound, actions: [], reply: false, group: 'automation' },
+      })
+    }
+  }
+
+  // A follow-up that could not start would be forgotten until the user acts.
+  if (prefs.kinds.failed) {
+    const statusBefore = new Map(before.followUps.map(({ id, status }) => [id, status]))
+    for (const { id, chatId, title, status, reason } of after.followUps) {
+      if (status !== 'failed' || statusBefore.get(id) !== 'waiting') continue
+      show.push({
+        id: `followup:${chatId}:${id}`,
+        title: `${title} could not start`,
+        body: short(reason ?? ''),
+        ...{ sound: prefs.sound, actions: [], reply: false, group: chatId },
       })
     }
   }

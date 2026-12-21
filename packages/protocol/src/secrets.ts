@@ -786,7 +786,8 @@ const MOST_KEY = 64 * 1024
 
 /**
  * Hides secrets in the words of an agent while they stream in. A line that may have one waits until it ends, and a
- * private key until its last line; everything else shows at once, but for its last word, which may still become a key.
+ * private key until its last line; everything else shows at once, but for its last word, which may still become a key,
+ * unless it ends its sentence.
  * Nothing changes its order: `flush` gives the rest before anything else of the agent is stored. `known` gives the
  * values that the task has as secrets at that moment, which are hidden wherever the agent writes one again.
  */
@@ -829,7 +830,10 @@ export class ChatMasker {
     // and what waits are looked at: a long line costs no more for each piece.
     const words = this.#tail + this.#rest
     const from = this.#tail.length
-    let until = Math.max(from, endStart(words))
+    const last = endStart(words)
+    // The last word of a sentence grows no further, so that an answer is whole also while its agent works on in silence.
+    const ended = words.length - last < HOLD && ENDS_SENTENCE.test(words.slice(last))
+    let until = ended ? words.length : Math.max(from, last)
     const begins = new RegExp(MAY_BEGIN)
     for (let match = begins.exec(words); match; match = begins.exec(words)) {
       if (match.index + match[0].length <= from) continue
@@ -949,6 +953,12 @@ const MOST_WAIT = 64 * 1024
 
 /** The most that the end of words waits for while it grows, which is more than a name or the start of a key has. */
 const HOLD = 64
+
+/**
+ * A last word that ends its sentence, like "Done.": no key has such a sign in its start but the one in `MAY_BEGIN`, and
+ * after it a new word begins. Not a link or an address, which goes on after a full stop, like "https://hooks.".
+ */
+const ENDS_SENTENCE = /^[^\s/\\:]*[.!?…။]["')\]*]{0,3}$/u
 
 /**
  * Where the end of the words that may still grow into a secret begins: their last word, or of a long one, like a run of

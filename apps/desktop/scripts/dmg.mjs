@@ -36,6 +36,7 @@ import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { FuseV1Options, FuseVersion, flipFuses } from '@electron/fuses'
 import { packager } from '@electron/packager'
 
 const desktop = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -167,6 +168,8 @@ function notarize(file, profile) {
   run('xcrun', ['stapler', 'staple', file])
 }
 
+/** The file that says the key of the device is tied to this app, which `src/main/device.ts` looks for. */
+const TIED_MARK = 'device-key-tied'
 const identity = developerId()
 if (!identity && NOTARY_REQUIRED) throw new Error('A release is signed with a Developer ID, and the keychain has none')
 const profile = identity ? notaryProfile() : null
@@ -211,6 +214,27 @@ try {
     out: join(dist, 'app.noindex'),
     name: appName,
     icon: join(root, 'docs/brand/app-icon/macos/vecdo.icns'),
+    // Under its own name: macOS keeps the icons of apps by the file they name, and notifications went on showing the
+    // one of Electron, which the app has in electron.icns until the packager writes ours over it. That one is taken out.
+    extendInfo: { CFBundleIconFile: 'vecdo.icns' },
+    afterCopyExtraResources: [
+      ({ buildPath }) => rmSync(join(buildPath, `${appName}.app`, 'Contents', 'Resources', 'electron.icns')),
+      // Before it is signed: the program of the app runs no code but its own. Else whoever starts it as Node.js, with
+      // the options of Node.js or with a debugger, would be "Vecdo" to the keychain, which keeps the key of this device
+      // for the app alone (`src/main/device.ts`, AGENTS.md). Vecdo itself needs none of the three: the engine runs with
+      // the Node.js beside it.
+      async ({ buildPath }) => {
+        await flipFuses(join(buildPath, `${appName}.app`), {
+          version: FuseVersion.V1,
+          [FuseV1Options.RunAsNode]: false,
+          [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
+          [FuseV1Options.EnableNodeCliInspectArguments]: false,
+        })
+        // Only an app that a Developer ID signs says that its key is tied to it: the keychain tells such an app from
+        // every other program, which it cannot for one that nobody signed.
+        if (identity) writeFileSync(join(buildPath, `${appName}.app`, 'Contents', 'Resources', TIED_MARK), '')
+      },
+    ],
     platform: 'darwin',
     arch,
     electronVersion: electron.version,

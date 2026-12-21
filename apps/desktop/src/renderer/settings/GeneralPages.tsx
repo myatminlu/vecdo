@@ -1,4 +1,4 @@
-import { type Account, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
+import { type Account, FAMILY_NAMES, type Settings, WAKES_AN_HOUR } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
 import { base64Of } from '../composer/attachments.ts'
@@ -9,6 +9,7 @@ import { Button, logoColour, Toggle } from '../parts/parts.tsx'
 import { useUpdateRestart, WhatsNew } from '../shell/UpdateCard.tsx'
 import { updateRow } from '../shell/update-plan.ts'
 import type { EngineState } from '../state/engine-state.ts'
+import { setKeepKeyboard, useKeepKeyboard } from './keyboard.ts'
 import page from './page.module.css'
 import { ANSWER_AFTER, answerAfterLabel, reviewerChoices, reviewerLabel } from './plan.ts'
 import { Choice, FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -80,6 +81,9 @@ export function GeneralPage({
       .request('service.set', { on })
       .then(setService, (error: unknown) => setServiceProblem(messageOf(error)))
   }
+  /** Only a Mac lets an app that an agent started take the keyboard this way. */
+  const macOS = (bridge?.platform ?? 'darwin') === 'darwin'
+  const keepsKeyboard = useKeepKeyboard()
   const { reviewer } = settings
   const sections: MenuSection[] = [
     {
@@ -128,6 +132,20 @@ export function GeneralPage({
             }
           />
         </SettingsList>
+        {macOS && (
+          <>
+            <SettingsHeading title="While you type" />
+            <SettingsList>
+              <SettingsRow
+                name="Keep the keyboard"
+                detail="When an app that an agent started, like an emulator, takes the keys while you type, Vecdo comes back in front."
+                control={
+                  <Toggle on={keepsKeyboard} label="Keep the keyboard while you type" onChange={setKeepKeyboard} />
+                }
+              />
+            </SettingsList>
+          </>
+        )}
         <SettingsHeading title="While you are away" />
         <SettingsList>
           <SettingsRow
@@ -149,6 +167,17 @@ export function GeneralPage({
                 on={settings.goOnAfterRestart}
                 label="Go on after a restart"
                 onChange={(on) => change({ goOnAfterRestart: on })}
+              />
+            }
+          />
+          <SettingsRow
+            name="Tell a chat about the tasks it started"
+            detail={`Vecdo wakes it when one finishes, asks or fails, with the same login. Never with an API key, at most ${WAKES_AN_HOUR} times an hour.`}
+            control={
+              <Toggle
+                on={settings.wakeLeads ?? true}
+                label="Tell a chat about the tasks it started"
+                onChange={(on) => change({ wakeLeads: on })}
               />
             }
           />
@@ -333,9 +362,30 @@ function HelpSection({ state }: { state: EngineState }) {
   )
 }
 
+/** How long "Checking…" shows at least after a click. */
+const CHECKING_MS = 700
+
 /** Updates: the version of Vecdo, a new one that is ready, and whether Vecdo looks for them by itself. Only in the app. */
 function UpdatesSection({ goOnAfterRestart }: { goOnAfterRestart: boolean }) {
   const { status, restart, dialog, problem } = useUpdateRestart(goOnAfterRestart)
+  const refreshed = useRef(false)
+  useEffect(() => {
+    if (refreshed.current) return
+    if (status?.state.kind === 'ready' && status.waitingFor === null && status.auto) {
+      refreshed.current = true
+      bridge?.updates.check()
+    }
+  }, [status?.state.kind, status?.waitingFor, status?.auto])
+  const [asked, setAsked] = useState(false)
+  useEffect(() => {
+    if (!asked) return
+    const timer = setTimeout(() => setAsked(false), CHECKING_MS)
+    return () => clearTimeout(timer)
+  }, [asked])
+  const check = () => {
+    setAsked(true)
+    bridge?.updates.check()
+  }
   // "Checked 12 minutes ago" goes on counting.
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -343,7 +393,11 @@ function UpdatesSection({ goOnAfterRestart }: { goOnAfterRestart: boolean }) {
     return () => clearInterval(timer)
   }, [])
   if (!status) return null
-  const row = updateRow(status, now)
+  // A check is often done in an instant: the button says so long enough to be read, after a click on it.
+  const row = updateRow(
+    asked && status.state.kind === 'idle' ? { ...status, state: { kind: 'checking' } } : status,
+    now,
+  )
   const { button } = row
   const shown = status.state.kind === 'ready' ? status.state.version : status.version
   return (
@@ -358,21 +412,31 @@ function UpdatesSection({ goOnAfterRestart }: { goOnAfterRestart: boolean }) {
               <>
                 {row.detail} <WhatsNew version={shown}>What's new</WhatsNew>
               </>
+            ) : row.done !== undefined ? (
+              <>
+                {row.detail}
+                <progress className={page.download} value={row.done} max={1} aria-label="Download of the new version" />
+              </>
             ) : (
               row.detail
             )
           }
           control={
             button && (
-              <Button
-                look="secondary"
-                disabled={button.disabled}
-                onClick={() =>
-                  button.does === 'check' ? bridge?.updates.check() : restart(status.waitingFor ? 'now' : 'ask')
-                }
-              >
-                {button.label}
-              </Button>
+              <span className={page.rowActions}>
+                {status.state.kind === 'ready' && status.waitingFor === null && (
+                  <Button look="ghost" onClick={check}>
+                    Check again
+                  </Button>
+                )}
+                <Button
+                  look="secondary"
+                  disabled={button.disabled}
+                  onClick={() => (button.does === 'check' ? check() : restart(status.waitingFor ? 'now' : 'ask'))}
+                >
+                  {button.label}
+                </Button>
+              </span>
             )
           }
         />
@@ -402,6 +466,7 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
       'Read anything, also outside the task: files, git and its remotes, cloud tools and databases with queries that only read. Not passwords and keys, which are asked.',
       'Change, add and delete the files of the task. Undo brings back what a message changed.',
       'Install packages and run tests, builds and servers. Settings › Storage shows what they leave and cleans it.',
+      'Use Docker and docker compose, on a Mac. A container sees only the folders of the task, and what another task or you made is not stopped, changed or removed. What Vecdo does not know of Docker, it refuses.',
       'Change and reset a database that is surely on this computer: a server here, a container of your Docker or a file of the task. The chat says what went and how to make it again. Behind a tunnel or where Vecdo cannot tell, it is asked.',
       "Push the task's own branch and open its pull request, unless you turn that on below.",
       "Move a branch forward to the server's commits, like git pull --ff-only, and open pages of this computer in a browser.",
@@ -414,8 +479,8 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
       'Deploying, publishing and releasing: what leaves this computer for good.',
       'Deleting or changing a database elsewhere, like staging or production.',
       'Pushing to main or other shared branches, and merging, as the switches below say.',
-      'Force pushing, rewriting git history and deleting branches on the server.',
-      'In the data guard, changing or deleting your files outside the task, which then runs outside it.',
+      'Force pushing, rewriting git history and deleting branches on the server, unless Vecdo kept what goes first and the switch below is off.',
+      'In the data guard, changing or deleting your files outside the task, and a container that reaches more than the folders of the task, which then runs outside it.',
       'Showing a password, a key or a token, like gh auth token or a file in ~/.ssh.',
       'Spending money, like with an API key or AI credits, and sites in the browser where you are signed in.',
     ],
@@ -456,7 +521,7 @@ function RiskGroups() {
       ))}
       <p className={page.note}>
         A project with Full access has no data guard: like in your own terminal, only deleting data, rewriting git
-        history, spending money and showing passwords, keys or tokens are asked.
+        history that Vecdo could not keep first, spending money and showing passwords, keys or tokens are asked.
       </p>
     </>
   )
@@ -527,7 +592,19 @@ export function WhenToAskPage({ state, settings }: { state: EngineState; setting
             }
           />
           <SettingsRow
-            name="Deleting files, data or git history"
+            name="Git history that Vecdo kept first"
+            detail="Deleting or moving a branch, dropping a stash, removing a worktree of the task, a forced push of a task's own branch and deleting a merged branch on the server. Off: Vecdo keeps what goes, checks that it can be put back, and goes on without asking. Undo for 7 days. Never the main branch, release branches or tags."
+            wrap
+            control={
+              <Toggle
+                on={ask.backedUp ?? false}
+                label="Ask before git history that Vecdo kept first goes"
+                onChange={(on) => change({ askBefore: { ...ask, backedUp: on } })}
+              />
+            }
+          />
+          <SettingsRow
+            name="Deleting files or data, and git history that Vecdo could not keep"
             detail="It cannot be undone, so it is always asked. Not a database on this computer: Vecdo tells you what went and how to make it again."
             wrap
             control={<FixedValue>Always on</FixedValue>}

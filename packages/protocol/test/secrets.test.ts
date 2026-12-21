@@ -8,6 +8,7 @@ import {
   type Keep,
   KnownValues,
   type WordsPlace as Place,
+  secretMark,
   secretsIn,
 } from '../src/secrets.ts'
 
@@ -348,6 +349,39 @@ describe('words that stream in', () => {
     expect(masker.push('hunter')).toBe('')
     expect(masker.push('22 for now')).toBe('')
     expect(masker.push('\nNext')).toBe('password: 🔑 password (hidden) for now\n')
+  })
+
+  test('the last word of a sentence shows at once, but not where a secret may go on after it', () => {
+    const known = new KnownValues([{ name: 'db-password', value: 'Tr0.ub4dor-fake' }])
+    /** What shows of words after which the agent works on in silence. */
+    const shownOf = (text: string) =>
+      new ChatMasker(
+        () => 'key',
+        () => known,
+      ).push(text)
+    for (const whole of ['Reading.', 'Step 0.', 'Is it live?', 'Done!', 'It says "no."', '**Done.**', 'ပြီးပါပြီ။'])
+      expect(shownOf(whole)).toBe(whole)
+    // A word that ends nothing may still become a key, and what looks like the start of a secret waits as before.
+    for (const [text, shown] of [
+      ['Reading', ''],
+      ['Reading the', 'Reading '],
+      ['It is https://hooks.', 'It is '],
+      [String.raw`It is https:\/\/hooks.`, 'It is '],
+      ['It is postgres://app:pa.', 'It is '],
+      ['It is ya29.', 'It is '],
+      ['It is eyJhbGciOiJIUzI1NiJ9.', 'It is '],
+      ['It is Tr0.', 'It is '],
+      ['The password: Xy7.', 'The '],
+      ['DB_PASSWORD=Xy7!', ''],
+    ])
+      expect(shownOf(text ?? ''), text).toBe(shown)
+    // And a secret right after one is hidden as if all came at once.
+    const masker = new ChatMasker(() => 'github-token')
+    const token = ['ghp', 'Fake1'.padEnd(36, 'xY7')].join('_')
+    expect(masker.push('Done.')).toBe('Done.')
+    expect(masker.push(token.slice(0, 9)) + masker.push(`${token.slice(9)} `) + masker.flush()).toBe(
+      `${secretMark('github-token')} `,
+    )
   })
 
   test('a long word streams on, but for its end, and costs no more for each piece', () => {

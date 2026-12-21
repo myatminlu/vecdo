@@ -32,7 +32,16 @@ const decision = (fields: Partial<Decision> = {}): Decision => ({
   ...{ id: 'decision-1', chatId: 'chat-1', turnId: 'turn-1', accountId: work, category: 'question' },
   ...{ title: 'Which colour for the button?', detail: null, about: null, multiple: false, status: 'waiting' },
   answer: null,
-  ...{ createdAt: 0, answeredAt: null, byVecdo: false, byDecider: false, deciding: false, trash: null, also: [] },
+  ...{
+    createdAt: 0,
+    answeredAt: null,
+    byVecdo: false,
+    byDecider: false,
+    deciding: false,
+    trash: null,
+    also: [],
+    consequence: null,
+  },
   options: [
     { label: 'Teal (Recommended)', description: null },
     { label: 'Red', description: null },
@@ -47,7 +56,7 @@ const account = (fields: Partial<Account> = {}): Account => ({
 })
 
 const seen = (fields: Partial<Seen> = {}): Seen => ({
-  ...{ waiting: [], chats: [chat()], accounts: [account()], automations: [] },
+  ...{ waiting: [], chats: [chat()], accounts: [account()], automations: [], followUps: [] },
   ...fields,
 })
 const prefs = (fields: Partial<NotePrefs> = {}): NotePrefs => ({ ...DEFAULT_PREFS, ...fields })
@@ -132,7 +141,7 @@ test('another account at a limit is told only when the user wants it', () => {
   const wanted = prefs({ kinds: { ...DEFAULT_PREFS.kinds, switched: true } })
   expect(changesOf(before, after, wanted).show[0]).toMatchObject({
     title: 'Login page goes on with Personal',
-    body: 'Work reached its limit.',
+    body: 'Work worked on it before.',
   })
 })
 
@@ -251,4 +260,19 @@ test('a button or a written answer answers the decision, a click opens what it i
   expect(placeOf('budget:key:1', [])).toEqual({ kind: 'accounts' })
   expect(badgeOf(seen({ waiting }), prefs())).toBe(2)
   expect(badgeOf(seen({ waiting }), prefs({ badge: false }))).toBe(0)
+})
+
+test('that Vecdo Bot or a task that it leads is done is no news: it looks after them. A question and a failure are', () => {
+  const looked = new Set(['chat-1'])
+  const done = chat({ status: 'finished', lastTurn: turn({ status: 'finished', endedAt: 1, result: 'All green.' }) })
+  expect(changesOf(seen(), seen({ chats: [done] }), prefs()).show).toHaveLength(1)
+  expect(changesOf(seen(), seen({ chats: [done], looked }), prefs()).show).toEqual([])
+  expect(changesOf(seen(), seen({ waiting: [decision()], looked }), prefs()).show).toHaveLength(1)
+  const broken = turn({
+    status: 'failed',
+    endedAt: 1,
+    failure: { reason: 'invalid', message: 'The build broke' } as Turn['failure'],
+  })
+  const failed = chat({ status: 'failed', lastTurn: broken })
+  expect(changesOf(seen(), seen({ chats: [failed], looked }), prefs()).show).toHaveLength(1)
 })

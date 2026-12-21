@@ -7,6 +7,12 @@ import type { UpdateStatus } from '../shared/updates.ts'
 // The only things the window gets from the app. It has no Node.js and no Electron of its own.
 const bridge: Bridge = {
   engine: (restart) => ipcRenderer.invoke('vecdo:engine', restart === true),
+  device: {
+    own: () => ipcRenderer.invoke('vecdo:device'),
+    prove: (challenge) => ipcRenderer.invoke('vecdo:device-prove', challenge),
+    sign: (at, method, params) => ipcRenderer.invoke('vecdo:device-sign', at, method, params),
+    note: (what) => ipcRenderer.invoke('vecdo:device-note', what),
+  },
   pickFolder: () => ipcRenderer.invoke('vecdo:pick-folder'),
   pickFile: (extensions) => ipcRenderer.invoke('vecdo:pick-file', extensions),
   newFolder: () => ipcRenderer.invoke('vecdo:new-folder'),
@@ -37,6 +43,7 @@ const bridge: Bridge = {
   },
   lidAwake: (on) => ipcRenderer.invoke('vecdo:lid-awake', on),
   theme: (choice) => ipcRenderer.send('vecdo:theme', choice),
+  keepKeyboard: (on) => ipcRenderer.send('vecdo:keep-keyboard', on),
   browser: {
     go: (tab, url) => ipcRenderer.send('vecdo:browser-go', tab, url),
     act: (tab, action) => ipcRenderer.send('vecdo:browser-act', tab, action),
@@ -66,6 +73,8 @@ const bridge: Bridge = {
       ipcRenderer.on('vecdo:browser-key', heard)
       return () => ipcRenderer.off('vecdo:browser-key', heard)
     },
+    focusWindow: () => ipcRenderer.send('vecdo:focus-window'),
+    pageEscape: (token) => ipcRenderer.send('vecdo:page-escape', token),
   },
   updates: {
     status: () => ipcRenderer.invoke('vecdo:update-status'),

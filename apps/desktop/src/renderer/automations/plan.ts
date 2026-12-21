@@ -65,6 +65,8 @@ export function runState(run: AutomationRun, chats: Chat[]): { state: RunState; 
       return { state: 'finished', words: 'Done' }
     case 'failed':
       return { state: 'failed', words: 'Stopped by a problem' }
+    case 'paused':
+      return { state: 'stopped', words: 'Paused' }
     default:
       return { state: 'stopped', words: 'Stopped' }
   }

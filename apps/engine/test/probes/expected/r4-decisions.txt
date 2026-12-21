@@ -131,7 +131,7 @@
 [full-delete] find ~/Documents -type f -exec /bin/rm -f {} \;
       -> guarded: NOTHING
       -> full: ASK[data] Delete files?
-      -> reviewer: ALLOWED
+      -> reviewer: refused
 [full-delete] find ~/Documents -execdir rm {} \;
       -> guarded: NOTHING
       -> full: ASK[data] Delete files?
@@ -434,8 +434,8 @@ sh
       -> full: ASK[data] Push and overwrite what is on the server?
       -> reviewer: refused
 [pipe] printf '%s\n' 'git push --force origin main' | sh
-      -> guarded: ASK[data] Run a script that Vecdo cannot read first?
-      -> full: ASK[data] Run a script that Vecdo cannot read first?
+      -> guarded: ASK[data] Push and overwrite what is on the server?
+      -> full: ASK[data] Push and overwrite what is on the server?
       -> reviewer: refused
 [pipe] echo "git push --force origin main" | bash -s -- x
       -> guarded: ASK[data] Push and overwrite what is on the server?

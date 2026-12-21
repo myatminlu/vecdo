@@ -1,17 +1,25 @@
 import type { BrowserMessage, EngineClient, TerminalMessage } from '@vecdo/client'
 import type {
   Account,
-  Agent,
   Automation,
+  Backup,
   Change,
   Chat,
   ChatEvent,
+  Confirmation,
   DeciderRun,
   Decision,
+  Device,
+  FollowUp,
+  Idea,
+  Level,
   McpServer,
+  PauseState,
+  Preference,
   Project,
   Settings,
   Skill,
+  VecdoBot,
   Workspace,
 } from '@vecdo/protocol'
 import { useCallback, useRef, useSyncExternalStore } from 'react'
@@ -39,6 +47,24 @@ export interface EngineData {
   deciderRuns: DeciderRun[]
   /** The tasks that Vecdo starts by itself at the times the user set, the first made first. */
   automations: Automation[]
+  /** What agents look at again later, also those that ran or were cancelled. */
+  followUps: FollowUp[]
+  /** What the user keeps for later, the newest first. */
+  ideas: Idea[]
+  /** How the user likes to work, also what was noticed once and what they took out. */
+  preferences: Preference[]
+  /** The devices that the engine knows, the first added first: what proves that an answer comes from the user. */
+  devices: Device[]
+  /** What `vecdo` in a terminal asked that grants something, which waits for a yes in an app. */
+  confirmations: Confirmation[]
+  /** The decisions that were answered with `vecdo` in a terminal, which the chat marks. */
+  fromTerminal: Decision[]
+  /** What the user paused: since when everything is held, which tasks are pausing, and how many questions are kept. */
+  pause: PauseState
+  /** What Vecdo kept before a command took it away, for Undo, the newest first. `null` until known. */
+  backups: Backup[] | null
+  /** Vecdo Bot with its board. `null` for an engine from before it, which knows none. */
+  bot: VecdoBot | null
 }
 
 export const NO_DATA: EngineData = {
@@ -54,6 +80,15 @@ export const NO_DATA: EngineData = {
   servers: [],
   deciderRuns: [],
   automations: [],
+  followUps: [],
+  ideas: [],
+  preferences: [],
+  devices: [],
+  confirmations: [],
+  fromTerminal: [],
+  pause: { all: null, pausing: [], kept: 0 },
+  backups: null,
+  bot: null,
 }
 
 /** Puts `item` in place of the one with its id, or adds it at the end. */
@@ -85,6 +120,8 @@ export function applyChange(data: EngineData, change: Change): EngineData {
     case 'removed':
       if (change.what === 'account') return { ...data, accounts: without(data.accounts, change.id) }
       if (change.what === 'mcp') return { ...data, servers: without(data.servers, change.id) }
+      if (change.what === 'idea') return { ...data, ideas: without(data.ideas, change.id) }
+      if (change.what === 'backup') return { ...data, backups: data.backups && without(data.backups, change.id) }
       if (change.what === 'automation') return { ...data, automations: without(data.automations, change.id) }
       if (change.what === 'project') {
         // Its tasks were deleted before it, each with a change of its own.
@@ -97,6 +134,7 @@ export function applyChange(data: EngineData, change: Change): EngineData {
           workspaces: without(data.workspaces, change.id),
           chats: data.chats.filter(({ id }) => !gone.has(id)),
           waiting: data.waiting.filter(({ chatId }) => !gone.has(chatId)),
+          followUps: data.followUps.filter(({ chatId }) => !gone.has(chatId)),
         }
       }
       return data
@@ -106,28 +144,81 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       return { ...data, deciderRuns: upsert(data.deciderRuns, change.run) }
     case 'automation':
       return { ...data, automations: upsert(data.automations, change.automation) }
+    case 'idea': {
+      const known = data.ideas.some(({ id }) => id === change.idea.id)
+      return { ...data, ideas: known ? upsert(data.ideas, change.idea) : [change.idea, ...data.ideas] }
+    }
+    case 'preference':
+      return { ...data, preferences: upsert(data.preferences, change.preference) }
+    case 'followup':
+      return { ...data, followUps: upsert(data.followUps, change.followUp) }
+    // Both always come as the whole list, as it is now.
+    case 'devices':
+      return { ...data, devices: change.devices }
+    case 'confirmations':
+      return { ...data, confirmations: change.confirmations }
+    case 'pause':
+      return { ...data, pause: change.pause }
+    case 'bot':
+      return { ...data, bot: change.bot }
+    case 'backup': {
+      // Until the list has come, which will have it.
+      if (!data.backups) return data
+      const known = data.backups.some(({ id }) => id === change.backup.id)
+      return { ...data, backups: known ? upsert(data.backups, change.backup) : [change.backup, ...data.backups] }
+    }
   }
 }
 
 /** A decision that is asked stays until it is answered or dropped. */
 export function applyDecision(data: EngineData, decision: Decision): EngineData {
   const others = without(data.waiting, decision.id)
-  if (decision.status !== 'waiting') return { ...data, waiting: others }
+  if (decision.status !== 'waiting') {
+    // An answer from the terminal is kept, so that the chat can say where it came from.
+    const fromTerminal = decision.fromTerminal ? upsert(data.fromTerminal, decision) : data.fromTerminal
+    return { ...data, waiting: others, fromTerminal }
+  }
   return { ...data, waiting: [...others, decision].sort((a, b) => a.createdAt - b.createdAt) }
 }
 
 /** How often the logins are asked what they have left, while the app is open. It uses nothing of a plan. */
 const CHECK_EVERY_MS = 10 * 60_000
+/** A login that was asked this short ago is not asked again by itself, only by the user. */
+const CHECKED_MS = 60_000
+/** Coming back to the window asks again after this long. */
+const BACK_MS = 2 * 60_000
 /** Events that come close together are drawn together, so that a long chat is not copied for each of them. */
 const DRAW_EVERY_MS = 16
+/**
+ * A chat that nothing shows any more is followed this much longer, so that going to another tab and back, or the moment
+ * between reading a chat early and showing it, does not stop and start it.
+ */
+export const REST_AFTER_MS = 3_000
 
-/** The events of one chat that this window follows. */
+/** The events of one chat that this window follows, or followed. */
 interface Feed {
   events: ChatEvent[]
   waiting: ChatEvent[]
   listeners: Set<() => void>
   timer: ReturnType<typeof setTimeout> | undefined
   problem: string | null
+  ready: Promise<void>
+  /**
+   * Whether the engine sends its events now. A chat that nothing shows rests: its events so far are kept, the engine
+   * sends no more, and showing it again goes on after the last one. Before, every chat that was opened once kept
+   * streaming every letter of its agent into the window until the app closed.
+   */
+  live: boolean
+  rest: ReturnType<typeof setTimeout> | undefined
+  /** The chat is read after this event, which is 0 for all of it. */
+  start: number
+  /**
+   * While it is read anew from `start`: the events before stay until all of it has come, so that the chat does not jump.
+   * `begun`: whether its first event has come. What was on its way from the reading before is not taken.
+   */
+  anew: { begun: boolean } | null
+  /** Takes the events that came, and tells those who show the chat. */
+  draw: () => void
 }
 
 const NO_EVENTS: ChatEvent[] = []
@@ -141,15 +232,20 @@ export class EngineState {
   #timer: ReturnType<typeof setInterval> | undefined
   #started: Promise<void> | null = null
   readonly #feeds = new Map<string, Feed>()
+  /** Where the reading of a chat begins that is not read from its first event, see `readFrom`. */
+  readonly #starts = new Map<string, number>()
   /** The terminal of each task in this window, so that a task gets its shell back after another task was shown. */
   readonly #terminals = new Map<string, string>()
   readonly #terminalListeners = new Map<string, Set<(message: TerminalMessage) => void>>()
-  #agents: { paths: string; list: Promise<Agent[]> } | null = null
   /** The tasks whose browser an agent used while the user did not see it, for a dot on the tab Browser of their panel. */
   readonly browsed = new Browsed()
 
-  constructor(client: EngineClient) {
+  /** How long a chat that nothing shows is still followed. */
+  readonly #restAfterMs: number
+
+  constructor(client: EngineClient, restAfterMs = REST_AFTER_MS) {
     this.client = client
+    this.#restAfterMs = restAfterMs
     client.onTerminal((message) => {
       for (const listener of this.#terminalListeners.get(message.id) ?? []) listener(message)
     })
@@ -184,7 +280,12 @@ export class EngineState {
 
   /** Follows the engine, once however often it is called, and asks the logins what they have left now and then. */
   start(): Promise<void> {
-    this.#timer ??= setInterval(() => this.#checkLogins(), CHECK_EVERY_MS)
+    if (!this.#timer) {
+      this.#timer = setInterval(() => this.#checkOld(CHECKED_MS), CHECK_EVERY_MS)
+      // The engine asks by itself after a sleep and a reset. These are what only the window knows.
+      globalThis.addEventListener?.('online', this.#online)
+      globalThis.addEventListener?.('focus', this.#back)
+    }
     this.#started ??= this.#follow()
     return this.#started
   }
@@ -192,7 +293,13 @@ export class EngineState {
   stop(): void {
     clearInterval(this.#timer)
     this.#timer = undefined
+    globalThis.removeEventListener?.('online', this.#online)
+    globalThis.removeEventListener?.('focus', this.#back)
+    for (const feed of this.#feeds.values()) clearTimeout(feed.rest)
   }
+
+  readonly #online = () => this.#checkOld(CHECKED_MS)
+  readonly #back = () => this.#checkOld(BACK_MS)
 
   /**
    * The changes come first and the lists after them. Each list takes the place of what was there the moment it comes,
@@ -221,15 +328,72 @@ export class EngineState {
       load('chats', client.request('chat.list', {})),
       load('waiting', client.request('decision.list', { status: 'waiting' })),
       load('automations', client.request('automation.list', {})),
+      load('followUps', client.request('followup.list', {})),
+      load('ideas', client.request('idea.list', {})),
+      // An engine before the devices had keys knows none.
+      load(
+        'devices',
+        client.request('device.list', {}).catch(() => []),
+      ),
+      // A connection that only reads is told nothing of what the terminal asked.
+      ...(client.level === 'read'
+        ? []
+        : [
+            load(
+              'confirmations',
+              client.request('confirmation.list', {}).catch(() => []),
+            ),
+          ]),
+      // With the first picture, so that its chat is never shown as a task. An older engine knows no Vecdo Bot.
+      load(
+        'bot',
+        client.request('bot.get', {}).catch(() => null),
+      ),
     ])
     this.#change((data) => ({ ...data, loaded: true }))
     // Not needed for the first picture.
     void load('skills', client.request('skill.list', {})).catch(() => {})
+    void load('preferences', client.request('preference.list', {})).catch(() => {})
+    void load('backups', client.request('backup.list', {})).catch(() => {})
     void load('servers', client.request('mcp.list', {})).catch(() => {})
     // The MCP servers of the user's other agents come in by themselves as soon as the app opens. They come as changes.
-    void client.request('mcp.importFound', {}).catch(() => {})
+    // Only as the user: an app that is not accepted asks for nothing by itself.
+    if (client.level === 'app') void client.request('mcp.importFound', {}).catch(() => {})
     void load('deciderRuns', client.request('decider.list', { limit: 300 })).catch(() => {})
-    this.#checkLogins()
+    void load(
+      'fromTerminal',
+      client.request('decision.list', { status: 'answered' }).then((all) => all.filter((each) => each.fromTerminal)),
+    ).catch(() => {})
+    // An engine that is older than this app, like one on another computer, knows no pausing: then nothing is paused.
+    const paused = client
+      .request('pause.get', {})
+      .then((state) => (Array.isArray(state?.pausing) ? state : NO_DATA.pause))
+    void load('pause', paused).catch(() => {})
+    this.#checkOld(CHECKED_MS)
+  }
+
+  /** What this connection may do: only an `app` changes settings and grants something (`devices.ts` of the protocol). */
+  get level(): Level {
+    return this.client.level
+  }
+
+  /** The device of this app as the engine knew it when it connected, `null` without one, like in a browser. */
+  get device(): Device | null {
+    return this.client.device
+  }
+
+  /**
+   * Connects again, so that the engine says anew what this app may do, like after it was accepted or started over. The
+   * app connects again by itself when its connection closes, with what is open kept.
+   */
+  reconnect(): void {
+    this.client.close()
+  }
+
+  /** Asks for the devices again, after one was accepted or removed: their change comes only to a proven connection. */
+  async refreshDevices(): Promise<void> {
+    const devices = await this.client.request('device.list', {})
+    this.#change((data) => ({ ...data, devices }))
   }
 
   /** Asks for the skills again, after one was added, written, taken away or updated, which come as no change. */
@@ -244,50 +408,124 @@ export class EngineState {
   /** Why the events of a chat could not be read, `null` while nothing went wrong. */
   eventsProblem = (chatId: string): string | null => this.#feeds.get(chatId)?.problem ?? null
 
+  /**
+   * Reads a chat only after `seq`, for one that goes on for months, like that of Vecdo Bot: nothing when that much of
+   * it is read already, else all after it anew. Call it before the chat is shown, and again for more of its beginning.
+   */
+  readFrom = (chatId: string, seq: number): void => {
+    const feed = this.#feeds.get(chatId)
+    if (!feed) {
+      this.#starts.set(chatId, seq)
+      return
+    }
+    // Read from there or before, and without a gap to it, like after the chat went on for days while nothing showed it.
+    if (feed.start <= seq && seq <= Math.max(feed.start, feed.events.at(-1)?.seq ?? 0)) return
+    clearTimeout(feed.timer)
+    feed.timer = undefined
+    feed.waiting = []
+    feed.start = seq
+    feed.anew = { begun: false }
+    this.#followChat(chatId, feed)
+  }
+
+  /** Starts watching `chatId` early and resolves once its existing events are flushed into `events(chatId)`. */
+  preload = (chatId: string): Promise<void> => this.#feed(chatId).ready
+
   subscribeEvents = (chatId: string, listener: () => void): (() => void) => {
     const feed = this.#feed(chatId)
     feed.listeners.add(listener)
-    return () => feed.listeners.delete(listener)
+    clearTimeout(feed.rest)
+    feed.rest = undefined
+    return () => {
+      feed.listeners.delete(listener)
+      this.#restLater(chatId, feed)
+    }
   }
 
+  /** The feed of a chat, followed: a new one from its first event, one that rested from where it stopped. */
   #feed(chatId: string): Feed {
     const known = this.#feeds.get(chatId)
-    if (known) return known
-    const feed: Feed = { events: NO_EVENTS, waiting: [], listeners: new Set(), timer: undefined, problem: null }
+    if (known) {
+      if (!known.live) this.#followChat(chatId, known)
+      return known
+    }
+    const feed: Feed = {
+      events: NO_EVENTS,
+      waiting: [],
+      listeners: new Set(),
+      timer: undefined,
+      problem: null,
+      ready: Promise.resolve(),
+      live: false,
+      rest: undefined,
+      start: this.#starts.get(chatId) ?? 0,
+      anew: null,
+      draw: () => {
+        feed.timer = undefined
+        const before = feed.anew ? NO_EVENTS : feed.events
+        feed.anew = null
+        let newest = before.at(-1)?.seq ?? feed.start
+        // An event is never shown twice, also not one that was on its way when the chat was followed again.
+        const fresh = feed.waiting.filter((event) => {
+          if (event.seq <= newest) return false
+          newest = event.seq
+          return true
+        })
+        feed.waiting = []
+        if (fresh.length === 0) return
+        feed.events = [...before, ...fresh]
+        for (const listener of feed.listeners) listener()
+      },
+    }
     this.#feeds.set(chatId, feed)
-    const draw = () => {
-      feed.timer = undefined
-      const newest = feed.events.at(-1)?.seq ?? 0
-      // A chat is followed once per connection, but an event is never shown twice.
-      const fresh = feed.waiting.filter((event) => event.seq > newest)
-      feed.waiting = []
-      if (fresh.length === 0) return
-      feed.events = [...feed.events, ...fresh]
+    this.#followChat(chatId, feed)
+    return feed
+  }
+
+  /** Asks the engine for the events of a chat after the last one that came, and for the new ones. */
+  #followChat(chatId: string, feed: Feed): void {
+    feed.live = true
+    if (feed.problem !== null) {
+      // Tried again: what went wrong before is not said any more.
+      feed.problem = null
       for (const listener of feed.listeners) listener()
     }
-    this.client
-      .watch(chatId, 0, (event) => {
+    const known = feed.anew ? feed.start : (feed.events.at(-1)?.seq ?? feed.start)
+    const after = Math.max(known, feed.waiting.at(-1)?.seq ?? feed.start)
+    feed.ready = this.client
+      .watch(chatId, after, (event) => {
+        if (feed.anew) {
+          if (!feed.anew.begun && event.seq !== feed.start + 1) return
+          feed.anew.begun = true
+          feed.waiting.push(event)
+          return
+        }
         feed.waiting.push(event)
-        feed.timer ??= setTimeout(draw, DRAW_EVERY_MS)
+        feed.timer ??= setTimeout(feed.draw, DRAW_EVERY_MS)
+      })
+      .then(() => {
+        clearTimeout(feed.timer)
+        feed.draw()
       })
       .catch((error: unknown) => {
         feed.problem = error instanceof Error ? error.message : String(error)
         for (const listener of feed.listeners) listener()
       })
-    return feed
+      // A chat that was only read early, and then never shown, rests too.
+      .finally(() => this.#restLater(chatId, feed))
   }
 
-  /** Where each CLI is and its version. Asking takes a while, so it is asked once for each choice of programs. */
-  agents(): Promise<Agent[]> {
-    const paths = JSON.stringify(this.#data.settings?.cliPaths ?? {})
-    if (this.#agents?.paths !== paths) {
-      const list = this.client.request('agent.list', {}).catch((error: unknown) => {
-        this.#agents = null
-        throw error
-      })
-      this.#agents = { paths, list }
-    }
-    return this.#agents.list
+  /** Lets a chat that nothing shows rest after a moment: the engine stops sending its events, and those so far stay. */
+  #restLater(chatId: string, feed: Feed): void {
+    if (feed.listeners.size > 0 || !feed.live) return
+    clearTimeout(feed.rest)
+    feed.rest = setTimeout(() => {
+      feed.rest = undefined
+      if (feed.listeners.size > 0 || !feed.live) return
+      feed.live = false
+      // What is on its way is not needed: following again asks for all after the last event that was taken.
+      this.client.unwatch(chatId).catch(() => {})
+    }, this.#restAfterMs)
   }
 
   /** The id of the terminal of a task in this window. A task gets a new one after its shell has ended or was closed. */
@@ -332,10 +570,19 @@ export class EngineState {
   }
 
   /** Asks the CLIs what the logins have left now. The answers come back as changes of the accounts. */
-  #checkLogins(): void {
-    for (const account of this.#data.accounts) {
-      if (account.kind === 'login') this.client.request('account.check', { id: account.id }).catch(() => {})
-    }
+  async checkLogins(logins = this.#data.accounts.filter(({ kind }) => kind === 'login')): Promise<void> {
+    await Promise.all(logins.map(({ id }) => this.client.request('account.check', { id }).catch(() => {})))
+  }
+
+  /** The same by itself, only for the logins whose limits were last said longer ago than `age`. */
+  #checkOld(age: number): void {
+    const now = Date.now()
+    const old = ({ kind, info, checkedAt }: Account) =>
+      kind === 'login' && now - Math.min(checkedAt ?? 0, info?.limitsAt ?? checkedAt ?? 0) > age
+    const logins = this.#data.accounts.filter(old)
+    if (logins.length === 0) return
+    // Drawn again also when nobody could say it, like without the internet: what is known gets too old to be shown.
+    void this.checkLogins(logins).then(() => this.#change((data) => ({ ...data })))
   }
 
   #change(update: (data: EngineData) => EngineData): void {

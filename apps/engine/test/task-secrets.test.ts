@@ -297,10 +297,10 @@ test('a folder in the place of a file of the secrets, and a file in the place of
   mkdirSync(join(folder, 'test-admin', 'deep'), { recursive: true })
   writeFileSync(join(folder, 'test-admin', 'deep', 'thesis.txt'), 'years of work')
   mkdirSync(join(folder, '.secrets.json', 'more'), { recursive: true })
-  mkdirSync(join(folder, '.old.0123456789abcdef.new', 'kept'), { recursive: true })
+  mkdirSync(join(folder, 'old.0123456789ab.new', 'kept'), { recursive: true })
   const kept = (list = true) => {
     expect(readFileSync(join(folder, 'test-admin', 'deep', 'thesis.txt'), 'utf8')).toBe('years of work')
-    expect(lstatSync(join(folder, '.old.0123456789abcdef.new', 'kept')).isDirectory()).toBe(true)
+    expect(lstatSync(join(folder, 'old.0123456789ab.new', 'kept')).isDirectory()).toBe(true)
     if (list) expect(lstatSync(join(folder, '.secrets.json', 'more')).isDirectory()).toBe(true)
   }
   expect(secrets.list(chat)).toEqual([])
@@ -314,9 +314,9 @@ test('a folder in the place of a file of the secrets, and a file in the place of
   const add = () => secrets.keep(chat, { name: 'test-admin', value: 'Xy7!pq9Z', note: '', by: 'agent' })
   expect(add).toThrow(`${join(folder, '.secrets.json')} is a folder`)
   // The next turn clears away what the engine left half written, and only that.
-  writeFileSync(join(folder, '.half.0123456789abcdef.new'), 'half')
+  writeFileSync(join(folder, 'half.0123456789ab.new'), 'half')
   expect(secrets.ensure(chat)).toBe(folder)
-  expect(readdirSync(folder).sort()).toEqual(['.old.0123456789abcdef.new', '.secrets.json', 'test-admin'])
+  expect(readdirSync(folder).sort()).toEqual(['.secrets.json', 'old.0123456789ab.new', 'test-admin'])
   kept()
   // With the list out of the way, the name that the folder has is still taken.
   rmSync(join(folder, '.secrets.json'), { recursive: true })
@@ -333,7 +333,7 @@ test('a folder in the place of a file of the secrets, and a file in the place of
   expect(secrets.list(chat).map(({ name }) => name)).toEqual(['test-admin-2'])
   expect(secrets.remove(chat, 'test-admin')).toBe(true)
   expect(secrets.remove(chat, 'test-admin-2')).toBe(true)
-  expect(readdirSync(folder).sort()).toEqual(['.old.0123456789abcdef.new', '.secrets.json', 'test-admin'])
+  expect(readdirSync(folder).sort()).toEqual(['.secrets.json', 'old.0123456789ab.new', 'test-admin'])
   kept(false)
 
   // A file where the folder of a task should be, like a note of the user's: it stays what it is.
@@ -447,8 +447,8 @@ test('what is not what Vecdo wrote in the list of names is left out, and half a 
   writeFileSync(join(folder, 'huge'), 'x'.repeat(64 * 1024 + 1))
   expect(secrets.read(chat, 'huge')).toBeNull()
   // What the engine was writing when it stopped goes when the next turn of the task begins.
-  writeFileSync(join(folder, `.good.${'0a'.repeat(8)}.new`), 'half a val')
-  writeFileSync(join(folder, `..secrets.json.${'1b'.repeat(8)}.new`), '{')
+  writeFileSync(join(folder, `good.${'0a'.repeat(6)}.new`), 'half a val')
+  writeFileSync(join(folder, `.secrets.json.${'1b'.repeat(6)}.new`), '{')
   secrets.ensure(chat)
   expect(readdirSync(folder).filter((name) => name.endsWith('.new'))).toEqual([])
   expect(existsSync(join(folder, 'huge'))).toBe(true)
@@ -633,7 +633,7 @@ test('a value whose name was not written, like when the engine stopped in betwee
   writeFileSync(join(folder, 'Not A Name.txt'), 'x')
   mkdirSync(join(folder, 'folder'))
   symlinkSync(join(folder, 'a'), join(folder, 'link'))
-  writeFileSync(join(folder, '.c.0123456789abcdef.new'), 'half')
+  writeFileSync(join(folder, 'c.0123456789ab.new'), 'half')
   expect(secrets.list(chat).map(({ name }) => name)).toEqual(['a'])
   // The next turn finds it, and the chat hides its value from then on.
   secrets.ensure(chat)

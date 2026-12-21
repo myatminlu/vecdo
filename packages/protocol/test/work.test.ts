@@ -93,6 +93,24 @@ test('a turn that the engine cut off worked until its last event, not until the 
   expect(failed).toEqual({ ms: 2 * MINUTE, since: null })
 })
 
+test('a paused turn has worked until the pause, however long it stays paused', () => {
+  const paused: TurnEvent = { type: 'turn.paused', by: 'user', kept: 0 }
+  const worked = clockOf([
+    [0, started],
+    [5 * MINUTE, tool],
+    [6 * MINUTE, paused],
+  ])
+  expect(worked).toEqual({ ms: 6 * MINUTE, since: null })
+  expect(workedUntil(worked ?? { ms: 0, since: null }, 9 * HOUR)).toBe(6 * MINUTE)
+  // With a question that waited, which is kept: the wait for it is not work either.
+  const kept = clockOf([
+    [0, started],
+    [11 * MINUTE, asked('d1')],
+    [2 * HOUR, { ...paused, kept: 1 }],
+  ])
+  expect(kept).toEqual({ ms: 11 * MINUTE, since: null })
+})
+
 test('the last turn of a chat is counted from its own start, also when the chat is read again', () => {
   const record = (seq: number, at: number, event: TurnEvent): ChatEvent => ({
     chatId: 'c1',

@@ -3,15 +3,24 @@
 //! `vecdo-windows run -- <program> [<argument>...]`
 //! `vecdo-windows run --line <command line>`
 //!     Starts the program in a job of its own, which ends everything that the program starts when this helper ends, and
-//!     ends with the exit code of the program. The engine stops an agent by ending this helper, and when the engine
-//!     itself ends, Node.js ends this helper, so that no agent goes on alone. `--line` takes the command line as it is,
-//!     for `cmd.exe /d /s /c "…"`, which reads its line in its own way.
+//!     ends with the exit code of the program. The engine stops an agent by asking this helper to (`stop`) and then by
+//!     ending it, and when the engine itself ends, Node.js ends this helper, so that no agent goes on alone. `--line`
+//!     takes the command line as it is, for `cmd.exe /d /s /c "…"`, which reads its line in its own way.
+//!
+//! `vecdo-windows stop <pid>`
+//!     Asks the helper with that number, which runs a program in its job, to stop it politely (stop.rs): it sends
+//!     Ctrl+C to the consoles of the job, so that a git takes its lock away, and ends the job for sure two seconds
+//!     later. Ends with 1 when there is no such helper, and the engine then ends it at once.
 //!
 //! `vecdo-windows run --guard <policy file> -- <program> [<argument>...]`
 //!     The same in the data guard (guard.rs): the program may write only the folders that the policy names.
 //!
 //! `vecdo-windows guard-check`
 //!     Ends with 0 when this Windows has the data guard, and else says why and ends with 1.
+//!
+//! `vecdo-windows tunnel <host> <port>`
+//!     In the guard: a connection to the host through the proxy of the engine, on stdin and stdout, as the ProxyCommand
+//!     of ssh (net.rs). Copied as ssh.exe, this helper is the ssh of the guard, which starts the real one with it.
 //!
 //! `vecdo-windows awake`
 //!     Keeps Windows from sleeping while it runs. The engine ends it when nothing has to stay awake any more.
@@ -32,8 +41,10 @@
 
 mod guard;
 mod holders;
+mod net;
 mod reparse;
 mod seal;
+mod stop;
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -68,6 +79,11 @@ const BACKSLASH: u16 = b'\\' as u16;
 
 fn main() {
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Copied as ssh.exe for the guard, it is ssh there.
+    let name = std::env::current_exe().ok().and_then(|exe| exe.file_stem().map(|stem| stem.to_string_lossy().into_owned()));
+    if name.is_some_and(|name| name.eq_ignore_ascii_case("ssh")) {
+        net::ssh(&arguments)
+    }
     let words: Vec<String> = arguments.iter().map(|word| word.to_string_lossy().into_owned()).collect();
     match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["run", "--line", line] => run(wide(OsStr::new(line))),
@@ -76,7 +92,13 @@ fn main() {
             Ok(()) => exit(0),
             Err(why) => fail(&why),
         },
+        ["network-check"] => net::network_check(),
+        ["tunnel", host, port] => match net::tunnel(host, port) {
+            Ok(()) => exit(0),
+            Err(why) => fail(&why),
+        },
         ["run", "--", ..] if arguments.len() > 2 => run(command_line(&arguments[2..])),
+        ["stop", pid] => stop::ask(pid),
         ["awake"] => awake(),
         ["seal", "closed", ..] if arguments.len() > 2 => seal_paths(seal::Mode::Closed, &arguments[2..]),
         ["seal", "private", ..] if arguments.len() > 2 => seal_paths(seal::Mode::Private, &arguments[2..]),
@@ -91,7 +113,7 @@ fn main() {
             Ok(()) => exit(0),
             Err(why) => fail(&why),
         },
-        _ => fail("Usage: vecdo-windows run -- <program> [<argument>...] | run --line <command line> | awake | seal closed|private <path>... | secret get|set|delete <name> | holders <folder> | reparse-tag <path>..."),
+        _ => fail("Usage: vecdo-windows run -- <program> [<argument>...] | run --line <command line> | stop <pid> | tunnel <host> <port> | awake | seal closed|private <path>... | secret get|set|delete <name> | holders <folder> | reparse-tag <path>..."),
     }
 }
 
@@ -159,15 +181,23 @@ fn guarded(file: &str, arguments: &[OsString]) -> ! {
         _ => fail("Could not read the policy of the guard"),
     };
     let line = command_line(arguments);
+    // In the job of another helper, which sends Ctrl+C to the consoles of its job when it is asked to stop (stop.rs):
+    // what runs in the guard hears it, and this helper stays until that has ended.
+    stop::heard_by_programs();
+    stop::stay_through();
     match guard::run(String::from_utf16_lossy(&line[..line.len() - 1]), &policy) {
         Ok(code) => exit(code as i32),
         Err(why) => fail(&format!("Could not start the program in the guard: {why}")),
     }
 }
 
-/// Starts the program paused, puts it into a job that ends all of it with this helper, lets it run and waits for it.
+/// Starts the program paused, puts it into a job that ends all of it with this helper, lets it run and waits for it,
+/// or until it is asked to stop (stop.rs).
 fn run(mut line: Vec<u16>) -> ! {
     unsafe {
+        // Before the program runs, so that the helper can be asked for as long as there is something to stop.
+        let asked = stop::listen();
+        stop::heard_by_programs();
         let job = CreateJobObjectW(null(), null());
         if job.is_null() {
             fail("Could not make a job");
@@ -221,20 +251,24 @@ fn run(mut line: Vec<u16>) -> ! {
         ResumeThread(started.hThread);
         CloseHandle(started.hThread);
 
-        let code = wait_for(started.hProcess);
-        // Closing the job ends what the program left running.
+        if stop::asked_before_end(started.hProcess, asked) {
+            stop::politely(job);
+        }
+        let code = code_of(started.hProcess);
+        // Closing the job ends what the program left running, and all of it when it did not end after it was asked to.
         CloseHandle(job);
         exit(code as i32)
     }
 }
 
-unsafe fn wait_for(process: HANDLE) -> u32 {
+/// The exit code of a program that has ended, 1 of one that still runs and is ended with its job.
+unsafe fn code_of(process: HANDLE) -> u32 {
     unsafe {
-        if WaitForSingleObject(process, INFINITE) != WAIT_OBJECT_0 {
-            return 1;
-        }
         let mut code: u32 = 1;
-        GetExitCodeProcess(process, &mut code);
+        let ended = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+        if !ended || GetExitCodeProcess(process, &mut code) == FALSE {
+            code = 1;
+        }
         CloseHandle(process);
         code
     }

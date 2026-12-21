@@ -1,4 +1,6 @@
-// First: a build for the test of updates has a data folder of its own.
+// First of all: no signal opens a debugger in the app, which holds the key of the engine.
+import '@vecdo/engine/no-debugger-signal'
+// Then: a build for the test of updates has a data folder of its own.
 import './test-home.ts'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -21,17 +23,20 @@ import {
   shell,
 } from 'electron'
 import { BUTTON_COLOURS, isThemeChoice, WINDOW_COLOURS } from '../shared/appearance.ts'
-import { boundsOf, isAppKey, isBrowserAction, isBrowserTab } from '../shared/browser.ts'
+import { boundsOf, isAppKey, isBrowserAction, isBrowserTab, isEscapeKey } from '../shared/browser.ts'
 import { appName, extensionOf, fileNameOf, OPENER_SCRIPT, opensSafely, shownPath } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
-import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES } from '../shared/page.ts'
+import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES, withEscapeScript } from '../shared/page.ts'
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
 import { secretsOnClipboard } from '../shared/secrets.ts'
 import type { RestartWhen } from '../shared/updates.ts'
 import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
+import { ownSigner, serveDevice } from './device.ts'
 import { canImport, importCookies, importedSites, importProfiles, importSites, removeImported } from './imports.ts'
+import { keepKeyboard, startKeepingKeyboard, watchTyping } from './keyboard.ts'
 import { systemNoteId } from './note-ids.ts'
+import { artifactEscapeScript } from './page-scripts.ts'
 import { setTrayWaiting, startTray, waitingDot } from './tray.ts'
 import {
   checkForUpdate,
@@ -110,7 +115,8 @@ if (SECOND) app.exit(0)
 /** The engine, started first when needed. One of another version that runs turns is only restarted with `restart`. */
 async function engine(restart = false): Promise<{ url: string; token: string } | { otherVersion: number | null }> {
   try {
-    const client = await openEngine({ node: NODE, restart })
+    // With the key of this app, so that stopping an engine of another version is its own request.
+    const client = await openEngine({ node: NODE, restart, device: ownSigner() })
     client.close() // the window connects itself
   } catch (error) {
     if (error instanceof OtherVersion) return { otherVersion: error.running }
@@ -166,6 +172,7 @@ function createWindow(): void {
     return { action: 'deny' }
   })
   window.webContents.on('will-navigate', (event) => event.preventDefault())
+  watchTyping(window)
   // Ctrl+Q ends the app on Windows, like ⌘Q of the menu on a Mac.
   if (process.platform === 'win32') {
     window.webContents.on('before-input-event', (event, input) => {
@@ -176,8 +183,24 @@ function createWindow(): void {
     })
   }
   // The keys of Vecdo also while a page of an agent has them, in the chat or the panel, like in the browser: ⌘K, or ⇧⌘↩
-  // for the panel over the whole window. Esc stays with the page, like with a field. A key held down does it once. Keys
-  // of the window itself reach it as they are.
+  // for the panel over the whole window. Embedded HTML pages monitor Escape inside their own `<head>` closure and
+  // verify against a per-keypress token before forwarding unused Escape back to the window.
+  let pendingSubframeEscape: { token: string; at: number } | null = null
+  window.webContents.ipc.on('vecdo:focus-window', (event) => {
+    if (event.senderFrame === window.webContents.mainFrame && !window.isDestroyed()) window.webContents.focus()
+  })
+  window.webContents.ipc.on('vecdo:page-escape', (event, token: unknown) => {
+    if (event.senderFrame !== window.webContents.mainFrame || typeof token !== 'string') return
+    const pending = pendingSubframeEscape
+    if (!pending || pending.token !== token || Date.now() - pending.at > 500) return
+    pendingSubframeEscape = null
+    if (!window.isDestroyed()) {
+      window.webContents.send('vecdo:browser-key', {
+        ...{ key: 'Escape', code: 'Escape', meta: false, control: false },
+        ...{ shift: false, alt: false },
+      })
+    }
+  })
   window.webContents.on('before-input-event', (event, input) => {
     const contents = window.webContents
     const frame = contents.focusedFrame
@@ -186,9 +209,22 @@ function createWindow(): void {
       ...{ key: input.key, code: input.code, meta: input.meta, control: input.control },
       ...{ shift: input.shift, alt: input.alt },
     }
-    if (!isAppKey(press, process.platform === 'darwin')) return
-    event.preventDefault()
-    if (!input.isAutoRepeat) contents.send('vecdo:browser-key', press)
+    if (isAppKey(press, process.platform === 'darwin')) {
+      event.preventDefault()
+      if (!input.isAutoRepeat) contents.send('vecdo:browser-key', press)
+      return
+    }
+    if (!isEscapeKey(press) || input.isAutoRepeat) return
+    let root = frame
+    while (root.parent && root.parent !== contents.mainFrame) root = root.parent
+    const prefix = `${PAGE_SCHEME}://page/`
+    const pageId = root.url.startsWith(prefix) ? root.url.slice(prefix.length).split(/[/?#]/)[0] : undefined
+    const kept = pageId ? pages.get(pageId) : undefined
+    if (kept?.type === 'application/pdf' || frame.url.startsWith('chrome-extension://')) {
+      contents.send('vecdo:browser-key', press)
+      return
+    }
+    if (kept?.escapeToken) pendingSubframeEscape = { token: kept.escapeToken, at: Date.now() }
   })
   // Whether the window is in front, for what the user has seen. A page of the browser that takes the keys keeps it there.
   const front = () => {
@@ -241,6 +277,7 @@ function capture(window: BrowserWindow, file: string): void {
 }
 
 ipcMain.handle('vecdo:engine', (_, restart: unknown) => engine(restart === true))
+serveDevice()
 ipcMain.handle('vecdo:pick-folder', async (event) => {
   if (CAPTURE && CAPTURE_FOLDER) return CAPTURE_FOLDER
   const window = BrowserWindow.fromWebContents(event.sender)
@@ -331,10 +368,10 @@ ipcMain.handle('vecdo:browser-run', (_, tab: unknown, command: unknown) => {
 
 // The pages that agents showed, each at its own address with the policy of a page, the newest kept.
 protocol.registerSchemesAsPrivileged([{ scheme: PAGE_SCHEME, privileges: { standard: true, secure: true } }])
-const pages = new Map<string, { body: string | Buffer; type: string }>()
+const pages = new Map<string, { body: string | Buffer; type: string; escapeToken?: string }>()
 const keepPage = (body: string | Buffer, type: string) => {
   const id = randomUUID()
-  pages.set(id, { body, type })
+  pages.set(id, { body, type, ...(type === 'text/html' ? { escapeToken: randomUUID() } : {}) })
   for (const old of pages.keys()) {
     if (pages.size <= PAGES_KEPT) break
     pages.delete(old)
@@ -361,7 +398,11 @@ if (!SECOND)
         kept.type === 'text/html'
           ? { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': PAGE_POLICY }
           : { 'content-type': kept.type }
-      return new Response(kept.body, { headers })
+      const body =
+        kept.type === 'text/html' && typeof kept.body === 'string' && kept.escapeToken
+          ? withEscapeScript(kept.body, artifactEscapeScript(kept.escapeToken))
+          : kept.body
+      return new Response(body, { headers })
     }),
   )
 
@@ -492,6 +533,11 @@ ipcMain.handle('vecdo:front', (event) => {
 ipcMain.on('vecdo:theme', (_, choice: unknown) => {
   if (isThemeChoice(choice)) nativeTheme.themeSource = choice
 })
+// Whether Vecdo comes in front again when an app of an agent takes the keyboard while the user types (keyboard.ts). The
+// window keeps the choice too, and sends it each time it starts.
+ipcMain.on('vecdo:keep-keyboard', (_, on: unknown) => {
+  if (typeof on === 'boolean') keepKeyboard(on)
+})
 // Also when macOS turns dark by itself in the evening, for the windows that follow it.
 nativeTheme.on('updated', () => {
   for (const window of BrowserWindow.getAllWindows()) {
@@ -619,7 +665,8 @@ if (!SECOND)
     setUpBrowserSession(`${app.getName()}/${app.getVersion()}`)
     createWindow()
     // Not while a screen is captured, which ends at once.
-    if (!CAPTURE) startUpdates()
+    if (!CAPTURE) void startUpdates()
+    if (!CAPTURE) startKeepingKeyboard()
   })
 app.on('activate', () => {
   const [window] = BrowserWindow.getAllWindows()

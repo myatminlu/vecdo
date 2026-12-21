@@ -3,13 +3,13 @@ import {
   type Effort,
   type Family,
   LOW_LEFT,
+  leftNow,
   loginChanged,
   loginsByLeft,
   MENU_MODELS,
   type Model,
   modelKey,
   newTaskModel,
-  percentLeft,
   type Settings,
   startWith,
 } from '@vecdo/protocol'
@@ -25,12 +25,17 @@ export interface Choice {
 
 /** What a new task starts with, by the rule of `startWith` and `newTaskModel` in the protocol. */
 export function startChoice(accounts: Account[], settings: Settings | null): Choice | null {
-  const start = settings && startWith(accounts, settings)
-  if (!start || !settings) return null
-  const pick = start.model
-    ? { model: start.model, effort: start.effort }
-    : newTaskModel(start.account, settings.defaults)
-  return pick && { account: start.account, ...pick }
+  if (!settings) return null
+  const start = startWith(
+    accounts.filter((a) => a.info?.models.length),
+    settings,
+  )
+  if (!start) return null
+  const { account, model, effort } = start
+  const listed = account.info?.models.find((m) => m.id === model)
+  if (listed) return { account, model: listed.id, effort: effort && listed.efforts.includes(effort) ? effort : null }
+  const pick = newTaskModel(account, settings.defaults)
+  return pick && { account, ...pick }
 }
 
 /** A choice as a screen keeps it: by the id of the account, so that a change of the account does not leave it old. */
@@ -45,7 +50,28 @@ export const pickedOf = ({ account, model, effort }: Choice): Picked => ({ accou
 /** The choice again, while its account is still there. */
 export function resolvePicked(picked: Picked | null, accounts: Account[]): Choice | null {
   const account = picked && accounts.find((a) => a.id === picked.accountId)
-  return picked && account ? { account, model: picked.model, effort: picked.effort } : null
+  if (!picked || !account || account.removedAt !== null || loginChanged(account)) return null
+  if (account.kind === 'key' && !account.info) return { account, model: picked.model, effort: picked.effort }
+  if (account.kind === 'login' && !account.info?.signedIn) return null
+  const listed = account.info?.models.find((m) => m.id === picked.model)
+  if (!listed) return null
+  const effort = picked.effort && listed.efforts.includes(picked.effort) ? picked.effort : null
+  return { account, model: listed.id, effort }
+}
+
+/** An explicit choice stays strict instead of silently switching to another account or provider. */
+export function activeChoice(picked: Picked | null, accounts: Account[], fallback: () => Choice | null): Choice | null {
+  return picked ? resolvePicked(picked, accounts) : fallback()
+}
+
+/** Whether the user can choose an account. Also one that they paused, which only Vecdo never chooses by itself. */
+const usableAccount = (account: Account) =>
+  account.removedAt === null && !loginChanged(account) && (account.kind === 'key' || account.info?.signedIn === true)
+
+/** Whether at least one account currently offers a model that can be chosen in the picker. */
+export function hasSelectableChoice(accounts: Account[]): boolean {
+  const models = modelChoices(accounts, [])
+  return accounts.some((account) => models.some((choice) => offers(account, choice)))
 }
 
 /** One model in the menu. The first account that offers it says its name and its efforts. */
@@ -112,7 +138,7 @@ export function moved(choices: ModelChoice[], from: number, to: number): string[
 /** Whether an account can run a model. A key that has not said its models yet may. */
 const offers = (account: Account, choice: ModelChoice) =>
   account.family === choice.family &&
-  account.removedAt === null &&
+  usableAccount(account) &&
   (account.info?.models.some((m) => m.id === choice.model.id) ?? account.kind === 'key')
 
 /** The models an account runs, for Menu / Model: those its CLI counts among the older ones last. */
@@ -193,7 +219,9 @@ export function leftLabel(account: Account, model: string | null): { text: strin
   }
   if (!account.info?.signedIn) return { text: 'Not signed in', low: true }
   if (loginChanged(account)) return { text: 'Someone else now', low: true }
-  const left = Math.round(percentLeft(account.info.limits, model))
+  const { left: known, sure } = leftNow(account, model)
+  if (known === null || !sure) return { text: 'Not sure', low: false }
+  const left = Math.round(known)
   return { text: `${left}%`, low: left <= LOW_LEFT }
 }
 

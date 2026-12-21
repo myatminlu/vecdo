@@ -1,8 +1,14 @@
 import type { ReactNode } from 'react'
 import type { Command } from '../composer/commands.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
-import type { EngineData, EngineState } from '../state/engine-state.ts'
+import type { Place } from '../new-conversation/plan.ts'
+import type { EngineState } from '../state/engine-state.ts'
+import type { StartData } from '../state/same.ts'
+import type { PendingTask } from './StartingTaskView.tsx'
 import styles from './TaskView.module.css'
+
+/** Nothing to do, as one function, so that the composer is not drawn again for a new one. */
+const NOTHING = () => {}
 
 /**
  * A new conversation in a tab beside the open tasks of its project, like a new tab of a browser: the tabs stay, the chat
@@ -12,17 +18,29 @@ export function NewTab({
   state,
   data,
   projectId,
+  draftId,
+  storageKey,
+  initialPlace,
+  initialAlso,
   tabBar,
+  onStart,
   onSent,
   onAddAccount,
+  onOpenAccounts,
   onCommand,
 }: {
   state: EngineState
-  data: EngineData
+  data: StartData
   projectId: string
+  draftId?: string | null
+  storageKey: string
+  initialPlace?: Place
+  initialAlso?: readonly string[]
   tabBar: ReactNode
-  onSent: (workspaceId: string) => void
+  onStart?: (pending: PendingTask) => void
+  onSent?: (workspaceId: string) => void
   onAddAccount: () => void
+  onOpenAccounts: () => void
   onCommand: (command: Command) => void
 }) {
   return (
@@ -36,9 +54,15 @@ export function NewTab({
               state={state}
               data={data}
               projectId={projectId}
+              storageKey={storageKey}
+              fromDraftId={draftId ?? null}
+              initialPlace={initialPlace}
+              initialAlso={initialAlso}
               inTab
-              onOpen={onSent}
+              onStart={onStart}
+              onOpen={onSent ?? NOTHING}
               onAddAccount={onAddAccount}
+              onOpenAccounts={onOpenAccounts}
               onCommand={onCommand}
             />
           </div>

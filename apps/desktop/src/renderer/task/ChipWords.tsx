@@ -6,6 +6,7 @@ import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconHide from '../assets/icon-hide.svg'
 import iconShow from '../assets/icon-show.svg'
 import chipStyles from '../composer/Chip.module.css'
+import { ChipPeek } from '../composer/ChipPeek.tsx'
 import {
   type Chip,
   pathOfSecret,
@@ -14,7 +15,7 @@ import {
   SECRET_SAYS_SHORT,
   chipOf as wholeChip,
 } from '../composer/chips.ts'
-import { shortName } from '../composer/editor.ts'
+import { pictureName, shortName } from '../composer/editor.ts'
 import { bridge } from '../engine.ts'
 import { Menu } from '../parts/Menu.tsx'
 import { bytesOf, kindOfFile } from '../parts/viewer.ts'
@@ -107,7 +108,7 @@ export function ChipWords({
   if (at < text.length) nodes.push(<Linked key={`w${at}`} text={text.slice(at)} />)
 
   return (
-    <span>
+    <ChipPeek inline hidden={menu !== null || secretMenu !== null}>
       {nodes}
       {menu && (
         <Menu
@@ -150,7 +151,7 @@ export function ChipWords({
       {secretMenu && (
         <SecretMenu anchor={anchor} name={secretMenu.name} actions={secrets} onClose={() => setSecretMenu(null)} />
       )}
-    </span>
+    </ChipPeek>
   )
 }
 
@@ -240,11 +241,12 @@ function ChipOfWords({
   return (
     // biome-ignore lint/a11y/useSemanticElements: a chip that sits in the words like one of them, which a button cannot
     <span
-      className={`${chipStyles.chip} ${chipStyles.onBubble} ${chip.k === 'file' ? chipStyles.chipFile : chip.k === 'secret' ? chipStyles.chipSecret : chipStyles.chipFolder}`}
+      className={`${chipStyles.chip} ${chipStyles.onBubble} ${chip.k === 'file' ? chipStyles.chipFile : chip.k === 'secret' ? chipStyles.chipSecret : chipStyles.chipFolder} ${picture ? chipStyles.pictured : ''}`}
       {...copied}
       role="button"
       tabIndex={0}
-      title={title}
+      title={picture ? undefined : title}
+      aria-label={picture ? title : undefined}
       onClick={(event) => onClick(event.currentTarget)}
       onKeyDown={(event) => {
         if (event.key !== 'Enter' && event.key !== ' ') return
@@ -257,13 +259,13 @@ function ChipOfWords({
       ) : (
         <span className={chipStyles.chipIcon} aria-hidden />
       )}
-      <span className={chipStyles.chipName}>{shortName(name)}</span>
+      <span className={chipStyles.chipName}>{picture ? pictureName(name) : shortName(name)}</span>
     </span>
   )
 }
 
 /** A short address of the picture of a file, while it is shown; `null` for other files. */
-function usePicture(
+export function usePicture(
   file: Attachment | null,
   read?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined,
 ): string | null {

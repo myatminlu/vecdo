@@ -129,6 +129,21 @@ export class Skills {
   }
 
   /**
+   * The names of the skills Vecdo brings along that the agents of a workspace or repository have now, as Vecdo wrote
+   * them: not turned off, and not replaced by one of the same name of the repository, of the user or of another agent.
+   * What the engine itself says about a skill, it says only about these: the text of the others is not Vecdo's, and one
+   * of a repository can be written by an agent or come with a clone.
+   */
+  own(root: string | null): Set<string> {
+    const off = new Set(this.#off())
+    return new Set(
+      this.list(root)
+        .filter(({ name, scope }) => scope === 'builtin' && !off.has(name))
+        .map(({ name }) => name),
+    )
+  }
+
+  /**
    * A folder of links to the skills of the user's other agents and to those Vecdo brings along that count now, each
    * named like its skill. The same choice gives the same folder.
    */

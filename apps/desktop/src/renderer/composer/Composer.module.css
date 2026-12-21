@@ -150,10 +150,13 @@
   background: var(--bg-control);
 }
 
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
 .accountName {
   composes: uiMedium main from "../type.module.css";
   flex: 0 1 auto;
   min-width: 0;
+  margin-block: -5px;
+  padding-block: 5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -257,7 +260,12 @@
   background: var(--brand-ember);
 }
 
-.sendMain:hover {
+.sendMain:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.sendMain:hover:not(:disabled) {
   background: var(--brand-ember-hover);
 }
 

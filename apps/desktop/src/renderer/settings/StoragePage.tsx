@@ -3,10 +3,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import { bridge } from '../engine.ts'
 import { relativeDay } from '../new-conversation/plan.ts'
-import { Button, Icon, projectIcon } from '../parts/parts.tsx'
+import { Button, Icon, projectIcon, Toggle } from '../parts/parts.tsx'
+import { CleanUpTasks } from '../shell/CleanUpTasks.tsx'
 import { tasksOf } from '../shell/plan.ts'
 import { type EngineState, useEngineData } from '../state/engine-state.ts'
 import { REVEAL_LABEL } from '../task/places.tsx'
+import { KeptForUndo } from './KeptForUndo.tsx'
 import page from './page.module.css'
 import { shortPath } from './plan.ts'
 import { SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -23,7 +25,14 @@ const ASK_SECRETS_EVERY_MS = 1_000
  * without losing work, each with its size and one button. The folders of the user's projects are theirs and are never
  * counted or touched.
  */
-export function StoragePage({ state }: { state: EngineState }) {
+export function StoragePage({
+  state,
+  onTaskGone,
+}: {
+  state: EngineState
+  /** A task was archived here. Its tab closes. */
+  onTaskGone: (workspaceId: string) => void
+}) {
   const { client } = state
   const data = useEngineData(state)
   const [storage, setStorage] = useState<Storage | null>(null)
@@ -35,6 +44,8 @@ export function StoragePage({ state }: { state: EngineState }) {
   const [opened, setOpened] = useState<string | null>(null)
   /** The secrets of all tasks, without their values, as the owner decided on 2026-12-10. */
   const [secrets, setSecrets] = useState<TaskSecret[]>([])
+  /** The finished tasks are shown to clean them up. */
+  const [reviewing, setReviewing] = useState(false)
   const home = bridge?.home ?? null
   /** When the list of the secrets was last asked for, and whether the page is still there for the answer. */
   const asked = useRef(0)
@@ -155,6 +166,34 @@ export function StoragePage({ state }: { state: EngineState }) {
             <SettingsHeading title="Free up space" note="Without losing work" />
             <SettingsList label="Free up space">
               <SettingsRow
+                name="Finished tasks"
+                detail="Vecdo looks in git which tasks are all in the main branch. You see the list first."
+                control={
+                  <Button
+                    look="secondary"
+                    disabled={all.length === 0 || cleaning !== null}
+                    onClick={() => setReviewing(true)}
+                  >
+                    Review…
+                  </Button>
+                }
+              />
+              <SettingsRow
+                name="Clean up finished tasks by itself"
+                detail="Only those that nobody used for 3 days and that leave nothing behind. Restore brings them back."
+                control={
+                  <Toggle
+                    label="Clean up finished tasks by itself"
+                    on={data.settings?.cleanUpFinished ?? false}
+                    onChange={(on) =>
+                      void client
+                        .request('settings.set', { cleanUpFinished: on })
+                        .catch((error: unknown) => setProblem(messageOf(error)))
+                    }
+                  />
+                }
+              />
+              <SettingsRow
                 name={`Installed and built files${builtBytes > 0 ? ` · ${formatBytes(builtBytes)}` : ''}`}
                 detail={
                   builtBytes > 0
@@ -198,6 +237,17 @@ export function StoragePage({ state }: { state: EngineState }) {
                 control={button('backups', 'Compact', 'backups', backups > 0)}
               />
             </SettingsList>
+
+            <KeptForUndo
+              state={state}
+              titleOf={titleOf}
+              measured={storage.kept}
+              busy={cleaning !== null || measuring}
+              onFreed={(freed) => {
+                setNote(freed > 0 ? `${formatBytes(freed)} freed.` : 'Nothing was left to free.')
+                measure()
+              }}
+            />
 
             <SettingsHeading title="By project" note="Tasks, backups and history" />
             <SettingsList label="By project">
@@ -248,6 +298,7 @@ export function StoragePage({ state }: { state: EngineState }) {
                                 client.request('workspace.archive', { id: task.workspaceId }).then(
                                   () => {
                                     setCleaning(null)
+                                    onTaskGone(task.workspaceId)
                                     setNote(`${formatBytes(task.bytes)} freed. The task is archived.`)
                                     measure()
                                   },
@@ -306,6 +357,18 @@ export function StoragePage({ state }: { state: EngineState }) {
           ))}
         </SettingsList>
       </div>
+      {reviewing && (
+        <CleanUpTasks
+          client={client}
+          data={data}
+          projectId={null}
+          onTaskGone={onTaskGone}
+          onClose={() => {
+            setReviewing(false)
+            measure()
+          }}
+        />
+      )}
     </div>
   )
 }

@@ -1,5 +1,5 @@
-import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { type ChildProcess, spawn } from '@vecdo/engine/processes'
 
 // A secret of a task on the clipboard, as the owner decided on 2026-12-10 (3a): after 60 seconds it is cleared, but only
 // when the clipboard still holds exactly that secret. Only macOS lets a terminal read the clipboard again, so elsewhere
@@ -10,20 +10,25 @@ import { once } from 'node:events'
 export const CLEARED_AFTER_MS = 60_000
 
 /**
- * A program that waits, then clears the clipboard of macOS if it still holds the value that it reads from its input.
- * It runs on its own, so that the terminal is free at once; the value is in its memory alone, for that minute.
+ * Waits, then clears the clipboard of macOS if it still holds the value that it reads from its input, to the last line
+ * break. It runs on its own, so that the terminal is free at once; the value is in its memory alone, for that time. In
+ * the shell of the system, because the program that runs vecdo may be the app, which runs no code but its own.
  */
-export const CLEAR_LATER = `
-let value = ''
-process.stdin.setEncoding('utf8')
-process.stdin.on('data', (part) => { value += part })
-process.stdin.on('end', () => setTimeout(() => {
-  const { execFileSync } = require('node:child_process')
-  try {
-    if (execFileSync('pbpaste', { encoding: 'utf8' }) === value) execFileSync('pbcopy', { input: '' })
-  } catch {}
-}, Number(process.argv[1])))
+const CLEAR_LATER = `
+value=$(cat; printf x)
+sleep "$1"
+[ "$(pbpaste; printf x)" = "$value" ] && printf '' | pbcopy
 `
+
+/** Clears the clipboard of macOS after `ms`, if it still holds `value` then. */
+export function clearLater(value: string, ms = CLEARED_AFTER_MS): ChildProcess {
+  const later = spawn('/bin/sh', ['-c', CLEAR_LATER, 'sh', String(ms / 1000)], {
+    ...{ detached: true, stdio: ['pipe', 'ignore', 'ignore'] },
+  })
+  later.stdin?.end(value)
+  later.unref()
+  return later
+}
 
 /** Where vecdo writes, like its output: a terminal, or something else that reads it, like a file or a pipe. */
 export interface Output {
@@ -45,11 +50,7 @@ export async function copySecret(value: string, out: Output = process.stdout): P
     copy.stdin.end(value)
     const [code] = await once(copy, 'close')
     if (code === 0) {
-      const later = spawn(process.execPath, ['-e', CLEAR_LATER, String(CLEARED_AFTER_MS)], {
-        ...{ detached: true, stdio: ['pipe', 'ignore', 'ignore'] },
-      })
-      later.stdin?.end(value)
-      later.unref()
+      clearLater(value)
       return 'The clipboard is cleared in 60 seconds, if it still holds it.'
     }
   }

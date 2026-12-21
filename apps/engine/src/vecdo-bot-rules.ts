@@ -1,0 +1,182 @@
+import {
+  type Account,
+  BOT_DEFAULTS,
+  type BotSettings,
+  type Family,
+  isPaused,
+  leftNow,
+  loginChanged,
+  newTaskModel,
+  nextAccounts,
+  type ProjectAccess,
+  type Settings,
+} from '@vecdo/protocol'
+import { fullAccessGuard, type Guard, hasMinimumGuard } from './guard.ts'
+import type { Store } from './store.ts'
+
+// Which logins Vecdo Bot and its tasks may work on, as the owner decided on 2026-12-19 (R5): only those that the user
+// ticked in Settings › Vecdo Bot, never below what the user keeps of each for themselves, never one that the user
+// paused, and never an API key. Everything here reads the database and the settings, which no agent can change, so the
+// runner, the rules of pausing and Vecdo Bot itself all ask the same.
+
+/** The family that Vecdo Bot itself works with, as the owner decided: a Claude login with Opus. */
+export const BOT_FAMILY: Family = 'claude'
+
+export const botSettings = (settings: Settings): BotSettings => settings.vecdoBot ?? BOT_DEFAULTS
+
+/**
+ * Why nothing new of Vecdo Bot starts on an account now, in a line for the user and the bot. `null`: it may. `keep`:
+ * the percent that stay for the user; 0 when the user writes to the bot themselves, because that is what they keep it
+ * for. What nobody knows counts as used up then: the brake holds only with what the CLI has said.
+ */
+export function closedFor(
+  account: Account,
+  model: string | null,
+  { logins, keep }: Pick<BotSettings, 'logins' | 'keep'>,
+  now = Date.now(),
+): string | null {
+  if (account.removedAt !== null) return 'was removed'
+  if (account.kind === 'key') return 'is an API key, which Vecdo Bot never uses'
+  if (!logins.includes(account.id)) return 'is not ticked in Settings › Vecdo Bot'
+  if (!account.info?.signedIn) return 'is not signed in'
+  if (loginChanged(account)) return 'is signed in as someone else now'
+  if (isPaused(account, now)) return 'is paused'
+  const { left } = leftNow(account, model, now)
+  if (left === null) return keep > 0 ? 'has not said yet how much is left' : null
+  if (left <= 0) return 'has nothing left now'
+  if (left < keep) return `has ${Math.floor(left)}% left, and ${keep}% are kept for the owner`
+  return null
+}
+
+/** The accounts that Vecdo Bot and its tasks may start on now, the one with the most left first. */
+export function openLogins(store: Store, model: (account: Account) => string | null, now = Date.now()): Account[] {
+  const rules = botSettings(store.getSettings())
+  return store
+    .listAccounts()
+    .filter((account) => closedFor(account, model(account), rules, now) === null)
+    .map((account) => ({ account, left: leftNow(account, model(account), now).left ?? 0 }))
+    .toSorted((a, b) => b.left - a.left)
+    .map(({ account }) => account)
+}
+
+/**
+ * The Opus of a Claude login, as its CLI lists it: the newest of them, which is the first that is not an older one. The
+ * owner chose Opus, so a login without one is not used with another model.
+ */
+export function opusOf({ info }: Account): string | null {
+  const models = (info?.models ?? []).filter(({ id, name }) => /\bopus\b/i.test(`${id} ${name}`))
+  return (models.find(({ older }) => !older) ?? models[0])?.id ?? null
+}
+
+/** The login and model that Vecdo Bot works on now: of the ticked logins of Claude, the one with the most left. */
+export function botWorker(
+  store: Store,
+  { byUser = false, except = new Set<string>(), now = Date.now() } = {},
+): { account: Account; model: string } | { problem: string } {
+  const settings = botSettings(store.getSettings())
+  const rules = { ...settings, keep: byUser ? 0 : settings.keep }
+  const ticked = store.listAccounts().filter((a) => a.family === BOT_FAMILY && settings.logins.includes(a.id))
+  if (ticked.length === 0) return { problem: 'No Claude login is ticked in Settings › Vecdo Bot.' }
+  const looked = ticked.map((account) => {
+    const model = opusOf(account)
+    const closed = closedFor(account, model, rules, now) ?? (model ? null : 'has no Opus')
+    return { account, model, closed, left: leftNow(account, model, now).left ?? 0 }
+  })
+  const [best] = looked
+    .filter(({ closed, account }) => closed === null && !except.has(account.id))
+    .toSorted((a, b) => b.left - a.left)
+  if (best?.model) return { account: best.account, model: best.model }
+  const why = looked.map(({ account, closed }) => `${account.label} ${closed ?? 'was tried already'}`)
+  return { problem: `It has no login to work on now: ${why.join('; ')}.` }
+}
+
+/** The model and effort with which a task of Vecdo Bot starts on an account, as the user set it for split-off tasks. */
+export function taskModelOf(store: Store, account: Account): string | null {
+  const { splitDefaults, defaults } = store.getSettings()
+  const preset = splitDefaults[account.family]
+  if (preset && account.info?.models.some(({ id }) => id === preset.model)) return preset.model
+  return newTaskModel(account, defaults)?.model ?? null
+}
+
+/**
+ * The accounts that go on in the place of `from` in a chat, by the one rule of Vecdo (`nextAccounts`). For Vecdo Bot
+ * and the tasks that it leads, only those that the user ticked for it and that have more than the user keeps, and then
+ * also while going on with another account is off for everything else, because ticking them is what allows it (R5).
+ */
+export function goesOnWith(
+  store: Store,
+  chatId: string,
+  from: Account,
+  model: string,
+  tried: Set<string> = new Set([from.id]),
+): Account[] {
+  const settings = store.getSettings()
+  if (!ofBot(store, chatId)) return settings.autoSwitch ? nextAccounts(store.listAccounts(), from, model, tried) : []
+  const rules = botSettings(settings)
+  return nextAccounts(store.listAccounts(), from, model, tried).filter(
+    (account) => closedFor(account, model, rules) === null,
+  )
+}
+
+/**
+ * Why Vecdo does not go on by itself with an account in a chat of Vecdo Bot, like when its limit resets: it has less
+ * than the user keeps for themselves. `null` for every other chat. A task that the user handed over stays on the login
+ * that they chose for it, also when they did not tick it for new ones.
+ */
+export function keptFrom(store: Store, chatId: string, account: Account, model: string): string | null {
+  if (!ofBot(store, chatId)) return null
+  const { keep } = botSettings(store.getSettings())
+  const { left } = leftNow(account, model)
+  return left === null || left >= keep
+    ? null
+    : `${account.label} has ${Math.floor(left)}% left, and ${keep}% are kept for you in Settings › Vecdo Bot.`
+}
+
+/** The chats of Vecdo Bot's tasks whose agent has a turn now, also while it waits for the user. */
+export function workingForBot(store: Store): string[] {
+  const led = store.ledChats()
+  if (led.size === 0) return []
+  return store.listChats().flatMap(({ id, lastTurn }) => (led.has(id) && lastTurn?.status === 'running' ? [id] : []))
+}
+
+/**
+ * Whether as many agents of Vecdo Bot work now as the user allows, so that a task that it leads goes on by itself
+ * only later, like one whose limit has reset or whose follow-up is due. Never for a chat that it does not lead.
+ */
+export const isFull = (store: Store, chatId: string): boolean =>
+  store.ledByBot(chatId) && workingForBot(store).length >= botSettings(store.getSettings()).agents
+
+/**
+ * How the agent and the checks of a chat run in its project. With Full access without a guard, as the user chose, but a
+ * task that Vecdo Bot leads (`led`) in the minimum guard, and where this computer cannot make that one in the data
+ * guard, like without Full access: nothing that the bot began runs without a guard.
+ */
+export function accessOf(store: Store, projectId: string, chatId: string): { unguarded: boolean; led: boolean } {
+  const led = store.ledByBot(chatId)
+  return { unguarded: store.getProject(projectId).access === 'full' && (!led || hasMinimumGuard()), led }
+}
+
+/** The same as the agent of a chat is told (instructions.ts): `full` only where it does not run in the data guard. */
+export function toldAccess(
+  store: Store,
+  projectId: string,
+  chatId: string | null,
+): { access: ProjectAccess; led: boolean } {
+  if (chatId === null) return { access: store.getProject(projectId).access, led: false }
+  const { unguarded, led } = accessOf(store, projectId, chatId)
+  return { access: unguarded ? 'full' : 'guarded', led }
+}
+
+/** The guard that Full access leaves the checks of a chat, `null` where they run in the data guard, see `accessOf`. */
+export function fullGuardOf(store: Store, projectId: string, chatId: string): Guard | null {
+  const { unguarded, led } = accessOf(store, projectId, chatId)
+  return unguarded ? fullAccessGuard(led) : null
+}
+
+/** Whether a chat may go on with another account by itself at all. */
+export const maySwitch = (store: Store, chatId: string): boolean =>
+  store.getSettings().autoSwitch || ofBot(store, chatId)
+
+/** The chat of Vecdo Bot, or one of a task that it leads. */
+export const ofBot = (store: Store, chatId: string): boolean =>
+  store.getBot().chatId === chatId || store.ledByBot(chatId)

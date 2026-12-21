@@ -3,8 +3,9 @@
 /**
  * A tool of the panel. New tab is the list of tools that the plus opens. Tasks is there only in a main chat: its tasks
  * with how each one is now, and its plans and designs. Browser shows a page of the web or of the app of the task.
+ * Network, only on Windows, the hosts that the programs of the task reached through Vecdo.
  */
-export type Tool = 'changes' | 'files' | 'terminal' | 'browser' | 'tasks' | 'new'
+export type Tool = 'changes' | 'files' | 'terminal' | 'browser' | 'tasks' | 'network' | 'new'
 
 /** The tool panel: whether it is open, its tabs, and the one shown. The same tools for every task. */
 export interface PanelState {
@@ -68,6 +69,17 @@ export function watchedBrowserOf(
 export const withBrowsed = (tools: Tool[], browsed: boolean): Tool[] =>
   browsed && !tools.includes('browser') ? [...tools, 'browser'] : tools
 
+/** What the dot of the browser says, on its tab and on the panel button of the title bar. */
+export const BROWSED = 'The agent used the browser'
+
+/**
+ * What the dot on the panel button of the title bar says, `undefined` for no dot, as the owner chose on 2026-12-11
+ * (5a): an agent used the browser of the task and the panel is closed, where the dot of the tab Browser cannot be seen.
+ * The panel still opens as the user left it; there the tab Browser has the dot, and looking at the browser takes both.
+ */
+export const panelDotOf = (panel: PanelState, browsed: boolean): string | undefined =>
+  browsed && !panel.open ? BROWSED : undefined
+
 /** Where the keys are when Esc is pressed while the panel is over the whole window. */
 export interface EscapeAt {
   /** The terminal has the keys, whose programs use Esc, like vim. */
@@ -127,7 +139,7 @@ export function keepPanelWidth(width: number | null): void {
 }
 
 /** The tools of New tab, each with its shortcut. */
-export type Listed = Exclude<Tool, 'new' | 'tasks'>
+export type Listed = Exclude<Tool, 'new' | 'tasks' | 'network'>
 
 const KEYS: Record<Listed, { key: string; shift: boolean }> = {
   changes: { key: 'd', shift: true },

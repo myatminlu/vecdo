@@ -10,6 +10,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../../engine/src/adapter.ts'
 import { ClaudeAdapter } from '../../engine/src/adapters/claude.ts'
 import { echoAdapter } from '../../engine/src/adapters/echo.ts'
+import { terminalSigner } from '../../engine/src/device-key.ts'
 import { startEngine } from '../../engine/src/engine.ts'
 import { notOnWindowsYet } from '../../engine/test/helpers.ts'
 import { openApp } from '../src/ui/app.ts'
@@ -39,7 +40,12 @@ function fakeClaude(): ClaudeAdapter {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-claude-')))
   onTestFinished(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }))
   const command = [process.execPath, fileURLToPath(new URL('../../engine/test/fakes/claude.mjs', import.meta.url))]
-  const folders = { historyDir: join(folder, 'history'), linkDir: join(folder, 'links'), checkDir: join(folder, 'cli') }
+  const folders = {
+    historyDir: join(folder, 'history'),
+    linkDir: join(folder, 'links'),
+    checkDir: join(folder, 'cli'),
+    tmpDir: join(folder, 'claude-tmp'),
+  }
   return new ClaudeAdapter({ guard: (words) => words, ...folders, command })
 }
 
@@ -77,7 +83,9 @@ async function setup({
     rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
   })
   const connect = async () => {
-    const client = await EngineClient.connect(engines.at(-1) ?? { url: '', token: '' })
+    // As `vecdo` connects: with the key of the terminal, which stands in for the app where there is none.
+    const device = terminalSigner(join(folder, 'data'))
+    const client = await EngineClient.connect({ ...(engines.at(-1) ?? { url: '', token: '' }), device })
     onTestFinished(() => client.close())
     return client
   }
@@ -542,6 +550,32 @@ test('/exit is one command that "quit" finds too, and the task keeps running', a
   const { terminal, sees } = await open()
   terminal.type('/resume long-q')
   await sees(/→ long-quit-one-two-three +running/)
+})
+
+test('/pause holds the open task at a safe point and /unpause goes on with it', async () => {
+  const { open, connect } = await setup({ delayMs: 20 })
+  const { sees, send } = await open()
+  await sees('Echo Parrot · Echo')
+  await send('work 40')
+  await sees('esc to stop')
+  await send('/pause')
+  await sees(/Paused: work-40\.\s+Go on with everything: \/unpause/)
+  await sees(/Paused by you after .*To go on: \/unpause/)
+  const client = await connect()
+  expect((await client.request('chat.list', {})).map((chat) => chat.status)).toEqual(['paused'])
+  // Only the one task was paused, so nothing else is held.
+  expect((await client.request('pause.get', {})).all).toBeNull()
+  await send('/unpause')
+  await sees(/Going on: work-40\./)
+  await sees('Done in')
+  expect((await client.request('chat.list', {})).map((chat) => chat.lastTurn?.status)).toEqual(['finished'])
+  // Paused with "/pause all", the screen says so when it opens again.
+  await send('work 40')
+  await sees('esc to stop')
+  await send('/pause all')
+  await sees(/Paused: work-40\. Follow-ups and automations are held too\./)
+  expect((await client.request('pause.get', {})).all).not.toBeNull()
+  await (await open()).sees('1 paused · /unpause')
 })
 
 test('the effort is chosen with a list or a word, shown, and sent with the message', async () => {

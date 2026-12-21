@@ -4,8 +4,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
-import type { ChatEvent, EngineInfo, Family } from '@vecdo/protocol'
+import type { ChatEvent, DeviceSigner, EngineInfo, Family } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import { appSigner, makeKey } from '../src/device-key.ts'
 import { realPath } from '../src/platform.ts'
 import type { Secrets } from '../src/secrets.ts'
 
@@ -56,8 +57,29 @@ export function memorySecrets(): Secrets & { kept: Map<string, string> } {
   }
 }
 
-export async function connect(engine: Pick<EngineInfo, 'url' | 'token'>): Promise<EngineClient> {
-  const client = await EngineClient.connect(engine)
+/** The app of the user of each engine of a test, by its folder: the first app, whose word counts. */
+const apps = new Map<string, DeviceSigner>()
+
+/** A device like the app of the user, with a key of its own, which the key of the terminal of this engine brings in. */
+export function appOf(dataDir: string, name = 'Test app'): DeviceSigner {
+  return appSigner(dataDir, { id: randomUUID(), name, tied: false, privateKey: makeKey().privateKey })
+}
+
+/**
+ * Connects like the app of the user does, with its device, so that what it grants counts. `device`: another device, or
+ * `null` for a connection with the key of the engine alone, which only reads.
+ */
+export async function connect(
+  engine: Pick<EngineInfo, 'url' | 'token'> & { dataDir?: string },
+  device?: DeviceSigner | null,
+): Promise<EngineClient> {
+  const { url, token, dataDir } = engine
+  let signer = device ?? null
+  if (device === undefined && dataDir) {
+    signer = apps.get(dataDir) ?? appOf(dataDir)
+    apps.set(dataDir, signer)
+  }
+  const client = await EngineClient.connect({ url, token, device: signer })
   onTestFinished(() => client.close())
   return client
 }
@@ -85,7 +107,8 @@ export async function collect(client: EngineClient, chatId: string, afterSeq = 0
   return events
 }
 
-export const isEnd = (e: ChatEvent) => ['turn.finished', 'turn.failed', 'turn.stopped'].includes(e.event.type)
+export const isEnd = (e: ChatEvent) =>
+  ['turn.finished', 'turn.failed', 'turn.stopped', 'turn.paused'].includes(e.event.type)
 
 export const ended = (events: ChatEvent[], turns = 1, timeout = 20_000) =>
   vi.waitFor(() => expect(events.filter(isEnd)).toHaveLength(turns), { timeout })

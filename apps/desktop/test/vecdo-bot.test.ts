@@ -1,0 +1,348 @@
+import type { Account, BotTask, Chat, ChatEvent, Decision, Project, VecdoBot, Workspace } from '@vecdo/protocol'
+import { expect, test } from 'vitest'
+import {
+  actionName,
+  awayLines,
+  boardRows,
+  botLogins,
+  botQuestions,
+  botRoute,
+  daySummary,
+  fromWholeTurn,
+  headWords,
+  lasted,
+  ledByBot,
+  loginDetail,
+  loginWord,
+  lookedAfter,
+  lookOf,
+  noteName,
+  problemHere,
+  pullWord,
+  sideOf,
+  stoppedWords,
+  typedNumber,
+  wakeChoiceOf,
+  withoutBot,
+  worksOnWords,
+} from '../src/renderer/bot/plan.ts'
+import { NO_PAUSE, pauseView } from '../src/renderer/shell/pause-plan.ts'
+import { applyChange, type EngineData, NO_DATA } from '../src/renderer/state/engine-state.ts'
+import { listsOf } from '../src/renderer/state/same.ts'
+
+// What the app shows of Vecdo Bot. The app decides nothing: what it leads, what it may and what it is told are the
+// engine's. These tests hold what the window makes of that: that its chat is no task, whose question it is, and what is
+// said while it is stopped.
+
+/** 2:02 pm of a day, here. */
+const AT = new Date(2026, 11, 19, 14, 2).getTime()
+
+const project = (name: string, computer = false): Project => ({
+  ...{ id: crypto.randomUUID(), name, path: `/Users/me/${name}`, git: !computer, branch: 'main', usedAt: 0 },
+  ...{ createdAt: 0, repositories: [], hiddenAt: null, access: 'guarded', computer },
+})
+
+function task(of: Project, title: string, leadChatId: string | null = null, status: Chat['status'] = 'finished') {
+  const workspace: Workspace = {
+    ...{ id: crypto.randomUUID(), projectId: of.id, name: title, branch: `vecdo/${title}`, path: `/tmp/${title}` },
+    ...{ base: null, copy: false, repositories: [], leadChatId, automationId: null, createdAt: 0, archivedAt: null },
+  }
+  const chat: Chat = {
+    ...{ id: crypto.randomUUID(), workspaceId: workspace.id, title, createdAt: 0, lastTurn: null, lastSeq: 5 },
+    ...{ readSeq: 5, status, waitingFor: null, updatedAt: 0, context: null, continues: null },
+  }
+  return { workspace, chat }
+}
+
+const board: VecdoBot['board'] = {
+  ...{ at: 0, tasks: 0, projects: 0, working: [], paused: [], waiting: [], finished: [], failed: [], pulls: [] },
+  ...{ logins: [], goals: [] },
+  brakes: { agents: { used: 0, of: 6 }, tasks: { used: 0, of: 40 }, wakes: { used: 31, of: 200 } },
+}
+
+/** This computer with the chat of the bot, and a project with a task that it started, one that this split off, and one of the user. */
+function world(bot: Partial<VecdoBot> = {}) {
+  const [computer, shop] = [project('This computer', true), project('ဆိုင်')]
+  const own = task(computer, 'Vecdo Bot')
+  const started = task(shop, 'Checkout', own.chat.id, 'running')
+  const split = task(shop, 'Checkout · tests', started.chat.id)
+  const mine = task(shop, 'ကိုယ်ပိုင်')
+  const all = [own, started, split, mine]
+  const main: VecdoBot = {
+    ...{ on: true, projectId: computer.id, workspaceId: own.workspace.id, chatId: own.chat.id, stopped: null },
+    ...{ worksOn: null, problem: null, board },
+    ...bot,
+  }
+  const data: EngineData = {
+    ...NO_DATA,
+    ...{ projects: [computer, shop], workspaces: all.map(({ workspace }) => workspace) },
+    ...{ chats: all.map(({ chat }) => chat), bot: main, loaded: true },
+  }
+  return { computer, shop, own, started, split, mine, data, main }
+}
+
+const question = (chat: Chat, createdAt: number, more: Partial<Decision> = {}): Decision => ({
+  ...{ id: crypto.randomUUID(), chatId: chat.id, turnId: 't', accountId: 'a', category: 'question', title: 'Which?' },
+  ...{ detail: null, about: null, options: [], multiple: false, status: 'waiting', answer: null, createdAt },
+  ...{ answeredAt: null, byVecdo: false, byDecider: false, deciding: false, trash: null, also: [], consequence: null },
+  ...more,
+})
+
+const account = (label: string, more: Partial<Account> = {}): Account => ({
+  ...{ id: crypto.randomUUID(), family: 'claude', label, home: null, kind: 'login', budget: null, spent: 0 },
+  ...{ keyHint: null, createdAt: 0, checkedAt: 0, removedAt: null },
+  info: { signedIn: true, models: [], limits: [] } as unknown as Account['info'],
+  ...more,
+})
+
+test('its chat is no task: the lists of the app leave it out, and a way to it opens its own page', () => {
+  const { own, started, data, main } = world()
+  const without = withoutBot(data)
+  expect(without.workspaces.map(({ name }) => name)).toEqual(['Checkout', 'Checkout · tests', 'ကိုယ်ပိုင်'])
+  expect(without.chats.some(({ id }) => id === own.chat.id)).toBe(false)
+  // Nothing to leave out: the same object, so that nothing is drawn again for it.
+  expect(withoutBot(without)).toBe(without)
+  expect(withoutBot({ ...data, bot: null }).chats).toHaveLength(4)
+
+  expect(botRoute({ kind: 'task', workspaceId: own.workspace.id }, main)).toEqual({ kind: 'bot' })
+  const other = { kind: 'task', workspaceId: started.workspace.id } as const
+  expect(botRoute(other, main)).toBe(other)
+  expect(botRoute(other, null)).toBe(other)
+})
+
+test('it leads what it started and what that split off, not the tasks of the user, and nothing while it is off', () => {
+  const { started, split, mine, data, main } = world()
+  const led = ledByBot(main, data.workspaces, data.chats)
+  expect([...led].toSorted()).toEqual([started.workspace.id, split.workspace.id].toSorted())
+  expect(led.has(mine.workspace.id)).toBe(false)
+  expect(ledByBot({ ...main, on: false }, data.workspaces, data.chats).size).toBe(0)
+  expect(ledByBot(null, data.workspaces, data.chats).size).toBe(0)
+
+  // Two tasks that name each other as their main chat, as a broken store could say it, do not hang the window.
+  const [a, b] = [task(data.projects[1] as Project, 'A'), task(data.projects[1] as Project, 'B')]
+  a.workspace.leadChatId = b.chat.id
+  b.workspace.leadChatId = a.chat.id
+  expect(ledByBot(main, [a.workspace, b.workspace], [a.chat, b.chat]).size).toBe(0)
+})
+
+test('that it or a task of it is done is no news, unless the user asked it themselves or leads the task', () => {
+  const { data, main, own, started, split, mine } = world()
+  const of = (byUser: boolean | undefined, bot: VecdoBot = main) =>
+    lookedAfter({
+      ...data,
+      bot,
+      chats: data.chats.map((chat) => (chat.id === own.chat.id ? { ...chat, byUser } : chat)),
+    })
+  // Vecdo woke it.
+  expect(of(false)).toEqual(new Set([own, started, split].map(({ chat }) => chat.id)))
+  // The user wrote to it, and went away: they hear of the end of that, and not of the tasks that it started for it.
+  expect(of(true)).toEqual(new Set([started, split].map(({ chat }) => chat.id)))
+  expect(of(true).has(mine.chat.id)).toBe(false)
+  // Off: its tasks are the user's own.
+  expect(of(true, { ...main, on: false })).toEqual(new Set())
+})
+
+test('on its own settings page the problem says what to tick there, not on which page', () => {
+  const { main } = world()
+  const problem = 'No Claude login is ticked in Settings › Vecdo Bot.'
+  const login = (id: string, more: Partial<Account> = {}) =>
+    ({ id, label: id, family: 'claude', kind: 'login', ...more }) as Account
+  const all = [login('work'), login('codex', { family: 'codex' }), login('key', { kind: 'key' })]
+  const at = { ...main, problem }
+  expect(problemHere(at, all, [])).toBe(
+    'It works itself only on a login of Claude, and none is ticked. Tick one below.',
+  )
+  expect(problemHere(at, all, ['codex'])).toContain('Tick one below.')
+  expect(problemHere(at, all.slice(1), [])).toContain('Add one in Settings › Accounts, then tick it below.')
+  // Just ticked, and the bot has not said yet that it can work: still nothing that sends the user to this page.
+  expect(problemHere(at, all, ['work'])).toBe('No Claude login is ticked.')
+  const full = 'It has no login to work on now: work is paused.'
+  expect(problemHere({ ...main, problem: full }, all, ['work'])).toBe(full)
+  expect(problemHere({ ...at, on: false }, all, [])).toBeNull()
+  expect(problemHere(main, all, ['work'])).toBeNull()
+})
+
+test('the questions of its tasks come together, the first asked first, without those of the own tasks of the user', () => {
+  const { started, split, mine, data, main } = world()
+  const [late, early, own] = [question(started.chat, 30), question(split.chat, 10), question(mine.chat, 1)]
+  const led = ledByBot(main, data.workspaces, data.chats)
+  expect(botQuestions(led, [late, own, early], data.chats)).toEqual([early, late])
+})
+
+test('its row says first what the user has to do, then why it cannot work, then that it works', () => {
+  const { main } = world()
+  const stopped = { at: AT, by: 'user', tasks: 2, kept: 0, events: 0 } as const
+  expect(lookOf({ ...main, on: false, problem: 'x' }, 3, true)).toBe('off')
+  expect(lookOf({ ...main, stopped }, 3, true)).toBe('stopped')
+  expect(lookOf({ ...main, problem: 'x' }, 1, true)).toBe('asking')
+  expect(lookOf({ ...main, problem: 'x' }, 0, true)).toBe('problem')
+  expect(lookOf(main, 0, true)).toBe('working')
+  expect(lookOf(main, 0, false)).toBe('quiet')
+})
+
+test('the row counts the questions and agents of its tasks, and tells of what it wrote once the user looks away', () => {
+  const { own, started, mine, data, computer, shop } = world()
+  expect(sideOf({ ...data, bot: null }, false)).toBeNull()
+  expect(sideOf(data, false)).toMatchObject({ look: 'working', asks: 0, words: '1 agent of its tasks works' })
+
+  const asked = { ...data, waiting: [question(started.chat, 1), question(mine.chat, 2)] }
+  expect(sideOf(asked, false)).toMatchObject({
+    look: 'asking',
+    asks: 1,
+    words: '1 question of its tasks waits for you',
+  })
+
+  const chats = data.chats.map((chat) => (chat.id === own.chat.id ? { ...chat, lastSeq: 9 } : chat))
+  expect(sideOf({ ...data, chats }, false)?.unread).toBe(true)
+  expect(sideOf({ ...data, chats }, true)?.unread).toBe(false)
+  // While it still writes, there is nothing to read yet.
+  const works = chats.map((chat) => (chat.id === own.chat.id ? { ...chat, status: 'running' as const } : chat))
+  expect(sideOf({ ...data, chats: works }, false)).toMatchObject({
+    unread: false,
+    words: 'It works · 1 agent of its tasks works',
+  })
+
+  // This computer is hidden while only the bot has its chat there, and shows as soon as the user has one.
+  expect(sideOf(data, false)?.hides).toBe(computer.id)
+  const chatOfUser = task(computer, 'Free the disk')
+  expect(sideOf({ ...data, workspaces: [...data.workspaces, chatOfUser.workspace] }, false)?.hides).toBeNull()
+  // Never turned on: nothing of it is there to hide.
+  const never = { on: false, projectId: null, workspaceId: null, chatId: null }
+  expect(sideOf(world(never).data, false)).toMatchObject({ look: 'off', hides: null, led: [] })
+  expect(shop.computer).toBe(false)
+})
+
+test('the sidebar is not drawn again for a step of the bot that changes nothing in its row', () => {
+  const { data } = world()
+  const tasks = data.workspaces.flatMap((workspace) => {
+    const chat = data.chats.find(({ workspaceId }) => workspaceId === workspace.id)
+    return chat ? [{ workspace, chat }] : []
+  })
+  const first = listsOf(undefined, data, tasks, sideOf(data, false))
+  const moved = applyChange(data, { kind: 'bot', bot: { ...(data.bot as VecdoBot), board: { ...board, at: 7 } } })
+  expect(moved.bot?.board.at).toBe(7)
+  expect(listsOf(first, moved, tasks, sideOf(moved, false)).sidebar).toBe(first.sidebar)
+  const off = applyChange(data, { kind: 'bot', bot: { ...(data.bot as VecdoBot), on: false } })
+  expect(listsOf(first, off, tasks, sideOf(off, false)).sidebar.bot?.look).toBe('off')
+})
+
+test('while it is stopped, the banner says by whom, when, and what is held', () => {
+  const by = (more: object) =>
+    stoppedWords({ at: AT, by: 'user', tasks: 5, kept: 2, events: 3, ...more } as NonNullable<VecdoBot['stopped']>)
+  expect(by({})).toEqual({
+    strong: 'Vecdo Bot stopped by you · 2:02 pm',
+    rest: '5 tasks paused at a safe point · 2 questions kept · 3 events kept for it',
+    action: 'Resume the bot and its tasks',
+  })
+  expect(by({ tasks: 0, kept: 0, events: 0 })).toMatchObject({
+    rest: 'No task of it worked · what happens is still kept for it',
+    action: 'Resume the bot',
+  })
+  // Vecdo's own stop, when something went in circles, holds no task.
+  expect(by({ by: 'vecdo', tasks: 0, events: 12 })).toMatchObject({
+    strong: 'Vecdo Bot is not woken any more · 2:02 pm',
+    action: 'Wake it again',
+  })
+  expect(by({ by: 'vecdo', events: 12 }).rest).toContain('Its tasks work on · 12 events kept for it')
+})
+
+test('what the stop of the bot holds is not told or resumed with "Resume all"', () => {
+  const { started, mine, data, main } = world()
+  const paused = [started, mine].map(({ workspace, chat }) => ({
+    workspace,
+    chat: { ...chat, status: 'paused' as const },
+  }))
+  const led = ledByBot(main, data.workspaces, data.chats)
+  expect(pauseView(paused, NO_PAUSE, led).paused.map(({ chat }) => chat.id)).toEqual([mine.chat.id])
+  expect(pauseView(paused, NO_PAUSE).paused).toHaveLength(2)
+})
+
+test('the board has a row for what is paused only while something is, or while the user stopped the bot', () => {
+  const names = (bot: VecdoBot) => boardRows(bot).map(({ name }) => name)
+  const { main } = world()
+  expect(names(main)).toEqual(['Working', 'Waiting for you', 'Finished today', 'Failed'])
+  const one = { name: 'x' } as BotTask
+  expect(names({ ...main, board: { ...board, paused: [one] } })).toContain('Paused')
+  const stopped = { at: AT, tasks: 0, kept: 0, events: 0 }
+  expect(names({ ...main, stopped: { ...stopped, by: 'user' } })).toContain('Paused')
+  expect(names({ ...main, stopped: { ...stopped, by: 'vecdo' } })).not.toContain('Paused')
+  expect(
+    (['green', 'red', 'running', 'none', 'merged', 'closed'] as const).map((state) => pullWord({ state }).text),
+  ).toEqual(['green', 'red', 'checks run', 'no checks', 'merged', 'closed'])
+})
+
+test('a login says what is left, and that what is left is kept for the user, in words to the user', () => {
+  expect(loginWord({ left: 63.4, closed: null }, 20)).toEqual({ text: '63% left', closed: false, why: null })
+  expect(loginWord({ left: 12, closed: 'the owner keeps it' }, 20)).toEqual({
+    text: '12% left',
+    closed: true,
+    why: 'What is left is kept for you, so nothing new starts on it',
+  })
+  expect(loginWord({ left: null, closed: 'Paused' }, 20)).toEqual({
+    text: 'not known yet',
+    closed: true,
+    why: 'Paused',
+  })
+})
+
+test('only logins can be ticked for it, never an API key, and one that is signed out stays to be taken off', () => {
+  const key = account('Key', { kind: 'key' })
+  const [codex, saya, other] = [account('Codex', { family: 'codex' }), account('Saya'), account('Out', { info: null })]
+  expect(botLogins([key, codex, saya, other], []).map(({ label }) => label)).toEqual(['Saya', 'Codex'])
+  expect(botLogins([key, codex, saya, other], [other.id, key.id]).map(({ label }) => label)).toEqual([
+    'Saya',
+    'Out',
+    'Codex',
+  ])
+  const { main } = world()
+  expect(loginDetail(other, main, 20)).toBe('signed out')
+  expect(loginDetail(saya, main, 20)).toBe('not known yet')
+  expect(worksOnWords(main, [saya])).toBe('Claude, most left · Opus')
+  const on = { ...main, worksOn: { accountId: saya.id, model: 'opus' } }
+  expect(worksOnWords(on, [saya])).toMatch(/^Saya now · /)
+  expect(headWords(on, [saya])).toMatch(/^Saya · .+ · 31 wake-ups today$/)
+  expect(headWords({ ...on, on: false }, [saya])).toBe('Off')
+})
+
+test('the card after a sleep says how long nothing ran, what reset and what happened meanwhile', () => {
+  const day = (hour: number, minute: number) => new Date(2026, 11, 19, hour, minute).getTime()
+  expect([lasted(20_000), lasted(40 * 60_000), lasted(60 * 60_000), lasted(388 * 60_000)]).toEqual([
+    '1 min',
+    '40 min',
+    '1 h',
+    '6 h 28 min',
+  ])
+  const away = { from: day(1, 12), to: day(7, 40), why: 'slept' as const, limits: ['Saya'], wentOn: 2 }
+  const card = awayLines({ tasks: [], away })
+  expect(card.title).toBe('While the computer slept · 1:12 am – 7:40 am')
+  expect(card.lines).toEqual(['Nothing ran for 6 h 28 min. 2 tasks went on since.', '1 limit reset in that time: Saya'])
+})
+
+test('a chat that is not read from its beginning begins with a whole turn', () => {
+  const event = (seq: number, type: string) => ({ seq, event: { type } }) as unknown as ChatEvent
+  const all = [event(1, 'user.message'), event(2, 'turn.started')]
+  expect(fromWholeTurn(all)).toBe(all)
+  const later = [event(40, 'assistant.text'), event(41, 'turn.ended'), event(42, 'turn.started'), event(43, 'x')]
+  expect(fromWholeTurn(later).map(({ seq }) => seq)).toEqual([42, 43])
+  expect(fromWholeTurn([event(40, 'assistant.text')])).toEqual([])
+  expect(fromWholeTurn([])).toEqual([])
+})
+
+test('its log has a name for every kind, also for one of a newer engine, and its settings take whole numbers', () => {
+  expect([actionName('start'), actionName('answer')]).toEqual(['Started', 'Did'])
+  const kinds = ['wake', 'wake', 'start', 'suggest', 'tell'].map((kind) => ({ kind }))
+  expect(daySummary(kinds)).toBe('2 wake-ups · 1 task started · 1 answer suggested')
+  expect([noteName('memory'), noteName('todo'), noteName('plans/shop.md')]).toEqual([
+    'Memory',
+    'Todo list',
+    'Plan: shop',
+  ])
+  expect([wakeChoiceOf(200, 200), wakeChoiceOf(null, 200), wakeChoiceOf(50, 200)]).toEqual(['usual', 'none', 'own'])
+  expect([typedNumber(' 12 ', 1, 20), typedNumber('99', 1, 20), typedNumber('0', 1, 20)]).toEqual([12, 20, 1])
+  expect([
+    typedNumber('', 1, 20),
+    typedNumber('-3', 1, 20),
+    typedNumber('1.5', 1, 20),
+    typedNumber('ten', 1, 20),
+  ]).toEqual([...[null, null, null, null]])
+})

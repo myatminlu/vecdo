@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { type AccountInfo, type AgentEvent, type ChatEvent, CONTINUE } from '@vecdo/protocol'
@@ -31,6 +32,7 @@ async function setup({ folder = temporaryFolder(), plan = newPlan() } = {}) {
     ...echoAdapter(),
     keyPattern: /^sk-ant-[\w-]+$/,
     async check(): Promise<AccountInfo> {
+      await plan.checking
       const limits = [
         { period: 'session' as const, model: null, usedPercent: plan.used, resetsAt: plan.resetsAt, minutes: 300 },
       ]
@@ -42,6 +44,7 @@ async function setup({ folder = temporaryFolder(), plan = newPlan() } = {}) {
       const stopped = new Promise<void>((resolve) => (stop = resolve))
       const events = async function* (): AsyncGenerator<AgentEvent> {
         yield { type: 'session.started', nativeSessionId: randomUUID() }
+        plan.does()
         if (plan.limited) {
           yield { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' }
           return
@@ -70,12 +73,12 @@ async function setup({ folder = temporaryFolder(), plan = newPlan() } = {}) {
   const client = await connect(engine)
   await client.request('settings.set', { review: false })
   const accountId = await addAccount(client, 'claude', 'Work', temporaryFolder())
-  const { chat } = await newChat(client)
+  const { chat, project } = await newChat(client)
   const events = await collect(client, chat.id)
   const say = (text = 'Build the login') =>
     client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'm1', text })
   const started = () => events.filter(({ event }) => event.type === 'turn.started')
-  return { engine, start, client, plan, held, events, chat, accountId, say, started }
+  return { engine, start, client, plan, held, events, chat, project, accountId, say, started }
 }
 
 /** A reset this long after the message, so that a slow computer has not passed it yet when the engine asks the CLI. */
@@ -93,6 +96,10 @@ function newPlan() {
     told: [] as string[],
     /** A command it asks to run before it hangs, which the user does not answer. */
     asks: null as string | null,
+    /** What it does first in each run. */
+    does: () => {},
+    /** Until this, its CLI does not say what is left. */
+    checking: Promise.resolve(),
   }
 }
 
@@ -114,6 +121,37 @@ test('a limit stops a task: it waits, awake, for the reset of the same login, an
   expect(goOn).toMatchObject({ type: 'turn.started', accountId, model: 'm1', text: CONTINUE, byVecdo: true })
   await vi.waitFor(() => expect(events.map(typeOf).at(-1)).toBe('turn.finished'), { timeout: 10_000 })
   expect(held.size).toBe(0)
+})
+
+test('a task does not wait for an account that the user pauses after its week', async () => {
+  const { client, plan, held, events, say, accountId } = await setup()
+  await client.request('account.pause', { id: accountId, pause: { from: plan.resetsAt ?? 0, until: null } })
+  await say()
+  await vi.waitFor(() => expect(events.at(-1)?.event).toMatchObject({ type: 'notice', needsYou: true }), {
+    timeout: 10_000,
+  })
+  expect(events.at(-1)?.event).toMatchObject({ text: expect.stringContaining('Work is paused when its limit resets') })
+  expect(events.map(typeOf)).not.toContain('turn.waits')
+  expect(held.size).toBe(0)
+})
+
+test('the chat also says why a task waits for the user after a note of what Vecdo put back in git', async () => {
+  const { client, plan, events, say, accountId, project } = await setup()
+  await client.request('account.pause', { id: accountId, pause: { from: plan.resetsAt ?? 0, until: null } })
+  const git = (...args: string[]) => execFileSync('git', ['-C', project.path, ...args], { encoding: 'utf8' }).trim()
+  git('branch', 'other')
+  plan.does = () =>
+    git('update-ref', 'refs/heads/other', git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'Moved'))
+  let checked = () => {}
+  plan.checking = new Promise((resolve) => (checked = resolve))
+  await say()
+  const notes = () => events.flatMap(({ event }) => (event.type === 'notice' ? [event] : []))
+  await vi.waitFor(() => expect(notes().map(({ text }) => text)).toEqual([expect.stringContaining('Put back')]), {
+    timeout: 10_000,
+  })
+  checked()
+  await vi.waitFor(() => expect(notes().at(-1)).toMatchObject({ needsYou: true }), { timeout: 10_000 })
+  expect(notes().at(-1)?.text).toContain('Work is paused when its limit resets')
 })
 
 test('still at the limit when it is due, it waits again; without a time, it asks the CLI again later', async () => {

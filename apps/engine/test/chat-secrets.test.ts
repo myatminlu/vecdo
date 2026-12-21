@@ -37,7 +37,7 @@ async function setup() {
   const engine = await startEngine(
     data,
     { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
-    { secrets: memorySecrets(), guard: (command) => command },
+    { secrets: memorySecrets(), guard: (command) => command, online: async () => true, retryWait: () => 1 },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -107,7 +107,16 @@ test('a value that the task has as a secret is its name wherever the agent write
     '',
   ].join('\n')
   for (const size of [1, 5, 1000]) {
+    let tries = 0
     const { stored } = await say('Sign in to the database', async function* () {
+      // An error that nobody knows is tried again, and the chat says after what each time.
+      if (tries++ > 0) {
+        yield { type: 'turn.failed', reason: 'other', message: `The server did not take ${PASSWORD}` }
+        return
+      }
+      yield { type: 'thinking', text: 'The password is ' }
+      yield { type: 'thinking', text: `${PASSWORD.slice(0, 9)}` }
+      yield { type: 'thinking', text: `${PASSWORD.slice(9)}, so I sign in.` }
       yield* inPieces(answer, size)
       yield { type: 'tool.started', id: 't1', kind: 'command', title: `mysql -uroot -p${PASSWORD} shop -e "select 1"` }
       yield { type: 'tool.finished', id: 't1', ok: true }
@@ -135,7 +144,16 @@ test('a value that the task has as a secret is its name wherever the agent write
     })
     expect(noticesOf(stored)).toEqual([`Remembered: the database takes ${mark}`])
     expect(stored.find((event) => event.type === 'jobs')).toMatchObject({ jobs: [{ title: `watch -p${mark}` }] })
-    expect(stored.at(-1)).toMatchObject({ type: 'turn.failed', message: `The server did not take ${mark}` })
+    const retries = stored.filter((event) => event.type === 'retry')
+    expect(retries.length).toBeGreaterThan(0)
+    for (const { message } of retries) expect(message).toBe(`The server did not take ${mark}`)
+    expect(stored.at(-1)).toMatchObject({
+      type: 'turn.failed',
+      message: expect.stringContaining(`The server did not take ${mark}`),
+    })
+    expect(stored.find((event) => event.type === 'thinking')).toMatchObject({
+      text: `The password is ${mark}, so I sign in.`,
+    })
     // It is the user's secret still, and no other one was made of it.
     expect(stored.filter((event) => event.type === 'secret.saved')).toEqual([])
   }
@@ -204,6 +222,67 @@ test('a question about a command with a secret of the task has its name, and so 
   expect(JSON.stringify(free.stored)).not.toContain(PASSWORD)
   expect(JSON.stringify(await client.request('decision.list', {}))).not.toContain(PASSWORD)
   expect(database()).not.toContain(PASSWORD)
+}, 120_000)
+
+test('a question with a password or a key that the task did not have yet keeps it first, and never has the value', async () => {
+  const { client, chat, project, say, database } = await setup()
+  // Made up, in parts, so that no scanner takes them for real ones.
+  const token = (n: number) => ['ghp', `Fake${n}`.padEnd(36, 'xY7')].join('_')
+  const signIn = ['sk', 'ant', 'oat01', 'Fake'.repeat(12)].join('-')
+  const names = async () => (await client.request('secret.list', { chatId: chat.id })).map(({ name }) => name)
+
+  // Before the chat has the command at all, as a CLI may ask first.
+  let allowed: string[] = []
+  const deploys = (value: string): Script =>
+    async function* ({ permit }) {
+      const command = `netlify deploy --prod --auth ${value}`
+      const permission = await permit(command, undefined, `Puts the shop live with ${value}`)
+      allowed = permission.allowed ? [...allowed, command] : allowed
+      yield { type: 'turn.finished' }
+    }
+  const deploy = await say('Put it live', deploys(token(1)), PERMISSION.always)
+  const [first = ''] = await names()
+  expect(first).not.toBe('')
+  expect(deploy.asked).toMatchObject({ category: 'deploy', about: `Puts the shop live with ${secretMark(first)}` })
+  expect(deploy.asked?.detail).toBe(`netlify deploy --prod --auth ${secretMark(first)}`)
+  expect(deploy.stored.map(({ type }) => type).filter((type) => type !== 'cost')).toEqual(
+    expect.arrayContaining(['secret.saved', 'decision.asked']),
+  )
+  // The command itself runs as the agent gave it, and is always allowed from then on.
+  expect(allowed).toEqual([`netlify deploy --prod --auth ${token(1)}`])
+  expect(await client.request('allowed.list', { projectId: project.id })).toMatchObject([
+    { detail: `netlify deploy --prod --auth ${secretMark(first)}` },
+  ])
+  expect((await say('And again', deploys(token(1)))).stored.some(({ type }) => type === 'decision.asked')).toBe(false)
+
+  // A sign-in is never kept, so the question says only that there was one, and it is asked again the next time.
+  for (let n = 0; n < 2; n++) {
+    const { asked } = await say('With my login', deploys(signIn), PERMISSION.always)
+    expect(asked?.detail).toBe('netlify deploy --prod --auth [hidden sign-in]')
+  }
+  expect(await names()).toHaveLength(1)
+
+  // A question of the agent itself.
+  const asks: Script = async function* ({ ask }) {
+    const options = [
+      { label: `Use ${token(2)}`, description: null },
+      { label: 'No', description: null },
+    ]
+    await ask({ title: 'Which key?', detail: `password: ${PASSWORD}`, options, multiple: false })
+    yield { type: 'turn.finished' }
+  }
+  const { asked } = await say('Go on', asks, 'No')
+  const kept = await names()
+  expect(kept).toHaveLength(3)
+  expect(kept.every((name) => name === first || JSON.stringify(asked).includes(secretMark(name)))).toBe(true)
+
+  // With Full access nobody is asked, and the chat says what ran, before it has the command.
+  await client.request('project.access', { id: project.id, access: 'full' })
+  const free = await say('Once more', deploys(token(3)))
+  expect(noticesOf(free.stored)).toEqual([
+    `Full access, so nobody was asked: netlify deploy --prod --auth ${secretMark((await names()).at(-1) ?? '')}`,
+  ])
+  for (const value of [token(1), token(2), token(3), signIn, PASSWORD]) expect(database()).not.toContain(value)
 }, 120_000)
 
 test('of many keys that an agent writes in one go the first are kept, and the chat says so once', async () => {

@@ -357,6 +357,20 @@
   color: var(--status-running);
 }
 
+/* An answer given with vecdo in a terminal: a quiet chip, also in the card of several answers. */
+.fromTerminal {
+  composes: meta soft from "../type.module.css";
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-control);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.answerWords .fromTerminal {
+  margin-left: 8px;
+}
+
 /* The words of an automation, which Vecdo sent at one of its times: its clock, like the runs in the sidebar. */
 .byAutomation {
   composes: byDecider;
@@ -835,6 +849,43 @@
   padding: 2px 0;
 }
 
+.workingBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* What the agent thinks now: two lines at most, so that the chat does not jump. */
+.thoughtNow {
+  composes: ui soft from "../type.module.css";
+  display: -webkit-box;
+  max-width: 68ch;
+  margin: 0 0 0 5px;
+  padding-left: 12px;
+  border-left: 2px solid var(--line-card);
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  animation: vecdo-fade var(--motion-fast) ease-out;
+}
+
+/* A thought among the steps of an activity */
+.thought {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px 5px 22px;
+}
+
+.thoughtText {
+  composes: meta soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .workingText {
   composes: ui cut from "../type.module.css";
   min-width: 0;
@@ -918,6 +969,16 @@
   margin: 0 2px;
   border-radius: 2px;
   background: var(--text-quiet);
+}
+
+/* The user paused the turn: two bars. */
+.pausedMark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 0 2px;
+  border-left: 2.5px solid var(--status-waiting);
+  border-right: 2.5px solid var(--status-waiting);
 }
 
 /* While the turn waits for what the agent runs in the background. */

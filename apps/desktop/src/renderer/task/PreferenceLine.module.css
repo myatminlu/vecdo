@@ -1,0 +1,29 @@
+/* A quiet line, like a note of Vecdo, with what is remembered and Undo. */
+.line {
+  composes: ui quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.icon {
+  flex: none;
+  display: grid;
+}
+
+.words {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.buttons {
+  flex: none;
+  display: flex;
+  gap: 2px;
+}
+
+/* What Vecdo kept before a command took it away, the one thing of its line that is read first. */
+.what {
+  font-weight: 500;
+  color: var(--text-soft);
+}

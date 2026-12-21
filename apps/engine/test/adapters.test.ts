@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -40,7 +41,7 @@ import { ClaudeAdapter, claudeInfo, claudeParser, KEYCHAIN_CLOSED } from '../src
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { macGuard } from '../src/guard.ts'
+import { macGuard, ownBranch } from '../src/guard.ts'
 import {
   addAccount,
   collect,
@@ -60,7 +61,7 @@ const fake = (name: string) => [process.execPath, fileURLToPath(new URL(`fakes/$
 
 /** The engine's own tools in the hub, before those of the servers of the user. */
 const OWN_TOOLS = [
-  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file ask_user list_artifacts read_artifact message_task add_project save_secret move_to_trash run_outside_guard change_repository switch_branch stop_task',
+  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file ask_user list_artifacts read_artifact message_task follow_up remember_preference cancel_follow_up add_project save_secret move_to_trash run_outside_guard change_repository switch_branch stop_task',
   'browser_open browser_look browser_click browser_type browser_press browser_scroll browser_history browser_screenshot browser_logs browser_run browser_wait',
 ].join(' ')
 
@@ -78,9 +79,7 @@ async function setup({
   folder?: string
   again?: Awaited<ReturnType<typeof newChat>> & { turns: number }
 } = {}) {
-  const guard = vi.fn(
-    (command: string[], _writable: string[], _closed?: string[], _readable?: string[], _logins?: string[]) => command,
-  )
+  const guard = vi.fn((command: string[], _writable: string[], _closed?: string[], _logins?: string[]) => command)
   const userSkills = join(folder, 'skills')
   mkdirSync(join(userSkills, 'review'), { recursive: true })
   writeFileSync(join(userSkills, 'review/SKILL.md'), '---\nname: review\ndescription: Reviews.\n---\n')
@@ -109,6 +108,7 @@ async function setup({
       claude: new ClaudeAdapter({
         ...{ guard, historyDir: join(folder, 'data/history'), linkDir: join(folder, 'data/links') },
         checkDir: join(folder, 'data/cli'),
+        tmpDir: join(folder, 'data/claude-tmp'),
         command: fake('claude'),
       }),
       codex: new CodexAdapter({ guard, command: fake('codex') }),
@@ -181,7 +181,7 @@ test('claude: an agent that checks a page while no app shows the browser hears w
   const one = await account('claude', 'one')
   const calls = JSON.stringify([['browser_open', { url: 'localhost:3000' }]])
   expect((await say(one, `hubtools ${calls}`)).text).toBe(
-    'browser_open: The browser of Vecdo is in its desktop app, which is not open now. Use the tools of chrome-devtools or a script of Playwright or Puppeteer instead, with --no-sandbox for Chrome, and show_file for the screenshots.',
+    'browser_open: The browser of Vecdo is in its desktop app, which is not open now. Use a script of Playwright or Puppeteer instead, with --no-sandbox for Chrome, or the tools of chrome-devtools when you have them, and show_file for the screenshots.',
   )
 })
 
@@ -201,7 +201,7 @@ test.each(['claude', 'antigravity'] as const)('%s: the skills of the user and of
   mkdirSync(join(workspace.path, '.agents/skills/release'), { recursive: true })
   writeFileSync(join(workspace.path, '.agents/skills/release/SKILL.md'), '---\nname: release\n---\n')
   // Vecdo's own come along, as for every agent.
-  const own = 'bug-fixing code-implementation code-quality-check decision-making'
+  const own = 'bug-fixing code-implementation code-quality-check decision-making git-safely local-setup'
   expect((await say(await account(family, 'one'), 'skills')).text).toBe(`${own} release review show-ui-first`)
 })
 
@@ -397,7 +397,14 @@ test('agents do not see variables that would change the account, only the key fo
   // On Windows also its PowerShell tool, since Git Bash does not run in the guard there.
   const windows = process.platform === 'win32' ? ['CLAUDE_CODE_USE_POWERSHELL_TOOL'] : []
   expect(names.sort()).toEqual(
-    ['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CONFIG_DIR', ...windows, 'VECDO_HUB_TOKEN'].sort(),
+    [
+      'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
+      'CLAUDE_CODE_SUBAGENT_MODEL',
+      'CLAUDE_CODE_TMPDIR',
+      'CLAUDE_CONFIG_DIR',
+      ...windows,
+      'VECDO_HUB_TOKEN',
+    ].sort(),
   )
 })
 
@@ -409,7 +416,24 @@ test('the guard opens the workspace, the commits of the project, the notes of th
   const history = join(folder, 'data/history/claude', workspace.path.replace(/[^a-zA-Z0-9]/g, '-'))
   const notes = realpathSync(join(workspace.path, '.context/task'))
   expect(notes).toContain(join(folder, 'data/context'))
-  expect(writable).toEqual([workspace.path, join(project.path, '.git'), notes, history, join(folder, 'claude-two')])
+  // Its temporary files in a folder of the task's own, in the data folder of the engine, not in /tmp/claude-<uid> (#207b).
+  const scratch = join(
+    folder,
+    'data/claude-tmp',
+    createHash('sha256').update(`task\0${workspace.path}`).digest('hex').slice(0, 16),
+  )
+  // Of the history of the project only the task's own branch may change.
+  const git = join(project.path, '.git')
+  expect(writable).toEqual([
+    workspace.path,
+    git,
+    ownBranch(git, workspace.branch),
+    notes,
+    history,
+    join(folder, 'claude-two'),
+    scratch,
+  ])
+  expect(lstatSync(scratch).isDirectory()).toBe(true)
 })
 
 test.each([
@@ -642,7 +666,7 @@ test('claude: a sign-in that the user skips ends at once, also when it comes whi
   const folder = temporaryFolder()
   const claude = new ClaudeAdapter({
     ...{ guard: (command: string[]) => command, historyDir: join(folder, 'history'), linkDir: join(folder, 'links') },
-    ...{ checkDir: join(folder, 'cli'), command: fake('claude') },
+    ...{ checkDir: join(folder, 'cli'), tmpDir: join(folder, 'claude-tmp'), command: fake('claude') },
   })
   const home = join(folder, 'claude-one')
   mkdirSync(home)
@@ -680,6 +704,49 @@ test('claude: no task signs in itself inside the data guard, which keeps the key
   // A CLI that tried anyway, which makes macOS show "Keychain Not Found": the chat says what it was, in plain words.
   await say(id, 'keychain')
   expect(events.map(({ event }) => event)).toContainEqual({ type: 'notice', text: KEYCHAIN_CLOSED })
+})
+
+test('claude: an agent with only the tools of the hub, like Vecdo Bot, has nothing of its own nor of its folder', async () => {
+  const folder = temporaryFolder()
+  const claude = new ClaudeAdapter({
+    ...{ guard: (command: string[]) => command, historyDir: join(folder, 'history'), linkDir: join(folder, 'links') },
+    ...{ checkDir: join(folder, 'cli'), tmpDir: join(folder, 'claude-tmp'), command: fake('claude') },
+  })
+  const home = join(folder, 'claude-one')
+  const skill = join(folder, 'skills', 'one')
+  for (const path of [home, skill]) mkdirSync(path, { recursive: true })
+  const own = async (onlyHub: boolean) => {
+    const input = {
+      ...{ account: { id: 'one', family: 'claude', label: 'one', home, kind: 'login' } as Account, model: 'opus' },
+      ...{ effort: null, key: null, instructions: 'Rules.', text: 'own', attachments: [], withoutConversation: '' },
+      ...{ cwd: folder, writable: [], readOnly: true, unguarded: false, onlyHub, hub: null, direct: [], session: null },
+      skills: { user: join(folder, 'skills'), project: null, builtin: null, off: [] },
+      ...{ useTool: async () => ({ allowed: false, message: 'no' }), ask: async () => '', log: () => {} },
+      permit: async () => ({ allowed: false, message: 'no' }),
+    } as unknown as TurnInput
+    let said = ''
+    for await (const event of claude.run(input).events) if (event.type === 'text.delta') said += event.text
+    return JSON.parse(said)
+  }
+  // A `CLAUDE.md` or a hook in its folder would be followed, whoever put it there.
+  expect(await own(true)).toEqual({
+    ...{ '--tools': '', '--setting-sources': '', '--system-prompt': 'Rules.' },
+    ...{ '--append-system-prompt': null, '--add-dir': null },
+  })
+  expect(await own(false)).toMatchObject({
+    ...{ '--tools': null, '--setting-sources': 'project', '--system-prompt': null, '--append-system-prompt': 'Rules.' },
+    '--add-dir': expect.any(String),
+  })
+})
+
+test('codex: the agents that it starts work like its chat, also when the login names another model for them', async () => {
+  const { account, folder, say } = await setup()
+  const id = await account('codex', 'one')
+  // By itself Codex gives them the model and effort of the chat, so nothing has to be said.
+  expect((await say(id, 'agents')).text).toBe('')
+  const own = '[agents]\ndefault_subagent_model = "small"\ndefault_subagent_reasoning_effort = "low"\n'
+  writeFileSync(join(folder, 'codex-one/config.toml'), own)
+  expect((await say(id, 'agents')).text).toBe('agents.default_subagent_model="any"')
 })
 
 test('claude: a task signs in to Figma from the chat, and Claude connects again while the agent works', async () => {
@@ -910,8 +977,28 @@ test.each(['claude', 'codex'] as const)(
 )
 
 test.each([
-  ['claude', ['.claude/.credentials.json', '.claude.json*', '.claude/.claude.json*', '.claude/backups']],
-  ['codex', ['.codex/auth.json', '.codex/.credentials.json']],
+  [
+    'claude',
+    [
+      '.claude/.credentials.json',
+      '.claude/settings.json',
+      '.claude/settings.local.json',
+      '.claude.json*',
+      '.claude/.claude.json*',
+      '.claude/backups',
+    ],
+  ],
+  [
+    'codex',
+    [
+      '.codex/auth.json',
+      '.codex/.credentials.json',
+      '.codex/config.toml*',
+      '.codex/.env',
+      '.codex/.codex-global-state.json*',
+      '.codex/..codex-global-state.json*',
+    ],
+  ],
 ] as const)(
   '%s: only an agent of the first login may read its login outside the data of Vecdo',
   async (family, names) => {
@@ -924,10 +1011,10 @@ test.each([
     const first = randomUUID()
     await client.request('account.add', { id: first, family, label: 'First', home: null })
     await say(first, 'a')
-    expect(guard.mock.lastCall?.[4]).toEqual(names.map((name) => join(home, name)))
+    expect(guard.mock.lastCall?.[3]).toEqual(names.map((name) => join(home, name)))
     // Another account has its login in its own folder of Vecdo, and may not read that of the first.
     await say(await account(family, 'other'), 'b')
-    expect(guard.mock.lastCall?.[4]).toEqual([])
+    expect(guard.mock.lastCall?.[3]).toEqual([])
   },
 )
 
@@ -935,10 +1022,15 @@ test('every agent of Antigravity may read its one login, which is the same for t
   const { folder, guard, account, say } = await setup({ platform: 'darwin' })
   await say(await account('antigravity', 'one'), 'a')
   const gemini = join(folder, 'gemini') // that of the setup, not the one of this computer
-  expect(guard.mock.lastCall?.[4]).toEqual([
+  expect(guard.mock.lastCall?.[3]).toEqual([
     join(gemini, 'antigravity-cli', 'antigravity-oauth-token'),
     join(gemini, 'oauth_creds.json'),
     join(gemini, 'mcp-oauth-tokens.json'),
+    join(gemini, 'settings.json'),
+    join(gemini, '.env'),
+    join(gemini, 'config', 'mcp_config.json'),
+    join(gemini, 'antigravity', 'mcp_config.json'),
+    join(gemini, 'antigravity-ide', 'mcp_config.json'),
   ])
 })
 
@@ -948,7 +1040,7 @@ test("on Windows no agent of Antigravity reads the login of the user's own agy",
   const { guard, account, say } = await setup({ platform: 'win32' })
   await say(await account('antigravity', 'one'), 'a')
   const turn = guard.mock.calls.find(([command]) => command.includes('acp'))
-  expect(turn?.[4]).toEqual([])
+  expect(turn?.[3]).toEqual([])
 })
 
 test('only a login that shares the folder of the CLI can get one of its own', async () => {
@@ -1120,7 +1212,12 @@ test.each([
   ['rate_limit', "You've hit your weekly limit · resets 9am (Asia/Bangkok)", 'limit'],
   ['authentication_failed', 'Not logged in · Please run /login', 'auth'],
   ['model_not_found', "There's an issue with the selected model (claude-nope-9).", 'model_unavailable'],
-  ['server_error', 'Overloaded', 'other'],
+  ['server_error', 'Overloaded', 'overloaded'],
+  ['overloaded', 'Overloaded', 'overloaded'],
+  ['rate_limit', 'API Error: 429 rate_limit_error: This request would exceed the rate limit per minute', 'rate'],
+  ['invalid_request', 'Prompt is too long', 'invalid'],
+  ['unknown', 'API Error: Connection error. fetch failed ECONNRESET', 'network'],
+  ['unknown', 'Something nobody knows', 'other'],
 ])('claude: the error %s', (error, message, reason) => {
   const events = parseAll(claudeParser('/work'), [
     { type: 'system', subtype: 'init', session_id: 's1' },
@@ -1174,7 +1271,12 @@ test.each([
   ['modelNotFound', 'model_unavailable'],
   ['unauthorized', 'auth'],
   [{ httpConnectionFailed: { httpStatusCode: 401 } }, 'auth'],
-  [{ httpConnectionFailed: { httpStatusCode: 500 } }, 'other'],
+  [{ httpConnectionFailed: { httpStatusCode: 500 } }, 'overloaded'],
+  [{ httpConnectionFailed: { httpStatusCode: 429 } }, 'rate'],
+  [{ httpConnectionFailed: {} }, 'network'],
+  [{ responseStreamDisconnected: { httpStatusCode: null } }, 'network'],
+  ['serverOverloaded', 'overloaded'],
+  ['contextWindowExceeded', 'invalid'],
   [null, 'other'],
 ])('codex: the error %j', (codexErrorInfo, reason) => {
   const turn = { status: 'failed', error: { message: 'It failed', codexErrorInfo } }
@@ -1668,7 +1770,8 @@ test('antigravity: only its own folder is open, and no API key reaches it', asyn
   // On Windows also its app data folder in the account's own folder, where agy renews its login, and not more of it.
   const home = process.platform === 'win32' ? await homeOf(id) : null
   const appData = home ? [join(home, 'agy')] : []
-  expect(writable).toEqual([workspace.path, join(project.path, '.git'), notes, own, ...appData])
+  const git = join(project.path, '.git')
+  expect(writable).toEqual([workspace.path, git, ownBranch(git, workspace.branch), notes, own, ...appData])
 })
 
 test('codex: how full the context window is comes with every request', () => {
@@ -1844,6 +1947,7 @@ test('claude: when Vecdo cannot check a command, Claude hears a refusal with why
     historyDir: join(folder, 'history'),
     linkDir: join(folder, 'links'),
     checkDir: join(folder, 'cli'),
+    tmpDir: join(folder, 'claude-tmp'),
   })
   const echo = echoAdapter({ delayMs: 0 })
   const engine = await startEngine(

@@ -488,6 +488,67 @@ test('Copy at the end of a turn says what ⌥ does only while the pointer is on 
   expect(keysOf('⌥', true)).toBe('⌥')
 })
 
+test('a wake-up of Vecdo is its own quiet line, which opens the tasks it tells of, and never a message of the user', async () => {
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  const ids = [crypto.randomUUID(), crypto.randomUUID()] as const
+  const woke = {
+    tasks: [
+      { kind: 'task.finished', workspaceId: ids[0], chatId: ids[0], name: 'Docs', detail: null },
+      {
+        kind: 'task.asks',
+        workspaceId: ids[1],
+        chatId: ids[1],
+        name: 'Tests',
+        detail: 'Which runner? — Vitest · Jest',
+      },
+    ],
+  }
+  const blocks: Block[] = [
+    {
+      type: 'user',
+      key: 'u1',
+      id: 'u1',
+      text: 'Vecdo woke you. This message is from Vecdo.',
+      about: null,
+      at: 0,
+      byVecdo: true,
+      woke,
+    },
+  ]
+  const opened: string[] = []
+  await act(async () =>
+    root.render(
+      createElement(Conversation, {
+        blocks,
+        nameOf: () => ({ name: 'Claude A', account: null }),
+        turn: null,
+        folder: null,
+        onContinue: null,
+        onOpenTask: (workspaceId: string) => opened.push(workspaceId),
+      }),
+    ),
+  )
+  const line = holder.querySelector('button[aria-expanded]') as HTMLElement
+  expect(line.textContent).toContain('Vecdo woke this chat: 1 task finished, 1 asks')
+  // What the agent was sent is not drawn as words of the user: no bubble, and nothing to copy as theirs.
+  expect(holder.textContent).not.toContain('Vecdo woke you.')
+  expect(holder.querySelector(`.${conversation.bubble}`)).toBeNull()
+  expect(line.getAttribute('aria-expanded')).toBe('false')
+  await act(async () => line.click())
+  expect(line.getAttribute('aria-expanded')).toBe('true')
+  const rows = [...holder.querySelectorAll<HTMLElement>('button[title="Open this task by itself"]')]
+  expect(rows.map((row) => row.textContent)).toEqual([
+    'DocsfinishedOpen',
+    'Testsasks: Which runner? — Vitest · JestOpen',
+  ])
+  await act(async () => rows[1]?.click())
+  expect(opened).toEqual([ids[1]])
+  expect(holder.textContent).toContain('Written by Vecdo from its database.')
+  await act(async () => root.unmount())
+})
+
 // From the re-review of 3774bfe: addresses that keep their %-codes, the edges of parts that say their own words, a drag
 // from the chat into the card of a question, and letters of an address that do not show.
 
@@ -1326,7 +1387,7 @@ test('what the agent handed over is copied with a line for each thing, with its 
   )
   expect(whole.html).toContain('<li>Pull request #31: https://github.com/acme/shop/pull/31</li>')
   // Neither how many there are, nor a button, nor the short words of a row.
-  expect(whole.plain).not.toMatch(/Open|Show in|117 KB|github\.com\/acme\/shop\/pull\/31\n- github/)
+  expect(whole.plain).not.toMatch(/Open|Preview|Show in|117 KB|github\.com\/acme\/shop\/pull\/31\n- github/)
   // A drag that ends in the list has the rows that it reaches, each whole.
   expect(copiedOf(selected(chat, 'The guide is', 'shots'))?.plain).toBe(
     ['- The guide is written', 'ဖိုင်နဲ့ link များ', HANDED_LINES.slice(0, 2).join('\n')].join('\n\n'),

@@ -291,6 +291,8 @@ function taskSections(
   // The words of the agent come in many small pieces: one event for the pieces that follow each other.
   const merged: object[] = []
   for (const event of store.readTurn(turn.id)) {
+    // What an agent thinks may say anything about the work of the user, and explains no problem of Vecdo.
+    if (event.type === 'thinking') continue
     const before = merged.at(-1) as { type?: string; text?: string } | undefined
     if (event.type === 'text.delta' && before?.type === 'text') before.text += event.text
     else if (event.type === 'decision.answered' && secret.has(event.decisionId))

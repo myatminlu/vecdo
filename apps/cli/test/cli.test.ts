@@ -1,11 +1,13 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EngineClient } from '@vecdo/client'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import { terminalSigner } from '../../engine/src/device-key.ts'
 import { realPath } from '../../engine/src/platform.ts'
 import { notOnWindowsYet } from '../../engine/test/helpers.ts'
 import { parseAnswer } from '../src/answer.ts'
@@ -140,6 +142,51 @@ test('work that was cut off goes on with one command', async () => {
   expect(again).not.toContain('cut off') // only the first time
 }, 150_000)
 
+test('everything that works is paused with one command, and goes on with another', async () => {
+  const { vecdo } = setup()
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  expect((await vecdo('pause')).output).toContain('No task works now.')
+  expect((await vecdo('resume')).output).toContain('Nothing is paused.')
+  const watching = [vecdo('new', 'ask One? | Yes'), vecdo('new', 'ask Two? | Yes')]
+  const bothWait = async () => expect((await vecdo('decisions')).output).toMatch(/One\?.*Two\?|Two\?.*One\?/s)
+  await vi.waitFor(bothWait, { timeout: SLOW_MS, interval: 300 })
+
+  const paused = (await vecdo('pause')).output
+  expect(paused).toMatch(
+    /Paused: ask-(one|two)-yes, ask-(one|two)-yes\. 2 questions are kept\. Follow-ups and automations/,
+  )
+  expect(paused).toContain('Go on with everything: vecdo resume')
+  // Who watched them hears that they are paused, and their questions wait for nobody meanwhile.
+  for (const { output } of await Promise.all(watching)) {
+    expect(output).toContain('Paused by you. Its question is kept and comes back when it goes on.')
+  }
+  expect((await vecdo('decisions')).output).toContain('Nobody waits for you')
+  expect((await vecdo('tasks')).output).toMatch(/ask-one-yes +paused.*Go on with what is paused: vecdo resume/s)
+
+  // One of them by its name: everything else stays held, until all of it is resumed.
+  const first = (await vecdo('resume', 'ask-one-yes')).output
+  expect(first).toContain('Going on: ask-one-yes.')
+  expect(first).toContain('Everything else is still held, like follow-ups and automations. End that: vecdo resume')
+  const rest = (await vecdo('resume')).output
+  expect(rest).toContain('Going on: ask-two-yes.')
+  expect(rest).not.toContain('still held')
+  // The questions are back, and the tasks go on with the answers.
+  await vi.waitFor(bothWait, { timeout: SLOW_MS, interval: 300 })
+  await vecdo('answer', 'ask-one-yes', '1')
+  await vecdo('answer', 'ask-two-yes', '1')
+  const bothDone = async () => expect((await vecdo('tasks')).output.match(/finished/g)).toHaveLength(2)
+  await vi.waitFor(bothDone, { timeout: SLOW_MS, interval: 300 })
+
+  // One task by its name: nothing else is held, and "continue" resumes it too.
+  const one = vecdo('say', 'ask-one-yes', 'ask Three? | Yes')
+  const asksThree = async () => expect((await vecdo('decisions')).output).toContain('Three?')
+  await vi.waitFor(asksThree, { timeout: SLOW_MS, interval: 300 })
+  expect((await vecdo('pause', 'ask-one-yes')).output).toMatch(/^Paused: ask-one-yes\. One question is kept\.\n/)
+  await one
+  expect((await vecdo('continue', 'ask-one-yes')).output).toContain('Going on: ask-one-yes.')
+  await vi.waitFor(asksThree, { timeout: SLOW_MS, interval: 300 })
+}, 150_000)
+
 test('rules and notes', async () => {
   const { vecdo, pipe } = setup()
   await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
@@ -168,6 +215,22 @@ test('effort and the changes of a task from the command line', async () => {
   writeFileSync(join(folder, 'README.md'), 'changed\n')
   const { output } = await vecdo('diff', 'fix-it')
   expect(output).toContain('-x\n\\ No newline at end of file\n+changed')
+}, 150_000)
+
+test('without an app the terminal takes over what was allowed before the devices had keys, and says what', async () => {
+  const { home, vecdo } = setup()
+  expect((await vecdo('ask')).output).not.toContain('Vecdo keeps')
+  await vecdo('quit')
+  // As a version before the keys left it: a setting of what agents may do, which no device signed.
+  const Database = createRequire(new URL('../../engine/package.json', import.meta.url))('better-sqlite3')
+  const db = new Database(join(home, 'data.db'))
+  db.prepare("insert or replace into setting (key, value) values ('review', 'false')").run()
+  db.close()
+  const first = (await vecdo('ask')).output
+  expect(first).toContain(
+    'Vecdo keeps what you allowed before, now with the key of this terminal:\n  Stop reviewing the work of agents',
+  )
+  expect((await vecdo('ask')).output).not.toContain('Vecdo keeps')
 }, 150_000)
 
 test('a typed answer is a number, several numbers or own words', () => {
@@ -423,7 +486,9 @@ test('automations are listed, started now and turned off from the command line',
   await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
   expect((await vecdo('automations')).output).toContain('No automations yet. Make one in the app, under Automations.')
   // They are made in the app.
-  const client = await EngineClient.connect(JSON.parse(readFileSync(join(home, 'engine.json'), 'utf8')))
+  const found = JSON.parse(readFileSync(join(home, 'engine.json'), 'utf8'))
+  // As the user, where there is no app: with the key of the terminal, which stands in for it.
+  const client = await EngineClient.connect({ ...found, device: terminalSigner(home) })
   onTestFinished(() => client.close())
   const [account] = await client.request('account.list', {})
   const project = await client.request('project.add', { id: randomUUID(), path: repository })
@@ -487,7 +552,8 @@ test('the secrets of a task are listed without their values, and one is removed 
   await vecdo('new', 'Fix the login')
   expect((await vecdo('secret', 'fix-the-login')).output).toBe('fix-the-login has no secrets.\n')
   // A secret is given in the app, or kept by an agent. Its value is made of parts: no password of anyone.
-  const client = await EngineClient.connect(JSON.parse(readFileSync(join(home, 'engine.json'), 'utf8')))
+  const found = JSON.parse(readFileSync(join(home, 'engine.json'), 'utf8'))
+  const client = await EngineClient.connect({ ...found, device: terminalSigner(home) })
   onTestFinished(() => client.close())
   const [chat] = await client.request('chat.list', {})
   const chatId = chat?.id ?? ''

@@ -351,6 +351,70 @@ test('SF1: a file of SQLite or DuckDB is here only in the folders of the task or
   expect(isAsked('duckdb /Users/someone/analytics.duckdb -c "DELETE FROM events"', task)).toBe(true)
 })
 
+test('P2a: a command of an agent that would answer or decide as the user through vecdo is asked, also with Full access', () => {
+  const task = temporaryFolder()
+  const asked = (command: string) => concernsOf(command, task, undefined, 0, 'full')
+  for (const command of [
+    'vecdo answer my-task 1',
+    'vecdo answer my-task "yes, go on"',
+    'cd /tmp && vecdo answer my-task 2',
+    'vecdo decider on',
+    'vecdo decider merge on',
+    'vecdo decider sure 50',
+    'vecdo ask push off',
+    'vecdo ask after 1',
+    'vecdo allowed remove 1',
+    'vecdo review off',
+    'vecdo checks set "true"',
+    'vecdo ci set "true"',
+    'vecdo mcp add helper -- node server.js',
+    'vecdo mcp trust helper',
+    'vecdo accounts add claude Key --key --budget 500',
+    'vecdo agents use claude ./claude',
+    'vecdo skills add ./skill',
+  ]) {
+    expect(asked(command), command).toMatchObject([
+      { category: 'secret', title: 'Answer or decide as you, through vecdo?' },
+    ])
+  }
+  // What only reads, and the work with tasks that the tools of the hub do as well.
+  for (const command of [
+    'vecdo tasks',
+    'vecdo decisions',
+    'vecdo decider',
+    'vecdo decider log',
+    'vecdo allowed',
+    'vecdo ask',
+    'vecdo checks',
+    'vecdo diff my-task',
+    'vecdo notes',
+    'vecdo --help',
+  ]) {
+    expect(asked(command), command).toEqual([])
+  }
+})
+
+test("P2a: Vecdo's own files are asked by all their names, like the copies of the database", () => {
+  const task = temporaryFolder()
+  const names = [
+    'engine.json',
+    'engine.json.new',
+    'seal.key',
+    'terminal.key',
+    'terminal.key.new',
+    'device-keys/Vecdo.key',
+    'data.db',
+    'data.db-wal',
+    'data.db.before-15-18',
+    'turn-keys/t1',
+    'private/secrets.json',
+  ]
+  // A home folder of the test: never the real files, which are only asked about when they are there.
+  const data = join(homeWith(...names.map((name) => `vecdo/${name}`), 'vecdo/engine.log'), 'vecdo')
+  for (const name of names) expect(isAsked(`cat "${join(data, name)}"`, task), name).toBe(true)
+  expect(isAsked(`cat "${join(data, 'engine.log')}"`, task)).toBe(false)
+})
+
 test('SF2: only moving forward to the same branch of a real remote is free, never the work of the task onto main', () => {
   const checkout = temporaryRepository()
   execFileSync('git', ['-C', checkout, 'remote', 'add', 'origin', 'https://github.com/me/shop.git'])

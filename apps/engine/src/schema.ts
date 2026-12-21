@@ -1,6 +1,7 @@
 import type {
   About,
   AccountInfo,
+  Attachment,
   AutomationTrigger,
   Check,
   CiCommand,
@@ -13,8 +14,12 @@ import type {
   FailureReason,
   FoundChat,
   News,
+  Pause,
+  Preference,
   Schedule,
+  SharedFolder,
   TaskRepository,
+  TextChip,
   TrashItem,
   TurnEvent,
 } from '@vecdo/protocol'
@@ -71,6 +76,8 @@ export const accounts = sqliteTable('account', {
   /** Who the account is, see `Account.email`. */
   email: text(),
   checkedAt: integer('checked_at'),
+  /** When the user pauses it, see `Account.pause`. */
+  pause: text({ mode: 'json' }).$type<Pause>(),
   /** Turns, costs and decisions keep referring to a removed account. */
   removedAt: integer('removed_at'),
 })
@@ -135,6 +142,23 @@ export const workspaces = sqliteTable(
   (t) => [index('workspace_project').on(t.projectId)],
 )
 
+/**
+ * The branches that a task made itself in a folder of it, as the engine found them after a turn, outside the data guard:
+ * the next guard leaves them open like the task's own branch.
+ */
+export const madeBranches = sqliteTable(
+  'made_branch',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    /** The folder of the task in which it made it, its own or that of another repository. */
+    path: text().notNull(),
+    branch: text().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.path, t.branch] })],
+)
+
 export const chats = sqliteTable(
   'chat',
   {
@@ -191,7 +215,7 @@ export const turns = sqliteTable(
     text: text().notNull(),
     /** The lines of a file that the message is about. */
     about: text({ mode: 'json' }).$type<About>(),
-    status: text({ enum: ['running', 'finished', 'failed', 'stopped', 'interrupted'] }).notNull(),
+    status: text({ enum: ['running', 'finished', 'failed', 'stopped', 'interrupted', 'paused'] }).notNull(),
     createdAt: integer('created_at').notNull(),
     endedAt: integer('ended_at'),
     head: text(),
@@ -272,6 +296,28 @@ export const limitChecks = sqliteTable(
   (t) => [index('limit_check_account').on(t.accountId, t.at)],
 )
 
+/**
+ * The hosts that the programs of a task reached through the proxy of the engine, on Windows, where the guard has no
+ * network of its own (network.ts): how often, how much, and what Vecdo did not connect. Never what went through.
+ */
+export const networkHosts = sqliteTable(
+  'network_host',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    host: text().notNull(),
+    port: integer().notNull(),
+    firstAt: integer('first_at').notNull(),
+    lastAt: integer('last_at').notNull(),
+    connections: integer().notNull(),
+    sent: integer().notNull(),
+    received: integer().notNull(),
+    refused: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.host, t.port] })],
+)
+
 export const decisions = sqliteTable(
   'decision',
   {
@@ -291,7 +337,7 @@ export const decisions = sqliteTable(
     about: text(),
     options: text({ mode: 'json' }).$type<DecisionOption[]>().notNull(),
     multiple: integer({ mode: 'boolean' }).notNull(),
-    status: text({ enum: ['waiting', 'answered', 'dropped'] }).notNull(),
+    status: text({ enum: ['waiting', 'answered', 'dropped', 'held'] }).notNull(),
     answer: text(),
     createdAt: integer('created_at').notNull(),
     answeredAt: integer('answered_at'),
@@ -305,6 +351,16 @@ export const decisions = sqliteTable(
     trash: text({ mode: 'json' }).$type<TrashItem[]>(),
     /** What else the same command line does, which the answer allows too, the most severe first. */
     also: text({ mode: 'json' }).$type<Decision['also']>().notNull().default([]),
+    /** Whether Vecdo keeps what the command takes away first, with what or why not, in words. */
+    backup: text({ mode: 'json' }).$type<Decision['backup']>(),
+    /** What its answer brings about, in exact words, where those of its category would be wrong. */
+    consequence: text(),
+    /** Answered with `vecdo` in a terminal while an app was known: it counted once. */
+    fromTerminal: integer('from_terminal', { mode: 'boolean' }).notNull().default(false),
+    /** What an answer grants beyond this once, by the label of its option. */
+    lasting: text({ mode: 'json' }).$type<Decision['lasting']>().notNull().default({}),
+    /** What Vecdo Bot would answer, which it only suggests (vecdo-bot.ts). */
+    suggestion: text({ mode: 'json' }).$type<Decision['suggestion']>(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )
@@ -364,6 +420,48 @@ export const deciderRuns = sqliteTable(
   },
   (t) => [index('decider_run_chat').on(t.chatId), index('decider_run_decision').on(t.decisionId)],
 )
+
+/**
+ * The devices of the user that the engine knows (`devices.ts`): never a key, only its public half. An app is here with
+ * how it came: `introduction`, the signature of the key of the terminal for one that came with it, or the request of an
+ * accepted app that said it is the user's, in `granted`. A row without either is no device.
+ */
+export const devices = sqliteTable('device', {
+  id: text().primaryKey(),
+  kind: text({ enum: ['app', 'terminal'] }).notNull(),
+  name: text().notNull(),
+  publicKey: text('public_key').notNull(),
+  state: text({ enum: ['accepted', 'pending'] }).notNull(),
+  tied: integer({ mode: 'boolean' }).notNull().default(false),
+  addedAt: integer('added_at').notNull(),
+  addedBy: text('added_by'),
+  introduction: text(),
+  seenAt: integer('seen_at'),
+})
+
+/** A request that granted something, with the signature of the device that asked, as it was signed. */
+export const proofs = sqliteTable('proof', {
+  id: text().primaryKey(),
+  deviceId: text('device_id').notNull(),
+  at: integer().notNull(),
+  method: text().notNull(),
+  /** Its params as they came, as one text (`canonical`). */
+  params: text().notNull(),
+  signature: text().notNull(),
+})
+
+/**
+ * What is granted now, each with the request that granted it: Full access of a project, a command that is always
+ * allowed, a setting of what agents may do, an answer, a device. A row elsewhere that grants one of these without a row
+ * here, whose request an accepted device signed and which says exactly this, grants nothing.
+ */
+export const granted = sqliteTable('granted', {
+  what: text().primaryKey(),
+  value: text().notNull(),
+  proofId: text('proof_id')
+    .notNull()
+    .references(() => proofs.id),
+})
 
 /** Commands the user has allowed for good in one project. A command must be exactly the same, a tool the same tool. */
 export const allowedCommands = sqliteTable(
@@ -526,4 +624,147 @@ export const automationRuns = sqliteTable(
     uniqueIndex('automation_run_due').on(t.automationId, t.dueAt),
     index('automation_run_automation').on(t.automationId, t.createdAt),
   ],
+)
+
+/** What agents look at again later, once, in the chat where they planned it. */
+export const followUps = sqliteTable(
+  'follow_up',
+  {
+    id: text().primaryKey(),
+    chatId: text('chat_id')
+      .notNull()
+      .references(() => chats.id),
+    title: text().notNull(),
+    prompt: text().notNull(),
+    dueAt: integer('due_at').notNull(),
+    onlyReads: integer('only_reads', { mode: 'boolean' }).notNull(),
+    status: text({ enum: ['waiting', 'started', 'cancelled', 'failed'] }).notNull(),
+    reason: text(),
+    /** Made before the turn, so that one that an end of the engine cut off does not start twice. */
+    turnId: text('turn_id').notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [index('follow_up_chat').on(t.chatId), index('follow_up_due').on(t.status, t.dueAt)],
+)
+
+/** What the user keeps for later: words with files and folders, like a message that is not sent yet. */
+export const ideas = sqliteTable('idea', {
+  id: text().primaryKey(),
+  text: text().notNull(),
+  chips: text({ mode: 'json' }).$type<TextChip[]>().notNull(),
+  attachments: text({ mode: 'json' }).$type<Attachment[]>().notNull(),
+  folders: text({ mode: 'json' }).$type<SharedFolder[]>().notNull(),
+  projectId: text('project_id'),
+  createdAt: integer('created_at').notNull(),
+  changedAt: integer('changed_at').notNull(),
+  usedAt: integer('used_at'),
+})
+
+/** How the user likes to work, as agents noticed or the user wrote. */
+export const preferences = sqliteTable('preference', {
+  id: text().primaryKey(),
+  text: text().notNull(),
+  status: text({ enum: ['noticed', 'active', 'removed'] }).notNull(),
+  seen: text({ mode: 'json' }).$type<Preference['seen']>().notNull(),
+  byUser: integer('by_user', { mode: 'boolean' }).notNull(),
+  createdAt: integer('created_at').notNull(),
+  changedAt: integer('changed_at').notNull(),
+})
+
+/**
+ * The requests to pause and to resume that were done, by the id that their client made, with what they answered: the same
+ * request again does nothing again, also after tasks were paused or resumed in between.
+ */
+export const pauseRequests = sqliteTable('pause_request', {
+  id: text().primaryKey(),
+  kind: text({ enum: ['pause', 'resume'] }).notNull(),
+  at: integer().notNull(),
+  result: text({ mode: 'json' }).notNull(),
+})
+
+/**
+ * What the engine kept before a command took it away, see `Backups.keep`. `making`: not proven yet, which never counts
+ * and goes when the engine starts again. `items`: what exactly it holds, which only the engine reads.
+ */
+export const keptBackups = sqliteTable(
+  'backup',
+  {
+    id: text().primaryKey(),
+    projectId: text('project_id').notNull(),
+    workspaceId: text('workspace_id'),
+    chatId: text('chat_id'),
+    decisionId: text('decision_id'),
+    kind: text({ enum: ['files', 'branches', 'stash', 'worktree', 'push'] }).notNull(),
+    what: text().notNull(),
+    detail: text().notNull(),
+    command: text().notNull(),
+    where: text().notNull(),
+    bytes: integer().notNull(),
+    status: text({ enum: ['making', 'kept', 'undone'] }).notNull(),
+    items: text({ mode: 'json' }).$type<unknown>().notNull(),
+    undoOf: text('undo_of'),
+    createdAt: integer('created_at').notNull(),
+    expiresAt: integer('expires_at').notNull(),
+    undoneAt: integer('undone_at'),
+  },
+  (t) => [index('backup_decision').on(t.decisionId)],
+)
+
+/** What a row of the wake queue is about: the chat it happened in, its turn, and the question when it is one. */
+export interface WakeAbout {
+  chatId: string
+  turnId: string
+  decisionId?: string
+  /** For Vecdo Bot: nothing ran between these times (`bot.away`). */
+  away?: { from: number; to: number; why: 'slept' | 'off' }
+  /** For Vecdo Bot: the pull request of the task, as GitHub said it. */
+  pull?: { number: number; title: string; url: string }
+}
+
+/**
+ * The wake queue: what happened that a chat is told about, like a task that it started and that finished, asks or
+ * failed. A row is stored before anything is sent, so nothing is lost when the engine ends, and the chat is woken once
+ * for all that wait (`wakes.ts`). `id`: what happened, the same each time it is heard, so that it is stored once. `kind`
+ * is open text and `about` what it is about, so that more kinds can be told without another table: what is said of each
+ * is read from the database again when the chat is woken. `held`: the chat was woken too often in an hour, so it waits
+ * until the user writes there. `turnId`: the turn that told it, made before the turn, so that an end of the engine in
+ * between does not tell it twice.
+ */
+export const wakes = sqliteTable(
+  'wake',
+  {
+    id: text().primaryKey(),
+    chatId: text('chat_id')
+      .notNull()
+      .references(() => chats.id),
+    kind: text().notNull(),
+    about: text({ mode: 'json' }).$type<WakeAbout>().notNull(),
+    status: text({ enum: ['waiting', 'held', 'sent', 'dropped'] }).notNull(),
+    /** Why it was dropped or is held. */
+    reason: text(),
+    dueAt: integer('due_at').notNull(),
+    turnId: text('turn_id'),
+    createdAt: integer('created_at').notNull(),
+    /** When it was sent or dropped. */
+    endedAt: integer('ended_at'),
+  },
+  (t) => [index('wake_chat').on(t.chatId, t.status), index('wake_turn').on(t.turnId)],
+)
+
+/**
+ * What Vecdo Bot did by itself and what was done with it, written down before it happens (vecdo-bot.ts). The brakes
+ * count from here, so that they hold when the engine restarts in the middle: how often it was woken, also when that
+ * failed, how many tasks it started, and how often it started a task again.
+ */
+export const botLog = sqliteTable(
+  'bot_log',
+  {
+    id: text().primaryKey(),
+    kind: text().notNull(),
+    text: text().notNull(),
+    /** The chat that it is about, without a reference, so that the count stays when a task is deleted. */
+    chatId: text('chat_id'),
+    at: integer().notNull(),
+  },
+  (t) => [index('bot_log_at').on(t.at)],
 )

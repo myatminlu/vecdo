@@ -67,15 +67,30 @@
   mask-image: url("../assets/icon-key-18.svg");
 }
 
-/* A picture shows itself in the place of the icon. */
+/*
+ * A picture shows itself, large enough to tell one screenshot from another, as the owner chose on 2026-12-17: such a
+ * chip is taller than the words, and its line grows with it. Its large picture comes under the pointer (`ChipPeek`).
+ */
+.pictured {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  margin: 2px 0;
+  padding: 0 8px 0 3px;
+  border-radius: 7px;
+  line-height: 1;
+  vertical-align: middle;
+}
+
 .chipPicture {
-  display: inline-block;
-  width: 1em;
-  height: 1em;
-  margin-right: 0.3em;
-  vertical-align: -0.14em;
-  border-radius: 3px;
+  flex: none;
+  width: 38px;
+  height: 24px;
+  border-radius: 5px;
+  background: var(--bg-raised);
   object-fit: cover;
+  object-position: top;
 }
 
 .chipName {
@@ -91,11 +106,54 @@
   cursor: pointer;
 }
 
+/* Next to a picture it is always there, at the end: the picture stays in sight, and a click on it never removes it. */
+.pictured .chipRemove {
+  display: block;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  background-color: var(--text-quiet);
+}
+
 .removable:hover .chipRemove {
   display: inline-block;
 }
 
-.removable:hover .chipIcon,
-.removable:hover .chipPicture {
+.removable:hover .chipIcon {
   display: none;
+}
+
+.pictured .chipRemove:hover {
+  background-color: var(--text-main);
+}
+
+/* The large picture over a chip under the pointer. It takes no clicks, so it is never in the way. */
+.peek {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 340px;
+  padding: 6px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  filter: drop-shadow(0 16px 20px rgb(0 0 0 / calc(0.55 * var(--shadow))));
+  pointer-events: none;
+}
+
+.peekPicture {
+  display: block;
+  width: 100%;
+  max-height: 260px;
+  border-radius: 7px;
+  object-fit: contain;
+}
+
+.peekName {
+  composes: meta soft from "../type.module.css";
+  padding: 0 4px 2px;
+  overflow-wrap: anywhere;
 }

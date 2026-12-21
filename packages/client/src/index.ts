@@ -3,6 +3,10 @@ import {
   type Chat,
   type ChatEvent,
   type Decision,
+  type Device,
+  type DeviceSigner,
+  isProven,
+  type Level,
   type Method,
   methods,
   type Params,
@@ -11,10 +15,11 @@ import {
   RequestError,
   type Result,
   ServerMessage,
+  type Subject,
   type Workspace,
 } from '@vecdo/protocol'
 
-type Pending = { resolve: (result: unknown) => void; reject: (error: Error) => void }
+type Pending = { method: string; resolve: (result: unknown) => void; reject: (error: Error) => void }
 /** What a terminal shows, and the end of its shell. */
 export type TerminalMessage = Extract<ServerMessage, { type: 'terminal.output' | 'terminal.exited' }>
 
@@ -28,13 +33,34 @@ export class EngineClient {
   readonly #socket: WebSocket
   readonly #pending = new Map<number, Pending>()
   readonly #listeners = new Map<string, (event: ChatEvent) => void>()
+  /** Whether the engine knows `chat.unwatch`. One from before it is asked once. */
+  #unwatches = true
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
   readonly #changeListeners = new Set<(change: Change) => void>()
   readonly #terminalListeners = new Set<(message: TerminalMessage) => void>()
   readonly #browserListeners = new Set<(message: BrowserMessage) => void>()
+  readonly #confirmingListeners = new Set<(method: string) => void>()
+  /** What the answers of the questions that wait grant beyond this once, by the id of the question. */
+  readonly #lasting = new Map<string, Record<string, Subject[]>>()
   #nextId = 1
+  #signer: DeviceSigner | null = null
+  #level: Level = 'read'
+  #device: Device | null = null
+  #standsIn = false
 
-  static async connect({ url, token }: { url: string; token: string }): Promise<EngineClient> {
+  /**
+   * `device`: what proves that this client is the user's (`DeviceSigner`). Without it, or when the engine does not know
+   * the device, the connection only reads.
+   */
+  static async connect({
+    url,
+    token,
+    device = null,
+  }: {
+    url: string
+    token: string
+    device?: DeviceSigner | null
+  }): Promise<EngineClient> {
     const socket = new WebSocket(url)
     const client = new EngineClient(socket)
     await new Promise<void>((resolve, reject) => {
@@ -42,7 +68,10 @@ export class EngineClient {
       client.closed.then(() => reject(new Error(`Cannot connect to the engine at ${url}`)))
     })
     try {
-      await client.request('hello', { protocol: PROTOCOL_VERSION, token })
+      const { challenge } = await client.request('hello', { protocol: PROTOCOL_VERSION, token })
+      // An engine before devices had keys takes everything from whoever has its key.
+      if (challenge === undefined) client.#level = 'app'
+      else if (device) await client.#prove(device, challenge)
     } catch (error) {
       client.close()
       throw error
@@ -62,21 +91,87 @@ export class EngineClient {
     })
   }
 
+  /** What this connection may do: `read` without a device that the engine knows. */
+  get level(): Level {
+    return this.#level
+  }
+
+  /** The device of this connection as the engine knows it, `null` without one. */
+  get device(): Device | null {
+    return this.#device
+  }
+
+  /** Whether this is the terminal where the engine knows no app, which may do what an app may. */
+  get standsIn(): boolean {
+    return this.#standsIn
+  }
+
+  async #prove(device: DeviceSigner, challenge: string): Promise<void> {
+    const { id, kind, name, publicKey, tied } = device
+    const { signature, introduction } = await device.prove(challenge)
+    const proved = await this.request('device.prove', { id, kind, name, publicKey, tied, signature, introduction })
+    this.#level = proved.level
+    this.#device = proved.device
+    this.#standsIn = proved.standsIn
+    // Only a device that the engine knows signs what it grants.
+    this.#signer = proved.device ? device : null
+  }
+
+  /** Signs the request of a terminal that the user confirmed in this app, for `confirmation.answer`. */
+  async signFor(method: string, params: unknown): Promise<{ at: number; signature: string } | undefined> {
+    if (!this.#signer || !isProven(method)) return undefined
+    const at = Date.now()
+    return { at, signature: await this.#signer.sign(at, method, params) }
+  }
+
   request<M extends Method>(method: M, params: Params<M>): Promise<Result<M>> {
+    if (this.#socket.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error('The connection to the engine is not open'))
+    }
+    // What grants something carries the signature of this device, which the engine keeps with what it granted.
+    if (this.#signer && isProven(method)) {
+      const said = this.#withGrants(method, params)
+      return this.signFor(method, said).then((proof) => this.#send(method, said, proof))
+    }
+    return this.#send(method, params)
+  }
+
+  /**
+   * An answer with what it grants beyond this once, as its question named it, like the rule that "Always" allows: so the
+   * signature of the device says exactly what the user granted.
+   */
+  #withGrants<M extends Method>(method: M, params: Params<M>): Params<M> {
+    if (method !== 'decision.answer') return params
+    const answer = params as Params<'decision.answer'>
+    const grants = this.#lasting.get(answer.id)?.[answer.answer.trim()]
+    return (answer.grants === undefined && grants?.length ? { ...answer, grants } : answer) as Params<M>
+  }
+
+  #remember(decision: Decision): void {
+    if (decision.status === 'waiting' && decision.lasting && Object.keys(decision.lasting).length > 0) {
+      this.#lasting.set(decision.id, decision.lasting)
+    } else this.#lasting.delete(decision.id)
+  }
+
+  #send<M extends Method>(method: M, params: Params<M>, proof?: { at: number; signature: string }): Promise<Result<M>> {
     if (this.#socket.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error('The connection to the engine is not open'))
     }
     const id = this.#nextId++
     return new Promise((resolve, reject) => {
       this.#pending.set(id, {
+        method,
         resolve: (result) => {
           const parsed = methods[method].result.safeParse(result)
+          if (parsed.success && method === 'decision.list') {
+            for (const decision of parsed.data as Decision[]) this.#remember(decision)
+          }
           if (parsed.success) resolve(parsed.data as Result<M>)
           else reject(new Error(`Unexpected answer to ${method}: ${parsed.error.message}`))
         },
         reject,
       })
-      this.#socket.send(JSON.stringify({ id, method, params }))
+      this.#socket.send(JSON.stringify(proof ? { id, method, params, proof } : { id, method, params }))
     })
   }
 
@@ -87,6 +182,22 @@ export class EngineClient {
   async watch(chatId: string, afterSeq: number, listener: (event: ChatEvent) => void): Promise<void> {
     this.#listeners.set(chatId, listener)
     await this.request('chat.watch', { chatId, afterSeq })
+  }
+
+  /**
+   * Stops the events of a chat: `listener` is not called any more, and the engine does not send them. To follow the chat
+   * again, `watch` it after the last `seq` you handled. An engine from before `chat.unwatch` goes on sending, which is
+   * then only not listened to.
+   */
+  async unwatch(chatId: string): Promise<void> {
+    this.#listeners.delete(chatId)
+    if (!this.#unwatches) return
+    try {
+      await this.request('chat.unwatch', { chatId })
+    } catch (error) {
+      if (!(error instanceof RequestError) || error.code !== 'invalid') throw error
+      this.#unwatches = false
+    }
   }
 
   /** Calls `listener` for every decision of any chat that is asked, answered or dropped from now on. */
@@ -118,6 +229,14 @@ export class EngineClient {
     return () => this.#browserListeners.delete(listener)
   }
 
+  /**
+   * Calls `listener` when a request of this terminal waits until the user says yes in an app, with its method. Its
+   * result comes after that.
+   */
+  onConfirming(listener: (method: string) => void): void {
+    this.#confirmingListeners.add(listener)
+  }
+
   close(): void {
     this.#socket.close()
   }
@@ -129,6 +248,7 @@ export class EngineClient {
       return
     }
     if (message.type === 'decision') {
+      this.#remember(message.decision)
       for (const listener of this.#decisionListeners) listener(message.decision)
       return
     }
@@ -142,6 +262,11 @@ export class EngineClient {
     }
     if (message.type === 'browser.command') {
       for (const listener of this.#browserListeners) listener(message)
+      return
+    }
+    if (message.type === 'confirming') {
+      const waiting = this.#pending.get(message.id)
+      if (waiting) for (const listener of this.#confirmingListeners) listener(waiting.method)
       return
     }
     const pending = this.#pending.get(message.id)

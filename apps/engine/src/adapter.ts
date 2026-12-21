@@ -1,5 +1,5 @@
 import type { Account, AccountInfo, AgentEvent, Decision, Effort } from '@vecdo/protocol'
-import type { Guard } from './guard.ts'
+import { fullAccessGuard, type Guard, throughProxy, withDocker, withReadable } from './guard.ts'
 import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
 
@@ -54,18 +54,38 @@ export interface TurnInput {
   readOnly: boolean
   /**
    * Folders that the guard keeps from everything else, which it may read but not change: the secrets of its own task.
-   * Never for one that may only look, like a reviewer or the Decider.
+   * Never for one that may only look, like a reviewer or the Decider, nor for Vecdo Bot.
    */
   readable?: string[]
+  /**
+   * It has the tools of the hub and no other, like Vecdo Bot: the CLI leaves out its own, so there is no shell, no
+   * file and no web that it could reach, whatever a text asks it to do.
+   */
+  onlyHub?: boolean
   /**
    * The project has Full access, as the user chose: the agent runs without the data guard. Never for one that may only
    * look, like a reviewer or the Decider.
    */
   unguarded?: boolean
+  /**
+   * Vecdo Bot leads the task (`Store.ledByBot`): with Full access its agent runs in the minimum guard, never without
+   * one, so that what the bot starts cannot reach what Vecdo keeps to itself.
+   */
+  led?: boolean
   /** The folders with skills. Each adapter shows them to its CLI in its own way. */
   skills: SkillFolders
+  /**
+   * The proxy of the engine for this task, like `127.0.0.1:52011`, through which its programs in the guard of Windows
+   * reach the network, which they have none of their own (network.ts). Not on other systems.
+   */
+  network?: string | null
   /** The MCP server of the engine, with the key for this turn. The key has to stay out of the arguments of a command. */
   hub: { url: string; token: string } | null
+  /**
+   * The socket of Vecdo's filter of Docker for the task, when its agent works in the data guard: docker and docker
+   * compose go through it without a question (`docker-filter.ts`). `null` without the guard or the filter.
+   */
+  docker?: string | null
   /**
    * Servers that let only certain apps sign in, like Figma. A CLI on their list connects to them itself, with its own
    * sign-in, as the owner decided; the others leave them out.
@@ -157,7 +177,17 @@ export interface AgentAdapter {
    * the address may lead to. `null` where there is none that runs without the user, like on Linux, where each system
    * installs in its own way.
    */
-  installScript?(): { address: string; hosts: string[] } | null
+  installScript?(): { address: string; hosts: string[]; interpreter?: 'sh' | 'bash' } | null
+  /** Whether the native installer owns this particular binary. Custom and package-manager paths are left alone. */
+  canUpdateCli?(path: string): boolean
+  /** The native updater when it is a CLI command. Otherwise use the native installation script again. */
+  updateCli?(path: string): string[]
+  /**
+   * Whether its update leaves a program of it that still runs as it is, so that an update needs to wait only for the
+   * turns that worked when it was asked for, and not for those that began after it (engine.ts). Only where that was
+   * looked at: without it, an update waits until no turn of the CLI works at all.
+   */
+  updatesBesideRunning?(): boolean
   /** Uses this program as the CLI from now on. `null` looks for it again. */
   useCli?(path: string | null): void
   /**
@@ -167,12 +197,37 @@ export interface AgentAdapter {
    */
   userSettings?(): string[]
   /**
+   * The names of what the CLI follows or runs where it finds them, in a project and in the folders above it, like its
+   * instructions and the folder of a project's settings: a folder ends with `/`. Outside the open folders nothing in the
+   * guard may make one (`keepUnmade` of guard.ts), so that no agent leaves one for the user's own CLI or the next agent
+   * in a folder of the user (L1).
+   */
+  projectSettings?(): string[]
+  /**
    * Folders of the CLI in Vecdo's data folder that nothing in the guard may read but the turns of the CLI that each one is
    * for, which open their own folder in them, like the folders of Antigravity for each workspace: agy keeps its
    * conversations there, and in the guard, which closes the keychain, also its login. The engine names them when it
    * starts (`keepPrivate`).
    */
   privateFolders?(): string[]
+  /**
+   * The places through which the user's own CLI, or its app, takes orders, like its sockets for messages and its daemon,
+   * and what holds the keys for them, like the lock files of the servers of the editors. Nothing in a turn of any account
+   * may reach them: what they start runs outside the guard, as the user (#207b). The CLI of a turn of Vecdo needs none of
+   * them. The engine names them when it starts (`keepOut`).
+   */
+  userControl?(): string[]
+  /**
+   * The folders where the user's own CLI keeps the user's own data, like its conversations, which a turn of the login
+   * that shares the folder writes beside them: nothing in the guard deletes, moves or replaces what is in them (#258b).
+   * The engine names them when it starts (`keepUndeleted`).
+   */
+  userData?(): string[]
+  /**
+   * Removes what the CLI left in the folders of the engine that only its turns use, when no turn has used it for days.
+   * Runs when the engine starts, before any turn, and never fails.
+   */
+  tidy?(): Promise<void>
   /** The chats the CLI keeps for a login, as far as it shows them. Only reads. */
   chats?(account: Account): Promise<CliChat[]>
   /** Gets a chat of the CLI ready to be continued by a turn in `cwd`. The chat itself stays where it is. */
@@ -211,6 +266,12 @@ export interface AgentAdapter {
   /** The CLI keeps one login for the whole computer, so there can only be one account. */
   readonly hasOneLogin?: boolean
   /**
+   * The host that the CLI has to reach to work, like "api.anthropic.com". Vecdo looks whether a connection to it can be
+   * made before it tries a turn again after a lost connection, and before it resumes paused tasks: it opens the
+   * connection and closes it, and sends nothing. None: the agent works without the internet.
+   */
+  readonly reaches?: string
+  /**
    * The one login of the CLI is kept in a folder of Vecdo for its account (`home`), not where the CLI keeps it for the
    * user, like that of Antigravity on Windows, whose keychain the data guard keeps closed. Its account gets that folder,
    * also one that was added before. Only the adapter knows on which systems: the engine makes the folder.
@@ -243,33 +304,33 @@ export interface AgentAdapter {
 }
 
 /**
- * The data guard for a turn: none for an agent of a project with Full access, but always for one that only looks. The
- * agent of a task also reads its secrets, and one that only looks never does, whatever its turn or the one that starts
- * a command names for reading. One that only looks, like a reviewer, cannot make new files in the workspace, which the
- * guard keeps closed, so on macOS the tools that would make caches there, like Python and pytest, are told not to.
- * Every argument that the guard gets after those goes on as it is, also one that it has only later.
+ * The data guard for a turn: none for an agent of a project with Full access, the minimum guard for one of a task that
+ * Vecdo Bot leads there (`fullAccessGuard`), but always the data guard for one that only looks. One
+ * that only looks, like a reviewer, cannot make new files in the workspace, which the guard keeps closed, so on macOS
+ * the tools that would make caches there, like Python and pytest, are told not to. The data guard of one that works has
+ * the filter of Docker of its task (`docker`). In every guard the agent of a task reads the secrets of its own task
+ * (`readable`), and one that only looks never does, whatever its turn or the one that starts a command names for it.
  */
-export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly' | 'readable'>): Guard {
-  const all = guard as (...args: unknown[]) => string[]
-  type Wrapped = (
-    command: string[],
-    writable: string[],
-    closed?: string[],
-    more?: string[],
-    ...later: unknown[]
-  ) => string[]
+export function guardFor(
+  guard: Guard,
+  input: Pick<TurnInput, 'unguarded' | 'readOnly' | 'readable' | 'cwd' | 'led' | 'network' | 'docker'>,
+): Guard {
   if (input.readOnly) {
-    const looking = (command: string[]) =>
-      process.platform === 'darwin' ? ['/usr/bin/env', ...lookingEnv(), ...asProgram(command), ...command] : command
-    const only: Wrapped = (command, writable, closed, _more, ...later) =>
-      all(looking(command), writable, closed, [], ...later)
-    return only
+    const mac = process.platform === 'darwin'
+    const looks = mac ? guard : withDocker(throughProxy(guard, input.network), input.docker)
+    // On macOS with the folder that it looks at, in whose git folder it makes nothing, like the lock of a `git status`,
+    // which it could not take away again. Without a folder to read, and every other argument as it is, also those that
+    // the guard gets later.
+    return (command, writable, closed = [], logins = [], looked = [], docker = null, _readable = [], ...later) =>
+      (looks as (command: string[], ...rest: unknown[]) => string[])(
+        mac ? ['/usr/bin/env', ...lookingEnv(), ...asProgram(command), ...command] : command,
+        ...[writable, closed, logins, mac ? [...looked, input.cwd] : looked, docker, [], ...(later as unknown[])],
+      )
   }
-  if (input.unguarded) return (command) => command
-  const readable = input.readable ?? []
-  const own: Wrapped = (command, writable, closed, more = [], ...later) =>
-    all(command, writable, closed, [...readable, ...more], ...later)
-  return own
+  const open = input.unguarded
+    ? fullAccessGuard(input.led === true)
+    : withDocker(throughProxy(guard, input.network), input.docker)
+  return withReadable(open, input.readable)
 }
 
 /**

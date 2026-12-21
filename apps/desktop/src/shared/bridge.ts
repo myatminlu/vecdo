@@ -2,6 +2,7 @@ import type { BrowserCommand, BrowserReply } from '@vecdo/protocol'
 import type { ThemeChoice } from './appearance.ts'
 import type { Bounds, BrowserAction, BrowserState, PressedKey } from './browser.ts'
 import type { ImportedSite, ImportProfile, ImportResult, ImportSite } from './cookies.ts'
+import type { DeviceBridge } from './device.ts'
 
 /**
  * The sign-ins of the user's own browsers, brought into the browser of Vecdo site by site. On a Mac for now; elsewhere
@@ -52,6 +53,10 @@ export interface BrowserBridge {
   onState(listener: (tab: string, state: BrowserState) => void): () => void
   /** A key of the app, like ⌘K, that was pressed while a page had the keys. */
   onKey(listener: (press: PressedKey) => void): () => void
+  /** Returns focus to the main window when an Escape key pressed inside a browser page or artifact closed a Vecdo panel. */
+  focusWindow(): void
+  /** Reports an unused plain Escape from an embedded `vecdo-page://` artifact iframe after token verification. */
+  pageEscape(token: string): void
 }
 
 /** What the window may ask the app for. Everything else goes to the engine, through packages/client. */
@@ -62,6 +67,8 @@ export interface Bridge {
    * `restart` starts it again.
    */
   engine(restart?: boolean): Promise<{ url: string; token: string } | { otherVersion: number | null }>
+  /** The device of this app, whose key proves that an answer comes from the user. */
+  device: DeviceBridge
   /** A folder the user picks, `null` when they cancel. */
   pickFolder(): Promise<string | null>
   /** A file the user picks, of one of these extensions like "zip", `null` when they cancel. */
@@ -130,6 +137,11 @@ export interface Bridge {
   lidAwake(on?: boolean): Promise<boolean | null>
   /** The theme the user chose, for what macOS draws itself: the menus, the dialogs and the window behind the page. */
   theme(choice: ThemeChoice): void
+  /**
+   * Whether Vecdo comes in front again when an app that one of its agents started, like an emulator, takes the keyboard
+   * while the user types. Only macOS does this; elsewhere it says nothing.
+   */
+  keepKeyboard(on: boolean): void
   browser: BrowserBridge
   /** The updates of Vecdo itself. */
   updates: {

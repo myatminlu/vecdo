@@ -10,6 +10,7 @@ import { Button, Icon, Tile, Toggle } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { FollowUpCard } from '../task/FollowUpCard.tsx'
 import styles from './AutomationsPage.module.css'
 import { modeName, newsWords, nextWords, type RunState, runState, runsByDay, runTime } from './plan.ts'
 import { Recipes } from './Recipes.tsx'
@@ -47,6 +48,7 @@ export function AutomationsPage({
   const [removing, setRemoving] = useState<Automation | null>(null)
   const rowMenu = useRowMenu(220)
   const { automations } = data
+  const followUps = data.followUps.filter(({ status }) => status === 'waiting' || status === 'failed')
 
   // The runs are read again whenever one of them changes, which the automations say with their last run.
   const changed = automations.map(({ id, lastRun }) => `${id}:${lastRun?.id ?? ''}:${lastRun?.status ?? ''}`).join()
@@ -132,6 +134,24 @@ export function AutomationsPage({
           </div>
         )}
         {problem && <p className={styles.problem}>{problem}</p>}
+
+        {followUps.length > 0 && (
+          <section className={styles.once} aria-label="Follow-ups">
+            <h2 className={styles.onceTitle}>
+              Follow-ups <span className={styles.onceNote}>Planned by agents, each runs once in its chat</span>
+            </h2>
+            {followUps.map((followUp) => {
+              const chat = data.chats.find(({ id }) => id === followUp.chatId)
+              return (
+                <FollowUpCard
+                  key={followUp.id}
+                  block={followUp}
+                  {...(chat ? { task: chat.title, onOpen: () => onOpen(chat.workspaceId) } : {})}
+                />
+              )
+            })}
+          </section>
+        )}
 
         {automations.length === 0 ? (
           <div className={styles.empty}>

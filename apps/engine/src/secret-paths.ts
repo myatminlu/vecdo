@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { realPath } from './platform.ts'
 import type { Dialect } from './shell.ts'
 
 /**
@@ -39,8 +40,67 @@ const SECRET_PATTERNS: RegExp[] = [
   /\/serviceaccount\/token$/,
   /^\/etc\/(shadow|gshadow|master\.passwd|sudoers)$/,
   /^\/etc\/ssh\/ssh_host_[^/]*_key$/,
-  /(^|\/)vecdo\/(engine\.json|data\.db(-wal|-shm)?)$/,
+  // Vecdo's own: the key of the engine, also while it is written, the key that seals its secrets, the database with its
+  // copies, what it keeps of keys for the turns, and the keys of the user's devices.
+  /(^|\/)vecdo\/(engine\.json(\.new)?|terminal\.key(\.new)?|seal\.key|data\.db[^/]*|(private|turn-keys|device-keys)\/.+)$/,
+  // What Vecdo kept of what commands took away, for Undo: it can hold an env file with secrets.
+  /(^|\/)vecdo\/backups\/kept(\/|$)/,
+  // The passwords, keys and tokens of its tasks, a folder for each (`withOwnSecrets`).
+  /(^|\/)vecdo\/secrets\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/|$)/,
 ]
+
+/**
+ * Folders of Vecdo's own that agents never read, wherever its data is, like what it kept of what commands took away,
+ * which can hold an env file with secrets. The engine names them when it starts (`keepFromAgents`).
+ */
+const KEPT_FROM_AGENTS = new Set<string>()
+
+const asCompared = (path: string) => path.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
+
+/** Reading these folders, or anything in them or all above them, is reading a secret from now on. */
+export function keepFromAgents(...folders: string[]): void {
+  for (const folder of folders) KEPT_FROM_AGENTS.add(asCompared(folder))
+}
+
+/** Whether a path, as `asCompared` writes it, is one of the folders of `keepFromAgents`, or in one. */
+const isKeptFromAgents = (normal: string) =>
+  [...KEPT_FROM_AGENTS].some((folder) => normal === folder || normal.startsWith(`${folder}/`))
+
+/** The folder with the secrets of the task whose command is judged, in all its names, while `withOwnSecrets` judges. */
+let ownSecrets: readonly string[] = []
+
+/**
+ * Judges a command of the agent of a task, whose own secrets are in `folder` (task-secrets.ts): using one straight from
+ * its file, like `mysql -p"$(cat <file>)"`, is what they are for, so it is no secret to it, while those of every other
+ * task are. Only for its commands: never for the tools of an agent that read files, whose answer has the value in the
+ * conversation, for what it shows the user, nor for one that only looks. `null`: it has none.
+ */
+export function withOwnSecrets<T>(folder: string | null, judge: () => T): T {
+  const before = ownSecrets
+  ownSecrets = folder === null ? [] : namesOf(folder)
+  try {
+    return judge()
+  } finally {
+    ownSecrets = before
+  }
+}
+
+/**
+ * The names of a folder: as it is given, and behind the links above it. None when it is not there, like for a run that
+ * only reports, or when it is a link itself, which may lead to the secrets of another task.
+ */
+function namesOf(folder: string): string[] {
+  if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) return []
+  return [...new Set([folder, realPath(folder)])].map((path) => asCompared(resolve(path)))
+}
+
+/** Whether every place that a path may be is in the folder of `withOwnSecrets`, with no way up out of it. */
+const isOwnSecret = (places: Iterable<string>) =>
+  ownSecrets.length > 0 &&
+  [...places].map(asCompared).every((place) => {
+    const inOwn = ownSecrets.some((folder) => place === folder || place.startsWith(`${folder}/`))
+    return inOwn && !place.split('/').includes('..')
+  })
 
 /**
  * Whether a path is a file with secrets: as written, as the whole path, and as the real path behind a link. `folder` is
@@ -65,10 +125,13 @@ export function isSecretPath(path: string, folder = process.cwd()): boolean {
   } catch {
     // No link.
   }
+  // As written, a relative path or one with ~ is no place of its own.
+  if (isOwnSecret([...candidates].filter((candidate) => candidate === whole || isAbsolute(candidate)))) return false
   const home = homedir().replaceAll('\\', '/').toLowerCase()
   for (const candidate of candidates) {
     const normal = candidate.replaceAll('\\', '/').toLowerCase()
     if (SECRET_PATTERNS.some((pattern) => pattern.test(normal))) return true
+    if (isKeptFromAgents(asCompared(candidate))) return true
     // Files of tools with tokens and passwords that are secrets only in the home folder: a project's own .npmrc is not.
     if (HOME_SECRETS.some((name) => normal === `${home}/${name}`)) return true
   }
@@ -140,7 +203,7 @@ const judged = new Map<string, { at: number; secret: boolean }>()
  * folders in it alone. `unsure`: the folder of the command is unknown, so a relative name counts by itself.
  */
 function secretPath(value: string, folder: string, unsure: boolean): boolean {
-  const key = `${folder}\0${unsure}\0${value}`
+  const key = `${ownSecrets[0] ?? ''}\0${folder}\0${unsure}\0${value}`
   const kept = judged.get(key)
   if (kept && Date.now() - kept.at < 10_000) return kept.secret
   const expanded = expandHome(value)
@@ -318,10 +381,13 @@ export function holdsSecrets(path: string, folder: string): boolean {
     'AppData/Roaming/Mozilla',
   ].map((name) => normal(join(home, name)))
   const inBrowser = browsers.some((root) => target === root || target.startsWith(`${root}/`))
+  // A folder that what Vecdo keeps from agents is in, like the folder of its data.
+  const holdsKept = [...KEPT_FROM_AGENTS].some((kept) => kept.startsWith(`${target}/`))
   return (
     holders.includes(target) ||
     above.includes(target) ||
     inBrowser ||
+    holdsKept ||
     (existsSync(whole) && isSecretPath(whole, folder))
   )
 }

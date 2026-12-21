@@ -263,6 +263,82 @@ test('what the user has seen of a chat goes up to its newest event and never bac
   await expect(client.request('chat.read', { id: randomUUID(), seq: 1 })).rejects.toMatchObject({ code: 'not_found' })
 })
 
+test('marking a chat as unread moves readSeq behind lastSeq idempotently, and marking read restores it', async () => {
+  const { client, changes } = await setup()
+  const accountId = await addAccount(client, 'echo')
+  const { chat: empty } = await newChat(client)
+  // An empty chat stays readSeq 0 and sends no change event.
+  changes.length = 0
+  expect(await client.request('chat.unread', { id: empty.id })).toMatchObject({ lastSeq: 0, readSeq: 0 })
+  expect(chatsIn(changes)).toEqual([])
+
+  const events = await collect(client, empty.id)
+  await client.request('turn.start', {
+    id: randomUUID(),
+    chatId: empty.id,
+    accountId,
+    model: 'echo',
+    text: 'Hello there',
+  })
+  await ended(events)
+  const [done] = await client.request('chat.list', {})
+  const last = done?.lastSeq ?? 0
+  expect(last).toBeGreaterThan(2)
+  const seen = await client.request('chat.read', { id: empty.id, seq: last })
+  expect(seen).toMatchObject({ readSeq: last, lastSeq: last })
+
+  changes.length = 0
+  const unread = await client.request('chat.unread', { id: empty.id })
+  expect(unread).toMatchObject({ readSeq: last - 1, lastSeq: last })
+  await until(() => expect(chatsIn(changes)).toEqual([unread]))
+
+  // Calling chat.unread again while already unread changes nothing and notifies nobody.
+  changes.length = 0
+  expect(await client.request('chat.unread', { id: empty.id })).toEqual(unread)
+  expect(chatsIn(changes)).toEqual([])
+
+  // Marking read again restores readSeq === lastSeq and notifies watching clients.
+  const readAgain = await client.request('chat.read', { id: empty.id, seq: last })
+  expect(readAgain).toMatchObject({ readSeq: last, lastSeq: last })
+  await until(() => expect(chatsIn(changes)).toEqual([readAgain]))
+
+  await expect(client.request('chat.unread', { id: randomUUID() })).rejects.toMatchObject({ code: 'not_found' })
+})
+
+test('post-turn events emit chat changes so clients keep current lastSeq for read and unread', async () => {
+  const { client, changes } = await setup()
+  const accountId = await addAccount(client, 'echo')
+  const { chat } = await newChat(client)
+  const events = await collect(client, chat.id)
+  await client.request('turn.start', {
+    id: randomUUID(),
+    chatId: chat.id,
+    accountId,
+    model: 'echo',
+    text: 'Hello there',
+  })
+  await ended(events)
+  const [done] = await client.request('chat.list', {})
+  const last = done?.lastSeq ?? 0
+  if (!done?.lastTurn) throw new Error('Expected finished turn')
+  await client.request('chat.read', { id: chat.id, seq: last })
+
+  changes.length = 0
+  await client.request('turn.undo', { id: done.lastTurn.id })
+  await until(() =>
+    expect(chatsIn(changes)).toEqual([expect.objectContaining({ id: chat.id, lastSeq: last + 1, readSeq: last })]),
+  )
+
+  // Clamping with MAX_SAFE_INTEGER and chat.unread operate against the new post-turn lastSeq.
+  const readClamped = await client.request('chat.read', { id: chat.id, seq: Number.MAX_SAFE_INTEGER })
+  expect(readClamped).toMatchObject({ id: chat.id, lastSeq: last + 1, readSeq: last + 1 })
+
+  changes.length = 0
+  const markedUnread = await client.request('chat.unread', { id: chat.id })
+  expect(markedUnread).toMatchObject({ id: chat.id, lastSeq: last + 1, readSeq: last })
+  await until(() => expect(chatsIn(changes)).toEqual([markedUnread]))
+})
+
 test('the chats of older versions count as seen up to their newest event', () => {
   const folder = temporaryFolder()
   const older = join(folder, 'migrations')

@@ -121,16 +121,20 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  /* In a narrow chat the button goes under the words, instead of both breaking into lines. */
+  flex-wrap: wrap;
+  gap: 4px 10px;
   min-height: 36px;
-  padding: 0 12px;
+  padding: 4px 12px;
   border: 1px dashed var(--line-card);
   border-radius: 12px;
 }
 
 .waitsStop {
   composes: meta soft from "../type.module.css";
+  flex: none;
   padding: 2px 8px;
+  white-space: nowrap;
   border: none;
   border-radius: 6px;
   background: var(--bg-control);
@@ -187,8 +191,10 @@
 .partOf {
   flex: none;
   display: flex;
+  /* In a narrow chat the button goes under the words, at the right, so that the words keep their room. */
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
   width: 740px;
   max-width: calc(100% - 48px);
   margin: 12px auto 0;
@@ -214,7 +220,7 @@
 
 .partText {
   composes: ui soft from "../type.module.css";
-  flex: 1;
+  flex: 1 1 220px;
   min-width: 0;
 }
 
@@ -226,6 +232,8 @@
 .partOpen {
   composes: meta main from "../type.module.css";
   flex: none;
+  margin-left: auto;
+  white-space: nowrap;
   height: 26px;
   padding: 0 10px;
   border: none;
@@ -255,4 +263,29 @@
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* Error recovery card under the optimistic starting chat when workspace creation or start fails. */
+.startingError {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--status-danger);
+  border-radius: 14px;
+  background: var(--bg-raised);
+}
+
+.startingErrorText {
+  composes: ui from "../type.module.css";
+  margin: 0;
+  color: var(--status-danger);
+  overflow-wrap: anywhere;
+}
+
+.startingActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }

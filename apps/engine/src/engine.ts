@@ -10,18 +10,25 @@ import {
   RequestError,
   type Result,
   type Settings,
+  type Turn,
 } from '@vecdo/protocol'
+import { AccountPauses } from './account-pauses.ts'
 import { Attachments } from './attachments.ts'
 import { Automations } from './automations.ts'
-import { Backups } from './backups.ts'
+import { Backups, type Keeping } from './backups.ts'
 import { Browser, BrowserTools } from './browser.ts'
 import { codeOf } from './code.ts'
+import { Confirmations } from './confirmations.ts'
 import { Context } from './context.ts'
 import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
+import { DEVICE_KEYS, TERMINAL_KEY } from './device-key.ts'
+import { Devices } from './devices.ts'
 import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
+import { DockerFilter } from './docker-filter.ts'
 import { FileFinder } from './find-files.ts'
-import { GitHub } from './github.ts'
+import { FollowUps } from './follow-ups.ts'
+import { GitHub, repositoryOf } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
 import {
   findPrograms,
@@ -29,20 +36,34 @@ import {
   hostGuard,
   keepClosed,
   keepData,
+  keepKnown,
   keepLogins,
+  keepOut,
   keepPrivate,
+  keepPrograms,
+  keepUndeleted,
+  keepUnmade,
   keepUnreadable,
+  ownPrograms,
 } from './guard.ts'
 import { Hub } from './hub.ts'
+import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
-import { install } from './install.ts'
+import { type CliFamily, ensureCliReady, install } from './install.ts'
+import { LimitWatch } from './limit-watch.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
+import type { Network } from './network.ts'
+import { networkProbe, type Online } from './online.ts'
+import { OpenHere } from './open-here.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
-import { systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
+import { Pauses } from './pauses.ts'
+import { realPath, systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
 import { byTurns, setupFiles } from './policy.ts'
+import { Preferences } from './preferences.ts'
 import { execFile } from './processes.ts'
 import { type Adapters, Runner } from './runner.ts'
+import { keepFromAgents } from './secret-paths.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
@@ -54,12 +75,22 @@ import { TaskSecrets } from './task-secrets.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
 import type { Trash } from './trash.ts'
+import { type BotDelays, VecdoBot } from './vecdo-bot.ts'
+import { BotPulls } from './vecdo-bot-pulls.ts'
+import { BotTools } from './vecdo-bot-tools.ts'
+import { type WakeDelays, Wakes } from './wakes.ts'
 import { sealClosed, sealPrivate } from './windows-helper.ts'
-
-import { Workspaces } from './workspaces.ts'
+import { isMadeAgain, Workspaces } from './workspaces.ts'
 
 export interface Engine extends EngineInfo {
+  /** Where it keeps everything, with the key of the terminal among its own files. */
+  dataDir: string
   close(): Promise<void>
+  /**
+   * Pauses every task that an account works on, each at a safe point like "Pause all", and gives their turns when all
+   * have ended as paused: for an account that is paused at a time, whose tasks then go on with another one.
+   */
+  pauseAccount(accountId: string): Promise<Turn[]>
 }
 
 interface Options {
@@ -73,6 +104,13 @@ interface Options {
   openBrowser?: (url: string) => Promise<void>
   /** The data guard for the checks of projects. The adapters have it as well. */
   guard?: Guard
+  /** The proxy through which the guard of Windows reaches the network, which keeps the hosts of each task. */
+  network?: Network
+  /**
+   * Docker for the agents in the guard, through a socket of Vecdo for each task (`docker-filter.ts`). On macOS by
+   * default, where the guard closes Docker otherwise; `null` for none.
+   */
+  docker?: DockerFilter | null
   /** Also look for chats in the CLIs' own folders, for logins that are not accounts yet. Not in tests. */
   defaultLogins?: boolean
   /** The shell of the terminals of the tool panel, and how long one stays without a client. The user's own by default. */
@@ -81,12 +119,25 @@ interface Options {
   titles?: boolean
   /** How long a minute of the settings lasts, like "Answer questions after". Shorter in tests. */
   minuteMs?: number
+  /** How long a terminal waits for a yes in an app (`confirmations.ts`). Shorter in tests. */
+  confirmMs?: number
   /** What keeps the computer awake while agents work or wait. The program of the system by default. */
   awake?: Awake
+  /** Whether the internet is there, for tries after an error and before tasks are resumed. A fake in tests. */
+  online?: Online
+  /** How long a pause waits for the step that runs, and how long the tries after an error wait. Shorter in tests. */
+  pauseGraceMs?: number
+  retryWait?: (attempt: number) => number
+  networkPollMs?: number
   /** How long a task waits for a limit to reset when the CLI says no time. Shorter in tests. */
   goOnRetryMs?: number
   /** After how long nobody has used a task it counts as unused for the storage. 30 days but in tests. */
   unusedMs?: number
+  /**
+   * After how long a finished task is cleaned up by itself, how often Vecdo looks for them, and how long a look waits
+   * for the server of a project. Shorter in tests.
+   */
+  finished?: { afterMs?: number; everyMs?: number; fetchMs?: number }
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
   /** What `engine.quit` does: the program of the engine ends. Only the engine closes in tests. */
@@ -96,8 +147,23 @@ interface Options {
    * look at the servers that were found.
    */
   importTools?: boolean
+  /** Asks the CLIs again for limits that may have changed, like after a sleep or a reset. Off in tests. */
+  watchLimits?: boolean
+  /** Let the production engine maintain installed CLIs. Tests use their own installer fixtures. */
+  maintainClis?: boolean | { idleCheckMs: number }
+  /** How often an update of a CLI that waits looks whether its CLI rests now. Shorter in tests. */
+  cliWaitMs?: number
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
   githubCommand?: string[]
+  /** How much is kept of what commands take away, the room of the disk and the clock for it. Other in tests. */
+  keeping?: Partial<Pick<Keeping, 'limits' | 'free' | 'now' | 'pullRequests' | 'pullRequestsInto'>>
+  /**
+   * Gets what says for a waiting question whether the engine kept what its command takes away and proved it
+   * (`Decisions.keepFor`), which whoever answers for the user asks first. Tests ask it.
+   */
+  keepGate?: (keepFor: Decisions['keepFor']) => void
+  /** How often it looks whether the time of a pause of an account has come, see `AccountPauses`. Shorter in tests. */
+  accountPauseMs?: number
   /** How often automations look whether a time has come, and their clock. Shorter and pretended in tests. */
   automations?: { tickMs?: number; now?: () => number }
   /**
@@ -112,12 +178,28 @@ interface Options {
   ownFolders?: string[]
   /** How Vecdo moves files to the Trash for the agents of This computer: the user's own Trash, but in tests. */
   trash?: Trash
+  /**
+   * How long a chat is told later about the tasks it started, how long its hour lasts, and its clock, which are others
+   * in tests. `held`: whether nothing may start by itself in a chat now for another reason than a pause of the user,
+   * which always holds it.
+   */
+  wakes?: Partial<WakeDelays> & { now?: () => number; held?: (chatId: string) => boolean }
+  /** How long Vecdo Bot waits for what, and its clock, which are others in tests. */
+  vecdoBot?: Partial<BotDelays> & { now?: () => number }
 }
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
 const IMPORT_EVERY_MS = 15 * 60_000
 /** As many values of secrets as a diagnostics file looks for: far more than the tasks of a user have. */
 const MOST_KEPT_VALUES = 1000
+/** How often finished tasks are looked for, when the user lets them go by themselves. */
+const CLEAN_UP_EVERY_MS = 60 * 60_000
+/** How often what was kept for Undo longer than its days is removed. */
+const SWEEP_EVERY_MS = 60 * 60_000
+const CLI_IDLE_CHECK_MS = 60_000
+const CLI_UPDATE_EVERY_MS = 24 * 60 * 60_000
+/** How often an update that waits for its CLI looks whether it rests now. */
+const CLI_WAIT_MS = 2_000
 
 /** The last 4 letters of an API key, which the screens show. Never more of it leaves the keychain. */
 const hintOf = (secret: string) => secret.slice(-4)
@@ -133,6 +215,7 @@ export async function startEngine(
     openBrowser = openInBrowser,
     guard = hostGuard(),
     defaultLogins = false,
+    docker = process.platform === 'darwin' ? new DockerFilter({ folder: join(dataDir, 'docker') }) : null,
     ...options
   }: Options = {},
 ): Promise<Engine> {
@@ -143,9 +226,18 @@ export async function startEngine(
   // that a process that a guard of this Vecdo started, and that still runs after an update made them, cannot read them.
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`, join(dataDir, 'seal.key'))
+  // Nor the key of the terminal, with which `vecdo` proves that it runs in a terminal of the user (devices.ts).
+  const terminalKey = join(dataDir, TERMINAL_KEY)
+  keepUnreadable(terminalKey, `${terminalKey}.new`)
   // Nor Vecdo's own database, with the chats and decisions of every project.
-  keepUnreadable(...['data.db', 'data.db-wal', 'data.db-shm'].map((name) => join(dataDir, name)))
+  // With the copies that are kept beside it, like data.db.before-15-18, which hold the same.
+  keepUnreadable(...['data.db', 'data.db-wal', 'data.db-shm', 'data.db.*'].map((name) => join(dataDir, name)))
   keepPrivate(join(dataDir, 'accounts'), join(dataDir, 'private'), join(dataDir, 'turn-keys'))
+  // Nor the keys of the user's apps, which each app keeps in a file of its own there.
+  const deviceKeys = join(dataDir, DEVICE_KEYS)
+  keepPrivate(deviceKeys)
+  // Nor what Vecdo kept of what commands took away, for Undo: it can hold an env file with secrets.
+  keepPrivate(join(dataDir, 'backups', 'kept'))
   // Nor the folders of the CLIs there that are only for their own turns, like those of Antigravity for each workspace,
   // with the login that agy writes in one when the guard closes the keychain.
   keepPrivate(...Object.values(adapters).flatMap((adapter) => adapter.privateFolders?.() ?? []))
@@ -156,9 +248,19 @@ export async function startEngine(
   // Nor makes or changes what the user's own CLIs would run later, like their settings with hooks, in a turn of any
   // account (H2).
   keepClosed(...Object.values(adapters).flatMap((adapter) => adapter.userSettings?.() ?? []))
+  // Nor, outside its own folders, what a CLI would follow or run later in a folder of the user, like the instructions of
+  // a project (L1).
+  keepUnmade(...Object.values(adapters).flatMap((adapter) => adapter.projectSettings?.() ?? []))
+  // Nor reaches what the user's own CLIs take orders through, like the sockets of the sessions of Claude Code (#207b).
+  keepOut(...Object.values(adapters).flatMap((adapter) => adapter.userControl?.() ?? []))
+  // Nor deletes the user's own data that a turn writes beside, like the conversations of the user's own Claude Code.
+  keepUndeleted(...Object.values(adapters).flatMap((adapter) => adapter.userData?.() ?? []))
   // Nor the secrets that a CLI keeps for the user in a file, like the plugin secrets of Antigravity on Windows.
   const userSecrets = Object.values(adapters).flatMap((adapter) => adapter.userSecrets?.() ?? [])
   keepUnreadable(...userSecrets)
+  // Nor, in the minimum guard, where everything else of the computer is open, the programs of Vecdo itself, which run
+  // outside every guard.
+  keepPrograms(...ownPrograms())
   // The git that the engine runs itself, by its whole path, found before any agent runs.
   findPrograms()
   // Every PowerShell that it starts, and the CLIs, checks and terminals that it starts, takes the modules of its own,
@@ -180,6 +282,9 @@ export async function startEngine(
     [...new Set([...(chatId ? [chatId] : []), ...taskSecrets.chats()])]
       .flatMap((chat) => taskSecrets.values(chat))
       .slice(0, MOST_KEPT_VALUES)
+  // Reading what Vecdo kept of what commands took away is reading a secret, also where no guard is (`secret-paths.ts`),
+  // and so is reading the secrets of another task.
+  for (const at of [dataDir, realPath(dataDir)]) keepFromAgents(join(at, 'backups', 'kept'), join(at, 'secrets'))
   if (!makeOwnFolder(logDir, dataDir, { heal: true })) throw new Error(`${logDir} could not be made`)
   // Nor the logs of the turns, which have all that a CLI said as it said it: also a value that an agent gave to
   // save_secret or read from a secret of its task, which another task must not find there.
@@ -187,12 +292,16 @@ export async function startEngine(
   keepClosed(taskSecrets.root)
   const accountsDir = join(dataDir, 'accounts')
   if (!makeOwnFolder(accountsDir, dataDir)) throw new Error(`${accountsDir} could not be made`)
+  if (!makeOwnFolder(deviceKeys, dataDir)) throw new Error(`${deviceKeys} could not be made`)
   const closedSecrets = [
     file,
     `${file}.new`,
     join(dataDir, 'seal.key'),
+    terminalKey,
+    `${terminalKey}.new`,
     join(dataDir, 'private'),
     join(dataDir, 'turn-keys'),
+    deviceKeys,
     join(dataDir, 'guard'),
   ].filter((path) => existsSync(path))
   sealClosed(closedSecrets)
@@ -207,6 +316,21 @@ export async function startEngine(
   // What an agent writes besides its answer, like a command it asks about, a note or what it found in a review, never
   // reaches the database with a value that its task keeps as a secret.
   store.hides = (chatId, text) => taskSecrets.known(chatId).hide(text)
+  // From here on, a row that grants something counts only with the signature of a device of the user.
+  const devices = new Devices(store, dataDir)
+  sealClosed([terminalKey])
+  const confirmations = new Confirmations(store, options.confirmMs)
+  // Nor anything new in the user's own folders of the projects, where no task works (L1).
+  keepKnown(() =>
+    store
+      .listProjects()
+      .filter((project) => !project.computer)
+      .flatMap((project) => [project.path, ...project.repositories]),
+  )
+  options.network?.keepWith((workspaceId, reached) => store.addNetwork(workspaceId, reached))
+  // What the CLIs left in folders of the engine that no turn has used for days, like the temporary files of Claude Code:
+  // only now, as the one engine of this folder, before any turn of it runs.
+  await Promise.all(Object.values(adapters).map((adapter) => adapter.tidy?.()))
   // A file that sets up a shell counts as changed by a turn when it changed while one ran, also before the engine started
   // again (S6-2).
   setupFiles.changedByTurn = byTurns(() => store.turnTimes())
@@ -238,12 +362,16 @@ export async function startEngine(
   store.onChange((change) => {
     if (change.kind === 'settings') useClis(change.settings)
   })
-  const decisions = new Decisions(store, { minuteMs: options.minuteMs })
+  const decisions = new Decisions(store, {
+    minuteMs: options.minuteMs,
+    secretsOf: (chatId) => taskSecrets.folderOf(chatId),
+  })
   // Its words follow how the user wants to be talked to, like in Burmese, from the notes made below.
   const decider = new Decider(store, adapters, {
     style: () => context.style(),
     // Made below, and only asked once the engine runs.
     pictureAt: (picture) => attachments.pathOf(picture),
+    dataDir,
   })
   decisions.useDecider(decider)
   decider.useAnswer((id, answer) => void decisions.answer(id, answer, 'decider'))
@@ -276,7 +404,7 @@ export async function startEngine(
     origin: (path, scope) => installer.originOf(path, scope),
   })
   const mcp = new McpServers({
-    ...{ store, secrets, adapters, openBrowser, guard, folder: join(dataDir, 'mcp') },
+    ...{ store, secrets, adapters, openBrowser, guard, folder: join(dataDir, 'mcp'), dataDir },
     callbackUrl: () => hub.callbackUrl,
     figmaApp,
   })
@@ -284,6 +412,7 @@ export async function startEngine(
   await hub.start()
   mcp.connectAll()
   const attachments = new Attachments(join(dataDir, 'attachments'), guard)
+  const online = options.online ?? networkProbe()
   const runner = new Runner({
     attachments,
     store,
@@ -296,25 +425,106 @@ export async function startEngine(
     skills,
     hub,
     guard,
+    docker,
     logDir,
     dataDir,
     ...options,
+    online,
   })
-  hub.useTasks(
-    new TaskTools({
-      ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
-      trash: options.trash,
+  const pauses = new Pauses({ store, runner, adapters, online })
+  const preferences = new Preferences(store)
+  const ideas = new Ideas({ store, attachments, describe: (path) => runner.describeFolder(path) })
+  const followUps = new FollowUps({ store, workspaces, runner, ...options.automations })
+  // Work goes on while the user is away, with the same login: after a limit has reset and after a shutdown.
+  const goingOn = new GoingOn({
+    store,
+    awake: options.awake ?? systemAwake(() => store.getSettings().keepAwake),
+    check: (id) => runner.check(id),
+    start: (params, byHand) => runner.start(params, 'vecdo', '', [], null, byHand),
+    instead: (turn) => accountPauses.instead(turn),
+    retryMs: options.goOnRetryMs,
+  })
+  // At the time that the user set, the agents of an account stop and their tasks go on with another login.
+  const accountPauses = new AccountPauses({
+    ...{ store, runner, pauses, tickMs: options.accountPauseMs },
+    waits: (chatId) => goingOn.goesOn(chatId) === 'yes',
+  })
+  const github = new GitHub(options.githubCommand)
+  // What waited while something was held goes on: what waited for a limit or was cut off, what is due, and the chats that
+  // have news of their tasks. The wake queue after going on, which may have gone on with what a shutdown cut off.
+  const released = () => {
+    goingOn.begin()
+    accountPauses.move()
+    wakes.begin()
+    void automations.tick()
+    void followUps.tick()
+  }
+  // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
+  const vecdoBot = new VecdoBot({
+    ...{ store, workspaces, runner, pauses, released, notes: join(dataDir, 'context') },
+    rules: () => context.rulesForAll(),
+    pulls: (ended) => new BotPulls({ store, github, ended, origin: (id) => workspaces.origin(id) }),
+    ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
+  })
+  // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.
+  // Nothing wakes a chat that the user paused, nor any chat after "Pause all": what waits stays in the queue, and is
+  // looked at again where everything is released.
+  const wakes = new Wakes({
+    store,
+    start: (params, woke) => void runner.start(params, 'vecdo', '', [], woke),
+    goesOn: (chatId) => goingOn.goesOn(chatId),
+    held: (chatId) => store.held(chatId) || options.wakes?.held?.(chatId) === true,
+    ...{ delays: options.wakes, now: options.wakes?.now, bot: vecdoBot },
+  })
+  vecdoBot.useWakes(wakes)
+  const taskTools = new TaskTools({
+    ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
+    ...{ followUps, preferences, wakes },
+    ...{ trash: options.trash, network: options.network, bot: vecdoBot },
+  })
+  hub.useTasks(taskTools)
+  hub.useBot({
+    is: (chatId) => vecdoBot.is(chatId),
+    tools: new BotTools({
+      ...{ bot: vecdoBot, store, workspaces, runner, tasks: taskTools },
+      now: options.vecdoBot?.now,
     }),
-  )
+  })
+  runner.useBot(vecdoBot)
   hub.useRunner(runner)
   hub.useSkills(installer)
-  const github = new GitHub(options.githubCommand)
+  // What commands take away is kept first and proven by the engine itself, from what it finds itself (`Backups.keep`).
+  backups.attach({
+    store,
+    projects: () => store.listProjects().map(({ id }) => id),
+    foldersOf: (projectId) => workspaces.keptFolders(projectId),
+    repositoryOf: (workspaceId, folder) => workspaces.keptOf(workspaceId, folder),
+    taskFolders: () => workspaces.taskFolders(),
+    madeAgain: isMadeAgain,
+    pullRequests: async (address, branch) => {
+      const repository = repositoryOf(address)
+      return repository ? github.pullRequestsFrom(repository, branch).catch(() => null) : null
+    },
+    pullRequestsInto: async (address, branch) => {
+      const repository = repositoryOf(address)
+      return repository ? github.pullRequestsInto(repository, branch).catch(() => null) : null
+    },
+    ...options.keeping,
+  })
+  decisions.useBackups(backups)
+  decisions.useHiding((turn, text, place) => runner.hidden(turn, text, place))
+  options.keepGate?.((decisionId) => decisions.keepFor(decisionId))
   const automations = new Automations({
     ...{ store, workspaces, runner, github, githubCommand: options.githubCommand, servers: mcp },
     ...options.automations,
   })
   const browser = new Browser()
-  hub.useBrowser(new BrowserTools({ store, decisions, attachments, browser }))
+  const browserTools = new BrowserTools({ store, decisions, attachments, browser })
+  hub.useBrowser(browserTools)
+  // What a command of an agent would open in another app, like `open report.pdf`, is shown in Vecdo instead.
+  const openHere = new OpenHere({ store, attachments, browser: browserTools })
+  runner.useOpenHere(openHere)
+  taskTools.useOpenHere(openHere)
   runner.useDecider(decider)
   // What the Decider decided to merge, as the user allowed: the engine verifies everything itself first.
   decider.useMerging(
@@ -325,17 +535,12 @@ export async function startEngine(
     }),
   )
   // It goes on with the account, model and effort of the turn it answers.
-  decider.useGoOn(({ chatId, accountId, model, effort }, text) => {
-    try {
-      runner.start({ id: randomUUID(), chatId, accountId, model, effort, text }, 'decider')
-    } catch (error) {
-      console.error(`The Decider could not go on in ${chatId}`, error)
-    }
-  })
+  // Not while the task is held, like after "Pause all": then it goes on when the hold ends.
+  decider.useGoOn((ended, text) => runner.goOnBy(ended, text, 'decider'))
   // What the user wanted instead of an answer of the Decider: a message of theirs, which a running turn takes in.
   decider.useTell(({ chatId, accountId, model, effort }, text) => {
     try {
-      runner.start({ id: randomUUID(), chatId, accountId, model, effort, text })
+      runner.start({ id: randomUUID(), chatId, accountId, model, effort, text }, 'correction')
     } catch (error) {
       console.error(`What the user wanted could not reach ${chatId}`, error)
     }
@@ -391,7 +596,10 @@ export async function startEngine(
     // Before anything waits, so that no turn can start with it in between.
     store.removeAccount(id)
     automations.accountRemoved(id)
-    if (store.getSettings().reviewer?.accountId === id) store.changeSettings({ reviewer: null })
+    const { reviewer, vecdoBot: bot } = store.getSettings()
+    if (reviewer?.accountId === id) store.changeSettings({ reviewer: null })
+    if (bot?.logins.includes(id))
+      store.changeSettings({ vecdoBot: { logins: bot.logins.filter((login) => login !== id) } })
     if (account.kind === 'key') await secrets.remove(id)
     return {}
   }
@@ -399,6 +607,8 @@ export async function startEngine(
    * A first login of the computer shares the folder of the user's own CLI. With a sign-in of its own in a folder of its
    * own, its agents never reach the user's settings. Its conversations come along.
    */
+  /** The kinds of agent whose CLI signs an account in in a folder of its own now. */
+  const separating: Family[] = []
   const separateAccount = async ({ id }: Params<'account.separate'>): Promise<Account> => {
     const account = store.usableAccount(id)
     if (account.home) return account // a repeated request
@@ -410,15 +620,22 @@ export async function startEngine(
       .listChats()
       .some(({ status, lastTurn }) => (status === 'running' || status === 'waiting') && lastTurn?.accountId === id)
     if (working) throw new RequestError('busy', `${account.label} works on a task now. Stop it first.`)
+    ensureCliReady(dataDir, account.family)
     const folder = join(dataDir, 'accounts', id)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const moved = { ...account, home: folder }
+    separating.push(account.family)
+    let info: Awaited<ReturnType<typeof adapter.check>>
     try {
-      await adapter.login(moved)
+      try {
+        await adapter.login(moved)
+      } finally {
+        sealPrivate([folder])
+      }
+      info = await adapter.check(moved, null)
     } finally {
-      sealPrivate([folder])
+      separating.splice(separating.indexOf(account.family), 1)
     }
-    const info = await adapter.check(moved, null)
     if (!info.signedIn) throw new RequestError('unauthorized', `${account.label} is not signed in in its own folder`)
     // Whoever signs in is who it is from now on: the email Vecdo had for a login of the terminal may be the terminal's
     // other login, and the user sees in the list who it is now.
@@ -429,11 +646,193 @@ export async function startEngine(
   }
   const token = randomBytes(32).toString('base64url')
   const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
+  /**
+   * What runs the CLI of a kind of agent now. An update of it waits only for that, as the owner chose on 2026-12-19 (E1),
+   * and no longer for an engine that does nothing at all, which one with agents nearly all the time never is, nor for
+   * what runs another CLI. `turns`: how many of its agents work on a turn that the update waits for (`counted`).
+   * `other`: something short runs it: a sign-in, a check, a review, a title or the Decider with an agent of it, or Vecdo
+   * asking this CLI for its version and MCP servers.
+   */
+  type Counted = ReadonlySet<string> | null
+  const cliWork = (family: CliFamily, counted: Counted): { turns: number; other: boolean } => {
+    const { turns, other } = runner.cliWork(family)
+    return {
+      turns: counted ? turns.filter((id) => counted.has(id)).length : turns.length,
+      other: other || separating.includes(family) || mcp.busyWith(family) || importer.busyWith(family),
+    }
+  }
+  const cliBusy = (family: CliFamily, counted: Counted) => {
+    const { turns, other } = cliWork(family, counted)
+    return turns > 0 || other
+  }
+  /**
+   * The turns that an update of this CLI waits for when it is asked for now. Where the update leaves a program that
+   * runs as it is (`updatesBesideRunning` of the adapter, looked at for each installer), only those that work now:
+   * with agents that take turns all day, one always begins before the last has ended, and an update that waited for
+   * all of them at once would never get its turn. `null`, where that is not known: every turn of the CLI, also later.
+   */
+  const countedNow = (family: CliFamily): Counted =>
+    adapters[family].updatesBesideRunning?.() ? new Set(runner.cliWork(family).turns) : null
+  const stopInstalls = new AbortController()
+  const installing = new Map<Params<'agent.install'>['what'], Promise<Result<'agent.install'>>>()
+  /**
+   * The updates that wait until the turns that they count have ended (`counted`, see `countedNow`), and since when.
+   * While an update runs, new turns of that CLI wait for it and start on the new version (`#cliReady` of the runner),
+   * and so do its reviews and the Decider. `automatic`: Vecdo asked for it itself, which it does only while automatic
+   * updates are on.
+   *
+   * The files of the three CLIs are safe to replace while a program of them still runs, like one in the user's own
+   * terminal, as looked at on 2026-12-19 on macOS: Claude Code and Codex keep each version in a file or folder of its
+   * own and only change a link (`~/.local/share/claude/versions`, `~/.codex/packages/standalone/releases`), and remove
+   * an old one only when nothing uses it; `agy update` puts a new file in the place of the old one, which a running
+   * program keeps until it ends. Each adapter says so where it was looked at (`updatesBesideRunning`), and only there
+   * an update leaves the turns out that began after it was asked for. Not known for Linux, and on Windows a running
+   * program cannot be replaced: there an update never begins while Vecdo itself runs a turn of that CLI.
+   */
+  const waitingUpdates = new Map<CliFamily, { automatic: boolean; since: number; counted: Counted }>()
+  /** How the last update of each CLI ended, for its row, until the next one waits or begins. */
+  const endedUpdates = new Map<CliFamily, { ok: boolean; said: string | null; at: number }>()
+  /** Automatic updates were turned off while one of Vecdo's own waited or began: it is not done, and nothing failed. */
+  const turnedOff = new RequestError('busy', 'Automatic updates of the CLIs are off.')
+  let waitingTimer: NodeJS.Timeout | null = null
+  const wait = (family: CliFamily, automatic: boolean, counted: Counted): Result<'agent.install'> => {
+    const already = waitingUpdates.get(family)
+    // One that the user asked for stays theirs, also when Vecdo asks for the same, and it waits for what it waited for.
+    waitingUpdates.set(family, {
+      automatic: automatic && (already?.automatic ?? true),
+      since: already?.since ?? Date.now(),
+      counted: already ? already.counted : counted,
+    })
+    endedUpdates.delete(family)
+    waitingTimer ??= setInterval(beginWaiting, options.cliWaitMs ?? CLI_WAIT_MS)
+    waitingTimer.unref()
+    return { ok: true, output: '', waiting: true }
+  }
+  /** Begins each update whose turns have ended. Asked at once when a turn ends, and now and then for the rest. */
+  const beginWaiting = () => {
+    for (const [family, { automatic, counted }] of waitingUpdates) {
+      if (stopInstalls.signal.aborted) break
+      if (automatic && store.getSettings().cliAutoUpdate === false) waitingUpdates.delete(family)
+      else if (!cliBusy(family, counted))
+        void manageCli({ what: family, update: true }, automatic, counted).catch(() => {})
+    }
+    if (waitingUpdates.size > 0 || !waitingTimer) return
+    clearInterval(waitingTimer)
+    waitingTimer = null
+  }
+  // The moment its last turn ends is the one an update waits for: it begins then, before the next turn does.
+  runner.whenTurnEnds(beginWaiting)
+  const cancelUpdate = ({ what }: Params<'agent.cancelUpdate'>): Result<'agent.cancelUpdate'> => {
+    waitingUpdates.delete(what)
+    return {}
+  }
+  /** `waited`: the turns that an update that waited counted, which it goes on with; without it, those of now. */
+  const manageCli = (
+    params: Params<'agent.install'>,
+    automatic = false,
+    waited?: Counted,
+  ): Promise<Result<'agent.install'>> => {
+    const { what, update } = params
+    const existing = installing.get(what)
+    if (existing) return existing
+    const counted = !update || what === 'git' ? null : waited !== undefined ? waited : countedNow(what)
+    const beforeChange = () => {
+      stopInstalls.signal.throwIfAborted()
+      const settings = store.getSettings()
+      if (what !== 'git' && settings.cliPaths[what]) {
+        throw new RequestError('invalid', 'This CLI uses a custom path. Use automatic detection to manage it here.')
+      }
+      if (!update || what === 'git') return
+      if (automatic && settings.cliAutoUpdate === false) throw turnedOff
+      if (cliBusy(what, counted))
+        throw new RequestError('busy', `${FAMILY_NAMES[what]} works now. Its update waits for it.`)
+    }
+    // An update whose CLI works now waits for it, instead of failing: the answer says so, and `agent.list` what for.
+    if (
+      update &&
+      what !== 'git' &&
+      !stopInstalls.signal.aborted &&
+      !store.getSettings().cliPaths[what] &&
+      cliBusy(what, counted)
+    ) {
+      return Promise.resolve(wait(what, automatic, counted))
+    }
+    if (what !== 'git') {
+      waitingUpdates.delete(what)
+      endedUpdates.delete(what)
+    }
+    const ended = (result: Result<'agent.install'>) => {
+      if (update && what !== 'git' && !stopInstalls.signal.aborted) {
+        const said = result.ok ? null : (result.output.split('\n').filter(Boolean).at(-1) ?? null)
+        endedUpdates.set(what, { ok: result.ok, said, at: Date.now() })
+      }
+      return result
+    }
+    const work = Promise.resolve()
+      .then(() => {
+        beforeChange()
+        return install(params, {
+          adapters,
+          dataDir,
+          signal: stopInstalls.signal,
+          beforeChange,
+          async afterChange(family) {
+            const adapter = adapters[family]
+            if (adapter.detect && !(await adapter.detect())) {
+              return { ok: false, output: `${FAMILY_NAMES[family]} could not be found after the installer finished.` }
+            }
+            await Promise.allSettled(
+              store
+                .listAccounts()
+                .filter((a) => a.family === family && a.kind === 'login')
+                .map(({ id }) => runner.check(id, { duringMaintenance: true })),
+            )
+            return undefined
+          },
+        })
+      })
+      .then(ended, (error: unknown) => {
+        if (error === turnedOff) return { ok: true, output: '' }
+        // Its CLI began to work just before the installer would have started: it waits again.
+        const busy = error instanceof RequestError && error.code === 'busy'
+        if (busy && update && what !== 'git' && !stopInstalls.signal.aborted) return wait(what, automatic, counted)
+        if (update && what !== 'git' && !stopInstalls.signal.aborted) {
+          endedUpdates.set(what, {
+            ok: false,
+            said: error instanceof Error ? error.message : String(error),
+            at: Date.now(),
+          })
+        }
+        throw error
+      })
+      .finally(() => installing.delete(what))
+    installing.set(what, work)
+    return work
+  }
+  /** The CLIs with what an update of each waits for, or how its last one ended. */
+  const agents = async (params: Params<'agent.list'>): Promise<Result<'agent.list'>> => {
+    const found = await importer.agents(params)
+    return found.map((agent) => {
+      if (agent.family === 'echo') return agent
+      const waiting = waitingUpdates.get(agent.family)
+      const ended = endedUpdates.get(agent.family)
+      if (waiting)
+        return {
+          ...agent,
+          update: { state: 'waiting', ...cliWork(agent.family, waiting.counted), said: null, at: waiting.since },
+        }
+      if (!ended || agent.maintenance) return agent
+      const state = ended.ok ? ('done' as const) : ('failed' as const)
+      return { ...agent, update: { state, turns: 0, other: false, said: ended.said, at: ended.at } }
+    })
+  }
   const terminals = new Terminals(store, options.terminals)
-  // The shells of a task end before its folders go. A deleted task takes its notes and the files of its chats along,
-  // once its folders have gone.
+  // The shells of a task end before its folders go, and so do its containers that see them. A deleted task takes its
+  // notes and the files of its chats along, once its folders have gone.
   workspaces.useLeaving(
-    (workspace) => terminals.closeTask(workspace.id),
+    async (workspace) => {
+      await Promise.all([terminals.closeTask(workspace.id), docker?.leave(workspace.id)])
+    },
     (workspace) => {
       attachments.forget(store.attachmentsOf(workspace.id))
       context.forgetTask(workspace.id)
@@ -443,7 +842,12 @@ export async function startEngine(
   )
   // What a remove left when the engine stopped meanwhile, or a folder that could not go at once.
   void workspaces.removeLeftovers()
-  const storage = new StorageOfData(dataDir, store, workspaces, { unusedMs: options.unusedMs })
+  const storage = new StorageOfData(dataDir, store, workspaces, {
+    ...(options.unusedMs === undefined ? {} : { unusedMs: options.unusedMs }),
+    ...(options.finished?.afterMs === undefined ? {} : { finishedMs: options.finished.afterMs }),
+    ...(options.finished?.fetchMs === undefined ? {} : { fetchMs: options.finished.fetchMs }),
+    terminalRuns: (workspaceId) => terminals.busyTask(workspaceId),
+  })
   let engine: Engine | null = null
   const parts = {
     adapters,
@@ -462,11 +866,19 @@ export async function startEngine(
       attachments,
       storage,
       automations,
+      followUps,
+      vecdoBot,
+      pauses,
+      ideas,
+      preferences,
+      backups,
       browser,
+      devices,
+      confirmations,
       taskSecrets,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
-    install: (params: Params<'agent.install'>) => install(params, { adapters, dataDir }),
+    ...{ install: manageCli, cancelUpdate, agents },
     service: options.service ?? noService,
     github,
     finder: new FileFinder(store, workspaces),
@@ -489,25 +901,82 @@ export async function startEngine(
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid, code: codeOf() }
 
-  // Work goes on while the user is away, with the same login: after a limit has reset and after a shutdown.
-  const goingOn = new GoingOn({
-    store,
-    awake: options.awake ?? systemAwake(() => store.getSettings().keepAwake),
-    check: (id) => runner.check(id),
-    start: (params) => runner.start(params, 'vecdo'),
-    retryMs: options.goOnRetryMs,
-  })
+  // Going on hears of an event first, so that the wake queue knows whether Vecdo goes on with a task by itself.
   store.onEvent((event) => goingOn.heard(event))
+  // The bot before the queue, which may wake it again at once when its turn ends.
+  store.onEvent((event) => vecdoBot.heard(event))
+  store.onEvent((event) => wakes.heard(event))
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
   })
   goingOn.begin()
+  accountPauses.begin()
+  // After "Resume all".
+  pauses.onReleased(released)
+  vecdoBot.begin()
+  wakes.begin()
   // Tasks that start by themselves at the times the user set. After going on, which may need the same folders.
   automations.begin()
+  followUps.begin()
+
+  // Once a day, each CLI by itself: one that works now waits until it rests, like an update that the user asked for. A
+  // failed download can be retried immediately from Accounts.
+  let nextCliUpdate = 0
+  const updateClis = async () => {
+    if (Date.now() < nextCliUpdate || stopInstalls.signal.aborted) return
+    const settings = store.getSettings()
+    const hasAccount = store.listAccounts().some(({ family }) => family !== 'echo')
+    if (settings.cliAutoUpdate === false || (!settings.cliSetupDone && !hasAccount)) return
+    nextCliUpdate = Date.now() + CLI_UPDATE_EVERY_MS
+    const found = await importer.agents({ programsOnly: true })
+    for (const { family } of found.filter((agent) => agent.updateable && !agent.maintenance)) {
+      if (stopInstalls.signal.aborted) break
+      // One that waits already is the user's, or of the day before.
+      if (waitingUpdates.has(family as CliFamily)) continue
+      try {
+        const result = await manageCli({ what: family as CliFamily, update: true }, true)
+        if (!result.ok && !stopInstalls.signal.aborted) console.warn(`${FAMILY_NAMES[family]} could not be updated.`)
+      } catch {
+        if (!stopInstalls.signal.aborted) console.warn(`${FAMILY_NAMES[family]} could not be updated.`)
+      }
+    }
+  }
+  const cliUpdates = options.maintainClis
+    ? setInterval(
+        () => void updateClis().catch(() => console.warn('CLI updates could not be checked.')),
+        options.maintainClis === true ? CLI_IDLE_CHECK_MS : options.maintainClis.idleCheckMs,
+      )
+    : null
+  cliUpdates?.unref()
+
+  // What was kept for Undo goes after its days, and what an engine that stopped in the middle left half made at once.
+  const sweep = () => void backups.sweep().catch((error) => console.error('Old backups could not be removed', error))
+  sweep()
+  const sweeping = setInterval(sweep, SWEEP_EVERY_MS)
+  sweeping.unref()
+
+  // Finished tasks go by themselves when the user turned that on: now and then, and as soon as it is turned on.
+  const cleanUp = () =>
+    void storage.cleanFinished().catch((error) => console.error('Finished tasks could not be cleaned up', error))
+  const cleaningUp = setInterval(cleanUp, options.finished?.everyMs ?? CLEAN_UP_EVERY_MS)
+  cleaningUp.unref()
+  let cleansUp = store.getSettings().cleanUpFinished === true
+  store.onChange((change) => {
+    if (change.kind !== 'settings') return
+    const on = store.getSettings().cleanUpFinished === true
+    if (on && !cleansUp) cleanUp()
+    cleansUp = on
+  })
 
   // Every agent gets the MCP servers that the user has set up in their CLIs, without a step of the user.
   const importTools = () =>
     void mcp.importFound().catch((error) => console.error('The MCP servers of the CLIs could not be brought in', error))
+  const limitWatch = options.watchLimits
+    ? new LimitWatch(
+        () => store.listAccounts(),
+        (id) => runner.check(id),
+      )
+    : null
   const importing = options.importTools ? setInterval(importTools, IMPORT_EVERY_MS) : null
   if (options.importTools) {
     importing?.unref()
@@ -531,13 +1000,28 @@ export async function startEngine(
 
   engine = {
     ...info,
+    dataDir,
+    pauseAccount: (accountId) => pauses.pauseAccount(accountId),
     async close() {
+      await options.network?.closeAll()
       if (importing) clearInterval(importing)
+      limitWatch?.close()
+      if (cliUpdates) clearInterval(cliUpdates)
+      if (waitingTimer) clearInterval(waitingTimer)
+      clearInterval(cleaningUp)
+      clearInterval(sweeping)
+      stopInstalls.abort()
       rmSync(file, { force: true })
       const shells = terminals.closeAll()
+      accountPauses.close()
       automations.close()
+      followUps.close()
+      vecdoBot.close()
+      wakes.close()
       await decider.close()
       await runner.close()
+      await Promise.allSettled(installing.values())
+      docker?.closeAll()
       goingOn.close()
       await server.close()
       await mcp.close()

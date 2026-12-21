@@ -336,12 +336,12 @@ test('the list has a row for each thing, with what opens it', () => {
   expect(html).toContain('>7</span>')
   // A file opens in the viewer, an address in the browser, a page beside the chat.
   expect(html).toMatch(
-    /<button[^>]*title="\/work\/shop-app\/docs\/support-guide-2026-12\.pdf"[^>]*>.*?PDF.*?support-guide-2026-12\.pdf.*?Open<\/span><\/button>/,
+    /<button[^>]*title="\/work\/shop-app\/docs\/support-guide-2026-12\.pdf"[^>]*>.*?PDF.*?support-guide-2026-12\.pdf.*?Preview<\/span><\/button>/,
   )
   expect(html).toMatch(
     /<button[^>]*title="https:\/\/github\.com\/acme\/shop-app\/pull\/31"[^>]*>.*?Pull request #31.*?github\.com\/acme\/shop-app\/pull\/31.*?Open<\/span><\/button>/,
   )
-  expect(html).toMatch(/<button[^>]*>.*?Guide outline.*?Page.*?Open<\/span><\/button>/)
+  expect(html).toMatch(/<button[^>]*>.*?Guide outline.*?Page.*?Preview<\/span><\/button>/)
   // What is too large for the chat, a folder without the app around the window, and what is not there open nothing.
   expect(html.match(/<button/g)).toHaveLength(4)
   expect(html).toMatch(/demo\.mov<\/span>.*?too large to open here/)

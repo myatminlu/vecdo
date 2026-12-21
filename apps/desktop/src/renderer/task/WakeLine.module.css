@@ -1,0 +1,162 @@
+/* Where Vecdo woke the chat about its tasks: a quiet line at the left that opens, like the activity of an agent. */
+.wake {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.line {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+/* What happened while nothing ran: one quiet card of Vecdo. */
+.away {
+  composes: wake;
+  gap: 4px;
+  padding: 10px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.awayTitle {
+  composes: uiMedium main cut from "../type.module.css";
+  font-variant-numeric: tabular-nums;
+}
+
+.awayLine {
+  composes: ui soft from "../type.module.css";
+  padding-left: 22px;
+  overflow-wrap: anywhere;
+}
+
+.mark {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.lit {
+  fill: var(--brand-ember);
+}
+
+.dim {
+  fill: var(--brand-ember);
+  opacity: 0.13;
+}
+
+.words {
+  composes: ui quiet cut from "../type.module.css";
+}
+
+.line:enabled:hover .words {
+  color: var(--text-soft);
+}
+
+.chevron {
+  flex: none;
+  display: flex;
+  opacity: 0.6;
+  transition: transform 120ms ease;
+}
+
+.chevronOpen {
+  composes: chevron;
+  transform: rotate(90deg);
+}
+
+.time {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 6px;
+  padding: 2px 0 2px 6px;
+  border-left: 1px solid var(--line-card);
+  animation: vecdo-drop var(--motion-fast) var(--ease-out);
+}
+
+.task {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 3px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+}
+
+.line:focus-visible,
+.task:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.task:enabled:hover {
+  background: var(--bg-raised);
+}
+
+.dot {
+  flex: none;
+  align-self: center;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-quiet);
+}
+
+.dot.done {
+  background: color-mix(in srgb, var(--status-done) 75%, transparent);
+}
+
+.dot.waiting {
+  background: var(--status-waiting);
+}
+
+.dot.failed {
+  background: var(--status-danger);
+}
+
+.name {
+  composes: uiMedium main cut from "../type.module.css";
+  flex: none;
+  max-width: 45%;
+}
+
+.what {
+  composes: ui soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.open {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+.task:hover .open {
+  color: var(--text-soft);
+}
+
+.foot {
+  composes: meta quiet from "../type.module.css";
+  padding: 4px 10px 0;
+}

@@ -12,13 +12,14 @@ const NAMES: Partial<Record<ChatStatus, string>> = {
   finished: 'Done',
   stopped: 'Stopped',
   interrupted: 'Stopped',
+  paused: 'Paused',
   failed: 'Stopped by a problem',
 }
 
 /**
  * How a task is, in front of it in the lists of tasks, as the user chose from designs: Pixel V in the colour of its
  * agent while it works, and still marks for the rest — a dot while it waits for the user, a check when it is done, a
- * square when it was stopped, a ring with a stroke when a problem stopped it.
+ * square when it was stopped, a ring with a stroke when a problem stopped it, and an empty ring while it is paused.
  */
 export function TaskMark({ status, colour }: { status: ChatStatus; colour: string }) {
   return (
@@ -33,6 +34,8 @@ export function TaskMark({ status, colour }: { status: ChatStatus; colour: strin
         <Icon src={iconProblem} size={12} colour="var(--status-danger)" />
       ) : status === 'stopped' || status === 'interrupted' ? (
         <span className={styles.stopped} />
+      ) : status === 'paused' ? (
+        <span className={styles.paused} />
       ) : null}
     </span>
   )

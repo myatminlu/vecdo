@@ -6,15 +6,30 @@ import {
   findStatus,
   forUser,
   goesOnAt,
+  pausedDetail,
   problemsIn,
+  retriesOf,
+  retryLine,
   shownSoFar,
   type TurnEvent,
   TurnReviews,
   WorkClock,
   waitingFor,
+  wokeLine,
+  wokeTasks,
   workedUntil,
 } from '@vecdo/protocol'
-import { describeAbout, dollars, forUserWords, lastLines, secretWords, VERBS } from '../print.ts'
+import {
+  describeAbout,
+  dollars,
+  forUserWords,
+  keptWords,
+  lastLines,
+  secretWords,
+  thoughtLine,
+  VERBS,
+  whenWords,
+} from '../print.ts'
 import { deliveredText, STATUS_COLOURS, statusText } from '../status.ts'
 import { Lines, spokenText } from './parts.ts'
 import { amber, blue, bold, colored, green, markdownTheme, quiet, red } from './theme.ts'
@@ -95,14 +110,27 @@ export class Transcript extends Container {
       case 'turn.started': {
         this.#cost = 0
         this.#skills.clear()
+        if (event.movedFrom)
+          this.say(
+            `${this.#accountName(event.movedFrom)} is paused. ${this.#accountName(event.accountId)} goes on.`,
+            amber,
+          )
         // Above the message, like in the composer of the app.
         if (event.about) this.#add(new Text(quiet(describeAbout(event.about)), 3, 0))
         if (event.byDecider) this.#add(new Text(quiet('The Decider, in your place:'), 3, 0))
-        if (event.byVecdo) this.#add(new Text(quiet('Vecdo, while you were away:'), 3, 0))
-        this.#add(spokenText(event.text))
+        // Vecdo woke the chat about its tasks: its own quiet lines, never a message of the user.
+        if (event.woke) {
+          this.#add(new Text(quiet(`${wokeLine(event.woke)}\n${wokeTasks(event.woke)}`), 3, 0))
+        } else {
+          if (event.byVecdo) this.#add(new Text(quiet('Vecdo, while you were away:'), 3, 0))
+          this.#add(spokenText(event.text))
+        }
         this.#changeWho(event.accountId, event.model, event.effort)
         break
       }
+      case 'thinking':
+        this.#add(new Text(quiet(thoughtLine(event.text)), 3, 0))
+        break
       case 'text.delta':
         if (this.#text) {
           this.#text.text += event.text
@@ -142,7 +170,9 @@ export class Transcript extends Container {
         this.#add(new Text(quiet('It takes this in at its next step.'), 3, 0))
         break
       case 'account.switched':
-        this.say(`${this.#accountName(event.from)} reached its limit. ${this.#accountName(event.to)} goes on.`, amber)
+        if (event.by === 'user') this.say(`You switched to ${this.#accountName(event.to)}, ${event.model}.`, quiet)
+        else
+          this.say(`${this.#accountName(event.from)} reached its limit. ${this.#accountName(event.to)} goes on.`, amber)
         break
       case 'cost':
         this.#cost += event.usd
@@ -155,10 +185,22 @@ export class Transcript extends Container {
           new Text(`${amber('?')} ${this.#questions.get(event.decisionId) ?? ''}\n  ${bold(event.answer)}`, 2, 0),
         )
         break
+      case 'preference':
+        this.say(`Remembered for all agents: ${event.text}`, quiet)
+        break
+      case 'backup':
+        this.say(keptWords(event), quiet)
+        break
+      case 'followup':
+        this.say(`Looks again ${whenWords(event.dueAt)}: ${event.title}`, quiet)
+        break
       case 'notice':
         // What only the user can decide or do is shown whole, in the colour of what waits for them.
         if (forUser(event)) this.#add(new Text(forUserWords(event, amber), 2, 0))
         else this.say(event.text)
+        break
+      case 'retry':
+        this.say(retryLine(event, at), amber)
         break
       case 'delivered':
         // Under the status of the answer: what the agent handed over, with whole paths and addresses to click.
@@ -219,6 +261,7 @@ export class Transcript extends Container {
       case 'turn.finished':
       case 'turn.failed':
       case 'turn.stopped':
+      case 'turn.paused':
         this.#end(event)
     }
   }
@@ -270,8 +313,13 @@ export class Transcript extends Container {
     this.#who = who
   }
 
-  #end(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' }>): void {
+  #end(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' | 'turn.paused' }>): void {
     const took = duration(this.#work.worked?.ms ?? 0) + (this.#cost ? ` · ${dollars(this.#cost)}` : '')
+    if (event.type === 'turn.paused') {
+      const who = event.by === 'user' ? 'Paused by you' : 'Paused, because its account is paused'
+      this.say(`${who} after ${took}. ${pausedDetail(event)} To go on: /unpause`.replace('  ', ' '), amber)
+      return
+    }
     // What became of the problems that a review found, as the owner decided (A): fixed, or left to the user. Or that
     // nobody has reviewed the change, because its review gave no answer.
     const outcome = this.#reviews.outcome
@@ -290,6 +338,7 @@ export class Transcript extends Container {
     else if (event.type === 'turn.failed') {
       this.say(`Failed: ${event.message}`, red)
       if (event.reason === 'limit') this.say('Choose another account or agent with /account, then /continue')
+      else if (retriesOf(event.reason) > 0) this.say('To go on when it works again: /continue')
     } else if (event.by === 'user') this.say(`Stopped after ${took}`, amber)
     else this.say('Cut off, because the engine was stopped. To go on: /continue', amber)
   }

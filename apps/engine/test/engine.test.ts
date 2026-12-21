@@ -3,7 +3,7 @@ import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { setImmediate as immediate, setTimeout as sleep } from 'node:timers/promises'
 import { EngineClient } from '@vecdo/client'
-import { type AgentEvent, PROTOCOL_VERSION } from '@vecdo/protocol'
+import { type AgentEvent, PROTOCOL_VERSION, RETRIES, RequestError } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -76,6 +76,98 @@ test('a client that connects again gets exactly what it missed', async () => {
   const after = await collect(second, before.length)
   await ended(after)
   expect([...before, ...after].map((e) => e.seq)).toEqual(countUpTo(before.length + after.length))
+})
+
+test('a client that unwatches a chat gets no more of it, and exactly what it missed when it watches again', async () => {
+  const { client, connect, chat, turn, collect } = await setup()
+  const shown = await collect()
+  await client.request('turn.start', turn('first'))
+  await ended(shown)
+  const before = shown.length
+
+  await client.unwatch(chat.id)
+  await client.unwatch(chat.id) // twice changes nothing
+  // Another client still follows the chat, and the events are stored as ever.
+  const other = await collect(await connect())
+  await client.request('turn.start', turn('while it is not shown'))
+  await ended(other, 2)
+  await sleep(50)
+  expect(shown).toHaveLength(before)
+
+  const again = await collect(client, before)
+  await client.request('turn.start', turn('shown again'))
+  await ended(again, 2)
+  expect([...shown, ...again].map((e) => e.seq)).toEqual(countUpTo(before + again.length))
+  expect([...shown, ...again]).toEqual(other)
+  // A chat that is gone or never was can be unwatched: there is nothing to send of it.
+  await client.unwatch(randomUUID())
+})
+
+test('an engine from before chat.unwatch is asked once, and its events are only not listened to', async () => {
+  const { client, connect, chat, turn, collect } = await setup()
+  const request = client.request.bind(client)
+  const asked = vi
+    .spyOn(client, 'request')
+    .mockImplementation(((method: string, params: object) =>
+      method === 'chat.unwatch'
+        ? Promise.reject(new RequestError('invalid', 'Unknown method chat.unwatch'))
+        : request(method as 'chat.watch', params as never)) as typeof client.request)
+  const shown = await collect()
+  await client.request('turn.start', turn('first'))
+  await ended(shown)
+  const before = shown.length
+  await client.unwatch(chat.id)
+  await client.unwatch(chat.id)
+  expect(asked.mock.calls.filter(([method]) => method === 'chat.unwatch')).toHaveLength(1)
+  await client.request('turn.start', turn('second'))
+  await vi.waitFor(async () => expect((await client.request('chat.list', {}))[0]?.status).toBe('finished'), {
+    timeout: 20_000,
+  })
+  await sleep(50)
+  expect(shown).toHaveLength(before)
+  // Watching again works with every engine.
+  const again = await collect(client, before)
+  expect([...shown, ...again].map((e) => e.seq)).toEqual(countUpTo(before + again.length))
+  expect(again.filter(isEnd)).toHaveLength(1)
+  // Anything else that goes wrong is said, like a connection that is closed.
+  const closed = await connect()
+  closed.close()
+  await closed.closed
+  await expect(closed.unwatch(chat.id)).rejects.toThrow('not open')
+})
+
+test('unwatching while the history is still sent stops it, and watching again goes on from there', async () => {
+  const total = 3_000
+  const text = 'x'.repeat(4_096) // large enough to fill the network buffers, so that the engine has to wait
+  const { client, connect, chat, turn, collect } = await setup(
+    scripted(async function* () {
+      for (let n = 0; n < total; n++) yield { type: 'text.delta', text }
+      yield { type: 'turn.finished' }
+    }),
+  )
+  const live = await collect()
+  await client.request('turn.start', turn('go', 'other'))
+  await ended(live, 1, 60_000)
+  await client.unwatch(chat.id)
+
+  // The history is asked for and the chat left at once, like a tab that is opened and closed. Asked without the
+  // client, which would not listen any more: what the engine itself still sends is counted.
+  const history: typeof live = []
+  const sending = client.watch(chat.id, 0, (event) => history.push(event))
+  await Promise.all([sending, client.request('chat.unwatch', { chatId: chat.id })])
+  await sleep(100)
+  const sent = history.length
+  expect(sent).toBeLessThan(total + 2)
+  expect(history.map((e) => e.seq)).toEqual(countUpTo(sent))
+  // The watch that was stopped did not make the chat live again: a new turn sends nothing.
+  await client.request('turn.start', turn('while nothing is shown'))
+  const other = await collect(await connect())
+  await ended(other, 2)
+  await sleep(50)
+  expect(history).toHaveLength(sent)
+  // Watching again after the last event that came brings the rest, once and in order.
+  await client.watch(chat.id, sent, (event) => history.push(event))
+  expect(history.map((e) => e.seq)).toEqual(countUpTo(other.length))
 })
 
 test('events that are added while the history is being sent arrive once and in order', async () => {
@@ -153,10 +245,14 @@ test.each([
   const failing = turn('x', 'other')
   await client.request('turn.start', failing)
   await ended(events)
-  expect(events.at(-1)?.event).toEqual({ type: 'turn.failed', reason: 'crashed', message })
+  // A crash may pass, so it was tried again ten times first, and the chat said so each time.
+  const tries = events.flatMap(({ event }) => (event.type === 'retry' ? [event.attempt] : []))
+  expect(tries).toEqual(countUpTo(RETRIES))
+  const failure = { reason: 'crashed', message: expect.stringContaining(message) }
+  expect(events.at(-1)?.event).toMatchObject({ type: 'turn.failed', ...failure })
   // The chat says why, for a client that does not read its events, like a notification.
   const [listed] = await client.request('chat.list', {})
-  expect(listed?.lastTurn).toMatchObject({ id: failing.id, status: 'failed', failure: { reason: 'crashed', message } })
+  expect(listed?.lastTurn).toMatchObject({ id: failing.id, status: 'failed', failure })
   expect((await client.request('turn.start', turn('still works'))).status).toBe('running')
 })
 

@@ -1,0 +1,222 @@
+import { z } from 'zod'
+
+// What proves that an answer comes from the user, as the owner decided on 2026-12-19. The key in `engine.json` alone only
+// reads. Every app of the user has a key of its own, made on that device and never sent: it signs what the engine asks
+// (`challengeText`) to prove who connects, and every request that grants something (`requestText`), which the engine
+// keeps with what it granted. `vecdo` in a terminal has a key among Vecdo's own files, which proves less.
+
+/** `app`: an app of the user, like the desktop app or later a phone. `terminal`: `vecdo` in a terminal of this computer. */
+export const DeviceKind = z.enum(['app', 'terminal'])
+export type DeviceKind = z.infer<typeof DeviceKind>
+
+/**
+ * What a connection may do. `read`: only read, which is all that the key in `engine.json` gives. `terminal`: also start
+ * and continue tasks and answer once; what grants more waits until the user confirms it in an app (`Confirmation`).
+ * `app`: everything, as the user.
+ */
+export const Level = z.enum(['read', 'terminal', 'app'])
+export type Level = z.infer<typeof Level>
+
+/** A device that the engine knows. Never its key, only the public half of it. */
+export const Device = z.object({
+  id: z.uuid(),
+  kind: DeviceKind,
+  name: z.string(),
+  /** The public half of its key, which says nothing secret. */
+  publicKey: z.string(),
+  /**
+   * `accepted`: what it signs counts. `pending`: an app that came with the key of the terminal while another app was
+   * known already: it may do what a terminal may, and nothing it grants counts until an accepted app says it is the
+   * user's (`device.accept`).
+   */
+  state: z.enum(['accepted', 'pending']),
+  /**
+   * Whether the device says that its key is kept for its signed app alone, like in the keychain of macOS. A build that
+   * is not signed says no, and the settings say so.
+   */
+  tied: z.boolean(),
+  addedAt: z.int(),
+  /** The device that added or accepted it. `null`: it came with the key of the terminal, or is the terminal. */
+  addedBy: z.uuid().nullable(),
+  /** When it last proved itself. */
+  seenAt: z.int().nullable(),
+})
+export type Device = z.infer<typeof Device>
+
+/** Something that was granted, by its name and its value, like `access <project>` and `full`. */
+export const Subject = z.object({ what: z.string().min(1).max(4_000), value: z.string().max(20_000) })
+export type Subject = z.infer<typeof Subject>
+
+/** What was granted before the devices had keys, which the first app takes over once, in words for the user. */
+export const Unproven = Subject.extend({
+  kind: z.enum(['access', 'allowed', 'setting', 'answer']),
+  label: z.string(),
+})
+export type Unproven = z.infer<typeof Unproven>
+
+/**
+ * A request from the terminal that grants something, which waits until the user says yes in an app. `title` says what it
+ * would do after "From the terminal:", and `detail` the exact request, without secrets.
+ */
+export const Confirmation = z.object({
+  id: z.uuid(),
+  method: z.string(),
+  params: z.unknown(),
+  title: z.string(),
+  detail: z.string().nullable(),
+  /** Whether the answer has to be signed (`PROVEN`), with `requestText` of exactly this method and these params. */
+  proven: z.boolean(),
+  at: z.int(),
+})
+export type Confirmation = z.infer<typeof Confirmation>
+
+/** The signature of a device on one request, made at `at`. */
+export const Proof = z.object({ at: z.int(), signature: z.string().min(1).max(1_000) })
+export type Proof = z.infer<typeof Proof>
+
+/** The same text for the same value, whatever the order of its keys: what a signature is made over. */
+export function canonical(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
+  if (Array.isArray(value)) return `[${value.map((each) => canonical(each === undefined ? null : each)).join(',')}]`
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, each]) => each !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return `{${entries.map(([key, each]) => `${JSON.stringify(key)}:${canonical(each)}`).join(',')}}`
+}
+
+const HEAD = 'vecdo device 1'
+
+/** What a device signs to prove that it is the one that connects: the engine made `challenge` for this connection. */
+export const challengeText = (deviceId: string, challenge: string) => [HEAD, 'prove', deviceId, challenge].join('\n')
+
+/** What the key of the terminal signs to bring in an app that the engine does not know yet. */
+export const introductionText = (deviceId: string, publicKey: string) =>
+  [HEAD, 'introduce', deviceId, publicKey].join('\n')
+
+/** What a device signs with a request that grants something. */
+export const requestText = (deviceId: string, at: number, method: string, params: unknown) =>
+  [HEAD, 'request', deviceId, String(at), method, canonical(params)].join('\n')
+
+/**
+ * The requests that the engine keeps the signature of, with what they granted: a client with a device signs each of
+ * them. A row that grants something without such a signature of an accepted device grants nothing.
+ */
+export const PROVEN = [
+  'project.access',
+  'settings.set',
+  'decision.answer',
+  'grant.adopt',
+  'device.accept',
+  'device.add',
+  'bot.switch',
+] as const
+export type Proven = (typeof PROVEN)[number]
+export const isProven = (method: string): method is Proven => (PROVEN as readonly string[]).includes(method)
+
+/**
+ * The settings that say what agents, the Decider and Vecdo may do by themselves. Changing one needs an app, and a value
+ * other than the one Vecdo starts with counts only with the signature of an accepted device. The others, like the order
+ * of the model menu, are only how the app looks.
+ */
+export const GOVERNING = [
+  'autoSwitch',
+  'review',
+  'goOnAtReset',
+  'goOnAfterRestart',
+  'learnPreferences',
+  'wakeLeads',
+  'cleanUpFinished',
+  'skillsOff',
+  'reviewer',
+  'cliPaths',
+  'cliAutoUpdate',
+  'askBefore',
+  'answerAfter',
+  'defaults',
+  'splitDefaults',
+  'decider',
+  'vecdoBot',
+] as const
+export const isGoverning = (key: string): boolean => (GOVERNING as readonly string[]).includes(key)
+
+/** The settings of which each switch is granted by itself, since one request can change only some of them. */
+const IN_PARTS = new Set(['askBefore', 'decider', 'vecdoBot'])
+
+/** What a value of a governing setting grants: one subject, or one for each of its switches. */
+export function settingSubjects(key: string, value: unknown): Subject[] {
+  if (!IN_PARTS.has(key) || value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return [{ what: `setting ${key}`, value: canonical(value) }]
+  }
+  return Object.entries(value as Record<string, unknown>)
+    .filter(([, each]) => each !== undefined)
+    .map(([part, each]) => ({ what: `setting ${key}.${part}`, value: canonical(each) }))
+}
+
+/**
+ * Whether Vecdo Bot is on, which is a part of the setting `vecdoBot` that only `bot.switch` changes: on and off, so
+ * that the newest of the two is what a device of the user said.
+ */
+export const botSubject = (on: boolean): Subject => ({ what: 'setting vecdoBot.on', value: canonical(on) })
+
+/** A project with Full access. */
+export const accessSubject = (projectId: string): Subject => ({ what: `access ${projectId}`, value: 'full' })
+
+/** A command or a tool that is always allowed in a project. */
+export const allowedSubject = (
+  projectId: string,
+  rule: { category: string; title: string; detail: string | null },
+): Subject => ({ what: `allowed ${canonical([projectId, rule.category, rule.title, rule.detail])}`, value: 'yes' })
+
+/** An answer to a question, as given. */
+export const answerSubject = (decisionId: string, answer: string): Subject => ({
+  what: `answer ${decisionId}`,
+  value: answer,
+})
+
+/** A device that an accepted device says is the user's. */
+export const deviceSubject = (deviceId: string, publicKey: string): Subject => ({
+  what: `device ${deviceId}`,
+  value: publicKey,
+})
+
+/**
+ * What a request grants once it is done, from its own words alone, so that its signature covers exactly that and nothing
+ * else can be hung on it later.
+ */
+export function covers(method: string, params: unknown): Subject[] {
+  const given = (params ?? {}) as Record<string, unknown>
+  const subjects = (list: unknown): Subject[] => z.array(Subject).catch([]).parse(list)
+  if (method === 'project.access') {
+    return given.access === 'full' && typeof given.id === 'string' ? [accessSubject(given.id)] : []
+  }
+  if (method === 'settings.set') {
+    return Object.entries(given)
+      .filter(([key, value]) => isGoverning(key) && value !== undefined)
+      .flatMap(([key, value]) => settingSubjects(key, value))
+  }
+  if (method === 'decision.answer') {
+    if (typeof given.id !== 'string' || typeof given.answer !== 'string') return []
+    return [answerSubject(given.id, given.answer.trim()), ...subjects(given.grants)]
+  }
+  if (method === 'bot.switch') return typeof given.on === 'boolean' ? [botSubject(given.on)] : []
+  if (method === 'grant.adopt') return subjects(given.subjects)
+  if (method === 'device.accept' || method === 'device.add') {
+    return typeof given.id === 'string' && typeof given.publicKey === 'string'
+      ? [deviceSubject(given.id, given.publicKey)]
+      : []
+  }
+  return []
+}
+
+/** How a client proves its device and signs. The key itself stays where it is kept: only these reach it. */
+export interface DeviceSigner {
+  id: string
+  kind: DeviceKind
+  name: string
+  publicKey: string
+  tied: boolean
+  /** Signs the challenge of a connection, and with the key of the terminal, when there is one, brings in this device. */
+  prove(challenge: string): Promise<{ signature: string; introduction: string | null }>
+  /** Signs a request that grants something. */
+  sign(at: number, method: string, params: unknown): Promise<string>
+}

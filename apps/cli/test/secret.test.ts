@@ -1,7 +1,11 @@
+import { once } from 'node:events'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
 import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 import { Transcript as Printer, secretWords } from '../src/print.ts'
-import { copySecret, NOT_A_TERMINAL } from '../src/secret.ts'
+import { clearLater, copySecret, NOT_A_TERMINAL } from '../src/secret.ts'
 import { Transcript as Screen } from '../src/ui/transcript.ts'
 
 // A secret that an agent kept shows in the terminal as its name and note, never its value, with how to show it.
@@ -45,6 +49,35 @@ test('the screen of vecdo shows a kept secret in a line added at the end', () =>
   expect(after.slice(0, before.length)).toEqual(before)
   expect(after).toContain('  🔑 test-admin (hidden) · the admin of the test server')
 })
+
+test.skipIf(platform === 'win32')(
+  'a copied secret leaves the clipboard only while it holds exactly that secret',
+  async () => {
+    // A clipboard of the test, a file, so that the one of this computer is not touched.
+    const folder = mkdtempSync(join(tmpdir(), 'vecdo-clipboard-'))
+    onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+    const clipboard = join(folder, 'clipboard')
+    writeFileSync(join(folder, 'pbpaste'), `#!/bin/sh\nexec cat "${clipboard}"\n`, { mode: 0o755 })
+    writeFileSync(join(folder, 'pbcopy'), `#!/bin/sh\nexec cat > "${clipboard}"\n`, { mode: 0o755 })
+    const { PATH } = process.env
+    process.env.PATH = `${folder}${delimiter}${PATH}`
+    onTestFinished(() => {
+      process.env.PATH = PATH
+    })
+    const after = async (copied: string, now: string) => {
+      writeFileSync(clipboard, now)
+      await once(clearLater(copied, 20), 'close')
+      return readFileSync(clipboard, 'utf8')
+    }
+    for (const value of ['Xy7!pq9Z', '$(id) `id` "\'* -n', 'first line\nsecond line\n', 'စကားဝှက်-42']) {
+      expect(await after(value, value)).toBe('')
+      // What the user copied since stays, also what only looks like it.
+      for (const other of [`${value} `, `${value}\n`, value.slice(1), 'something else']) {
+        expect(await after(value, other)).toBe(other)
+      }
+    }
+  },
+)
 
 test('where the terminal cannot read the clipboard back, a copied secret stays, and vecdo says so', async () => {
   Object.defineProperty(process, 'platform', { value: 'linux' })

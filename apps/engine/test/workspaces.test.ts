@@ -10,8 +10,11 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { delimiter, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Change } from '@vecdo/protocol'
@@ -369,6 +372,15 @@ test('a file of a task is read as it is now, and nothing that git leaves out', a
     isCut: false,
     picture: null,
   })
+  const preview = (path: string) => client.request('workspace.read', { id, path, preview: true })
+  writeFileSync(join(path, 'page.html'), '<h1>Hello</h1>')
+  expect((await preview('page.html')).preview).toEqual({
+    mediaType: 'text/html',
+    size: 14,
+    data: Buffer.from('<h1>Hello</h1>').toString('base64'),
+  })
+  expect((await preview('link')).preview).toBeUndefined()
+  await expect(preview('.env')).rejects.toThrow()
   // A picture, like a render the agent made, comes as it is, to be shown.
   expect(await client.request('workspace.read', { id, path: 'picture.png' })).toEqual({
     text: null,
@@ -1091,6 +1103,28 @@ test('tasks of folders without git from older versions are copies', () => {
   ])
 })
 
+// git status writes down what it found when it may take the lock of the index, which the agent's or the user's own git
+// may need at that moment, and which stays when the engine is killed meanwhile.
+test('the engine looks at what is not committed without the lock of the index', async () => {
+  const { client, repository, project, create } = await setup()
+  git(repository, 'branch', 'feature')
+  const task = await create('Login')
+  for (const folder of [repository, task.path]) {
+    // The file as it is, but written at another time: git status would note that in the index.
+    utimesSync(join(folder, 'README.md'), new Date('2020-01-01'), new Date('2020-01-01'))
+    const index = join(git(folder, 'rev-parse', '--absolute-git-dir'), 'index')
+    const before = readFileSync(index)
+    const target = folder === repository ? { projectId: project.id } : { workspaceId: task.id }
+    expect((await client.request('branch.preview', { ...target, branch: 'feature' })).consequences).toContain(
+      'Nothing is changed without a commit, so nothing is lost.',
+    )
+    expect(readFileSync(index).equals(before)).toBe(true)
+    // As git itself does it, when it may.
+    git(folder, 'status')
+    expect(readFileSync(index).equals(before)).toBe(false)
+  }
+})
+
 test('switching a folder to another branch says first what happens, and refuses what git would refuse', async () => {
   const { client, repository, project, create } = await setup()
   git(repository, 'branch', 'feature')
@@ -1244,4 +1278,146 @@ test('a task changes only other repositories of its project that have git and a 
   await expect(client.request('workspace.addRepository', { id: task.id, repository: plain })).rejects.toMatchObject({
     code: 'invalid',
   })
+})
+
+test('project.prefetch warms origin once for workspace.create, is consumed on use, and later creates fetch fresh', async () => {
+  const { repository, create, client, project } = await setup()
+  const origin = join(temporaryFolder(), 'origin.git')
+  execFileSync('git', ['clone', '--quiet', '--bare', repository, origin])
+  git(repository, 'remote', 'add', 'origin', origin)
+  git(repository, 'fetch', '--quiet', 'origin')
+  const other = join(temporaryFolder(), 'other')
+  execFileSync('git', ['clone', '--quiet', origin, other])
+
+  writeFileSync(join(other, 'first.txt'), 'first\n')
+  git(other, 'add', '-A')
+  git(other, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'First on GitHub')
+  git(other, 'push', '--quiet', 'origin', 'main')
+  const firstCommit = git(other, 'rev-parse', 'HEAD')
+
+  // Warm the origin ref in the background, then wait until the remote-tracking ref reflects the prefetched commit.
+  await client.request('project.prefetch', { projectId: project.id })
+  await vi.waitFor(() => expect(git(repository, 'rev-parse', 'refs/remotes/origin/main')).toBe(firstCommit), {
+    timeout: 20_000,
+    interval: 25,
+  })
+
+  // A newer commit lands on origin after the prefetch read it. Whether the prefetch is still finishing or done, the
+  // next task uses what it brought instead of fetching again, so it starts from the first commit, not the second.
+  writeFileSync(join(other, 'second.txt'), 'second\n')
+  git(other, 'add', '-A')
+  git(other, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'Second on GitHub')
+  git(other, 'push', '--quiet', 'origin', 'main')
+  const secondCommit = git(other, 'rev-parse', 'HEAD')
+
+  const task1 = await create('Uses prefetch')
+  expect(task1.base).toBe(firstCommit)
+  expect(existsSync(join(task1.path, 'first.txt'))).toBe(true)
+  expect(existsSync(join(task1.path, 'second.txt'))).toBe(false)
+  expect(git(repository, 'rev-parse', 'refs/remotes/origin/main')).toBe(firstCommit)
+
+  // The prefetch was used up, so the next task fetches fresh and starts from the second commit.
+  const task2 = await create('Fetches fresh after consume')
+  expect(task2.base).toBe(secondCommit)
+  expect(existsSync(join(task2.path, 'second.txt'))).toBe(true)
+})
+
+test('workspace.create fetches outside the project lock so local branch checkouts and other operations never stall', async () => {
+  const { repository, client, project } = await setup()
+  git(repository, 'branch', 'local-only')
+
+  const fetchStarted = Promise.withResolvers<void>()
+  const releaseFetch = Promise.withResolvers<void>()
+  const server = createServer((_request, response) => {
+    fetchStarted.resolve()
+    void releaseFetch.promise.then(() => {
+      response.writeHead(404).end('Not found')
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  onTestFinished(() => {
+    releaseFetch.resolve()
+    server.closeAllConnections()
+    server.close()
+  })
+  const { port } = server.address() as AddressInfo
+  git(repository, 'remote', 'add', 'origin', `http://127.0.0.1:${port}/shop.git`)
+
+  const slow = client.request('workspace.create', {
+    id: randomUUID(),
+    projectId: project.id,
+    name: 'Slow fetch task',
+  })
+
+  await fetchStarted.promise
+  // While `slow` is waiting on the remote fetch, creating a task on an existing local branch does not wait for `slow`.
+  // On a slow runner of CI it may take longer than `slow` waits for the server before it gives up, so what counts is
+  // which is done first: one that waited for `slow` could only end after it.
+  const making = client.request('workspace.create', {
+    id: randomUUID(),
+    projectId: project.id,
+    name: 'Fast local branch task',
+    branch: 'local-only',
+  })
+  const first = await Promise.race([
+    making.then(() => 'fast'),
+    slow.then(
+      () => 'slow',
+      () => 'slow',
+    ),
+  ])
+  expect(first).toBe('fast')
+  const fast = await making
+  expect(fast.branch).toBe('local-only')
+
+  releaseFetch.resolve()
+  const finishedSlow = await slow
+  expect(finishedSlow.base).toBe(git(repository, 'rev-parse', 'HEAD'))
+})
+
+test('workspace.create with multiple extra repositories creates worktrees for all of them in parallel', async () => {
+  const { client, project } = await setup()
+  const backend = temporaryRepository()
+  const worker = temporaryRepository()
+  await client.request('project.repositories', { projectId: project.id, paths: [backend, worker] })
+  const created = await client.request('workspace.create', {
+    id: randomUUID(),
+    projectId: project.id,
+    name: 'Multi repo task',
+    repositories: [backend, worker],
+  })
+  expect(created.repositories).toHaveLength(2)
+  expect(created.repositories.map((entry) => entry.repository).sort()).toEqual([backend, worker].sort())
+  for (const entry of created.repositories) {
+    expect(existsSync(entry.path)).toBe(true)
+    expect(git(entry.path, 'rev-parse', 'HEAD')).toBe(entry.base)
+  }
+})
+
+test('workspace.create with extra repositories sharing the same basename avoids worktree path collisions', async () => {
+  const { client, project } = await setup()
+  const parentA = temporaryFolder()
+  const parentB = temporaryFolder()
+  const repoA = join(parentA, 'api')
+  const repoB = join(parentB, 'api')
+  for (const repo of [repoA, repoB]) {
+    mkdirSync(repo, { recursive: true })
+    git(repo, 'init', '--quiet', '--initial-branch', 'main')
+    writeFileSync(join(repo, 'README.md'), 'hi\n')
+    git(repo, 'add', '-A')
+    git(repo, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'Initial')
+  }
+  await client.request('project.repositories', { projectId: project.id, paths: [repoA, repoB] })
+  const created = await client.request('workspace.create', {
+    id: randomUUID(),
+    projectId: project.id,
+    name: 'Shared slug task',
+    repositories: [repoA, repoB],
+  })
+  expect(created.repositories).toHaveLength(2)
+  const paths = created.repositories.map((entry) => entry.path)
+  expect(new Set(paths).size).toBe(2)
+  for (const entry of created.repositories) {
+    expect(existsSync(entry.path)).toBe(true)
+  }
 })

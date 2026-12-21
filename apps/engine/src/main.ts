@@ -4,25 +4,43 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { APP } from '@vecdo/protocol'
 import { AntigravityAdapter } from './adapters/antigravity.ts'
-import { ClaudeAdapter, claudeCheckDir } from './adapters/claude.ts'
+import { ClaudeAdapter, claudeCheckDir, claudeTmpDir } from './adapters/claude.ts'
 import { CodexAdapter } from './adapters/codex.ts'
 import { echoAdapter } from './adapters/echo.ts'
 import { dataDir } from './data-dir.ts'
 import { openInBrowser, startEngine } from './engine.ts'
 import { hostGuard, windowsGuard, windowsHasGuard, windowsSshAgentInGuard } from './guard.ts'
+import { Network } from './network.ts'
+import { startWithoutDebugger, withoutDebugger } from './no-debugger.ts'
 import { hostService } from './service.ts'
-import { windowsHelper } from './windows-helper.ts'
+import { guardBin, windowsHelper } from './windows-helper.ts'
 
-// On Windows the guard is there when the helper finds that this Windows has it.
+// Before anything else: an engine that a signal could open a debugger in starts again without that.
+startWithoutDebugger()
+
+// On Windows the guard is there when the helper finds that this Windows has it. Its programs reach the network only
+// through the proxy of the engine, which keeps the hosts of each task, and goes through the user's own proxy where
+// the engine does.
 const helper = windowsHelper()
-const windows = helper && (await windowsHasGuard(helper)) ? windowsGuard(helper, join(dataDir, 'guard')) : null
+const env = (name: string) => process.env[name] ?? process.env[name.toLowerCase()] ?? null
+const network =
+  helper && (await windowsHasGuard(helper))
+    ? new Network({ upstream: env('HTTPS_PROXY') ?? env('HTTP_PROXY'), noProxy: env('NO_PROXY') })
+    : null
+const windows =
+  helper && network
+    ? windowsGuard(helper, join(dataDir, 'guard'), homedir(), {
+        proxy: await network.open(null),
+        bin: guardBin(helper, join(dataDir, 'bin')),
+      })
+    : null
 // Whether git in the guard can sign with ssh-agent, so that the keys it holds can be closed, asked in the background.
 if (windows) void windowsSshAgentInGuard(windows)
 const guard = hostGuard(windows)
 const adapters = {
   claude: new ClaudeAdapter({
     ...{ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') },
-    checkDir: claudeCheckDir(dataDir),
+    ...{ checkDir: claudeCheckDir(dataDir), tmpDir: claudeTmpDir(dataDir) },
   }),
   codex: new CodexAdapter({ guard }),
   // On Windows agy signs in in the guard, from where it cannot open the browser: Vecdo opens Google's page.
@@ -31,7 +49,7 @@ const adapters = {
 }
 // As a service of the user's session it starts the same way, with what it needs to find the CLIs.
 const service = hostService({
-  command: [process.execPath, fileURLToPath(import.meta.url)],
+  command: withoutDebugger(process.execPath, fileURLToPath(import.meta.url)),
   env: Object.fromEntries(
     ['PATH', 'VECDO_HOME', 'VECDO_NODE'].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
   ),
@@ -49,9 +67,12 @@ const engine = await startEngine(dataDir, adapters, {
   userSkills: join(homedir(), '.agents', 'skills'),
   figmaApp: () => FIGMA_APPS.some((path) => existsSync(path)),
   guard,
+  ...(network ? { network } : {}),
   defaultLogins: true,
   titles: true,
   importTools: true,
+  watchLimits: true,
+  maintainClis: true,
   service,
   // engine.quit ends it like SIGTERM, which Windows does not have.
   quit: () => void stop(),

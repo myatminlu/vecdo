@@ -1,21 +1,18 @@
-import { randomBytes } from 'node:crypto'
 import {
   closeSync,
   constants,
   fchmodSync,
   fstatSync,
-  fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
-  renameSync,
   rmSync,
-  writeSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { isSignIn, KnownValues } from '@vecdo/protocol'
-import { readFileItself, removeItself } from './as-agent.ts'
+import { removeItself } from './as-agent.ts'
+import { makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 
 // The secrets of a task, as the owner decided on 2026-12-10: passwords, keys and tokens that the user or an agent gives
 // it, like the login of a test server. Not the keys of accounts and MCP servers, which the keychain keeps (secrets.ts).
@@ -23,7 +20,8 @@ import { readFileItself, removeItself } from './as-agent.ts'
 // and of git. The database, the chat and the backups never have a value, only its name and a note. In the data guard
 // only the agent of the task can read its folder (`readable` of the turn), and the folder goes away with the task.
 //
-// The engine reads and writes these files outside the guard, as the user. So it never goes through a link here, and
+// The engine reads and writes these files outside the guard, as the user, so as its own (own-files.ts): it never goes
+// through a link here, and
 // never waits for a pipe: with a link in the place of a file, it would write a value that an agent chose into any file
 // of the user, like one that the shell runs, or read any file for an agent, like the key of the engine. The guard keeps
 // the whole folder closed for writing (`keepClosed`), so nothing in it can put something in the place of a file of the
@@ -61,7 +59,7 @@ const NAME_LENGTH = 40
 const NOTE_LENGTH = 200
 const CHAT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** A file that is still being written, or was when the engine stopped: never a secret, whose name has no dot. */
-const PART = /^\..+\.[0-9a-f]{16}\.new$/
+const PART = /\.[0-9a-f]{12}\.new$/
 /** The values of so many chats are remembered at once, those that were asked for last. */
 const MOST_REMEMBERED = 32
 /** And of so many letters together, so that tasks with many long secrets never fill the memory of the engine. */
@@ -146,21 +144,11 @@ function notVecdos(path: string, is: string, belongs: string): SecretRefused {
  * since the engine did not make it and cannot know whose it is.
  */
 function ownFolder(path: string): void {
-  let kind = lstatSync(path, { throwIfNoEntry: false })
-  if (!kind) {
-    try {
-      mkdirSync(path, { mode: 0o700 }) // not with its parents: that would take a link made in between for the folder
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error // else made in between: looked at below
-    }
-    kind = lstatSync(path, { throwIfNoEntry: false })
-  }
-  if (!kind?.isDirectory()) {
-    throw notVecdos(
-      path,
-      kind?.isSymbolicLink() ? 'a link' : 'no folder',
-      'the secrets of tasks in a folder of its own',
-    )
+  if (!makeOwnFolder(path, dirname(path))) {
+    const kind = itself(path)
+    if (!kind) throw new Error(`${path} could not be made`)
+    const is = kind.isSymbolicLink() ? 'a link' : 'no folder'
+    throw notVecdos(path, is, 'the secrets of tasks in a folder of its own')
   }
   // Windows has no such modes: there the folder of the user's data is theirs alone.
   if (process.platform === 'win32') return
@@ -170,52 +158,6 @@ function ownFolder(path: string): void {
     if ((fstatSync(opened).mode & 0o777) !== 0o700) fchmodSync(opened, 0o700)
   } finally {
     closeSync(opened)
-  }
-}
-
-/**
- * Moves `from` into the place of `to`. Windows refuses it for a moment while something else has one of them open, like a
- * virus scanner that looks at every new file, so there it tries again for about a second.
- */
-function moveOver(from: string, to: string): void {
-  for (let tries = 1; ; tries++) {
-    try {
-      renameSync(from, to)
-      return
-    } catch (error) {
-      const busy = ['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')
-      if (process.platform !== 'win32' || !busy || tries === 10) throw error
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * tries)
-    }
-  }
-}
-
-/**
- * Writes a file of a folder of secrets, whole or not at all, which only the user reads: as a new file of a name of its
- * own, made only where nothing is, so never through a link or into a pipe, and then moved into its place. That replaces
- * what is there itself, also a link or a pipe, instead of writing through it. A folder there is not Vecdo's and is not
- * removed with all that is in it: the file is refused.
- */
-function writeWhole(folder: string, name: string, text: string): void {
-  const file = join(folder, name)
-  if (itself(file)?.isDirectory()) throw notVecdos(file, 'a folder', 'a file of the secrets of a task')
-  const part = join(folder, `.${name}.${randomBytes(8).toString('hex')}.new`)
-  let opened: number | null = null
-  try {
-    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0)
-    opened = openSync(part, flags, 0o600)
-    const bytes = Buffer.from(text)
-    for (let at = 0; at < bytes.length; ) at += writeSync(opened, bytes, at)
-    fchmodSync(opened, 0o600)
-    // On the disk before it takes its place: a power cut leaves the secret that was there, or this one, never an empty one.
-    fsyncSync(opened)
-    closeSync(opened)
-    opened = null
-    moveOver(part, file)
-  } catch (error) {
-    if (opened !== null) closeSync(opened)
-    rmSync(part, { force: true })
-    throw error
   }
 }
 
@@ -406,7 +348,7 @@ export class TaskSecrets {
         `A task can have at most ${this.#most} secrets, and this one has as many. The user can remove one that is no longer needed with "vecdo secret rm <task> <name>" in a terminal.`,
       )
     }
-    writeWhole(folder, name, value)
+    this.#writeWhole(folder, name, value)
     // A note says what the secret is for, and never has its value, nor another one of the task.
     const exact = value.trim()
     const words = exact.length >= 4 ? secret.note.split(exact).join('…') : secret.note
@@ -550,8 +492,7 @@ export class TaskSecrets {
 
   /** The value in a file of a folder of secrets: only of a file itself, never through a link or from a pipe. */
   #value(folder: string, name: string): string | null {
-    const text = readFileItself(join(folder, name), { most: MOST_SECRET + 4 })
-    return text === null || Buffer.byteLength(text) > MOST_SECRET ? null : text
+    return readOwn(join(folder, name), dirname(this.#root), MOST_SECRET) || null
   }
 
   /** The names and notes of the secrets of a folder, as it says itself: only what a secret can have. */
@@ -559,7 +500,7 @@ export class TaskSecrets {
     const index = new Map<string, About>()
     if (folder === null) return index
     try {
-      const kept: unknown = JSON.parse(readFileItself(join(folder, INDEX), { most: MOST_INDEX }) ?? '')
+      const kept: unknown = JSON.parse(readOwn(join(folder, INDEX), dirname(this.#root), MOST_INDEX))
       if (typeof kept !== 'object' || kept === null) return index
       for (const [name, about] of Object.entries(kept as Record<string, Partial<About> | null>)) {
         if (!name || secretName(name) !== name || typeof about !== 'object' || about === null) continue
@@ -577,6 +518,18 @@ export class TaskSecrets {
   }
 
   #write(folder: string, index: Map<string, About>): void {
-    writeWhole(folder, INDEX, JSON.stringify(Object.fromEntries(index), null, 2))
+    this.#writeWhole(folder, INDEX, JSON.stringify(Object.fromEntries(index), null, 2))
+  }
+
+  /**
+   * Writes a file of a folder of secrets, whole or not at all, which only the user reads, as `writeOwn` does it, and on
+   * the disk before it takes its place: a power cut leaves the secret that was there, or this one, never an empty one.
+   * That replaces what is there itself, also a link or a pipe. A folder there is not Vecdo's and is not removed with all
+   * that is in it: the file is refused.
+   */
+  #writeWhole(folder: string, name: string, text: string): void {
+    const file = join(folder, name)
+    if (itself(file)?.isDirectory()) throw notVecdos(file, 'a folder', 'a file of the secrets of a task')
+    writeOwn(file, text, { root: dirname(this.#root), sync: true })
   }
 }

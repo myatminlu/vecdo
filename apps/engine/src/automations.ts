@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path'
 import {
   type Automation,
   type AutomationRun,
+  isPaused,
   latestDue,
   type News,
   type Params,
@@ -119,8 +120,11 @@ export class Automations {
     if (this.#closed) return
     const now = this.#now()
     this.#watchFolders()
+    // After "Pause all" no run starts by itself. The times that pass meanwhile make one run when the user resumes, and
+    // what the watchers would find is found then.
+    const held = this.#store.held()
     for (const automation of this.#store.listAutomations()) {
-      if (!automation.on || this.#starting.has(automation.id)) continue
+      if (held || !automation.on || this.#starting.has(automation.id)) continue
       if (automation.trigger.kind !== 'schedule') {
         const state = this.#store.getWatch(automation.id)
         if (!state || now - state.checkedAt >= WATCH_MS) await this.#watch(automation, state, now)
@@ -348,6 +352,8 @@ export class Automations {
         'automation',
         startedByAutomation(note),
         run.news,
+        null,
+        run.dueAt === null, // "Run now", which only the user presses, also with an account that they paused
       )
       return this.#store.changeAutomationRun(run.id, { status: 'started', reason: null })
     } catch (error) {
@@ -431,8 +437,14 @@ export class Automations {
     }
   }
 
-  /** Why a run should wait for the one before: it still works, waits for the user, or waits for its limit. */
+  /**
+   * Why a run should not start now: its account is paused, or the run before still works, waits for the user, or waits
+   * for its limit.
+   */
   #busy(automation: Automation): string | null {
+    // A pause ends, so the automation stays on and says why this run did not happen.
+    const account = this.#store.getAccount(automation.accountId)
+    if (isPaused(account, this.#now())) return `You have paused ${account.label}.`
     for (const run of this.#store.listAutomationRuns(automation.id, RECENT_RUNS)) {
       const chat = run.chatId ? this.#store.findChat(run.chatId) : undefined
       const going = chat && this.#going(chat)

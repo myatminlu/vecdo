@@ -1,12 +1,13 @@
 import {
   type Account,
   type Chat,
+  isPaused,
   LOW_LEFT,
   MESSAGE_ATTACHMENT_BYTES,
   type Settings,
   type SharedFolder,
 } from '@vecdo/protocol'
-import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconRemove from '../assets/icon-close-12.svg'
@@ -20,15 +21,18 @@ import iconSkill from '../assets/icon-skills.svg'
 import iconCommand from '../assets/icon-terminal-14.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
-import { Icon, Tile } from '../parts/parts.tsx'
+import { Icon, PauseMark, Tile } from '../parts/parts.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
+import { OpenPreview } from '../task/file-preview.ts'
 import { REVEAL_LABEL } from '../task/places.tsx'
 import { draftsOf, folderSummary, sizeOf } from './attachments.ts'
 import chipStyles from './Chip.module.css'
+import { ChipPeek } from './ChipPeek.tsx'
 import styles from './Composer.module.css'
 import {
   type Chip,
   chipsIn,
+  fileOfEngine,
   flatOf,
   forChat,
   type KeptFile,
@@ -43,13 +47,14 @@ import {
   textOf,
   thumbOf,
 } from './chips.ts'
-import { type Choice, pickModel, shownModels } from './choice.ts'
+import { type Choice, hasSelectableChoice, pickModel, shownModels } from './choice.ts'
 import type { ChipLook, ChipShown } from './editor.ts'
 import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
 import { type Added, composing, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
 import { ModelMenu } from './ModelMenu.tsx'
 import { inserted, type Suggestion, typedAt } from './mentions.ts'
+import { pastedTextFile, shouldAttachPastedText } from './paste.ts'
 import { chipInPlaceOf, chipsInPlace, inWords, notFound, type PastedSecret, secretsOfPaste } from './pasted-secrets.ts'
 import { SecretDialog } from './SecretDialog.tsx'
 import type { Mentions } from './useMentions.ts'
@@ -65,6 +70,7 @@ export const CHIP_LOOK: ChipLook = {
   name: chipStyles.chipName ?? '',
   remove: chipStyles.chipRemove ?? '',
   removable: chipStyles.removable ?? '',
+  pictured: chipStyles.pictured ?? '',
 }
 
 /** What a chip says besides its name: the size of a file, what is in a folder. */
@@ -165,6 +171,8 @@ export interface ComposerProps {
   placeholder: string
   /** The account of the next message, `null` while none can be chosen. */
   account: Account | null
+  /** Opens Accounts when there is no usable account for a new conversation. */
+  onOpenAccounts?: () => void
   /** Like "Opus 5.5, high". */
   model: string | null
   /** The effort the model is used with, like "Max". Nothing when the CLI decides. */
@@ -175,6 +183,8 @@ export interface ComposerProps {
   low?: boolean
   /** An agent works: Stop, and Send for a message that it takes in at its next step. */
   running?: boolean
+  /** A message is being submitted now: disable repeated sends while keeping layout steady. */
+  sending?: boolean
   onSend: () => void
   /** Words that are kept, not sent, like those of an automation: no send button, and Enter does what `onSend` does. */
   sendless?: boolean
@@ -199,6 +209,11 @@ export interface ComposerProps {
     readSent: (id: string) => Promise<{ name: string; mediaType: string; data: string }>
     /** What went wrong, like a file larger than 10 MB, `null` once all went well. */
     onProblem: (problem: string | null) => void
+    /**
+     * Only pictures can be added, for an agent that can open no files, like Vecdo Bot: what is said when something
+     * else is. Long words that are pasted stay words then.
+     */
+    onlyPictures?: string
   }
   /**
    * The passwords and keys of the task, as the owner decided on 2026-12-10: "Add a secret…" in + and ⌥⌘V add one as a
@@ -214,6 +229,8 @@ export interface ComposerProps {
   mentions?: Mentions
   /** In a main chat: to whom the message goes, the main chat or one of its tasks, chosen from a menu. */
   to?: { label: string; number: number | null; onChoose: (anchor: HTMLElement) => void }
+  /** Stands in the place of the account and what is left, for words that no agent gets now, like an idea. */
+  instead?: ReactNode
 }
 
 /**
@@ -227,11 +244,13 @@ export function Composer({
   onText,
   placeholder,
   account,
+  onOpenAccounts,
   model,
   effort = null,
   left,
   low: lowProp,
   running = false,
+  sending = false,
   onSend,
   sendless = false,
   onStop,
@@ -243,9 +262,11 @@ export function Composer({
   secrets,
   mentions,
   to,
+  instead,
 }: ComposerProps) {
   const editor = useRef<EditorHandle>(null)
   const filePicker = useRef<HTMLInputElement>(null)
+  const openPreview = useContext(OpenPreview)
   /** The chip whose menu is open, and the file of the message that the viewer shows. */
   const [chipMenu, setChipMenu] = useState<{ chip: Chip; element: HTMLElement } | null>(null)
   const chipAnchor = useRef<HTMLElement | null>(null)
@@ -362,9 +383,23 @@ export function Composer({
     editor.current?.insert(spaced, at)
   }
 
+  const pathOfFile = (file: File) => {
+    try {
+      return bridge ? bridge.pathOf(file) : ''
+    } catch {
+      return ''
+    }
+  }
+
   /** Adds files and folders as chips where they were dropped or pasted, or where the cursor is. */
-  const add = async ({ files, folders }: Added, range: Range | null) => {
+  const add = async (added: Added, range: Range | null) => {
     if (!chips) return
+    const { onlyPictures } = chips
+    const files = onlyPictures ? added.files.filter(({ type }) => type.startsWith('image/')) : added.files
+    const folders = onlyPictures ? [] : added.folders
+    if (onlyPictures && files.length + folders.length < added.files.length + added.folders.length)
+      chips.onProblem(onlyPictures)
+    if (files.length === 0 && folders.length === 0) return
     const parts: Part[] = []
     const room = MOST_FILES - filesNow().length
     if (files.length > room) chips.onProblem(`At most ${MOST_FILES} files go with a message`)
@@ -373,7 +408,7 @@ export function Composer({
       if (problem || files.length <= room) chips.onProblem(problem)
       drafts.forEach((draft, index) => {
         const file = files[index]
-        const from = file && bridge ? bridge.pathOf(file) : ''
+        const from = file ? pathOfFile(file) : ''
         keepFile({ ...draft, from: from || null, thumb: thumbOf(draft) })
         parts.push(...(parts.length > 0 ? [' '] : []), { k: 'file', id: draft.id, name: draft.name })
       })
@@ -397,20 +432,6 @@ export function Composer({
     place(parts, range)
   }
 
-  /** A file of a sent message, as a file the composer keeps, `null` when the engine no longer has it. */
-  const sentFile = async (id: string): Promise<KeptFile | null> => {
-    if (!chips) return null
-    try {
-      const { name, mediaType, data } = await chips.readSent(id)
-      const size = Math.floor((data.length * 3) / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
-      const preview = /^image\/(png|jpeg|gif|webp)$/.test(mediaType) ? `data:${mediaType};base64,${data}` : null
-      const draft = { id, name, mediaType, data, size, preview }
-      return { ...draft, from: null, thumb: thumbOf(draft) }
-    } catch {
-      return null
-    }
-  }
-
   /**
    * Parts copied from a composer or from a sent message of Vecdo: a file becomes a copy of its own, with a new id, and a
    * folder is looked at again. What Vecdo no longer has comes in as its name.
@@ -424,17 +445,19 @@ export function Composer({
     const out: Part[] = []
     // A secret only into the composer of its own task, whose agent can read it; elsewhere its name.
     for (const part of forChat(parts, secrets?.chatId ?? null)) {
-      if (typeof part === 'string') out.push(part)
-      else if (part.k === 'folder') {
+      if (typeof part === 'string' || part.k === 'secret') out.push(part)
+      else if (chips.onlyPictures && (part.k === 'folder' || !keptFile(part.id)?.mediaType.startsWith('image/'))) {
+        chips.onProblem(chips.onlyPictures)
+        out.push(part.k === 'folder' ? part.path : part.name)
+      } else if (part.k === 'folder') {
         const folder =
           folders < MOST_FOLDERS ? (keptFolder(part.path) ?? (await chips.describe(part.path).catch(() => null))) : null
         if (folder) keepFolder(folder)
         if (folder) folders++
         out.push(folder ? { k: 'folder', path: folder.path } : part.path)
-      } else if (part.k === 'secret') out.push(part)
-      else {
+      } else {
         // A file of a sent message comes from the engine, which keeps it.
-        const kept = count < MOST_FILES ? (keptFile(part.id) ?? (await sentFile(part.id))) : null
+        const kept = count < MOST_FILES ? (keptFile(part.id) ?? (await fileOfEngine(chips.readSent, part.id))) : null
         if (!kept || bytes + kept.size > MESSAGE_ATTACHMENT_BYTES) {
           if (kept) chips.onProblem('The files are larger than 25 MB together')
           else if (count >= MOST_FILES) chips.onProblem(`At most ${MOST_FILES} files go with a message`)
@@ -528,12 +551,31 @@ export function Composer({
   /** What is offered now: only what the words of the message still have. */
   const offering = offer.filter(({ value }) => inWords(text, value))
 
-  /** What the menu of a chip offers: open a file, show it or a folder in Finder, copy it, take it out. */
+  /** What the menu of a chip offers: preview a file, show it or a folder in Finder, copy it, take it out. */
   const chipRows = (chip: Chip, element: HTMLElement): MenuRow[] => {
     const file = chip.k === 'file' ? keptFile(chip.id) : null
     const where = chip.k === 'folder' ? chip.path : (file?.from ?? null)
+    const openFile = (picked: KeptFile) => {
+      if (!openPreview) return setViewing(picked.id)
+      openPreview({
+        files: [
+          {
+            file: { id: picked.id, name: picked.name, mediaType: picked.mediaType, size: picked.size },
+            from: null,
+            title: null,
+          },
+        ],
+        start: 0,
+        locator: null,
+        read: async () => ({
+          mediaType: picked.mediaType,
+          data: picked.data,
+          ...(picked.from ? { path: picked.from } : {}),
+        }),
+      })
+    }
     return [
-      ...(file ? [{ key: 'open', icon: iconFile, name: 'Open', onPick: () => setViewing(file.id) }] : []),
+      ...(file ? [{ key: 'open', icon: iconFile, name: 'Preview', onPick: () => openFile(file) }] : []),
       ...(where && bridge?.reveal
         ? [{ key: 'reveal', icon: iconFolderOpen, name: REVEAL_LABEL, onPick: () => void bridge?.reveal(where) }]
         : []),
@@ -600,10 +642,12 @@ export function Composer({
     }
     if (event.key !== 'Enter' || event.shiftKey || composing(event)) return
     event.preventDefault()
+    if (sending) return
     onSend()
   }
 
   const viewed = viewing ? keptFile(viewing) : null
+  const canPick = Boolean(picker && (!onOpenAccounts || hasSelectableChoice(picker.accounts)))
 
   return (
     <section
@@ -661,7 +705,7 @@ export function Composer({
           ))}
         </div>
       )}
-      <div className={styles.input}>
+      <ChipPeek hidden={chipMenu !== null} className={styles.input}>
         {to && (
           <button
             type="button"
@@ -695,6 +739,22 @@ export function Composer({
           shownOf={shownOf}
           shortcut="⌘L"
           onKeyDown={keys}
+          onTextPaste={
+            chips && !chips.onlyPictures
+              ? (words, range) => {
+                  if (!shouldAttachPastedText(words)) return false
+                  // One with passwords or keys stays words, which the offer can take them out of: a file would go to
+                  // the agent with them, and nobody would have been asked.
+                  if (secrets && secretsOfPaste(words, new Set()).length > 0) return false
+                  const file = pastedTextFile(
+                    words,
+                    filesNow().map(({ name }) => name),
+                  )
+                  void add({ files: [file], folders: [] }, range)
+                  return true
+                }
+              : undefined
+          }
           onAdd={(added, range) => void add(added, range)}
           onParts={(parts, range) => void paste(parts, range)}
           onChip={(chip, element) => {
@@ -703,7 +763,7 @@ export function Composer({
           }}
           onWords={pastedWords}
         />
-      </div>
+      </ChipPeek>
       {(offering.length > 0 || offerNote) && (
         <div className={styles.offer} role="status">
           <Icon src={iconKey} size={14} />
@@ -817,13 +877,17 @@ export function Composer({
           ref={addButton}
           type="button"
           className={styles.add}
-          aria-label="Add files or a folder"
-          aria-haspopup="menu"
+          aria-label={chips?.onlyPictures ? 'Add pictures' : 'Add files or a folder'}
+          aria-haspopup={chips?.onlyPictures ? undefined : 'menu'}
           title={
-            chips ? 'Add files or pictures, or a folder. You can also drop or paste them.' : 'Adding files comes later'
+            chips?.onlyPictures
+              ? 'Add pictures. You can also drop or paste them.'
+              : chips
+                ? 'Add files or pictures, or a folder. You can also drop or paste them.'
+                : 'Adding files comes later'
           }
           disabled={!chips}
-          onClick={() => setAdding(!adding)}
+          onClick={() => (chips?.onlyPictures ? filePicker.current?.click() : setAdding(!adding))}
         >
           <Icon src={iconPlus} size={14} />
         </button>
@@ -882,6 +946,7 @@ export function Composer({
         <input
           ref={filePicker}
           type="file"
+          accept={chips?.onlyPictures ? 'image/*' : undefined}
           multiple
           hidden
           onChange={(event) => {
@@ -889,7 +954,7 @@ export function Composer({
             event.target.value = '' // the same file again
           }}
         />
-        {account ? (
+        {instead ? null : account || canPick ? (
           <button
             ref={accountButton}
             type="button"
@@ -898,11 +963,16 @@ export function Composer({
             aria-expanded={menuOpen}
             onClick={() => picker && setMenuOpen(!menuOpen)}
           >
-            <Tile name={account.label} family={account.family} />
-            <span className={styles.accountName}>{account.label}</span>
+            {account && <Tile name={account.label} family={account.family} />}
+            <span className={styles.accountName}>{account?.label ?? 'Choose account'}</span>
+            {account && isPaused(account) && <PauseMark />}
             {model && <span className={styles.model}>{model}</span>}
             {effort && <span className={styles.effort}>{effort}</span>}
             <Icon src={iconChevronDown} size={12} />
+          </button>
+        ) : onOpenAccounts ? (
+          <button className={styles.account} type="button" onClick={onOpenAccounts}>
+            Open Accounts
           </button>
         ) : (
           <span className={styles.noAccount}>No account is signed in</span>
@@ -923,6 +993,7 @@ export function Composer({
           />
         )}
         <span className={styles.space} />
+        {instead}
         {left !== null && (
           <button
             key={bounces}
@@ -973,7 +1044,11 @@ export function Composer({
             type="button"
             className={styles.sendMain}
             aria-label="Send"
-            title={running ? 'Send. It takes this in at its next step, without stopping.' : 'Send'}
+            aria-busy={sending || undefined}
+            disabled={sending}
+            title={
+              sending ? 'Starting…' : running ? 'Send. It takes this in at its next step, without stopping.' : 'Send'
+            }
             onClick={onSend}
           >
             <Icon src={iconArrowUp} colour="var(--on-ember)" />

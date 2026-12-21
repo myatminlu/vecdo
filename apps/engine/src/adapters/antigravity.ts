@@ -26,11 +26,12 @@ import { type Guard, NoGuard } from '../guard.ts'
 import { HUB_NAME } from '../hub.ts'
 import { withoutSecrets } from '../masking.ts'
 import { isOwnFolder, makeOwnFolder, readItself, writeOwn } from '../own-files.ts'
-import { isWindows, killTree } from '../platform.ts'
+import { isWindows, killTree, realPath, samePath } from '../platform.ts'
 import { execFile, spawn } from '../processes.ts'
 import { type Json, RpcError, RpcProcess } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
 import { jobbed, noteStartFailure, sealPrivate } from '../windows-helper.ts'
+import { kindOf } from './failures.ts'
 import { readJson, serversOf } from './servers.ts'
 import { skillOfFile, skillRoots } from './skill-use.ts'
 import { TextBlocks } from './text.ts'
@@ -93,10 +94,12 @@ const CHECK_TIMEOUT_MS = 20_000
  * What would make the user's own Antigravity start programs or follow instructions later, outside the guard: its
  * settings, its servers and skills in `config`, its skills, instructions, extensions, commands and hooks, and the
  * variables of a `.env`, which Gemini CLI sets for itself and every program it starts (L4, the review of 2026-12-11).
+ * And the folders of its programs and their data: agy itself in `bin`, and in the folders of agy, of the app and of its
+ * editor the programs of its plugins, its servers and its own bin, which they start (#207b).
  */
 const ANTIGRAVITY_SETTINGS = [
   ...['settings.json', 'config', 'skills', 'GEMINI.md', 'extensions', 'commands', 'hooks'],
-  ...['.env'],
+  ...['.env', 'bin', 'antigravity-cli', 'antigravity', 'antigravity-ide'],
 ]
 /**
  * How long a sign-in may wait for the browser, and on Windows how long agy may take to give its page, after which agy
@@ -136,6 +139,7 @@ const SETTINGS = {
  */
 export class AntigravityAdapter implements AgentAdapter {
   readonly hasOneLogin = true
+  readonly reaches = 'antigravity.google'
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
@@ -150,7 +154,8 @@ export class AntigravityAdapter implements AgentAdapter {
 
   /**
    * The token of the one login of Antigravity in the folder of the user's own Antigravity, and those of the Gemini CLI
-   * next to it, which every agent of Antigravity may use.
+   * next to it, which every agent of Antigravity may use. And the settings of the user's MCP servers, of agy, of the app
+   * and of its editor, with their tokens and headers, and the variables of a `.env` (#258b).
    */
   loginFiles(): string[] {
     const home = this.#home()
@@ -158,6 +163,8 @@ export class AntigravityAdapter implements AgentAdapter {
       join(home, 'antigravity-cli', 'antigravity-oauth-token'),
       join(home, 'oauth_creds.json'),
       join(home, 'mcp-oauth-tokens.json'),
+      ...['settings.json', '.env', join('config', 'mcp_config.json')].map((name) => join(home, name)),
+      ...['antigravity', 'antigravity-ide'].map((name) => join(home, name, 'mcp_config.json')),
     ]
   }
 
@@ -252,7 +259,7 @@ export class AntigravityAdapter implements AgentAdapter {
       // the account's own (on Windows): there the login of the user's own agy is no login of the agent.
       const logins = appData ? [] : this.loginFiles()
       server = connect(
-        guardFor(this.#options.guard, input)(command, writable, [], [], logins),
+        guardFor(this.#options.guard, input)(command, writable, [], logins),
         input.cwd,
         fileStore(appData),
       )
@@ -314,8 +321,30 @@ export class AntigravityAdapter implements AgentAdapter {
 
   /** The installer of Google, which puts agy.exe in %LOCALAPPDATA%\\agy\\bin, on Windows. Elsewhere its page says how. */
   installScript() {
-    if (process.platform !== 'win32') return null
-    return { address: 'https://antigravity.google/cli/install.ps1', hosts: ['antigravity.google'] }
+    const hosts = ['antigravity.google']
+    return isWindows
+      ? { address: 'https://antigravity.google/cli/install.ps1', hosts }
+      : { address: 'https://antigravity.google/cli/install.sh', hosts, interpreter: 'bash' as const }
+  }
+
+  canUpdateCli(path: string): boolean {
+    const folder = isWindows ? WINDOWS_PLACES[0] : join(homedir(), '.local', 'bin')
+    if (!folder) return false
+    const name = isWindows ? 'agy.exe' : 'agy'
+    return samePath(path, join(folder, name)) && samePath(realPath(path), join(realPath(folder), name))
+  }
+
+  updateCli(path: string): string[] {
+    return [path, 'update']
+  }
+
+  /**
+   * `agy update` puts a new file in the place of the old one, which a program that runs keeps until it ends, as seen
+   * on macOS on 2026-12-19 (the file was made anew at the time of its last update). Only there: it was not looked at
+   * on Linux, and on Windows a program that runs cannot be replaced.
+   */
+  updatesBesideRunning(): boolean {
+    return process.platform === 'darwin'
   }
 
   detect() {
@@ -326,12 +355,22 @@ export class AntigravityAdapter implements AgentAdapter {
     this.#chosen = path
   }
 
+  /** The settings and instructions of a project that Antigravity follows in its folder (`keepUnmade`). */
+  projectSettings(): string[] {
+    return ['.gemini/', 'GEMINI.md']
+  }
+
   /**
    * What would start programs or give instructions later in the user's own Antigravity (`ANTIGRAVITY_SETTINGS`). A turn
    * of Vecdo has a folder of its own (`rootDir`), so Antigravity writes none of them in a turn.
    */
   userSettings(): string[] {
     return ANTIGRAVITY_SETTINGS.map((name) => join(this.#home(), name))
+  }
+
+  /** The folder of the daemon of the user's own Antigravity, through which it takes orders, outside the guard (#207b). */
+  userControl(): string[] {
+    return [join(this.#home(), 'antigravity', 'daemon')]
   }
 
   /**
@@ -409,7 +448,7 @@ export class AntigravityAdapter implements AgentAdapter {
     const stop = (why: typeof ended) => {
       ended ??= why
       killTree(child)
-      // For sure, where a polite end is not enough: on Windows the job of the helper ends all of it at once.
+      // For sure, where a polite end is not enough: on Windows the helper has ended its job by then.
       setTimeout(() => killTree(child, 'SIGKILL'), STOP_GRACE_MS).unref()
     }
     const waits = this.#options.loginTimeoutMs ?? LOGIN_TIMEOUT_MS
@@ -767,10 +806,11 @@ async function* follow(
 
 class UnknownModel extends Error {}
 
-function failureOf(error: unknown): 'auth' | 'model_unavailable' | 'other' | null {
+function failureOf(error: unknown): Extract<AgentEvent, { type: 'turn.failed' }>['reason'] | null {
   if (error instanceof UnknownModel) return 'model_unavailable'
   if (!(error instanceof RpcError)) return null
-  return error.code === AUTH_REQUIRED ? 'auth' : 'other'
+  // Antigravity names no kind, so its words say whether the error passes, like a lost connection.
+  return error.code === AUTH_REQUIRED ? 'auth' : (kindOf(error.message) ?? 'other')
 }
 
 /** Antigravity wants to use a tool or ask the user something. */
@@ -859,6 +899,11 @@ export class AntigravityParser {
         }
         return [...before, ...this.#blocks.delta(text)]
       }
+      // As the Agent Client Protocol has it. Nothing comes when the CLI does not say what it thinks.
+      case 'agent_thought_chunk': {
+        const text = update.content?.text
+        return typeof text === 'string' && text ? [{ type: 'thinking', text }] : []
+      }
       case 'tool_call': {
         if (update.name === QUESTION_TOOL) return [] // the user sees the question itself
         const { toolCallId: id, kind, title, locations } = update
@@ -906,7 +951,10 @@ export class AntigravityParser {
     this.#blocks.start()
     const message = this.#warning.replace('⚠', '').trim()
     this.#warning = ''
-    if (message) return { type: 'turn.failed', reason: /\bquota\b/i.test(message) ? 'limit' : 'other', message }
+    if (message) {
+      const reason = /\bquota\b/i.test(message) ? 'limit' : (kindOf(message) ?? 'other')
+      return { type: 'turn.failed', reason, message }
+    }
     if (stopReason === 'end_turn') return { type: 'turn.finished' }
     return { type: 'turn.failed', reason: 'other', message: ENDS[stopReason] ?? `It ended with "${stopReason}"` }
   }
@@ -956,5 +1004,6 @@ export function antigravityInfo(modelList: string, usage: Json): AccountInfo {
         }),
     )
   })
-  return { signedIn: true, email: null, plan: null, models, limits }
+  const limitsAt = usage.command?.data?.groups ? Date.now() : null
+  return { signedIn: true, email: null, plan: null, models, limits, limitsAt }
 }

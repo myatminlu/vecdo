@@ -18,6 +18,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { Attachments } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
 import { type Guard, macGuard } from '../src/guard.ts'
+import { holdersOf, windowsHelper } from '../src/windows-helper.ts'
 import {
   addAccount,
   collect,
@@ -118,6 +119,48 @@ test('an agent reads the projects, tasks and accounts without asking', async () 
   expect(await client.request('decision.list', {})).toEqual([])
 })
 
+test('what an agent splits off takes the model of the settings, unless the agent names one', async () => {
+  const { client, task } = await setup()
+  await client.request('settings.set', { splitDefaults: { echo: { model: 'echo', effort: 'low' } } })
+  const here = await task('Planning')
+  await here.say(tool('new_task', { task: 'work 2', name: 'Preset' }), PERMISSION.once)
+  await here.say(tool('new_task', { task: 'work 2', name: 'Named', model: 'echo' }), PERMISSION.once)
+  // A model that the account does not offer any more is left out, instead of failing.
+  await client.request('settings.set', { splitDefaults: { echo: { model: 'gone', effort: 'low' } } })
+  await here.say(tool('new_task', { task: 'work 2', name: 'Gone' }), PERMISSION.once)
+  const chats = await client.request('chat.list', {})
+  const of = (title: string) => {
+    const turn = chats.find((chat) => chat.title === title)?.lastTurn
+    return [turn?.model, turn?.effort]
+  }
+  expect([of('Preset'), of('Named'), of('Gone')]).toEqual([
+    ['echo', 'low'],
+    ['echo', null],
+    ['echo', null],
+  ])
+})
+
+test('a message to a task whose account is paused goes on with the account at work here, and the question says so', async () => {
+  const { client, task } = await setup()
+  const spare = await addAccount(client, 'claude', 'Echo Spare')
+  await client.request('account.check', { id: spare })
+  const busy = await task('Busy')
+  const start = { id: randomUUID(), chatId: busy.chat.id, accountId: spare, model: 'echo', text: 'Build it' }
+  await client.request('turn.start', start)
+  await ended(busy.events)
+  await client.request('account.pause', { id: spare, pause: { from: Date.now(), until: null } })
+  const here = await task('Boss')
+  await here.say(tool('message_task', { task: 'Busy', message: 'Go on' }), PERMISSION.once)
+  const [asked] = await client.request('decision.list', { status: 'answered' })
+  expect(asked?.title).toBe(
+    'Send a message to the task "Busy" with Echo Work, because Echo Spare has nothing left or is paused',
+  )
+  await ended(busy.events, 2)
+  const chat = (await client.request('chat.list', {})).find(({ id }) => id === busy.chat.id)
+  expect(chat?.lastTurn).toMatchObject({ text: 'Go on', status: 'finished' })
+  expect(chat?.lastTurn?.accountId).not.toBe(spare)
+})
+
 test('an agent starts a new task after the user says yes, with the account and model it names in the question', async () => {
   const { client, accountId, task } = await setup()
   const here = await task('Planning')
@@ -216,7 +259,7 @@ test('an agent shows a page in the chat without asking, kept where every agent o
 })
 
 test('an agent shows a file it made in the chat, like a screenshot of the app it tested, which the chat keeps', async () => {
-  const { client, task } = await setup()
+  const { client, task, data } = await setup()
   const here = await task('Login page')
   const folder = temporaryFolder()
   // A tiny PNG, like a screenshot.
@@ -250,6 +293,7 @@ test('an agent shows a file it made in the chat, like a screenshot of the app it
     name: 'login.png',
     mediaType: 'image/png',
     data: png.toString('base64'),
+    path: join(data, 'attachments', id, 'login.png'),
   })
   expect(await here.say(tool('show_file', { path: 'gone.mp4' }))).toContain('No file')
 })
@@ -354,11 +398,21 @@ test('a kept file is read only itself, never through a link put in its place', a
   const data = PNG.toString('base64')
   // What the system adds, like the .DS_Store of Finder, is not what was kept.
   writeFileSync(join(root, id, '.DS_Store'), 'finder')
-  expect(attachments.read(id)).toEqual({ name: 'shot.png', mediaType: 'image/png', data })
+  expect(attachments.read(id)).toEqual({
+    name: 'shot.png',
+    mediaType: 'image/png',
+    data,
+    path: join(root, id, 'shot.png'),
+  })
   // A link in the place of the media type: what it leads to is not read.
   rmSync(join(root, id, '.media-type'))
   symlinkSync(victim, join(root, id, '.media-type'))
-  expect(attachments.read(id)).toEqual({ name: 'shot.png', mediaType: 'application/octet-stream', data })
+  expect(attachments.read(id)).toEqual({
+    name: 'shot.png',
+    mediaType: 'application/octet-stream',
+    data,
+    path: join(root, id, 'shot.png'),
+  })
   // A link in the place of the copy, or another file beside it, and the kept file is not read at all.
   writeFileSync(join(root, id, 'another.png'), 'another')
   expect(() => attachments.read(id)).toThrow(`No attachment ${id}`)
@@ -468,9 +522,11 @@ test.runIf(process.platform === 'darwin')(
     await here.say(tool('save_secret', { name: 'test-admin', value: 'Xy7!pq9Z', note: '' }))
     const secret = join(data, 'secrets', here.chat.id, 'test-admin')
     expect(readFileSync(secret, 'utf8')).toBe('Xy7!pq9Z')
-    expect(await here.say(tool('show_file', { path: secret }))).toContain(closed('test-admin'))
+    const never = (name: string) =>
+      `Vecdo does not show ${name}: it holds passwords, keys or logins, which agents never read and the chat never keeps`
+    expect(await here.say(tool('show_file', { path: secret }))).toContain(never('test-admin'))
     symlinkSync(secret, join(here.workspace.path, 'shot.png'))
-    expect(await here.say(tool('show_file', { path: 'shot.png' }))).toContain(closed('shot.png'))
+    expect(await here.say(tool('show_file', { path: 'shot.png' }))).toContain(never('shot.png'))
     const asked = await here.say(
       tool('ask_user', { question: 'Which?', options: [{ label: 'One', picture: secret }, { label: 'Two' }] }),
     )
@@ -620,6 +676,24 @@ test('an agent changes another project too, after the user says yes, and goes on
   )
 })
 
+test('after "Pause all" Vecdo does not go on with a task by itself either, until "Resume all"', async () => {
+  const { client, task, answerIn } = await setup()
+  const frontend = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  const here = await task('Payments')
+  // Nothing works, and from now on nothing starts by itself. What the user sends themselves does.
+  await client.request('pause.start', { id: randomUUID(), chatIds: null })
+  const said = here.say(tool('change_repository', { repository: frontend.name }))
+  await answerIn(here.chat.id, PERMISSION.once)
+  expect(await said).toContain(`${frontend.name} has a folder for this task now`)
+  await new Promise((resolve) => setTimeout(resolve, 400))
+  expect(here.events.filter(isType('turn.started'))).toHaveLength(1)
+
+  await client.request('pause.resume', { id: randomUUID(), chatIds: null })
+  await vi.waitFor(() => expect(here.events.filter(isType('turn.started'))).toHaveLength(2), { timeout: 20_000 })
+  expect(here.events.filter(isType('turn.started'))[1]?.event).toMatchObject({ byVecdo: true })
+  await vi.waitFor(() => expect(here.events.filter(isType('turn.finished'))).toHaveLength(2), { timeout: 20_000 })
+})
+
 test('an agent clones a repository next to the folder of this project, after the user says yes', async () => {
   const { client, project, task, answerIn } = await setup()
   const here = await task('Setup')
@@ -752,6 +826,40 @@ test('what an agent tells another task, or calls a new one, has the names of the
   const agent = here.events.filter(({ event }) => event.type !== 'turn.started')
   expect(JSON.stringify(agent)).not.toContain(value)
 })
+
+// A git that is killed at once cannot take its lock away, and the task can no longer add, commit or merge. On Windows
+// the helper asks it, which CI builds there before the tests (windows-stop.test.ts).
+test.skipIf(process.platform === 'win32' && !windowsHelper())(
+  'Stop lets a git that runs outside the data guard take its lock away',
+  async () => {
+    const { client, project, task } = await setup()
+    await client.request('project.access', { id: project.id, access: 'full' })
+    const here = await task('Slow add')
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-C', here.workspace.path, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim()
+    const lock = join(git('rev-parse', '--absolute-git-dir'), 'index.lock')
+    writeFileSync(join(here.workspace.path, '.gitattributes'), 'slow.txt filter=slow\n')
+    writeFileSync(join(here.workspace.path, 'slow.txt'), 'slow\n')
+    // git holds the lock of the index while the filter of the file runs.
+    const command = `git -c filter.slow.clean='sleep 60; cat' add slow.txt`
+    const turn = await here.start(tool('run_outside_guard', { command, why: 'It takes long' }))
+    // Windows starts PowerShell and git slowly at times on the runners of GitHub.
+    await vi.waitFor(() => expect(existsSync(lock)).toBe(true), { timeout: 60_000, interval: 50 })
+    await client.request('turn.stop', { id: turn.id })
+    await vi.waitFor(() => expect(existsSync(lock)).toBe(false), { timeout: 20_000, interval: 100 })
+    // The add was stopped, not finished: a git whose filter is ended goes on without it, adds the file and takes its
+    // lock away itself, which would look the same.
+    expect(git('diff', '--cached', '--name-only')).toBe('')
+    git('add', '.gitattributes')
+    // On Windows the helper holds the sh and the sleep of the filter, which do not hear Ctrl+C, and ends them with its
+    // job a moment after the lock is gone. Then nothing of the command runs on in the folder of the task.
+    const runsOn = async () =>
+      (await holdersOf(here.workspace.path))
+        .map(({ name }) => name)
+        .filter((name) => /^(sh|sleep|git)\.exe$/i.test(name))
+    await vi.waitFor(async () => expect(await runsOn()).toEqual([]), { timeout: 20_000, interval: 200 })
+  },
+)
 
 test('with Full access the usual questions are answered by themselves, but deleting and history are still asked', async () => {
   const { client, project, task, answerIn } = await setup()

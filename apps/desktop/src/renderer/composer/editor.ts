@@ -16,6 +16,8 @@ export interface ChipLook {
   remove: string
   /** One that ✕ takes out under the pointer. */
   removable: string
+  /** One that shows a picture, larger than an icon. */
+  pictured: string
 }
 
 /** What a chip shows besides its name: what its title says, like what is in a folder, and a picture of a picture. */
@@ -41,6 +43,23 @@ export function shortName(name: string): string {
   return `${name.slice(0, half)}…${name.slice(name.length - half)}`
 }
 
+/** The names that macOS gives its screenshots, of which only the time tells one from another. */
+const SCREENSHOT = /^Screen ?shot \d{4}-\d{2}-\d{2} at (.+)\.[a-z0-9]+$/i
+
+/** At most this many letters of the name of a picture show: the picture next to it says more. */
+const SHOWN_PICTURE_NAME = 24
+
+/**
+ * The name on the chip of a picture: the time of a screenshot, like "9.46.38 AM", since a row of them all starting with
+ * "Screenshot 2026-12-17 at" says nothing; the start and end of any other. The whole name is in its large picture.
+ */
+export function pictureName(name: string): string {
+  const short = SCREENSHOT.exec(name)?.[1] ?? name
+  if (short.length <= SHOWN_PICTURE_NAME) return short
+  const half = Math.floor((SHOWN_PICTURE_NAME - 1) / 2)
+  return `${short.slice(0, half)}…${short.slice(short.length - half)}`
+}
+
 /** The element of a chip: its icon or picture, its name, and ✕ to remove it under the pointer. */
 export function chipElement(chip: Chip, look: ChipLook, shown: ChipShown): HTMLElement {
   const element = document.createElement('span')
@@ -48,7 +67,12 @@ export function chipElement(chip: Chip, look: ChipLook, shown: ChipShown): HTMLE
   element.contentEditable = 'false'
   element.draggable = true
   element.dataset.chip = JSON.stringify(chip)
-  element.title = titleOf(chip, shown.detail)
+  // A picture says its name with its large picture (`ChipPeek`), and a tooltip would lie over that.
+  if (shown.picture) {
+    element.classList.add(look.pictured)
+    element.setAttribute('aria-label', titleOf(chip, shown.detail))
+    if (shown.detail) element.dataset.detail = shown.detail
+  } else element.title = titleOf(chip, shown.detail)
   let icon: HTMLElement
   if (shown.picture) {
     icon = document.createElement('img')
@@ -67,8 +91,9 @@ export function chipElement(chip: Chip, look: ChipLook, shown: ChipShown): HTMLE
   remove.setAttribute('aria-label', `Remove ${nameOf(chip)}`)
   const name = document.createElement('span')
   name.className = look.name
-  name.textContent = shortName(nameOf(chip))
-  element.append(icon, remove, name)
+  name.textContent = shown.picture ? pictureName(nameOf(chip)) : shortName(nameOf(chip))
+  if (shown.picture) element.append(icon, name, remove)
+  else element.append(icon, remove, name)
   return element
 }
 

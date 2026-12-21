@@ -1,0 +1,144 @@
+/* The page of Vecdo Bot: its chat, and the board at the right. */
+.page {
+  position: relative;
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chat {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The board has its place beside the chat while there is room for both. */
+.side {
+  flex: none;
+  display: flex;
+  min-height: 0;
+}
+
+/* In a narrow window the chat comes first, and the board lies over it once it is opened. */
+.over {
+  composes: side;
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  max-width: 100%;
+  box-shadow: -12px 0 28px rgb(0 0 0 / calc(0.4 * var(--shadow)));
+  animation: vecdo-drop var(--motion-fast) var(--ease-out);
+}
+
+/* While it is stopped, over the chat only. */
+.banner {
+  composes: meta from "../type.module.css";
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--line-waiting);
+  background: color-mix(in srgb, var(--status-waiting) 9%, var(--bg-panel));
+}
+
+.bannerStrong {
+  font-weight: 600;
+  color: var(--status-waiting);
+}
+
+.bannerRest {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--text-soft);
+}
+
+.scroll {
+  composes: scroll from "../task/TaskView.module.css";
+}
+
+.earlier {
+  display: flex;
+  justify-content: center;
+  padding: 14px 0 0;
+}
+
+.dock {
+  composes: dockUnderChat from "../task/TaskView.module.css";
+}
+
+.problem {
+  composes: problem from "../task/TaskView.module.css";
+}
+
+/* Instead of the composer while it is off, and under it what keeps it from working. */
+.off {
+  composes: archived from "../task/TaskView.module.css";
+}
+
+.offText {
+  composes: archivedText from "../task/TaskView.module.css";
+}
+
+.hindered {
+  composes: meta from "../type.module.css";
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 0 8px;
+  color: var(--status-waiting);
+}
+
+.link {
+  composes: meta main from "../type.module.css";
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+/* Before it was ever turned on, and while its chat is empty. */
+.empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 0;
+  padding: 24px;
+  text-align: center;
+}
+
+.emptyTitle {
+  composes: pageTitle main from "../type.module.css";
+  margin: 0;
+}
+
+.emptyText {
+  composes: reading soft from "../type.module.css";
+  max-width: 460px;
+  margin: 0;
+}
+
+.emptyList {
+  composes: ui quiet from "../type.module.css";
+  max-width: 460px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}

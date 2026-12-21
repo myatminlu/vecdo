@@ -1,5 +1,13 @@
-import { type Account, EFFORT_NAMES, type Effort, FAMILY_NAMES, type Family, type Settings } from '@vecdo/protocol'
-import { type KeyboardEvent, type RefObject, useEffect, useRef, useState } from 'react'
+import {
+  type Account,
+  EFFORT_NAMES,
+  type Effort,
+  FAMILY_NAMES,
+  type Family,
+  isPaused,
+  type Settings,
+} from '@vecdo/protocol'
+import { createContext, type KeyboardEvent, type RefObject, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { resetOf } from '../accounts/plan.ts'
 import iconCheck from '../assets/icon-check-16.svg'
@@ -10,7 +18,7 @@ import iconSearch from '../assets/icon-search-14.svg'
 import modelAntigravity from '../assets/model-antigravity.svg'
 import modelClaude from '../assets/model-claude.svg'
 import modelCodex from '../assets/model-codex.svg'
-import { Icon, logoColour, Tile } from '../parts/parts.tsx'
+import { Icon, logoColour, PauseMark, Tile } from '../parts/parts.tsx'
 import { MARGIN, usePlacement, useSidePlacement } from '../parts/placement.ts'
 import { useSortable } from '../parts/sortable.ts'
 import {
@@ -37,6 +45,9 @@ export const MODEL_LOGOS: Partial<Record<Family, string>> = {
   codex: modelCodex,
   antigravity: modelAntigravity,
 }
+
+/** Opens Settings › Default models, from every model menu. `null` where there are no settings. */
+export const EditModels = createContext<(() => void) | null>(null)
 
 /** The menu of models next to the main one is at most this tall, and scrolls. */
 const MOST_SIDE_HEIGHT = 420
@@ -81,6 +92,7 @@ export function ModelMenu({
     effort: useRef<HTMLButtonElement>(null),
   }
   const placement = usePlacement(anchor, menu)
+  const editModels = useContext(EditModels)
   const [words, setWords] = useState('')
   const [highlighted, setHighlighted] = useState(-1)
   const [side, setSide] = useState<SideName | null>(null)
@@ -144,6 +156,8 @@ export function ModelMenu({
     onChoose(next)
     onClose()
   }
+  const canChooseAccount = (account: Account) =>
+    choiceForAccount(account, models, current, choice, settings, rememberedEffort) !== null
 
   const pickEffort = (effort: Effort) => {
     if (!current || !choice) return
@@ -253,10 +267,12 @@ export function ModelMenu({
                     type="button"
                     role="menuitem"
                     className={styles.account}
+                    disabled={!canChooseAccount(account)}
                     onClick={() => chooseAccount(account)}
                   >
                     <Tile name={account.label} family={account.family} />
                     <span className={styles.name}>{account.label}</span>
+                    {isPaused(account) && <PauseMark />}
                     {lastModelOf(account, settings) && (
                       <span className={styles.quiet}>{lastModelOf(account, settings)}</span>
                     )}
@@ -312,6 +328,28 @@ export function ModelMenu({
                   </button>
                 )
               })}
+              {editModels && (
+                <>
+                  <div className={styles.divider}>
+                    <div className={styles.line} />
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={styles.opens}
+                    onMouseEnter={() => {
+                      setHighlighted(-1)
+                      rest(null)
+                    }}
+                    onClick={() => {
+                      onClose()
+                      editModels()
+                    }}
+                  >
+                    <span className={styles.name}>Edit default models</span>
+                  </button>
+                </>
+              )}
             </>
           )}
         </div>
@@ -334,6 +372,7 @@ export function ModelMenu({
               accounts={accounts}
               model={current?.model.id ?? null}
               selected={choice?.account.id ?? null}
+              canChoose={canChooseAccount}
               onPick={chooseAccount}
               onAdd={() => {
                 onClose()
@@ -515,6 +554,7 @@ function AccountList({
   accounts,
   model,
   selected,
+  canChoose,
   onPick,
   onAdd,
 }: {
@@ -522,6 +562,7 @@ function AccountList({
   /** The model in use, for what is left of each account. */
   model: string | null
   selected: string | null
+  canChoose: (account: Account) => boolean
   onPick: (account: Account) => void
   onAdd: () => void
 }) {
@@ -529,9 +570,17 @@ function AccountList({
     const left = leftLabel(account, model)
     const resets = resetOf(account, model)
     return (
-      <button key={account.id} type="button" role="menuitem" className={styles.account} onClick={() => onPick(account)}>
+      <button
+        key={account.id}
+        type="button"
+        role="menuitem"
+        className={styles.account}
+        disabled={!canChoose(account)}
+        onClick={() => onPick(account)}
+      >
         <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} />
         <span className={styles.name}>{account.label}</span>
+        {isPaused(account) && <PauseMark />}
         <span className={styles.space} />
         <span className={left.low ? styles.low : styles.soft}>{left.text}</span>
         {resets !== null && (

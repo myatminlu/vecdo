@@ -19,10 +19,11 @@ import {
   onlyReports,
   SEARCH_HISTORY,
   SIGN_IN,
+  taskBrowserInstead,
 } from './instructions.ts'
 import { isInside, realOrNull } from './locate.ts'
 import { withoutSecrets } from './masking.ts'
-import { asks, isFigma, type McpServers, onlyReading, toolName } from './mcp-servers.ts'
+import { asks, type HubTool, isFigma, type McpServers, onlyReading, toolName } from './mcp-servers.ts'
 import { SKILL_BYTES, type SkillInstaller } from './skill-install.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
@@ -114,6 +115,12 @@ export function opensPageHere(tool: string, args: Record<string, unknown>): bool
   return addresses.length > 0 && addresses.every((address) => /^https?:\/\//i.test(address) && isLocalPage(address))
 }
 
+/** The tools of Vecdo Bot (vecdo-bot-tools.ts), for its chat and for no other. */
+interface BotHub {
+  is(chatId: string): boolean
+  tools: { tools: Tool[]; call(caller: Caller, name: string, args: Record<string, unknown>): Promise<CallToolResult> }
+}
+
 interface Caller {
   turn: Turn
   projectId: string
@@ -141,8 +148,9 @@ export class Hub {
   #running: Running | null = null
   /** What adds skills, for `add_skill`. */
   #skills: SkillInstaller | null = null
+  #bot: BotHub | null = null
   /** The names agents see, and what they stand for. */
-  #names = new Map<string, { server: string; id: string; trusted: boolean; url: string | null; tool: Tool }>()
+  #names = new Map<string, HubTool>()
   #namesOf = -1
   #http: HttpServer | undefined
   #url = ''
@@ -201,6 +209,15 @@ export class Hub {
     this.#running = running
   }
 
+  useBot(bot: BotHub): void {
+    this.#bot = bot
+  }
+
+  /** The turn of Vecdo Bot has only its own tools: none of other agents, of the browser or of MCP servers. */
+  #botOf(caller: Caller | null): BotHub['tools'] | null {
+    return caller && this.#bot?.is(caller.turn.chatId) ? this.#bot.tools : null
+  }
+
   useSkills(installer: SkillInstaller): void {
     this.#skills = installer
   }
@@ -231,7 +248,7 @@ export class Hub {
    * A key for the agents of one turn. The turn's tools stop working with `close`. `run`: the run of an automation that
    * the turn is, and whether it only reads and reports.
    */
-  open(turn: Turn, run: { id: string; onlyReads: boolean } | null = null): string {
+  open(turn: Turn, run: { id: string | null; onlyReads: boolean } | null = null): string {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const { projectId } = this.#store.getWorkspace(workspaceId)
     const token = randomBytes(24).toString('base64url')
@@ -276,7 +293,7 @@ export class Hub {
   #serverFor(caller: Caller | null): Server {
     const server = new Server({ name: HUB_NAME, version: '0.0.0' }, { capabilities: { tools: {} } })
     server.setRequestHandler('tools/list', async () => ({
-      tools: [...(caller?.runId ? [NOTHING] : []), ...(await this.#tools())],
+      tools: this.#botOf(caller)?.tools ?? [...(caller?.runId ? [NOTHING] : []), ...(await this.#tools())],
     }))
     server.setRequestHandler('tools/call', async ({ params }) =>
       this.#call(caller, params.name, params.arguments ?? {}).catch((error: unknown) =>
@@ -288,7 +305,7 @@ export class Hub {
 
   async #tools(): Promise<Tool[]> {
     this.#namesOf = this.#servers.version
-    const names = new Map<string, { server: string; id: string; trusted: boolean; url: string | null; tool: Tool }>()
+    const names = new Map<string, HubTool>()
     for (const found of await this.#servers.tools()) names.set(toolName(found.server, found.tool.name), found)
     this.#names = names
     const own = [
@@ -297,11 +314,25 @@ export class Hub {
       ...(this.#tasks?.tools ?? []),
       ...(this.#browser?.tools ?? []),
     ]
-    return [...own, ...[...names].map(([name, { tool }]) => ({ ...tool, name }))]
+    const offered = [...names].filter(([, found]) => !this.#besideTaskBrowser(found))
+    return [...own, ...offered.map(([name, { tool }]) => ({ ...tool, name }))]
+  }
+
+  /**
+   * Whether a tool belongs to a server with a browser of its own, like chrome-devtools, while the app of Vecdo is open.
+   * Then it is not offered, as the owner decided on 2026-12-11 (4a): the browser of the task is the browser for checks,
+   * which the user sees in the panel, and no agent asks to use another one beside it. It is back when the app is closed,
+   * which is when the browser tools tell agents to use it.
+   */
+  #besideTaskBrowser(found: HubTool): boolean {
+    return found.ownBrowser && this.#browser?.appOpen === true
   }
 
   async #call(caller: Caller | null, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
     if (!caller) return failure('This turn has ended')
+    // First of all, so that a name that the bot was never shown reaches nothing either.
+    const bot = this.#botOf(caller)
+    if (bot) return bot.call(caller, name, args)
     if (name === 'search_history') return this.#searchHistory(caller, String(args.query ?? ''))
     if (name === 'sign_in') return this.#signIn(caller, String(args.server ?? '').trim())
     if (name === 'add_skill' && this.#skills) {
@@ -322,6 +353,8 @@ export class Hub {
     if (!this.#names.has(name) || this.#namesOf !== this.#servers.version) await this.#tools()
     const found = this.#names.get(name)
     if (!found) return failure(`There is no tool ${name}`)
+    // A CLI that listed the tools while the app was closed still has this one: it hears where to go instead.
+    if (this.#besideTaskBrowser(found)) return failure(taskBrowserInstead(found.server))
     // A tool that says it may change something is refused at once. One that says it only reads is still asked about
     // while its server is not trusted, since a server could say that of any tool.
     if (caller.onlyReads && !onlyReading(found.tool, found.url)) {
@@ -434,6 +467,9 @@ export class Hub {
         turn,
         `Add the skill ${name} for every project`,
         `${description}\n\nFrom ${path}, into ~/.agents/skills, where every agent of every account reads it.`,
+        null,
+        // What an agent of Vecdo Bot's tasks adds for every project is asked, also where the project has Full access.
+        { alsoFull: this.#store.ledByBot(turn.chatId) },
       )
       if (!permission.allowed) return failure(permission.message)
       // After the answer, which may take long: the copy is still the folder that was made, with no link in it.

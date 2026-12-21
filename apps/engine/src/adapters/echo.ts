@@ -3,11 +3,11 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { AccountInfo, type AgentEvent } from '@vecdo/protocol'
+import { AccountInfo, type AgentEvent, FailureReason } from '@vecdo/protocol'
 import type { AgentAdapter, TurnInput } from '../adapter.ts'
 
 /** What an echo account can pretend to have, for work on the screens that show plans and limits. */
-const Pretend = AccountInfo.pick({ plan: true, limits: true }).partial()
+const Pretend = AccountInfo.pick({ plan: true, limits: true, limitsAt: true }).partial()
 
 /** The plan and limits in `pretend.json` of the folder of an echo account, when there is one. */
 function pretended(home: string | null) {
@@ -24,9 +24,16 @@ function pretended(home: string | null) {
  * the user, "run git push" behaves like an agent that wants to run that command, "tool search_history {...}" uses a tool
  * of the hub, "tools" names them all and "hub" says its address and key. "work 5" pretends to run 5 commands in its
  * folder, of which the second fails. A message while it works is taken in at its next step and repeated at the end.
+ * "fail network 3" ends with that kind of error three times and answers then, for the tries of Vecdo after an error;
+ * "fail network 3 step" finishes a step before each error, like an agent that got somewhere.
  * Its plan and limits are the ones in `pretend.json` of the folder of the account, when there is one, and else none.
  */
 export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
+  /** The errors that "fail" still pretends, by the folder of the task: the tries after them get other words. */
+  const failing = new Map<
+    string,
+    { asked: string; reason: FailureReason; left: number; times: number; step: boolean }
+  >()
   return {
     check: async (account) => ({
       ...{ signedIn: true, email: null, plan: null, limits: [] },
@@ -49,11 +56,44 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
           const heard: string[] = []
           // Vecdo's notes in front of the words, like the one of a run of an automation, are not what it is asked.
           const asked = message.replace(/^(\([\s\S]*?\)\n\n)+/, '')
-          const [, verb, rest = ''] = /^(ask|run|tool|tools|hub|work|job|notice)\b ?(.*)$/s.exec(asked) ?? []
+          const [, verb, rest = ''] = /^(ask|run|tool|tools|hub|work|job|notice|fail)\b ?(.*)$/s.exec(asked) ?? []
           let text = message
+          if (verb === 'fail' && failing.get(cwd)?.asked !== asked) {
+            const [kind, times = '1', step] = rest.split(' ')
+            const reason = FailureReason.safeParse(kind)
+            const left = Math.min(Number(times) || 1, 50)
+            if (reason.success)
+              failing.set(cwd, { asked, reason: reason.data, left, times: left, step: step === 'step' })
+          }
+          const fails = failing.get(cwd)
+          if (fails && fails.left > 0) {
+            fails.left--
+            if (fails.step) {
+              const id = `step-${fails.left}`
+              yield {
+                type: 'tool.started' as const,
+                id,
+                kind: 'command' as const,
+                title: `pnpm run step-${fails.left}`,
+              }
+              await sleep(delayMs * 4, undefined, { signal: abort.signal })
+              yield { type: 'tool.finished' as const, id, ok: true }
+            }
+            await sleep(delayMs, undefined, { signal: abort.signal })
+            ended = true
+            const message = `Pretended error ${fails.times - fails.left} of ${fails.times}`
+            yield { type: 'turn.failed' as const, reason: fails.reason, message }
+            return
+          }
+          if (fails) {
+            failing.delete(cwd)
+            text = `It works again after ${fails.times} ${fails.times === 1 ? 'error' : 'errors'}.`
+          }
           if (verb === 'work') {
             const steps = Math.min(Number(rest) || 3, 50)
             for (let step = 1; step <= steps; step++) {
+              // Stopped between two steps, like a CLI that ends then: the next one does not start.
+              abort.signal.throwIfAborted()
               const id = `work-${step}`
               const title = step % 4 === 0 ? 'package.json' : `cd ${cwd}; pnpm run step-${step} 2>&1 | tail -3`
               yield {
@@ -91,11 +131,14 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
             text = `You said: ${await ask({ title, detail: null, options: choices, multiple: false })}`
           } else if (verb === 'run') {
             // "run <command> — <what it does>", like the words of a real agent about its command. Like a CLI, it says
-            // that the command starts, asks, and says how it ended.
-            const [command = '', about = null] = rest.split(' — ')
+            // that the command starts, asks, and says how it ended. With "— in: <folder>" at the end it also says where
+            // the command runs, like the CLIs that do.
+            const [command = '', ...notes] = rest.split(' — ')
+            const folder = notes.find((note) => note.startsWith('in: '))?.slice(4)
+            const about = notes.find((note) => !note.startsWith('in: ')) ?? null
             const id = randomUUID()
             yield { type: 'tool.started' as const, id, kind: 'command' as const, title: command }
-            const permission = await permit(command, undefined, about, 'sh', id)
+            const permission = await permit(command, folder, about, 'sh', id)
             yield { type: 'tool.finished' as const, id, ok: permission.allowed }
             text = permission.allowed ? `I would run it now: ${command}` : permission.message
           } else if (verb === 'tool' || verb === 'tools') {

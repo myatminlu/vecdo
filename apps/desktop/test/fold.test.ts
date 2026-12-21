@@ -30,7 +30,7 @@ const decision = (fields: Partial<Decision>): Decision => ({
   ...{ id: crypto.randomUUID(), chatId: crypto.randomUUID(), turnId: crypto.randomUUID(), accountId: 'a' },
   ...{ category: 'question', title: 'How do we send marketing notifications?', detail: null, about: null },
   ...{ options: [], multiple: false, status: 'waiting', answer: null, createdAt: 0, answeredAt: null },
-  ...{ byVecdo: false, byDecider: false, deciding: false, trash: null, also: [] },
+  ...{ byVecdo: false, byDecider: false, deciding: false, trash: null, also: [], consequence: null },
   ...fields,
 })
 
@@ -176,7 +176,7 @@ test('an open card has the arrow that folds it, and what it asks shows', () => {
   expect(html).toContain('aria-expanded="true"')
   expect(html).not.toContain('hidden=""')
   expect(html).not.toContain('>Show<')
-  expect(html).toContain('Pick one or more.')
+  expect(html).toContain('Pick one or more, then Send.')
 })
 
 test('a folded card is one line with the question, and keeps its answers and its field hidden in the page', () => {

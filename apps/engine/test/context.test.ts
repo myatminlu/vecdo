@@ -8,7 +8,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { askedAbout, instructions, STYLE_EVERYWHERE } from '../src/instructions.ts'
+import { askedAbout, GIT_SHELL_IN_WINDOWS_GUARD, instructions, STYLE_EVERYWHERE } from '../src/instructions.ts'
 import { TOOLS } from '../src/task-tools.ts'
 import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
 
@@ -188,13 +188,19 @@ test('a password in a message reaches its agent, but the notes have it hidden, a
     'conversation.md': readFileSync(join(workspace.path, '.context/task/conversation.md'), 'utf8'),
   }
   for (const [name, text] of Object.entries(written)) expect(text, name).not.toContain('Pa55word!')
-  expect(written['brief.md']).toContain('tester@example.com, [hidden password] and check the cart')
-  // The agent's own words were kept as a secret of the task and hidden before they were stored.
+  // The agent's own words were kept as a secret of the task and hidden before they were stored, and what the user wrote
+  // before that has its name in the notes too.
+  expect(written['brief.md']).toContain('tester@example.com, 🔑 password (hidden) and check the cart')
   expect(written['conversation.md']).toContain('I logged in with password: 🔑 password (hidden) and the cart works.')
   const agentWrote = events.flatMap((event) => (event.type === 'text.delta' ? [event.text] : [])).join('')
   expect(agentWrote).toBe('I logged in with password: 🔑 password (hidden) and the cart works.')
   expect(events).toContainEqual(expect.objectContaining({ type: 'secret.saved', name: 'password', by: 'agent' }))
   expect(noticesIn((await say('Now the checkout')).events)).toEqual([])
+  // One that its agent never wrote again is no secret of the task, and hidden by its shape.
+  await say('Log in as other@example.com, Qa66word! and check it again', () => says('It works.'))
+  const later = (await notes({ workspaceId: workspace.id }))['brief.md'] ?? ''
+  expect(later).toContain('other@example.com, [hidden password] and check it again')
+  expect(later).not.toContain('Qa66word!')
 })
 
 test('a question about lines of a file names them for the agent, in the chat and in the notes', async () => {
@@ -336,26 +342,67 @@ test('what agents learn is there for later tasks, also when they work at the sam
   expect(noticesIn(events)).toEqual([
     'Remembered 2 things for this project:\n- Tests need Docker. Start it first.\n- The port is 3001.',
   ])
-  expect(noticesIn((await two.say('b', learns('- The port is 3001.\n* Use pnpm.'))).events)).toEqual([
-    'Remembered one thing for this project:\n- Use pnpm.',
-  ])
+  expect(
+    noticesIn((await two.say('b', learns('- The port is 3001.\n* Use pnpm.\n- [pin] Keep DB port 5432.'))).events),
+  ).toEqual(['Remembered 2 things for this project:\n- Use pnpm.\n- Keep DB port 5432.'])
   expect(noticesIn((await two.say('c')).events)).toEqual([])
   const memory = (await notes({ projectId: project.id }))['memory.md'] ?? ''
-  expect(memory.match(/^- .*/gm)).toEqual([
-    expect.stringMatching(/^- Tests need Docker\. Start it first\. \(one, \d{4}-\d\d-\d\d\)$/),
-    expect.stringMatching(/^- The port is 3001\. \(one, /),
-    expect.stringMatching(/^- Use pnpm\. \(two, /),
-  ])
+  expect(memory).toContain('## Pinned\n- Keep DB port 5432. (two, ')
+  expect(memory).toMatch(
+    /## Key Facts\n- Tests need Docker\. Start it first\. \(one, \d{4}-\d\d-\d\d\)\n- The port is 3001\. \(one, /,
+  )
+  expect(memory).toMatch(/- Use pnpm\. \(two, \d{4}-\d\d-\d\d\)/)
+  const days = await client.request('context.memoryDays', { projectId: project.id })
+  expect(days).toHaveLength(1)
+  const today = days[0]?.day ?? ''
+  expect(memory).toContain(`## Daily Notes\n- \`memory/${today}.md\` (4 entries)`)
+  const daily = await client.request('context.readMemoryDay', { projectId: project.id, day: today })
+  expect(daily.text).toContain('- [pin] Keep DB port 5432.')
 
-  // The user can correct it, and it does not grow without end.
+  // Filling memory.md with active Key Facts rolls oldest facts out to their daily logs without warning.
+  const bulk = Array.from({ length: 65 }, (_, i) => `- Bulk durable fact #${i} ${'a'.repeat(500)}`)
+  const rolled = await two.say('roll', learns(bulk.join('\n')))
+  expect(noticesIn(rolled.events).some((n) => n.includes('full'))).toBe(false)
+  const rolledMemory = (await notes({ projectId: project.id }))['memory.md'] ?? ''
+  expect(Buffer.byteLength(rolledMemory, 'utf8')).toBeLessThanOrEqual(30_000)
+  expect(rolledMemory).toContain('Keep DB port 5432.')
+  expect((await client.request('context.readMemoryDay', { projectId: project.id, day: today })).text).toContain(
+    'Tests need Docker. Start it first.',
+  )
+
+  // Editing and rejecting invalid paths on daily logs via context.write.
+  await client.request('context.write', {
+    projectId: project.id,
+    name: 'memory/2026-01-02.md',
+    text: '# Memory — 2026-01-02\n- Edited entry\n',
+  })
+  expect((await client.request('context.readMemoryDay', { projectId: project.id, day: '2026-01-02' })).text).toContain(
+    '- Edited entry',
+  )
+  await expect(
+    client.request('context.write', { projectId: project.id, name: 'memory/../rules.md', text: 'bad' }),
+  ).rejects.toMatchObject({ code: 'invalid' })
+  await client.request('context.write', { projectId: project.id, name: 'memory/2026-01-02.md', text: '' })
+  expect(
+    (await client.request('context.memoryDays', { projectId: project.id })).some((d) => d.day === '2026-01-02'),
+  ).toBe(false)
+
+  // Oversized pinned/custom prose leaves memory.md untouched, still saves facts to daily logs, and warns once.
   await client.request('context.write', { projectId: project.id, name: 'memory.md', text: 'x'.repeat(29_990) })
   const full = await two.say('d', learns('- One more thing that does not fit.'))
-  expect(noticesIn(full.events)).toEqual([expect.stringContaining('is full')])
-  // It asks the user to act, once: while the memory stays full, the turns after it do not say it again.
-  expect(full.events.find((event) => event.type === 'notice')).toMatchObject({ needsYou: true })
+  expect(noticesIn(full.events)).toEqual([
+    expect.stringContaining('Remembered one thing for this project'),
+    expect.stringContaining('are full'),
+  ])
+  expect(full.events.find((event) => event.type === 'notice' && event.needsYou)).toMatchObject({ needsYou: true })
+  expect((await notes({ projectId: project.id }))['memory.md']).toBe('x'.repeat(29_990))
+  expect((await client.request('context.readMemoryDay', { projectId: project.id, day: today })).text).toContain(
+    'One more thing that does not fit.',
+  )
   expect(noticesIn((await two.say('d2')).events)).toEqual([])
   await client.request('context.write', { projectId: project.id, name: 'memory.md', text: '' })
-  expect(noticesIn((await two.say('e')).events)).toEqual([expect.stringContaining('does not fit')])
+  const afterClear = await two.say('e', learns('- Fits back in summary.'))
+  expect(noticesIn(afterClear.events)).toEqual(['Remembered one thing for this project:\n- Fits back in summary.'])
 })
 
 // The engine reads what an agent learned outside the data guard and puts it where every agent of the project reads.
@@ -538,6 +585,17 @@ test('agents hear what Update from main is, and that a question about main is ab
   expect(instructions(null, none, [], '/Users/me/notes')).not.toContain('# Your branch and main')
 })
 
+// A hook of git that needs its shell fails in the guard of Windows in words that do not name the guard, so the agent is
+// told the way out. Only in the guard, and only on Windows.
+test('in the guard of Windows an agent is told what to do when git cannot start its shell', () => {
+  const none = { all: '', project: '', style: '' }
+  expect(GIT_SHELL_IN_WINDOWS_GUARD).toContain('run that git command with run_outside_guard')
+  expect(GIT_SHELL_IN_WINDOWS_GUARD).toContain('Git for Windows 2.98 or later')
+  const onWindows = process.platform === 'win32'
+  expect(instructions(null, none).includes(GIT_SHELL_IN_WINDOWS_GUARD)).toBe(onWindows)
+  expect(instructions(null, none, [], null, [], 'full')).not.toContain(GIT_SHELL_IN_WINDOWS_GUARD)
+})
+
 test('in a repository without a server and without main or master, the agent is not told of a server', async () => {
   // Its only branch is `trunk`: Vecdo finds no main branch, and the Changes show no line about one.
   const repository = temporaryRepository()
@@ -573,6 +631,12 @@ test('every agent understands by itself when the user wants to see it first, and
   expect(input.instructions).toContain('open it in the browser of this task with the browser tools of vecdo')
   expect(input.instructions).toContain('browser_screenshot and show_user')
   expect(input.instructions).toContain('--no-sandbox')
+  // An app with a window that an agent starts comes in front and takes the keyboard from what the user types, as the
+  // log of macOS showed on 2026-12-19 for an emulator of Android: such apps start without a window.
+  expect(input.instructions).toContain('takes the keyboard away from what the user types')
+  expect(input.instructions).toContain(
+    'Start it without a window or in the background, like the emulator with -no-window',
+  )
   expect(input.instructions).toContain('do not type them: ask the user to do it themselves')
   // It is the browser for every check, also where a skill or a habit says another, as the owner decided on 2026-12-10:
   // the screenshots go into the chat, and a password never does.
@@ -587,11 +651,22 @@ test('every agent understands by itself when the user wants to see it first, and
   expect(input.instructions).toContain(
     'Only when those tools say that the app of Vecdo is not open, or when one of them still fails',
   )
+  // The hub gives the tools of chrome-devtools only while the app is closed, as the owner decided on 2026-12-11 (4a):
+  // what only they can do has another way, and no sentence sends an agent to them as if they were always there.
+  expect(input.instructions).toContain(
+    'The tools of chrome-devtools are there only while the app of Vecdo is not open, so that the user is never asked about a second browser beside this one: for what the browser tools cannot do, like a performance trace or a Lighthouse audit, use them when you have them, else run a command, like npx lighthouse with a headless Chrome, or say in your answer that it is left.',
+  )
+  expect(input.instructions.replaceAll('the tools of chrome-devtools when you have them', '')).not.toMatch(
+    /(use|with|or) the tools of chrome-devtools/,
+  )
   expect(input.instructions).toContain('never as a gallery or a page that they have to open in another browser')
   // What it made opens in Vecdo, not with open in another app, also in a chat that did so before.
   expect(input.instructions).toContain('# Show it in Vecdo')
   expect(input.instructions).toContain(
     'Do not run open, xdg-open, start, explorer, Invoke-Item or Start-Process to show the user something',
+  )
+  expect(input.instructions).toContain(
+    'Vecdo does not run such a command and shows what it names itself, the file in the chat or the page in the browser of this task; one that names the other app, like open -a Preview on macOS, stays as it is.',
   )
   expect(input.instructions).toContain('a server of yours that does not run are no such failure')
   // The size of the page as it is: a laptop's while the user does not look, the panel's while they do.
@@ -644,7 +719,7 @@ test('an agent that hangs is started again and goes on', async () => {
     yield { type: 'turn.failed', reason: 'other', message: 'Interrupted' }
   })
   expect(events.at(-1)).toEqual({ type: 'turn.finished' })
-  expect(noticesIn(events)).toEqual([expect.stringContaining('started again')])
+  expect(events.filter(({ type }) => type === 'retry')).toMatchObject([{ attempt: 1, of: 10, reason: 'other' }])
   expect(inputs.map(({ text }) => text)).toEqual(['a', expect.stringMatching(/^You were cut off.*- README\.md/s)])
 
   starts = 10
@@ -653,8 +728,9 @@ test('an agent that hangs is started again and goes on', async () => {
     yield { type: 'text.delta', text: 'Hm' }
     await stopped
   })
-  expect(starts).toBe(13)
-  expect(hopeless.at(-1)).toMatchObject({ type: 'turn.failed', message: expect.stringContaining('several times') })
+  // Once, and ten more times.
+  expect(starts).toBe(21)
+  expect(hopeless.at(-1)).toMatchObject({ type: 'turn.failed', message: expect.stringContaining('stopped trying') })
 })
 
 test('a running command and an open question are no reason to start again', async () => {

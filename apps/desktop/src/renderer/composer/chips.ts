@@ -207,6 +207,12 @@ export const forChat = (parts: Part[], chatId: string | null): Part[] =>
     parts.map((part) => (typeof part !== 'string' && part.k === 'secret' && part.chatId !== chatId ? part.name : part)),
   )
 
+/** The names of the secrets in the text of a composer that are not of this chat, whose agent could not read them. */
+export const secretsOfOthers = (text: string, chatId: string): string[] =>
+  partsOf(text).flatMap((part) =>
+    typeof part !== 'string' && part.k === 'secret' && part.chatId !== chatId ? [part.name] : [],
+  )
+
 /** The words of a message for its agent, each chip as `wordOf` says. */
 export const wordsOf = (text: string): string =>
   partsOf(text)
@@ -224,15 +230,25 @@ export interface Outgoing {
 /**
  * What a message sends of its words and chips, as the owner chose on 2026-12-10: each chip as `wordOf` says, in its
  * place, with where it is, for the chat to draw it there. A file whose bytes Vecdo no longer has is only its name.
- * Words of chips alone say what comes with them, like before, and the chat shows the files above them then.
+ * Words of chips alone say what comes with them, like before, and the chat shows the files above them then. A secret
+ * among them has no other place than its words, so those stay.
  */
 export function outgoing(text: string): Outgoing {
-  const parts = partsOf(text)
+  const { words, chips, files, folders } = keptWords(text)
+  if (!ownWordsOf(text).trim() && !chips.some(({ secret }) => secret)) {
+    const only = files.length > 0 ? FILES_ONLY : folders.length > 0 ? FOLDERS_ONLY : ''
+    return { words: only, chips: [], files, folders }
+  }
+  return { words, chips, files, folders }
+}
+
+/** The words of a text with its chips in their places, also when it has nothing but chips, like for an idea. */
+export function keptWords(text: string): Outgoing {
   const files: KeptFile[] = []
   const folders: string[] = []
   const chips: TextChip[] = []
   let words = ''
-  for (const part of parts) {
+  for (const part of partsOf(text)) {
     if (typeof part === 'string') {
       words += part
       continue
@@ -253,11 +269,6 @@ export function outgoing(text: string): Outgoing {
     if (!kept) continue
     chips.push({ ...at, attachment: kept.id })
     if (!files.some(({ id }) => id === kept.id)) files.push(kept)
-  }
-  const own = parts.filter((part) => typeof part === 'string').join('')
-  if (!own.trim()) {
-    const only = files.length > 0 ? FILES_ONLY : folders.length > 0 ? FOLDERS_ONLY : ''
-    return { words: only, chips: [], files, folders }
   }
   const lead = words.length - words.trimStart().length
   return { words: words.trim(), chips: shifted(chips, -lead), files, folders }
@@ -358,3 +369,23 @@ export function keepFolder(folder: SharedFolder): void {
 }
 
 export const keptFolder = (path: string): SharedFolder | null => folders.get(path) ?? null
+
+/**
+ * A file that the engine keeps, like one of a sent message or of an idea, as a file of a composer with the id `as`.
+ * `null` when the engine no longer has it.
+ */
+export async function fileOfEngine(
+  read: (id: string) => Promise<{ name: string; mediaType: string; data: string }>,
+  id: string,
+  as = id,
+): Promise<KeptFile | null> {
+  try {
+    const { name, mediaType, data } = await read(id)
+    const size = Math.floor((data.length * 3) / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
+    const preview = /^image\/(png|jpeg|gif|webp)$/.test(mediaType) ? `data:${mediaType};base64,${data}` : null
+    const draft = { id: as, name, mediaType, data, size, preview }
+    return { ...draft, from: null, thumb: thumbOf(draft) }
+  } catch {
+    return null
+  }
+}

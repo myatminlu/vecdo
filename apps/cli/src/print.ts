@@ -6,6 +6,7 @@ import {
   type Agent,
   type Automation,
   ago,
+  BACKUP_DAYS,
   type BranchList,
   type BranchSyncResult,
   type ChatEvent,
@@ -19,11 +20,13 @@ import {
   findStatus,
   forUser,
   goesOnAt,
+  isPaused,
   LEFT_TITLE,
   type LeftToYou,
   type LimitWindow,
   LOW_LEFT,
   type LocalCi,
+  leftNow,
   loginChanged,
   type McpLogin,
   type McpServer,
@@ -32,8 +35,12 @@ import {
   type Project,
   type ProjectBranch,
   type ProjectChecks,
+  pausedDetail,
+  pausesAt,
   percentLeft,
   problemsIn,
+  retriesOf,
+  retryLine,
   runsOutAt,
   type Settings,
   type Skill,
@@ -41,8 +48,11 @@ import {
   shownSoFar,
   type TurnEvent,
   triggerWords,
+  WAKES_AN_HOUR,
   type Workspace,
   waitingFor,
+  wokeLine,
+  wokeTasks,
 } from '@vecdo/protocol'
 import { readAnswer } from './answer.ts'
 import { Reading } from './reading.ts'
@@ -78,8 +88,8 @@ function resets(at: number | null): string {
   return at === null ? '' : `resets ${when(at)}`
 }
 
-/** Like "09:00", "Fri 05:00" or "3 Jan". */
-function when(at: number): string {
+/** Like "09:00", "Fri 05:00" or "3 Jan", with `exact` also "3 Jan 05:00". */
+export function when(at: number, exact = false): string {
   const minute = Math.round(at / 60_000) * 60_000 // the CLIs report 08:59:59.9 for 09:00
   const days = (minute - Date.now()) / 86_400_000
   const time: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hour12: false }
@@ -88,8 +98,8 @@ function when(at: number): string {
       ? time
       : days < 7
         ? { weekday: 'short' as const, ...time }
-        : { day: 'numeric' as const, month: 'short' as const }
-  return new Intl.DateTimeFormat('en-GB', options).format(minute)
+        : { day: 'numeric' as const, month: 'short' as const, ...(exact ? time : {}) }
+  return new Intl.DateTimeFormat('en-GB', options).format(minute).replace(',', '')
 }
 
 /** Like "99% left this week", "resets Fri 05:00", and "runs out 15:30" when that is before it resets. */
@@ -117,6 +127,29 @@ export function describeBudget({ budget, spent }: Account) {
 /** "API key …7Qx2", short enough for the pickers. "API key" for one of an older version, which did not keep its end. */
 export const describeKey = ({ keyHint }: Account) => (keyHint ? `API key …${keyHint}` : 'API key')
 
+/** A thought of an agent on one line, without the marks of Markdown. */
+export const thoughtLine = (text: string) =>
+  short(
+    text
+      .replace(/\*\*|`/g, '')
+      .replace(/\s+/g, ' ')
+      .trim(),
+    150,
+  )
+
+/** Like "paused", "paused until 4 Jan 05:00" or "pauses Fri 08:45", next to what is left. `''` without a pause. */
+export function pauseWords(account: Account): string {
+  const from = pausesAt(account)
+  if (from !== null) return `pauses ${when(from, true)}`
+  if (!isPaused(account)) return ''
+  return account.pause?.until ? `paused until ${when(account.pause.until, true)}` : 'paused'
+}
+
+function describePause(account: Account): string {
+  const words = pauseWords(account)
+  return words && (isPaused(account) ? warn(`, ${words}`) : dim(`, ${words}`))
+}
+
 export function printAccounts(accounts: Account[], notes: Map<string, string>): void {
   const width = Math.max(...accounts.map((a) => a.label.length))
   const familyWidth = Math.max(...accounts.map((a) => a.family.length))
@@ -124,11 +157,11 @@ export function printAccounts(accounts: Account[], notes: Map<string, string>): 
     const { id, family, label, info } = account
     const name = `${family.padEnd(familyWidth)}  ${bold(label.padEnd(width))}`
     const note = notes.get(id)
-    if (note) console.log(`${name}  ${warn(note)}`)
+    if (note) console.log(`${name}  ${warn(note)}${describePause(account)}`)
     else if (account.kind === 'key') {
       const { text, isLow } = describeBudget(account)
-      console.log(`${name}  ${dim(describeKey(account))} ${isLow ? warn(text) : text}`)
-    } else if (!info?.signedIn) console.log(`${name}  ${warn('not signed in')}`)
+      console.log(`${name}  ${dim(describeKey(account))} ${isLow ? warn(text) : text}${describePause(account)}`)
+    } else if (!info?.signedIn) console.log(`${name}  ${warn('not signed in')}${describePause(account)}`)
     else if (loginChanged(account)) {
       // Like after a sign-in in the terminal: Vecdo does not use it until the user chooses in the app.
       console.log(`${name}  ${warn(`is ${account.email}, but signed in as ${loginChanged(account)} now`)}`)
@@ -137,7 +170,11 @@ export function printAccounts(accounts: Account[], notes: Map<string, string>): 
         const { left, text, resets, runsOut } = describeLimit(window)
         return `${left <= LOW_LEFT ? warn(text) : text} ${dim([runsOut, resets].filter(Boolean).join(', '))}`
       })
-      console.log(`${name}  ${dim((info.plan ?? '').padEnd(6))} ${limits.join(dim(', ')) || 'no limits reported'}`)
+      const { sure, at } = leftNow(account, info.models.find((model) => model.isDefault)?.id ?? null)
+      const old = sure ? '' : warn(at === null ? 'could not be read' : `not sure, as of ${ago(at)} ago:`)
+      const none = at === null && !sure ? '' : 'no limits reported'
+      const said = [old, limits.join(dim(', ')) || none].filter(Boolean).join(' ')
+      console.log(`${name}  ${dim((info.plan ?? '').padEnd(6))} ${said}${describePause(account)}`)
     }
   }
 }
@@ -188,7 +225,7 @@ export function describeServers(servers: McpServer[], accounts: Account[] = []):
       '  vecdo mcp add <name> --url <address> [--header "Name: value"]',
     ]
   }
-  return servers.flatMap(({ name, command, url, folders, status, error, tools, logins }) => {
+  return servers.flatMap(({ name, command, url, folders, status, error, tools, logins, ownBrowser }) => {
     const asking = tools.filter((tool) => tool.asks).length
     const askers = asking === tools.length && asking > 1 ? 'all' : `${asking}`
     const state =
@@ -204,7 +241,9 @@ export function describeServers(servers: McpServer[], accounts: Account[] = []):
       const account = accounts.find(({ id }) => id === accountId)
       return account ? [`  ${account.label} (${FAMILY_NAMES[account.family]})  ${SIGN_INS[state]}`] : []
     })
-    return [`${name}  ${state}`, `  ${short(command?.join(' ') ?? url ?? '', 100)}`, ...where, ...each]
+    // As the owner decided on 2026-12-11: with the app open, the browser of the task is the browser for checks.
+    const when = ownBrowser ? ['  agents get its tools only while the app of Vecdo is not open'] : []
+    return [`${name}  ${state}`, `  ${short(command?.join(' ') ?? url ?? '', 100)}`, ...where, ...when, ...each]
   })
 }
 
@@ -356,6 +395,13 @@ export function describeTakenOut({ written, removed }: { written: string[]; remo
   return lines.filter(Boolean).join('\n')
 }
 
+/** What Vecdo kept before a command took it away, in one line. The app puts it back: Settings › Storage. */
+export function keptWords(event: { what: string; detail: string; asked: boolean; expiresAt: number }): string {
+  const until = new Date(event.expiresAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  const before = event.asked ? 'Kept before it went' : 'Not asked, because Vecdo kept it first'
+  return `${before}: ${event.what}${event.detail ? ` · ${event.detail}` : ''} · until ${until}. Undo is in the app, in Settings › Storage.`
+}
+
 /** When agents ask the user first, and how long a question waits. For the terminal and the screen. */
 export function describeAsking({ askBefore, answerAfter }: Pick<Settings, 'askBefore' | 'answerAfter'>): string {
   const line = (on: boolean, what: string, key: string) =>
@@ -364,8 +410,11 @@ export function describeAsking({ askBefore, answerAfter }: Pick<Settings, 'askBe
       : `They do not ask before ${what}. ${dim(`Turn it on: vecdo ask ${key} on`)}`
   const minutes = answerAfter === 1 ? '1 minute' : `${answerAfter} minutes`
   return [
-    'Agents always ask before they delete files, data or git history, spend money, read a password from the keychain,',
-    'or use a tool that may change something.',
+    'Agents always ask before they delete files or data, or git history that Vecdo could not keep first, spend money,',
+    'read a password from the keychain, or use a tool that may change something.',
+    askBefore.backedUp
+      ? `They ask before deleting or rewriting git history, also what Vecdo kept first. ${dim('Turn it off: vecdo ask kept off')}`
+      : `They do not ask before deleting or rewriting git history that Vecdo kept and proved first: Undo puts it back for ${BACKUP_DAYS} days. ${dim('Turn it on: vecdo ask kept on')}`,
     line(askBefore.push, 'pushing to other branches, merging or deploying', 'push'),
     line(askBefore.publish, 'publishing', 'publish'),
     line(askBefore.branch, 'pushing their own branch or opening its pull request', 'branch'),
@@ -414,7 +463,7 @@ ${change}`
 
 /** What goes on while the user is away, one line each. */
 export function describeNonstop(
-  { goOnAtReset, goOnAfterRestart, keepAwake }: Settings,
+  { goOnAtReset, goOnAfterRestart, keepAwake, wakeLeads }: Settings,
   service: { supported: boolean; on: boolean },
 ): string[] {
   return [
@@ -424,6 +473,9 @@ export function describeNonstop(
     goOnAfterRestart
       ? 'A task that a shutdown cut off goes on when Vecdo runs again.'
       : 'A task that a shutdown cut off waits for you: vecdo continue',
+    (wakeLeads ?? true)
+      ? `A chat is woken when a task it split off finishes, asks or fails, with the same login, at most ${WAKES_AN_HOUR} times an hour.`
+      : 'A chat is not told about the tasks it split off.',
     keepAwake
       ? 'The computer stays awake while agents work or wait for a limit, unless its lid is closed.'
       : 'The computer may go to sleep while agents work.',
@@ -434,7 +486,7 @@ export function describeNonstop(
             : 'Vecdo starts when you open it or use vecdo. To start it with the computer: vecdo nonstop login on',
         ]
       : []),
-    dim('Change it: vecdo nonstop reset, restart, awake or login, with on or off'),
+    dim('Change it: vecdo nonstop reset, restart, tell, awake or login, with on or off'),
   ]
 }
 
@@ -576,7 +628,7 @@ export class Transcript {
     this.#task = task
   }
 
-  show({ event }: ChatEvent): void {
+  show({ event, at }: ChatEvent): void {
     if (event.type !== 'text.delta') this.#endSaid()
     switch (event.type) {
       case 'cost':
@@ -585,6 +637,15 @@ export class Transcript {
       case 'turn.started':
         this.#cost = 0
         this.#skills.clear()
+        if (event.movedFrom)
+          this.#line(warn(`${this.#name(event.movedFrom)} is paused. ${this.#name(event.accountId)} goes on.\n`))
+        // Vecdo woke the chat about its tasks: its own quiet lines, never a message of the user.
+        if (event.woke) {
+          this.#line(
+            `\n${dim(`${wokeLine(event.woke)}\n${wokeTasks(event.woke)}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
+          )
+          break
+        }
         this.#line(
           `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
         )
@@ -592,6 +653,9 @@ export class Transcript {
       case 'text.delta':
         this.#said += event.text
         this.#showSaid(false)
+        break
+      case 'thinking':
+        this.#line(dim(`  ${thoughtLine(event.text)}`))
         break
       case 'tool.started': {
         const title = `${VERBS[event.kind]} ${event.title.split('\n')[0]}`.slice(0, 150)
@@ -614,7 +678,8 @@ export class Transcript {
         )
         break
       case 'account.switched':
-        this.#line(warn(`${this.#name(event.from)} reached its limit. ${this.#name(event.to)} goes on.\n`))
+        if (event.by === 'user') this.#line(dim(`You switched to ${this.#name(event.to)}, ${event.model}.\n`))
+        else this.#line(warn(`${this.#name(event.from)} reached its limit. ${this.#name(event.to)} goes on.\n`))
         break
       case 'decision.asked':
         this.#line(warn('\nWaiting for you'))
@@ -622,6 +687,15 @@ export class Transcript {
         break
       case 'decision.answered':
         this.#line(dim(`Answer: ${event.answer}\n`))
+        break
+      case 'preference':
+        this.#line(dim(`Remembered for all agents: ${event.text}\n`))
+        break
+      case 'backup':
+        this.#line(dim(`${keptWords(event)}\n`))
+        break
+      case 'followup':
+        this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))
         break
       case 'notice':
         this.#line(forUser(event) ? forUserWords(event, warn) : dim(event.text))
@@ -631,6 +705,9 @@ export class Transcript {
         this.#line(`  ${line}\n  ${dim(how)}`)
         break
       }
+      case 'retry':
+        this.#line(warn(retryLine(event, at)))
+        break
       case 'delivered':
         this.#line(`\n${deliveredText(event.title, event.items, bold, dim)}`)
         break
@@ -680,6 +757,7 @@ export class Transcript {
       case 'turn.finished':
       case 'turn.failed':
       case 'turn.stopped':
+      case 'turn.paused':
         this.#line(`\n${describeEnd(event, this.#cost)}`)
     }
   }
@@ -735,16 +813,22 @@ export class Transcript {
 }
 
 function describeEnd(
-  event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' }>,
+  event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' | 'turn.paused' }>,
   cost: number,
 ): string {
   const spent = cost ? dim(` It cost ${dollars(cost)}.`) : ''
+  if (event.type === 'turn.paused') {
+    const who = event.by === 'user' ? 'Paused by you.' : 'Paused, because its account is paused.'
+    return `${warn(`${who} ${pausedDetail(event)}`.trim())}${spent}${dim('\nGo on: vecdo resume')}`
+  }
   if (event.type === 'turn.finished') return styleText('green', 'Done.') + spent
   if (event.type === 'turn.failed') {
     const hint = dim(
       '\nGo on with another account or agent: vecdo continue <task> -a <account>\nOr let Vecdo change between accounts of the same agent by itself: vecdo auto-switch on',
     )
-    return styleText('red', `Failed: ${event.message}`) + spent + (event.reason === 'limit' ? hint : '')
+    // An error that may pass, after which Vecdo tried again as often as it does: the user can go on when it has.
+    const again = retriesOf(event.reason) > 0 ? dim('\nGo on when it works again: vecdo continue <task>') : ''
+    return styleText('red', `Failed: ${event.message}`) + spent + (event.reason === 'limit' ? hint : again)
   }
   return warn(event.by === 'user' ? 'Stopped.' : 'Cut off, because the engine was stopped.') + spent
 }
@@ -760,6 +844,9 @@ export function printDecision({ about, detail, options, multiple }: Decision): v
   }
   if (multiple) console.log(dim('  Several are possible, like 1,3'))
 }
+
+/** How long to wait for another account to go on with a task whose account was paused. */
+const MOVING_MS = 10_000
 
 /** Prints a chat from `afterSeq` on until the turn that is running ends. Returns whether it finished well. */
 export async function follow(
@@ -778,6 +865,7 @@ export async function follow(
   let good = true
   let finish = () => {}
   const finished = new Promise<void>((resolve) => (finish = resolve))
+  let moving: NodeJS.Timeout | undefined
   let caughtUp = false
 
   /** Asks here, until somebody has answered here or anywhere else. */
@@ -795,9 +883,14 @@ export async function follow(
 
   await client.watch(chatId, afterSeq, ({ event, ...rest }) => {
     transcript.show({ event, ...rest })
-    const ends = ['turn.finished', 'turn.failed', 'turn.stopped', 'decision.asked'].includes(event.type)
+    const ends = ['turn.finished', 'turn.failed', 'turn.stopped', 'turn.paused', 'decision.asked'].includes(event.type)
     reading?.shown(chatId, rest.seq, ends && caughtUp)
-    if (event.type === 'turn.started') running = true
+    if (event.type === 'turn.started') {
+      running = true
+      clearTimeout(moving)
+    }
+    // Why a task whose account was paused goes on with no other one.
+    if (event.type === 'notice' && moving && event.stays) finish()
     if (event.type === 'decision.asked') {
       if (caughtUp) askHere(event.decisionId)
       else open.set(event.decisionId, new AbortController())
@@ -806,12 +899,20 @@ export async function follow(
       open.get(event.decisionId)?.abort()
       open.delete(event.decisionId)
     }
-    if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped') {
+    if (
+      event.type === 'turn.finished' ||
+      event.type === 'turn.failed' ||
+      event.type === 'turn.stopped' ||
+      event.type === 'turn.paused'
+    ) {
       for (const abort of open.values()) abort.abort()
       open.clear()
       running = false
       good = event.type === 'turn.finished'
-      if (caughtUp) finish()
+      if (!caughtUp) return
+      // Its account was paused at its time: the task goes on with another one at once, or a notice says why it cannot.
+      if (event.type === 'turn.paused' && event.by === 'account') moving = setTimeout(finish, MOVING_MS)
+      else finish()
     }
   })
   caughtUp = true
@@ -821,6 +922,7 @@ export async function follow(
     const lost = client.closed.then(() => Promise.reject(new Error('The engine was stopped')))
     await Promise.race([finished, lost])
   }
+  clearTimeout(moving)
   reading?.open(null)
   return good
 }

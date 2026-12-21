@@ -30,7 +30,9 @@ import {
   Effort,
   FAMILY_NAMES,
   type FileChange,
+  isPaused,
   LOW_LEFT,
+  leftNow,
   modelKey,
   type Project,
   type Turn,
@@ -50,15 +52,17 @@ import {
   describeSkills,
   describeTakenOut,
   dollars,
+  pauseWords,
 } from '../print.ts'
 import { focusIn, Reading } from '../reading.ts'
 import {
   createTask,
   defaultModel,
-  leftOf,
   listTasks,
   ONLY_KEYS,
+  pauseTasks,
   projectAt,
+  resumeTasks,
   startWith,
   type Task,
   taskName,
@@ -202,6 +206,11 @@ class App {
 
   constructor(client: EngineClient, { terminal, folder, edit, copy }: Options) {
     this.#client = client
+    // What says what agents may do waits for a yes in the app, where an app of the user is known.
+    client.onConfirming(() => {
+      this.#transcript.say('Confirm it in the Vecdo app …')
+      this.#tui.requestRender()
+    })
     this.#reading = new Reading(client)
     this.#folder = folder ?? process.cwd()
     this.#edit = edit ?? editText
@@ -292,6 +301,7 @@ class App {
       this.#waiting.length > 0 && `${amber(`${this.#waiting.length} waiting for you`)}${quiet(' · /decisions')}`,
       open > 0 && `${blue(`${open} running`)}${quiet(' · /tasks')}`,
       count('interrupted') > 0 && `${amber(`${count('interrupted')} cut off`)}${quiet(' · /continue')}`,
+      count('paused') > 0 && `${amber(`${count('paused')} paused`)}${quiet(' · /unpause')}`,
     ].filter(Boolean)
     if (lines.length) this.#transcript.say(lines.join(quiet('   ')), (text) => text)
     // The first time: the work of before Vecdo.
@@ -330,11 +340,21 @@ class App {
       return [` ${isHighlighted ? strongBlue(`❯ ${text}`) : `  ${text}`}`, ...about, ...shown]
     })
     const title = new Text(strongAmber(decision.title), 1, 0).render(width)
+    // What the answer brings about, where the engine says it exactly, like what deleting a worktree loses.
+    const consequence = decision.consequence ? new Text(decision.consequence, 1, 0).render(width).slice(0, 4) : []
     // One answer for the whole line: the question is about the most severe of what it does, and names the others.
     const also = decision.also.length
       ? new Text(quiet(`Also in this command: ${decision.also.map(({ title }) => title).join(' · ')}`), 1, 0).render(
           width,
         )
+      : []
+    // Whether Undo will put back what goes, as the engine found it.
+    const backup = decision.backup
+      ? new Text(
+          quiet(`${decision.backup.kept ? 'Vecdo keeps it first.' : 'No backup.'} ${decision.backup.text}`),
+          1,
+          0,
+        ).render(width)
       : []
     // How long it has waited for the user, above it like in the app: here, and never on the clock of the status line.
     const waited = new Text(quiet(`Waiting for your answer · ${duration(Date.now() - decision.createdAt)}`), 1, 0)
@@ -344,13 +364,19 @@ class App {
       ? new Text(decision.about ? quiet(decision.detail) : decision.detail, 1, 0).render(width).slice(0, 12)
       : []
     const several = decision.multiple ? [quiet('   Several are possible, like 1,3')] : []
-    return ['', ...waited.render(width), ...title, ...also, ...about, ...detail, ...options, ...several]
+    return [
+      ...['', ...waited.render(width), ...title, ...consequence, ...also, ...backup],
+      ...[...about, ...detail, ...options, ...several],
+    ]
   }
 
   #footer(width: number): string[] {
     const account = this.#account
     const who = account
-      ? [this.#nameOf(account.id), this.#modelName(), this.#effortName(), this.#leftOf(account)].filter(Boolean)
+      ? [
+          ...[this.#nameOf(account.id), this.#modelName(), this.#effortName(), this.#leftOf(account)],
+          isPaused(account) && amber('paused'),
+        ].filter(Boolean)
       : [usualAccounts(this.#accounts).length ? 'looking for the account with the most left' : 'no account chosen']
     const others = this.#waiting.filter((d) => d.chatId !== this.#task?.chat.id).length
     const task = this.#task ? taskName(this.#task.workspace) : 'new task'
@@ -368,7 +394,9 @@ class App {
       return isLow ? amber(text) : text
     }
     if (!account.info?.limits.length) return ''
-    const left = Math.round(leftOf(account, this.#model))
+    const known = leftNow(account, this.#model)
+    if (!known.sure || known.left === null) return 'not sure what is left'
+    const left = Math.round(known.left)
     return left <= LOW_LEFT ? amber(`${left}% left`) : `${left}% left`
   }
 
@@ -469,7 +497,15 @@ class App {
     const answer = parseAnswer(decision, typed)
     // Gone at once, so that a second enter does not answer it again.
     this.#waiting = this.#waiting.filter(({ id }) => id !== decision.id)
-    this.#client.request('decision.answer', { id: decision.id, answer }).catch((error) => this.#complain(error))
+    this.#client
+      .request('decision.answer', { id: decision.id, answer })
+      .then((answered) => {
+        // A terminal answers once: what lasts longer is given in the app, which this says in dim words.
+        if (!answered.fromTerminal || answered.answer === answer) return
+        this.#transcript.say('Counted once. For the task, always or Full access, answer in the Vecdo app.')
+        this.#tui.requestRender()
+      })
+      .catch((error) => this.#complain(error))
   }
 
   async #send(text: string, about: About | null = null): Promise<void> {
@@ -567,7 +603,7 @@ class App {
     if (chatId !== this.#task?.chat.id) return
     this.#add(record)
     // At the end of a turn and at a question at once, else after a moment, so not after every word.
-    const now = ['turn.finished', 'turn.failed', 'turn.stopped', 'decision.asked'].includes(event.type)
+    const now = ['turn.finished', 'turn.failed', 'turn.stopped', 'turn.paused', 'decision.asked'].includes(event.type)
     this.#reading.shown(chatId, record.seq, now)
     // The next message goes on with the account that has taken over at a limit.
     if (event.type === 'account.switched' && this.#account?.id === event.from) {
@@ -589,8 +625,12 @@ class App {
     if (event.type === 'tool.started' && event.kind === 'command')
       this.#doing = `Running ${event.title.split('\n')[0]?.slice(0, 60)}`
     if (event.type === 'check.started') this.#doing = `Checking ${event.name}`
-    if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped')
-      this.#turn = null
+    const ended =
+      event.type === 'turn.finished' ||
+      event.type === 'turn.failed' ||
+      event.type === 'turn.stopped' ||
+      event.type === 'turn.paused'
+    if (ended) this.#turn = null
     this.#animate()
   }
 
@@ -700,6 +740,27 @@ class App {
       complete: async (prefix) => (await this.#changedFiles()).filter(({ value }) => value.includes(prefix)),
     },
     { name: 'stop', description: 'stop the agent, like esc', run: () => this.#stop() },
+    {
+      name: 'pause',
+      argument: '[all|anyway]',
+      description: 'pause this task at a safe point, "/pause all" everything that works',
+      run: (word) => this.#pause(word?.trim() ?? ''),
+      complete: () => [
+        { value: 'all', label: 'all', description: 'everything that works, and follow-ups and automations' },
+        { value: 'anyway', label: 'anyway', description: 'also with a command in the background, which ends' },
+      ],
+    },
+    {
+      // Not "/resume", which opens another task here, like in the CLIs of the agents.
+      name: 'unpause',
+      argument: '[key|anyway]',
+      description: 'go on with everything that is paused',
+      run: (word) => this.#unpause(word?.trim() ?? ''),
+      complete: () => [
+        { value: 'key', label: 'key', description: 'also what works with an API key, which costs money' },
+        { value: 'anyway', label: 'anyway', description: 'also when the internet is not there' },
+      ],
+    },
     { name: 'retry', description: 'send the last message again', run: () => this.#retry() },
     { name: 'continue', description: 'go on with what was cut off', run: () => this.#continue() },
     { name: 'undo', description: 'put the files back to before the last message', run: () => this.#undo() },
@@ -878,15 +939,22 @@ class App {
     return this.#accounts.map((account) => {
       const { id, info } = account
       if (account.kind === 'key') {
-        const description = `${describeKey(account)}, costs money · ${describeBudget(account).text}`
+        const description = [`${describeKey(account)}, costs money`, describeBudget(account).text, pauseWords(account)]
+          .filter(Boolean)
+          .join(' · ')
         return { value: id, label: this.#nameOf(id), description }
       }
       const all = info?.limits ?? []
       const general = all.filter(({ model }) => model === null)
       const limits = (general.length > 0 ? general : all).map(describeLimit)
       const left = limits.map(({ text, resets }) => `${text}${resets && `, ${resets}`}`).join(' · ')
-      const description = !info ? 'did not answer' : info.signedIn ? left || 'no limits reported' : 'not signed in'
-      return { value: id, label: this.#nameOf(id), description }
+      const said = !info ? 'did not answer' : info.signedIn ? left || 'no limits reported' : 'not signed in'
+      // First, because what is left can be cut off: the user can still choose it, which only Vecdo itself never does.
+      return {
+        value: id,
+        label: this.#nameOf(id),
+        description: [pauseWords(account), said].filter(Boolean).join(' · '),
+      }
     })
   }
 
@@ -998,7 +1066,7 @@ class App {
     const account = this.#account
     if (account) {
       const left = this.#leftOf(account) || 'no limits reported'
-      rows.push(['Account', `${this.#nameOf(account.id)} · ${left}`])
+      rows.push(['Account', [this.#nameOf(account.id), left, pauseWords(account)].filter(Boolean).join(' · ')])
       rows.push([
         'Model',
         [this.#modelName(), this.#effortName() && `effort ${this.#effortName()}`].filter(Boolean).join(' · '),
@@ -1064,6 +1132,24 @@ class App {
     this.#client.request('turn.stop', { id: this.#turn.id }).catch((error) => this.#complain(error))
   }
 
+  /** Pauses the open task, or with "all" everything that works. */
+  async #pause(word: string): Promise<void> {
+    const words = word.split(/\s+/)
+    const all = words.includes('all') || !this.#task
+    const how = { anyway: words.includes('anyway'), screen: true }
+    const lines = await pauseTasks(this.#client, all || !this.#task ? null : [this.#task], how)
+    this.#transcript.say(lines.join('\n'))
+    this.#tui.requestRender()
+  }
+
+  /** Goes on with everything that is paused. */
+  async #unpause(word: string): Promise<void> {
+    const words = word.split(/\s+/)
+    const how = { anyway: words.includes('anyway'), keys: words.includes('key'), screen: true }
+    this.#transcript.say((await resumeTasks(this.#client, null, how)).join('\n'))
+    this.#tui.requestRender()
+  }
+
   async #retry(): Promise<void> {
     if (this.#turn) return this.#transcript.say('It is still running.')
     if (!this.#task || !this.#last) return this.#transcript.say('There is nothing to send again.')
@@ -1114,7 +1200,16 @@ class App {
 
   async #continue(): Promise<void> {
     if (this.#turn) return this.#transcript.say('It is still running.')
-    if (this.#task) return this.#send(CONTINUE)
+    if (this.#task) {
+      // A paused task goes on with what it waited for, like with /unpause.
+      const { chat, workspace } = this.#task
+      const now = (await this.#client.request('chat.list', { workspaceId: workspace.id })).find(
+        ({ id }) => id === chat.id,
+      )
+      if (now?.status !== 'paused') return this.#send(CONTINUE)
+      const lines = await resumeTasks(this.#client, [this.#task], { anyway: false, keys: false, screen: true })
+      return this.#transcript.say(lines.join('\n'))
+    }
     const cutOff = (await listTasks(this.#client)).filter(({ chat }) => chat.lastTurn?.status === 'interrupted')
     if (cutOff.length === 0)
       return this.#transcript.say('Nothing was cut off. Open a task with /tasks to go on with it.')

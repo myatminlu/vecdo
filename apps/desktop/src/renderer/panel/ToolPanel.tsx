@@ -23,14 +23,25 @@ import type { CheckStep } from '../task/transcript.ts'
 import { BrowserTool } from './BrowserTool.tsx'
 import { forgetAddress } from './browser.ts'
 import { type ChangeGroup, ChangesTool } from './ChangesTool.tsx'
+import { FilePreview } from './FilePreview.tsx'
 import { FilesTool } from './FilesTool.tsx'
 import type { TaskFile, TaskFolder } from './files.ts'
+import { NetworkTool } from './NetworkTool.tsx'
 import { NewTabTool } from './NewTabTool.tsx'
 import { closePage, showPage, type TaskPages } from './pages.ts'
 import { TerminalTool } from './TerminalTool.tsx'
 import styles from './ToolPanel.module.css'
 import { browserOnClose, closePanelTabs, pageKey, panelKeys, toolKey } from './tabs.ts'
-import { closeTool, type PanelState, shortcutLabel, shownToolOf, showTool, type Tool, withBrowsed } from './tools.ts'
+import {
+  BROWSED,
+  closeTool,
+  type PanelState,
+  shortcutLabel,
+  shownToolOf,
+  showTool,
+  type Tool,
+  withBrowsed,
+} from './tools.ts'
 import { clashText, updateWords } from './update.ts'
 
 /** How often the changes of a task are read again while the panel shows them. */
@@ -47,6 +58,7 @@ const ICONS: Record<Tool, string> = {
   terminal: iconTerminal,
   browser: iconBrowser,
   tasks: iconTasks,
+  network: iconBrowser,
   new: iconNewTab,
 }
 
@@ -75,6 +87,7 @@ export function ToolPanel({
   onPanel,
   onPages,
   onOpen,
+  onPreview,
   onAlso,
   busy,
   onAskAgent,
@@ -104,6 +117,7 @@ export function ToolPanel({
   onPanel: (panel: PanelState) => void
   onPages: (change: (pages: TaskPages) => TaskPages) => void
   onOpen: (file: TaskFile) => void
+  onPreview?: (file: TaskFile) => void
   onAlso: (repository: string) => void
   /** Whether the task works or waits for the user now, when main cannot be brought in. */
   busy: boolean
@@ -198,7 +212,7 @@ export function ToolPanel({
   const nameOf = (tool: Tool) => {
     if (tool === 'changes') return changed === null ? 'Changes' : `Changes ${changed}`
     if (tool === 'tasks') return `Tasks ${tasks?.count ?? ''}`.trim()
-    return { files: 'Files', terminal: 'Terminal', browser: 'Browser', new: 'New tab' }[tool]
+    return { files: 'Files', terminal: 'Terminal', browser: 'Browser', network: 'Network', new: 'New tab' }[tool]
   }
   /** Whether an agent used the browser of this task while the user did not see it: its tab has a quiet dot. */
   const browsed = useBrowsed(state, workspaceId)
@@ -221,6 +235,9 @@ export function ToolPanel({
    * What goes with a tool: the shell of the task ends with its tab, and so does the page of its browser, with the dot of
    * what the agent did in it.
    */
+  const closeExtraPages = () => {
+    for (const id of state.browsed.closeExtras(workspaceId)) bridge?.browser.close(id)
+  }
   const endOf = (tool: Tool) => {
     if (tool === 'terminal') state.closeTerminal(workspaceId)
     if (tool === 'browser') {
@@ -230,6 +247,7 @@ export function ToolPanel({
         bridge?.browser.close(workspaceId)
         forgetAddress(workspaceId)
       }
+      closeExtraPages()
       if (browser.dot) state.browsed.forget(workspaceId)
     }
   }
@@ -327,6 +345,7 @@ export function ToolPanel({
     const { panel: before, pages: open, tools: shown, shownTool: tool, busy: working } = now.current
     if (keys.includes(toolKey('terminal'))) state.closeTerminal(workspaceId)
     const browser = browserOnClose(keys, working)
+    if (browser.dot) closeExtraPages()
     if (browser.page) bridge?.browser.close(workspaceId)
     if (browser.dot) state.browsed.forget(workspaceId)
     const after = closePanelTabs(before, open, shown, tool, keys, at)
@@ -374,8 +393,10 @@ export function ToolPanel({
               icon={ICONS[tool]}
               name={nameOf(tool)}
               selected={!page && tool === shownTool}
-              dot={tool === 'browser' && browsed ? 'The agent used the browser' : undefined}
-              shortcut={tool === 'new' || tool === 'tasks' ? undefined : shortcutLabel(tool, true)}
+              dot={tool === 'browser' && browsed ? BROWSED : undefined}
+              shortcut={
+                tool === 'new' || tool === 'tasks' || tool === 'network' ? undefined : shortcutLabel(tool, true)
+              }
               scrolls
               lit={menu === toolKey(tool)}
               onSelect={() => show(tool)}
@@ -510,19 +531,26 @@ export function ToolPanel({
       {page ? (
         // It slides in from the side when it was just opened, and the chat stays where it is.
         <div
-          key={page.name}
+          key={`${workspaceId}:${page.name}`}
           className={page.name === pages.arriving ? styles.arriving : styles.page}
           onAnimationEnd={(event) => {
             if (event.target === event.currentTarget) onPages((now) => ({ ...now, arriving: null }))
           }}
         >
-          <ArtifactView
-            state={state}
-            projectId={page.projectId ?? projectId}
-            name={page.name}
-            title={page.title}
-            kind={page.kind}
-          />
+          {page.kind === 'attachment' || page.kind === 'workspace' ? (
+            <FilePreview
+              {...{ page, state, workspaceId, version }}
+              onClose={() => onPages((now) => closePage(now, page.name))}
+            />
+          ) : (
+            <ArtifactView
+              state={state}
+              projectId={page.projectId ?? projectId}
+              name={page.name}
+              title={page.title}
+              kind={page.kind}
+            />
+          )}
         </div>
       ) : (
         <div className={styles.tool}>
@@ -534,13 +562,21 @@ export function ToolPanel({
             />
           )}
           {shownTool === 'files' && (
-            <FilesTool key={workspaceId} {...{ state, workspaceId, folders, version, opened, onOpen, revealed }} />
+            <FilesTool
+              key={workspaceId}
+              {...{ state, workspaceId, folders, version, opened, onOpen: onPreview ?? onOpen, revealed }}
+            />
           )}
           {shownTool === 'terminal' && (
             <TerminalTool key={workspaceId} state={state} workspaceId={workspaceId} focus={!switched} />
           )}
-          {shownTool === 'browser' && <BrowserTool tab={workspaceId} />}
-          {shownTool === 'new' && <NewTabTool changed={changed} mac={mac} onChoose={show} />}
+          {shownTool === 'browser' && (
+            <BrowserTool key={workspaceId} task={workspaceId} pages={state.browsed} unread={browsed} />
+          )}
+          {shownTool === 'network' && <NetworkTool key={workspaceId} state={state} workspaceId={workspaceId} />}
+          {shownTool === 'new' && (
+            <NewTabTool changed={changed} mac={mac} network={bridge?.platform === 'win32'} onChoose={show} />
+          )}
         </div>
       )}
       {clash && (

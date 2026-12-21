@@ -1,13 +1,24 @@
 import { randomUUID } from 'node:crypto'
-import { type Account, type ChatEvent, CONTINUE, type Params, percentLeft, type Turn } from '@vecdo/protocol'
+import {
+  type Account,
+  type ChatEvent,
+  CONTINUE,
+  chosenWhilePaused,
+  isPaused,
+  type Params,
+  percentLeft,
+  type Turn,
+} from '@vecdo/protocol'
 import { systemProgram, windowsPowerShell } from './platform.ts'
 import { type ChildProcess, spawn } from './processes.ts'
 import type { Store } from './store.ts'
+import { isFull, keptFrom } from './vecdo-bot-rules.ts'
 import { windowsHelper } from './windows-helper.ts'
 
 // While the user is away, work goes on: a task that a limit stopped goes on with the same login when the limit resets,
 // one that a shutdown cut off goes on when the engine runs again, and the computer stays awake meanwhile. Each only while
-// the user has it on in Settings, never with an API key, and never after the user has written in the chat.
+// the user has it on in Settings, never with an API key, and never after the user has written in the chat. Nothing goes
+// on by itself in a task that the user paused, nor anywhere after "Pause all", until they resume (`Store.held`).
 
 /** Without a time from the CLI, when it checks again whether a limit has reset. */
 const RETRY_MS = 30 * 60_000
@@ -32,33 +43,45 @@ export interface Awake {
 export class GoingOn {
   readonly #store: Store
   readonly #check: (accountId: string) => Promise<Account>
-  readonly #start: (params: Params<'turn.start'>) => void
+  readonly #start: (params: Params<'turn.start'>, byHand: boolean) => void
+  readonly #instead: (turn: Turn) => Promise<string | null>
   readonly #awake: Awake
   readonly #retryMs: number
   /** The plans to go on, by chat. */
   readonly #timers = new Map<string, NodeJS.Timeout>()
+  /** The chats that a limit stopped a moment ago, while it finds out whether and when it goes on with them. */
+  readonly #finding = new Set<string>()
   #closed = false
 
   constructor(parts: {
     store: Store
     /** Asks the CLI what is left of an account, which uses nothing of its plan. */
     check: (accountId: string) => Promise<Account>
-    /** Starts a turn in the place of the user. */
-    start: (params: Params<'turn.start'>) => void
+    /** Starts a turn in the place of the user. `byHand`: with an account that the user chose although it is paused. */
+    start: (params: Params<'turn.start'>, byHand: boolean) => void
+    /** Goes on with another login in the place of a paused account, or gives why not (`AccountPauses.instead`). */
+    instead: (turn: Turn) => Promise<string | null>
     awake: Awake
     retryMs?: number | undefined
   }) {
     this.#store = parts.store
     this.#check = parts.check
     this.#start = parts.start
+    this.#instead = parts.instead
     this.#awake = parts.awake
     this.#retryMs = parts.retryMs ?? RETRY_MS
   }
 
-  /** When the engine has started: what waited for a limit waits again, and what a shutdown cut off goes on. */
+  /**
+   * When the engine has started, and again when the user resumes after "Pause all": what waited for a limit waits again,
+   * and what a shutdown cut off goes on.
+   */
   begin(): void {
+    if (this.#closed || this.#store.held()) return
     const { goOnAtReset, goOnAfterRestart } = this.#store.getSettings()
     for (const { id, lastTurn } of this.#store.listChats()) {
+      // Vecdo Bot is woken anew, and its tasks go on with it after the user has stopped it.
+      if (this.#isBot(id) || this.#store.heldWithBot(id)) continue
       if (lastTurn?.status === 'failed' && goOnAtReset) {
         // A notice may have come after it.
         const waits = this.#store.readTurn(lastTurn.id).findLast((event) => event.type === 'turn.waits')
@@ -75,10 +98,32 @@ export class GoingOn {
       this.#cancel(chatId)
       this.#awake.hold(turnId)
     }
-    if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped')
-      this.#awake.release(turnId)
-    if (event.type === 'turn.failed' && event.reason === 'limit')
-      void this.#limited(turnId).catch((error) => console.error(`Turn ${turnId} cannot wait for its limit`, error))
+    const ended =
+      event.type === 'turn.finished' ||
+      event.type === 'turn.failed' ||
+      event.type === 'turn.stopped' ||
+      event.type === 'turn.paused'
+    if (ended) this.#awake.release(turnId)
+    if (event.type === 'turn.failed' && event.reason === 'limit' && !this.#isBot(chatId)) {
+      this.#finding.add(chatId)
+      void this.#limited(turnId)
+        .catch((error) => console.error(`Turn ${turnId} cannot wait for its limit`, error))
+        .finally(() => this.#finding.delete(chatId))
+    }
+  }
+
+  /**
+   * Whether it goes on with a chat by itself, for whoever would tell someone that the chat waits (`wakes.ts`): it has
+   * planned to, it still finds out, or it does not.
+   */
+  goesOn(chatId: string): 'yes' | 'finding' | 'no' {
+    if (this.#finding.has(chatId)) return 'finding'
+    return this.#timers.has(chatId) ? 'yes' : 'no'
+  }
+
+  /** The chat of Vecdo Bot never goes on with an old turn: it is woken anew (vecdo-bot.ts). */
+  #isBot(chatId: string): boolean {
+    return this.#store.getBot().chatId === chatId
   }
 
   /** The settings have changed: a plan whose switch is off now ends when it is due, and the computer may sleep again. */
@@ -102,6 +147,12 @@ export class GoingOn {
     const checked = await this.#check(account.id).catch(() => account)
     if (this.#closed || this.#store.getChat(turn.chatId).lastTurn?.id !== turn.id) return
     const until = resetOf(checked, turn.model)
+    // A task never goes on with an account that the user has paused by then, so it does not wait for it either.
+    if (isPaused(checked, until ?? Date.now())) {
+      const text = `${checked.label} is paused when its limit resets, so the task waits for you. Choose another account to go on.`
+      this.#waitsForYou(turn, text)
+      return
+    }
     this.#store.append(turn, { type: 'turn.waits', accountId: account.id, until })
     this.#plan(turn, until)
   }
@@ -131,11 +182,14 @@ export class GoingOn {
       !this.#closed &&
       this.#store.getSettings().goOnAtReset &&
       this.#store.getChat(turn.chatId).lastTurn?.id === turn.id
-    if (!stillWaits()) return this.#cancel(turn.chatId)
+    // Held by the user: it waits again when they resume (`begin`), and the computer may sleep meanwhile.
+    if (!stillWaits() || this.#store.held(turn.chatId)) return this.#cancel(turn.chatId)
     const account = this.#store.listAccounts().find(({ id }) => id === turn.accountId)
     if (!account) return this.#cancel(turn.chatId)
     const checked = await this.#check(account.id).catch(() => null)
-    if (!stillWaits()) return this.#cancel(turn.chatId)
+    if (!stillWaits() || this.#store.held(turn.chatId)) return this.#cancel(turn.chatId)
+    // As many agents of Vecdo Bot work as the user allows: its tasks wait for each other.
+    if (isFull(this.#store, turn.chatId)) return this.#plan(turn, null)
     const limits = checked?.info?.limits ?? []
     if (!checked || (limits.length > 0 && percentLeft(limits, turn.model) === 0))
       return this.#plan(turn, checked ? resetOf(checked, turn.model) : null)
@@ -157,7 +211,7 @@ export class GoingOn {
       this.#waitsForYou(turn, text)
       return
     }
-    this.#goOn(turn)
+    this.#goOn(turn, true)
   }
 
   #byVecdo(turn: Turn): boolean {
@@ -166,13 +220,31 @@ export class GoingOn {
   }
 
   /**
-   * With the login, model and effort of the turn, like the user's "Continue". When that cannot start, like with a login
-   * that is someone else now, the chat says why, so that the user is not left waiting.
+   * With the login, model and effort of the turn, like the user's "Continue", or with another login when the user paused
+   * that one meanwhile. When that cannot start, like with a login that is someone else now, the chat says why, so that
+   * the user is not left waiting. `same`: it only goes on with what was cut off, so also with an account that the user
+   * chose by hand although it is paused.
    */
-  #goOn(turn: Turn): void {
+  #goOn(turn: Turn, same = false): void {
     const { chatId, accountId, model, effort } = turn
+    const account = this.#store.getAccount(accountId)
+    const byHand = same && chosenWhilePaused(account, turn)
+    if (isPaused(account) && !byHand) {
+      this.#finding.add(chatId)
+      void this.#instead(turn)
+        .then((why) => why && !this.#closed && this.#waitsForYou(turn, why))
+        .catch((error) => console.error(`Vecdo could not go on in ${chatId}`, error))
+        .finally(() => this.#finding.delete(chatId))
+      return
+    }
+    // A task of Vecdo Bot takes nothing at a reset of what the user keeps of each login, like of their week.
+    const kept = same ? null : keptFrom(this.#store, chatId, account, model)
+    if (kept) {
+      this.#waitsForYou(turn, `${kept} So the task waits for you.`)
+      return
+    }
     try {
-      this.#start({ id: randomUUID(), chatId, accountId, model, effort, text: CONTINUE })
+      this.#start({ id: randomUUID(), chatId, accountId, model, effort, text: CONTINUE }, byHand)
     } catch (error) {
       console.error(`Vecdo could not go on in ${chatId}`, error)
       const text = `Vecdo could not go on by itself: ${error instanceof Error ? error.message : String(error)}`
@@ -182,7 +254,9 @@ export class GoingOn {
 
   /** Says once that the task waits for the user, who has to go on with it: the chat shows it open, never folded. */
   #waitsForYou(turn: Turn, text: string): void {
-    if (this.#store.readTurn(turn.id).at(-1)?.type === 'notice') return
+    const last = this.#store.readTurn(turn.id).at(-1)
+    // Not a note that asks nothing of the user, like of what Vecdo put back in git after the turn (turn-git.ts).
+    if (last?.type === 'notice' && last.needsYou) return
     this.#store.append(turn, { type: 'notice', text, needsYou: true })
   }
 }

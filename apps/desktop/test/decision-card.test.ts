@@ -1,0 +1,401 @@
+// @vitest-environment jsdom
+import { type DeciderRun, type Decision, PERMISSION } from '@vecdo/protocol'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, beforeAll, expect, test } from 'vitest'
+import conversation from '../src/renderer/task/Conversation.module.css'
+import { Conversation } from '../src/renderer/task/Conversation.tsx'
+import { blocksOfElement, copiedOfBlocks } from '../src/renderer/task/copying.ts'
+import cards from '../src/renderer/task/DecisionCard.module.css'
+import { DecisionCard } from '../src/renderer/task/DecisionCard.tsx'
+import left from '../src/renderer/task/LeftCard.module.css'
+import markdown from '../src/renderer/task/Markdown.module.css'
+import shownFiles from '../src/renderer/task/ShownFiles.module.css'
+import statusCard from '../src/renderer/task/StatusCard.module.css'
+import type { Block } from '../src/renderer/task/transcript.ts'
+import { loadCss } from './css.ts'
+
+beforeAll(() => {
+  loadCss('task/Markdown.module.css', markdown as unknown as Record<string, string>)
+  loadCss('task/Conversation.module.css', conversation as unknown as Record<string, string>)
+  loadCss('task/DecisionCard.module.css', cards as unknown as Record<string, string>)
+  loadCss('task/LeftCard.module.css', left as unknown as Record<string, string>)
+  loadCss('task/StatusCard.module.css', statusCard as unknown as Record<string, string>)
+  loadCss('task/ShownFiles.module.css', shownFiles as unknown as Record<string, string>)
+})
+
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
+const DECISION: Decision = {
+  id: '00000000-0000-4000-8000-000000000010',
+  chatId: '00000000-0000-4000-8000-000000000011',
+  turnId: '00000000-0000-4000-8000-000000000012',
+  accountId: 'a',
+  category: 'question',
+  title: 'Which colour should the button be?',
+  detail: 'The design shows both.',
+  about: null,
+  options: [
+    { label: 'Blue', description: 'like the links' },
+    { label: 'Ember', description: null },
+  ],
+  multiple: false,
+  status: 'waiting',
+  answer: null,
+  createdAt: 0,
+  answeredAt: null,
+  byVecdo: false,
+  byDecider: false,
+  deciding: false,
+  trash: null,
+  also: [],
+  consequence: null,
+}
+
+const run = (fields: Partial<DeciderRun> = {}): DeciderRun => ({
+  id: '00000000-0000-4000-8000-000000000020',
+  chatId: DECISION.chatId,
+  turnId: DECISION.turnId,
+  kind: 'question',
+  decisionId: DECISION.id,
+  mode: 'on',
+  status: 'advised',
+  topic: 'taste',
+  answer: 'Blue',
+  confidence: 90,
+  reason: 'Matches existing controls.',
+  leftToUser: 'you asked to pick colours yourself.',
+  trace: null,
+  items: null,
+  council: null,
+  merge: null,
+  rating: null,
+  wanted: null,
+  why: null,
+  ratedAt: null,
+  userAnswer: null,
+  agreed: null,
+  accountId: 'a',
+  model: 'm',
+  createdAt: 1_000,
+  decidedAt: 2_000,
+  ...fields,
+})
+
+function renderCard(decider: DeciderRun) {
+  document.body.innerHTML = renderToStaticMarkup(
+    createElement(DecisionCard, {
+      decision: DECISION,
+      decider,
+      account: 'Claude A',
+      task: 'Buttons',
+      position: 1,
+      count: 1,
+      onMove: () => {},
+      onAnswer: async () => true,
+    }),
+  )
+  return document.body
+}
+
+test('DecisionCard renders DeciderAdvice states, highlights recommended choice, and keeps copied options clean', () => {
+  const thinking = renderCard(
+    run({ status: 'thinking', answer: null, confidence: null, reason: null, leftToUser: null }),
+  )
+  expect(thinking.textContent).toContain('The Decider thinks about it')
+
+  const advised = renderCard(run())
+  expect(advised.textContent).toContain('The Decider would answer: Blue')
+  expect(advised.textContent).toContain('Sure')
+  expect(advised.textContent).toContain('Why it is yours: You asked to pick colours yourself.')
+  expect(advised.textContent).toContain('Matches existing controls.')
+  const buttons = [...advised.querySelectorAll('button')]
+  const blue = buttons.find((b) => b.textContent?.includes('Blue'))
+  const ember = buttons.find((b) => b.textContent?.includes('Ember'))
+  expect(blue?.getAttribute('data-leaning')).toBe('true')
+  expect(blue?.textContent).toContain('◆ Decider')
+  expect(ember?.getAttribute('data-leaning')).toBeNull()
+
+  // Copying skips the inline Decider badge on choice buttons
+  const copied = copiedOfBlocks(blocksOfElement(advised.firstElementChild as Element)).plain
+  expect(copied).toContain('- Blue\n- Ember')
+  expect(copied).not.toContain('- Blue · ◆ Decider')
+
+  // Renders cleanly even when answer === null as long as leftToUser / reason are present
+  const noLeaning = renderCard(
+    run({ answer: null, confidence: null, reason: 'Needs product call.', leftToUser: 'only you decide' }),
+  )
+  expect(noLeaning.textContent).toContain('Left to you by the Decider')
+  expect(noLeaning.textContent).toContain('Why it is yours: Only you decide')
+})
+
+/** The card of a question, live, with the answers that went and what each send says back. */
+function liveCard(fields: Partial<Decision> = {}, goes: () => Promise<boolean> = async () => true) {
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const sent: string[] = []
+  const pages: string[] = []
+  act(() =>
+    root.render(
+      createElement(DecisionCard, {
+        decision: { ...DECISION, id: crypto.randomUUID(), ...fields },
+        ...{ account: 'Claude A', task: 'Buttons', position: 1, count: 1, onMove: () => {} },
+        onAnswer: (answer: string) => {
+          sent.push(answer)
+          return goes()
+        },
+        page: { name: 'a-21', title: 'Three buttons', kind: 'html' },
+        onPage: ({ name }) => pages.push(name),
+      }),
+    ),
+  )
+  const named = (name: string) => {
+    const found = [...container.querySelectorAll('button')].find((one) => one.textContent?.startsWith(name))
+    if (!found) throw new Error(`No button ${name}`)
+    return found
+  }
+  const field = () => container.querySelector('textarea') as HTMLTextAreaElement
+  const click = (name: string) => act(async () => named(name).click())
+  const write = (words: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(field(), words)
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  const press = (element: Element, key: string, more: KeyboardEventInit = {}) =>
+    act(async () => void element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...more })))
+  return { container, sent, pages, named, click, write, press, field, done: () => act(() => root.unmount()) }
+}
+
+test('a click on a choice only picks it; Send sends it, with a note when there is one', async () => {
+  const card = liveCard()
+  expect(card.named('Send').disabled).toBe(true)
+  await card.click('Blue')
+  await card.click('Ember')
+  expect(card.sent).toEqual([])
+  expect(card.named('Blue').getAttribute('aria-checked')).toBe('false')
+  expect(card.named('Ember').getAttribute('aria-checked')).toBe('true')
+  expect(card.container.textContent).toContain('“Ember”. Not sent yet.')
+  // Cleared, there is nothing to send again.
+  await card.click('Clear')
+  expect(card.named('Send').disabled).toBe(true)
+  await card.click('Blue')
+  await card.write('but darker')
+  await card.click('Send')
+  expect(card.sent).toEqual(['Blue — but darker'])
+  card.done()
+})
+
+test('what was picked and written stays when it did not go, and a second Send meanwhile sends nothing', async () => {
+  const waits: ((went: boolean) => void)[] = []
+  const card = liveCard({}, () => new Promise((resolve) => waits.push(resolve)))
+  await card.click('Blue')
+  await card.write('but darker')
+  await card.click('Send')
+  expect(card.named('Sending…').disabled).toBe(true)
+  await card.press(card.field(), 'Enter')
+  expect(card.sent).toHaveLength(1)
+  await act(async () => waits[0]?.(false))
+  expect(card.field().value).toBe('but darker')
+  expect(card.named('Blue').getAttribute('aria-checked')).toBe('true')
+  expect(card.named('Send').disabled).toBe(false)
+  card.done()
+})
+
+test('the keys: arrows pick, Return in the words and ⌘Return anywhere send, several go in the order asked', async () => {
+  const one = liveCard()
+  one.named('Blue').focus()
+  await one.press(one.named('Blue'), 'ArrowDown')
+  expect(document.activeElement).toBe(one.named('Ember'))
+  expect(one.named('Ember').getAttribute('aria-checked')).toBe('true')
+  expect(one.sent).toEqual([])
+  await one.press(one.named('Ember'), 'Enter', { metaKey: true })
+  expect(one.sent).toEqual(['Ember'])
+  one.done()
+
+  const several = liveCard({ multiple: true })
+  await several.click('Ember')
+  await several.click('Blue')
+  expect(several.container.textContent).toContain('2 picked. Not sent yet.')
+  await several.press(several.field(), 'Enter')
+  expect(several.sent).toEqual(['Blue, Ember'])
+  several.done()
+})
+
+test('the page shown for a question is previewed from its card; a permission still goes with one click', async () => {
+  const question = liveCard()
+  expect(question.container.textContent).toContain('Three buttons')
+  await question.click('Preview')
+  expect(question.pages).toEqual(['a-21'])
+  expect(question.sent).toEqual([])
+  question.done()
+  const permission = liveCard({ category: 'push', title: 'Push to the server?', detail: 'git push', options: [] })
+  expect(permission.container.textContent).not.toContain('Three buttons')
+  await permission.click('Allow once')
+  expect(permission.sent).toEqual([PERMISSION.once])
+  permission.done()
+})
+
+test('the note of the footer takes a line of its own when the pill and the buttons leave it too little room', async () => {
+  const option = (label: string, description: string | null = null) => ({ label, description })
+  const always = 'You allowed this 2 times. Also later in this project: cat /Users/me/Library/Logs/engine.log'
+  const permission: Partial<Decision> = {
+    ...{ category: 'secret', title: 'Read a password or key?', detail: 'cat /Users/me/Library/Logs/engine.log' },
+    options: [
+      option(PERMISSION.once),
+      option(PERMISSION.forTask),
+      { ...option(PERMISSION.always, always), recommended: true },
+      option(PERMISSION.everything),
+      option(PERMISSION.no),
+    ],
+  }
+  const footerOf = (container: HTMLElement) =>
+    [...container.querySelectorAll('p')].find((one) => one.textContent === always)?.parentElement as HTMLElement
+
+  // Where nothing can be measured, like here without a layout, it is the row it was.
+  const unmeasured = liveCard(permission)
+  expect(footerOf(unmeasured.container).dataset.note).toBeUndefined()
+  expect(unmeasured.container.textContent).toContain('Bypass all permissions')
+  unmeasured.done()
+
+  // A layout that only pretends: the words in one line are 620 wide, the pill 170, each button 110.
+  let room = 380
+  const resized: (() => void)[] = []
+  const before = {
+    rects: Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects'),
+    offset: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth'),
+    client: Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth'),
+    observer: globalThis.ResizeObserver,
+  }
+  Range.prototype.getClientRects = () => [{ width: 400 }, { width: 220 }] as unknown as DOMRectList
+  Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.tagName === 'BUTTON' ? 110 : 170
+    },
+  })
+  Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => room })
+  globalThis.ResizeObserver = class {
+    constructor(onResize: () => void) {
+      resized.push(onResize)
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver
+  try {
+    const card = liveCard(permission)
+    // 170 + 3 × 110 and the least room of the words do not fit in 380: the words go over them, in a line of their own.
+    expect(footerOf(card.container).dataset.note).toBe('line')
+    // In a panel that is wide enough for all of it, they stand in one row again, as before.
+    room = 1200
+    await act(async () => resized.forEach((onResize) => void onResize()))
+    expect(footerOf(card.container).dataset.note).toBeUndefined()
+    room = 380
+    await act(async () => resized.forEach((onResize) => void onResize()))
+    expect(footerOf(card.container).dataset.note).toBe('line')
+    card.done()
+  } finally {
+    if (before.rects) Object.defineProperty(Range.prototype, 'getClientRects', before.rects)
+    else delete (Range.prototype as Partial<Range>).getClientRects
+    if (before.offset) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', before.offset)
+    if (before.client) Object.defineProperty(Element.prototype, 'clientWidth', before.client)
+    globalThis.ResizeObserver = before.observer
+  }
+})
+
+test('Conversation suppresses duplicate LeftCard for decisionId notices while keeping turn-end LeftCard and needsYou notices', async () => {
+  ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+  const blocks: Block[] = [
+    {
+      type: 'left',
+      key: 'l-question',
+      id: 'c-question',
+      turnId: 't1',
+      left: {
+        items: [
+          {
+            what: 'Waiting question card',
+            why: 'yours.',
+            leaning: 'Blue',
+            reason: '',
+            sure: 90,
+            options: [],
+            point: null,
+          },
+        ],
+        next: 'Waiting',
+        decisionId: DECISION.id,
+      },
+      text: '',
+      open: true,
+      answered: null,
+      source: 'decider',
+    },
+    {
+      type: 'left',
+      key: 'l-turnend',
+      id: 'c-turnend',
+      turnId: 't1',
+      left: {
+        items: [
+          {
+            what: 'Merge PR #12 into main?',
+            why: 'merging is yours.',
+            leaning: 'yes',
+            reason: '',
+            sure: 85,
+            options: [],
+            point: null,
+          },
+        ],
+        next: 'Optional',
+        decisionId: null,
+      },
+      text: '',
+      open: true,
+      answered: null,
+      source: 'decider',
+    },
+    {
+      type: 'left',
+      key: 'l-notice',
+      id: 'c-notice',
+      turnId: 't1',
+      left: null,
+      text: 'The memory of this project needs shortening.',
+      open: true,
+      answered: null,
+      source: 'decider',
+    },
+  ]
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await act(async () => {
+      root.render(
+        createElement(Conversation, {
+          blocks,
+          nameOf: () => ({ name: 'Claude A', account: null }),
+          turn: null,
+          folder: null,
+          onContinue: null,
+          skills: [],
+          onOpenSkill: () => {},
+        }),
+      )
+    })
+    const text = container.textContent ?? ''
+    expect(text).not.toContain('Waiting question card')
+    expect(text).toContain('Merge PR #12 into main?')
+    expect(text).toContain('The memory of this project needs shortening.')
+  } finally {
+    act(() => root.unmount())
+  }
+})

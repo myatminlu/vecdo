@@ -1,3 +1,5 @@
+// First of all: no signal opens a debugger in `vecdo`, which holds the key of the engine.
+import '@vecdo/engine/no-debugger-signal'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
@@ -21,6 +23,7 @@ import {
 } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
 import { editText } from './edit.ts'
+import { describePausing, pauseFrom } from './pause-time.ts'
 import {
   bold,
   describeAgents,
@@ -54,7 +57,9 @@ import {
   defaultModel,
   findTask,
   listTasks,
+  pauseTasks,
   projectAt,
+  resumeTasks,
   startingChoice,
   taskName,
 } from './tasks.ts'
@@ -75,6 +80,12 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo accounts key <account>            replace the key
   vecdo accounts login <account>          sign in again
   vecdo accounts rename <account> "New"   give it another name
+  vecdo accounts pause <account>          Vecdo does not choose it by itself any more. You can still choose it yourself.
+                                          What works on it finishes, with --stop it stops and goes on elsewhere
+  vecdo accounts pause <account> week     15 minutes before its week starts again, or at a time: "2026-12-23 08:45".
+                                          What works on it then stops, and goes on with another account when
+                                          auto-switch is on, else it waits for: vecdo resume
+  vecdo accounts resume <account>         Vecdo may choose it again. Also takes a pause back that is still to come
   vecdo accounts separate <account>       give the first login of your CLI a folder of its own (sign in once more)
   vecdo accounts remove <account>         remove it from Vecdo. Old chats keep its name, its login folder stays
   vecdo auto-switch on                    at a limit, go on with the account that has the most left
@@ -106,6 +117,12 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo watch <task>                      show a task from the start
   vecdo diff <task> [file]                what the task has changed, also what is not committed
   vecdo stop <task>
+  vecdo pause                             pause everything that works, at a safe point: each agent ends its step first.
+                                          Questions are kept, and follow-ups and automations are held until you resume
+  vecdo pause <task> [task...]            pause only these. With --anyway: also one with a command in the background
+  vecdo resume                            go on with everything that is paused. With --key: also what works with an
+                                          API key. With --anyway: also when the internet is not there
+  vecdo resume <task> [task...]
   vecdo undo <task>                       put the files back to before the last message
   vecdo apply <task>                      put the changes of a task into its folder without git
   vecdo apply <task> --undo               take what it put into the folder out again
@@ -116,6 +133,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo ask push off                      let them push other branches, merge and deploy without asking. On: vecdo ask push on
   vecdo ask publish off                   let them publish without asking
   vecdo ask branch on                     ask also before they push their own branch or open its pull request
+  vecdo ask kept on                       ask also before they delete git history that Vecdo kept first, for Undo
   vecdo ask after 15                      a question waits 15 minutes, then goes on with what the agent recommends. Or: never
   vecdo allowed                           the commands that are always allowed in this repository
   vecdo allowed remove <number>           ask about one of them again
@@ -140,6 +158,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo nonstop                           what goes on while you are away: after a limit, after a restart, and awake
   vecdo nonstop reset off                 a task that a limit stopped waits for you. On: it goes on when the limit resets
   vecdo nonstop restart off               a task that a shutdown cut off waits for you. On: it goes on when Vecdo runs again
+  vecdo nonstop tell off                  a chat is not told about the tasks it split off. On: Vecdo wakes it when one finishes, asks or fails
   vecdo nonstop awake off                 the computer may sleep while agents work or wait. On: it stays awake
   vecdo nonstop login on                  Vecdo starts when you log in, and again after a crash. Off: when you use it
   vecdo automations                       the tasks that Vecdo starts by itself at the times you set. Made in the app
@@ -229,6 +248,7 @@ const OPTIONS = {
   copy: { type: 'boolean' },
   container: { type: 'string', multiple: true },
   image: { type: 'string' },
+  stop: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } as const
 
@@ -287,6 +307,21 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       if (!name) throw new Error(`Say the new name: vecdo accounts rename ${label} "New name"`)
       const renamed = await client.request('account.rename', { id, label: name })
       return console.log(`${label} is called ${renamed.label} now.`)
+    }
+    if (action === 'pause') {
+      const account = await pick()
+      const words = rest.slice(1)
+      // Its CLI says when its week starts again.
+      const asked = words[0] === 'week' ? client.request('account.check', { id: account.id }) : null
+      const pause = pauseFrom((await asked?.catch(() => null)) ?? account, words, options.stop ?? false)
+      const { autoSwitch } = await client.request('settings.get', {})
+      await client.request('account.pause', { id: account.id, pause })
+      return console.log(describePausing(account.label, pause, autoSwitch))
+    }
+    if (action === 'resume') {
+      const { id, label } = await pick()
+      await client.request('account.pause', { id, pause: null })
+      return console.log(`${label} is used again.`)
     }
     if (action === 'separate') {
       const { id, label } = await pick()
@@ -362,6 +397,12 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const accounts = await client.request('account.list', {})
     if (name) {
       const { chat, workspace } = await findTask(client, name)
+      // A paused task goes on with what it waited for, like with "vecdo resume".
+      if (chat.status === 'paused') {
+        const how = { anyway: options.anyway === true, keys: options.key === true }
+        for (const line of await resumeTasks(client, [{ chat, workspace }], how)) console.log(line)
+        return
+      }
       const turn = { ...(await sameAgain(client, accounts, chat)), text: CONTINUE }
       return run(client, accounts, chat, workspace, turn)
     }
@@ -415,6 +456,9 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const none = new Error(`${its} has no secret "${name}". Its secrets: vecdo secret ${its}`)
     // Words that are no name of a secret, like with a space, are the name of none.
     if (!SecretName.safeParse(name).success) throw none
+    // Known before the app asks the user for a yes, see `CONFIRM_IN_APP`.
+    const secrets = await client.request('secret.list', { chatId: chat.id })
+    if (!secrets.some((secret) => secret.name === name)) throw none
     if (what === 'rm') {
       // Asked for by its name, like `rm`: the file of the value goes, and the chat keeps the name it was shown by.
       const { removed } = await client.request('secret.remove', { chatId: chat.id, name })
@@ -538,10 +582,12 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   },
 
   async nonstop(client, [what, value]) {
-    const keys = { reset: 'goOnAtReset', restart: 'goOnAfterRestart', awake: 'keepAwake' } as const
+    const keys = { reset: 'goOnAtReset', restart: 'goOnAfterRestart', awake: 'keepAwake', tell: 'wakeLeads' } as const
     if (what) {
       if (!(Object.hasOwn(keys, what) || what === 'login') || (value !== 'on' && value !== 'off'))
-        throw new Error('Say "vecdo nonstop reset off", "restart off", "awake off" or "login on", or the other.')
+        throw new Error(
+          'Say "vecdo nonstop reset off", "restart off", "awake off", "tell off" or "login on", or the other.',
+        )
       if (what === 'login') await client.request('service.set', { on: value === 'on' })
       else await client.request('settings.set', { [keys[what as keyof typeof keys]]: value === 'on' })
     }
@@ -782,6 +828,17 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     console.log(`Stopped ${taskName(workspace)}.`)
   },
 
+  async pause(client, names) {
+    const chosen = names.length > 0 ? await Promise.all(names.map((name) => findTask(client, name))) : null
+    for (const line of await pauseTasks(client, chosen, { anyway: options.anyway === true })) console.log(line)
+  },
+
+  async resume(client, names) {
+    const chosen = names.length > 0 ? await Promise.all(names.map((name) => findTask(client, name))) : null
+    const how = { anyway: options.anyway === true, keys: options.key === true }
+    for (const line of await resumeTasks(client, chosen, how)) console.log(line)
+  },
+
   async undo(client, [name]) {
     const { chat, workspace } = await findTask(client, name)
     if (!chat.lastTurn) throw new Error(`Nothing was done in ${taskName(workspace)} yet.`)
@@ -863,8 +920,9 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       return printDecision(decision)
     }
     const answer = parseAnswer(decision, words.join(' '))
-    await client.request('decision.answer', { id: decision.id, answer })
-    console.log(`${decision.title} ${bold(answer)}`)
+    const answered = await client.request('decision.answer', { id: decision.id, answer })
+    console.log(`${decision.title} ${bold(answered.answer ?? answer)}`)
+    if (answered.fromTerminal && answered.answer !== answer) console.log(dim(COUNTED_ONCE))
   },
 
   async ask(client, [what, value]) {
@@ -876,9 +934,11 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
         throw new Error('Say "vecdo ask after 15", in minutes, or "vecdo ask after never".')
       return console.log(describeAsking(await client.request('settings.set', { answerAfter: minutes })))
     }
-    if ((what !== 'push' && what !== 'publish' && what !== 'branch') || (value !== 'on' && value !== 'off'))
-      throw new Error('Say "vecdo ask push off", "vecdo ask branch on" or "vecdo ask after 15".')
-    const askBefore = { ...settings.askBefore, [what]: value === 'on' }
+    const names = { push: 'push', publish: 'publish', branch: 'branch', kept: 'backedUp' } as const
+    const name = Object.hasOwn(names, what) ? names[what as keyof typeof names] : null
+    if (!name || (value !== 'on' && value !== 'off'))
+      throw new Error('Say "vecdo ask push off", "vecdo ask branch on", "vecdo ask kept on" or "vecdo ask after 15".')
+    const askBefore = { ...settings.askBefore, [name]: value === 'on' }
     console.log(describeAsking(await client.request('settings.set', { askBefore })))
   },
 
@@ -951,6 +1011,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     if (chats.some((chat) => chat.lastTurn?.status === 'interrupted')) {
       console.log(dim('\nGo on with what was interrupted: vecdo continue'))
     }
+    if (chats.some((chat) => chat.status === 'paused')) console.log(dim('\nGo on with what is paused: vecdo resume'))
   },
 }
 
@@ -1190,6 +1251,24 @@ const printPlace = (workspace: Workspace) => {
   )
 }
 
+/** A terminal answers once: what lasts longer, like "Always" or Full access, is given in the app. */
+export const COUNTED_ONCE =
+  'Counted once: an answer from a terminal never lasts longer. For the task, always or Full access, answer in the Vecdo app.'
+export const CONFIRM_IN_APP = 'Confirm it in the Vecdo app …'
+
+/**
+ * Where the terminal stands in for the app, like on a server, it takes over what was allowed before the devices had
+ * keys, and says what. Where an app of the user is known, the first app does this, and shows it there.
+ */
+async function takeOver(client: EngineClient): Promise<void> {
+  if (!client.standsIn) return
+  const unproven = await client.request('grant.unproven', {})
+  if (unproven.length === 0) return
+  await client.request('grant.adopt', { subjects: unproven.map(({ what, value }) => ({ what, value })) })
+  const lines = unproven.map(({ label }) => `  ${label}`)
+  console.error(dim(`Vecdo keeps what you allowed before, now with the key of this terminal:\n${lines.join('\n')}`))
+}
+
 async function main([name, ...args]: string[]): Promise<void> {
   const isInteractive = process.stdin.isTTY && process.stdout.isTTY
   if (options.help || (name === undefined && !isInteractive)) return console.log(HELP)
@@ -1199,6 +1278,9 @@ async function main([name, ...args]: string[]): Promise<void> {
   const command = name && Object.hasOwn(commands, name) ? commands[name] : undefined
   if (name && !command) throw new Error(`Unknown command "${name}". See: vecdo --help`)
   const client = await openEngine()
+  await takeOver(client)
+  // What says what agents may do waits for a yes in the app, where an app of the user is known.
+  if (command) client.onConfirming(() => console.error(dim(CONFIRM_IN_APP)))
   try {
     if (command) await command(client, args)
     else await openApp(client, { folder: options.project ?? process.cwd() })

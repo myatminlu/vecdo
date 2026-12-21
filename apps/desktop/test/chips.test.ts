@@ -21,7 +21,7 @@ import {
   textOf,
   tokenOf,
 } from '../src/renderer/composer/chips.ts'
-import { shortName } from '../src/renderer/composer/editor.ts'
+import { pictureName, shortName } from '../src/renderer/composer/editor.ts'
 
 // Files and folders as chips in the words of a message, as the owner asked on 2026-12-10.
 
@@ -187,4 +187,15 @@ test('the chat makes the chip of a secret again from the words of its message, a
   )
   expect(shownOf('short', [{ at: 2, length: 99, secret: 'x' }])).toBe('short')
   expect(shownOf('no chips', [])).toBe('no chips')
+})
+
+test('the chip of a screenshot says the time that tells it from the others, any other picture its short name', () => {
+  // macOS writes a narrow no-break space before AM.
+  expect(pictureName('Screenshot 2026-12-17 at 9.46.38\u202fAM.png')).toBe('9.46.38\u202fAM')
+  expect(pictureName('Screenshot 2026-12-17 at 9.46.38 AM (2).png')).toBe('9.46.38 AM (2)')
+  expect(pictureName('Screen Shot 2021-01-02 at 10.11.12.png')).toBe('10.11.12')
+  expect(pictureName('logo.png')).toBe('logo.png')
+  const long = pictureName('a-very-long-name-of-a-picture-of-the-checkout.png')
+  expect(long.length).toBeLessThanOrEqual(24)
+  expect(long.endsWith('out.png')).toBe(true)
 })

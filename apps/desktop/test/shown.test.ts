@@ -6,7 +6,7 @@ import type { Member } from '../src/renderer/shell/lead.ts'
 import { DecisionCard } from '../src/renderer/task/DecisionCard.tsx'
 import { familyLines, withFamily } from '../src/renderer/task/family.ts'
 import { keptLetters, pictureOf, ShownFiles } from '../src/renderer/task/ShownFiles.tsx'
-import { alsoShown, choicePictures, pickedPicture, type Shown, shownBefore } from '../src/renderer/task/shown.ts'
+import { alsoShown, choicePictures, pickedPicture, type Shown, shownFor } from '../src/renderer/task/shown.ts'
 
 // What agents showed comes where the user decides, as the owner chose on 2026-12-10 (1a 2a 3a 4a): in the main chat with
 // the lines of its tasks, in the card of a question, on the choices that have a picture, and in the Decision Box.
@@ -47,7 +47,7 @@ const decision = (fields: Partial<Decision>): Decision => ({
   ...{ id: crypto.randomUUID(), chatId: 'c6', turnId: 't1', accountId: 'a', category: 'question' },
   ...{ title: 'Which form should take the payments?', detail: null, about: null, options: [], multiple: false },
   ...{ status: 'waiting', answer: null, createdAt: 1_000, answeredAt: null, byVecdo: false, byDecider: false },
-  ...{ deciding: false, trash: null, also: [] },
+  ...{ deciding: false, trash: null, also: [], consequence: null },
   ...fields,
 })
 
@@ -70,10 +70,42 @@ test('a question shows what its turn showed before it asked, in order, not of ot
     event(8, 1_000, 't1', fileShown(tab)),
   ]
   const names = (shownFiles: Shown[]) => shownFiles.map(({ file: one }) => one.name)
-  expect(names(shownBefore(events, asked))).toEqual(['sheet.png', 'page.png', 'flows.pdf'])
+  expect(names(shownFor(events, asked).files)).toEqual(['sheet.png', 'page.png', 'flows.pdf'])
   // Before the event that asked it has come, by time.
-  expect(names(shownBefore(events.slice(0, 6), asked))).toEqual(['sheet.png', 'page.png', 'flows.pdf'])
-  expect(shownBefore([], asked)).toEqual([])
+  expect(names(shownFor(events.slice(0, 6), asked).files)).toEqual(['sheet.png', 'page.png', 'flows.pdf'])
+  expect(shownFor([], asked)).toEqual({ files: [], page: null })
+})
+
+test('a question shows only what belongs to it: the newest page, not pictures of work done before', () => {
+  const asked = decision({ id: 'd' })
+  const names = (shownFiles: Shown[]) => shownFiles.map(({ file: one }) => one.name)
+  const mock = { type: 'artifact', name: 'a-21', title: 'A-21 Two-factor', kind: 'html' }
+  const ask = (seq: number) => event(seq, 1_000, 't1', { type: 'decision.asked', decisionId: 'd', title: 'Which?' })
+  const start = event(1, 100, 't1', { type: 'turn.started', text: 'Build A-21' })
+  // Screenshots of finished work, then mock-ups to choose from: the mock-ups are what it asks about.
+  const before = [start, event(2, 200, 't1', fileShown(sheet)), event(3, 300, 't1', mock)]
+  expect(shownFor([...before, ask(4)], asked)).toEqual({
+    files: [],
+    page: { name: 'a-21', title: 'A-21 Two-factor', kind: 'html' },
+  })
+  // What is shown after the page comes with it; the same picture shown again is the new one.
+  const again = { ...shown('tab.png', 'After the fix'), from: tab.from }
+  const after = [...before, event(4, 400, 't1', fileShown(tab)), event(5, 500, 't1', fileShown(again)), ask(6)]
+  expect(shownFor(after, asked).files.map(({ title }) => title)).toEqual(['After the fix'])
+  expect(shownFor(after, asked).page?.name).toBe('a-21')
+  // An answer or a message of the user ends what came before it.
+  for (const said of [
+    { type: 'decision.answered', decisionId: 'other', answer: '2' },
+    { type: 'message.added', id: 'm', text: 'Go on' },
+  ])
+    expect(shownFor([...before, event(4, 400, 't1', said), ask(5)], asked)).toEqual({ files: [], page: null })
+  // Long at work on something else since: what it showed then is not what it asks about.
+  const steps = (count: number) =>
+    Array.from({ length: count }, (_, n) =>
+      event(10 + n, 500, 't1', { type: 'tool.started', id: `s${n}`, kind: 'edit', title: 'Edit form.tsx' }),
+    )
+  expect(shownFor([...before, ...steps(3), ask(30)], asked).page?.name).toBe('a-21')
+  expect(names(shownFor([start, event(2, 200, 't1', fileShown(sheet)), ...steps(9), ask(30)], asked).files)).toEqual([])
 })
 
 test('in the main chat, what a task showed in a turn is one line, with its workspace for Show in Finder', () => {
@@ -197,7 +229,7 @@ test('the card of a question shows the pictures of its turn in a row, and other 
   const html = drawn([sheet, tab, flows], {
     options: ['1 Sheet', '3 In the money tab'].map((label) => ({ label, description: null })),
   })
-  expect(html).toContain('Shown before it asked')
+  expect(html).toContain('Shown for this question')
   expect(html).toContain('1 Sheet — a form that slides up')
   expect(html).toContain('3 ငွေ tab ထဲမှာ တန်း — ဖုန်း 390')
   expect(html).toContain('flows.pdf')
@@ -205,24 +237,24 @@ test('the card of a question shows the pictures of its turn in a row, and other 
   // The pictures are read only when they come near the screen: none is in the page yet.
   expect(html).not.toContain('<img')
   // A permission shows none of them.
-  expect(drawn([sheet], { category: 'push', title: 'Push to GitHub?' })).not.toContain('Shown before it asked')
+  expect(drawn([sheet], { category: 'push', title: 'Push to GitHub?' })).not.toContain('Shown for this question')
 })
 
 test('choices with pictures show each picture on its choice, the rest beside them; folded, no picture shows', () => {
   const html = drawn([sheet, page, tab, flows], { options, multiple: true })
-  expect(html).toContain('aria-label="View 1 Sheet (Recommended)"')
-  expect(html).toContain('aria-label="View 2 Page"')
-  expect(html).not.toContain('aria-label="View 3 In the money tab"')
+  expect(html).toContain('aria-label="Preview 1 Sheet (Recommended)"')
+  expect(html).toContain('aria-label="Preview 2 Page"')
+  expect(html).not.toContain('aria-label="Preview 3 In the money tab"')
   expect(html).toContain('aria-pressed="false"')
   const also = html.slice(html.indexOf('Also shown'))
   expect(also).toContain('3 ငွေ tab ထဲမှာ တန်း — ဖုန်း 390')
   expect(also).toContain('flows.pdf')
   expect(also).not.toContain('sheet.png')
-  expect(html).not.toContain('Shown before it asked')
+  expect(html).not.toContain('Shown for this question')
   // Folded, the line of the card has no picture: they are only in its hidden body.
   const folded = drawn([sheet, page, tab, flows], { options, multiple: true }, true)
   const line = folded.slice(0, folded.indexOf('hidden=""'))
-  expect(line).not.toContain('View')
+  expect(line).not.toContain('Preview')
   expect(line).not.toContain('Also shown')
 })
 
@@ -233,7 +265,7 @@ test('pictures and files of a task show as a row and as cards, each opening the 
       read: async () => ({ mediaType: 'image/png', data: '' }),
     }),
   )
-  expect(html).toContain('aria-label="View 1 Sheet — a form that slides up"')
+  expect(html).toContain('aria-label="Preview 1 Sheet — a form that slides up"')
   expect(html).toContain('>HTML<')
   expect(html).toContain('receipt.html')
   expect(html).toContain('other.zip')

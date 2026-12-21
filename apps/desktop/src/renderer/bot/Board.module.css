@@ -1,0 +1,239 @@
+/*
+ * The board beside the chat of Vecdo Bot, as the owner chose on 2026-12-19 (design 1, "Chat + Board"): a quiet column
+ * with a line at its left. In a narrow window it lies over the chat, opened with the button of the title bar.
+ */
+.board {
+  composes: scrollFade from "../fade.module.css";
+  flex: none;
+  width: 264px;
+  min-height: 0;
+  padding: 14px 14px 24px;
+  overflow-y: auto;
+  border-left: 1px solid var(--line-soft);
+  background: var(--bg-panel);
+}
+
+.part {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.part + .part {
+  margin-top: 18px;
+}
+
+.heading {
+  composes: meta quiet from "../type.module.css";
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0 6px 4px;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+
+.headingText {
+  flex: 1;
+  min-width: 0;
+}
+
+/* A line of the board: what it is, and a number or a word at the right. */
+.line {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 26px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  text-align: left;
+}
+
+button.line:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+button.line:enabled:hover {
+  background: var(--bg-raised);
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.number {
+  composes: uiStrong main from "../type.module.css";
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.of {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-quiet);
+}
+
+.dot[data-tone="working"] {
+  background: var(--status-running);
+}
+
+.dot[data-tone="waiting"] {
+  background: var(--status-waiting);
+}
+
+.dot[data-tone="done"] {
+  background: var(--status-done);
+}
+
+.dot[data-tone="failed"] {
+  background: var(--status-danger);
+}
+
+/* Paused: an empty ring, like the mark of a paused task. */
+.dot[data-tone="paused"] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--text-quiet);
+}
+
+/* None of them now: its colour would call for nothing. */
+.none .dot {
+  opacity: 0.35;
+}
+
+.none .number {
+  color: var(--text-quiet);
+  font-weight: 400;
+}
+
+/* The tasks of a line that was opened. */
+.tasks {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 4px 9px;
+  padding-left: 6px;
+  border-left: 1px solid var(--line-card);
+}
+
+.task {
+  composes: meta soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+}
+
+.task:hover {
+  background: var(--bg-raised);
+  color: var(--text-main);
+}
+
+.task:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+.more {
+  composes: meta quiet from "../type.module.css";
+  padding: 3px 6px;
+}
+
+.word {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.word[data-tone="working"] {
+  color: var(--status-running);
+}
+
+.word[data-tone="done"] {
+  color: var(--status-done);
+}
+
+.word[data-tone="failed"] {
+  color: var(--status-danger);
+}
+
+.word[data-tone="waiting"] {
+  color: var(--status-waiting);
+}
+
+/* What a login has left, with a small mark at what is kept for the user. */
+.bar {
+  position: relative;
+  height: 3px;
+  margin: 0 6px 5px;
+  border-radius: 2px;
+  background: var(--bg-control);
+}
+
+.left {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--status-done);
+}
+
+.left[data-closed] {
+  background: var(--status-waiting);
+}
+
+.kept {
+  position: absolute;
+  top: -2px;
+  width: 1px;
+  height: 7px;
+  background: var(--line-focus);
+}
+
+/* A goal of its todo list, with its steps when it is opened. */
+.step {
+  composes: meta soft from "../type.module.css";
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 6px;
+  overflow-wrap: anywhere;
+}
+
+.step[data-done] {
+  color: var(--text-quiet);
+}
+
+.tick {
+  flex: none;
+  width: 10px;
+  color: var(--text-quiet);
+}
+
+.step[data-done] .tick {
+  color: var(--status-done);
+}
+
+.empty {
+  composes: meta quiet from "../type.module.css";
+  margin: 0;
+  padding: 0 6px;
+}

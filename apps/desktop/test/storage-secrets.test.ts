@@ -62,7 +62,7 @@ test('a secret that is kept while Storage is open shows there, when its task cha
   const holder = document.createElement('div')
   document.body.append(holder)
   const root = createRoot(holder)
-  await act(async () => root.render(createElement(StoragePage, { state })))
+  await act(async () => root.render(createElement(StoragePage, { state, onTaskGone: () => {} })))
   await wait(0)
   expect(holder.textContent).toContain('No task has a password or a key.')
   expect(asked).toBe(1)

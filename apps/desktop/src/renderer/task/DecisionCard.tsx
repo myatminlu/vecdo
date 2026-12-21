@@ -1,14 +1,26 @@
 import { type DeciderRun, type Decision, FULL_ACCESS, PERMISSION, type TrashItem, trashOnly } from '@vecdo/protocol'
-import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconChevronUp from '../assets/icon-chevron-up-14.svg'
+import iconFile from '../assets/icon-file-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import iconShield from '../assets/icon-shield.svg'
+import { BotSuggestion, BotTag } from '../bot/BotSuggestion.tsx'
 import { composing } from '../composer/MessageEditor.tsx'
 import { DeciderAdvice } from '../decider/DeciderAnswer.tsx'
+import { adviceOfRun, type DeciderAdviceInfo } from '../decider/plan.ts'
 import { bridge } from '../engine.ts'
 import { Button, CheckBox, Icon } from '../parts/parts.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
@@ -17,20 +29,24 @@ import { formatBytes } from '../settings/storage.ts'
 import { copySelection } from './copying.ts'
 import styles from './DecisionCard.module.css'
 import {
+  answerOf,
   CONSEQUENCES,
   commandOf,
+  deciderOptions,
   firstLineOf,
   lookOf,
   otherAnswers,
   ownAnswerHint,
+  pickedNote,
   SCOPES,
   scopeNote,
   startingScope,
 } from './decisions.ts'
+import { useFileViewer } from './file-preview.ts'
 import { cardDraft, escapeFolds, focusAfter, forgetCardDraft, keepCardDraft, keptNote } from './fold.ts'
 import type { Locator } from './paths.ts'
 import { LazyPicture, type Read, ShownFiles, useOrigins } from './ShownFiles.tsx'
-import { alsoShown, choicePictures, type Shown } from './shown.ts'
+import { alsoShown, choicePictures, type Shown, type ShownPage } from './shown.ts'
 import { elapsed } from './transcript.ts'
 
 /** The other decisions that wait, which the card goes through one at a time. */
@@ -59,12 +75,15 @@ export function DecisionCard({
   onFold = () => {},
   onStop = null,
   shown = [],
+  page = null,
+  onPage = null,
   read,
   locator = null,
+  onOpenTask = null,
 }: {
   decision: Decision
   /** What the Decider thinks of it, when it is turned on: that it thinks, or its advice. */
-  decider?: DeciderRun | null
+  decider?: DeciderRun | DeciderAdviceInfo | null
   /** The folder of the task, which the command shows without. */
   folder?: string | null
   /** The name of the account that asks. */
@@ -82,13 +101,18 @@ export function DecisionCard({
   /** Stops the turn that still runs while the decision waits, from the folded line, which is all there is then. */
   onStop?: (() => void) | null
   /**
-   * What the turn of the question showed before it asked, like screenshots of designs, as the owner chose on 2026-12-10,
-   * so that the user decides on them in the card, also in the main chat.
+   * What was shown for the question, like screenshots of designs, as the owner chose on 2026-12-10, so that the user
+   * decides on them in the card, also in the main chat.
    */
   shown?: readonly Shown[]
+  /** The page that was shown for it, like mock-ups to choose from, and what previews it beside the chat. */
+  page?: ShownPage | null
+  onPage?: ((page: ShownPage) => void) | null
   read?: Read | undefined
   /** Where the originals of its pictures are: of the task that asked. */
   locator?: Locator | null
+  /** Opens the task that asks, where the card shows questions of several. */
+  onOpenTask?: (() => void) | null
 }) {
   const look = lookOf(decision)
   const permission = look === 'scoped' || look === 'once'
@@ -115,30 +139,53 @@ export function DecisionCard({
   // What the agent says the command does comes first; the command opens under it. A sign-in says what it is for.
   const about = permission || look === 'signIn' ? decision.about : null
   const [open, setOpen] = useState(about === null)
-  const consequence = permission ? CONSEQUENCES[decision.category] : undefined
+  // What Vecdo keeps first, Undo puts back: then the card does not say that it cannot. The exact words of the engine
+  // stay, where those of the category would be wrong, like what deleting a worktree takes away.
+  const keptFirst = decision.backup?.kept === true
+  const consequence = permission
+    ? (decision.consequence ?? (keptFirst ? undefined : CONSEQUENCES[decision.category]))
+    : undefined
   const note =
     look === 'question'
       ? decision.options.length > 0
-        ? decision.multiple
-          ? 'Pick one or more.'
-          : null
+        ? pickedNote(decision, picked, words)
         : null
       : look === 'spend'
         ? 'Nothing more is spent before you answer.'
         : look === 'once'
           ? decision.category === 'guard'
             ? null
-            : 'Asked every time, because it can lose data.'
+            : keptFirst
+              ? 'Asked every time.'
+              : 'Asked every time, because it can lose data.'
           : scope === PERMISSION.always
             ? scopeNote(decision, scope)
             : null
 
   // Choices with pictures, which the agent gave with ask_user: each picture on its choice, the rest beside them.
   const withPictures = look === 'question' && decision.options.some(({ picture }) => picture)
+  const advice = decider ? ('mode' in decider ? adviceOfRun(decider) : decider) : null
+  const leaning = deciderOptions(decision, advice)
+  // What Vecdo Bot would answer, for a question of a task that it leads. It answers nothing, and nothing is picked.
+  const suggestion = look === 'question' ? (decision.suggestion ?? null) : null
+  const suggests = (label: string) => suggestion?.answer === label
 
+  // A click only picks, as the owner chose on 2026-12-17: nothing goes before Send, so that a click by mistake, or one
+  // while the user still thinks, costs nothing. The buttons of a permission name what they do, and do it at once.
+  const picks = look === 'question' && decision.options.length > 0
   const choose = (label: string) => {
-    if (!decision.multiple) return onAnswer(label)
-    setPicked(picked.includes(label) ? picked.filter((other) => other !== label) : [...picked, label])
+    if (!decision.multiple) return setPicked([label])
+    const next = picked.includes(label) ? picked.filter((other) => other !== label) : [...picked, label]
+    // In the order of the question, however they were clicked.
+    setPicked(decision.options.flatMap((option) => (next.includes(option.label) ? [option.label] : [])))
+  }
+  const [sending, setSending] = useState(false)
+  const ready = answerOf(picked, words)
+  const sendPicked = () => {
+    if (ready === null || sending) return
+    setSending(true)
+    // Not sent, like while the engine starts again: all of it is still there.
+    void onAnswer(ready).finally(() => setSending(false))
   }
 
   const pager = count > 1 ? { position, count, onMove } : null
@@ -154,6 +201,7 @@ export function DecisionCard({
         folded={folded}
         onFold={onFold}
         onStop={onStop}
+        onOpenTask={onOpenTask}
       />
     )
   }
@@ -168,16 +216,26 @@ export function DecisionCard({
       folded={folded}
       onFold={onFold}
       onStop={onStop}
+      onOpenTask={onOpenTask}
       kept={keptNote(picked.length, words)}
+      onSend={picks ? sendPicked : null}
     >
       {about && <span className={styles.kind}>{decision.title}</span>}
       <p className={styles.title}>{about ?? decision.title}</p>
       {consequence && <p className={styles.consequence}>{consequence}</p>}
+      {decision.backup && (
+        // Whether Undo will put it back, as the engine found it: it makes and proves the backup itself.
+        <p className={styles.consequence}>
+          <b className={styles.backup}>{decision.backup.kept ? 'Vecdo keeps it first.' : 'No backup.'}</b>{' '}
+          {decision.backup.text}
+        </p>
+      )}
       {decision.also.length > 0 && (
         // One answer for the whole line: the question is about the most severe of what it does.
         <p className={styles.consequence}>Also in this command: {alsoInWords(decision)}</p>
       )}
       {decider && <DeciderAdvice run={decider} />}
+      {suggestion && <BotSuggestion suggestion={suggestion} />}
 
       {look === 'question' || look === 'spend' || look === 'signIn'
         ? decision.detail && <p className={styles.explanation}>{decision.detail}</p>
@@ -224,63 +282,133 @@ export function DecisionCard({
         </div>
       )}
 
-      {/* A question shows what its turn showed before it asked; a permission does not. */}
+      {/* A question shows what was shown for it; a permission does not. */}
+      {look === 'question' && page && (
+        <div className={styles.page}>
+          <span className={styles.pageIcon}>
+            <Icon src={iconFile} size={14} />
+          </span>
+          <span className={styles.pageText}>
+            <span className={styles.pageTitle}>{page.title}</span>
+            <span className={styles.pageKind} data-copy="skip">
+              Page · shown for this question
+            </span>
+          </span>
+          {onPage && (
+            <span data-copy="skip">
+              <Button look="secondary" onClick={() => onPage(page)}>
+                Preview
+              </Button>
+            </span>
+          )}
+        </div>
+      )}
       {look === 'question' &&
         (withPictures ? (
           <PictureChoices
             decision={decision}
             picked={picked}
+            leaning={leaning}
+            suggests={suggests}
             read={read}
             locator={locator}
             onChoose={(label) => choose(label)}
           />
         ) : (
-          <ShownFiles files={shown} read={read} locator={locator} label="Shown before it asked" />
+          <ShownFiles files={shown} read={read} locator={locator} label="Shown for this question" />
         ))}
 
-      {look === 'question' && decision.options.length > 0 && !withPictures && (
+      {picks && !withPictures && (
         // What the user can choose is part of the question: copied, its options are points.
-        <div className={styles.choices} data-copy="list">
-          {decision.options.map((option) => (
-            <Button
-              key={option.label}
-              look={picked.includes(option.label) ? 'primary' : 'secondary'}
-              wrap
-              title={option.description ?? undefined}
-              onClick={() => choose(option.label)}
-            >
-              {option.label}
-            </Button>
-          ))}
+        // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useAriaPropsSupportedByRole: it has a role, of two
+        <div
+          className={styles.rows}
+          data-copy="list"
+          role={decision.multiple ? 'group' : 'radiogroup'}
+          aria-label={decision.title}
+          onKeyDown={decision.multiple ? undefined : (event) => pickByArrow(event, setPicked)}
+        >
+          {decision.options.map((option, index) => {
+            const on = picked.includes(option.label)
+            return (
+              // biome-ignore lint/a11y/useAriaPropsSupportedByRole: a radio button or a check box, both of which are checked
+              <button
+                key={option.label}
+                type="button"
+                className={styles.choice}
+                role={decision.multiple ? 'checkbox' : 'radio'}
+                aria-checked={on}
+                // One stop for Tab, like every group of radio buttons: the arrows go through the others.
+                tabIndex={decision.multiple || on || (picked.length === 0 && index === 0) ? 0 : -1}
+                data-label={option.label}
+                data-leaning={leaning.has(option.label) ? 'true' : undefined}
+                data-copy-text={option.label}
+                onClick={() => choose(option.label)}
+              >
+                <span className={decision.multiple ? styles.tick : styles.radio} aria-hidden />
+                <span className={styles.choiceText}>
+                  <span className={styles.choiceLabel}>
+                    {option.label}
+                    {leaning.has(option.label) && <span className={styles.deciderTag}>◆ Decider</span>}
+                    {suggests(option.label) && <BotTag />}
+                  </span>
+                  {option.description && <span className={styles.choiceMeans}>{option.description}</span>}
+                </span>
+              </button>
+            )
+          })}
         </div>
       )}
       {withPictures && (
         <ShownFiles files={alsoShown(shown, decision.options)} read={read} locator={locator} label="Also shown" />
       )}
 
-      {(permission || look === 'spend' || note || (look === 'question' && picked.length > 0)) && (
-        <div className={styles.footer} data-copy="skip">
-          {look === 'scoped' && (
-            <label className={styles.scope}>
-              <span className={styles.scopeLabel}>{offered.find((choice) => choice.answer === scope)?.label}</span>
-              <Icon src={iconChevronDown} size={12} />
-              <select
-                className={styles.scopeSelect}
-                aria-label="How long it lasts"
-                value={scope}
-                onChange={(event) => setScope(event.target.value)}
-              >
-                {offered.map((choice) => (
-                  <option key={choice.answer} value={choice.answer}>
-                    {choice.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <p className={styles.note}>{note}</p>
-          {look === 'question' && decision.multiple && picked.length > 0 && (
-            <Button onClick={() => onAnswer(picked.join(', '))}>Answer</Button>
+      {picks && (
+        <OwnAnswer
+          hint={ownAnswerHint(decision)}
+          words={words}
+          onWords={setWords}
+          onAnswer={onAnswer}
+          onEnter={sendPicked}
+        />
+      )}
+
+      {(permission || look === 'spend' || note) && (
+        <Footer
+          note={note}
+          status={picks}
+          lead={
+            look === 'scoped' && (
+              <label className={styles.scope}>
+                <span className={styles.scopeLabel}>{offered.find((choice) => choice.answer === scope)?.label}</span>
+                <Icon src={iconChevronDown} size={12} />
+                <select
+                  className={styles.scopeSelect}
+                  aria-label="How long it lasts"
+                  value={scope}
+                  onChange={(event) => setScope(event.target.value)}
+                >
+                  {offered.map((choice) => (
+                    <option key={choice.answer} value={choice.answer}>
+                      {choice.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )
+          }
+        >
+          {picks && (
+            <>
+              {picked.length > 0 && (
+                <Button look="ghost" disabled={sending} onClick={() => setPicked([])}>
+                  Clear
+                </Button>
+              )}
+              <Button disabled={ready === null || sending} title="Send this answer · ⌘Return" onClick={sendPicked}>
+                {sending ? 'Sending…' : 'Send'}
+              </Button>
+            </>
           )}
           {permission && (
             <>
@@ -312,34 +440,52 @@ export function DecisionCard({
                 {option.label}
               </Button>
             ))}
-        </div>
+        </Footer>
       )}
 
-      <OwnAnswer hint={ownAnswerHint(decision)} words={words} onWords={setWords} onAnswer={onAnswer} />
+      {!picks && <OwnAnswer hint={ownAnswerHint(decision)} words={words} onWords={setWords} onAnswer={onAnswer} />}
     </Card>
   )
 }
 
+/** ↑ and ↓ pick the choice before or after, like in every group of radio buttons, and go round at its ends. */
+function pickByArrow(event: KeyboardEvent<HTMLElement>, pick: (labels: string[]) => void) {
+  const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key]
+  if (!step) return
+  const all = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-label]')]
+  const at = all.indexOf(document.activeElement as HTMLElement)
+  const next = at === -1 ? undefined : all[(at + step + all.length) % all.length]
+  if (!next?.dataset.label) return
+  event.preventDefault()
+  next.focus()
+  pick([next.dataset.label])
+}
+
 /**
  * The choices of a question with their pictures, as the owner chose on 2026-12-10: each picture on its choice, which a
- * click picks, and a View that opens all of them large, with the original in Finder. A choice without a picture shows
+ * click picks, and a Preview that shows all of them large, with the original in Finder. A choice without a picture shows
  * its words only.
  */
 function PictureChoices({
   decision,
   picked,
+  leaning,
+  suggests,
   read,
   locator,
   onChoose,
 }: {
   decision: Decision
   picked: readonly string[]
+  leaning: Set<string>
+  /** Whether Vecdo Bot would choose it. */
+  suggests: (label: string) => boolean
   read?: Read | undefined
   locator: Locator | null
   onChoose: (label: string) => void
 }) {
   const pictures = choicePictures(decision.options)
-  const [viewing, setViewing] = useState<number | null>(null)
+  const [viewing, setViewing] = useFileViewer(pictures, locator)
   const originOf = useOrigins(viewing === null ? null : locator, pictures)
   return (
     // Copied, its options are points with their words, like the options without pictures.
@@ -353,7 +499,8 @@ function PictureChoices({
             <button
               type="button"
               className={on ? styles.pictureChosen : styles.pictureChoose}
-              aria-pressed={decision.multiple ? on : undefined}
+              aria-pressed={on}
+              data-leaning={leaning.has(option.label) ? 'true' : undefined}
               title={option.description ?? undefined}
               onClick={() => onChoose(option.label)}
             >
@@ -363,15 +510,21 @@ function PictureChoices({
                 <span className={styles.pictureNone} />
               )}
               <span className={styles.pictureLabel}>{option.label}</span>
+              {leaning.has(option.label) && (
+                <span className={styles.pictureDecider} data-copy="skip">
+                  ◆ Decider
+                </span>
+              )}
+              {suggests(option.label) && <BotTag />}
             </button>
             {picture && read && (
               <button
                 type="button"
                 className={styles.pictureView}
-                aria-label={`View ${option.label}`}
+                aria-label={`Preview ${option.label}`}
                 onClick={() => setViewing(at)}
               >
-                View
+                Preview
               </button>
             )}
           </div>
@@ -404,7 +557,9 @@ function Card({
   folded,
   onFold,
   onStop,
+  onOpenTask = null,
   kept,
+  onSend = null,
   children,
 }: {
   decision: Decision
@@ -416,8 +571,11 @@ function Card({
   folded: boolean
   onFold: (folded: boolean) => void
   onStop: (() => void) | null
+  onOpenTask?: (() => void) | null
   /** What the user picked or wrote in it, which the folded line says stays, like "1 picked · draft kept". */
   kept: string | null
+  /** Sends what was picked or written, with ⌘Return anywhere in the card. */
+  onSend?: (() => void) | null
   children: ReactNode
 }) {
   const body = useId()
@@ -472,6 +630,11 @@ function Card({
           return
         }
         const { key, altKey, ctrlKey, metaKey, shiftKey, defaultPrevented } = event
+        if (onSend && !folded && key === 'Enter' && (metaKey || ctrlKey) && !defaultPrevented && !event.repeat) {
+          event.preventDefault()
+          onSend()
+          return
+        }
         const press = { key, altKey, ctrlKey, metaKey, shiftKey, defaultPrevented, composing: composing(event) }
         if (folded || !escapeFolds(press)) return
         event.preventDefault()
@@ -541,8 +704,17 @@ function Card({
       ) : (
         <div className={styles.header} data-copy="skip">
           <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
-          <span className={styles.who}>{account} asks you</span>
-          <span className={styles.task}>{task}</span>
+          <span className={onOpenTask ? styles.whoBeside : styles.who}>
+            {account}
+            <span className={styles.asks}> asks you</span>
+          </span>
+          {onOpenTask ? (
+            <button type="button" className={styles.openTask} title="Open this task by itself" onClick={onOpenTask}>
+              {task}
+            </button>
+          ) : (
+            <span className={styles.task}>{task}</span>
+          )}
           <Waited since={decision.createdAt} />
           {pager && (
             <span className={styles.pager}>
@@ -602,6 +774,7 @@ function TrashCard({
   folded,
   onFold,
   onStop,
+  onOpenTask,
 }: {
   decision: Decision
   items: TrashItem[]
@@ -612,6 +785,7 @@ function TrashCard({
   folded: boolean
   onFold: (folded: boolean) => void
   onStop: (() => void) | null
+  onOpenTask: (() => void) | null
 }) {
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set(cardDraft(decision.id).picked))
   const [words, setWords] = useState(() => cardDraft(decision.id).words)
@@ -641,6 +815,7 @@ function TrashCard({
       folded={folded}
       onFold={onFold}
       onStop={onStop}
+      onOpenTask={onOpenTask}
       kept={keptNote(kept.size, words, 'unticked')}
     >
       <span className={styles.kind}>Move to the Trash</span>
@@ -666,8 +841,7 @@ function TrashCard({
           </li>
         ))}
       </ul>
-      <div className={styles.footer} data-copy="skip">
-        <p className={styles.note}>Vecdo measured the sizes itself.</p>
+      <Footer note="Vecdo measured the sizes itself.">
         <Button look="ghost" onClick={() => onAnswer(PERMISSION.no)}>
           Don’t allow
         </Button>
@@ -676,10 +850,76 @@ function TrashCard({
             ? 'Move to the Trash'
             : `Move ${going.length === items.length && items.length > 1 ? 'all ' : ''}${known ? formatBytes(total) : going.length} to the Trash`}
         </Button>
-      </div>
+      </Footer>
       <OwnAnswer hint="Or answer in your own words" words={words} onWords={setWords} onAnswer={onAnswer} />
     </Card>
   )
+}
+
+/** A note needs this much beside the pill and the buttons to be read. With less it gets a line of its own. */
+const NOTE_ROOM = 240
+
+/**
+ * The end of a card: the pill of how long it lasts, the note and the buttons. As the owner chose on 2026-12-19 (C1), the
+ * note has a line of its own over the whole width when it would be squeezed beside them, like in a narrow panel, where
+ * it broke after every word and pushed the buttons out of the card. Measured from what is in it, not from a width, as
+ * the buttons, their words and the size of the chat differ. While all fits, it is one row.
+ */
+function Footer({
+  note,
+  status = false,
+  lead,
+  children,
+}: {
+  note: ReactNode
+  /** The note changes while the user chooses, and is read out then. */
+  status?: boolean
+  /** Before the note, like the pill of how long it lasts. */
+  lead?: ReactNode
+  /** The buttons, which stay at the right. */
+  children: ReactNode
+}) {
+  const footer = useRef<HTMLDivElement>(null)
+  const words = useRef<HTMLParagraphElement>(null)
+  const [ownLine, setOwnLine] = useState(false)
+  const measure = useCallback(() => {
+    if (footer.current && words.current) setOwnLine(noteNeedsLine(footer.current, words.current))
+  }, [])
+  // After every render: the words of the note and of the buttons change without the footer changing its width.
+  useLayoutEffect(measure)
+  useLayoutEffect(() => {
+    if (!footer.current || typeof ResizeObserver === 'undefined') return
+    const watching = new ResizeObserver(measure)
+    watching.observe(footer.current)
+    return () => watching.disconnect()
+  }, [measure])
+  return (
+    <div ref={footer} className={styles.footer} data-note={ownLine ? 'line' : undefined} data-copy="skip">
+      {lead}
+      <p ref={words} className={styles.note} role={status ? 'status' : undefined}>
+        {note}
+      </p>
+      <span className={styles.actions}>{children}</span>
+    </div>
+  )
+}
+
+/**
+ * Whether the note has too little room beside the rest of its row. The rest is as wide as it is by itself: each button
+ * and the pill, which do not shrink, so that the answer is the same in one row and in several.
+ */
+function noteNeedsLine(row: HTMLElement, note: HTMLElement): boolean {
+  const lines = document.createRange()
+  lines.selectNodeContents(note)
+  // In one line it is as wide as its lines together.
+  const natural = [...(lines.getClientRects?.() ?? [])].reduce((sum, { width }) => sum + width, 0)
+  if (natural === 0) return false
+  const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0
+  const beside = [...row.children]
+    .filter((part) => part !== note)
+    .flatMap((part) => (part.classList.contains(styles.actions ?? '') ? [...part.children] : [part]))
+  const taken = beside.reduce((sum, part) => sum + (part as HTMLElement).offsetWidth + gap, 0)
+  return taken + Math.min(natural, NOTE_ROOM) > row.clientWidth
 }
 
 /**
@@ -699,8 +939,9 @@ function Waited({ since, short = false }: { since: number; short?: boolean }) {
       {elapsed(Date.now() - since)}
     </span>
   ) : (
-    <span className={styles.waited}>
-      Waiting for your answer · <span ref={clock}>{elapsed(Date.now() - since)}</span>
+    <span className={styles.waited} title="Waiting for your answer">
+      <span className={styles.waitedWords}>Waiting for your answer · </span>
+      <span ref={clock}>{elapsed(Date.now() - since)}</span>
     </span>
   )
 }
@@ -717,13 +958,17 @@ function OwnAnswer({
   words,
   onWords: setWords,
   onAnswer,
+  onEnter,
 }: {
   hint: string
   words: string
   onWords: (words: string) => void
   onAnswer: (answer: string) => Promise<boolean>
+  /** Return sends with this, like the words with what was picked: the card has a Send of its own then. */
+  onEnter?: () => void
 }) {
   const send = () => {
+    if (onEnter) return onEnter()
     if (!words.trim()) return
     const sent = words
     setWords('')
@@ -756,9 +1001,11 @@ function OwnAnswer({
           send()
         }}
       />
-      <button type="submit" className={words.trim() ? styles.ownSend : styles.ownIdle} aria-label="Send this answer">
-        <Icon src={iconArrowUp} size={14} colour={words.trim() ? 'var(--action-text)' : 'var(--text-main)'} />
-      </button>
+      {!onEnter && (
+        <button type="submit" className={words.trim() ? styles.ownSend : styles.ownIdle} aria-label="Send this answer">
+          <Icon src={iconArrowUp} size={14} colour={words.trim() ? 'var(--action-text)' : 'var(--text-main)'} />
+        </button>
+      )}
     </form>
   )
 }

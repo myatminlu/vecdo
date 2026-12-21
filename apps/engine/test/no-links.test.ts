@@ -24,7 +24,7 @@ import {
 } from 'node:fs'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { guardFor } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -37,6 +37,7 @@ import {
   keepData,
   keepUnreadable,
   macGuard,
+  ownBranch,
   program,
   UNGUARDED_GIT,
   unguardedGit,
@@ -172,36 +173,69 @@ withLinks(
       rmSync(join(here.taskNotes, name), { force: true })
       symlinkSync(target, join(here.taskNotes, name))
     }
+    // The notes of a turn are written after its end is told, with git asked for its commits and for what changed, which
+    // takes a moment on a busy computer. progress.md is the last of them: only once it says that the turn finished
+    // have all of them been written, and only then does it count where to.
+    const written = async (text: string) => {
+      const finished = (wrote: string) => new RegExp(`^## .*, finished\\n\\n?${wrote} ${text}$`, 'm')
+      await vi.waitFor(
+        () => expect(readFileSync(join(here.taskNotes, 'progress.md'), 'utf8')).toMatch(finished('Asked:')),
+        { timeout: 20_000 },
+      )
+      expect(readFileSync(join(here.taskNotes, 'conversation.md'), 'utf8')).toMatch(finished('\\*\\*User:\\*\\*'))
+    }
     await here.say('next')
+    await written('next')
     expect(readFileSync(target, 'utf8')).toBe('ORIGINAL CONTENT OF A FILE OF THE USER\n')
     expect(lstatSync(join(here.taskNotes, 'conversation.md')).isFile()).toBe(true)
-    expect(readFileSync(join(here.taskNotes, 'conversation.md'), 'utf8')).toContain('next')
 
     // The whole folder of the notes as a link to another folder, like ~/Library/LaunchAgents: healed, never written into.
     const elsewhere = temporaryFolder()
     renameSync(here.taskNotes, `${here.taskNotes}-moved`)
     symlinkSync(elsewhere, here.taskNotes)
     await here.say('and again')
+    await written('and again')
     expect(readdirSync(elsewhere)).toEqual([])
     expect(lstatSync(here.taskNotes).isDirectory()).toBe(true)
-    expect(readFileSync(join(here.taskNotes, 'conversation.md'), 'utf8')).toContain('and again')
   },
 )
 
 withLinks('what an agent learned and the index of the artifacts are written never through a link', async () => {
-  const { task } = await setup()
+  const { task, client } = await setup()
   const here = await task('Login')
   const memoryVictim = victim()
   const indexVictim = victim()
+  const dailyDirVictim = temporaryFolder()
+  writeFileSync(join(dailyDirVictim, '2026-12-01.md'), 'ORIGINAL DAILY VICTIM\n')
   symlinkSync(memoryVictim, join(here.projectNotes, 'memory.md.new'))
+  symlinkSync(dailyDirVictim, join(here.projectNotes, 'memory'))
+  expect(await client.request('context.memoryDays', { projectId: here.workspace.projectId })).toEqual([])
+  expect(
+    await client.request('context.readMemoryDay', { projectId: here.workspace.projectId, day: '2026-12-01' }),
+  ).toEqual({
+    day: '2026-12-01',
+    text: '',
+  })
   mkdirSync(join(here.projectNotes, 'artifacts'), { recursive: true })
   symlinkSync(indexVictim, join(here.projectNotes, 'artifacts', 'index.json'))
   writeFileSync(join(here.taskNotes, 'learned.md'), '- $(touch /tmp/never-run)\n')
   await here.say(tool('show_artifact', { title: '$(touch /tmp/never-run)', name: 'page', markdown: '# Hi' }))
   expect(readFileSync(memoryVictim, 'utf8')).toBe('ORIGINAL CONTENT OF A FILE OF THE USER\n')
   expect(readFileSync(indexVictim, 'utf8')).toBe('ORIGINAL CONTENT OF A FILE OF THE USER\n')
+  expect(readFileSync(join(dailyDirVictim, '2026-12-01.md'), 'utf8')).toBe('ORIGINAL DAILY VICTIM\n')
+  expect(lstatSync(join(here.projectNotes, 'memory')).isDirectory()).toBe(true)
   expect(readFileSync(join(here.projectNotes, 'memory.md'), 'utf8')).toContain('$(touch /tmp/never-run)')
   expect(lstatSync(join(here.projectNotes, 'artifacts', 'index.json')).isFile()).toBe(true)
+
+  // A symlink at memory/YYYY-MM-DD.md itself is never followed when archiving or updating daily logs.
+  const today = new Date().toISOString().slice(0, 10)
+  const dayVictim = victim()
+  rmSync(join(here.projectNotes, 'memory', `${today}.md`), { force: true })
+  symlinkSync(dayVictim, join(here.projectNotes, 'memory', `${today}.md`))
+  writeFileSync(join(here.taskNotes, 'learned.md'), '- Another safe fact\n')
+  await here.say('next')
+  expect(readFileSync(dayVictim, 'utf8')).toBe('ORIGINAL CONTENT OF A FILE OF THE USER\n')
+  expect(lstatSync(join(here.projectNotes, 'memory', `${today}.md`)).isFile()).toBe(true)
 })
 
 withLinks('a pipe in the place of what an agent learned never keeps the engine waiting', async () => {
@@ -368,7 +402,8 @@ function taskFolders() {
     notes,
     history,
     gitFolder,
-    writable: [workspace, gitFolder, notes, history],
+    // As the runner gives it, with the task's own branch, the one ref of the project that it may change.
+    writable: [workspace, gitFolder, ownBranch(gitFolder, 't-1'), notes, history],
     env,
     identity,
   }
@@ -496,9 +531,14 @@ onMac('the tools of an agent that only looks make no caches, and the guard gets 
   }
   // Also one more than the guard has now, like the logins of #180, which a wrapper that names them would drop.
   const more = (wrapped: Guard) => wrapped as unknown as (...args: string[][]) => string[]
-  const input = { unguarded: false, readable: ['/secrets/of-the-task'] }
-  more(guardFor(guard, { ...input, readOnly: true }))(['claude', '-p'], ['/w'], ['/c'], ['/r'], ['/logins'])
-  more(guardFor(guard, { ...input, readOnly: false }))(['claude', '-p'], ['/w'], ['/c'], ['/r'], ['/logins'])
+  const task = { unguarded: false, cwd: '/task', readable: ['/secrets/of-the-task'] }
+  const looks = { ...task, readOnly: true }
+  more(guardFor(guard, looks))(['claude', '-p'], ['/w'], ['/c'], ['/logins'])
+  more(guardFor(guard, { ...task, readOnly: false }))(['claude', '-p'], ['/w'], ['/c'], ['/logins'])
+  const all = [['/w'], ['/c'], ['/logins'], ['/also'], null, ['/r'], ['/later']] as string[][]
+  more(guardFor(guard, looks))(['claude'], ...all)
+  more(guardFor(guard, { ...task, readOnly: false }))(['claude'], ...all)
+  more(guardFor(guard, { unguarded: false, cwd: '/task', readOnly: false }))(['claude'], ...all)
   expect(seen[0]?.[0]).toEqual([
     '/usr/bin/env',
     'PYTHONDONTWRITEBYTECODE=1',
@@ -506,16 +546,27 @@ onMac('the tools of an agent that only looks make no caches, and the guard gets 
     'claude',
     '-p',
   ])
-  // One that only looks reads no folder that the guard opens, like the secrets of a task: neither what its turn names
-  // nor what the one that starts the command gives. The agent of the task reads both.
-  expect(seen[0]?.slice(1)).toEqual([['/w'], ['/c'], [], ['/logins']])
-  expect(seen[1]).toEqual([['claude', '-p'], ['/w'], ['/c'], ['/secrets/of-the-task', '/r'], ['/logins']])
+  // With the folder that it looks at, whose git folder the guard of macOS keeps it from making anything in. One that only
+  // looks reads no folder that the guard opens, like the secrets of a task: neither what its turn names nor what the one
+  // that starts the command gives. The agent of the task reads both.
+  expect(seen[0]?.slice(1)).toEqual([['/w'], ['/c'], ['/logins'], ['/task'], null, []])
+  expect(seen[1]).toEqual([
+    ...[['claude', '-p'], ['/w'], ['/c'], ['/logins'], undefined, undefined],
+    ['/secrets/of-the-task'],
+  ])
+  expect(seen[2]?.slice(1)).toEqual([['/w'], ['/c'], ['/logins'], ['/also', '/task'], null, [], ['/later']])
+  expect(seen[3]).toEqual([
+    ...[['claude'], ['/w'], ['/c'], ['/logins'], ['/also'], null],
+    ...[['/secrets/of-the-task', '/r'], ['/later']],
+  ])
+  // An agent without secrets gets every argument as it is.
+  expect(seen[4]).toEqual([['claude'], ...all])
   // A program whose path has a =, which env would take for a variable, runs all the same.
   const folder = join(temporaryFolder(), 'a=b')
   mkdirSync(folder)
   writeFileSync(join(folder, 'tool'), '#!/bin/sh\necho "$PYTHONDONTWRITEBYTECODE $*"\n')
   chmodSync(join(folder, 'tool'), 0o755)
-  const [program = '', ...args] = guardFor((command) => command, { readOnly: true, unguarded: false })(
+  const [program = '', ...args] = guardFor((command) => command, { ...task, readOnly: true })(
     [join(folder, 'tool'), 'one two'],
     [],
   )
@@ -647,7 +698,7 @@ onMac(
     writeFileSync(join(workspace, 'dist', 'old.js'), 'x')
     const writable = [join(workspace, 'dist'), join(workspace, 'node_modules'), history]
     const looking = (line: string) => {
-      const [program = '', ...args] = guardFor(macGuard, { readOnly: true, unguarded: false })(
+      const [program = '', ...args] = guardFor(macGuard, { readOnly: true, unguarded: false, cwd: workspace })(
         ['/bin/sh', '-c', line],
         writable,
         [],
@@ -1033,8 +1084,10 @@ onMac(
     expect(
       await inGuard('cd / && mv "$W" "$O" && echo "gitdir: $O/x" > "$O/.git" && mv "$O" "$W"', writable, env),
     ).toBe(false)
-    // HEAD away in one turn, so that the guard of the next turn would see no git folder there.
-    expect(await inGuard('mv "$G/HEAD" "$G/HEAD.away"', writable, env)).toBe(true)
+    // HEAD away in one turn, so that the guard of the next turn would see no git folder there: the guard keeps the HEAD
+    // of the project's checkout itself where it is now, so as an agent of a project with Full access could.
+    expect(await inGuard('mv "$G/HEAD" "$G/HEAD.away"', writable, env)).toBe(false)
+    renameSync(join(gitFolder, 'HEAD'), join(gitFolder, 'HEAD.away'))
     expect(await inGuard(fsmonitorInto('$G/config'), writable, env)).toBe(false)
     expect(await inGuard('mv "$G/worktrees/t-1" "$O"', writable, env)).toBe(false)
     renameSync(join(gitFolder, 'HEAD.away'), join(gitFolder, 'HEAD'))
@@ -1048,9 +1101,11 @@ onMac(
   async () => {
     const { base, gitFolder, writable, env: named } = taskFolders()
     const env = { ...named, O: join(base, 'out') }
-    // What an agent can do in one turn (the dry run of 0.1.1): a link named .git that leads to itself in the git folder
-    // of its project, and in a folder of its task a .git file that names one.
-    expect(await inGuard('ln -s .git "$G/.git"', writable, env)).toBe(true)
+    // What an agent could do in one turn (the dry run of 0.1.1): a link named .git that leads to itself in the git folder
+    // of its project, which the guard no longer lets it make there, as an agent of a project with Full access can, and in
+    // a folder of its task a .git file that names one.
+    expect(await inGuard('ln -s .git "$G/.git"', writable, env)).toBe(false)
+    symlinkSync('.git', join(gitFolder, '.git'))
     expect(await inGuard('ln -s loop "$T/loop" && echo "gitdir: $T/loop" > "$T/.git"', writable, env)).toBe(true)
     expect(() => statSync(join(gitFolder, '.git'))).toThrow('ELOOP')
     // The next guard is still made, keeps the settings of git closed, and the links where they are.

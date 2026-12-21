@@ -3,9 +3,12 @@ import {
   type ArtifactKind,
   type Attachment,
   type DeciderRun,
+  type Decision,
+  EFFORT_NAMES,
   type Job,
   type News,
   problemsIn,
+  retriesOf,
   type SharedFolder,
   type TextChip,
   type Worked,
@@ -39,7 +42,9 @@ import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
 import { MergeCard } from '../decider/MergeCard.tsx'
 import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
+import { countedOnce, FROM_TERMINAL } from '../decisions/plan.ts'
 import { bridge } from '../engine.ts'
+import { modelName } from '../new-conversation/plan.ts'
 import type { TaskFile } from '../panel/files.ts'
 import type { PageTab } from '../panel/pages.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
@@ -48,10 +53,11 @@ import { PixelV, StillV } from '../parts/PixelV.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { type Origin, Viewer } from '../parts/Viewer.tsx'
-import { kindOfFile } from '../parts/viewer.ts'
+import { kindOfFile, pictureType } from '../parts/viewer.ts'
 import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
 import { keysOf } from '../shell/shortcuts.ts'
+import { BackupLine } from './BackupLine.tsx'
 import { ChipWords, named } from './ChipWords.tsx'
 import styles from './Conversation.module.css'
 import {
@@ -65,11 +71,14 @@ import {
 } from './copying.ts'
 import { DeliveredList } from './Delivered.tsx'
 import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
+import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
+import { useFileViewer } from './file-preview.ts'
 import { LeftCard } from './LeftCard.tsx'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
+import { PreferenceLine } from './PreferenceLine.tsx'
 import type { Locator } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated, useOnDisk, useWhereOf } from './places.tsx'
 import { type SecretActions, SecretCard } from './Secret.tsx'
@@ -81,18 +90,25 @@ import {
   activityLine,
   answerWords,
   type Block,
+  currentThought,
   doingLine,
   elapsed,
   JUST_NOW_MS,
   sentAt,
   skillLine,
+  stepsOf,
   type ToolStep,
+  thoughtText,
   timeOfDay,
   timesOf,
   withAnswersTogether,
   withoutFolder,
   workedFor,
 } from './transcript.ts'
+import { WakeLine } from './WakeLine.tsx'
+
+/** The same list while a chat has no answer from the terminal, so that nothing is made again for it. */
+const NO_DECISIONS: Decision[] = []
 
 /** The name of an account, also of one that was removed. */
 export type NameOf = (accountId: string) => { name: string; account: Account | null }
@@ -116,6 +132,7 @@ export function Conversation({
   readAttachment,
   readArtifact,
   decider,
+  fromTerminal = NO_DECISIONS,
   onArtifact,
   beside = null,
   onOpenTask,
@@ -134,7 +151,7 @@ export function Conversation({
    * The turn that runs now, how long it has really worked, whether it waits for the user, and the colour of the agent
    * that runs it. `null` when none runs.
    */
-  turn: { worked: Worked; waiting: boolean; colour: string } | null
+  turn: { worked: Worked; waiting: boolean; colour: string; label?: string } | null
   /** What the agent of the running turn runs in the background, and whether the turn waits for it. */
   jobs?: { jobs: Job[]; waiting: boolean } | null
   /** Stops the turn that runs, with what it runs in the background. */
@@ -163,6 +180,8 @@ export function Conversation({
   readArtifact?: (name: string) => Promise<{ kind: ArtifactKind; text: string }>
   /** What the Decider thought in this chat, and how the user rates it. */
   decider?: { chatId: string; runs: DeciderRun[]; onRate: Rate }
+  /** The decisions that were answered with `vecdo` in a terminal, whose answers here say so. */
+  fromTerminal?: Decision[]
   /** Opens a page that the agent showed beside the chat, as a tab of the tool panel. */
   onArtifact?: (artifact: PageTab) => void
   /** The name of the page that the open panel shows beside the chat, whose card here says so. */
@@ -192,11 +211,16 @@ export function Conversation({
     if (!next.delete(key)) next.add(key)
     setOpened(next)
   }
-  const lastKey = blocks.at(-1)?.key
+  // How the last turn ended keeps its Continue, also with a card after it that says what the user can do, or a note of
+  // Vecdo, like why its task stays paused.
+  const lastKey = blocks.findLast(
+    (block) => block.type !== 'left' && !(block.type === 'note' && block.note.kind === 'notice'),
+  )?.key
   // An answer of the Decider keeps its own look, with how it was decided.
   const byDecider = (block: AnswerBlock) =>
     decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided'
   const shown = withAnswersTogether(blocks, byDecider)
+  const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
   // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
   const lastOfPage = new Map(
     blocks.flatMap((block) => (block.type === 'artifact' ? [[block.name, block.key] as const] : [])),
@@ -227,8 +251,20 @@ export function Conversation({
         {shown.map((block) => {
           switch (block.type) {
             case 'answers':
-              return <AnswersCard key={block.key} answers={block.answers} />
+              return <AnswersCard key={block.key} answers={block.answers} terminal={terminal} />
             case 'user': {
+              // Vecdo woke the chat about its tasks: its own quiet line, never a message of the user.
+              if (block.woke)
+                return (
+                  <WakeLine
+                    key={block.key}
+                    woke={block.woke}
+                    at={block.at}
+                    open={opened.has(block.key)}
+                    onToggle={() => toggle(block.key)}
+                    onOpenTask={onOpenTask}
+                  />
+                )
               const run = block.byDecider && decider ? runOfMessage(decider.runs, decider.chatId, block.text) : null
               return (
                 <div key={block.key}>
@@ -245,7 +281,9 @@ export function Conversation({
                     readAttachment={readAttachment}
                     secrets={secrets}
                     byDecider={block.byDecider ?? false}
+                    byBot={block.byBot ?? false}
                     byVecdo={block.byVecdo ?? false}
+                    followUp={block.followUp ?? null}
                     byAutomation={block.byAutomation ?? false}
                     news={block.news}
                   />
@@ -346,6 +384,14 @@ export function Conversation({
                 </button>
               )
             }
+            case 'preference':
+              return <PreferenceLine key={block.key} id={block.id} text={block.text} />
+            case 'backup': {
+              const { key, type: _, ...kept } = block
+              return <BackupLine key={key} {...kept} />
+            }
+            case 'followup':
+              return <FollowUpCard key={block.key} block={block} />
             case 'artifact':
               if (block.kind === 'html' && readArtifact && lastOfPage.get(block.name) === block.key)
                 return (
@@ -363,7 +409,7 @@ export function Conversation({
                   key={block.key}
                   type="button"
                   className={styles.artifact}
-                  title="Open it beside the chat"
+                  title="Preview it beside the chat"
                   onClick={() => onArtifact?.(block)}
                 >
                   <span className={styles.artifactIcon}>
@@ -377,7 +423,7 @@ export function Conversation({
                     </span>
                   </span>
                   <span className={styles.artifactOpen} data-copy="skip">
-                    Open
+                    Preview
                   </span>
                 </button>
               )
@@ -411,8 +457,8 @@ export function Conversation({
             case 'secret':
               return <SecretCard key={block.key} name={block.name} note={block.note} by={block.by} actions={secrets} />
             case 'left':
-              // The agent's points give way to what the Decider leaves to the user, which it took from them.
-              if (block.superseded) return null
+              // Waiting questions are answered in the bottom DecisionCard with DeciderAdvice; avoid duplicating a giant LeftCard in chat.
+              if (block.superseded || block.left?.decisionId) return null
               return (
                 <LeftCard
                   key={block.id}
@@ -439,10 +485,17 @@ export function Conversation({
               const run = decider ? runOfDecision(decider.runs, block.decisionId) : null
               if (run?.status === 'decided' && decider)
                 return <DeciderAnswer key={block.key} run={run} question={block.question} onRate={decider.onRate} />
+              const from = terminal.get(block.decisionId)
               return (
                 <div key={block.key} className={styles.answered}>
                   {block.question && <p className={styles.question}>{block.question}</p>}
-                  <UserMessage text={block.answer} at={block.at} reference={null} added={null} />
+                  <UserMessage
+                    text={(from && countedOnce(from)) ?? block.answer}
+                    at={block.at}
+                    reference={null}
+                    added={null}
+                    fromTerminal={from !== undefined}
+                  />
                 </div>
               )
             }
@@ -451,9 +504,28 @@ export function Conversation({
               if (note.kind === 'switched') {
                 const from = nameOf(note.from)
                 const to = nameOf(note.to)
+                if (note.byUser) {
+                  const { model, effort } = note.byUser
+                  const name = to.account ? modelName(to.account, model) : model
+                  const how = [name, effort && EFFORT_NAMES[effort].toLowerCase()].filter(Boolean).join(', ')
+                  const same = from.account && to.account && from.account.family === to.account.family
+                  return (
+                    <Note key={block.key} account={to.account}>
+                      {`You switched to ${to.name} · ${how} at ${timeOfDay(note.at)}.${same ? '' : ' It goes on from what was asked, said and done so far.'}`}
+                    </Note>
+                  )
+                }
                 return (
                   <Note key={block.key} account={to.account}>
                     {`${from.name} reached its limit at ${timeOfDay(note.at)}. Continued on ${to.name} with the full history.`}
+                  </Note>
+                )
+              }
+              if (note.kind === 'moved') {
+                const to = nameOf(note.to)
+                return (
+                  <Note key={block.key} account={to.account}>
+                    {`${nameOf(note.from).name} is paused. ${to.name} went on at ${timeOfDay(note.at)} from where it stopped.`}
                   </Note>
                 )
               }
@@ -470,8 +542,29 @@ export function Conversation({
               const copy = <CopySaid said={said.get(block.key)} root={root} />
               if (note.kind === 'failed') {
                 return (
-                  <Ended key={block.key} ms={note.ms} problem copy={copy}>
+                  <Ended
+                    key={block.key}
+                    ms={note.ms}
+                    problem
+                    // An error that may pass, after which Vecdo tried again as often as it does: it can go on when it has.
+                    action={block.key === lastKey && retriesOf(note.reason) > 0 ? onContinue : null}
+                    copy={copy}
+                  >
                     {`Stopped: ${note.reason === 'limit' ? `${note.message} Choose another account and send again.` : note.message}`}
+                  </Ended>
+                )
+              }
+              if (note.kind === 'paused') {
+                const who = note.by === 'user' ? 'Paused by you' : 'Paused, because its account is paused,'
+                return (
+                  <Ended
+                    key={block.key}
+                    ms={note.ms}
+                    paused
+                    action={block.key === lastKey ? onContinue : null}
+                    copy={copy}
+                  >
+                    {`${who} at ${timeOfDay(note.at)}. ${note.detail || 'Nothing was lost.'}`}
                   </Ended>
                 )
               }
@@ -525,7 +618,7 @@ function Working({
   nameOf,
 }: {
   blocks: Block[]
-  turn: { worked: Worked; waiting: boolean; colour: string }
+  turn: { worked: Worked; waiting: boolean; colour: string; label?: string }
   jobs: { jobs: Job[]; waiting: boolean } | null
   onStop: (() => void) | undefined
   folder: string | null
@@ -606,16 +699,35 @@ function Working({
       : last?.type === 'skill' && last.uses.some(({ ok }) => ok === null)
         ? `Activating the skill ${last.name}`
         : null
-  const label = turn.waiting ? 'Waiting for you' : doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
+  // After an error that passes, nothing works until Vecdo tries again: at its time, or when the internet is back.
+  const retry = last?.type === 'note' && last.note.kind === 'notice' ? last.note.retry : undefined
+  const trying = !retry
+    ? null
+    : retry.at === null
+      ? 'Waiting for the internet'
+      : Date.now() < retry.at
+        ? 'Waiting to try again'
+        : 'Trying again'
+  const label = turn.waiting
+    ? 'Waiting for you'
+    : turn.label || trying || doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0
+  const thought = turn.waiting ? null : currentThought(blocks)
   return (
-    <div className={styles.working} aria-live="polite" data-copy="skip">
-      <PixelV colour={turn.colour} waiting={turn.waiting} />
-      <span ref={clock} className={styles.clock}>
-        {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
-      </span>
-      <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
-      {running > 0 && <span className={styles.inBackground}>· {running} in the background</span>}
+    <div className={styles.workingBlock} data-copy="skip">
+      <div className={styles.working} aria-live="polite">
+        <PixelV colour={turn.colour} waiting={turn.waiting} />
+        <span ref={clock} className={styles.clock}>
+          {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
+        </span>
+        <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
+        {running > 0 && <span className={styles.inBackground}>· {running} in the background</span>}
+      </div>
+      {thought && (
+        <p key={thought} className={styles.thoughtNow} title={thought}>
+          {thought}
+        </p>
+      )}
     </div>
   )
 }
@@ -745,7 +857,10 @@ const UserMessage = memo(function UserMessage({
   readAttachment,
   secrets = null,
   byDecider = false,
+  byBot = false,
   byVecdo = false,
+  fromTerminal = false,
+  followUp = null,
   byAutomation = false,
   news = [],
 }: {
@@ -763,15 +878,20 @@ const UserMessage = memo(function UserMessage({
   secrets?: SecretActions | null
   /** Written by the Decider in the place of the user. */
   byDecider?: boolean
+  /** Written by Vecdo Bot, which leads this task. */
+  byBot?: boolean
   /** Written by Vecdo, to go on while the user was away. */
   byVecdo?: boolean
+  /** An answer given with `vecdo` in a terminal. */
+  fromTerminal?: boolean
+  followUp?: string | null
   /** The words of an automation, which Vecdo sent at one of its times. */
   byAutomation?: boolean
   /** What happened that started this run of an automation. */
   news?: News[] | undefined
 }) {
   const [copied, setCopied] = useState(false)
-  const [viewing, setViewing] = useState<number | null>(null)
+  const [viewing, setViewing] = useFileViewer(attachments)
   useLaterThanJustNow(at)
   const copy = () => {
     void navigator.clipboard.writeText(shownOf(text, chips)).then(() => {
@@ -831,7 +951,14 @@ const UserMessage = memo(function UserMessage({
         </div>
         <div className={styles.metadata} data-copy="skip">
           {byDecider && <span className={styles.byDecider}>The Decider, in your place</span>}
+          {byBot && (
+            <span className={styles.byDecider} title="Vecdo Bot leads this task and wrote this to it">
+              Vecdo Bot
+            </span>
+          )}
           {byVecdo && <span className={styles.byDecider}>Vecdo, while you were away</span>}
+          {fromTerminal && <span className={styles.fromTerminal}>{FROM_TERMINAL}</span>}
+          {followUp && <span className={styles.byDecider}>Follow-up · {followUp}</span>}
           {byAutomation && (
             <span
               className={styles.byAutomation}
@@ -894,7 +1021,14 @@ function useLaterThanJustNow(at: number): void {
 }
 
 /** The answers of the user to questions asked one after another, in one card, numbered like the questions. */
-function AnswersCard({ answers }: { answers: AnswerBlock[] }) {
+function AnswersCard({
+  answers,
+  terminal,
+}: {
+  answers: AnswerBlock[]
+  /** The decisions that were answered with `vecdo` in a terminal, by their id. */
+  terminal: ReadonlyMap<string, Decision>
+}) {
   const [copied, setCopied] = useState(false)
   const copy = () => {
     const text = answers.map(({ question, answer }, index) => `${index + 1}. ${question}\n${answer}`).join('\n\n')
@@ -912,8 +1046,9 @@ function AnswersCard({ answers }: { answers: AnswerBlock[] }) {
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      {answers.map(({ key, question, answer }, index) => {
-        const { words, recommended } = answerWords(answer)
+      {answers.map(({ key, decisionId, question, answer }, index) => {
+        const from = terminal.get(decisionId)
+        const { words, recommended } = answerWords((from && countedOnce(from)) ?? answer)
         return (
           <div
             key={key}
@@ -925,6 +1060,11 @@ function AnswersCard({ answers }: { answers: AnswerBlock[] }) {
             <span className={styles.answerWords}>
               <Linked text={words} />
               {recommended && <span className={styles.answerRecommended}> · recommended</span>}
+              {from && (
+                <span className={styles.fromTerminal} data-copy="skip">
+                  {FROM_TERMINAL}
+                </span>
+              )}
             </span>
           </div>
         )
@@ -1074,12 +1214,15 @@ function EndOfTurn({ block, copy }: { block: Extract<Block, { type: 'worked' }>;
 function Ended({
   ms,
   problem = false,
+  paused = false,
   action = null,
   copy = null,
   children,
 }: {
   ms: number | undefined
   problem?: boolean
+  /** The user paused it: two bars, not the square of a stop. */
+  paused?: boolean
   action?: (() => void) | null
   /** Copy of what the agent said in the turn. */
   copy?: ReactNode
@@ -1089,7 +1232,13 @@ function Ended({
     <div className={styles.ended} data-copy="skip">
       <span className={styles.endedLead}>
         <span className={styles.endedIcon}>
-          {problem ? <Icon src={iconProblem} size={12} /> : <span className={styles.stopped} />}
+          {problem ? (
+            <Icon src={iconProblem} size={12} />
+          ) : paused ? (
+            <span className={styles.pausedMark} />
+          ) : (
+            <span className={styles.stopped} />
+          )}
         </span>
         <span className={styles.endedText}>
           <span className={styles.endedHow}>
@@ -1153,7 +1302,7 @@ function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
     )
   if (file) {
     const rows: MenuRow[] = [
-      { key: 'open', icon: iconFile, name: 'Open', onPick: () => onOpenFile?.(file) },
+      { key: 'open', icon: iconFile, name: 'Preview', onPick: () => onOpenFile?.(file) },
       ...diskRows(file.repository, file.path),
     ]
     return (
@@ -1161,7 +1310,7 @@ function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
         <button
           type="button"
           className={styles.step}
-          title={`Open ${file.path}`}
+          title={`Preview ${file.path}`}
           onClick={() => onOpenFile?.(file)}
           onContextMenu={(event) => {
             event.preventDefault()
@@ -1227,9 +1376,21 @@ function Steps({
 }) {
   return (
     <div className={styles.steps}>
-      {block.tools.map((tool) => (
-        <Step key={tool.id} tool={tool} folder={folder} />
-      ))}
+      {stepsOf(block).map((step) =>
+        'tool' in step ? (
+          <Step key={step.tool.id} tool={step.tool} folder={folder} />
+        ) : (
+          <div key={step.thought.key} className={styles.thought}>
+            <span
+              className={styles.stepVerb}
+              title={step.thought.ms === null ? undefined : `For ${workedFor(step.thought.ms)}`}
+            >
+              {step.thought.ms === null ? 'Thinking' : 'Thought'}
+            </span>
+            <p className={styles.thoughtText}>{thoughtText(step.thought.text)}</p>
+          </div>
+        ),
+      )}
       {block.checks.map((check, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a check can run more than once
         <div key={`${check.name}-${index}`} className={styles.check}>
@@ -1306,13 +1467,13 @@ function FileOfMessage({
     if (!isPicture || !read) return
     let gone = false
     read(file.id).then(
-      ({ mediaType, data }) => !gone && setPicture(`data:${mediaType};base64,${data}`),
+      ({ mediaType, data }) => !gone && setPicture(`data:${pictureType(mediaType, file.name)};base64,${data}`),
       () => {}, // it shows its name then
     )
     return () => {
       gone = true
     }
-  }, [file.id, isPicture, read])
+  }, [file.id, file.name, isPicture, read])
   return picture ? (
     <button
       type="button"
@@ -1320,11 +1481,11 @@ function FileOfMessage({
       data-copy-text={file.name}
       title={file.name}
       disabled={!onView}
-      aria-label={`View ${file.name}`}
+      aria-label={`Preview ${file.name}`}
       onClick={onView}
     >
       <img className={styles.filePicture} src={picture} alt={file.name} />
-      <span className={styles.view}>View</span>
+      <span className={styles.view}>Preview</span>
     </button>
   ) : kind === 'video' ? (
     // A recording plays in the viewer: its card shows what it is, without loading it with every chat.
@@ -1355,7 +1516,7 @@ function FileOfMessage({
       <span className={styles.fileBadge}>{BADGES[kind] ?? <Icon src={iconFile} size={14} />}</span>
       <span className={styles.fileName}>{file.name}</span>
       <span className={styles.fileSize}>{sizeOf(file.size)}</span>
-      {onView && <span className={styles.fileOpen}>{kind === 'audio' ? 'Play' : 'Open'}</span>}
+      {onView && <span className={styles.fileOpen}>{kind === 'audio' ? 'Play' : 'Preview'}</span>}
     </button>
   )
 }
@@ -1379,10 +1540,10 @@ function AgentFile({
   from: string | null
   read?: (id: string) => Promise<{ mediaType: string; data: string }>
 }) {
-  const [viewing, setViewing] = useState(false)
   const { locator } = useContext(StepPlaces)
+  const [viewing, setViewing] = useFileViewer([{ file, title, from }], locator)
   // Only once it is opened, so that a long chat does not look for every file it showed.
-  const original = useLocated(viewing ? locator : null, from)
+  const original = useLocated(viewing !== null ? locator : null, from)
   const whereOf = useWhereOf()
   const origin: Origin | null =
     original?.kind === 'file' && bridge?.reveal
@@ -1391,9 +1552,9 @@ function AgentFile({
   return (
     <div className={styles.agentFile}>
       {title && <p className={styles.agentFileTitle}>{title}</p>}
-      <FileOfMessage file={file} read={read} onView={read ? () => setViewing(true) : undefined} />
-      {viewing && read && (
-        <Viewer files={[file]} start={0} read={read} originOf={() => origin} onClose={() => setViewing(false)} />
+      <FileOfMessage file={file} read={read} onView={read ? () => setViewing(0) : undefined} />
+      {viewing !== null && read && (
+        <Viewer files={[file]} start={0} read={read} originOf={() => origin} onClose={() => setViewing(null)} />
       )}
     </div>
   )
@@ -1571,7 +1732,7 @@ function MemberLine({
             <button
               type="button"
               className={styles.artifact}
-              title="Open it beside the chat"
+              title="Preview it beside the chat"
               onClick={() =>
                 onArtifact?.({
                   ...{ name: line.name, title: line.artifact },
@@ -1589,7 +1750,7 @@ function MemberLine({
                 </span>
               </span>
               <span className={styles.artifactOpen} data-copy="skip">
-                Open
+                Preview
               </span>
             </button>
           </div>
@@ -1626,7 +1787,12 @@ function MemberLine({
         <div className={styles.memberLine}>
           <TaskNumber member={line.member} tone={line.how === 'failed' ? 'failed' : 'quiet'} />
           <p className={styles.memberEnded}>
-            {line.title} {line.how === 'failed' ? `stopped by a problem: ${line.text}` : 'was stopped'}
+            {line.title}{' '}
+            {line.how === 'failed'
+              ? `stopped by a problem: ${line.text}`
+              : line.how === 'paused'
+                ? 'was paused'
+                : 'was stopped'}
           </p>
         </div>
       )

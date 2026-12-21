@@ -111,10 +111,11 @@ test('agents find what was asked and decided in other tasks of the project', asy
   expect(login).not.toContain('search_history') // the search itself
   expect(await search('colour')).toContain('decided:\nWhich colour for the button? → Teal')
   expect(await search('something else')).toBe('Nothing with "something else" in this project.')
-  // What the user pasted for one task is not for the agents of others.
+  // What the user pasted for one task is not for the agents of others. The agent of that task wrote it again, so it is
+  // one of its secrets, with a name.
   await first.say('Try the shop with password: Pa55word!')
   const shop = await search('try the shop')
-  expect(shop).toContain('asked:\nTry the shop with password: [hidden password]')
+  expect(shop).toContain('asked:\nTry the shop with password: 🔑 password (hidden)')
   expect(shop).not.toContain('Pa55word!')
 })
 
@@ -164,7 +165,8 @@ test('a server that is a program: its tools are named after it, and one that may
     'sign_in',
     'add_skill',
     ...['list_projects', 'list_tasks', 'read_task', 'list_accounts', 'new_task', 'new_tasks', 'show_artifact'],
-    ...['show_file', 'ask_user', 'list_artifacts', 'read_artifact', 'message_task', 'add_project', 'save_secret'],
+    ...['show_file', 'ask_user', 'list_artifacts', 'read_artifact', 'message_task'],
+    ...['follow_up', 'remember_preference', 'cancel_follow_up', 'add_project', 'save_secret'],
     ...['move_to_trash', 'run_outside_guard', 'change_repository', 'switch_branch', 'stop_task'],
     ...['browser_open', 'browser_look', 'browser_click', 'browser_type', 'browser_press', 'browser_scroll'],
     ...['browser_history', 'browser_screenshot', 'browser_logs', 'browser_run', 'browser_wait'],

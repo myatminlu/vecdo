@@ -8,6 +8,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   readSync,
   rmSync,
@@ -40,15 +41,16 @@ import {
 } from '../adapter.ts'
 import { AgentProcess, cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
-import type { Guard } from '../guard.ts'
+import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
-import { copyOwn, makeOwnFolder } from '../own-files.ts'
-import { linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
+import { copyOwn, makeOwnFolder, removeTree } from '../own-files.ts'
+import { isInside, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { secretInToolInput } from '../secret-paths.ts'
 import { withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
+import { kindOf } from './failures.ts'
 import { onlyReads, readJson, serversOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
 
@@ -77,9 +79,20 @@ interface Options {
    * agent could put settings there that the next check runs as the user (H1, the review of 2026-12-11).
    */
   checkDir: string
+  /**
+   * A folder of the engine, in its data folder, for the temporary files of Claude Code in turns, like the output of its
+   * commands in the background: a folder in it for each task (`CLAUDE_CODE_TMPDIR`). Otherwise Claude Code keeps them in
+   * /tmp/claude-<uid>, with those of the user's own sessions, which the guard keeps closed (#207b).
+   */
+  tmpDir: string
   /** The CLI to start. Found automatically when empty. */
   command?: string[]
 }
+
+/** How long the temporary files of a task stay when no turn of it ran (`tidy`). */
+const TIDY_AFTER_MS = 7 * 24 * 60 * 60_000
+/** How many files and folders `tidy` looks at in the folder of one task, after which it keeps the folder. */
+const TIDY_LOOKS = 100_000
 
 const QUESTION_TOOL = 'AskUserQuestion'
 const STOP_GRACE_MS = 5_000
@@ -111,6 +124,7 @@ const TOOL_TIMEOUT_MS = 24 * 60 * 60_000
 
 export class ClaudeAdapter implements AgentAdapter {
   readonly keyPattern = /^sk-ant-(?!admin)[\w-]+$/
+  readonly reaches = 'api.anthropic.com'
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
@@ -151,7 +165,7 @@ export class ClaudeAdapter implements AgentAdapter {
         ...[
           '--settings',
           JSON.stringify({
-            ...{ ...SAFE, ...UNSIGNED, ...keySetting(input.key?.command) },
+            ...{ ...SAFE, ...UNSIGNED, ...THINKING, ...keySetting(input.key?.command) },
             ...(input.effort === 'ultracode' ? { ultracode: true } : {}),
             // Also the tools of the servers it connects to itself, which the hub cannot ask about. PowerShell is the tool
             // for commands on Windows.
@@ -164,15 +178,25 @@ export class ClaudeAdapter implements AgentAdapter {
         // A second net. The engine counts what all tasks spend and stops them earlier.
         ...(input.key ? ['--max-budget-usd', String(input.key.left)] : []),
         // Only Claude Code wakes an agent when a command of its own ends in the background, so only it is told about it.
-        ...['--append-system-prompt', input.readOnly ? input.instructions : `${input.instructions}\n\n${BACKGROUND}`],
+        ...(input.onlyHub
+          ? onlyHub(input)
+          : ['--append-system-prompt', input.readOnly ? input.instructions : `${input.instructions}\n\n${BACKGROUND}`]),
         // Every account has to behave the same, so its own settings, skills and servers are left out. The hub and the
         // skills of Vecdo take their place.
-        ...['--setting-sources', 'project', '--strict-mcp-config'],
+        ...['--setting-sources', input.onlyHub ? '' : 'project', '--strict-mcp-config'],
         ...disallowedTools(input),
         ...(input.hub || input.direct.length > 0 ? ['--mcp-config', JSON.stringify(mcpConfig(input))] : []),
-        ...showSkills(this.#options.linkDir, input.skills).flatMap((folder) => ['--add-dir', folder]),
+        ...(input.onlyHub ? [] : showSkills(this.#options.linkDir, input.skills)).flatMap((dir) => ['--add-dir', dir]),
       ]
-      const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, history, claudeHome(input.account)]
+      // Its temporary files, in a folder of the task's own, never in /tmp/claude-<uid> of the user's sessions (`tmpDir`).
+      const scratch = this.#scratch(input)
+      const writable = [
+        ...(input.readOnly ? [] : [input.cwd]),
+        ...input.writable,
+        history,
+        claudeHome(input.account),
+        scratch,
+      ]
       // The default login also has files next to its folder, and Claude replaces them all the time.
       if (!input.account.home) writable.push(join(homedir(), '.claude.json*'))
       const hub = input.hub ? { [TOKEN_VARIABLE]: input.hub.token, MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS) } : {}
@@ -181,13 +205,14 @@ export class ClaudeAdapter implements AgentAdapter {
           command,
           writable,
           claudeSettings(input.account),
-          [],
           // Another account has its login in its own folder of Vecdo.
           input.account.home ? [] : defaultLogins(),
         ),
         {
           cwd: input.cwd,
-          env: { ...env(input.account), ...hub },
+          // The agents that this one starts work with the model of the chat, unless it or their own file names another.
+          // The built-in Explore keeps the model that Claude Code gives it, which this setting does not reach.
+          env: { ...env(input.account), CLAUDE_CODE_TMPDIR: scratch, CLAUDE_CODE_SUBAGENT_MODEL: input.model, ...hub },
         },
       )
       // A conversation also counts what it has cost before, so the cost of this run starts from there.
@@ -402,8 +427,31 @@ export class ClaudeAdapter implements AgentAdapter {
    * page says how. Its address leads to downloads.claude.ai.
    */
   installScript() {
-    if (process.platform !== 'win32') return null
-    return { address: 'https://claude.ai/install.ps1', hosts: ['claude.ai', 'downloads.claude.ai'] }
+    const hosts = ['claude.ai', 'downloads.claude.ai']
+    return process.platform === 'win32'
+      ? { address: 'https://claude.ai/install.ps1', hosts }
+      : { address: 'https://claude.ai/install.sh', hosts, interpreter: 'bash' as const }
+  }
+
+  canUpdateCli(path: string): boolean {
+    if (process.platform === 'win32') return samePath(path, join(homedir(), '.local', 'bin', 'claude.exe'))
+    return (
+      samePath(path, join(homedir(), '.local', 'bin', 'claude')) &&
+      isInside(join(realPath(homedir()), '.local', 'share', 'claude', 'versions'), realPath(path))
+    )
+  }
+
+  updateCli(path: string): string[] {
+    return [path, 'update']
+  }
+
+  /**
+   * Its installer keeps every version in a file of its own (`~/.local/share/claude/versions`), changes only the link to
+   * it, and removes an old one only when no program holds its lock, as seen on macOS on 2026-12-19. Only there: it was
+   * not looked at on Linux, and on Windows a program that runs cannot be replaced.
+   */
+  updatesBesideRunning(): boolean {
+    return process.platform === 'darwin'
   }
 
   detect() {
@@ -414,9 +462,98 @@ export class ClaudeAdapter implements AgentAdapter {
     this.#chosen = path
   }
 
+  /** The settings, instructions and servers of a project that Claude Code follows in its folder (`keepUnmade`). */
+  projectSettings(): string[] {
+    return ['.claude/', 'CLAUDE.md', 'CLAUDE.local.md', '.mcp.json']
+  }
+
   /** What would start programs later in the user's own Claude Code, in the folder of its first login (`CLAUDE_SETTINGS`). */
   userSettings(): string[] {
     return claudeSettings({ home: null })
+  }
+
+  /**
+   * What the user's own Claude Code takes orders through, outside the guard: the sockets through which its sessions take
+   * messages (/tmp/cc-socks), those of its daemon, of the host of its app, of its bridge to Chrome and of what watches
+   * its sandbox, with the keys of its daemon and its app, the lock files with the keys of the servers of the editors
+   * (~/.claude/ide), and /tmp/claude-<uid> with the files of its sessions, as Claude Code keeps them closed for its own
+   * commands. Not its file-history. A turn has its own temporary folder (`tmpDir`), and when it cannot make a socket
+   * there, it goes on without (the test in a container of #207b).
+   */
+  userControl(): string[] {
+    const home = join(homedir(), '.claude')
+    const uid = process.getuid?.()
+    const names = [
+      ...['cc-socks*', 'cc-daemon-*', 'claude-host-*', 'claude-mcp-browser-bridge-*', 'srt-obs-*'],
+      ...(uid === undefined ? [] : [`claude-${uid}`]),
+    ]
+    // Also where the user's sessions keep them when the engine was started with the same settings.
+    const roots = [process.env.CLAUDE_CODE_TMPDIR, process.env.XDG_RUNTIME_DIR].filter((root) => root?.startsWith('/'))
+    return [
+      ...['ide', 'daemon', 'bridge-spawn', 'seed-admin', 'remote'].map((name) => join(home, name)),
+      ...inTemporary(...names),
+      ...roots.flatMap((root) => names.map((name) => join(root ?? '', name))),
+    ]
+  }
+
+  /**
+   * The conversations of the user's own Claude Code, in the folder that the turns of the first login share with it: they
+   * write their own beside them, through a link to Vecdo's data folder (`shareHistory`), but never delete or replace one
+   * of the user's (#258b).
+   */
+  userData(): string[] {
+    return [join(homedir(), '.claude', 'projects')]
+  }
+
+  /** The temporary folders of all tasks (`tmpDir`): a turn opens only that of its own task. */
+  privateFolders(): string[] {
+    return [this.#options.tmpDir]
+  }
+
+  /**
+   * Removes the temporary folders of tasks (`tmpDir`) in which nothing changed for a week, like those of tasks that are
+   * gone, with the outputs of their commands in the background. A folder of a task as a whole, never a part of it: an
+   * agent may still change what is in it, like a process of it that outlived its turn, but not the folder itself
+   * (`pinned`), nor anything in the folder above it (`keepData`), and `removeTree` never follows a link in it.
+   *
+   * Only in the engine's own folder, never through a link: something outside the guard, like an agent of a project with
+   * Full access, may have put a link in its place, or in the place of the folder of a task, to a folder of the user,
+   * whose old files Vecdo would then delete without asking (B1, the review of #258). Such a link is removed itself, as
+   * `makeOwnFolder` heals it, and a folder of a task is looked at again right before it goes.
+   */
+  async tidy(): Promise<void> {
+    const root = this.#options.tmpDir
+    const before = Date.now() - TIDY_AFTER_MS
+    let names: string[]
+    try {
+      if (!makeOwnFolder(root, dirname(root), { heal: true })) return
+      names = readdirSync(root)
+    } catch (error) {
+      console.error(`${root} could not be tidied`, error)
+      return
+    }
+    for (const name of names) {
+      const folder = join(root, name)
+      if (!isRealFolder(folder) || lastChange(folder, { left: TIDY_LOOKS }) >= before) continue
+      if (!isRealFolder(root) || !isRealFolder(folder)) continue
+      await removeTree(folder).catch((error) => console.error(`${folder} could not be removed`, error))
+    }
+  }
+
+  /**
+   * The folder for the temporary files of Claude Code in the turns of a task (`tmpDir`), made by the engine, never through
+   * a link: one for the task and one for its reviewers, which nothing of the task may change. A short name, since sockets
+   * that Claude Code makes there may have paths of at most 104 bytes on macOS.
+   */
+  #scratch({ cwd, readOnly }: Pick<TurnInput, 'cwd' | 'readOnly'>): string {
+    const root = this.#options.tmpDir
+    const name = createHash('sha256')
+      .update(`${readOnly ? 'review' : 'task'}\0${cwd}`)
+      .digest('hex')
+      .slice(0, 16)
+    const folder = join(root, name)
+    if (!makeOwnFolder(folder, dirname(root), { heal: true })) throw new Error(`${folder} could not be made`)
+    return folder
   }
 
   /** The conversations in the folder of the login. Each is a file of its own, below a name made from its folder. */
@@ -549,6 +686,12 @@ const CHECKING = { disableAllHooks: true }
  * `includeCoAuthoredBy` for versions before `attribution`.
  */
 const UNSIGNED = { attribution: { commit: '', pr: '', sessionUrl: false }, includeCoAuthoredBy: false }
+
+/**
+ * Claude Code sums up what it thinks, for the line of now in the chat. Without it the thinking comes empty (2.1.346). A
+ * setting rather than `--thinking-display`, which an older CLI would not start with.
+ */
+const THINKING = { showThinkingSummaries: true }
 
 /** The key comes from the environment, because other programs can see the arguments. */
 /** The hub, and the servers that Claude connects to itself, like Figma, which lets only certain apps sign in. */
@@ -970,7 +1113,7 @@ const FILE_TOOLS = ['Read', 'Grep', 'Glob', 'NotebookRead']
 /** Claude wants to use a tool that needs an answer first. */
 async function answerRequest(
   { request_id, request }: ControlRequest,
-  { ask, permit, direct, useTool, cwd }: TurnInput,
+  { ask, permit, direct, useTool, cwd, readable = [] }: TurnInput,
 ) {
   if (request.subtype !== 'can_use_tool') {
     return { subtype: 'error', request_id, error: `Not supported by this client: ${request.subtype}` }
@@ -979,10 +1122,15 @@ async function answerRequest(
   let response: object = { behavior: 'allow', updatedInput: input }
   if (FILE_TOOLS.includes(tool_name)) {
     if (secretInToolInput(tool_name, input, cwd)) {
+      const own = readable.some((folder) => {
+        const named = Object.values(input).filter((value): value is string => typeof value === 'string')
+        return named.some((value) => value.startsWith(folder))
+      })
       response = {
         behavior: 'deny',
-        message:
-          'Vecdo keeps files with passwords, keys and tokens from agents. Let the tool that holds a key use it, like git, gh or aws, and ask the user when the work needs one.',
+        message: own
+          ? 'A secret of this task stays out of the conversation. Use it only inside a command, straight from its file, and never print its value.'
+          : 'Vecdo keeps files with passwords, keys and tokens from agents. Let the tool that holds a key use it, like git, gh or aws, and ask the user when the work needs one.',
       }
     }
   } else if (tool_name === QUESTION_TOOL) {
@@ -1028,6 +1176,8 @@ interface ClaudeQuestion {
   options: { label: string; description?: string }[]
   multiSelect?: boolean
 }
+
+const thought = (text: string): AgentEvent => ({ type: 'thinking', text })
 
 /** Translates the output of `claude --output-format stream-json`. */
 export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
@@ -1077,15 +1227,17 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
         if (event.type === 'content_block_start' && event.content_block.type === 'text') blocks.start()
         if (event.type === 'content_block_delta' && event.delta.type === 'text_delta')
           return blocks.delta(event.delta.text)
+        // Each block of thinking is a thought of its own.
+        if (event.type === 'content_block_start' && event.content_block.type === 'thinking') return [thought('\n\n')]
+        if (event.type === 'content_block_delta' && event.delta.type === 'thinking_delta' && event.delta.thinking)
+          return [thought(event.delta.thinking)]
         return []
       }
 
       case 'assistant':
         if (message.error) {
           const text: string = message.message.content.find((c: { type: string }) => c.type === 'text')?.text ?? ''
-          // A login whose token could not be renewed comes as "invalid_request", seen with 2.1.337.
-          const reason = FAILURES[message.error] ?? (LOGIN_PROBLEM.test(text) ? 'auth' : 'other')
-          failure = { type: 'turn.failed', reason, message: text || message.error }
+          failure = { type: 'turn.failed', reason: reasonOf(message.error, text), message: text || message.error }
           return []
         }
         // The CLI makes some messages itself, without asking a model.
@@ -1134,7 +1286,7 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
         if (failure) return [...said, failure]
         const why = String(message.result ?? message.errors ?? 'Unknown error')
         // Like a login whose token could not be renewed, because the data guard keeps the keychain closed.
-        return [...said, { type: 'turn.failed', reason: LOGIN_PROBLEM.test(why) ? 'auth' : 'other', message: why }]
+        return [...said, { type: 'turn.failed', reason: reasonOf(undefined, why), message: why }]
       }
     }
     return []
@@ -1156,6 +1308,15 @@ function skillOf(input: Record<string, unknown>): string | null {
  * The tools a turn leaves out: Git Bash in the guard of Windows, whose commands go through the PowerShell tool there, and
  * Claude's own sign-in tools of the servers it connects to itself (`SIGN_IN_TOOLS`).
  */
+/**
+ * An agent with the tools of the hub and no other, like Vecdo Bot: none of the CLI's own, so no shell, no files and no
+ * web. Nor does it take anything from the folder it runs in, where a task with Full access could put a `CLAUDE.md`, which
+ * it would follow like words of Vecdo, or a hook, which would run (both measured with 2.1.353 on 2026-12-20): that is
+ * what the empty `--setting-sources` is for. The words of Vecdo take the place of those that tell Claude Code to work on
+ * code, which it does not, and which cost about 2,400 tokens in each of its turns.
+ */
+const onlyHub = ({ instructions }: TurnInput): string[] => ['--tools', '', '--system-prompt', instructions]
+
 function disallowedTools(input: TurnInput): string[] {
   const tools = [
     ...(ON_WINDOWS && (!input.unguarded || input.readOnly) ? ['Bash'] : []),
@@ -1191,6 +1352,7 @@ export function claudeInfo({ account, models }: any, usage: any, settings?: any)
   type Json = any
   const standard = models.find((m: Json) => m.value === 'default')?.resolvedModel
   const workflows = settings?.applied?.ultracodeAvailable === true
+  const limits = usage?.rate_limits?.limits
   return {
     signedIn: Boolean(account) && account.tokenSource !== 'none',
     email: account?.email ?? null,
@@ -1203,7 +1365,9 @@ export function claudeInfo({ account, models }: any, usage: any, settings?: any)
         defaultEffort: null, // the CLI chooses one when there is no flag
         ...(m.overflow === true ? { older: true } : {}),
       })),
-    limits: (usage?.rate_limits?.limits ?? [])
+    // Without the internet the CLI answers without them, which does not mean that all is left.
+    limitsAt: Array.isArray(limits) || usage?.rate_limits_available === false ? Date.now() : null,
+    limits: (limits ?? [])
       .filter((l: Json) => !l.scope?.surface) // limits of other apps, not of the CLI
       .map((l: Json) => ({
         period: PERIODS[l.group] ?? 'other',
@@ -1220,12 +1384,40 @@ const withUltracode = (levels: Effort[], workflows: boolean): Effort[] =>
   workflows && levels.includes('xhigh') ? [...levels, 'ultracode'] : levels
 
 const FAILURES: Record<string, Extract<AgentEvent, { type: 'turn.failed' }>['reason']> = {
-  rate_limit: 'limit',
   billing_error: 'limit',
   authentication_failed: 'auth',
   oauth_org_not_allowed: 'auth',
   account_on_hold: 'auth',
   model_not_found: 'model_unavailable',
+  // What no retry clears by itself, like credits that are used up (2.1.346).
+  credits_required: 'limit',
+  // The provider answered with an error of its own, like 500 or "Overloaded" (529): it passes.
+  server_error: 'overloaded',
+  overloaded: 'overloaded',
+}
+
+/** The words of Claude Code when the usage limit of the plan is reached, like "You've hit your weekly limit · resets 9am". */
+const USAGE_LIMIT = /hit your\b|usage limit|limit reached|out of (?:extra )?usage|\bresets?\b|upgrade/i
+/** The words of a short limit of requests, which passes by itself: not the usage limit of the plan. */
+const SHORT_LIMIT = /\b429\b|rate[_ -]?limit|too many requests|per minute|try again in/i
+
+/**
+ * Why Claude Code failed, from the kind it names (`error` of its message) and its words. Its "rate_limit" is both the
+ * usage limit of the plan, which waits for its reset or goes on with another account, and a short limit of requests,
+ * which passes: only words that clearly say the second make it `rate`, so that a usage limit never counts as passing.
+ */
+export function reasonOf(
+  error: string | undefined,
+  text: string,
+): Extract<AgentEvent, { type: 'turn.failed' }>['reason'] {
+  // A login whose token could not be renewed comes as "invalid_request", seen with 2.1.337.
+  if (LOGIN_PROBLEM.test(text)) return (error && FAILURES[error]) || 'auth'
+  if (error === 'rate_limit') return !USAGE_LIMIT.test(text) && SHORT_LIMIT.test(text) ? 'rate' : 'limit'
+  if (error && FAILURES[error]) return FAILURES[error]
+  // A request that trying again cannot fix, like a prompt that is too long.
+  if (error === 'invalid_request') return 'invalid'
+  if (/usage limit|hit your .{0,24}limit/i.test(text)) return 'limit'
+  return kindOf(text) ?? 'other'
 }
 
 const KINDS: Record<string, ToolKind> = {
@@ -1254,19 +1446,48 @@ function claudeHome(account: Pick<Account, 'home'>): string {
   return account.home ?? join(homedir(), '.claude')
 }
 
+/** Whether `path` is a folder itself, not a link to one, nor anything else. */
+const isRealFolder = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true
+
+/**
+ * When anything in `folder` last changed, by the times of the files and folders themselves, never through a link. Now,
+ * when something cannot be looked at or there are more than `looks` of them: then the folder is kept.
+ */
+function lastChange(folder: string, { left }: { left: number }): number {
+  let newest = 0
+  const waiting = [folder]
+  for (let path = waiting.pop(); path !== undefined; path = waiting.pop()) {
+    if (left-- <= 0) return Date.now()
+    try {
+      const kind = lstatSync(path)
+      newest = Math.max(newest, kind.mtimeMs)
+      if (kind.isDirectory()) for (const name of readdirSync(path)) waiting.push(join(path, name))
+    } catch {
+      return Date.now()
+    }
+  }
+  return newest
+}
+
 /**
  * The files of the first login of Claude Code: its token on Linux and Windows (macOS keeps it in the keychain), and its
- * settings with their copies, which hold the keys of the user's MCP servers too.
+ * settings with their copies, which hold the keys of the user's MCP servers too, as may the variables of its settings for
+ * every session (#258b).
  */
 function defaultLogins(): string[] {
   const home = homedir()
   return [
     join(home, '.claude', '.credentials.json'),
+    join(home, '.claude', 'settings.json'),
+    join(home, '.claude', 'settings.local.json'),
     join(home, '.claude.json*'),
     join(home, '.claude', '.claude.json*'),
     join(home, '.claude', 'backups'),
   ]
 }
+
+/** Where Claude Code keeps its temporary files in turns (`tmpDir`): in the data folder of the engine. */
+export const claudeTmpDir = (dataDir: string) => join(dataDir, 'claude-tmp')
 
 /** Where Claude Code starts for checks (`checkDir`): in the data folder of the engine, where nothing in the guard writes. */
 export const claudeCheckDir = (dataDir: string) => join(dataDir, 'cli')

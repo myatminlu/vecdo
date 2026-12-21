@@ -4,6 +4,8 @@ import {
   type Attachment,
   type ChatEvent,
   type DeciderMerge,
+  type Effort,
+  type FailureReason,
   findStatus,
   forUser,
   goesOnAt,
@@ -11,13 +13,16 @@ import {
   lastStatusJson,
   type News,
   OLD_LEFT,
+  pausedDetail,
   problemsIn,
   type ReviewOutcome,
   readStatus,
+  retryLine,
   type SharedFolder,
   type TextChip,
   type ToolKind,
   TurnReviews,
+  type Woke,
   WorkClock,
 } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
@@ -33,6 +38,16 @@ export interface ToolStep {
   title: string
   /** `null` while it runs. */
   ok: boolean | null
+}
+
+/** What the agent thought at one time, as its CLI sums it up. */
+export interface Thought {
+  key: string
+  text: string
+  /** How long it thought, `null` while it still does. */
+  ms: number | null
+  /** How many tools of the activity came before it. */
+  after: number
 }
 
 export interface CheckStep {
@@ -79,8 +94,14 @@ export type Block =
       chips?: TextChip[]
       /** Written by the Decider in the place of the user. */
       byDecider?: boolean
+      /** Written by Vecdo Bot, which leads this task. */
+      byBot?: boolean
       /** Written by Vecdo, to go on after a limit or a shutdown while the user was away. */
       byVecdo?: boolean
+      /** Vecdo woke the chat with it, about the tasks it split off: those it tells of. The user wrote none of it. */
+      woke?: Woke
+      /** Vecdo sent it, as an agent planned in this chat: the title of the follow-up. */
+      followUp?: string
       /** The words of an automation of the user, which Vecdo sent at one of its times. */
       byAutomation?: boolean
       /** The id of the message: of its turn, or of the message added to a turn, like the answers of a card. */
@@ -101,7 +122,15 @@ export type Block =
       handedOver?: HandedOver
     }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
-  | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
+  | {
+      type: 'activity'
+      key: string
+      tools: ToolStep[]
+      checks: CheckStep[]
+      review: ReviewStep | null
+      /** What it thought between its steps. */
+      thoughts?: Thought[]
+    }
   /**
    * A skill that the agent used, on a line of its own where it first used it in an answer, with each use in that answer
    * and whether it worked, `null` while it runs.
@@ -116,6 +145,20 @@ export type Block =
    */
   | ({ type: 'worked'; key: string; ms: number } & Partial<ReviewOutcome>)
   /** A page that the agent showed, which opens beside the chat. */
+  | { type: 'followup'; key: string; id: string; title: string; dueAt: number; onlyReads: boolean }
+  /** How the user likes to work, as the agent noticed it here. How it stands now is in `preferences`. */
+  | { type: 'preference'; key: string; id: string; text: string }
+  /** What Vecdo kept before a command took it away, where it happened. How it stands now is in `backups`. */
+  | {
+      type: 'backup'
+      key: string
+      id: string
+      what: string
+      detail: string
+      bytes: number
+      expiresAt: number
+      asked: boolean
+    }
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
   | { type: 'secret'; key: string; name: string; note: string; by: 'agent' | 'user' }
@@ -170,10 +213,15 @@ export type Block =
       type: 'note'
       key: string
       note:
-        | { kind: 'switched'; from: string; to: string; at: number }
-        | { kind: 'notice'; text: string }
-        | { kind: 'failed'; reason: string; message: string; ms?: number }
+        | { kind: 'switched'; from: string; to: string; at: number; byUser?: { model: string; effort: Effort | null } }
+        /** The user paused the account that worked on it, and Vecdo goes on with another one. */
+        | { kind: 'moved'; from: string; to: string; at: number }
+        /** `retry`: Vecdo tries the turn again by itself at that time, or waits for the internet (`null`). */
+        | { kind: 'notice'; text: string; retry?: { at: number | null } }
+        | { kind: 'failed'; reason: FailureReason; message: string; ms?: number }
         | { kind: 'stopped'; by: 'user' | 'engine'; ms?: number }
+        /** The user paused the task, or its account was paused: it goes on when they resume. */
+        | { kind: 'paused'; by: 'user' | 'account'; at: number; detail: string; ms?: number }
         | { kind: 'undone' }
     }
 
@@ -240,25 +288,44 @@ export function transcript(events: ChatEvent[]): Block[] {
     unanswered('turn')
   }
 
+  /** The thought that goes on now, and since when: what came before it. */
+  let thinking: { thought: Thought; since: number } | null = null
+  let before = 0
+
   /** Where each turn ended, by its id: a question of it that was not answered by then is no longer asked. */
   const endedAt = new Map<string, number>()
   for (const { chatId, seq, at, turnId, event } of events) {
-    if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped')
+    if (
+      event.type === 'turn.finished' ||
+      event.type === 'turn.failed' ||
+      event.type === 'turn.stopped' ||
+      event.type === 'turn.paused'
+    )
       endedAt.set(turnId, seq)
     const key = String(seq)
     work.add({ at, event })
     reviews.add(event)
+    if (event.type !== 'thinking') {
+      if (thinking) thinking.thought.ms = Math.max(0, at - thinking.since)
+      thinking = null
+    }
+    const since = before
+    before = at
     switch (event.type) {
       case 'turn.started':
         said = null
         handed = null
         skills = new Map()
         unanswered('turn')
+        if (event.movedFrom) note(`${key}:moved`, { kind: 'moved', from: event.movedFrom, to: event.accountId, at })
         blocks.push({
           ...{ type: 'user', key, id: turnId, text: event.text, about: event.about ?? null, at },
           ...(event.byDecider ? { byDecider: true } : {}),
+          ...(event.byBot ? { byBot: true } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
+          ...(event.woke ? { woke: event.woke } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
+          ...(event.followUp ? { followUp: event.followUp.title } : {}),
           ...(event.news?.length ? { news: event.news } : {}),
           ...filesOf(event),
         })
@@ -268,6 +335,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         waiting.push(added)
         blocks.push({
           ...{ type: 'user', key, id: event.id, text: event.text, about: event.about ?? null, at, added },
+          ...(event.byBot ? { byBot: true } : {}),
           ...filesOf(event),
         })
         break
@@ -303,6 +371,17 @@ export function transcript(events: ChatEvent[]): Block[] {
           said = { type: 'text', key, text: event.text }
           blocks.push(said)
         }
+        break
+      }
+      case 'thinking': {
+        if (thinking) {
+          thinking.thought.text += `\n\n${event.text}`
+          break
+        }
+        const block = activity(key)
+        const thought: Thought = { key, text: event.text, ms: null, after: block.tools.length }
+        block.thoughts = [...(block.thoughts ?? []), thought]
+        thinking = { thought, since }
         break
       }
       case 'tool.started':
@@ -371,7 +450,10 @@ export function transcript(events: ChatEvent[]): Block[] {
         })
         break
       case 'account.switched':
-        note(key, { kind: 'switched', from: event.from, to: event.to, at })
+        note(key, {
+          ...{ kind: 'switched', from: event.from, to: event.to, at },
+          ...(event.by === 'user' ? { byUser: { model: event.model ?? '', effort: event.effort ?? null } } : {}),
+        })
         break
       case 'notice':
         if (forUser(event)) {
@@ -381,6 +463,11 @@ export function transcript(events: ChatEvent[]): Block[] {
             ...{ open: true, answered: null, source: 'decider' },
           })
         } else note(key, { kind: 'notice', text: event.text })
+        break
+      case 'preference':
+      case 'followup':
+      case 'backup':
+        blocks.push({ ...event, key })
         break
       case 'artifact':
         blocks.push({ type: 'artifact', key, name: event.name, title: event.title, kind: event.kind })
@@ -432,6 +519,14 @@ export function transcript(events: ChatEvent[]): Block[] {
         ended()
         note(key, { kind: 'stopped', by: event.by, ...worked() })
         break
+      case 'turn.paused':
+        ended()
+        note(key, { kind: 'paused', by: event.by, at, detail: pausedDetail(event), ...worked() })
+        break
+      case 'retry':
+        // Vecdo tries the turn again by itself: which try it is, and why.
+        note(key, { kind: 'notice', text: retryLine(event, at), retry: { at: event.at } })
+        break
       case 'turn.undone':
         note(key, { kind: 'undone' })
         break
@@ -441,12 +536,12 @@ export function transcript(events: ChatEvent[]): Block[] {
     }
   }
   // What was left to the user is theirs no more once they wrote after it, or answered its question, or its question is
-  // no longer asked. Only the user's own words count: the Decider, Vecdo or an automation going on in their place leave
-  // what is left to them open, like the things the Decider left while it went on with the rest. A question waits until
-  // it is answered or no longer asked, also when the user wrote something else meanwhile. The agent's points are
-  // optional: any turn after them, also one of the Decider, closes them. What the Decider leaves at the end of a turn
-  // takes the place of the agent's points before it, and of what it left at the end of an earlier turn that the user has
-  // not answered yet, with the answers given in them, so that one card asks, and never an old one.
+  // no longer asked. Only the user's own words count: the Decider, Vecdo Bot, Vecdo or an automation going on in their
+  // place leave what is left to them open, like the things the Decider left while it went on with the rest. A question
+  // waits until it is answered or no longer asked, also when the user wrote something else meanwhile. The agent's
+  // points are optional: any turn after them, also one of the Decider, closes them. What the Decider leaves at the end
+  // of a turn takes the place of the agent's points before it, and of what it left at the end of an earlier turn that
+  // the user has not answered yet, with the answers given in them, so that one card asks, and never an old one.
   const endOfTurn = (other: Block): other is Extract<Block, { type: 'left' }> =>
     other.type === 'left' &&
     other.source === 'decider' &&
@@ -456,7 +551,13 @@ export function transcript(events: ChatEvent[]): Block[] {
     if (block.type !== 'left') continue
     const after = blocks.slice(n + 1)
     const own = after.find(
-      (other) => other.type === 'user' && !other.byDecider && !other.byVecdo && !other.byAutomation,
+      (other) =>
+        other.type === 'user' &&
+        !other.byDecider &&
+        !other.byBot &&
+        !other.byVecdo &&
+        !other.byAutomation &&
+        !other.followUp,
     )
     const reply = block.source === 'agent' ? after.find((other) => other.type === 'user') : own
     if (reply?.type === 'user' && reply.id) block.replyId = reply.id
@@ -579,7 +680,8 @@ export function jobsOf(events: ChatEvent[]): { jobs: Job[]; waiting: boolean } |
   for (const { event } of events) {
     if (event.type === 'jobs')
       jobs = event.jobs.length > 0 || event.waiting ? { jobs: event.jobs, waiting: event.waiting } : null
-    else if (['turn.started', 'turn.finished', 'turn.failed', 'turn.stopped'].includes(event.type)) jobs = null
+    else if (['turn.started', 'turn.finished', 'turn.failed', 'turn.stopped', 'turn.paused'].includes(event.type))
+      jobs = null
   }
   return jobs
 }
@@ -642,7 +744,7 @@ export function list(parts: string[]): string {
  * of the account that reviews.
  */
 export function activityLine(
-  { tools, checks, review }: Extract<Block, { type: 'activity' }>,
+  { tools, checks, review, thoughts = [] }: Extract<Block, { type: 'activity' }>,
   name: (accountId: string) => string,
 ): string {
   const parts = ORDER.flatMap((kind) => {
@@ -650,7 +752,10 @@ export function activityLine(
     return count ? [TOOL_WORDS[kind](count)] : []
   })
   const failed = tools.filter((tool) => tool.ok === false).length
-  const sentences = [list(parts) + (failed ? ` (${failed} failed)` : '')]
+  const thought = thoughts.reduce((sum, { ms }) => sum + (ms ?? 0), 0)
+  const thinks = thoughts.length > 0 ? `thought ${workedFor(thought)}` : ''
+  const did = list(parts) + (failed ? ` (${failed} failed)` : '')
+  const sentences = [[thinks, did].filter(Boolean).join(', ')]
   if (checks.length) {
     const names = list(checks.map((check) => check.name))
     const done = checks.every((check) => check.ok !== null)
@@ -711,7 +816,33 @@ export function doingLine(block: Extract<Block, { type: 'activity' }>, name: (ac
   if (check) return `Checking ${check.name}`
   if (block.review?.ok === null && !block.review.unfinished)
     return `${name(block.review.accountId)} ${block.review.fixes ? 'checks the fixes' : 'reviews the changes'}`
+  // Between two steps it thinks, and the thought itself shows under the line.
+  if (block.thoughts?.length && !block.checks.length && !block.review) return 'Thinking'
   return activityLine(block, name)
+}
+
+/** A thought as plain words: the CLIs write its title in bold. */
+export const thoughtText = (text: string) => text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`\n]+)`/g, '$1')
+
+/** What the agent thinks now, or thought last before the step that runs: the last paragraph. `null` when it says none. */
+export function currentThought(blocks: Block[]): string | null {
+  const last = blocks.at(-1)
+  const thought = last?.type === 'activity' ? last.thoughts?.at(-1) : undefined
+  return thought ? (thoughtText(thought.text).split('\n\n').at(-1)?.trim() ?? null) : null
+}
+
+/** The steps of an activity in the order they happened, with what it thought between them. */
+export function stepsOf({
+  tools,
+  thoughts = [],
+}: Extract<Block, { type: 'activity' }>): ({ thought: Thought } | { tool: ToolStep })[] {
+  return [
+    ...tools.flatMap((tool, n) => [
+      ...thoughts.filter(({ after }) => after === n).map((thought) => ({ thought })),
+      { tool },
+    ]),
+    ...thoughts.filter(({ after }) => after >= tools.length).map((thought) => ({ thought })),
+  ]
 }
 
 /** What a step of an activity was, for its list when it is opened. */
@@ -831,6 +962,7 @@ const MAY_CHANGE_FILES = new Set<ChatEvent['event']['type']>([
   'turn.finished',
   'turn.failed',
   'turn.stopped',
+  'turn.paused',
   'turn.undone',
 ])
 

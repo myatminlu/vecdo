@@ -105,6 +105,11 @@
   flex: 1;
 }
 
+.unreadRow .what {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
 .branch {
   composes: meta quiet cut from "../type.module.css";
   flex: none;

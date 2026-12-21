@@ -625,6 +625,31 @@ test('a file larger than a chat keeps only shows in Finder, and one that may not
   ])
 })
 
+test('a file with passwords, keys or tokens is not handed over, also behind a link: the chat never keeps one', async () => {
+  // A home folder of the test's own, with a key of ssh and the login of a CLI in it.
+  const home = temporaryFolder()
+  vi.stubEnv('HOME', home)
+  vi.stubEnv('USERPROFILE', home)
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const key = join(home, '.ssh', 'id_ed25519')
+  const login = join(home, '.codex', 'auth.json')
+  for (const file of [key, login]) {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, 'a secret')
+  }
+  // Without the data guard, which would keep them closed on a Mac: they are refused by their paths.
+  const { folder, root, items } = alone([says(status([login, 'notes.json', 'small.txt']))])
+  symlinkSync(key, join(folder, 'notes.json'), 'file')
+  writeFileSync(join(folder, 'small.txt'), 'small')
+  expect(await items()).toMatchObject([
+    { kind: 'missing', named: login, closed: true },
+    { kind: 'missing', named: 'notes.json', closed: true },
+    { kind: 'file', file: { name: 'small.txt' } },
+  ])
+  // Only the copy of the file without secrets.
+  expect(readdirSync(root)).toHaveLength(1)
+})
+
 test('one answer brings at most 100 MB of copies into the chat: what comes after only shows in Finder', async () => {
   const names = ['one.bin', 'two.bin', 'three.bin', 'small.txt']
   const { folder, items } = alone([says(status(names))])

@@ -15,6 +15,7 @@ import {
 } from '@vecdo/protocol'
 import type { CliChat } from './adapter.ts'
 import { gitEnv, gitProgram, UNGUARDED_GIT } from './guard.ts'
+import { CLI_FAMILIES, type CliFamily, canUpdateCli, cliMaintenance } from './install.ts'
 import { realPath } from './platform.ts'
 import { execFile } from './processes.ts'
 import type { Adapters } from './runner.ts'
@@ -23,8 +24,6 @@ import type { Workspaces } from './workspaces.ts'
 
 const exec = promisify(execFile)
 
-/** The agents a user can have. Echo is only for tests. */
-const FAMILIES = ['claude', 'codex', 'antigravity'] as const satisfies Family[]
 /** Reading all chats takes a moment, and they rarely change while the user chooses. */
 const FRESH_MS = 60_000
 const AT_ONCE = 8
@@ -53,6 +52,10 @@ export class Importer {
   readonly #defaultLogins: boolean
   /** What the last reading found, for the steps that come right after it. */
   #cache: { at: number; logins: string; chats: Promise<Found[]> } | null = null
+  /** Default-login checks currently running against CLI processes, by the CLI that they run. */
+  readonly #checking = new Map<CliFamily, number>()
+  /** Last detected CLI program per family, reused while maintenance runs so polling never executes the binary. */
+  #detected = new Map<CliFamily, { path: string; version: string | null } | null>()
 
   constructor(parts: {
     store: Store
@@ -68,16 +71,44 @@ export class Importer {
     this.#defaultLogins = parts.defaultLogins
   }
 
+  /** Whether it runs this CLI now, to ask where it is, which version it has or who is signed in. */
+  busyWith(family: CliFamily): boolean {
+    return (this.#checking.get(family) ?? 0) > 0
+  }
+
   /** The CLIs, and whether the login in their own folder is signed in. */
-  agents(): Promise<Agent[]> {
+  agents({ programsOnly }: Params<'agent.list'> = {}): Promise<Agent[]> {
+    const { cliPaths } = this.#store.getSettings()
     return Promise.all(
-      FAMILIES.map(async (family) => {
+      CLI_FAMILIES.map(async (family) => {
         const adapter = this.#adapters[family]
-        const found = (await adapter.detect?.().catch(() => null)) ?? null
-        if (!found) return { family, path: null, version: null, defaultLogin: null }
-        const info = await adapter.check(defaultLogin(family), null).catch(() => null)
-        const defaultLogin_ = info && { signedIn: info.signedIn, email: info.email, plan: info.plan }
-        return { family, path: found.path, version: found.version, defaultLogin: defaultLogin_ }
+        const custom = !!cliPaths[family]
+        let maintenance = cliMaintenance(this.#dataDir, family)
+        let found = this.#detected.get(family) ?? null
+        let info = null
+        if (!maintenance) {
+          this.#checking.set(family, (this.#checking.get(family) ?? 0) + 1)
+          try {
+            found = (await adapter.detect?.().catch(() => null)) ?? null
+            this.#detected.set(family, found)
+            maintenance = cliMaintenance(this.#dataDir, family)
+            if (found && !programsOnly && !maintenance) {
+              info = await adapter.check(defaultLogin(family), null).catch(() => null)
+            }
+          } finally {
+            this.#checking.set(family, (this.#checking.get(family) ?? 0) - 1)
+          }
+        }
+        const script = adapter.installScript?.()
+        return {
+          family,
+          path: found?.path ?? null,
+          version: found?.version ?? null,
+          defaultLogin: info && { signedIn: info.signedIn, email: info.email, plan: info.plan },
+          ...(script ? { installable: !found && !custom } : {}),
+          ...(found && script ? { updateable: !custom && canUpdateCli(this.#adapters, family, found.path) } : {}),
+          ...(maintenance ? { maintenance } : {}),
+        }
       }),
     )
   }
@@ -153,7 +184,7 @@ export class Importer {
   async #read(): Promise<Found[]> {
     const accounts = this.#store.listAccounts().filter(({ kind }) => kind === 'login')
     const all: Omit<Found, 'root' | 'top'>[] = []
-    for (const family of FAMILIES) {
+    for (const family of CLI_FAMILIES) {
       const adapter = this.#adapters[family]
       if (!adapter.chats) continue
       // One question per folder of a login. An account of Vecdo can be the default login of the CLI as well.

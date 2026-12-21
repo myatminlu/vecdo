@@ -1,0 +1,244 @@
+import type { BotGoal, BotTask, VecdoBot } from '@vecdo/protocol'
+import { type ReactNode, useState } from 'react'
+import styles from './Board.module.css'
+import { BotMark } from './BotMark.tsx'
+import { boardRows, loginWord, pullWord, type Tone } from './plan.ts'
+
+/** How many tasks of a line show at most. The number at the right counts all of them. */
+const SHOWN = 12
+
+/**
+ * The board beside the chat of Vecdo Bot, over all projects: what tasks do, the pull requests of its tasks, the logins
+ * it may use, its brakes and its todo list. The engine makes it from its database, never from what an agent claims.
+ */
+export function Board({
+  bot,
+  keep,
+  onOpenTask,
+  onOpenLink,
+}: {
+  bot: VecdoBot
+  /** Percent of every login that is kept for the user. */
+  keep: number
+  onOpenTask: (workspaceId: string) => void
+  onOpenLink: (url: string) => void
+}) {
+  const { board } = bot
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
+  const toggle = (key: string) =>
+    setOpen((now) => {
+      const next = new Set(now)
+      if (!next.delete(key)) next.add(key)
+      return next
+    })
+  const { agents, wakes, tasks } = board.brakes
+  return (
+    <aside className={styles.board} aria-label="Board of Vecdo Bot">
+      <Part title={`BOARD · ${board.tasks} tasks in ${board.projects} projects`} note="now">
+        {boardRows(bot).map(({ key, name, tasks }) => (
+          <div key={key}>
+            <button
+              type="button"
+              className={`${styles.line} ${tasks.length === 0 ? styles.none : ''}`}
+              aria-expanded={open.has(key)}
+              disabled={tasks.length === 0}
+              onClick={() => toggle(key)}
+            >
+              <Dot tone={key} />
+              <span className={styles.name}>{name}</span>
+              <span className={styles.number}>{tasks.length}</span>
+            </button>
+            {open.has(key) && tasks.length > 0 && <Tasks tasks={tasks} onOpen={onOpenTask} />}
+          </div>
+        ))}
+      </Part>
+
+      {board.pulls.length > 0 && (
+        <Part title="PULL REQUESTS">
+          {board.pulls.map((pull) => {
+            const { text, tone } = pullWord(pull)
+            return (
+              <button
+                key={`${pull.url}`}
+                type="button"
+                className={styles.line}
+                title={pull.title}
+                onClick={() => onOpenLink(pull.url)}
+              >
+                <span className={styles.name}>
+                  {pull.project} #{pull.number}
+                </span>
+                <span className={styles.word} data-tone={tone ?? undefined}>
+                  {text}
+                </span>
+              </button>
+            )
+          })}
+        </Part>
+      )}
+
+      <Part title={`ACCOUNTS · kept for you ${keep}%`}>
+        {board.logins.length === 0 && <p className={styles.empty}>No login is ticked in Settings › Vecdo Bot.</p>}
+        {board.logins.map((login) => {
+          const { text, closed, why } = loginWord(login, keep)
+          return (
+            <div key={login.accountId} title={why ?? undefined}>
+              <div className={styles.line}>
+                <span className={styles.name}>{login.label}</span>
+                <span className={styles.word} data-tone={closed ? 'waiting' : undefined}>
+                  {text}
+                </span>
+              </div>
+              {login.left !== null && (
+                <div className={styles.bar} aria-hidden>
+                  <span
+                    className={styles.left}
+                    data-closed={closed || undefined}
+                    style={{ width: `${Math.min(100, Math.max(0, login.left))}%` }}
+                  />
+                  <span className={styles.kept} style={{ left: `${keep}%` }} />
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </Part>
+
+      <Part title="BRAKES TODAY">
+        <Brake name="Agents at once" {...agents} />
+        <Brake name="Wake-ups" {...wakes} />
+        <Brake name="Tasks started" {...tasks} />
+      </Part>
+
+      <Part
+        title={
+          board.goals.length > 0
+            ? `TODO · ${board.goals.length === 1 ? '1 goal' : `${board.goals.length} goals`}`
+            : 'TODO'
+        }
+      >
+        {board.goals.length === 0 && <p className={styles.empty}>Tell it a goal, and its steps stand here.</p>}
+        {keyed(board.goals.map((goal) => ({ text: `goal ${goal.title}`, goal }))).map(({ key, goal }) => {
+          return <Goal key={key} goal={goal} open={open.has(key)} onToggle={() => toggle(key)} onOpen={onOpenTask} />
+        })}
+      </Part>
+    </aside>
+  )
+}
+
+function Part({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
+  return (
+    <section className={styles.part} aria-label={title}>
+      <div className={styles.heading}>
+        <span className={styles.headingText}>{title}</span>
+        {note && (
+          <span title="It changes by itself. Made from the database of Vecdo, never from what an agent says.">
+            {note}
+          </span>
+        )}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+const Dot = ({ tone }: { tone: Tone }) => <span className={styles.dot} data-tone={tone} aria-hidden />
+
+/** The tasks of a line, each with its project, and the mark of the bot when it leads the task. */
+function Tasks({ tasks, onOpen }: { tasks: BotTask[]; onOpen: (workspaceId: string) => void }) {
+  return (
+    <div className={styles.tasks}>
+      {tasks.slice(0, SHOWN).map((task) => (
+        <button
+          key={task.chatId}
+          type="button"
+          className={styles.task}
+          title={[`${task.project} · ${task.name}`, task.detail].filter(Boolean).join('\n')}
+          onClick={() => onOpen(task.workspaceId)}
+        >
+          <span className={styles.name}>{task.name}</span>
+          {task.led && <BotMark led />}
+        </button>
+      ))}
+      {tasks.length > SHOWN && <span className={styles.more}>and {tasks.length - SHOWN} more</span>}
+    </div>
+  )
+}
+
+function Brake({ name, used, of }: { name: string; used: number; of: number | null }) {
+  const reached = of !== null && used >= of
+  return (
+    <div className={styles.line} title={reached ? 'This brake holds it now' : undefined}>
+      <span className={styles.name}>{name}</span>
+      <span className={styles.of}>
+        <b className={styles.word} data-tone={reached ? 'waiting' : undefined}>
+          {used}
+        </b>
+        {of === null ? ' · no limit' : ` / ${of}`}
+      </span>
+    </div>
+  )
+}
+
+/** The bot can write the same step or goal twice, so each has a key of its own: its words, with a count when they repeat. */
+function keyed<T extends { text: string }>(steps: readonly T[]): (T & { key: string })[] {
+  const seen = new Map<string, number>()
+  return steps.map((step) => {
+    const times = (seen.get(step.text) ?? 0) + 1
+    seen.set(step.text, times)
+    return { ...step, key: `${step.text} ${times}` }
+  })
+}
+
+/** A goal that the bot wrote down, with how many of its steps are done, and the steps when it is opened. */
+function Goal({
+  goal: { title, steps },
+  open,
+  onToggle,
+  onOpen,
+}: {
+  goal: BotGoal
+  open: boolean
+  onToggle: () => void
+  onOpen: (workspaceId: string) => void
+}) {
+  const done = steps.filter((step) => step.done).length
+  return (
+    <div>
+      <button type="button" className={styles.line} aria-expanded={open} title={title} onClick={onToggle}>
+        <span className={styles.name}>{title}</span>
+        <span className={styles.of}>{steps.length > 0 ? `${done}/${steps.length}` : ''}</span>
+      </button>
+      {open && steps.length > 0 && (
+        <div className={styles.tasks}>
+          {keyed(steps).map(({ key, text, done: ticked, task }) => {
+            const parts = (
+              <>
+                <span className={styles.tick} aria-hidden>
+                  {ticked ? '✓' : '·'}
+                </span>
+                <span>{text}</span>
+              </>
+            )
+            return task ? (
+              <button
+                key={key}
+                type="button"
+                className={`${styles.task} ${styles.step}`}
+                data-done={ticked || undefined}
+                title={`${task.project} · ${task.name}`}
+                onClick={() => onOpen(task.workspaceId)}
+              >
+                {parts}
+              </button>
+            ) : (
+              <span key={key} className={styles.step} data-done={ticked || undefined}>
+                {parts}
+              </span>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}

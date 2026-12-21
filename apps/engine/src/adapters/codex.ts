@@ -26,15 +26,16 @@ import {
 } from '../adapter.ts'
 import { cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
-import type { Guard } from '../guard.ts'
+import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { builtinSkills } from '../instructions.ts'
 import { copyOwn, makeOwnFolder, readItself } from '../own-files.ts'
-import { isInside } from '../platform.ts'
+import { isInside, realPath, samePath } from '../platform.ts'
 import { execFile } from '../processes.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
 import { skillsOf } from '../skills.ts'
+import { kindOf, kindOfStatus } from './failures.ts'
 import { onlyReads, textsOf } from './servers.ts'
 import { skillOfFile, skillRoots } from './skill-use.ts'
 import { TextBlocks } from './text.ts'
@@ -77,6 +78,7 @@ const OWN_THREADS = ['cli', 'vscode', 'exec', 'appServer', 'unknown']
 const TOOL_TIMEOUT_SECONDS = 24 * 60 * 60
 
 export class CodexAdapter implements AgentAdapter {
+  readonly reaches = 'chatgpt.com'
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
@@ -96,6 +98,7 @@ export class CodexAdapter implements AgentAdapter {
       const settings = [
         ...withoutOwnServers(input.account, input.direct),
         ...withoutOwnSkills(input.account, input.skills.off),
+        ...agentsLikeTheChat(input),
         ...(input.hub ? [hubSetting(input.hub.url)] : []),
         ...input.direct.map(directSetting),
       ]
@@ -104,7 +107,6 @@ export class CodexAdapter implements AgentAdapter {
         this.#command(settings),
         writable,
         codexSettings(input.account),
-        [],
         // Another account has its login in its own folder of Vecdo.
         input.account.home ? [] : defaultLogins(),
       )
@@ -207,11 +209,31 @@ export class CodexAdapter implements AgentAdapter {
     return said
   }
 
-  /** The installer of OpenAI, which puts codex.exe in %LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin, on Windows. Elsewhere its page says how. */
   installScript() {
-    if (process.platform !== 'win32') return null
-    // Its address leads to releases.openai.com.
-    return { address: 'https://chatgpt.com/codex/install.ps1', hosts: ['chatgpt.com', 'releases.openai.com'] }
+    const hosts = ['chatgpt.com', 'releases.openai.com']
+    return process.platform === 'win32'
+      ? { address: 'https://chatgpt.com/codex/install.ps1', hosts }
+      : { address: 'https://chatgpt.com/codex/install.sh', hosts, interpreter: 'sh' as const }
+  }
+
+  canUpdateCli(path: string): boolean {
+    if (process.platform === 'win32') {
+      const native = WINDOWS_PLACES[0]
+      return !!process.env.LOCALAPPDATA && !!native && samePath(path, join(native, 'codex.exe'))
+    }
+    return (
+      samePath(path, join(homedir(), '.local', 'bin', 'codex')) &&
+      isInside(join(realPath(homedir()), '.codex', 'packages', 'standalone'), realPath(path))
+    )
+  }
+
+  /**
+   * Its installer keeps every release in a folder of its own (`~/.codex/packages/standalone/releases`), changes only
+   * the link `current`, and removes an old one only when nothing uses it, as seen on macOS on 2026-12-19. Only there:
+   * it was not looked at on Linux, and on Windows a program that runs cannot be replaced.
+   */
+  updatesBesideRunning(): boolean {
+    return process.platform === 'darwin'
   }
 
   detect() {
@@ -222,9 +244,30 @@ export class CodexAdapter implements AgentAdapter {
     this.#chosen = path
   }
 
+  /** The settings and instructions of a project that Codex follows in its folder, with its skills in `.agents`. */
+  projectSettings(): string[] {
+    return ['.codex/', '.agents/', 'AGENTS.md', 'AGENTS.override.md']
+  }
+
   /** What would start programs later in the user's own Codex, in the folder of its first login (`CODEX_SETTINGS`). */
   userSettings(): string[] {
     return codexSettings({ home: null })
+  }
+
+  /**
+   * What the user's own Codex takes orders through, outside the guard: the control socket of its app server, through
+   * which `codex app-server proxy` starts threads in the user's Codex app, which is a link to the socket in
+   * /tmp/codex-daemon-<uid> with the files of its shells, and the socket through which it talks to the editors. Codex
+   * keeps that folder closed for its own commands too. `codex app-server` with stdio, as Vecdo starts it, uses none of
+   * them (the source of Codex 0.174), only that folder for a copy of the shell, without which it starts the shell as
+   * usual (#207b). And the folder of its daemon, with the socket of its updater and its locks, which `codex app-server`
+   * uses only as that daemon (the source of Codex 0.179). And the sockets of the Codex app in /tmp: of its browser, which
+   * it steers through them without a token, and of its own tools, like starting a thread (the review of #258).
+   */
+  userControl(): string[] {
+    const home = codexHome({ home: null })
+    const folders = ['app-server-control', 'app-server-daemon', 'ipc'].map((name) => join(home, name))
+    return [...folders, ...inTemporary('codex-daemon-*', 'codex-browser-use*', 'codex-app-tools-*')]
   }
 
   moveSessions(from: Account, to: Account, sessionIds: string[]): void {
@@ -360,15 +403,32 @@ const AUTH_STATUS: Record<string, boolean> = { o_auth: true, oauth: true, not_lo
 const directSetting = ({ name, url }: DirectServer) =>
   `mcp_servers.${name}={url=${JSON.stringify(url)}, default_tools_approval_mode="prompt"}`
 
+/** The settings of the login, empty without any. They may be a link, but never a pipe, which would keep the engine waiting. */
+const ownSettings = (account: Account): string =>
+  readItself(join(codexHome(account), 'config.toml'), { follow: true })?.toString('utf8') ?? ''
+
+/**
+ * The agents that the agent of a chat starts work with the model and effort of the chat, as Codex does by itself. Only
+ * settings of the login can name others for them: then those of the chat are said instead, which such a Codex knows.
+ */
+function agentsLikeTheChat({ account, model, effort }: TurnInput): string[] {
+  const settings = ownSettings(account)
+  const names = (key: string) => new RegExp(`^[^#\\n]*\\b${key}\\s*=`, 'm').test(settings)
+  return [
+    ...(names(DEFAULT_MODEL) ? [`agents.${DEFAULT_MODEL}=${JSON.stringify(model)}`] : []),
+    ...(names(DEFAULT_EFFORT) && effort ? [`agents.${DEFAULT_EFFORT}=${JSON.stringify(effort)}`] : []),
+  ]
+}
+
+const DEFAULT_MODEL = 'default_subagent_model'
+const DEFAULT_EFFORT = 'default_subagent_reasoning_effort'
+
 /**
  * Every account has to behave the same, so the servers in its own settings are switched off. The hub has the tools, and
  * Codex connects to the `direct` ones itself.
  */
 function withoutOwnServers(account: Account, direct: DirectServer[]): string[] {
-  let settings = ''
-  // The settings of the user may be a link, but never a pipe, which would keep the engine waiting.
-  settings = readItself(join(codexHome(account), 'config.toml'), { follow: true })?.toString('utf8') ?? ''
-  if (!settings) return [] // no settings of its own
+  const settings = ownSettings(account)
   const names = [...settings.matchAll(/^\s*\[mcp_servers\.([\w-]+)\]/gm)].flatMap(([, name]) => (name ? [name] : []))
   const own = new Set([HUB_NAME, ...direct.map(({ name }) => name)])
   return [...new Set(names)].filter((name) => !own.has(name)).map((name) => `mcp_servers.${name}.enabled=false`)
@@ -627,7 +687,7 @@ class Thread {
     // Codex keeps an effort for the turns after it, so the default is sent when there is none.
     const { account, model } = this.#input
     const effort = this.#input.effort ?? account.info?.models.find((m) => m.id === model)?.defaultEffort
-    await this.#server.call('turn/start', { threadId: this.#id, input, ...(effort ? { effort } : {}) })
+    await this.#server.call('turn/start', { threadId: this.#id, input, ...(effort ? { effort } : {}), summary: 'auto' })
   }
 
   interrupt(): void {
@@ -736,6 +796,8 @@ export function codexInfo(login: Json, models: Json, usage: Json): AccountInfo {
       efforts: efforts(m.supportedReasoningEfforts?.map((e: Json) => e.reasoningEffort)),
       defaultEffort: efforts([m.defaultReasoningEffort])[0] ?? null,
     })),
+    // An API key has none. A login whose limits could not be read has some, which are not known.
+    limitsAt: usage || login.type === 'apiKey' ? Date.now() : null,
     limits: [primary, secondary].filter(Boolean).map((w: Json) => ({
       period: periodOf(w.windowDurationMins),
       model: null,
@@ -763,6 +825,11 @@ export function codexParser(cwd: string, skillFolders: string[] = []): (message:
     switch (method) {
       case 'item/agentMessage/delta':
         return blocks.delta(params.delta)
+      // A summary of what it thinks, in parts. What it thinks itself (`item/reasoning/textDelta`) is not for the chat.
+      case 'item/reasoning/summaryPartAdded':
+        return [{ type: 'thinking', text: '\n\n' }]
+      case 'item/reasoning/summaryTextDelta':
+        return params.delta ? [{ type: 'thinking', text: params.delta }] : []
       case 'item/started': {
         if (params.item.type === 'agentMessage') blocks.start()
         const tool = describeItem(params.item, cwd)
@@ -803,14 +870,34 @@ export function codexParser(cwd: string, skillFolders: string[] = []): (message:
   }
 }
 
-function failureReason(error: Json): Extract<AgentEvent, { type: 'turn.failed' }>['reason'] {
+/** The kinds of errors that Codex names (`codexErrorInfo`, 0.177.4), by whether trying again can help. */
+const CODEX_FAILURES: Record<string, Extract<AgentEvent, { type: 'turn.failed' }>['reason']> = {
+  usageLimitExceeded: 'limit',
+  modelNotFound: 'model_unavailable',
+  unauthorized: 'auth',
+  // Trying again cannot fix these.
+  contextWindowExceeded: 'invalid',
+  badRequest: 'invalid',
+  cyberPolicy: 'invalid',
+  // The provider had an error of its own, which passes.
+  internalServerError: 'overloaded',
+  serverOverloaded: 'overloaded',
+  // No connection, or a stream that was cut: Codex gave up after its own tries.
+  httpConnectionFailed: 'network',
+  responseStreamConnectionFailed: 'network',
+  responseStreamDisconnected: 'network',
+  responseTooManyFailedAttempts: 'network',
+}
+
+export function failureReason(error: Json): Extract<AgentEvent, { type: 'turn.failed' }>['reason'] {
   const info = error?.codexErrorInfo
-  if (info === 'usageLimitExceeded') return 'limit'
-  if (info === 'modelNotFound') return 'model_unavailable'
-  if (info === 'unauthorized') return 'auth'
   // Connection problems come as an object, like { httpConnectionFailed: { httpStatusCode: 401 } }.
-  const details = info && typeof info === 'object' ? Object.values<Json>(info)[0] : null
-  return details?.httpStatusCode === 401 ? 'auth' : 'other'
+  const [name, details] = info && typeof info === 'object' ? (Object.entries<Json>(info)[0] ?? []) : [info, null]
+  // The status says more than the name: a connection that "failed" with 429 is a short limit, with 503 an overload.
+  const byStatus = kindOfStatus(details?.httpStatusCode)
+  if (byStatus) return byStatus
+  if (typeof name === 'string' && CODEX_FAILURES[name]) return CODEX_FAILURES[name]
+  return (typeof error?.message === 'string' && kindOf(error.message)) || 'other'
 }
 
 /**
@@ -853,8 +940,20 @@ function codexHome(account: Pick<Account, 'home'>): string {
   return account.home ?? join(homedir(), '.codex')
 }
 
-/** The files of the first login of Codex, in its own folder: its tokens, and those of MCP servers when not in a keyring. */
-const defaultLogins = () => ['auth.json', '.credentials.json'].map((name) => join(homedir(), '.codex', name))
+/**
+ * The files of the first login of Codex, in its own folder: its tokens, and those of MCP servers when not in a keyring,
+ * its settings with their copies, which hold the tokens and headers of the user's MCP servers, the variables that it
+ * sets for itself (`.env`), and the state of its app, which holds tokens too (#258b).
+ */
+const defaultLogins = () =>
+  [
+    'auth.json',
+    '.credentials.json',
+    'config.toml*',
+    '.env',
+    '.codex-global-state.json*',
+    '..codex-global-state.json*',
+  ].map((name) => join(homedir(), '.codex', name))
 
 /**
  * What would make Codex start programs or follow instructions later, outside the guard: its settings with their

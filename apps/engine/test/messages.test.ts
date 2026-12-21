@@ -46,6 +46,7 @@ async function setup({
       claude: new ClaudeAdapter({
         ...{ guard, historyDir: join(folder, 'data/history'), linkDir: join(folder, 'data/links') },
         checkDir: join(folder, 'data/cli'),
+        tmpDir: join(folder, 'data/claude-tmp'),
         command: fake('claude'),
       }),
       codex: new CodexAdapter({ guard, command: fake('codex') }),
@@ -162,7 +163,7 @@ test('a key in what the user writes while the agent works is hidden in the notes
   expect(notices).toEqual([expect.stringMatching(/^This message seems to have a key in it\. /)])
   const { workspaceId } = (await client.request('chat.list', {})).find(({ id }) => id === chat.id) ?? {}
   const brief = (await client.request('context.read', { workspaceId })).find(({ name }) => name === 'brief.md')
-  expect(brief?.text).toContain('While it worked: Use the key [hidden key]')
+  expect(brief?.text).toContain('While it worked: Use the key 🔑 anthropic-key (hidden)')
   expect(brief?.text).not.toContain(key)
 })
 
@@ -342,10 +343,11 @@ test('files come with a message: kept outside the project, named in it, and show
   const said = textOf(events)
   expect(said).toMatch(/^Look at these\n\nThe user attached these files, which are kept outside the project\./)
   expect(said).toMatch(/- screen shot\.png: \S+[\\/]attachments[\\/][\w-]+[\\/]screen shot\.png/)
-  expect(await client.request('attachment.read', { id: picture.id })).toEqual({
+  expect(await client.request('attachment.read', { id: picture.id })).toMatchObject({
     name: 'screen shot.png',
     mediaType: 'image/png',
     data: PIXEL,
+    path: expect.stringMatching(/screen shot\.png$/),
   })
   const tooLarge = { ...notes, id: randomUUID(), data: Buffer.alloc(11 * 1024 * 1024).toString('base64') }
   await expect(

@@ -2,7 +2,7 @@ import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { lstat, readdir, statfs } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
-import type { Chat, ProjectStorage, Storage, StorageClean, TaskStorage, Workspace } from '@vecdo/protocol'
+import type { Chat, FinishedTask, ProjectStorage, Storage, StorageClean, TaskStorage, Workspace } from '@vecdo/protocol'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { isWindows, systemProgram } from './platform.ts'
 import { execFile } from './processes.ts'
@@ -15,10 +15,21 @@ const exec = promisify(execFile)
 const OLD_LOG_MS = 7 * 24 * 60 * 60_000
 /** Tasks that nobody has used for this long are archived with `unused`. */
 export const UNUSED_MS = 30 * 24 * 60 * 60_000
+/** A finished task is cleaned up by itself only when nobody has used it for this long, and one that did nothing too. */
+export const FINISHED_MS = 3 * 24 * 60 * 60_000
 /** How deep built folders are looked for in a task, like apps/web/node_modules of a monorepo. */
 const BUILT_DEPTH = 4
 /** How many measurements run at once. */
 const AT_ONCE = 4
+/** How many tasks are read with git at once, for all who look for finished tasks together. */
+const LOOKING = 6
+/**
+ * How long a look for finished tasks waits for the server of a project to say what was merged. Not the minute that a
+ * fetch may take: one server that does not answer would hold the whole list. Its fetch goes on, for the next look.
+ */
+const FETCH_MS = 10_000
+/** A size that was measured this recently is said again without measuring: the folders of a task that rests change little. */
+const SIZE_FRESH_MS = 10 * 60_000
 
 /**
  * What Vecdo's own folder takes on the disk, and freeing it without losing work: what an install or a build makes again,
@@ -30,13 +41,45 @@ export class StorageOfData {
   readonly #store: Store
   readonly #workspaces: Workspaces
   readonly #unusedMs: number
+  readonly #finishedMs: number
+  readonly #fetchMs: number
+  readonly #terminalRuns: (workspaceId: string) => Promise<boolean>
+  #cleaning = false
+  /** Reading tasks with git, and measuring their folders: a few at a time, however many ask at once. */
+  readonly #looking = new Turns(LOOKING)
+  readonly #measuring = new Turns(AT_ONCE)
+  /** What the folders of a task took when they were last measured, and the measuring that runs now. */
+  readonly #sizes = new Map<string, { bytes: number; at: number }>()
+  readonly #sizing = new Map<string, Promise<number>>()
 
-  /** `unusedMs`: after how long nobody has used a task it counts as unused. Shorter in tests. */
-  constructor(dataDir: string, store: Store, workspaces: Workspaces, { unusedMs = UNUSED_MS } = {}) {
+  /**
+   * `unusedMs`: after how long nobody has used a task it counts as unused, and `finishedMs`: a finished one is cleaned up
+   * by itself. `fetchMs`: how long a look for finished tasks waits for a server. Shorter in tests. `terminalRuns`:
+   * whether a program runs in a terminal of the task.
+   */
+  constructor(
+    dataDir: string,
+    store: Store,
+    workspaces: Workspaces,
+    {
+      unusedMs = UNUSED_MS,
+      finishedMs = FINISHED_MS,
+      fetchMs = FETCH_MS,
+      terminalRuns = async () => false,
+    }: {
+      unusedMs?: number
+      finishedMs?: number
+      fetchMs?: number
+      terminalRuns?: (workspaceId: string) => Promise<boolean>
+    } = {},
+  ) {
     this.#dataDir = resolve(dataDir)
     this.#store = store
     this.#workspaces = workspaces
     this.#unusedMs = unusedMs
+    this.#finishedMs = finishedMs
+    this.#fetchMs = fetchMs
+    this.#terminalRuns = terminalRuns
   }
 
   async measure(): Promise<Storage> {
@@ -52,12 +95,14 @@ export class StorageOfData {
       projects.push({ projectId: project.id, tasks: tasks.toSorted((a, b) => b.bytes - a.bytes), backups, history })
     }
     const copies = this.#copies()
-    const [bytes, attachments, database, copied, logs] = await Promise.all([
+    const [bytes, attachments, database, copied, logs, kept] = await Promise.all([
       sizeOf(this.#dataDir),
       sizeOf(join(this.#dataDir, 'attachments')),
       sizesOf(['data.db', 'data.db-wal', 'data.db-shm'].map((name) => join(this.#dataDir, name))),
       sizesOf(copies),
       sizeOf(join(this.#dataDir, 'logs')),
+      // What was kept of what commands took away, for Undo (`Backups.keep`).
+      sizeOf(join(this.#dataDir, 'backups', 'kept')),
     ])
     const oldLogs = this.#oldLogs().reduce(
       (sum, file) => sum + (statSync(file, { throwIfNoEntry: false })?.size ?? 0),
@@ -72,11 +117,12 @@ export class StorageOfData {
       attachments +
       database +
       copied +
-      logs
+      logs +
+      kept
     const space = await statfs(this.#dataDir).catch(() => null)
     return {
       ...{ folder: this.#dataDir, bytes, free: space ? space.bavail * space.bsize : null, projects },
-      ...{ attachments, database, copies: copied, logs, oldLogs, other: Math.max(0, bytes - known) },
+      ...{ attachments, database, copies: copied, logs, oldLogs, kept, other: Math.max(0, bytes - known) },
       measuredAt: Date.now(),
     }
   }
@@ -103,6 +149,7 @@ export class StorageOfData {
     }
     let freed = 0
     for (const workspace of chosen) {
+      this.#sizes.delete(workspace.id)
       for (const folder of this.#foldersOf(workspace)) {
         const built = await builtIn(folder)
         freed += await sizesOf(built)
@@ -113,10 +160,155 @@ export class StorageOfData {
     return freed
   }
 
+  /**
+   * The tasks that could be cleaned up, see `storage.finished`. `fetch` asks the servers what was merged, and `sizes`
+   * measures. Both take time, and `quick` does neither. `workspaceIds`: only these.
+   *
+   * Each project by itself, as the owner chose on 2026-12-19 (D1): its tasks are read once its own server has answered,
+   * or has not in time, so that a slow one holds up only its own tasks. The sizes come last, when all is read, because
+   * measuring keeps the disk busy.
+   */
+  async finished(
+    projectId?: string,
+    {
+      quick = false,
+      fetch = !quick,
+      sizes = !quick,
+      workspaceIds,
+    }: { quick?: boolean | undefined; fetch?: boolean; sizes?: boolean; workspaceIds?: string[] | undefined } = {},
+  ): Promise<{ tasks: FinishedTask[]; working: number }> {
+    const projects = this.#store
+      .listProjects()
+      .filter(({ id, computer }) => !computer && (!projectId || id === projectId))
+    const ids = new Set(projects.map(({ id }) => id))
+    const mayGo = () =>
+      this.#store
+        .listWorkspaces()
+        .filter((task) => ids.has(task.projectId) && task.archivedAt === null && task.automationId === null)
+    const live = mayGo()
+    const chats = this.#store.listChats()
+    const idle = live.filter((workspace) => !isBusy(workspace, chats))
+    const asked = workspaceIds ? idle.filter(({ id }) => workspaceIds.includes(id)) : idle
+    // What was merged on the server may not be known here yet. Without it, like offline, a task only looks less finished.
+    const servers = new Map<string, Promise<unknown>>()
+    const serverOf = (id: string): Promise<unknown> => {
+      const known = servers.get(id)
+      if (known) return known
+      const git = projects.some((project) => project.id === id && project.git)
+      const answered = git ? this.#workspaces.fetchOrigin(id, this.#fetchMs).catch(() => false) : Promise.resolve()
+      servers.set(id, answered)
+      return answered
+    }
+    const found = await Promise.all(
+      asked.map(async (workspace) => {
+        if (!fetch) return this.#looking.run(() => this.#look(workspace, live, chats))
+        await serverOf(workspace.projectId)
+        return this.#looking.run(async () => {
+          // It waited for the server: a task that began to work meanwhile is left out, like those that worked before.
+          const now = this.#store.listChats()
+          const still = mayGo()
+          const same = still.find(({ id }) => id === workspace.id)
+          return same && !isBusy(same, now) ? this.#look(same, still, now) : null
+        })
+      }),
+    )
+    const tasks = found.filter((task) => task !== null)
+    if (sizes) {
+      const measured = await this.sizes(tasks.map(({ workspaceId }) => workspaceId))
+      for (const task of tasks) task.bytes = measured.find((size) => size.workspaceId === task.workspaceId)?.bytes ?? 0
+    }
+    const order = (a: FinishedTask, b: FinishedTask) => Number(b.finished) - Number(a.finished) || b.bytes - a.bytes
+    return { tasks: tasks.toSorted(order), working: live.length - idle.length + (found.length - tasks.length) }
+  }
+
+  /** What git and the folders say about one task. Not its size, which `sizes` measures. */
+  async #look(workspace: Workspace, live: Workspace[], chats: Chat[]): Promise<FinishedTask> {
+    const [left, terminal] = await Promise.all([
+      this.#workspaces.leftIn(workspace.id).catch(() => null),
+      this.#terminalRuns(workspace.id),
+    ])
+    const own = chats.filter(({ workspaceId }) => workspaceId === workspace.id)
+    const leads = live.filter(({ leadChatId }) => own.some(({ id }) => id === leadChatId)).length
+    const cutOff = own.some(({ status }) => status === 'failed' || status === 'interrupted' || status === 'paused')
+    const usedAt = Math.max(lastUse(workspace, chats), this.#madeAt(workspace))
+    const { read = false, ...found } = left ?? { changed: false, commits: 0, files: 0, onlyHere: [] }
+    const nothingLeft = read && found.commits === 0 && found.files === 0 && found.onlyHere.length === 0
+    // One that did nothing may be about to begin, like a task that was only made.
+    const begun = found.changed || Date.now() - usedAt >= this.#finishedMs
+    const finished = nothingLeft && begun && !terminal && !cutOff && leads === 0
+    return { workspaceId: workspace.id, bytes: 0, finished, ...found, terminal, cutOff, leads, unknown: !read, usedAt }
+  }
+
+  /**
+   * What the folders of these tasks take on the disk, see `storage.sizes`. One that was measured a moment ago is not
+   * measured again, unless its folders were made anew since, like when it was restored.
+   */
+  async sizes(workspaceIds: string[]): Promise<{ workspaceId: string; bytes: number }[]> {
+    const asked = this.#store
+      .listWorkspaces()
+      .filter(({ id, archivedAt }) => archivedAt === null && workspaceIds.includes(id))
+    return Promise.all(
+      asked.map(async (workspace) => ({ workspaceId: workspace.id, bytes: await this.#sizeOf(workspace, true) })),
+    )
+  }
+
+  /** Measures the folders of a task, a few tasks at a time, and keeps what it found. `known`: one from a moment ago will do. */
+  #sizeOf(workspace: Workspace, known = false): Promise<number> {
+    const last = this.#sizes.get(workspace.id)
+    if (known && last && Date.now() - last.at < SIZE_FRESH_MS && this.#madeAt(workspace) <= last.at) {
+      return Promise.resolve(last.bytes)
+    }
+    const running = this.#sizing.get(workspace.id)
+    if (running) return running
+    const measuring = this.#measuring
+      .run(async () => {
+        const at = Date.now()
+        const bytes = await sizesOf(this.#foldersOf(workspace))
+        this.#sizes.set(workspace.id, { bytes, at })
+        return bytes
+      })
+      .finally(() => this.#sizing.delete(workspace.id))
+    this.#sizing.set(workspace.id, measuring)
+    return measuring
+  }
+
+  /**
+   * Archives the finished tasks that nobody has used for a while, when the user turned that on. One at a time, and each
+   * is looked at again when its turn comes, because work may have begun in it meanwhile. Returns which.
+   */
+  async cleanFinished(): Promise<string[]> {
+    if (this.#cleaning || this.#store.getSettings().cleanUpFinished !== true) return []
+    this.#cleaning = true
+    const cleaned: string[] = []
+    try {
+      const { tasks } = await this.finished(undefined, { sizes: false })
+      for (const { workspaceId } of tasks.filter((task) => this.#goesByItself(task))) {
+        if (this.#store.getSettings().cleanUpFinished !== true) break
+        // Gone, or a program holds its folder: it stays as it is until the next time.
+        const left = await this.#workspaces.leftIn(workspaceId).catch(() => null)
+        if (!left?.read || left.commits > 0 || left.files > 0 || left.onlyHere.length > 0) continue
+        if (await this.#terminalRuns(workspaceId)) continue
+        if (await this.#workspaces.archive(workspaceId).catch(() => null)) cleaned.push(workspaceId)
+      }
+    } finally {
+      this.#cleaning = false
+    }
+    return cleaned
+  }
+
+  #goesByItself({ finished, usedAt }: FinishedTask): boolean {
+    return finished && Date.now() - usedAt >= this.#finishedMs
+  }
+
+  /** When the folder of a task was made: later than its last turn when the user restored it, so that it stays then. */
+  #madeAt({ path }: Workspace): number {
+    return Math.round(statSync(join(path, '.git'), { throwIfNoEntry: false })?.mtimeMs ?? 0)
+  }
+
   async #task(workspace: Workspace, chats: Chat[]): Promise<TaskStorage> {
     const folders = this.#foldersOf(workspace)
     const [bytes, built] = await Promise.all([
-      sizesOf(folders),
+      this.#sizeOf(workspace),
       Promise.all(folders.map(async (folder) => sizesOf(await builtIn(folder)))).then((all) =>
         all.reduce((sum, size) => sum + size, 0),
       ),
@@ -184,12 +376,15 @@ const isBusy = (workspace: Workspace, chats: Chat[]) =>
     ({ workspaceId, status }) => workspaceId === workspace.id && (status === 'running' || status === 'waiting'),
   )
 
+const lastUse = (workspace: Workspace, chats: Chat[]) =>
+  Math.max(
+    workspace.createdAt,
+    ...chats.filter(({ workspaceId }) => workspaceId === workspace.id).map(({ updatedAt }) => updatedAt),
+  )
+
 /** Nobody has written in it for so long, 30 days unless a test says otherwise. */
-const isUnused = (workspace: Workspace, chats: Chat[], after: number, now = Date.now()) => {
-  const own = chats.filter(({ workspaceId }) => workspaceId === workspace.id)
-  const last = Math.max(workspace.createdAt, ...own.map(({ updatedAt }) => updatedAt))
-  return now - last >= after
-}
+const isUnused = (workspace: Workspace, chats: Chat[], after: number, now = Date.now()) =>
+  now - lastUse(workspace, chats) >= after
 
 const isInside = (parent: string, path: string) => resolve(path).startsWith(`${resolve(parent)}${sep}`)
 
@@ -263,4 +458,27 @@ async function inTurns<T, R>(items: T[], work: (item: T) => Promise<R>): Promise
   }
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, items.length) }, worker))
   return results
+}
+
+/** Lets `atOnce` pieces of work run at a time, in the order they came, for all who ask. */
+class Turns {
+  #free: number
+  readonly #waiting: (() => void)[] = []
+
+  constructor(atOnce: number) {
+    this.#free = atOnce
+  }
+
+  async run<T>(work: () => Promise<T>): Promise<T> {
+    if (this.#free > 0) this.#free--
+    else await new Promise<void>((next) => this.#waiting.push(next))
+    try {
+      return await work()
+    } finally {
+      // The place goes to the next one that waits, or is free again.
+      const next = this.#waiting.shift()
+      if (next) next()
+      else this.#free++
+    }
+  }
 }

@@ -9,6 +9,7 @@ import iconDone from '../assets/icon-done-12.svg'
 import { Button, Dot, Icon, logoColour, Tile } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import styles from './AddAccount.module.css'
+import { connectLogin } from './connect.ts'
 import { signInsToOffer } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -36,11 +37,17 @@ const capital = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
 export function AddAccount({
   state,
   start = 'claude',
+  reserved,
+  onAdded,
   onClose,
 }: {
-  state: EngineState
+  state: Pick<EngineState, 'client'>
   /** What is chosen at first, like the tab of Settings it was opened from. */
   start?: Kind
+  /** Families that already have a first local login staged on FirstLaunch (not yet persisted). */
+  reserved?: ReadonlySet<Family>
+  /** Called as soon as a login account connects, before optional MCP sign-ins. */
+  onAdded?: (account: Account) => void
   onClose: () => void
 }) {
   const { client } = state
@@ -50,8 +57,9 @@ export function AddAccount({
   const [budget, setBudget] = useState('20')
   const [busy, setBusy] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
-  // Made once, so that pressing again after a failed sign-in adds nothing twice.
-  const id = useRef(crypto.randomUUID())
+  // One id per choice kind, kept while the dialog stays open so retrying after a failure adds nothing twice.
+  const ids = useRef<Partial<Record<Kind, string>>>({})
+  const idFor = (choice: Kind) => (ids.current[choice] ??= crypto.randomUUID())
   const label = name.trim()
   /** The new login, signed in, and the servers like Figma that it can sign in to now as well. */
   const [added, setAdded] = useState<{ account: Account; servers: McpServer[] } | null>(null)
@@ -66,11 +74,12 @@ export function AddAccount({
     if (busy) return
     setKind(next)
     setProblem(null)
-    id.current = crypto.randomUUID()
   }
 
+  const isAdditional = kind !== 'key' && Boolean(reserved?.has(familyOf(kind)))
+
   const add = async () => {
-    if (!label) return setProblem('Give the account a name, like Work or Personal.')
+    if (busy) return
     setProblem(null)
     try {
       if (kind === 'key') {
@@ -79,14 +88,20 @@ export function AddAccount({
         if (!(usd > 0)) return setProblem('Say how much it may spend in a month, in US dollars.')
         setBusy('Adding the key…')
         await client.request('account.add', {
-          ...{ id: id.current, family: 'claude', label },
+          ...{ id: idFor('key'), family: 'claude', label: label || 'API key' },
           key: { secret: secret.trim(), budget: usd },
         })
       } else {
-        setBusy('Waiting for the sign-in in your browser…')
-        const account = await client.request('account.add', { id: id.current, family: familyOf(kind), label })
-        if (!account.info?.signedIn) await client.request('account.login', { id: account.id })
-        const servers = signInsToOffer(await client.request('mcp.list', {}), account.id)
+        setBusy('Connecting to the CLI…')
+        const account = await connectLogin(
+          client,
+          idFor(kind),
+          familyOf(kind),
+          '',
+          isAdditional ? 'additional' : 'auto',
+        )
+        onAdded?.(account)
+        const servers = signInsToOffer(await client.request('mcp.list', {}).catch(() => []), account.id)
         if (servers.length > 0) return setAdded({ account, servers })
       }
       onClose()
@@ -110,7 +125,7 @@ export function AddAccount({
       <div className={styles.dialog} data-dialog role="dialog" aria-modal aria-label="Add an account">
         <h2 className={styles.title}>Add an account</h2>
         <div className={styles.choices}>
-          {CHOICES.map((choice) => (
+          {CHOICES.filter((choice) => choice.kind !== 'antigravity' || !reserved?.has('antigravity')).map((choice) => (
             <button
               key={choice.kind}
               type="button"
@@ -129,21 +144,21 @@ export function AddAccount({
             </button>
           ))}
         </div>
-        <label className={styles.field}>
-          <span className={styles.label}>Name</span>
-          <span className={styles.input}>
-            <Tile name={label || '?'} family={kind === 'key' ? 'echo' : familyOf(kind)} />
-            <input
-              className={styles.value}
-              value={name}
-              placeholder={kind === 'key' ? 'Main' : 'Work'}
-              // biome-ignore lint/a11y/noAutofocus: the name is what the dialog asks first
-              autoFocus
-              onChange={(event) => setName(event.target.value)}
-              onKeyDown={(event) => event.key === 'Enter' && kind !== 'key' && void add()}
-            />
-          </span>
-        </label>
+        {kind === 'key' && (
+          <label className={styles.field}>
+            <span className={styles.label}>Name (optional)</span>
+            <span className={styles.input}>
+              <Tile name={label || 'API key'} family="echo" />
+              <input
+                className={styles.value}
+                value={name}
+                maxLength={200}
+                placeholder="API key"
+                onChange={(event) => setName(event.target.value)}
+              />
+            </span>
+          </label>
+        )}
         {kind === 'key' && (
           <div className={styles.keyFields}>
             <label className={`${styles.field} ${styles.grow}`}>
@@ -178,16 +193,18 @@ export function AddAccount({
             ? 'The key goes into the keychain of this computer. Every message with a key costs money, so Vecdo only uses it for a task when you choose it, and asks before it spends.'
             : kind === 'antigravity'
               ? `${agent} has one login for this computer, the one of its own app. Vecdo never sees your password.`
-              : `${agent} opens its own sign-in page in your browser. Vecdo never sees your password, and your other accounts stay signed in.`}
+              : isAdditional
+                ? `${agent} will open your browser to sign in to a separate account.`
+                : `Vecdo uses your current ${agent} login for the first account. If you need to sign in, the CLI opens your browser. Additional accounts stay separate.`}
         </p>
         {problem && <p className={styles.problem}>{problem}</p>}
         <div className={styles.buttons}>
-          <p className={styles.note}>{busy ?? 'Set the model and more later in Agents.'}</p>
+          <p className={styles.note}>{busy ?? 'Rename the account anytime in Accounts.'}</p>
           <Button look="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button disabled={busy !== null} onClick={() => void add()}>
-            {kind === 'key' ? 'Add key' : 'Open sign-in page'}
+            {kind === 'key' ? 'Add key' : 'Connect account'}
           </Button>
         </div>
       </div>
@@ -206,7 +223,7 @@ function SignInsOffer({
   servers,
   onClose,
 }: {
-  state: EngineState
+  state: Pick<EngineState, 'client'>
   account: Account
   servers: McpServer[]
   onClose: () => void

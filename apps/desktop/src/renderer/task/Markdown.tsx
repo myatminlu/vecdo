@@ -50,7 +50,7 @@ const InLink = createContext(false)
 
 /**
  * A file or folder that an agent names, as the owner asked on 2026-12-09: once the engine has found it, a click opens a
- * menu with Open in Vecdo, or Show in Files for a folder, then Show in Finder and Copy path. Outside the folders of the
+ * menu with Preview, or Show in Files for a folder, then Show in Finder and Copy path. Outside the folders of the
  * task, or what git leaves out there, only shows in Finder. Until then, and when it is not there, it is drawn as written.
  */
 function PathLink({ path, look, children }: { path: string; look: 'path' | 'code' | 'link'; children?: ReactNode }) {
@@ -83,12 +83,12 @@ function PathLink({ path, look, children }: { path: string; look: 'path' | 'code
   )
 }
 
-/** What the menu of a path does: open or show it in Vecdo when it is a part of the task, show it in Finder, copy it. */
+/** What the menu of a path does: preview or show it in Vecdo when it is a part of the task, show it in Finder, copy it. */
 function rowsOf(found: Located, links: ChatLinks): MenuRow[] {
   const { task, disk } = found
   const inVecdo: MenuRow[] =
     task && found.kind === 'file' && links.onOpenFile
-      ? [{ key: 'open', icon: iconFile, name: 'Open in Vecdo', onPick: () => links.onOpenFile?.({ ...task }) }]
+      ? [{ key: 'open', icon: iconFile, name: 'Preview', onPick: () => links.onOpenFile?.({ ...task }) }]
       : task && found.kind === 'folder' && links.onShowFolder
         ? [{ key: 'files', icon: iconFolder, name: 'Show in Files', onPick: () => links.onShowFolder?.({ ...task }) }]
         : []

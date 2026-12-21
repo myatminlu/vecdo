@@ -9,6 +9,8 @@ import {
 } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import { AddAccount, type Kind } from '../accounts/AddAccount.tsx'
+import { CliProgramAction, CliUpdateNote } from '../accounts/CliProgramAction.tsx'
+import { type CliAction, updateNote, useCliPrograms } from '../accounts/cli-programs.ts'
 import { isShared, lineOf, weekOf } from '../accounts/plan.ts'
 import headingAntigravity from '../assets/heading-antigravity.svg'
 import headingClaude from '../assets/heading-claude.svg'
@@ -21,7 +23,7 @@ import modelClaude from '../assets/model-claude.svg'
 import modelCodex from '../assets/model-codex.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
-import { Button, Dot, Icon, logoColour, Tile } from '../parts/parts.tsx'
+import { Button, Dot, Icon, logoColour, Tile, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AgentsPage.module.css'
 import page from './page.module.css'
@@ -68,29 +70,18 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
   const [tab, setTab] = useState<AgentTab>('claude')
   const [opened, setOpened] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
-  const [agents, setAgents] = useState<Agent[] | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const settings = data.settings
   const accounts = accountsOf(data.accounts, tab)
-
-  // Where each CLI is, and its version. Asking takes a moment, and uses nothing of a plan.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a chosen program is what makes it ask again
-  useEffect(() => {
-    let gone = false
-    state.agents().then(
-      (found) => !gone && setAgents(found),
-      () => !gone && setAgents([]),
-    )
-    return () => {
-      gone = true
-    }
-  }, [state, settings?.cliPaths])
+  const programs = useCliPrograms(client, settings?.cliPaths)
+  const { agents } = programs
 
   const run = (work: Promise<unknown>) => {
     setProblem(null)
     work.catch((error: unknown) => setProblem(messageOf(error)))
   }
   const change = (changes: Partial<Settings>) => run(client.request('settings.set', changes))
+  const agent = agents?.find((agent) => agent.family === tab) ?? null
 
   return (
     <div className={page.page}>
@@ -152,15 +143,19 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
             ))}
           </SettingsList>
         )}
-        {problem && <p className={page.problem}>{problem}</p>}
+        {(problem ?? programs.problem) && <p className={page.problem}>{problem ?? programs.problem}</p>}
 
         {settings && tab !== 'keys' && (
           <AgentSettings
             family={tab}
             settings={settings}
             accounts={data.accounts}
-            agent={agents?.find((agent) => agent.family === tab) ?? null}
+            agent={agent}
             looking={agents === null}
+            maintenance={programs.maintenance[tab] ?? agent?.maintenance}
+            cliProblem={programs.cliProblems[tab]}
+            onMaintain={(action) => tab !== 'echo' && void programs.maintain(tab, action)}
+            onCancelUpdate={() => tab !== 'echo' && void programs.cancel(tab)}
             onChange={change}
             onProblem={setProblem}
           />
@@ -388,6 +383,10 @@ function AgentSettings({
   accounts,
   agent,
   looking,
+  maintenance,
+  cliProblem,
+  onMaintain,
+  onCancelUpdate,
   onChange,
   onProblem,
 }: {
@@ -397,6 +396,10 @@ function AgentSettings({
   agent: Agent | null
   /** The CLIs are still being asked where they are. */
   looking: boolean
+  maintenance: Agent['maintenance']
+  cliProblem: string | undefined
+  onMaintain: (action: CliAction) => void
+  onCancelUpdate: () => void
   onChange: (changes: Partial<Settings>) => void
   onProblem: (problem: string | null) => void
 }) {
@@ -475,6 +478,8 @@ function AgentSettings({
   }
 
   const program = custom ?? agent?.path ?? null
+  // The same words as on the page of the accounts, in the place of where the program is.
+  const updating = updateNote(agent, maintenance, cliProblem)
   return (
     <>
       <SettingsHeading title={`All ${name} accounts`} />
@@ -514,9 +519,12 @@ function AgentSettings({
         )}
         <SettingsRow
           name={`${name} on this ${(bridge?.platform ?? 'darwin') === 'darwin' ? 'Mac' : 'computer'}`}
-          code={program !== null}
+          code={program !== null && !updating}
+          wrap={!!updating}
           detail={
-            program === null ? (
+            updating ? (
+              <CliUpdateNote note={updating} />
+            ) : program === null ? (
               looking ? (
                 'Looking for it…'
               ) : (
@@ -525,23 +533,47 @@ function AgentSettings({
             ) : (
               <>
                 {shortPath(program, bridge?.home ?? null)}
-                {!custom && agent?.version && <span className={styles.version}>, version {agent.version}</span>}
+                {agent?.version && <span className={styles.version}>, version {agent.version}</span>}
               </>
             )
           }
           control={
             <span className={styles.programButtons}>
+              <CliProgramAction
+                agent={agent}
+                maintenance={maintenance}
+                onMaintain={onMaintain}
+                onCancel={onCancelUpdate}
+              />
               {custom && (
-                <Button look="ghost" onClick={() => onChange({ cliPaths: withoutPath(settings, family) })}>
+                <Button
+                  look="ghost"
+                  disabled={!!maintenance}
+                  onClick={() => onChange({ cliPaths: withoutPath(settings, family) })}
+                >
                   Use the one Vecdo finds
                 </Button>
               )}
-              <Button look="secondary" onClick={() => void choose()}>
-                Choose another
+              <Button look="secondary" disabled={!!maintenance} onClick={() => void choose()}>
+                {program ? 'Choose another' : 'Choose program'}
               </Button>
             </span>
           }
         />
+        {family !== 'echo' && (
+          <SettingsRow
+            name="Automatic CLI updates"
+            detail="Once a day, when the agents of that CLI have finished their turn. No restart is needed after it."
+            wrap
+            control={
+              <Toggle
+                on={settings.cliAutoUpdate !== false}
+                label="Automatic CLI updates"
+                onChange={(cliAutoUpdate) => onChange({ cliAutoUpdate })}
+              />
+            }
+          />
+        )}
       </SettingsList>
       {menu === 'model' && (
         <Menu
