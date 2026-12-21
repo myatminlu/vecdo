@@ -5,10 +5,21 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type ChatEvent, EngineInfo } from '@vecdo/protocol'
-import { expect, onTestFinished, test, vi } from 'vitest'
+import { beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { addAccount, connect as connectTo, ended, newChat, notOnWindowsYet, temporaryFolder } from './helpers.ts'
 
 const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url))
+
+/**
+ * When the test that runs ends, less a second. A wait for a started process gets all the time of its test, which is
+ * the time of the project for a slow computer (vitest.config.ts), and still says what was not there: a Mac of GitHub
+ * started an engine later than 10 s (run 50753826780).
+ */
+let ends = 0
+beforeEach(({ task }) => {
+  ends = Date.now() + task.timeout - 1_000
+})
+const left = () => ends - Date.now()
 
 /** Starts the engine the way a user does, as its own process. */
 function launch(dataDir: string) {
@@ -30,7 +41,7 @@ async function connect(dataDir: string, child: ChildProcess) {
       expect(found.pid).toBe(child.pid)
       return found
     },
-    { timeout: 10_000 },
+    { timeout: left() },
   )
   return connectTo({ ...info, dataDir })
 }
@@ -48,7 +59,7 @@ test('history survives a killed engine, and the cut-off turn is marked', async (
   await client.watch(chatId, 0, (event) => events.push(event))
   const turn = { chatId, accountId, model: 'any' }
   await client.request('turn.start', { ...turn, id: randomUUID(), text: 'word '.repeat(1_000) })
-  await vi.waitFor(() => expect(events.length).toBeGreaterThan(5), { timeout: 10_000 })
+  await vi.waitFor(() => expect(events.length).toBeGreaterThan(5), { timeout: left() })
   first.child.kill('SIGKILL')
   await client.closed
 
@@ -62,9 +73,9 @@ test('history survives a killed engine, and the cut-off turn is marked', async (
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'engine' })
 
   await client.request('turn.start', { ...turn, id: randomUUID(), text: 'continue' })
-  await ended(events, 2)
+  await ended(events, 2, left())
   expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1))
-}, 30_000)
+})
 
 test('a second engine on the same folder refuses to start, and the first keeps working', async () => {
   const dataDir = temporaryFolder()
@@ -76,29 +87,25 @@ test('a second engine on the same folder refuses to start, and the first keeps w
   expect(code).toBe(0)
   expect(second.output()).toContain('Another engine is already using')
   expect(await client.request('account.list', {})).toEqual([])
-}, 30_000)
+})
 
 // SIGTERM ends a process at once on Windows; the test below stops it there.
-notOnWindowsYet(
-  'a normal stop ends running turns and removes the address file',
-  async () => {
-    const dataDir = temporaryFolder()
-    const { child } = launch(dataDir)
-    const client = await connect(dataDir, child)
-    const accountId = await addAccount(client, 'echo')
-    const chatId = (await newChat(client)).chat.id
-    const events: ChatEvent[] = []
-    await client.watch(chatId, 0, (event) => events.push(event))
-    const params = { id: randomUUID(), chatId, accountId, model: 'any', text: 'word '.repeat(1_000) }
-    await client.request('turn.start', params)
-    child.kill('SIGTERM')
-    const [code] = await once(child, 'exit')
-    expect(code).toBe(0)
-    expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'engine' })
-    expect(existsSync(join(dataDir, 'engine.json'))).toBe(false)
-  },
-  30_000,
-)
+notOnWindowsYet('a normal stop ends running turns and removes the address file', async () => {
+  const dataDir = temporaryFolder()
+  const { child } = launch(dataDir)
+  const client = await connect(dataDir, child)
+  const accountId = await addAccount(client, 'echo')
+  const chatId = (await newChat(client)).chat.id
+  const events: ChatEvent[] = []
+  await client.watch(chatId, 0, (event) => events.push(event))
+  const params = { id: randomUUID(), chatId, accountId, model: 'any', text: 'word '.repeat(1_000) }
+  await client.request('turn.start', params)
+  child.kill('SIGTERM')
+  const [code] = await once(child, 'exit')
+  expect(code).toBe(0)
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'engine' })
+  expect(existsSync(join(dataDir, 'engine.json'))).toBe(false)
+})
 
 test('a client can stop the engine the same way, also on Windows, which has no SIGTERM', async () => {
   const dataDir = temporaryFolder()
@@ -115,4 +122,4 @@ test('a client can stop the engine the same way, also on Windows, which has no S
   expect(code).toBe(0)
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'engine' })
   expect(existsSync(join(dataDir, 'engine.json'))).toBe(false)
-}, 30_000)
+})
