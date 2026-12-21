@@ -59,7 +59,8 @@ const filesIn = (folder: string): string[] =>
 /** What a test uses a tool with: the echo agent of a task, which trusts the server. */
 async function agentOf({ client }: Pick<Awaited<ReturnType<typeof setup>>, 'client'>, serverId: string) {
   await client.request('mcp.trust', { id: serverId, trusted: true })
-  const accountId = await addAccount(client, 'echo')
+  const known = (await client.request('account.list', {})).find(({ family }) => family === 'echo')
+  const accountId = known?.id ?? (await addAccount(client, 'echo'))
   const { chat } = await newChat(client)
   const events = await collect(client, chat.id)
   let turns = 0
@@ -160,7 +161,8 @@ test('an agent that writes the client secret or a token, wherever it has them fr
   // Like one that read the keychain after the user said yes: here the words come with the answer of a tool.
   let leaked = 'nothing yet'
   const google = await startGoogle(() => leaked)
-  const { client, add, written } = await setup({ google: [google] })
+  const first = await setup({ google: [google] })
+  const { client, add, written } = first
   const { id } = await add(google)
   await client.request('mcp.login', { id })
   const say = await agentOf({ client }, id)
@@ -180,6 +182,46 @@ test('an agent that writes the client secret or a token, wherever it has them fr
     expect(text).not.toContain(secret)
   }
   expect(written()).toContain(another)
+
+  // An engine that starts again knows it too, also while Google does not answer.
+  await first.engine.close()
+  google.does.isDown = true
+  const second = await setup({ google: [google], secrets: first.secrets, folder: first.folder })
+  await vi.waitFor(async () => expect((await second.server()).status).toBe('failed'), PATIENTLY)
+  await expect((await agentOf(second, id))(own)).rejects.toThrow('which only the keychain keeps')
+  expect(second.written()).not.toContain(CLIENT.secret)
+})
+
+test('the client secret that the user puts in a message by mistake is refused, and stored nowhere', async () => {
+  const google = await startGoogle()
+  const { client, add, written } = await setup({ google: [google] })
+  const { id } = await add(google)
+  const say = await agentOf({ client }, id)
+  const words = `Here is it: ${CLIENT.secret}`
+  await expect(say(words)).rejects.toThrow('Take it out first')
+  const { chat, project } = await newChat(client)
+  const why = 'the client secret of Gmail and Google Calendar in it, which only the keychain keeps'
+  // As a secret of the task, as an idea and as the name of a task too.
+  const secret = { chatId: chat.id, name: 'google', value: CLIENT.secret }
+  await expect(client.request('secret.add', secret)).rejects.toThrow(why)
+  const idea = { id: randomUUID(), text: words, chips: [], attachments: [], folders: [], projectId: null }
+  await expect(client.request('idea.save', idea)).rejects.toThrow(why)
+  const task = { id: randomUUID(), projectId: project.id, name: words }
+  await expect(client.request('workspace.create', task)).rejects.toThrow(why)
+  expect(written()).not.toContain(CLIENT.secret)
+  // The same words without it go on, and the form takes it again for the other server.
+  expect(await say('Here is it: nothing')).toContain('Here is it: nothing')
+  await client.request('mcp.remove', { id })
+  expect(await add(google, 'gmail')).toMatchObject({ status: 'login' })
+})
+
+test('a client secret that was typed wrong and is only a word stops no message with that word', async () => {
+  const google = await startGoogle()
+  const { client } = await setup({ google: [google] })
+  const wrong = { id: CLIENT.id, secret: 'mail' }
+  const { id } = await client.request('mcp.add', { id: randomUUID(), name: 'gmail', url: google.url, client: wrong })
+  const say = await agentOf({ client }, id)
+  expect(await say('Read my mail')).toContain('Read my mail')
 })
 
 test('when Google is down for a moment, the sign-in is kept and nobody is asked to sign in', async () => {

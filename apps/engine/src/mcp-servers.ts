@@ -55,6 +55,8 @@ const LOCAL_WAIT_MS = 1_000
 /** A tool may take long. It only fails when it stops reporting progress for this long. */
 const CALL_TIMEOUT_MS = 10 * 60_000
 const ERROR_LENGTH = 500
+/** The client secrets of Google have 24 letters and more. */
+const SHORTEST_CLIENT_SECRET = 20
 
 /** Agents add their own name in front of a tool, so the whole has to stay short. */
 const NAME_LENGTH = 44
@@ -333,8 +335,22 @@ export class McpServers {
     return [...this.#clientSecrets].some((secret) => value.includes(secret))
   }
 
+  /**
+   * Refuses what a client of the engine sends with such a secret in it, like a message that the user pasted it into by
+   * mistake: the words of the user are stored and given to an agent as they are, and it is only for the keychain.
+   */
+  refuseClientSecret(params: unknown): void {
+    if (this.#clientSecrets.size === 0 || !this.hasClientSecret(JSON.stringify(params) ?? '')) return
+    throw new RequestError(
+      'invalid',
+      'This has the client secret of Gmail and Google Calendar in it, which only the keychain keeps. Take it out first.',
+    )
+  }
+
+  /** One that is shorter than any of Google's was typed wrong, and would be found in words that have nothing to hide. */
   #know(client: StoredOAuthClientInformation | undefined): void {
-    if (client?.client_secret) this.#clientSecrets.add(client.client_secret)
+    const secret = client?.client_secret
+    if (secret && secret.length >= SHORTEST_CLIENT_SECRET) this.#clientSecrets.add(secret)
   }
 
   /**
