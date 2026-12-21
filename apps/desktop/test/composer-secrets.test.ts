@@ -86,6 +86,8 @@ function Screen({ add, now }: { add: Add; now: { text: string; set: (text: strin
     model: null,
     left: null,
     onSend: () => setText(''),
+    // As a task has it: a long paste becomes a file.
+    chips: { describe: async () => null as never, readSent: async () => null as never, onProblem: () => {} },
     secrets: { chatId: CHAT, add },
   })
 }
@@ -214,6 +216,26 @@ test('every secret of a paste is offered in one line and kept with one click, an
   await screen.click('Not now')
   expect(screen.offer()).toBeNull()
   expect(screen.words()).toContain(other) // left as the user wanted it
+})
+
+test('a long paste becomes a file, but not one with a password, which nobody would have been asked about', async () => {
+  const { kept, add } = keeps()
+  const screen = await composer(add)
+  const log = Array.from({ length: 200 }, (_, n) => `line ${n} of the log of the server`).join('\n')
+  await screen.paste(`${log}\nDB_PASSWORD=${PASSWORD}\n`)
+  // It stays words, so that the offer can take the value out of them.
+  expect(partsOf(screen.text()).every((part) => typeof part === 'string')).toBe(true)
+  expect(screen.offer()).toContain('This looks like a password.')
+  await screen.click('Make it a secret')
+  await screen.click('Add secret')
+  expect(kept).toEqual([{ name: 'db-password', value: PASSWORD }])
+  expect(screen.words()).toContain('line 199 of the log')
+  expect(screen.text()).not.toContain(PASSWORD)
+  // Without one it is a file, as before.
+  await screen.set('')
+  await screen.paste(log)
+  expect(screen.offer()).toBeNull()
+  await vi.waitFor(() => expect(partsOf(screen.text())).toMatchObject([{ k: 'file' }, ' ']))
 })
 
 test('a secret that could not be kept stays offered with why, and the others are chips', async () => {

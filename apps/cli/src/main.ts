@@ -145,7 +145,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo notes                             all that agents know about this repository
   vecdo notes <task>                      what was asked and done in a task
   vecdo secret <task>                     the passwords and keys of a task, without their values
-  vecdo secret reveal <task> <name>       show one
+  vecdo secret reveal <task> <name>       show one, after your yes in the app, like copy and rm
   vecdo secret copy <task> <name>         copy one. On a Mac the clipboard is cleared after 60 seconds
   vecdo secret rm <task> <name>           remove one that is no longer needed. Its agent can no longer read it
 

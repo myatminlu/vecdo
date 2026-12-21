@@ -15,6 +15,7 @@ import {
   pathOfSecret,
   plainOf,
   replaced,
+  secretsOfOthers,
   shifted,
   shownOf,
   sliceOf,
@@ -149,6 +150,24 @@ test('a secret is a chip of its name: the agent reads where its file is, and the
   expect(forChat(['Use ', secret], chatId)).toEqual(['Use ', secret])
   expect(forChat(['Use ', secret, ' now'], '55555555-5555-4555-8555-555555555555')).toEqual(['Use stripe-test-key now'])
   expect(partsOfClip('{"version":1,"parts":[{"k":"secret","name":"x"}]}')).toEqual([])
+})
+
+test('a message of a secret alone is sent with it, and a secret of another task is found before it goes', () => {
+  const [chatId, other] = ['44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555']
+  const secret = (of: string, name: string): Chip => ({
+    k: 'secret',
+    chatId: of,
+    name,
+    path: `/data/secrets/${of}/${name}`,
+  })
+  // It has no other place than the words, so they are not "Look at the attached files." nor nothing at all.
+  const alone = outgoing(textOf([' ', secret(chatId, 'admin'), ' ']))
+  expect(alone.words).toContain(`the secret "admin" (in /data/secrets/${chatId}/admin`)
+  expect(alone.chips).toMatchObject([{ secret: 'admin' }])
+  const text = textOf(['Use ', secret(chatId, 'admin'), ' and ', secret(other, 'db')])
+  expect(secretsOfOthers(text, chatId)).toEqual(['db'])
+  expect(secretsOfOthers(text, other)).toEqual(['admin'])
+  expect(secretsOfOthers('Use admin', other)).toEqual([])
 })
 
 test('the chat makes the chip of a secret again from the words of its message, and Copy says it by its name', () => {
