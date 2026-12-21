@@ -41,7 +41,7 @@ export const settled = () => new Promise((resolve) => setTimeout(resolve, 400))
 
 export type Script = (input: TurnInput, stopped: Promise<void>) => AsyncGenerator<AgentEvent>
 
-/** An agent that works until it is stopped. */
+/** An agent that works until it is stopped, and again when its task goes on, like after a pause or a restart. */
 export const works: Script = async function* (_, stopped) {
   yield { type: 'text.delta', text: 'Working.' }
   await stopped
@@ -104,7 +104,7 @@ export async function setup({
       inputs.push(input)
       const said = (text: string) => echo.run({ ...input, text })
       const own = input.text.includes(OWNER_WRITES) ? plan.owner.shift() : undefined
-      const asked = input.onlyHub ? (own ?? plan.bot.shift() ?? 'Nothing to do.') : scriptOf(input.text)
+      const asked = input.onlyHub ? (own ?? plan.bot.shift() ?? 'Nothing to do.') : scriptOf(input)
       if (asked === null) return echo.run(input)
       if (typeof asked === 'string') return said(asked)
       let stop = () => {}
@@ -112,10 +112,16 @@ export async function setup({
       return { events: asked(input, stopped), stop }
     },
   }
-  const scriptOf = (text: string): Script | null => {
+  /**
+   * The folders of the tasks whose agent works until it is stopped. A task is shown as running a moment before its agent
+   * runs: a test that pauses or restarts waits for its size first, else the agent is none of these when it goes on.
+   */
+  const working = new Set<string>()
+  const scriptOf = ({ text, cwd }: TurnInput): Script | null => {
     const asked = text.replace(/^(\([\s\S]*?\)\n\n)+/, '')
-    const found = [...plan.tasks].find(([begins]) => asked.startsWith(begins))
-    return found?.[1] ?? null
+    const found = [...plan.tasks].find(([begins]) => asked.startsWith(begins))?.[1]
+    if (found === works) working.add(cwd)
+    return found ?? (working.has(cwd) ? works : null)
   }
   const data = join(temporaryFolder(), 'data')
   const open = () =>
@@ -195,6 +201,23 @@ export async function setup({
       if (turnId === id || first === undefined) return textOf(own())
     }
   }
+  /**
+   * Keeps the bot busy with a message of the owner until what this returns is called. So what happens meanwhile is told
+   * only after that, however slow the computer is.
+   */
+  const busy = async () => {
+    let release = () => {}
+    const released = new Promise<void>((resolve) => (release = resolve))
+    const told = tell('Busy', async function* (_, stopped) {
+      await Promise.race([released, stopped])
+      yield { type: 'turn.finished' }
+    })
+    await vi.waitFor(() => expect(plan.owner).toEqual([]), PATIENTLY)
+    return () => {
+      release()
+      return told
+    }
+  }
   /** What the bot was given in each of its turns. */
   const botInputs = () => inputs.filter(({ onlyHub }) => onlyHub)
 
@@ -240,7 +263,8 @@ export async function setup({
     client.request('bot.log', {}).then((all) => all.filter((one) => !kind || one.kind === kind))
   return {
     ...{ clock, plan, inputs, botInputs, data, login, idOf, nameOf, project, chat, turnOn, get, follow },
-    ...{ wakesOf, woken, tell, chats, chatNamed, has, task, start, eventsOf, decisions, asked, answer, restart, log },
+    ...{ wakesOf, woken, tell, busy, chats, chatNamed, has, task, start, eventsOf, decisions, asked, answer },
+    ...{ restart, log, working },
     client: (): EngineClient => client,
     engine: () => engine,
   }

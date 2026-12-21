@@ -17,6 +17,7 @@ import iconFile from '../assets/icon-file-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import iconShield from '../assets/icon-shield.svg'
+import { BotSuggestion, BotTag } from '../bot/BotSuggestion.tsx'
 import { composing } from '../composer/MessageEditor.tsx'
 import { DeciderAdvice } from '../decider/DeciderAnswer.tsx'
 import { adviceOfRun, type DeciderAdviceInfo } from '../decider/plan.ts'
@@ -78,6 +79,7 @@ export function DecisionCard({
   onPage = null,
   read,
   locator = null,
+  onOpenTask = null,
 }: {
   decision: Decision
   /** What the Decider thinks of it, when it is turned on: that it thinks, or its advice. */
@@ -109,6 +111,8 @@ export function DecisionCard({
   read?: Read | undefined
   /** Where the originals of its pictures are: of the task that asked. */
   locator?: Locator | null
+  /** Opens the task that asks, where the card shows questions of several. */
+  onOpenTask?: (() => void) | null
 }) {
   const look = lookOf(decision)
   const permission = look === 'scoped' || look === 'once'
@@ -162,6 +166,9 @@ export function DecisionCard({
   const withPictures = look === 'question' && decision.options.some(({ picture }) => picture)
   const advice = decider ? ('mode' in decider ? adviceOfRun(decider) : decider) : null
   const leaning = deciderOptions(decision, advice)
+  // What Vecdo Bot would answer, for a question of a task that it leads. It answers nothing, and nothing is picked.
+  const suggestion = look === 'question' ? (decision.suggestion ?? null) : null
+  const suggests = (label: string) => suggestion?.answer === label
 
   // A click only picks, as the owner chose on 2026-12-17: nothing goes before Send, so that a click by mistake, or one
   // while the user still thinks, costs nothing. The buttons of a permission name what they do, and do it at once.
@@ -194,6 +201,7 @@ export function DecisionCard({
         folded={folded}
         onFold={onFold}
         onStop={onStop}
+        onOpenTask={onOpenTask}
       />
     )
   }
@@ -208,6 +216,7 @@ export function DecisionCard({
       folded={folded}
       onFold={onFold}
       onStop={onStop}
+      onOpenTask={onOpenTask}
       kept={keptNote(picked.length, words)}
       onSend={picks ? sendPicked : null}
     >
@@ -226,6 +235,7 @@ export function DecisionCard({
         <p className={styles.consequence}>Also in this command: {alsoInWords(decision)}</p>
       )}
       {decider && <DeciderAdvice run={decider} />}
+      {suggestion && <BotSuggestion suggestion={suggestion} />}
 
       {look === 'question' || look === 'spend' || look === 'signIn'
         ? decision.detail && <p className={styles.explanation}>{decision.detail}</p>
@@ -299,6 +309,7 @@ export function DecisionCard({
             decision={decision}
             picked={picked}
             leaning={leaning}
+            suggests={suggests}
             read={read}
             locator={locator}
             onChoose={(label) => choose(label)}
@@ -339,6 +350,7 @@ export function DecisionCard({
                   <span className={styles.choiceLabel}>
                     {option.label}
                     {leaning.has(option.label) && <span className={styles.deciderTag}>◆ Decider</span>}
+                    {suggests(option.label) && <BotTag />}
                   </span>
                   {option.description && <span className={styles.choiceMeans}>{option.description}</span>}
                 </span>
@@ -458,6 +470,7 @@ function PictureChoices({
   decision,
   picked,
   leaning,
+  suggests,
   read,
   locator,
   onChoose,
@@ -465,6 +478,8 @@ function PictureChoices({
   decision: Decision
   picked: readonly string[]
   leaning: Set<string>
+  /** Whether Vecdo Bot would choose it. */
+  suggests: (label: string) => boolean
   read?: Read | undefined
   locator: Locator | null
   onChoose: (label: string) => void
@@ -500,6 +515,7 @@ function PictureChoices({
                   ◆ Decider
                 </span>
               )}
+              {suggests(option.label) && <BotTag />}
             </button>
             {picture && read && (
               <button
@@ -541,6 +557,7 @@ function Card({
   folded,
   onFold,
   onStop,
+  onOpenTask = null,
   kept,
   onSend = null,
   children,
@@ -554,6 +571,7 @@ function Card({
   folded: boolean
   onFold: (folded: boolean) => void
   onStop: (() => void) | null
+  onOpenTask?: (() => void) | null
   /** What the user picked or wrote in it, which the folded line says stays, like "1 picked · draft kept". */
   kept: string | null
   /** Sends what was picked or written, with ⌘Return anywhere in the card. */
@@ -686,8 +704,17 @@ function Card({
       ) : (
         <div className={styles.header} data-copy="skip">
           <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
-          <span className={styles.who}>{account} asks you</span>
-          <span className={styles.task}>{task}</span>
+          <span className={onOpenTask ? styles.whoBeside : styles.who}>
+            {account}
+            <span className={styles.asks}> asks you</span>
+          </span>
+          {onOpenTask ? (
+            <button type="button" className={styles.openTask} title="Open this task by itself" onClick={onOpenTask}>
+              {task}
+            </button>
+          ) : (
+            <span className={styles.task}>{task}</span>
+          )}
           <Waited since={decision.createdAt} />
           {pager && (
             <span className={styles.pager}>
@@ -747,6 +774,7 @@ function TrashCard({
   folded,
   onFold,
   onStop,
+  onOpenTask,
 }: {
   decision: Decision
   items: TrashItem[]
@@ -757,6 +785,7 @@ function TrashCard({
   folded: boolean
   onFold: (folded: boolean) => void
   onStop: (() => void) | null
+  onOpenTask: (() => void) | null
 }) {
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set(cardDraft(decision.id).picked))
   const [words, setWords] = useState(() => cardDraft(decision.id).words)
@@ -786,6 +815,7 @@ function TrashCard({
       folded={folded}
       onFold={onFold}
       onStop={onStop}
+      onOpenTask={onOpenTask}
       kept={keptNote(kept.size, words, 'unticked')}
     >
       <span className={styles.kind}>Move to the Trash</span>
@@ -909,8 +939,9 @@ function Waited({ since, short = false }: { since: number; short?: boolean }) {
       {elapsed(Date.now() - since)}
     </span>
   ) : (
-    <span className={styles.waited}>
-      Waiting for your answer · <span ref={clock}>{elapsed(Date.now() - since)}</span>
+    <span className={styles.waited} title="Waiting for your answer">
+      <span className={styles.waitedWords}>Waiting for your answer · </span>
+      <span ref={clock}>{elapsed(Date.now() - since)}</span>
     </span>
   )
 }

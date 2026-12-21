@@ -160,3 +160,43 @@ test('a chat that is only read early, and then never shown, rests too, and what 
   expect(unwatch).toHaveBeenCalledTimes(1)
   state.stop()
 })
+
+test('a chat that goes on for months is read from its newest part, and more of it only when the user asks', async () => {
+  vi.useFakeTimers()
+  const { client, watch, send } = fakeClient()
+  const state = new EngineState(client)
+  const draw = () => vi.advanceTimersByTimeAsync(20)
+  // The page of Vecdo Bot says where before it shows the chat.
+  state.readFrom('bot', 10)
+  const hide = state.subscribeEvents('bot', () => {})
+  expect(watch).toHaveBeenLastCalledWith('bot', 10, expect.any(Function))
+  send('bot', 11, 12)
+  await draw()
+  expect(seqs(state.events('bot'))).toEqual([11, 12])
+  // As much is read already: nothing is asked again.
+  state.readFrom('bot', 11)
+  expect(watch).toHaveBeenCalledTimes(1)
+
+  // "Show earlier": what was seen stays until all of it has come, and what was on its way does not make a gap.
+  state.readFrom('bot', 8)
+  expect(watch).toHaveBeenLastCalledWith('bot', 8, expect.any(Function))
+  send('bot', 13)
+  expect(seqs(state.events('bot'))).toEqual([11, 12])
+  send('bot', 9, 10, 11, 12, 13)
+  await draw()
+  expect(seqs(state.events('bot'))).toEqual([9, 10, 11, 12, 13])
+  send('bot', 14)
+  await draw()
+  expect(seqs(state.events('bot'))).toEqual([9, 10, 11, 12, 13, 14])
+
+  // Days later, after it went on while nothing showed it: the newest part, not all that came meanwhile.
+  hide()
+  await vi.advanceTimersByTimeAsync(REST_AFTER_MS)
+  state.readFrom('bot', 900)
+  state.subscribeEvents('bot', () => {})
+  expect(watch).toHaveBeenLastCalledWith('bot', 900, expect.any(Function))
+  send('bot', 901, 902)
+  await draw()
+  expect(seqs(state.events('bot'))).toEqual([901, 902])
+  state.stop()
+})

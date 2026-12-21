@@ -1,4 +1,5 @@
 import { EngineClient } from '@vecdo/client'
+import type { DeviceSigner } from '@vecdo/protocol'
 import type { Bridge } from '../shared/bridge.ts'
 
 declare global {
@@ -25,10 +26,20 @@ export class OtherVersionError extends Error {
  * runs turns. In a browser the address names it after "#".
  */
 export async function connectEngine({ restart = false }: { restart?: boolean } = {}): Promise<EngineClient> {
+  // A page in a browser has no key of a device, so it only reads, like everybody with the key of the engine alone.
   if (!bridge) return EngineClient.connect(named())
   const found = await bridge.engine(restart)
   if ('otherVersion' in found) throw new OtherVersionError(found.otherVersion)
-  return EngineClient.connect(found)
+  return EngineClient.connect({ ...found, device: await ownDevice(bridge) })
+}
+
+/**
+ * The device of this app, which proves that an answer comes from the user. Its key stays in the app: the window only
+ * asks for the signatures.
+ */
+async function ownDevice({ device }: Bridge): Promise<DeviceSigner> {
+  const { id, name, publicKey, tied } = await device.own()
+  return { id, kind: 'app', name, publicKey, tied, prove: device.prove, sign: device.sign }
 }
 
 function named(): { url: string; token: string } {

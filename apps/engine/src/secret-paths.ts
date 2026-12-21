@@ -40,8 +40,8 @@ const SECRET_PATTERNS: RegExp[] = [
   /^\/etc\/(shadow|gshadow|master\.passwd|sudoers)$/,
   /^\/etc\/ssh\/ssh_host_[^/]*_key$/,
   // Vecdo's own: the key of the engine, also while it is written, the key that seals its secrets, the database with its
-  // copies, and what it keeps of keys for the turns.
-  /(^|\/)vecdo\/(engine\.json(\.new)?|seal\.key|data\.db[^/]*|(private|turn-keys)\/.+)$/,
+  // copies, what it keeps of keys for the turns, and the keys of the user's devices.
+  /(^|\/)vecdo\/(engine\.json(\.new)?|terminal\.key(\.new)?|seal\.key|data\.db[^/]*|(private|turn-keys|device-keys)\/.+)$/,
   // What Vecdo kept of what commands took away, for Undo: it can hold an env file with secrets.
   /(^|\/)vecdo\/backups\/kept(\/|$)/,
 ]

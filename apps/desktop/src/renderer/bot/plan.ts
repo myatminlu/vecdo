@@ -1,0 +1,385 @@
+import {
+  type Account,
+  type BotLogin,
+  type BotPull,
+  type BotTask,
+  type Chat,
+  type ChatEvent,
+  type Decision,
+  isPaused,
+  leftOf,
+  type VecdoBot,
+  type Woke,
+  type Workspace,
+  wokeLine,
+} from '@vecdo/protocol'
+import { modelName } from '../new-conversation/plan.ts'
+import type { Route } from '../shell/plan.ts'
+import type { EngineData } from '../state/engine-state.ts'
+import { timeOfDay } from '../task/transcript.ts'
+
+// What the app shows of Vecdo Bot, from the data of the engine. The app decides nothing here: whether the bot may do
+// something, what it leads and what it is told are the engine's. No React here, so that tests can check it.
+
+export const BOT_NAME = 'Vecdo Bot'
+
+/**
+ * The data as everything but the page of Vecdo Bot shows it: without its own chat, which is no task. It has its own
+ * place at the top of the sidebar and its own page. The lists stay the same objects when there is nothing to leave out.
+ */
+export function withoutBot<T extends Pick<EngineData, 'bot' | 'workspaces' | 'chats'>>(data: T): T {
+  const own = data.bot?.workspaceId
+  if (!own || !data.workspaces.some(({ id }) => id === own)) return data
+  return {
+    ...data,
+    workspaces: data.workspaces.filter(({ id }) => id !== own),
+    chats: data.chats.filter(({ workspaceId }) => workspaceId !== own),
+  }
+}
+
+/** Where a route leads: the chat of Vecdo Bot has its own page, also from a notification or a search. */
+export const botRoute = (route: Route, bot: VecdoBot | null): Route =>
+  route.kind === 'task' && bot?.workspaceId === route.workspaceId ? { kind: 'bot' } : route
+
+/**
+ * The workspaces of the tasks that Vecdo Bot leads: those that it started, those that were handed over, and what
+ * these split off themselves. None while it is off: then they are tasks of the user.
+ */
+export function ledByBot(
+  bot: VecdoBot | null,
+  workspaces: readonly Pick<Workspace, 'id' | 'leadChatId'>[],
+  chats: readonly Pick<Chat, 'id' | 'workspaceId'>[],
+): ReadonlySet<string> {
+  const led = new Set<string>()
+  if (!bot?.on || !bot.chatId) return led
+  const leadOf = new Map(workspaces.map(({ id, leadChatId }) => [id, leadChatId]))
+  const placeOf = new Map(chats.map(({ id, workspaceId }) => [id, workspaceId]))
+  for (const { id } of workspaces) {
+    const seen = new Set<string>()
+    for (let at: string | undefined = id; at && !seen.has(at); ) {
+      seen.add(at)
+      const lead: string | null | undefined = leadOf.get(at)
+      if (lead === bot.chatId) {
+        led.add(id)
+        break
+      }
+      at = lead ? placeOf.get(lead) : undefined
+    }
+  }
+  return led
+}
+
+/**
+ * The chats whose end is no news, because Vecdo Bot looks after them: the tasks that it leads, and its own chat while
+ * it worked for what woke it. What the user asked it for themselves they hear of, like in any chat.
+ */
+export function lookedAfter({ bot, workspaces, chats }: Pick<EngineData, 'bot' | 'workspaces' | 'chats'>): Set<string> {
+  const led = ledByBot(bot, workspaces, chats)
+  const looked = chats.filter(({ id, workspaceId, byUser }) => (id === bot?.chatId ? !byUser : led.has(workspaceId)))
+  return new Set(looked.map(({ id }) => id))
+}
+
+/** The questions and permissions of its tasks that wait for the user, the one asked first first. */
+export function botQuestions(
+  led: ReadonlySet<string>,
+  waiting: readonly Decision[],
+  chats: readonly Pick<Chat, 'id' | 'workspaceId'>[],
+): Decision[] {
+  const placeOf = new Map(chats.map(({ id, workspaceId }) => [id, workspaceId]))
+  return waiting
+    .filter(({ chatId }) => led.has(placeOf.get(chatId) ?? ''))
+    .toSorted((a, b) => a.createdAt - b.createdAt)
+}
+
+/**
+ * How Vecdo Bot is, for its row in the sidebar. What the user has to do comes first: a question of one of its tasks,
+ * then that it cannot work.
+ */
+export type BotLook = 'off' | 'stopped' | 'asking' | 'problem' | 'working' | 'quiet'
+
+export function lookOf(bot: VecdoBot, questions: number, works: boolean): BotLook {
+  if (!bot.on) return 'off'
+  if (bot.stopped) return 'stopped'
+  if (questions > 0) return 'asking'
+  if (bot.problem) return 'problem'
+  return works ? 'working' : 'quiet'
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/** What the sidebar shows of it. Only what it shows, so that the sidebar is not drawn again for every step of the bot. */
+export interface BotSide {
+  look: BotLook
+  /** How many questions of its tasks wait. */
+  asks: number
+  /** In words, for the pointer and for screen readers. */
+  words: string
+  /** It wrote something that the user has not seen yet. */
+  unread: boolean
+  /** The workspaces of the tasks that it leads, for the mark on their rows. */
+  led: string[]
+  /** This computer while only the bot has its chat there: an empty project that the user never asked for. */
+  hides: string | null
+}
+
+export function sideOf(
+  data: Pick<EngineData, 'bot' | 'projects' | 'workspaces' | 'chats' | 'waiting'>,
+  seeing: boolean,
+): BotSide | null {
+  const { bot } = data
+  // An engine from before Vecdo Bot: nothing of it shows.
+  if (!bot) return null
+  const led = ledByBot(bot, data.workspaces, data.chats)
+  const chat = data.chats.find(({ id }) => id === bot.chatId)
+  const asks = botQuestions(led, data.waiting, data.chats).length
+  const own = chat?.status === 'running'
+  const agents = data.chats.filter(({ status, workspaceId }) => status === 'running' && led.has(workspaceId)).length
+  const look = lookOf(bot, asks, own || agents > 0)
+  const words: Record<BotLook, string> = {
+    off: 'Off. Turn it on in Settings › Vecdo Bot.',
+    stopped: bot.stopped ? stoppedWords(bot.stopped).strong : '',
+    asking: `${count(asks, 'question')} of its tasks ${asks === 1 ? 'waits' : 'wait'} for you`,
+    problem: bot.problem ?? '',
+    working: [
+      own ? 'It works' : '',
+      agents > 0 ? `${count(agents, 'agent')} of its tasks ${agents === 1 ? 'works' : 'work'}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · '),
+    quiet: 'Nothing to do now',
+  }
+  const unread = !seeing && !!chat && chat.readSeq !== undefined && chat.lastSeq > chat.readSeq && !own
+  const computer = data.projects.find((project) => project.computer)?.id ?? null
+  const used = data.workspaces.some(({ id, projectId }) => projectId === computer && id !== bot.workspaceId)
+  const hides = bot.workspaceId && !used ? computer : null
+  return { look, asks, words: words[look], unread, led: [...led].toSorted(), hides }
+}
+
+/** The quiet words beside its name, like "Saya · Opus 5.5 · 31 wake-ups today". */
+export function headWords(bot: VecdoBot, accounts: readonly Account[]): string {
+  if (!bot.on) return 'Off'
+  const account = accounts.find(({ id }) => id === bot.worksOn?.accountId)
+  return [
+    account?.label ?? '',
+    account && bot.worksOn ? modelName(account, bot.worksOn.model) : '',
+    `${count(bot.board.brakes.wakes.used, 'wake-up')} today`,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/** The banner over its chat while it is stopped: who stopped it and when, and what follows from it. */
+export function stoppedWords(
+  stopped: NonNullable<VecdoBot['stopped']>,
+  on = true,
+): { strong: string; rest: string; action: string } {
+  const { at, by, tasks, kept, events } = stopped
+  if (by === 'vecdo')
+    return {
+      strong: `${BOT_NAME} is not woken any more · ${timeOfDay(at)}`,
+      rest: `It was woken more often in an hour than makes sense, so something went in circles, and Vecdo, the app, stopped waking it. Its tasks work on${
+        events > 0 ? ` · ${count(events, 'event')} kept for it` : ''
+      }. Write to it, or wake it again.`,
+      action: 'Wake it again',
+    }
+  const rest = [
+    tasks > 0 ? `${count(tasks, 'task')} paused at a safe point` : 'No task of it worked',
+    kept > 0 ? `${count(kept, 'question')} kept` : '',
+    events > 0 ? `${count(events, 'event')} kept for it` : 'what happens is still kept for it',
+  ]
+  return {
+    strong: `${BOT_NAME} stopped by you · ${timeOfDay(at)}`,
+    rest: rest.filter(Boolean).join(' · '),
+    action: !on ? '' : tasks > 0 ? 'Resume the bot and its tasks' : 'Resume the bot',
+  }
+}
+
+/** The colour of a state on the board, one of the status colours of the app. */
+export type Tone = 'working' | 'paused' | 'waiting' | 'done' | 'failed'
+
+export interface BoardRow {
+  key: Tone
+  name: string
+  tasks: BotTask[]
+}
+
+/** The first part of the board: how many tasks of all projects do what. Paused shows only while something is. */
+export function boardRows({ board, stopped }: VecdoBot): BoardRow[] {
+  const rows: BoardRow[] = [
+    { key: 'working', name: 'Working', tasks: board.working },
+    { key: 'paused', name: 'Paused', tasks: board.paused },
+    { key: 'waiting', name: 'Waiting for you', tasks: board.waiting },
+    { key: 'done', name: 'Finished today', tasks: board.finished },
+    { key: 'failed', name: 'Failed', tasks: board.failed },
+  ]
+  return rows.filter(({ key, tasks }) => key !== 'paused' || tasks.length > 0 || stopped?.by === 'user')
+}
+
+/** What a pull request of one of its tasks is, in a word, and its colour. */
+export function pullWord({ state }: Pick<BotPull, 'state'>): { text: string; tone: Tone | null } {
+  switch (state) {
+    case 'green':
+      return { text: 'green', tone: 'done' }
+    case 'red':
+      return { text: 'red', tone: 'failed' }
+    case 'running':
+      return { text: 'checks run', tone: 'working' }
+    case 'merged':
+      return { text: 'merged', tone: null }
+    case 'closed':
+      return { text: 'closed', tone: null }
+    default:
+      return { text: 'no checks', tone: null }
+  }
+}
+
+/**
+ * A ticked login: how much is left, and why nothing new starts on it now. The engine says why to the bot, which hears of
+ * the user as of someone else, so the one reason that is about the user is said to them here.
+ */
+export function loginWord(
+  { left, closed }: Pick<BotLogin, 'left' | 'closed'>,
+  keep: number,
+): { text: string; closed: boolean; why: string | null } {
+  const text = left === null ? 'not known yet' : `${Math.round(left)}% left`
+  const kept = closed !== null && left !== null && left < keep
+  return {
+    text,
+    closed: closed !== null,
+    why: kept ? 'What is left is kept for you, so nothing new starts on it' : closed,
+  }
+}
+
+/**
+ * The logins to tick for it, never an API key, with those of Claude first, on which it works itself. One that was ticked
+ * and is signed out now stays in the list, so that it can be taken off.
+ */
+export function botLogins(accounts: readonly Account[], ticked: readonly string[]): Account[] {
+  const first = (account: Account) => (account.family === 'claude' ? 0 : 1)
+  return accounts
+    .filter(({ id, kind, info }) => kind === 'login' && (info?.signedIn || ticked.includes(id)))
+    .toSorted((a, b) => first(a) - first(b))
+}
+
+/** What stands under a login to tick: how much is left, and why nothing new starts on it now. */
+export function loginDetail(account: Account, bot: VecdoBot, keep: number): string {
+  if (!account.info?.signedIn) return 'signed out'
+  const known = bot.board.logins.find(({ accountId }) => accountId === account.id)
+  const left = known ? known.left : account.info.limits.length > 0 ? leftOf(account) : null
+  const { text, why } = loginWord({ left, closed: known?.closed ?? (isPaused(account) ? 'Paused' : null) }, keep)
+  return [text, why].filter(Boolean).join(' · ')
+}
+
+/**
+ * What keeps it from working, for its own settings page, where its logins stand below: there it says what to tick, not
+ * on which page. `null`: nothing does.
+ */
+export function problemHere(bot: VecdoBot, accounts: readonly Account[], ticked: readonly string[]): string | null {
+  if (!bot.on || bot.stopped || !bot.problem) return null
+  const own = accounts.filter(({ family, kind }) => family === 'claude' && kind === 'login')
+  if (own.length === 0)
+    return 'It works itself only on a login of Claude, and there is none. Add one in Settings › Accounts, then tick it below.'
+  if (!own.some(({ id }) => ticked.includes(id)))
+    return 'It works itself only on a login of Claude, and none is ticked. Tick one below.'
+  return bot.problem.replace(' in Settings › Vecdo Bot', '')
+}
+
+/** On what it works, for its settings: "Saya · Opus 5.5" now, or how the app chooses. */
+export function worksOnWords(bot: VecdoBot, accounts: readonly Account[]): string {
+  const account = accounts.find(({ id }) => id === bot.worksOn?.accountId)
+  return account && bot.worksOn
+    ? `${account.label} now · ${modelName(account, bot.worksOn.model)}`
+    : 'Claude, most left · Opus'
+}
+
+/** How a note of it is called for the user: "Memory", "Todo list", or "Plan: name". */
+export function noteName(name: string): string {
+  if (name === 'memory') return 'Memory'
+  if (name === 'todo') return 'Todo list'
+  return name.startsWith('plans/') ? `Plan: ${name.slice('plans/'.length).replace(/\.md$/, '')}` : name
+}
+
+/** How a question of one of its tasks is called in its chat: the project, then the task. */
+export function askerName(project: string | undefined, task: string): string {
+  return project ? `${project} · ${task}` : task
+}
+
+/** How long nothing ran, like "6 h 28 min". */
+export function lasted(ms: number): string {
+  const minutes = Math.max(1, Math.round(ms / 60_000))
+  const hours = Math.floor(minutes / 60)
+  return [hours > 0 ? `${hours} h` : '', minutes % 60 > 0 || hours === 0 ? `${minutes % 60} min` : '']
+    .filter(Boolean)
+    .join(' ')
+}
+
+/** The card for the time when nothing ran, as the design has it: how long, what reset, and what waits since. */
+export function awayLines(woke: Woke & { away: NonNullable<Woke['away']> }): { title: string; lines: string[] } {
+  const { from, to, why, limits, wentOn } = woke.away
+  const who = why === 'slept' ? 'While the computer slept' : 'While Vecdo did not run'
+  const went = wentOn > 0 ? ` ${count(wentOn, 'task')} went on since.` : ''
+  // The same words as of a wake-up, without who woke whom.
+  const news = woke.tasks.length > 0 ? wokeLine({ tasks: woke.tasks }).replace(/^[^:]*: /, '') : ''
+  return {
+    title: `${who} · ${timeOfDay(from)} – ${timeOfDay(to)}`,
+    lines: [
+      `Nothing ran for ${lasted(to - from)}.${went}`,
+      ...(limits.length > 0 ? [`${count(limits.length, 'limit')} reset in that time: ${limits.join(', ')}`] : []),
+      ...(news ? [`Meanwhile: ${news}`] : []),
+    ],
+  }
+}
+
+/**
+ * How many of the newest events of its chat the window reads at first, and more with each "Show earlier". It is woken up
+ * to hundreds of times a day, for months: all of its chat would not fit into a window.
+ */
+export const RECENT_EVENTS = 1_500
+
+/** The events from the first whole turn on, when the chat was not read from its beginning. */
+export function fromWholeTurn(events: ChatEvent[]): ChatEvent[] {
+  if ((events[0]?.seq ?? 1) <= 1) return events
+  const first = events.findIndex(({ event }) => event.type === 'turn.started')
+  return first === -1 ? [] : first === 0 ? events : events.slice(first)
+}
+
+/** The kinds of what it did, for the log "By the bot". A kind that this app does not know yet has a name too. */
+const ACTIONS: Record<string, string> = {
+  wake: 'Woken',
+  start: 'Started',
+  tell: 'Wrote',
+  again: 'Went on',
+  stop: 'Stopped a task',
+  suggest: 'Suggested',
+  stopped: 'Stopped',
+  resumed: 'Resumed',
+  on: 'On',
+  off: 'Off',
+  handed: 'Handed over',
+  taken: 'Taken back',
+}
+export const actionName = (kind: string): string => ACTIONS[kind] ?? 'Did'
+
+/** What the log says of a day: its wake-ups, the tasks it started and what it suggested. */
+export function daySummary(actions: readonly { kind: string }[]): string {
+  const of = (kind: string) => actions.filter((action) => action.kind === kind).length
+  return [
+    of('wake') > 0 ? count(of('wake'), 'wake-up') : '',
+    of('start') > 0 ? `${count(of('start'), 'task')} started` : '',
+    of('suggest') > 0 ? `${count(of('suggest'), 'answer')} suggested` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/** The choices of "Wake-ups a day", as the owner decided: the usual number, no limit, or an own one. */
+export type WakeChoice = 'usual' | 'none' | 'own'
+
+export const wakeChoiceOf = (wakesADay: number | null, usual: number): WakeChoice =>
+  wakesADay === null ? 'none' : wakesADay === usual ? 'usual' : 'own'
+
+/** A number that the user typed, as a whole one within its bounds. `null` while it is none. */
+export function typedNumber(text: string, least: number, most: number): number | null {
+  if (!/^\s*\d+\s*$/.test(text)) return null
+  return Math.min(most, Math.max(least, Number(text)))
+}

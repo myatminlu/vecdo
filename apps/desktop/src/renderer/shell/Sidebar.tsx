@@ -21,6 +21,8 @@ import iconSearch from '../assets/icon-search.svg'
 import iconSettings from '../assets/icon-settings.svg'
 import iconShow from '../assets/icon-show.svg'
 import iconUsers from '../assets/icon-users.svg'
+import { BotMark } from '../bot/BotMark.tsx'
+import { BotRow } from '../bot/BotRow.tsx'
 import { canDrop, ideasOf } from '../ideas/plan.ts'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
 import { accountColour, Dot, Icon, projectIcon, Tile } from '../parts/parts.tsx'
@@ -162,8 +164,12 @@ export const Sidebar = memo(function Sidebar({
   }
   // What questions wait for comes from every task, also of a hidden project.
   const waiting = decisionBoxOf(tasks, data.chats, data.waiting)
+  /** The tasks that Vecdo Bot leads, which have its mark. */
+  const led = new Set(data.bot?.led)
   // Hidden projects and archived tasks are out of the lists, until the user wants them again.
-  const { listed, hidden, tasks: unfiltered } = sidebarOf(data.projects, tasks)
+  // This computer does not show for the chat of Vecdo Bot alone, which has its own row.
+  const shownProjects = data.bot?.hides ? data.projects.filter(({ id }) => id !== data.bot?.hides) : data.projects
+  const { listed, hidden, tasks: unfiltered } = sidebarOf(shownProjects, tasks)
   /** The colour of the agent of a chat's last turn, for Pixel V while it works. */
   const colourOf = (chat: Chat) => {
     const account = data.accounts.find(({ id }) => id === chat.lastTurn?.accountId)
@@ -236,6 +242,7 @@ export const Sidebar = memo(function Sidebar({
       </div>
 
       <div className={styles.mainMenu}>
+        {data.bot && <BotRow bot={data.bot} selected={route.kind === 'bot'} onOpen={() => onRoute({ kind: 'bot' })} />}
         <button
           type="button"
           className={styles.search}
@@ -332,6 +339,7 @@ export const Sidebar = memo(function Sidebar({
                 <span className={styles.boxText}>
                   <span className={styles.boxTop}>
                     <span className={styles.boxTask}>{chat.title}</span>
+                    {led.has(workspace.id) && <BotMark led />}
                     <span className={styles.time}>
                       {workspace.automationId && <RunMark />}
                       {ago(updatedAt)}
@@ -490,6 +498,7 @@ export const Sidebar = memo(function Sidebar({
                   }
                   selected={selected === task.workspace.id}
                   unread
+                  led={led.has(task.workspace.id)}
                   colour={colourOf(task.chat)}
                   onRoute={onRoute}
                   menuOpen={rowMenu?.key === task.workspace.id}
@@ -518,6 +527,7 @@ export const Sidebar = memo(function Sidebar({
                     seeingChatId={seeingChatId}
                     drag={sortable.handle(id)}
                     questionsIn={(lead, members) => familyQuestions(lead, members, data.waiting, data.chats).length}
+                    led={led}
                     colourOf={colourOf}
                     onFold={() => fold(id)}
                     onRoute={onRoute}
@@ -550,6 +560,7 @@ export const Sidebar = memo(function Sidebar({
                     }
                     selected={selected === task.workspace.id}
                     unread={isUnreadChat(task.chat, task.chat.id === seeingChatId)}
+                    led={led.has(task.workspace.id)}
                     colour={colourOf(task.chat)}
                     onRoute={onRoute}
                     menuOpen={rowMenu?.key === task.workspace.id}
@@ -635,6 +646,7 @@ function ProjectRows({
   seeingChatId,
   drag,
   questionsIn,
+  led,
   colourOf,
   onFold,
   onRoute,
@@ -652,6 +664,8 @@ function ProjectRows({
   drag: { onPointerDown: (event: React.PointerEvent) => void }
   /** How many questions wait in a main chat and in its tasks. */
   questionsIn: (lead: string, members: Member[]) => number
+  /** The tasks that Vecdo Bot leads, by their workspaces. */
+  led: ReadonlySet<string>
   /** The colour of the agent of a chat, for Pixel V while it works. */
   colourOf: (chat: Chat) => string
   onFold: () => void
@@ -741,6 +755,7 @@ function ProjectRows({
                   selected={selected === task.workspace.id}
                   unread={isUnreadChat(task.chat, task.chat.id === seeingChatId)}
                   waiting={own.length > 0 ? questionsIn(task.workspace.id, own) : 0}
+                  led={led.has(task.workspace.id)}
                   colour={colourOf(task.chat)}
                   onRoute={onRoute}
                   menuOpen={menuOpen === task.workspace.id}
@@ -807,6 +822,7 @@ function TaskRow({
   selected,
   unread = false,
   waiting = 0,
+  led = false,
   colour,
   onRoute,
   menuOpen,
@@ -818,6 +834,8 @@ function TaskRow({
   unread?: boolean
   /** A main chat: how many questions wait in it and in its tasks. */
   waiting?: number
+  /** Vecdo Bot leads it: its mark is at the right of its title. */
+  led?: boolean
   /** The colour of its agent, for Pixel V while it works. */
   colour: string
   onRoute: (route: Route) => void
@@ -843,6 +861,7 @@ function TaskRow({
           <span className={styles.taskTitle}>{chat.title}</span>
           {project && <span className={styles.taskProject}>{project}</span>}
         </span>
+        {led && <BotMark led />}
         {waiting > 0 && <span className={styles.waitingCount}>{waiting}</span>}
         <span className={isRunning(chat) ? styles.running : styles.time}>
           {unread && <span className={styles.unreadDot} role="img" aria-label="Unread" />}

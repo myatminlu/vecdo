@@ -8,6 +8,22 @@ function quoted(answer: string): string {
   return `“${line.length > 40 ? `${line.slice(0, 39)}…` : line}”`
 }
 
+/** What marks an answer that was given with `vecdo` in a terminal, in the chat and in the Decision Box. */
+export const FROM_TERMINAL = 'answered from the terminal'
+
+/**
+ * A yes to a permission from the terminal, as it is shown: it counted once, whatever was picked there, and the words say
+ * so. `null` for every other answer, which shows as it is.
+ */
+export function countedOnce({
+  category,
+  answer,
+  fromTerminal,
+}: Pick<Decision, 'category' | 'answer' | 'fromTerminal'>): string | null {
+  if (!fromTerminal || answer !== PERMISSION.once) return null
+  return category === 'question' || category === 'signIn' || category === 'spend' ? null : 'Allow — counted once'
+}
+
 /** What a decided row says on its right, like "Allowed", "Not allowed", "Answered “MMK”" or "Allowed up to $2". */
 export function resultOf(decision: Decision): string {
   if (decision.status !== 'answered') return 'Not answered'
@@ -26,7 +42,7 @@ export function resultOf(decision: Decision): string {
   }
   switch (answer) {
     case PERMISSION.once:
-      return 'Allowed'
+      return countedOnce(decision) ?? 'Allowed'
     case PERMISSION.forTask:
       return 'Allowed for the task'
     case PERMISSION.always:

@@ -1,5 +1,6 @@
 import type { Chat } from '@vecdo/protocol'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { BotSide } from '../bot/plan.ts'
 import type { Task } from '../shell/plan.ts'
 import type { EngineData } from './engine-state.ts'
 
@@ -56,7 +57,10 @@ export function keepSame<T extends { id: string }>(
 }
 
 /** What the sidebar reads of the engine. Another list needs a name here, so that it is drawn again for it. */
-export type SidebarData = Pick<EngineData, 'projects' | 'chats' | 'waiting' | 'accounts' | 'automations' | 'ideas'>
+export type SidebarData = Pick<EngineData, 'projects' | 'chats' | 'waiting' | 'accounts' | 'automations' | 'ideas'> & {
+  /** Vecdo Bot as its row shows it, and what it leads. `null`: an engine from before it. */
+  bot: BotSide | null
+}
 /** What "New conversation" reads of the engine. */
 export type StartData = Pick<EngineData, 'projects' | 'settings' | 'accounts'>
 
@@ -68,7 +72,7 @@ export interface Lists {
 }
 
 /** The lists of now, with every part of `before` that still says the same. */
-export function listsOf(before: Lists | undefined, data: EngineData, tasks: Task[]): Lists {
+export function listsOf(before: Lists | undefined, data: EngineData, tasks: Task[], bot: BotSide | null = null): Lists {
   const chats = keepSame(before?.sidebar.chats, data.chats, sameInLists)
   const accounts = keepSame(before?.sidebar.accounts, data.accounts)
   const shown = new Map(chats.map((chat) => [chat.id, chat]))
@@ -84,6 +88,7 @@ export function listsOf(before: Lists | undefined, data: EngineData, tasks: Task
   const sidebar: SidebarData = {
     ...{ projects: data.projects, chats, waiting: data.waiting, accounts },
     ...{ automations: data.automations, ideas: data.ideas },
+    bot: before && sameDeep(before.sidebar.bot, bot) ? before.sidebar.bot : bot,
   }
   const start: StartData = { projects: data.projects, settings: data.settings, accounts }
   const kept = <T extends object>(was: T | undefined, now: T): T =>
@@ -96,9 +101,9 @@ export function listsOf(before: Lists | undefined, data: EngineData, tasks: Task
 }
 
 /** The lists for the parts of the window that are drawn again only for what they show. */
-export function useLists(data: EngineData, tasks: Task[]): Lists {
+export function useLists(data: EngineData, tasks: Task[], bot: BotSide | null = null): Lists {
   const last = useRef<Lists | undefined>(undefined)
-  last.current = listsOf(last.current, data, tasks)
+  last.current = listsOf(last.current, data, tasks, bot)
   return last.current
 }
 

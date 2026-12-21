@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
+import { Store } from '../src/store.ts'
 import { BOT_TOOLS, BOT_WRITES } from '../src/vecdo-bot-words.ts'
 import { isEnd, temporaryRepository, textOf } from './helpers.ts'
 import { HOUR, MINUTE, PATIENTLY, settled, setup, tool, works } from './vecdo-bot-setup.ts'
@@ -140,7 +141,9 @@ test('it starts a task without a question, on a ticked login, and the agent ther
 })
 
 test('five tasks that finish within 30 seconds wake it once', async () => {
-  const { tell, plan, has, woken, wakesOf, botInputs, project, log } = await setup({ wakes: { finishedMs: 1500 } })
+  // Longer on Windows, where the runners of the CI needed more than three seconds between the first and the last.
+  const finishedMs = process.platform === 'win32' ? 8000 : 3000
+  const { tell, plan, has, woken, wakesOf, botInputs, project, log } = await setup({ wakes: { finishedMs } })
   let release = () => {}
   const released = new Promise<void>((resolve) => (release = resolve))
   plan.tasks.set('Part', async function* () {
@@ -264,6 +267,147 @@ test('a task that stands still wakes it once', async () => {
   expect(wakesOf()[0]?.tasks).toMatchObject([{ kind: 'task.stuck', name: 'Wait' }])
   await settled()
   expect(wakesOf()).toHaveLength(1)
+})
+
+/**
+ * A task of the bot that moves only when the test says so, with a clock that the test moves. So nothing here depends on
+ * how fast the computer is: 6 minutes pass only when the test lets them.
+ */
+async function standing(sleptMs = 24 * HOUR) {
+  const delays = { stuckMs: 6 * MINUTE, heartbeatMs: 24 * HOUR, sleptMs }
+  const world = await setup({ delays })
+  const { plan, tell, project, has, eventsOf, clock, wakesOf } = world
+  // The store of the engine itself, which the bot asks at every look. Its file is locked for everything else, and on
+  // Windows that also goes for a second connection of this process.
+  const asks = vi.spyOn(Store.prototype, 'getBot')
+  await vi.waitFor(() => expect(asks).toHaveBeenCalled(), PATIENTLY)
+  const store = asks.mock.contexts[0] as Store
+  asks.mockRestore()
+  const gates: (() => void)[] = []
+  plan.tasks.set('Wait', async function* (_, stopped) {
+    for (let step = 0; ; step++) {
+      yield { type: 'text.delta', text: `Step ${step}.` }
+      const open = new Promise<'on'>((resolve) => gates.push(() => resolve('on')))
+      if ((await Promise.race([open, stopped])) !== 'on') return
+    }
+  })
+  await tell('Go', tool('new_task', { project: project.name, name: 'Wait', task: 'Wait here' }))
+  const { id } = await has('Wait', 'running')
+  const events = await eventsOf(id)
+  const at = (step: number) => vi.waitFor(() => expect(textOf(events)).toContain(`Step ${step}.`), PATIENTLY)
+  await at(0)
+  let step = 0
+  return {
+    ...world,
+    /** Something happens in the task. */
+    move: async () => {
+      gates.at(-1)?.()
+      await at(++step)
+    },
+    /** Time passes, at least 5 minutes, and the bot has looked at the clock since. */
+    pass: async (ms: number) => {
+      clock.ahead += ms
+      const now = Date.now()
+      await vi.waitFor(() => expect(store.getBot().seenAt).toBeGreaterThanOrEqual(now), PATIENTLY)
+    },
+    /** The rows of its queue about a standstill. */
+    rows: () => store.listWakes().flatMap(({ kind, status }) => (kind === 'task.stuck' ? [status] : [])),
+    kinds: () => wakesOf().map(({ tasks }) => tasks.map(({ kind }) => kind)),
+  }
+}
+
+test('a standstill that ended before the bot was told does not stand for the next one', async () => {
+  const { busy, move, pass, rows, woken, kinds } = await standing()
+  // It cannot be told at once, because it answers the user. The same goes for a login at its limit or a spent brake.
+  const free = await busy()
+  await pass(6 * MINUTE)
+  expect(rows()).toEqual(['waiting'])
+  await move()
+  await free()
+  await vi.waitFor(() => expect(rows()).toEqual(['dropped']), PATIENTLY)
+  expect(kinds()).toEqual([])
+  // The same turn stands still again, and now for good.
+  await pass(6 * MINUTE)
+  await woken(1)
+  expect(kinds()).toEqual([['task.stuck']])
+  expect(rows()).toEqual(['dropped', 'sent'])
+})
+
+test('a turn that moves and stands still all day wakes it ever more seldom, each time after twice as long', async () => {
+  const { move, pass, woken, kinds } = await standing()
+  await pass(6 * MINUTE)
+  await woken(1)
+  // 7 minutes each time, for more than an hour: it was told once, so the next has to last 12.
+  for (let times = 0; times < 10; times++) {
+    await move()
+    await pass(7 * MINUTE)
+  }
+  await settled()
+  expect(kinds()).toHaveLength(1)
+  await pass(5 * MINUTE)
+  await woken(2)
+  // The same one is not told again, however long it lasts.
+  await pass(HOUR)
+  await settled()
+  expect(kinds()).toHaveLength(2)
+  await move()
+  await pass(13 * MINUTE)
+  await settled()
+  expect(kinds()).toHaveLength(2)
+  await pass(11 * MINUTE)
+  await woken(3)
+})
+
+test('after the computer slept, a standstill that the bot was told of is no new one, and one that it was not told of is', async () => {
+  const { tell, move, pass, rows, woken, kinds, client } = await standing(7 * MINUTE)
+  await pass(6 * MINUTE)
+  await woken(1)
+  // It sleeps for 8 minutes, and then nothing moves for longer than it takes the second time.
+  await pass(8 * MINUTE)
+  for (let times = 0; times < 3; times++) await pass(6 * MINUTE)
+  await settled()
+  expect(kinds()).toEqual([['task.stuck']])
+  // Another one waits for the bot, which has no login to work on, when the computer sleeps. Nothing moved since, so it
+  // is told once the task has stood still for long enough while the computer was awake.
+  await move()
+  const { vecdoBot } = await client().request('settings.get', {})
+  await client().request('settings.set', { vecdoBot: { logins: [] } })
+  for (let times = 0; times < 2; times++) await pass(6 * MINUTE)
+  expect(rows()).toEqual(['sent', 'waiting'])
+  await pass(8 * MINUTE)
+  await vi.waitFor(() => expect(rows()).toEqual(['sent', 'dropped']), PATIENTLY)
+  await client().request('settings.set', { vecdoBot: { logins: vecdoBot?.logins ?? [] } })
+  for (let times = 0; times < 2; times++) await pass(6 * MINUTE)
+  await woken(2)
+  expect(rows()).toEqual(['sent', 'sent'])
+  await tell('Thanks')
+})
+
+test('turned off and on again, it is told of the questions that wait, but of none twice', async () => {
+  const { client, tell, task, start, asked, woken, wakesOf, get, plan, idOf } = await setup()
+  const own = await task('Colors')
+  await client().request('bot.hand', { workspaceId: own.workspaceId, to: true })
+  await woken(1)
+  // It is asked while the bot has no login to work on, so its question waits in the queue when it is turned off.
+  await client().request('settings.set', { vecdoBot: { logins: [] } })
+  await start(own.id, 'ask Which colour? | Red | Blue')
+  await asked()
+  const { projectId, workspaceId, chatId } = await get()
+  const turn = (on: boolean) =>
+    client().request('bot.switch', {
+      ...{ on, projectId: projectId ?? '', workspaceId: workspaceId ?? '', chatId: chatId ?? '' },
+    })
+  await turn(false)
+  await client().request('settings.set', { vecdoBot: { logins: [idOf('Saya')] } })
+  await turn(true)
+  await woken(2)
+  expect(wakesOf()[1]?.tasks).toMatchObject([{ kind: 'task.asks', name: 'Colors' }])
+  await turn(false)
+  await turn(true)
+  await settled()
+  expect(wakesOf()).toHaveLength(2)
+  expect(plan.bot).toEqual([])
+  await tell('Thanks')
 })
 
 test('questions of its tasks wake it, and it says what it would answer, which answers nothing', async () => {
@@ -453,4 +597,54 @@ test('a message while it works reaches the same turn, marked as from the owner',
   expect(inputs.at(-1)?.text).toContain('# OWNER: writes to you now\nTwo')
   // What it goes on with belongs to the same turn, so its own session may go on.
   expect(textOf(chat.events)).toContain('Thinking.')
+})
+
+test('its chat says whether the user asked for its last turn, so that the end of a wake-up is no news', async () => {
+  const { tell, plan, client, idOf, chat, chats, chatNamed, has, woken, wakesOf, project } = await setup()
+  const byUser = async () => (await chats()).find(({ id }) => id === chat.id)?.byUser
+  expect(await byUser()).toBeUndefined()
+  const held = () => {
+    let release = () => {}
+    const released = new Promise<void>((resolve) => (release = resolve))
+    return { release, released }
+  }
+  const part = held()
+  plan.tasks.set('Part', async function* () {
+    await part.released
+    yield { type: 'turn.finished' }
+  })
+  const newTask = (name: string, task: string) => tool('new_task', { project: project.name, name, task })
+  await tell('Go', newTask('Part', 'Part'))
+  expect(await byUser()).toBe(true)
+  part.release()
+  await woken(1)
+  expect(await byUser()).toBe(false)
+  // It is said of no other chat, also of none that the user began.
+  expect(await chatNamed('Part')).not.toHaveProperty('byUser')
+
+  // The user writes while it works for a wake-up: its end is the answer to them.
+  const look = held()
+  plan.bot.push(async function* () {
+    yield { type: 'text.delta', text: 'Looking.' }
+    await look.released
+    yield { type: 'turn.finished' }
+  })
+  await client().request('workspace.create', {
+    ...{ id: randomUUID(), projectId: project.id, name: 'Second', leadChatId: chat.id },
+  })
+  const { workspaceId } = (await chatNamed('Part')) ?? { workspaceId: '' }
+  const second = await client().request('chat.create', { id: randomUUID(), workspaceId, title: 'Second' })
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: second.id, accountId: idOf('Saya'), model: 'sonnet', text: 'Say it' },
+  })
+  await has('Second', 'finished')
+  await vi.waitFor(() => expect(wakesOf()).toHaveLength(2), PATIENTLY)
+  expect(await byUser()).toBe(false)
+  const turn = await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: 'And now?' },
+  })
+  look.release()
+  await woken(2)
+  expect(chat.events.find(({ turnId, event }) => turnId === turn.id && event.type === 'turn.started')).toBeDefined()
+  expect(await byUser()).toBe(true)
 })

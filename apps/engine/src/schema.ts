@@ -355,6 +355,10 @@ export const decisions = sqliteTable(
     backup: text({ mode: 'json' }).$type<Decision['backup']>(),
     /** What its answer brings about, in exact words, where those of its category would be wrong. */
     consequence: text(),
+    /** Answered with `vecdo` in a terminal while an app was known: it counted once. */
+    fromTerminal: integer('from_terminal', { mode: 'boolean' }).notNull().default(false),
+    /** What an answer grants beyond this once, by the label of its option. */
+    lasting: text({ mode: 'json' }).$type<Decision['lasting']>().notNull().default({}),
     /** What Vecdo Bot would answer, which it only suggests (vecdo-bot.ts). */
     suggestion: text({ mode: 'json' }).$type<Decision['suggestion']>(),
   },
@@ -416,6 +420,48 @@ export const deciderRuns = sqliteTable(
   },
   (t) => [index('decider_run_chat').on(t.chatId), index('decider_run_decision').on(t.decisionId)],
 )
+
+/**
+ * The devices of the user that the engine knows (`devices.ts`): never a key, only its public half. An app is here with
+ * how it came: `introduction`, the signature of the key of the terminal for one that came with it, or the request of an
+ * accepted app that said it is the user's, in `granted`. A row without either is no device.
+ */
+export const devices = sqliteTable('device', {
+  id: text().primaryKey(),
+  kind: text({ enum: ['app', 'terminal'] }).notNull(),
+  name: text().notNull(),
+  publicKey: text('public_key').notNull(),
+  state: text({ enum: ['accepted', 'pending'] }).notNull(),
+  tied: integer({ mode: 'boolean' }).notNull().default(false),
+  addedAt: integer('added_at').notNull(),
+  addedBy: text('added_by'),
+  introduction: text(),
+  seenAt: integer('seen_at'),
+})
+
+/** A request that granted something, with the signature of the device that asked, as it was signed. */
+export const proofs = sqliteTable('proof', {
+  id: text().primaryKey(),
+  deviceId: text('device_id').notNull(),
+  at: integer().notNull(),
+  method: text().notNull(),
+  /** Its params as they came, as one text (`canonical`). */
+  params: text().notNull(),
+  signature: text().notNull(),
+})
+
+/**
+ * What is granted now, each with the request that granted it: Full access of a project, a command that is always
+ * allowed, a setting of what agents may do, an answer, a device. A row elsewhere that grants one of these without a row
+ * here, whose request an accepted device signed and which says exactly this, grants nothing.
+ */
+export const granted = sqliteTable('granted', {
+  what: text().primaryKey(),
+  value: text().notNull(),
+  proofId: text('proof_id')
+    .notNull()
+    .references(() => proofs.id),
+})
 
 /** Commands the user has allowed for good in one project. A command must be exactly the same, a tool the same tool. */
 export const allowedCommands = sqliteTable(

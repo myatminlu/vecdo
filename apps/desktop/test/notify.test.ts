@@ -261,3 +261,18 @@ test('a button or a written answer answers the decision, a click opens what it i
   expect(badgeOf(seen({ waiting }), prefs())).toBe(2)
   expect(badgeOf(seen({ waiting }), prefs({ badge: false }))).toBe(0)
 })
+
+test('that Vecdo Bot or a task that it leads is done is no news: it looks after them. A question and a failure are', () => {
+  const looked = new Set(['chat-1'])
+  const done = chat({ status: 'finished', lastTurn: turn({ status: 'finished', endedAt: 1, result: 'All green.' }) })
+  expect(changesOf(seen(), seen({ chats: [done] }), prefs()).show).toHaveLength(1)
+  expect(changesOf(seen(), seen({ chats: [done], looked }), prefs()).show).toEqual([])
+  expect(changesOf(seen(), seen({ waiting: [decision()], looked }), prefs()).show).toHaveLength(1)
+  const broken = turn({
+    status: 'failed',
+    endedAt: 1,
+    failure: { reason: 'invalid', message: 'The build broke' } as Turn['failure'],
+  })
+  const failed = chat({ status: 'failed', lastTurn: broken })
+  expect(changesOf(seen(), seen({ chats: [failed], looked }), prefs()).show).toHaveLength(1)
+})

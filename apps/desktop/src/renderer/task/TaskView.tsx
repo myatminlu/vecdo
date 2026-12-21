@@ -12,9 +12,9 @@ import {
 } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import { lessMotion } from '../appearance/prefs.ts'
-import iconArrowDown from '../assets/icon-arrow-down-12.svg'
 import iconChat from '../assets/icon-chat.svg'
 import iconFile from '../assets/icon-file-14.svg'
+import { BotMark } from '../bot/BotMark.tsx'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
 import { type Outgoing, outgoing, shifted, wordsOnly } from '../composer/chips.ts'
@@ -42,8 +42,7 @@ import {
   type Tool,
 } from '../panel/tools.ts'
 import { Menu } from '../parts/Menu.tsx'
-import { PixelV } from '../parts/PixelV.tsx'
-import { accountColour, Button, Icon } from '../parts/parts.tsx'
+import { accountColour, Button } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import { isPreviewableFile } from '../parts/viewer.ts'
@@ -57,6 +56,7 @@ import { DecisionCard } from './DecisionCard.tsx'
 import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
 import { type ChatPreview, OpenPreview } from './file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fold.ts'
+import { LatestTab } from './LatestTab.tsx'
 import { LimitCard } from './LimitCard.tsx'
 import { signInProblem } from './left.ts'
 import { differs, limitMove } from './moving.ts'
@@ -137,6 +137,7 @@ export function TaskView({
   onOpenTask,
   onOpenSkill,
   onResume,
+  onOpenBot,
 }: {
   state: EngineState
   data: EngineData
@@ -164,6 +165,8 @@ export function TaskView({
   onOpenSkill: (name: string) => void
   /** Goes on with this task after the user paused it, with what it waited for. */
   onResume?: (chatId: string) => void
+  /** Vecdo Bot leads this task: opens its chat. */
+  onOpenBot?: (() => void) | undefined
 }) {
   const { client } = state
   const { chat } = task
@@ -707,6 +710,18 @@ export function TaskView({
                   onPreview={task.workspace.archivedAt === null ? openFile : undefined}
                 />
               )}
+              {onOpenBot && !lead && shownFile === null && (
+                <div className={styles.partOf} data-bot="led">
+                  <BotMark />
+                  <span className={styles.partText}>
+                    Led by <b className={styles.partLead}>Vecdo Bot</b>, which watches it and may write to it. You
+                    answer its questions, here or there.
+                  </span>
+                  <button type="button" className={styles.partOpen} onClick={onOpenBot}>
+                    Open Vecdo Bot
+                  </button>
+                </div>
+              )}
               {lead && shownFile === null && (
                 <div className={styles.partOf}>
                   {ownNumber !== undefined && <span className={styles.partNumber}>{ownNumber}</span>}
@@ -758,6 +773,7 @@ export function TaskView({
                   readAttachment={readAttachment}
                   readArtifact={readArtifact}
                   decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}
+                  fromTerminal={data.fromTerminal}
                   onArtifact={openBeside}
                   beside={panelOpen ? (pageBeside?.name ?? null) : null}
                   onOpenTask={onOpenTask}
@@ -1039,40 +1055,6 @@ export function TaskView({
         </Slide>
       </div>
     </TaskFiles>
-  )
-}
-
-/**
- * The tab above the composer while the user reads higher up: back to the latest message, with Pixel V while the agent
- * works and how many messages came since. It floats over the end of the chat, above the composer, with nothing behind
- * it, as the owner chose on 2026-12-08.
- */
-function LatestTab({
-  fresh,
-  working,
-  waiting,
-  colour,
-  onClick,
-}: {
-  fresh: number
-  working: boolean
-  waiting: boolean
-  colour: string
-  onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      className={styles.latest}
-      title="Go to the latest message"
-      data-shortcut="⌘↓"
-      onClick={onClick}
-    >
-      {working && <PixelV colour={colour} waiting={waiting} size={12} />}
-      <span>{waiting ? 'Waits for you' : working ? 'Working' : 'Latest'}</span>
-      {fresh > 0 && <span className={styles.fresh}>{fresh} new</span>}
-      <Icon src={iconArrowDown} size={12} colour="var(--text-soft)" />
-    </button>
   )
 }
 

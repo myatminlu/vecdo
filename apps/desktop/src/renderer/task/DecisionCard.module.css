@@ -165,9 +165,23 @@
 }
 
 .header {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* Narrow: that it waits and asks is plain from the card, so these words give way first, and the names keep their room. */
+@container (width < 600px) {
+  .waitedWords {
+    display: none;
+  }
+}
+
+@container (width < 480px) {
+  .whoBeside > .asks {
+    display: none;
+  }
 }
 
 .who {
@@ -182,6 +196,41 @@
 .task {
   composes: ui quiet cut from "../type.module.css";
   flex: 1;
+}
+
+/*
+ * Where the name of the task opens it, both names have as much room as they need, and share it when there is too little:
+ * none is cut while the other leaves some free, and a long one leaves the other half of the line.
+ */
+.whoBeside {
+  composes: who;
+  flex: 1 1 0;
+  max-width: max-content;
+}
+
+.openTask {
+  composes: task;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: max-content;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.openTask + * {
+  margin-left: auto;
+}
+
+.openTask:hover {
+  color: var(--text-main);
+}
+
+.openTask:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .pager {

@@ -30,6 +30,7 @@ import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
 import type { RestartWhen } from '../shared/updates.ts'
 import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
+import { ownSigner, serveDevice } from './device.ts'
 import { canImport, importCookies, importedSites, importProfiles, importSites, removeImported } from './imports.ts'
 import { keepKeyboard, startKeepingKeyboard, watchTyping } from './keyboard.ts'
 import { systemNoteId } from './note-ids.ts'
@@ -112,7 +113,8 @@ if (SECOND) app.exit(0)
 /** The engine, started first when needed. One of another version that runs turns is only restarted with `restart`. */
 async function engine(restart = false): Promise<{ url: string; token: string } | { otherVersion: number | null }> {
   try {
-    const client = await openEngine({ node: NODE, restart })
+    // With the key of this app, so that stopping an engine of another version is its own request.
+    const client = await openEngine({ node: NODE, restart, device: ownSigner() })
     client.close() // the window connects itself
   } catch (error) {
     if (error instanceof OtherVersion) return { otherVersion: error.running }
@@ -273,6 +275,7 @@ function capture(window: BrowserWindow, file: string): void {
 }
 
 ipcMain.handle('vecdo:engine', (_, restart: unknown) => engine(restart === true))
+serveDevice()
 ipcMain.handle('vecdo:pick-folder', async (event) => {
   if (CAPTURE && CAPTURE_FOLDER) return CAPTURE_FOLDER
   const window = BrowserWindow.fromWebContents(event.sender)

@@ -3,9 +3,10 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { EngineClient } from '@vecdo/client'
-import { EngineInfo, RequestError } from '@vecdo/protocol'
+import { type DeviceSigner, EngineInfo, RequestError } from '@vecdo/protocol'
 import { codeOf } from './code.ts'
 import { dataDir } from './data-dir.ts'
+import { terminalSigner } from './device-key.ts'
 import { withoutDebugger } from './no-debugger.ts'
 import { spawn } from './processes.ts'
 
@@ -43,12 +44,19 @@ export function readInfo(): EngineInfo | null {
   }
 }
 
+/**
+ * What proves that a client on this computer is the user's. `undefined`: the key of the terminal among Vecdo's own files,
+ * like `vecdo` uses. An app gives its own key. `null`: nothing, so the connection only reads.
+ */
+export type Proves = DeviceSigner | null | undefined
+
 /** Connects to the engine if it runs. The address file can also be a leftover of one that was killed. */
-async function connect(): Promise<EngineClient | null> {
+async function connect(device: Proves): Promise<EngineClient | null> {
   const info = readInfo()
   if (!info) return null
   try {
-    return await EngineClient.connect(info)
+    // Read anew each time: the engine makes the key of the terminal when it starts, and the user can take it away.
+    return await EngineClient.connect({ ...info, device: device === undefined ? terminalSigner(dataDir) : device })
   } catch (error) {
     if (error instanceof RequestError) throw error // it runs, but does not want us
     return null
@@ -65,11 +73,13 @@ async function connect(): Promise<EngineClient | null> {
 export async function openEngine({
   node = process.execPath,
   restart = false,
+  device,
 }: {
   node?: string
   restart?: boolean
+  device?: Proves
 } = {}): Promise<EngineClient> {
-  const running = await connect().catch((error: unknown) => {
+  const running = await connect(device).catch((error: unknown) => {
     // One that speaks another protocol cannot even be asked.
     if (error instanceof RequestError && error.code === 'protocol_mismatch') return 'other' as const
     throw error
@@ -79,7 +89,7 @@ export async function openEngine({
     const busy = restart ? 0 : running === 'other' ? null : await busyOf(running)
     if (running instanceof EngineClient) running.close()
     if (busy !== 0) throw new OtherVersion(busy)
-    await stopEngine()
+    await stopEngine(device)
   }
 
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
@@ -101,7 +111,7 @@ export async function openEngine({
   const end = Date.now() + START_TIMEOUT_MS
   for (; Date.now() < end && engine.exitCode === null && !failed; ) {
     await sleep(100)
-    const client = readInfo()?.pid === engine.pid ? await connect() : null
+    const client = readInfo()?.pid === engine.pid ? await connect(device) : null
     if (client) return client
   }
   // Another client started an engine at the same moment, like the app and `vecdo`, and that one won: this one ended
@@ -109,7 +119,7 @@ export async function openEngine({
   while (engine.exitCode === 0 && Date.now() < end) {
     const other = readInfo()
     const client =
-      other && other.pid !== engine.pid && other.code === codeOf() ? await connect().catch(() => null) : null
+      other && other.pid !== engine.pid && other.code === codeOf() ? await connect(device).catch(() => null) : null
     if (client) return client
     await sleep(100)
   }
@@ -117,10 +127,10 @@ export async function openEngine({
 }
 
 /** Stops the engine and with it every running task. Returns whether there was one. */
-export async function stopEngine(): Promise<boolean> {
+export async function stopEngine(device?: Proves): Promise<boolean> {
   const info = readInfo()
   // Only a connection proves that the number in the file still belongs to the engine, also one that refuses this client.
-  const client = await connect().catch((error) => error as Error)
+  const client = await connect(device).catch((error) => error as Error)
   if (!info || !client) return false
   // Politely, which also works on Windows, where SIGTERM ends a process at once. An engine of before only knows SIGTERM.
   const asked =

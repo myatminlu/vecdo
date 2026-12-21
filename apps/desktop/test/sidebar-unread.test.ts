@@ -162,7 +162,7 @@ test('Sidebar marks unread finished tasks, shows collapsed project badges, and f
   act(() => {
     root.render(
       createElement(Sidebar, {
-        data: engineData([vecdo, mobile], tasks),
+        data: { ...engineData([vecdo, mobile], tasks), bot: null },
         tasks,
         route: { kind: 'task', workspaceId: seenWhileOpen.workspace.id },
         macOS: true,
@@ -422,7 +422,9 @@ test('Shell holds keptUnread using live lastSeq when row menu opened before a ne
         method === 'preference.list' ||
         method === 'skill.list' ||
         method === 'mcp.list' ||
-        method === 'decider.list'
+        method === 'decider.list' ||
+        method === 'device.list' ||
+        method === 'confirmation.list'
       )
         return []
       if (method === 'workspace.changes') return { files: [], from: null, to: null }

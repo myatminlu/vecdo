@@ -158,6 +158,22 @@ vecdo ci set "pnpm check" --container "pnpm install && pnpm check" --image node:
 vecdo decider log                     # what it thought, and what you answered
 ```
 
+## Vecdo Bot
+
+Vecdo Bot is one chat for all your projects, at the top of the sidebar. You tell it a goal. It splits it into tasks, starts them in the right projects, watches them, and comes back to you when something needs you. It writes no code and runs no command itself: the work is done in tasks like any other, which you open, write to and stop as always. A small orange square marks those that it leads.
+
+It is off until you turn it on in Settings › Vecdo Bot, where you tick the logins that it and its tasks may use. It works itself on a Claude login with Opus, the ticked one with the most left. An API key, a login that you did not tick and one that you paused are never used.
+
+- **It does not loop.** Vecdo wakes it when a task of it finishes, asks, fails, waits at a limit or stands still, when the checks of a pull request end, and every half hour while work is open and something changed. Tasks that finish together wake it once. Each time is a new session that gets what Vecdo knows from its database, so a chat that goes on for months costs no more than on its first day. With 30 tasks, a wake-up with nothing to do took about 7,500 tokens in and 300 out.
+- **Your answers stay yours.** It answers no question and gives no permission. What its tasks ask comes together above its composer, one after another, and in the Decision Box as before. For a question it can say what it would answer, and why; nothing is picked by that.
+- **Brakes instead of questions.** It starts tasks, writes to them and stops them without asking. At first at most 6 agents work for it at once, it starts 40 tasks a day, is woken 200 times a day (or as often as you set, or without a limit), and 20% of every login is kept for you. Only you change them. Always, also without a limit: after 20 wake-ups in an hour the app stops waking it and says so, and a task that fails three times in a row is not started again by it.
+- **Stop the bot** at the top of its chat: nothing wakes it, and all that it leads pauses at a safe point. Questions are kept. **Resume** goes on with all of it and tells the bot once what happened meanwhile. Turned off in the settings, its tasks work on as your own, and its chat and notes stay.
+- **Hand to Vecdo Bot** in the menu of a task puts a task of yours under it, and **Take back from Vecdo Bot** makes it yours again. It sees the other tasks too, but neither writes to them nor stops them.
+- **The board** beside the chat shows what all tasks do, the pull requests of its tasks, what its logins have left, the brakes of today and its todo list. Vecdo makes it from its database, never from what an agent says. What the bot did by itself is listed in the Decision Box under **By the bot**, and its notes are in Settings › Vecdo Bot, where you can change and empty them.
+- **In a project with Full access**, the agents and the checks of its tasks keep a guard that closes Vecdo's own files, and what they want to run outside it they ask you.
+
+After the computer slept, a short card in its chat says how long nothing ran, which limits reset and what waits for you.
+
 ## While you are away
 
 Work goes on day and night, with the logins you chose, and none of it costs money:
@@ -301,6 +317,8 @@ The desktop app is a client of the engine, like `vecdo`, and both use the same o
 | `packages/client` | Connects to an engine. Web APIs only, for desktop and mobile. |
 
 The engine listens on this computer only. It writes its address and a one-time token to `engine.json` in its data folder (`~/vecdo`, or `VECDO_HOME`).
+
+That token alone only reads. What decides, like an answer, Full access, a command that is always allowed or a setting of what agents may do, counts only from a **device** of yours, which proves itself with a key of its own (**Settings › Devices**). The app makes its key at its first start and keeps it for itself, on macOS in the keychain for the signed app alone; a build that is not signed says there that its key is not tied to the app. The engine keeps the signature of the app beside everything it granted, and a row in its database without one grants nothing. `vecdo` in a terminal has a key among Vecdo's own files, which no sandbox lets an agent read: its answers count once and are marked "answered from the terminal", and what it asks beyond that, like `vecdo decider on` or `vecdo ask push off`, waits until you say yes in the app. Where there is no app at all, like on a server, the terminal stands in for it. A second app waits until you say "It is mine" in one that is known, and an app that lost its key starts over, which every other app tells you.
 
 ## What agents may do
 

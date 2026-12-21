@@ -6,10 +6,11 @@ import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { LazyPicture } from '../task/ShownFiles.tsx'
 import { pickedPicture } from '../task/shown.ts'
 import { timeOfDay } from '../task/transcript.ts'
+import { BotLog } from './BotLog.tsx'
 import { DeciderLearned } from './DeciderLearned.tsx'
 import { DeciderLog } from './DeciderLog.tsx'
 import styles from './DecisionsPage.module.css'
-import { byDay, decidedAt, resultOf } from './plan.ts'
+import { byDay, decidedAt, FROM_TERMINAL, resultOf } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -30,7 +31,7 @@ export function DecisionsPage({
   const { client } = state
   // The same while the page shows, so that a picture that could not be read is not read again with every change.
   const read = useCallback((id: string) => client.request('attachment.read', { id }), [client])
-  const [tab, setTab] = useState<'decided' | 'decider' | 'allowed'>('decided')
+  const [tab, setTab] = useState<'decided' | 'decider' | 'bot' | 'allowed'>('decided')
   const [decided, setDecided] = useState<Decision[] | null>(null)
   const [allowed, setAllowed] = useState<Allowed[] | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -92,6 +93,17 @@ export function DecisionsPage({
           >
             Decider
           </button>
+          {data.bot?.chatId && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'bot'}
+              className={tab === 'bot' ? styles.chipSelected : styles.chip}
+              onClick={() => setTab('bot')}
+            >
+              By the bot
+            </button>
+          )}
           <button
             type="button"
             role="tab"
@@ -139,6 +151,7 @@ export function DecisionsPage({
                     )}
                     {/* What the agent said its command does, when it said it, else the question. */}
                     <span className={styles.what}>{decision.about ?? decision.title}</span>
+                    {decision.fromTerminal && <span className={styles.fromTerminal}>{FROM_TERMINAL}</span>}
                     <span className={styles.result}>{resultOf(decision)}</span>
                     <span className={styles.time}>{timeOfDay(decidedAt(decision))}</span>
                   </button>
@@ -159,6 +172,8 @@ export function DecisionsPage({
             }}
           />
         )}
+
+        {tab === 'bot' && <BotLog state={state} data={data} onOpen={onOpen} />}
 
         {tab === 'allowed' && allowed?.length === 0 && (
           <p className={styles.empty}>

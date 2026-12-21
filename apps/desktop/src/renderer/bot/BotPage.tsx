@@ -1,0 +1,403 @@
+import type { About, VecdoBot } from '@vecdo/protocol'
+import { workOf } from '@vecdo/protocol'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lessMotion } from '../appearance/prefs.ts'
+import { uploadsOf } from '../composer/attachments.ts'
+import { Composer } from '../composer/Composer.tsx'
+import { outgoing } from '../composer/chips.ts'
+import { useDraft } from '../composer/drafts.ts'
+import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
+import { bridge } from '../engine.ts'
+import { accountColour, Button } from '../parts/parts.tsx'
+import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
+import { type EngineData, type EngineState, useChatEvents } from '../state/engine-state.ts'
+import { Conversation, type NameOf } from '../task/Conversation.tsx'
+import { DecisionCard } from '../task/DecisionCard.tsx'
+import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from '../task/fold.ts'
+import { LatestTab } from '../task/LatestTab.tsx'
+import { transcript } from '../task/transcript.ts'
+import { Board } from './Board.tsx'
+import { BotIcon } from './BotMark.tsx'
+import styles from './BotPage.module.css'
+import { askerName, botQuestions, fromWholeTurn, ledByBot, RECENT_EVENTS, stoppedWords } from './plan.ts'
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** How close to the end the chat must be shown to follow what comes in, like in a task. */
+const FOLLOW_PX = 48
+const LATEST_PX = 160
+
+/** How wide the page must be for the board beside the chat. */
+const BOARD_FROM = 760
+
+const ONLY_PICTURES = 'Vecdo Bot reads only words and pictures. Give files and folders to a task of it instead.'
+
+interface PageProps {
+  state: EngineState
+  /** All of the engine's data, with the chat of the bot itself. */
+  data: EngineData
+  bot: VecdoBot
+  /** Whether the board shows, and whether there is room for it beside the chat. Else it lies over the chat. */
+  board: boolean
+  room: boolean
+  onRoom: (room: boolean) => void
+  busy: boolean
+  onResume: () => void
+  onOpenTask: (workspaceId: string) => void
+  onOpenSkill: (name: string) => void
+  onSettings: () => void
+}
+
+/**
+ * Vecdo Bot: one chat for all projects with the board beside it, as the owner chose on 2026-12-19 (design 1). The
+ * questions of its tasks come together here, each with what the bot would answer, and only the user answers them.
+ */
+export function BotPage(props: PageProps) {
+  const { bot, board, room, onRoom, data, onOpenTask, onSettings } = props
+  const { chatId } = bot
+  const page = useRef<HTMLDivElement>(null)
+  const told = useRef(onRoom)
+  told.current = onRoom
+  // biome-ignore lint/correctness/useExhaustiveDependencies: with its chat it is another page
+  useLayoutEffect(() => {
+    const box = page.current
+    if (!box) return
+    const look = () => told.current(box.clientWidth >= BOARD_FROM)
+    look()
+    const watch = new ResizeObserver(look)
+    watch.observe(box)
+    return () => watch.disconnect()
+  }, [chatId])
+  // Never turned on: what it is, and where it is turned on.
+  if (!chatId)
+    return (
+      <div className={styles.page}>
+        <div className={styles.empty}>
+          <BotIcon />
+          <h1 className={styles.emptyTitle}>One chat for all your projects</h1>
+          <p className={styles.emptyText}>
+            Tell Vecdo Bot a goal. It splits it into tasks, starts them in the right projects, watches them and comes
+            back to you when something needs you.
+          </p>
+          <ul className={styles.emptyList}>
+            <li>It changes no code itself, and it answers no question in your place.</li>
+            <li>It and its tasks use only the logins you tick, never an API key.</li>
+            <li>One button stops it and everything it started.</li>
+          </ul>
+          <Button look="ember" onClick={onSettings}>
+            Set it up
+          </Button>
+        </div>
+      </div>
+    )
+  return (
+    <div ref={page} className={styles.page}>
+      <BotChat key={chatId} {...props} chatId={chatId} />
+      {board && (
+        <div className={room ? styles.side : styles.over}>
+          <Board
+            bot={bot}
+            keep={data.settings?.vecdoBot?.keep ?? 0}
+            onOpenTask={onOpenTask}
+            onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function BotChat({
+  state,
+  data,
+  bot,
+  chatId,
+  busy,
+  onResume,
+  onOpenTask,
+  onOpenSkill,
+  onSettings,
+}: PageProps & { chatId: string }) {
+  const { client } = state
+  const chat = data.chats.find(({ id }) => id === chatId)
+  // It is woken for months: only the newest part of its chat is read, and more of it when the user asks.
+  const readFrom = (seq: number) => {
+    const from = Math.max(0, seq)
+    state.readFrom(chatId, from)
+    return from
+  }
+  // Before its events are asked for, so that the first reading begins there already.
+  const [from, setFrom] = useState(() => readFrom((chat?.lastSeq ?? 0) - RECENT_EVENTS))
+  const { events: all, problem: readProblem } = useChatEvents(state, chatId)
+  const events = useMemo(() => fromWholeTurn(all), [all])
+  const blocks = useMemo(() => transcript(events), [events])
+  const worked = useMemo(() => workOf(events), [events])
+
+  const [text, setText] = useDraft(`chat:${chatId}`)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [sending, setSending] = useState(false)
+  const turnId = useRef<string | null>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  const following = useRef(true)
+  const [away, setAway] = useState(false)
+  const seen = useRef(0)
+
+  const nameOf: NameOf = (id) => {
+    const account = data.allAccounts.find((one) => one.id === id) ?? null
+    return { account, name: account?.label ?? 'An account that was removed' }
+  }
+  const last = chat?.lastTurn ?? null
+  const running = last?.status === 'running'
+  const worker = data.allAccounts.find(({ id }) => id === last?.accountId)
+  const colour = worker ? accountColour(worker) : 'var(--status-running)'
+
+  // The questions of its tasks, also of those that these split off, the one asked first first.
+  const led = useMemo(() => ledByBot(bot, data.workspaces, data.chats), [bot, data.workspaces, data.chats])
+  const decisions = botQuestions(led, data.waiting, data.chats)
+  const [shown, setShown] = useState(0)
+  const at = Math.min(shown, Math.max(0, decisions.length - 1))
+  const decision = decisions[at] ?? null
+  const folds = useFolds()
+  const waitingIds = decisions.map(({ id }) => id)
+  const waitingKey = waitingIds.join()
+  const folded = decision !== null && isFolded(folds, chatId, waitingIds)
+  const fold = (next: boolean) => setFolds(withFold(foldsNow(), chatId, waitingIds, next))
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the decisions that wait are in their key
+  useEffect(() => setFolds(settled(foldsNow(), chatId, waitingIds)), [chatId, waitingKey])
+  const askedBy = (asked: string) => {
+    const { workspaceId, title } = data.chats.find(({ id }) => id === asked) ?? { workspaceId: '', title: 'A task' }
+    const workspace = data.workspaces.find(({ id }) => id === workspaceId)
+    const project = data.projects.find(({ id }) => id === workspace?.projectId)
+    return { workspace, name: askerName(project?.name, title) }
+  }
+  const asker = decision ? askedBy(decision.chatId) : null
+
+  // A chat shows its end and follows what comes in. Where more of its beginning came in, what was seen stays in place.
+  const heldFrom = useRef<number | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card folding moves it
+  useLayoutEffect(() => {
+    const box = scroller.current
+    if (!box) return
+    if (heldFrom.current !== null && blocks.length > 0) {
+      box.scrollTop = box.scrollHeight - heldFrom.current
+      heldFrom.current = null
+    } else if (following.current) box.scrollTop = box.scrollHeight
+  }, [blocks, decision?.id, folded])
+
+  const toLatest = () => {
+    const box = scroller.current
+    if (!box) return
+    following.current = true
+    box.scrollTo({ top: box.scrollHeight, behavior: lessMotion() ? 'auto' : 'smooth' })
+  }
+  const stop = () => {
+    if (last) client.request('turn.stop', { id: last.id }).catch((error: unknown) => setProblem(messageOf(error)))
+  }
+
+  /**
+   * Words of the user to the bot. The engine chooses the login and the model itself, so what is named here only says
+   * which ones the window showed.
+   */
+  const say = async (id: string, message: Omit<ReturnType<typeof outgoing>, 'folders'>, about: About | null = null) => {
+    const { accountId, model } = bot.worksOn ?? { accountId: last?.accountId ?? '', model: last?.model ?? '' }
+    if (!accountId || !model) throw new Error(bot.problem ?? 'Vecdo Bot has no login to work on now.')
+    await client.request('turn.start', {
+      ...{ id, chatId, accountId, model, effort: null, text: message.words, about },
+      attachments: uploadsOf(message.files),
+      ...(message.chips.length > 0 ? { chips: message.chips } : {}),
+    })
+    following.current = true
+  }
+  const send = async () => {
+    const message = outgoing(text)
+    if (!message.words || sending) return
+    if (message.folders.length > 0) return setProblem(ONLY_PICTURES)
+    setProblem(null)
+    setSending(true)
+    turnId.current ??= crypto.randomUUID()
+    try {
+      await say(turnId.current, message)
+      turnId.current = null
+      setText('')
+    } catch (error) {
+      setProblem(messageOf(error))
+    } finally {
+      setSending(false)
+    }
+  }
+  const answer = (words: string): Promise<boolean> =>
+    decision
+      ? client.request('decision.answer', { id: decision.id, answer: words }).then(
+          () => true,
+          (error: unknown) => {
+            setProblem(messageOf(error))
+            return false
+          },
+        )
+      : Promise.resolve(false)
+
+  // ⌘L writes to the bot, ⌘. stops what it does now, ⌘↓ goes to the latest message, like in a task.
+  const keys = useRef({ running, stop, latest: toLatest })
+  keys.current = { running, stop, latest: toLatest }
+  useEffect(() => {
+    const mac = (bridge?.platform ?? 'darwin') === 'darwin'
+    const press = (event: KeyboardEvent) => {
+      const { running, stop, latest } = keys.current
+      const inWords = hasWords(document.activeElement)
+      const key = taskKeyOf(shortcutOf(event, mac), { running, folded: false, inWords })
+      if (!key) return
+      event.preventDefault()
+      if (key === 'stop') stop()
+      else if (key === 'latest') latest()
+      else focusComposer(false)
+    }
+    window.addEventListener('keydown', press, true)
+    return () => window.removeEventListener('keydown', press, true)
+  }, [])
+
+  const readAttachment = useCallback((id: string) => client.request('attachment.read', { id }), [client])
+  const chips = useMemo(
+    () => ({
+      describe: (path: string) => client.request('folder.describe', { path }),
+      readSent: (id: string) => client.request('attachment.read', { id }),
+      onProblem: setProblem,
+      onlyPictures: ONLY_PICTURES,
+    }),
+    [client],
+  )
+  const stopped = bot.on ? bot.stopped : null
+  const words = stopped ? stoppedWords(stopped) : null
+  const start = all[0]?.seq ?? 1
+
+  return (
+    <div className={styles.chat}>
+      {words && (
+        <div className={styles.banner} role="status" data-bot="stopped">
+          <span className={styles.bannerStrong}>{words.strong}</span>
+          <span className={styles.bannerRest}>{words.rest}</span>
+          <Button look="primary" disabled={busy} onClick={onResume}>
+            {words.action}
+          </Button>
+        </div>
+      )}
+      {blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0 ? (
+        <div className={styles.empty}>
+          <BotIcon />
+          <h1 className={styles.emptyTitle}>What should get done?</h1>
+          <p className={styles.emptyText}>
+            Tell it a goal for any project. It starts tasks, watches them, and is woken when one finishes, asks or
+            fails. A task you already have comes under it with “Hand to Vecdo Bot” in its menu.
+          </p>
+        </div>
+      ) : (
+        <div
+          ref={scroller}
+          className={styles.scroll}
+          onScroll={(event) => {
+            const box = event.currentTarget
+            const below = box.scrollHeight - box.scrollTop - box.clientHeight
+            following.current = below < FOLLOW_PX
+            if (below > LATEST_PX === away) return
+            if (!away) seen.current = blocks.length
+            setAway(!away)
+          }}
+        >
+          {start > 1 && (
+            <div className={styles.earlier}>
+              <Button
+                look="ghost"
+                onClick={() => {
+                  const box = scroller.current
+                  if (box) heldFrom.current = box.scrollHeight - box.scrollTop
+                  setFrom(readFrom(from - 2 * RECENT_EVENTS))
+                }}
+              >
+                Show earlier
+              </Button>
+            </div>
+          )}
+          <Conversation
+            blocks={blocks}
+            nameOf={nameOf}
+            turn={
+              running && last ? { worked: worked ?? { ms: 0, since: last.createdAt }, waiting: false, colour } : null
+            }
+            onStop={stop}
+            folder={null}
+            computer
+            onContinue={null}
+            readAttachment={readAttachment}
+            onOpenTask={onOpenTask}
+            onAnswers={(reply, id) => say(id, { words: reply, files: [], chips: [] })}
+            skills={data.skills ?? []}
+            onOpenSkill={onOpenSkill}
+          />
+          {readProblem && <p className={styles.problem}>{readProblem}</p>}
+        </div>
+      )}
+
+      <div className={styles.dock}>
+        {away && (
+          <LatestTab
+            fresh={Math.max(0, blocks.length - seen.current)}
+            working={running}
+            waiting={false}
+            colour={colour}
+            onClick={toLatest}
+          />
+        )}
+        {decision && asker && (
+          <DecisionCard
+            key={decision.id}
+            decision={decision}
+            account={nameOf(decision.accountId).name}
+            task={asker.name}
+            position={at + 1}
+            count={decisions.length}
+            onMove={(step) => setShown((at + step + decisions.length) % decisions.length)}
+            onAnswer={answer}
+            folder={asker.workspace?.path ?? null}
+            folded={folded}
+            onFold={fold}
+            onOpenTask={asker.workspace ? () => onOpenTask(asker.workspace?.id ?? '') : null}
+            read={readAttachment}
+          />
+        )}
+        {bot.on ? (
+          <>
+            <Composer
+              text={text}
+              onText={setText}
+              placeholder={running ? 'Tell it more while it works' : 'Tell Vecdo Bot anything…'}
+              account={null}
+              model={null}
+              left={null}
+              running={running}
+              sending={sending}
+              onSend={() => void send()}
+              onStop={stop}
+              chips={chips}
+              instead={<span />}
+            />
+            {bot.problem && !stopped && (
+              <p className={styles.hindered}>
+                {bot.problem}
+                <button type="button" className={styles.link} onClick={onSettings}>
+                  Settings › Vecdo Bot
+                </button>
+              </p>
+            )}
+          </>
+        ) : (
+          <div className={styles.off}>
+            <span className={styles.offText}>
+              Vecdo Bot is off. Nothing wakes it, and its tasks work on as your own. Its chat and its notes stay.
+            </span>
+            <Button onClick={onSettings}>Settings › Vecdo Bot</Button>
+          </div>
+        )}
+        {problem && <p className={styles.problem}>{problem}</p>}
+      </div>
+    </div>
+  )
+}

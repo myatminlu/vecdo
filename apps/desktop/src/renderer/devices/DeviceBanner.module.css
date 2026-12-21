@@ -1,0 +1,55 @@
+/*
+ * What the user has to know about the devices, on top of every screen until it is settled: a raised card like the note of
+ * a new version, in the colour of what waits. Its words wrap, since they say what is at stake.
+ */
+.banner {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 12px 16px 0;
+  padding: 10px 10px 10px 14px;
+  border: 1px solid color-mix(in oklab, var(--status-waiting) 35%, var(--line-card));
+  border-radius: 12px;
+  background: color-mix(in oklab, var(--status-waiting) 8%, var(--bg-raised));
+}
+
+/* In the middle of the first line. */
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: var(--status-waiting);
+}
+
+.text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.title {
+  composes: uiMedium main from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.detail {
+  composes: meta soft from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  color: var(--status-danger);
+  overflow-wrap: anywhere;
+}
+
+.buttons {
+  flex: none;
+  align-self: center;
+  display: flex;
+  gap: 8px;
+}

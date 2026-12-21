@@ -23,6 +23,7 @@ import {
   versionInName,
   WINDOWS_FEED,
 } from '../shared/updates.ts'
+import { ownSigner } from './device.ts'
 import { startRelay } from './update-relay.ts'
 
 // Vecdo updates itself with Squirrel.Mac of Electron. It looks at the feed of the newest release on GitHub when it starts
@@ -283,7 +284,7 @@ async function go(): Promise<void> {
   restarting = true
   clearInterval(waitTimer)
   lookByItself(false)
-  await stopEngine().catch(() => {}) // one that is gone already
+  await stopEngine(ownSigner()).catch(() => {}) // one that is gone already
   const currentKind = status?.state.kind
   if (kind === 'ready') {
     if (currentKind === 'ready' && updater) {

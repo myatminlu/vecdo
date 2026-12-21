@@ -34,6 +34,18 @@
   flex: 1;
 }
 
+/* The title of a page with quiet words after it, which are cut first. */
+.whole {
+  flex: none;
+}
+
+/* What the page does, like Stop of Vecdo Bot: a button, which the window is not moved by. */
+.own {
+  display: flex;
+  align-items: center;
+  -webkit-app-region: no-drag;
+}
+
 .branch {
   flex: none;
   display: flex;
