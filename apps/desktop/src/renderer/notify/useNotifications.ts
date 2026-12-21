@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { Note } from '../../shared/notes.ts'
-import { ledByBot } from '../bot/plan.ts'
+import { lookedAfter } from '../bot/plan.ts'
 import { bridge } from '../engine.ts'
 import type { Route } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
@@ -42,13 +42,11 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
   // What has changed. The first lists only say how it is.
   useEffect(() => {
     if (!bridge || !data.loaded) return
-    const led = ledByBot(data.bot, data.workspaces, data.chats)
-    const looked = data.chats.filter(({ id, workspaceId }) => id === data.bot?.chatId || led.has(workspaceId))
     const now: Seen = {
       ...{ waiting: waitingFor(data.waiting), chats: data.chats, accounts: data.accounts },
       automations: data.automations,
       followUps: data.followUps,
-      looked: new Set(looked.map(({ id }) => id)),
+      looked: lookedAfter(data),
     }
     const before = seen.current
     seen.current = now

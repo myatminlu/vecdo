@@ -2413,6 +2413,11 @@ export const Chat = z.object({
    */
   readSeq: z.int().optional(),
   status: ChatStatus,
+  /**
+   * Only for the chat of Vecdo Bot: whether the user asked for its last turn, with the message that started it or with
+   * one that came in while it worked. `false`: Vecdo woke it, so that it is done is no news for the user.
+   */
+  byUser: z.boolean().optional(),
   /** The oldest decision that its turn waits for. */
   waitingFor: z.object({ decisionId: Id, title: z.string(), category: DecisionCategory }).nullable(),
   /** When a turn last started or ended, or a decision was asked or answered. For "2m ago" in a list. */

@@ -196,7 +196,21 @@ async function setup({
     for (const chat of chats) chat.events = await collect(client, chat.id)
   }
   const waiting = () => client.request('decision.list', { status: 'waiting' })
-  return { plan, accountId, project, task, start, say, wakes, woken, restart, waiting, client: () => client }
+  /**
+   * Keeps a chat busy with a message of the user until what this returns is called. So what happens meanwhile is told
+   * there only after that, however slow the computer is.
+   */
+  const busy = async (chat: Chat) => {
+    let release = () => {}
+    const answering = plan.answering
+    plan.answersAfter = new Promise<void>((resolve) => (release = resolve))
+    onTestFinished(() => release())
+    await start(chat, 'Think')
+    await vi.waitFor(() => expect(plan.answering).toBe(answering + 1), PATIENTLY)
+    plan.answersAfter = null
+    return release
+  }
+  return { plan, accountId, project, task, start, say, wakes, woken, restart, waiting, busy, client: () => client }
 }
 
 test('five tasks that finish close together wake their lead once, with what Vecdo knows of each', async () => {
@@ -335,17 +349,20 @@ test('after Pause all no chat is woken, and Resume all tells it what happened me
 })
 
 test('a question that was kept while its task was paused is told when the task goes on, once', async () => {
-  // The lead is told late enough that the pause comes first.
-  const { task, start, say, wakes, woken, waiting, client } = await setup({ delays: { soonMs: 600 } })
+  const { task, start, say, wakes, woken, waiting, busy, client } = await setup()
   const lead = await task('Lead')
   await say(lead, 'Split the work')
   const child = await task('One', lead.id)
+  // The lead works until the task is paused, so that it could be told only afterwards.
+  const free = await busy(lead)
   await start(child, 'ask Which runner? | Vitest | Jest')
   await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), PATIENTLY)
   await client().request('pause.start', { id: randomUUID(), chatIds: [child.id], except: [] })
   await vi.waitFor(() => expect(child.events.at(-1)?.event.type).toBe('turn.paused'), PATIENTLY)
   // Nobody can answer it now, so the lead is not told of it.
-  await new Promise((resolve) => setTimeout(resolve, 1000))
+  free()
+  await vi.waitFor(() => expect(lead.events.filter(isEnd)).toHaveLength(2), PATIENTLY)
+  await settled()
   expect(wakes(lead)).toEqual([])
   await client().request('pause.resume', { id: randomUUID(), chatIds: [child.id] })
   await woken(lead, 1)
@@ -372,15 +389,18 @@ test('the task of a task wakes the chat at the top only', async () => {
 })
 
 test('a question that nobody answered is told with its options, and one that was answered is not', async () => {
-  const { task, say, start, wakes, woken, waiting, client } = await setup({ delays: { soonMs: 300 } })
+  const { task, say, start, wakes, woken, waiting, busy, client } = await setup()
   const lead = await task('Lead')
   await say(lead, 'Split the work')
   const quick = await task('Quick', lead.id)
+  const free = await busy(lead)
   await start(quick, 'ask Which colour? | Red | Blue')
   await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), PATIENTLY)
   // Answered before the lead would be told: there is nothing to tell but that it finished.
   const [first] = await waiting()
   await client().request('decision.answer', { id: (first as Decision).id, answer: 'Red' })
+  await vi.waitFor(() => expect(quick.events.some(isEnd)).toBe(true), PATIENTLY)
+  free()
   await woken(lead, 1)
   expect(wakes(lead)[0]?.tasks.map(({ kind }) => kind)).toEqual(['task.finished'])
 

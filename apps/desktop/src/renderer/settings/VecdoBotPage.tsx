@@ -1,18 +1,20 @@
-import {
-  type Account,
-  BOT_DEFAULTS,
-  BOT_WAKES_A_DAY,
-  type BotSettings,
-  FAMILY_NAMES,
-  type Settings,
-} from '@vecdo/protocol'
+import { BOT_DEFAULTS, BOT_WAKES_A_DAY, type BotSettings, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
 import { useRef, useState } from 'react'
-import { botLogins, loginDetail, typedNumber, type WakeChoice, wakeChoiceOf, worksOnWords } from '../bot/plan.ts'
+import {
+  botLogins,
+  loginDetail,
+  problemHere,
+  typedNumber,
+  type WakeChoice,
+  wakeChoiceOf,
+  worksOnWords,
+} from '../bot/plan.ts'
 import { Button, CheckBox, Segmented, Tile, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { BotNotes } from './BotNotes.tsx'
 import page from './page.module.css'
 import { FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
+import { useTicks } from './useTicks.ts'
 import styles from './VecdoBotPage.module.css'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -51,10 +53,16 @@ export function VecdoBotPage({
   const own = settings.vecdoBot ?? BOT_DEFAULTS
   const [problem, setProblem] = useState<string | null>(null)
   const [switching, setSwitching] = useState(false)
+  /** Only what changes: the engine keeps the rest as it is. */
+  const change = async (changes: Partial<Omit<BotSettings, 'on'>>) => {
+    setProblem(null)
+    await client.request('settings.set', { vecdoBot: changes }).catch((error: unknown) => setProblem(messageOf(error)))
+  }
   /** The ids of its chat, made here, so that the same click sent again makes no second one. */
   const ids = useRef({ projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID() })
   /** "Custom" was chosen, also while the number is still the usual one. */
   const [custom, setCustom] = useState(false)
+  const { ids: ticks, tick } = useTicks(own.logins, (logins) => change({ logins }))
 
   if (!bot)
     return (
@@ -66,11 +74,6 @@ export function VecdoBotPage({
       </div>
     )
 
-  /** Only what changes: the engine keeps the rest as it is. */
-  const change = (changes: Partial<Omit<BotSettings, 'on'>>) => {
-    setProblem(null)
-    client.request('settings.set', { vecdoBot: changes }).catch((error: unknown) => setProblem(messageOf(error)))
-  }
   const turn = (on: boolean) => {
     setProblem(null)
     setSwitching(true)
@@ -79,11 +82,9 @@ export function VecdoBotPage({
       .catch((error: unknown) => setProblem(messageOf(error)))
       .finally(() => setSwitching(false))
   }
-  const tick = (account: Account, ticked: boolean) =>
-    change({ logins: ticked ? [...own.logins, account.id] : own.logins.filter((id) => id !== account.id) })
-
-  const logins = botLogins(data.accounts, own.logins)
-  const ticked = logins.filter(({ id }) => own.logins.includes(id)).length
+  const logins = botLogins(data.accounts, ticks)
+  const ticked = logins.filter(({ id }) => ticks.includes(id)).length
+  const hindered = problemHere(bot, data.accounts, ticks)
   const choice = custom ? 'own' : wakeChoiceOf(own.wakesADay, BOT_WAKES_A_DAY)
   const { brakes } = bot.board
 
@@ -123,7 +124,7 @@ export function VecdoBotPage({
             control={<FixedValue>{worksOnWords(bot, data.allAccounts)}</FixedValue>}
           />
         </SettingsList>
-        {bot.on && bot.problem && !bot.stopped && <p className={styles.hindered}>{bot.problem}</p>}
+        {hindered && <p className={styles.hindered}>{hindered}</p>}
 
         <SettingsHeading title="Logins it and its tasks may use" note={`${ticked} of ${logins.length} ticked`} />
         <SettingsList label="Logins it may use">
@@ -131,7 +132,7 @@ export function VecdoBotPage({
             <p className={styles.empty}>No login yet. Add one of Claude in Settings › Accounts first.</p>
           )}
           {logins.map((account) => {
-            const on = own.logins.includes(account.id)
+            const on = ticks.includes(account.id)
             return (
               <label key={account.id} className={styles.login} htmlFor={`bot-${account.id}`}>
                 <Tile name={account.label} family={account.family} />
@@ -145,7 +146,7 @@ export function VecdoBotPage({
                   id={`bot-${account.id}`}
                   checked={on}
                   label={`Vecdo Bot may use ${account.label}`}
-                  onChange={(now) => tick(account, now)}
+                  onChange={(now) => tick(account.id, now)}
                 />
               </label>
             )

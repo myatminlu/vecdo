@@ -114,7 +114,7 @@ export const BOT_WAKE_STATUS: Record<string, string> = {
   'task.asks': 'asks the owner, and nobody has answered yet',
   'task.failed': 'failed, and Vecdo does not try it again',
   'task.waits': 'waits for the owner, and Vecdo cannot go on with it by itself',
-  'task.stuck': 'works, but nothing has moved in it for 20 minutes',
+  'task.stuck': 'works, but nothing has moved in it for 20 minutes or longer',
   'task.handed': 'was handed to you by the owner: you lead it from now on',
   'pull.red': 'has a pull request whose checks failed',
   'pull.green': 'has a pull request whose checks are all green',

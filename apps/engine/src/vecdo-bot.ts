@@ -257,6 +257,13 @@ export class VecdoBot implements BotWakes {
       this.#store.changeBot({ stopped: null, seenAt: now, lookedAt: now })
       this.#store.switchBot(true)
       this.#log('on', 'You turned it on.')
+      // The questions of its tasks that wait now, which it was not told: what waited in its queue was dropped when it was
+      // turned off, and while it was off nobody was told of them. One that it was told of is not told twice.
+      const led = new Set(this.#led())
+      for (const { id, chatId: asking, turnId } of this.#store.listDecisions({ status: 'waiting' })) {
+        const about = { turnId, decisionId: id }
+        if (led.has(asking)) this.#wake('task.asks', `asks:${id}`, asking, about, now + this.#delays.soonMs, true)
+      }
     }
     this.#awakeSince = now
     return this.get()
@@ -454,9 +461,8 @@ export class VecdoBot implements BotWakes {
     })
     if (wake.kind === 'task.handed') return ready(null)
     if (wake.kind === 'task.stuck') {
-      const last = chat.lastTurn
-      if (last?.id !== turnId || chat.status !== 'running' || !this.#isStuck(turnId, now)) return { gone: 'It moved.' }
-      return ready(null)
+      const stands = chat.lastTurn?.id === turnId && chat.status === 'running' && this.#standstill(turnId, now)
+      return stands === wake.id ? ready(null) : { gone: 'It moved.' }
     }
     if (wake.kind === 'pull.red' || wake.kind === 'pull.green') {
       return ready(pull ? `#${pull.number} ${pull.url}` : null)
@@ -655,9 +661,11 @@ export class VecdoBot implements BotWakes {
       void this.#pulls.look(this.#led(), now).then(() => this.#touch())
     }
     for (const id of this.#working()) {
-      const turnId = this.#store.findChat(id)?.lastTurn?.id
-      if (turnId && this.#store.findChat(id)?.status === 'running' && this.#isStuck(turnId, now))
-        this.#wake('task.stuck', `stuck:${turnId}`, id, { turnId }, now)
+      const chat = this.#store.findChat(id)
+      const turnId = chat?.lastTurn?.id
+      const stands = turnId && chat.status === 'running' ? this.#standstill(turnId, now) : null
+      // Again, when it could not be told and was dropped, like while the computer slept, and still stands.
+      if (turnId && stands) this.#wake('task.stuck', stands, id, { turnId }, now, true)
     }
     // Only while work is open, and only when something is different from when it last looked: a night in which
     // everything waits for the user costs nothing.
@@ -670,9 +678,18 @@ export class VecdoBot implements BotWakes {
     this.#wake('bot.heartbeat', `beat:${now}`, chatId, {}, now)
   }
 
-  #isStuck(turnId: string, now: number): boolean {
-    const moved = Math.max(this.#store.lastEventAt(turnId) ?? now, this.#awakeSince)
-    return now - moved >= this.#delays.stuckMs
+  /**
+   * That nothing moves in a turn for too long, as the id of this standstill in the wake queue: with when something moved
+   * last, so that one which ended before the bot was told never stands for the next one, and so that after a sleep of
+   * the computer the same standstill is no new one. `null`: it moves. Each time that the bot was told of the turn, the
+   * next standstill has to last twice as long, so that a turn that moves every 21 minutes does not wake it all day.
+   */
+  #standstill(turnId: string, now: number): string | null {
+    const moved = this.#store.lastEventAt(turnId)
+    const stood = moved === null ? 0 : now - Math.max(moved, this.#awakeSince)
+    if (stood < this.#delays.stuckMs) return null
+    const told = this.#store.countWakes('task.stuck', turnId)
+    return stood >= this.#delays.stuckMs * 2 ** told ? `stuck:${turnId}:${moved}` : null
   }
 
   /** Nothing ran for a while: the bot is told once, and no heartbeat that was missed is made up for. */
@@ -695,12 +712,12 @@ export class VecdoBot implements BotWakes {
     this.#wake(`pull.${state}`, id, chatId, { pull: { number, title, url } }, this.#now() + inMs)
   }
 
-  /** Puts something of its own kinds into the queue of the bot. */
-  #wake(kind: string, id: string, chatId: string, about: Partial<Wake['about']>, dueAt: number): void {
+  /** Puts something of its own kinds into the queue of the bot. `again`: also when it was dropped before. */
+  #wake(kind: string, id: string, chatId: string, about: Partial<Wake['about']>, dueAt: number, again = false): void {
     const { chatId: botId } = this.#store.getBot()
     if (!botId || !this.#isOn()) return
-    const added = this.#store.addWake({ id, chatId: botId, kind, about: { chatId, turnId: '', ...about }, dueAt })
-    if (added) this.#wakes?.plan(botId)
+    const wake = { id, chatId: botId, kind, about: { chatId, turnId: '', ...about }, dueAt }
+    if (this.#store.addWake(wake, again)) this.#wakes?.plan(botId)
   }
 
   // ---- What it reads ----
