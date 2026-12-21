@@ -399,6 +399,7 @@ test('agents do not see variables that would change the account, only the key fo
   expect(names.sort()).toEqual(
     [
       'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
+      'CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS',
       'CLAUDE_CODE_SUBAGENT_MODEL',
       'CLAUDE_CODE_TMPDIR',
       'CLAUDE_CONFIG_DIR',
