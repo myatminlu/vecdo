@@ -71,6 +71,7 @@ import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
 import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
+import { TaskSecrets } from './task-secrets.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
 import type { Trash } from './trash.ts'
@@ -189,6 +190,8 @@ interface Options {
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
 const IMPORT_EVERY_MS = 15 * 60_000
+/** As many values of secrets as a diagnostics file looks for: far more than the tasks of a user have. */
+const MOST_KEPT_VALUES = 1000
 /** How often finished tasks are looked for, when the user lets them go by themselves. */
 const CLEAN_UP_EVERY_MS = 60 * 60_000
 /** How often what was kept for Undo longer than its days is removed. */
@@ -269,9 +272,24 @@ export async function startEngine(
   }
   const logDir = join(dataDir, 'logs')
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-  // Reading what Vecdo kept of what commands took away is reading a secret, also where no guard is (`secret-paths.ts`).
-  keepFromAgents(join(dataDir, 'backups', 'kept'), join(realPath(dataDir), 'backups', 'kept'))
+  // Nor the secrets of the tasks: the agent of a task reads only those of its own task (`readable` of its turn).
+  // And nothing in the guard changes or makes anything in their folder, which the engine alone writes: no link or
+  // pipe in the place of a file of the engine. It is made now, before anything runs in the guard.
+  const taskSecrets = new TaskSecrets(join(dataDir, 'secrets'))
+  taskSecrets.prepare()
+  // What a diagnostics file must not hold: the secrets of its task first, then those of the other tasks.
+  const keptValues = (chatId: string | null): string[] =>
+    [...new Set([...(chatId ? [chatId] : []), ...taskSecrets.chats()])]
+      .flatMap((chat) => taskSecrets.values(chat))
+      .slice(0, MOST_KEPT_VALUES)
+  // Reading what Vecdo kept of what commands took away is reading a secret, also where no guard is (`secret-paths.ts`),
+  // and so is reading the secrets of another task.
+  for (const at of [dataDir, realPath(dataDir)]) keepFromAgents(join(at, 'backups', 'kept'), join(at, 'secrets'))
   if (!makeOwnFolder(logDir, dataDir, { heal: true })) throw new Error(`${logDir} could not be made`)
+  // Nor the logs of the turns, which have all that a CLI said as it said it: also a value that an agent gave to
+  // save_secret or read from a secret of its task, which another task must not find there.
+  keepPrivate(taskSecrets.root, logDir)
+  keepClosed(taskSecrets.root)
   const accountsDir = join(dataDir, 'accounts')
   if (!makeOwnFolder(accountsDir, dataDir)) throw new Error(`${accountsDir} could not be made`)
   if (!makeOwnFolder(deviceKeys, dataDir)) throw new Error(`${deviceKeys} could not be made`)
@@ -295,6 +313,9 @@ export async function startEngine(
   }
   sealPrivate([accountsDir])
   const store = new Store(join(dataDir, 'data.db'))
+  // What an agent writes besides its answer, like a command it asks about, a note or what it found in a review, never
+  // reaches the database with a value that its task keeps as a secret.
+  store.hides = (chatId, text) => taskSecrets.known(chatId).hide(text)
   // From here on, a row that grants something counts only with the signature of a device of the user.
   const devices = new Devices(store, dataDir)
   sealClosed([terminalKey])
@@ -341,7 +362,10 @@ export async function startEngine(
   store.onChange((change) => {
     if (change.kind === 'settings') useClis(change.settings)
   })
-  const decisions = new Decisions(store, { minuteMs: options.minuteMs })
+  const decisions = new Decisions(store, {
+    minuteMs: options.minuteMs,
+    secretsOf: (chatId) => taskSecrets.folderOf(chatId),
+  })
   // Its words follow how the user wants to be talked to, like in Burmese, from the notes made below.
   const decider = new Decider(store, adapters, {
     style: () => context.style(),
@@ -397,6 +421,7 @@ export async function startEngine(
     decisions,
     adapters,
     secrets,
+    taskSecrets,
     skills,
     hub,
     guard,
@@ -453,7 +478,8 @@ export async function startEngine(
   })
   vecdoBot.useWakes(wakes)
   const taskTools = new TaskTools({
-    ...{ store, workspaces, runner, decisions, context, attachments, dataDir, followUps, preferences, wakes },
+    ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
+    ...{ followUps, preferences, wakes },
     ...{ trash: options.trash, network: options.network, bot: vecdoBot },
   })
   hub.useTasks(taskTools)
@@ -486,6 +512,7 @@ export async function startEngine(
     ...options.keeping,
   })
   decisions.useBackups(backups)
+  decisions.useHiding((turn, text, place) => runner.hidden(turn, text, place))
   options.keepGate?.((decisionId) => decisions.keepFor(decisionId))
   const automations = new Automations({
     ...{ store, workspaces, runner, github, githubCommand: options.githubCommand, servers: mcp },
@@ -809,6 +836,7 @@ export async function startEngine(
     (workspace) => {
       attachments.forget(store.attachmentsOf(workspace.id))
       context.forgetTask(workspace.id)
+      for (const chat of store.listChats(workspace.id)) taskSecrets.forget(chat.id)
       for (const turn of store.listTurns(workspace.id)) rmSync(join(logDir, `${turn.id}.jsonl`), { force: true })
     },
   )
@@ -847,6 +875,7 @@ export async function startEngine(
       browser,
       devices,
       confirmations,
+      taskSecrets,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     ...{ install: manageCli, cancelUpdate, agents },
@@ -857,7 +886,14 @@ export async function startEngine(
     quit: () => (options.quit ? options.quit() : void engine?.close()),
     diagnostics: (ask: DiagnosticsAsk) =>
       collectDiagnostics(
-        { store, adapters, dataDir, secrets: [token], logWritten: (turnId) => runner.logWritten(turnId) },
+        {
+          store,
+          adapters,
+          dataDir,
+          secrets: [token],
+          kept: (chatId) => keptValues(chatId),
+          logWritten: (turnId) => runner.logWritten(turnId),
+        },
         ask,
       ),
     diagnosticsTask: () => lastTaskOf(store),

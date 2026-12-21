@@ -166,7 +166,7 @@ test('a key in what the user writes while the agent works is hidden in the notes
   expect(notices).toEqual([expect.stringMatching(/^This message seems to have a key in it\. /)])
   const { workspaceId } = (await client.request('chat.list', {})).find(({ id }) => id === chat.id) ?? {}
   const brief = (await client.request('context.read', { workspaceId })).find(({ name }) => name === 'brief.md')
-  expect(brief?.text).toContain('While it worked: Use the key [hidden key]')
+  expect(brief?.text).toContain('While it worked: Use the key 🔑 anthropic-key (hidden)')
   expect(brief?.text).not.toContain(key)
 })
 

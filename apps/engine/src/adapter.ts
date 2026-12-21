@@ -1,5 +1,5 @@
 import type { Account, AccountInfo, AgentEvent, Decision, Effort } from '@vecdo/protocol'
-import { fullAccessGuard, type Guard, throughProxy, withDocker } from './guard.ts'
+import { fullAccessGuard, type Guard, throughProxy, withDocker, withReadable } from './guard.ts'
 import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
 
@@ -52,6 +52,11 @@ export interface TurnInput {
   writable: string[]
   /** It may only look, like a reviewer: the guard keeps `cwd` closed. Its CLI's own folders stay open. */
   readOnly: boolean
+  /**
+   * Folders that the guard keeps from everything else, which it may read but not change: the secrets of its own task.
+   * Never for one that may only look, like a reviewer or the Decider, nor for Vecdo Bot.
+   */
+  readable?: string[]
   /**
    * It has the tools of the hub and no other, like Vecdo Bot: the CLI leaves out its own, so there is no shell, no
    * file and no web that it could reach, whatever a text asks it to do.
@@ -303,25 +308,29 @@ export interface AgentAdapter {
  * Vecdo Bot leads there (`fullAccessGuard`), but always the data guard for one that only looks. One
  * that only looks, like a reviewer, cannot make new files in the workspace, which the guard keeps closed, so on macOS
  * the tools that would make caches there, like Python and pytest, are told not to. The data guard of one that works has
- * the filter of Docker of its task (`docker`).
+ * the filter of Docker of its task (`docker`). In every guard the agent of a task reads the secrets of its own task
+ * (`readable`), and one that only looks never does, whatever its turn or the one that starts a command names for it.
  */
 export function guardFor(
   guard: Guard,
-  input: Pick<TurnInput, 'unguarded' | 'readOnly' | 'cwd' | 'led' | 'network' | 'docker'>,
+  input: Pick<TurnInput, 'unguarded' | 'readOnly' | 'readable' | 'cwd' | 'led' | 'network' | 'docker'>,
 ): Guard {
-  if (input.readOnly && process.platform === 'darwin') {
-    // With the folder that it looks at, in whose git folder it makes nothing, like the lock of a `git status`, which it
-    // could not take away again. Every other argument as it is, also those that the guard gets later.
-    return (command, writable, closed = [], logins = [], looked = [], ...later) => {
-      const all = [writable, closed, logins, [...looked, input.cwd], ...later] as const
-      return (guard as (command: string[], ...rest: unknown[]) => string[])(
-        ['/usr/bin/env', ...lookingEnv(), ...asProgram(command), ...command],
-        ...all,
+  if (input.readOnly) {
+    const mac = process.platform === 'darwin'
+    const looks = mac ? guard : withDocker(throughProxy(guard, input.network), input.docker)
+    // On macOS with the folder that it looks at, in whose git folder it makes nothing, like the lock of a `git status`,
+    // which it could not take away again. Without a folder to read, and every other argument as it is, also those that
+    // the guard gets later.
+    return (command, writable, closed = [], logins = [], looked = [], docker = null, _readable = [], ...later) =>
+      (looks as (command: string[], ...rest: unknown[]) => string[])(
+        mac ? ['/usr/bin/env', ...lookingEnv(), ...asProgram(command), ...command] : command,
+        ...[writable, closed, logins, mac ? [...looked, input.cwd] : looked, docker, [], ...(later as unknown[])],
       )
-    }
   }
-  if (input.unguarded && !input.readOnly) return fullAccessGuard(input.led === true)
-  return withDocker(throughProxy(guard, input.network), input.docker)
+  const open = input.unguarded
+    ? fullAccessGuard(input.led === true)
+    : withDocker(throughProxy(guard, input.network), input.docker)
+  return withReadable(open, input.readable)
 }
 
 /**

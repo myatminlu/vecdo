@@ -4,6 +4,7 @@ import {
   CLIP_TYPE,
   chipOf,
   fileOfEngine,
+  forChat,
   keepFile,
   keepFolder,
   keptFile,
@@ -30,7 +31,8 @@ export interface Reads {
 
 /** What keeps the text of a composer as an idea, `null` when there is nothing in it. */
 export function savedIdea(id: string, text: string, projectId: string | null): Params<'idea.save'> | null {
-  const { words, chips, files, folders } = keptWords(text)
+  // A secret is of one task alone, and an idea of none: it keeps its name.
+  const { words, chips, files, folders } = keptWords(textOf(forChat(partsOf(text), null)))
   return words ? { id, text: words, chips, attachments: uploadsOf(files), folders, projectId } : null
 }
 
@@ -67,7 +69,7 @@ export async function composerOf(idea: Idea, reads: Reads, copies: boolean): Pro
   }
   return textOf(
     partsOfIdea(idea).map((part) => {
-      if (typeof part === 'string' || part.k === 'folder') return part
+      if (typeof part === 'string' || part.k !== 'file') return part
       const id = ids.get(part.id)
       return id ? { ...part, id } : part.name
     }),
@@ -111,9 +113,9 @@ export async function textOfDropped(
   if (files.length === 0 && folders.length === 0) {
     if (!parts) return { text: textOf([words]), problem: null }
     const out: Part[] = []
-    for (const part of parts) {
+    for (const part of forChat(parts, null)) {
       const chip = typeof part === 'string' ? null : chipOf(part)
-      if (!chip) out.push(part)
+      if (!chip || chip.k === 'secret') out.push(part)
       else if (chip.k === 'folder') {
         const folder = keptFolder(chip.path) ?? (await reads.describe(chip.path).catch(() => null))
         if (folder) keepFolder(folder)

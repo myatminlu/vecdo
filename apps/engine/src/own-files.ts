@@ -4,6 +4,7 @@ import {
   constants,
   fchmodSync,
   fstatSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -215,15 +216,20 @@ function readOwnBytes(file: string, root?: string, limit = READ_LIMIT): Buffer |
  * Writes `text` into `file` in one step, so that nothing reads half of it: into a new file next to it, with a name of
  * its own and made only where nothing is (`wx`, which never writes through a link), then moved into the place of
  * `file`, which replaces a link there instead of writing through it. With `root`, only in a folder that is `root` or
- * inside it with no link on the way, also one put there while it writes; else it throws.
+ * inside it with no link on the way, also one put there while it writes; else it throws. `sync`: it is on the disk
+ * before it takes its place, for what nothing else has, so that a power cut never leaves an empty file.
  */
 export function writeOwn(
   file: string,
   text: string | Buffer,
-  { root, mode = 0o600 }: { root?: string; mode?: number } = {},
+  { root, mode = 0o600, sync = false }: { root?: string; mode?: number; sync?: boolean } = {},
 ): void {
   const bytes = typeof text === 'string' ? Buffer.from(text) : text
-  writeOwnWith(file, { root, mode }, (fd) => writeAll(fd, bytes))
+  writeOwnWith(file, { root, mode }, (fd) => {
+    writeAll(fd, bytes)
+    if (sync) fsyncSync(fd)
+    return true
+  })
 }
 
 /**

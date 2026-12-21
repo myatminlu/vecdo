@@ -15,20 +15,21 @@ import {
   type TrashItem,
   type Turn,
   trashChosen,
+  type WordsPlace,
 } from '@vecdo/protocol'
 import type { Permission, Question, TurnInput } from './adapter.ts'
 import type { Backups, Taking } from './backups.ts'
 import type { Decider } from './decider.ts'
 import { onlyReports } from './instructions.ts'
 import { type Concern, concernsOf, forReadOnlyTurns, type Goes, sinceChat } from './policy.ts'
+import { withOwnSecrets } from './secret-paths.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
+import { eachText, type Store } from './store.ts'
 import { bytesInWords, totalOf, trashLines } from './trash.ts'
 import { worktreeRemoval } from './worktree-removal.ts'
 
 /** The answers that bypass all permissions of a task, also the one of older versions. */
 const BYPASS_ANSWERS = new Set<string>([PERMISSION.everything, 'Allow everything in this task'])
-
-import type { Store } from './store.ts'
 
 /**
  * Never allowed for good, because they can lose data. The skill git-safely tells agents what is asked, and a test holds
@@ -57,6 +58,14 @@ const SEVERITY: Record<Decision['category'], number> = {
   ...{ data: 0, history: 1, spend: 2, secret: 3, deploy: 4, publish: 5, push: 6 },
   ...{ guard: 7, tool: 8, signIn: 9, question: 10 },
 }
+/** The words of an agent as they may be stored: a password or a key in them is kept first, and hidden (`Runner.hidden`). */
+type Hiding = (turn: Turn, text: string, place: WordsPlace) => string
+/** A command of an agent, which is read like a line of a shell: `TOKEN=…` names its value. */
+export const IN_SHELL: WordsPlace = { fence: { mark: '```', language: 'sh' }, command: true }
+/** The other words of a question: a sentence, or what a tool is given. */
+const IN_WORDS: WordsPlace = { fence: null }
+const IN_JSON: WordsPlace = { fence: { mark: '```', language: 'json' } }
+
 /** After this many answers that allowed the same once, "Always" is suggested. */
 const SUGGEST_AFTER = 2
 /** The answer that trusts an MCP server, so that the tools it marks as only reading stop asking. */
@@ -68,6 +77,8 @@ const RECOMMENDED = /\(recommended\)/i
 interface Options {
   /** How long a minute of the settings lasts. Shorter in tests. */
   minuteMs?: number
+  /** The folder with the secrets of a chat, which its own commands may read (`withOwnSecrets`). */
+  secretsOf?: (chatId: string) => string | null
 }
 
 /**
@@ -84,20 +95,33 @@ export class TurnEnded extends Error {
 export class Decisions {
   readonly #store: Store
   readonly #minuteMs: number
+  readonly #secretsOf: (chatId: string) => string | null
   readonly #waiting = new Map<
     string,
     { turnId: string; resolve: (answer: string) => void; reject: (e: Error) => void; timer?: NodeJS.Timeout }
   >()
   #decider: Decider | null = null
   #backups: Backups | null = null
+  #hide: Hiding = (_turn, text) => text
   /** What the command of a waiting question takes away, as the engine read it from the command, for `keepFor`. */
   readonly #taken = new Map<string, { goes: Goes; taking: Taking }>()
   /** The backups that are being made for waiting questions, so that none is made twice. */
   readonly #keeping = new Map<string, Promise<Backup | null>>()
 
-  constructor(store: Store, { minuteMs = 60_000 }: Options = {}) {
+  constructor(store: Store, { minuteMs = 60_000, secretsOf = () => null }: Options = {}) {
     this.#store = store
     this.#minuteMs = minuteMs
+    this.#secretsOf = secretsOf
+  }
+
+  /** What an agent asks with is stored without its passwords and keys, also those that the task did not have yet. */
+  useHiding(hide: Hiding): void {
+    this.#hide = hide
+  }
+
+  /** `value` as it may be stored: every password and key in its texts is kept as a secret of the task first, and hidden. */
+  #hidden<T>(turn: Turn, value: T, place: WordsPlace): T {
+    return eachText(value, (text) => this.#hide(turn, text, place))
   }
 
   /** What commands take away is kept first by these, when the engine can tell exactly what it is. */
@@ -130,7 +154,13 @@ export class Decisions {
   /** Whose command it is, as the engine knows it. `decisionId`: the question that a backup is made for. */
   #taking(turn: Turn, decisionId: string, command: string): Taking {
     const { workspaceId } = this.#store.getChat(turn.chatId)
-    return { projectId: this.#store.projectOf(turn.chatId), workspaceId, chatId: turn.chatId, decisionId, command }
+    return {
+      projectId: this.#store.projectOf(turn.chatId),
+      workspaceId,
+      chatId: turn.chatId,
+      decisionId,
+      command: this.#hidden(turn, command, IN_SHELL),
+    }
   }
 
   /** Says in the chat, where it happened, what Vecdo kept, with Undo. `asked`: the user allowed the command. */
@@ -159,6 +189,7 @@ export class Decisions {
    * the agent recommends, so that the work goes on.
    */
   ask(turn: Turn, question: Question, id: string = randomUUID()): Promise<string> {
+    question = this.#hidden(turn, question, IN_WORDS)
     const options = question.options.map((option) =>
       RECOMMENDED.test(option.label) ? { ...option, recommended: true } : option,
     )
@@ -286,7 +317,8 @@ export class Decisions {
     const [first, ...rest] = open
     if (!first) {
       if (line.own) {
-        const text = `The automation changes code on its own branch, so nobody was asked: ${detail}`
+        const said = this.#hidden(turn, detail, IN_SHELL)
+        const text = `The automation changes code on its own branch, so nobody was asked: ${said}`
         this.#store.append(turn, { type: 'notice', text })
       }
       return allowedWith(line.ran())
@@ -403,9 +435,10 @@ export class Decisions {
     const ran = () => {
       // Beside a question about other parts, a part is named by itself, not by the whole line.
       const texts = new Set(
-        given.map(({ concern, given }) =>
-          noticeOf(given, open.length > 0 ? (concern.rule ?? concern.title.replace(/\?$/, '')) : detail),
-        ),
+        given.map(({ concern, given }) => {
+          const what = open.length > 0 ? (concern.rule ?? concern.title.replace(/\?$/, '')) : detail
+          return noticeOf(given, this.#hidden(turn, what, IN_SHELL))
+        }),
       )
       for (const text of texts) if (text) this.#store.append(turn, { type: 'notice', text })
       return [...new Set(told)].filter((text) => !texts.has(text))
@@ -432,7 +465,10 @@ export class Decisions {
     const outside = computer ? true : access === 'full' || unguarded ? 'full' : false
     // The files that set up a shell count without reading them only as they were before the chat began (R5-1).
     const began = this.#store.getChat(turn.chatId).createdAt
-    const concerns = sinceChat(began, () => concernsOf(command, workspace, folder, 0, outside, shell))
+    // And the secrets of its own task are the agent's to use in a command, never those of another task.
+    const concerns = withOwnSecrets(this.#secretsOf(turn.chatId), () =>
+      sinceChat(began, () => concernsOf(command, workspace, folder, 0, outside, shell)),
+    )
     if (!concerns.some((concern) => concern.worktree)) return bySeverity(concerns)
     // The folders of tasks and projects are always asked about, also when they would lose nothing, and so is every
     // worktree in a chat of This computer, where whatever deletes is asked every time.
@@ -512,9 +548,9 @@ export class Decisions {
     const decision = {
       category: 'guard' as const,
       title: 'Run outside the data guard',
-      detail: command,
-      about: why,
-      also,
+      detail: this.#hidden(turn, command, IN_SHELL),
+      about: this.#hidden(turn, why, IN_WORDS),
+      also: this.#hidden(turn, also, IN_SHELL),
       // What Full access grants, which the app signs with that answer.
       lasting: { [FULL_ACCESS]: [accessSubject(project.id)] },
     }
@@ -583,7 +619,8 @@ export class Decisions {
     const given = this.#given(turn, decision, rule, before, alsoFull)
     if (given) {
       // A tool says what it is by its name; its arguments, like {} or a long JSON, say nothing to the user.
-      const text = noticeOf(given, decision.category === 'tool' ? decision.title : (decision.detail ?? decision.title))
+      const what = decision.category === 'tool' ? decision.title : (decision.detail ?? decision.title)
+      const text = noticeOf(given, this.#hidden(turn, what, IN_SHELL))
       if (text) this.#store.append(turn, { type: 'notice', text })
       return { allowed: true }
     }
@@ -605,6 +642,12 @@ export class Decisions {
   ): Given | null {
     // What can lose data is asked every time, as the card of the app says: not even "for this task" lets it pass.
     if (ALWAYS_ASKED.has(category)) return null
+    // As the store has the questions before and the rules of the project: without the values that the task keeps as
+    // secrets, so that a command with one is the same command again, and no rule has a value.
+    const hide = (text: string) => this.#store.hides(turn.chatId, text)
+    title = hide(title)
+    detail = detail === null ? null : hide(detail)
+    rule = rule === null ? null : hide(rule)
     // An answer for the whole task counts only as a device of the user gave it (`devices.ts`).
     const proven = (earlier: Decision) =>
       earlier.answer !== null && this.#store.isGranted(answerSubject(earlier.id, earlier.answer))
@@ -652,6 +695,11 @@ export class Decisions {
     id: string = randomUUID(),
   ): Promise<Permission> {
     const projectId = this.#store.projectOf(turn.chatId)
+    // As the store has them, without a password or a key, before anything is made of them: so a rule of the project
+    // never has one, and what the app signs for "Always" is exactly the rule that is kept.
+    const place = decision.category === 'tool' ? IN_JSON : IN_SHELL
+    decision = this.#hidden(turn, decision, place)
+    asked = this.#store.quoted(turn.chatId, this.#hidden(turn, asked, place))
     // What can lose data is asked every time: only once, never for the task or for good.
     const canAlways = asked.every((each) => !ALWAYS_ASKED.has(each.category))
     // Allowed again and again: the user probably wants it for good. Each part of the line, so that "Always" is never
@@ -698,9 +746,8 @@ export class Decisions {
       return { allowed: true }
     }
     if (answer === PERMISSION.always && canAlways) {
-      for (const each of asked) {
-        const rule = { category: each.category, title: each.title, detail: each.rule }
-        this.#store.addAllowed({ id: randomUUID(), projectId, ...rule, decisionId: id })
+      for (const { category, title, rule } of asked) {
+        this.#store.addAllowed({ id: randomUUID(), projectId, category, title, detail: rule, decisionId: id })
       }
       return { allowed: true }
     }

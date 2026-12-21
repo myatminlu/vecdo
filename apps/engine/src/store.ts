@@ -241,6 +241,21 @@ export class Store {
   readonly #changeListeners = new Set<(change: Change) => void>()
   /** When old checks of limits were last removed. */
   #prunedChecks = 0
+  /**
+   * Hides the values that a chat has as secrets in words that an agent wrote or a command gave out, before they are
+   * stored: the engine sets it when it starts (task-secrets.ts). Here, in the one place that stores the events and the
+   * questions of a chat, so that no way into the database is left out. What the user wrote themselves stays as it is.
+   * Without it nothing is hidden, like in a test of the store alone.
+   */
+  hides: (chatId: string, text: string) => string = (_chatId, text) => text
+
+  /**
+   * What the database has of a chat as everyone but its user and its own agent reads it, like another task, Vecdo Bot, a
+   * reviewer or the notes of the project: also without a value that the user typed themselves before it was kept.
+   */
+  quoted<T>(chatId: string, value: T): T {
+    return eachText(value, (text) => this.hides(chatId, text))
+  }
   /** Whether an accepted device of the user granted this (`devices.ts`). `null`: nobody checks, like in a test of the store alone. */
   #grants: ((subject: Subject) => boolean) | null = null
 
@@ -394,7 +409,8 @@ export class Store {
 
   /** Writes down what Vecdo Bot does, before it does it, so that its brakes count it whatever happens then. */
   logBot(action: BotAction): void {
-    this.#db.insert(botLog).values(action).onConflictDoNothing().run()
+    const said = action.chatId ? this.quoted(action.chatId, action) : action
+    this.#db.insert(botLog).values(said).onConflictDoNothing().run()
   }
 
   /** What Vecdo Bot did, the newest first. */
@@ -479,7 +495,10 @@ export class Store {
   }
 
   /** What Vecdo Bot would answer to a question that waits. Whether it still waits. */
-  suggestAnswer(id: string, suggestion: NonNullable<Decision['suggestion']>): boolean {
+  suggestAnswer(id: string, said: NonNullable<Decision['suggestion']>): boolean {
+    const chatId = this.findDecision(id)?.chatId
+    if (chatId === undefined) return false
+    const suggestion = this.quoted(chatId, said)
     const waits = and(eq(decisions.id, id), eq(decisions.status, 'waiting'))
     const { changes } = this.#db.update(decisions).set({ suggestion }).where(waits).run()
     if (changes > 0) this.#publishDecision(id)
@@ -1778,8 +1797,12 @@ export class Store {
     return row && this.findTurn(row.turnId)
   }
 
-  /** Adds an event to the log. An event that ends the turn also sets its status. */
-  append(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, event: TurnEvent): void {
+  /**
+   * Adds an event to the log. An event that ends the turn also sets its status. Its words go through `hides` first,
+   * but for those of the user.
+   */
+  append(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, said: TurnEvent): void {
+    const event = withoutValues(said, (text) => this.hides(turn.chatId, text))
     const dropped: string[] = []
     let charged: string | null = null
     let afterEnd = false
@@ -1917,6 +1940,9 @@ export class Store {
   ): void {
     // At a limit, another account may have gone on with the turn.
     const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
+    // What an agent asks, and the command or the arguments of a tool that it wants to use, never have a value that the
+    // task keeps as a secret, in none of its words: `mysql -p<value>` is asked as `mysql -p🔑 name (hidden)`.
+    decision = this.quoted(turn.chatId, decision)
     const { about = null, trash = null, also = [], consequence = null } = decision
     const row = {
       ...{ ...decision, about, trash, also, consequence, backup: decision.backup ?? null },
@@ -2018,14 +2044,16 @@ export class Store {
   }
 
   addDeciderRun(run: Omit<DeciderRun, 'createdAt' | 'rating' | 'wanted' | 'why' | 'ratedAt'>): DeciderRun {
-    const row = { ...run, rating: null, wanted: null, why: null, ratedAt: null, createdAt: Date.now() }
+    const said = this.quoted(run.chatId, run)
+    const row = { ...said, rating: null, wanted: null, why: null, ratedAt: null, createdAt: Date.now() }
     this.#db.insert(deciderRuns).values(row).run()
     this.#changed({ kind: 'decider', run: row })
     return row
   }
 
   changeDeciderRun(id: string, changes: Partial<Omit<DeciderRun, 'id' | 'createdAt'>>): DeciderRun {
-    this.#db.update(deciderRuns).set(changes).where(eq(deciderRuns.id, id)).run()
+    const { chatId } = this.getDeciderRun(id)
+    this.#db.update(deciderRuns).set(this.quoted(chatId, changes)).where(eq(deciderRuns.id, id)).run()
     const run = this.getDeciderRun(id)
     this.#changed({ kind: 'decider', run })
     return run
@@ -2098,7 +2126,9 @@ export class Store {
   }
 
   addLesson(lesson: Omit<DeciderLesson, 'createdAt'>): DeciderLesson {
-    const row = { ...lesson, createdAt: Date.now() }
+    // The Decider reads it for every task of the project.
+    const text = lesson.runId ? this.quoted(this.getDeciderRun(lesson.runId).chatId, lesson.text) : lesson.text
+    const row = { ...lesson, text, createdAt: Date.now() }
     this.#db.insert(deciderLessons).values(row).run()
     return row
   }
@@ -2403,6 +2433,7 @@ export class Store {
     ]
       .sort((a, b) => b.at - a.at)
       .slice(0, limit)
+      .map((found) => this.quoted(found.chatId, found))
   }
 
   // ---- Automations ----
@@ -2652,7 +2683,10 @@ export class Store {
   }
 
   /** Writes a backup down, or how it is now. Clients hear of it once it is proven. */
-  saveKept(row: KeptRow): Backup {
+  saveKept(kept: KeptRow): Backup {
+    // What exactly it holds stays as it is, which only the engine reads, to put it back.
+    const { chatId, command, what, detail } = kept
+    const row = chatId === null ? kept : { ...kept, ...this.quoted(chatId, { command, what, detail }) }
     this.#db.insert(keptBackups).values(row).onConflictDoUpdate({ target: keptBackups.id, set: row }).run()
     const backup = backupOf(row)
     if (row.status !== 'making') this.#changed({ kind: 'backup', backup })
@@ -2805,7 +2839,8 @@ export class Store {
     return this.#db.select().from(followUps).where(its).get()
   }
 
-  addFollowUp(followUp: FollowUp): FollowUp {
+  addFollowUp(planned: FollowUp): FollowUp {
+    const followUp = this.quoted(planned.chatId, planned)
     this.#db.insert(followUps).values(followUp).onConflictDoNothing().run()
     return this.#followUpChanged(followUp.id)
   }
@@ -2966,6 +3001,75 @@ const sortedSchedule = ({ days, times }: Automation['schedule']) => ({
   days: days.toSorted((a, b) => a - b),
   times: times.toSorted(),
 })
+
+/** Parts that are no words but one of a few, a name or an id, which clients take only as they are. */
+const NO_WORDS = new Set([
+  ...['type', 'kind', 'artifactKind', 'mediaType', 'category', 'status', 'state', 'mode', 'topic', 'method', 'by'],
+  ...['id', 'name', 'chatId', 'turnId', 'accountId', 'decisionId', 'runId', 'workspaceId', 'projectId', 'model'],
+])
+
+/** `value` with `change` over every text in it, also of what it holds, but for `NO_WORDS`. */
+export function eachText<T>(value: T, change: (text: string) => string): T {
+  if (typeof value === 'string') return change(value) as T
+  if (Array.isArray(value)) return value.map((each) => eachText(each, change)) as T
+  if (value === null || typeof value !== 'object') return value
+  const parts = Object.entries(value).map(([key, each]) => [key, NO_WORDS.has(key) ? each : eachText(each, change)])
+  return Object.fromEntries(parts) as T
+}
+
+/**
+ * An event with `hide` over the words in it that an agent wrote or a command gave out. Not what the user wrote, like
+ * their message or their answer, nor names and ids, which are no words. Every kind of event is here, so that a new one
+ * cannot be forgotten: one that is missing does not compile.
+ */
+function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEvent {
+  switch (event.type) {
+    case 'text.delta':
+    case 'thinking':
+    case 'notice':
+    case 'preference':
+    case 'tool.started':
+    case 'artifact':
+    case 'decision.asked':
+    case 'file.shown':
+    case 'delivered':
+    case 'jobs':
+    case 'followup':
+    case 'backup':
+    case 'review.finished':
+    case 'secret.saved':
+    case 'merge':
+    case 'check.started':
+    case 'check.finished':
+      return eachText(event, hide)
+    // Their `reason` is one of a few.
+    case 'retry':
+    case 'turn.failed':
+      return { ...event, message: hide(event.message) }
+    // What the user wrote. What an agent, Vecdo Bot or the Decider wrote in their place was hidden before (`Runner.start`).
+    case 'turn.started':
+    case 'message.added':
+    case 'decision.answered':
+    // No words of anyone.
+    case 'session.started':
+    case 'tool.finished':
+    case 'skill.used':
+    case 'cost':
+    case 'usage':
+    case 'context.updated':
+    case 'message.read':
+    case 'turn.finished':
+    case 'turn.stopped':
+    case 'turn.paused':
+    case 'account.switched':
+    case 'turn.waits':
+    case 'turn.undone':
+    case 'review.started':
+      return event
+    default:
+      return event satisfies never
+  }
+}
 
 /**
  * What a check said, with the limits of the check before when it could not read them, like without the internet: what was

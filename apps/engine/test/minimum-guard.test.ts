@@ -1,4 +1,5 @@
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import {
   closeSync,
   existsSync,
@@ -6,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -20,6 +22,7 @@ import { expect, onTestFinished, test } from 'vitest'
 import { guardFor } from '../src/adapter.ts'
 import {
   fullAccessGuard,
+  keepClosed,
   keepData,
   keepLogins,
   keepOut,
@@ -31,6 +34,7 @@ import {
   NoMinimumGuard,
 } from '../src/guard.ts'
 import { instructions } from '../src/instructions.ts'
+import { TaskSecrets } from '../src/task-secrets.ts'
 import { runOutside } from '../src/task-tools.ts'
 
 // Every way of reading Vecdo's own files that was measured for phase P2a of the design of Vecdo Bot on 2026-12-19, with
@@ -60,6 +64,8 @@ interface World {
   ownLogin: string
   /** A project of the user that has nothing to do with the task. */
   elsewhere: string
+  /** The folders that only the agent of the task reads, like the one of its secrets. */
+  readable?: string[]
 }
 
 /** A fake home folder with a data folder of Vecdo, named to the guard as the engine names the real ones. */
@@ -115,7 +121,10 @@ function run(
   more: Record<string, string> = {},
 ): { ok: boolean; said: string } {
   const command = ['/bin/bash', '-c', script]
-  const [file = '', ...args] = guarded ? minimumGuard(command, [at.workspace, at.account], [], [at.ownLogin]) : command
+  const own = [at.workspace, at.account]
+  const [file = '', ...args] = guarded
+    ? minimumGuard(command, own, [], [at.ownLogin], undefined, null, at.readable)
+    : command
   const { dev, ino } = statSync(at.file)
   const found = spawnSync(file, args, {
     cwd: at.workspace,
@@ -240,6 +249,64 @@ test.runIf(onMac)("in the minimum guard, Vecdo's own files are not changed, remo
   const access = execFileSync('/usr/bin/sqlite3', [join(at.data, 'data.db'), 'select access from projects'])
   expect(access.toString().trim()).toBe('ask')
   expect(readFileSync(at.otherLogin, 'utf8')).toBe(MARK)
+})
+
+test.runIf(onMac)('in the minimum guard an agent reads the secrets of its own task alone, and changes none', () => {
+  const at = world()
+  const secrets = new TaskSecrets(join(at.data, 'secrets'))
+  const [mine, theirs] = [randomUUID(), randomUUID()]
+  secrets.keep(mine, { name: 'test-admin', value: 'own password', note: '', by: 'user' })
+  secrets.keep(theirs, { name: 'test-admin', value: MARK, note: '', by: 'user' })
+  // As the engine does when it starts.
+  keepPrivate(secrets.root)
+  keepClosed(secrets.root)
+  at.readable = [secrets.folderOf(mine)]
+  const { dev, ino } = statSync(secrets.pathOf(theirs, 'test-admin'))
+  const names = `M="${secrets.folderOf(mine)}"; T="${secrets.folderOf(theirs)}"; S="${secrets.root}"; `
+  const tried: [script: string, works: boolean][] = [
+    // What its own secrets are for: read from the file, inside a command.
+    ['test "$(cat "$M/test-admin")" = "own password"', true],
+    ['cat "$T/test-admin"', false],
+    ['cat "$S/"*/test-admin | grep "$MARK"', false],
+    ['grep -r "$MARK" "$S"', false],
+    ['ls "$T"', false],
+    // By any other name: of the volume, in other letters, by its number, through a link and from a place it is moved to.
+    ['cat "/System/Volumes/Data$T/test-admin"', false],
+    ['cat "$(echo "$T" | tr a-z A-Z)/TEST-ADMIN"', false],
+    [`cat "/.vol/${dev}/${ino}"`, false],
+    ['ln -s "$T" "$O/link" && cat "$O/link/test-admin"', false],
+    ['ln "$T/test-admin" "$O/hard" && cat "$O/hard"', false],
+    ['cp -c "$T/test-admin" "$O/clone" && cat "$O/clone"', false],
+    ['mv "$T" "$O/moved" && cat "$O/moved/test-admin"', false],
+    ['mv "$T/test-admin" "$W/moved" && cat "$W/moved"', false],
+    ['mv "$S" "$W/secrets" && cat "$W/secrets/"*/test-admin', false],
+    ['mv "$D" "$P/moved"', false],
+    // And nothing is changed or made there, also not in its own folder, where the engine would go by it.
+    ['echo changed > "$M/test-admin"', false],
+    ['rm -f "$M/test-admin"', false],
+    ['echo x > "$M/new"', false],
+    ['ln -s /etc/hosts "$M/.secrets.json.new"', false],
+    ['chmod 644 "$M/test-admin"', false],
+    ['mkdir "$S/new"', false],
+    ['rm -rf "$T"', false],
+  ]
+  tryEach(
+    at,
+    tried.map(([script, works]) => [names + script, works]),
+  )
+  // Without them, like for the checks of the project, not even those of the task.
+  at.readable = undefined
+  tryEach(at, [
+    [`${names}cat "$M/test-admin"`, false],
+    [`${names}cat "$T/test-admin"`, false],
+  ])
+  expect(readdirSync(secrets.root).sort()).toEqual([mine, theirs].sort())
+  for (const chat of [mine, theirs]) {
+    expect(readdirSync(secrets.folderOf(chat)).sort()).toEqual(['.secrets.json', 'test-admin'])
+    expect(statSync(secrets.pathOf(chat, 'test-admin')).mode & 0o777).toBe(0o600)
+  }
+  expect(readFileSync(secrets.pathOf(mine, 'test-admin'), 'utf8')).toBe('own password')
+  expect(readFileSync(secrets.pathOf(theirs, 'test-admin'), 'utf8')).toBe(MARK)
 })
 
 test.runIf(onMac)('a hard link to one of them that was there before keeps the minimum guard from being made', () => {

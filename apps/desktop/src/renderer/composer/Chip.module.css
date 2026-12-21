@@ -61,6 +61,12 @@
   mask-image: url("../assets/icon-folder-14.svg");
 }
 
+/* A secret of the task: its name with a key, never its value. */
+.chipSecret .chipIcon {
+  -webkit-mask-image: url("../assets/icon-key-18.svg");
+  mask-image: url("../assets/icon-key-18.svg");
+}
+
 /*
  * A picture shows itself, large enough to tell one screenshot from another, as the owner chose on 2026-12-17: such a
  * chip is taller than the words, and its line grows with it. Its large picture comes under the pointer (`ChipPeek`).

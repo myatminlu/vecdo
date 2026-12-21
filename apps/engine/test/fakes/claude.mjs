@@ -427,7 +427,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     // Like the real one with an "ask" rule: a tool of a server of its own asks before it runs.
     const [, tool, ...input] = request.split(' ')
     const ask = settings.permissions?.ask ?? []
-    if (!ask.some((rule) => tool === rule || tool.startsWith(`${rule}__`))) {
+    if (tool === 'Read') {
+      // A tool of Claude Code itself that reads a file, which asks wherever a file is outside its folder.
+      askUs(tool, { file_path: input.join(' ') }).then(({ behavior, message: reason }) => {
+        text(behavior === 'allow' ? 'it read it' : reason)
+        end('ok')
+      })
+    } else if (!ask.some((rule) => tool === rule || tool.startsWith(`${rule}__`))) {
       text('it used it')
       end('ok')
     } else {

@@ -1197,7 +1197,7 @@ const FILE_TOOLS = ['Read', 'Grep', 'Glob', 'NotebookRead']
 /** Claude wants to use a tool that needs an answer first. */
 async function answerRequest(
   { request_id, request }: ControlRequest,
-  { ask, permit, direct, useTool, cwd }: TurnInput,
+  { ask, permit, direct, useTool, cwd, readable = [] }: TurnInput,
 ) {
   if (request.subtype !== 'can_use_tool') {
     return { subtype: 'error', request_id, error: `Not supported by this client: ${request.subtype}` }
@@ -1206,10 +1206,15 @@ async function answerRequest(
   let response: object = { behavior: 'allow', updatedInput: input }
   if (FILE_TOOLS.includes(tool_name)) {
     if (secretInToolInput(tool_name, input, cwd)) {
+      const own = readable.some((folder) => {
+        const named = Object.values(input).filter((value): value is string => typeof value === 'string')
+        return named.some((value) => value.startsWith(folder))
+      })
       response = {
         behavior: 'deny',
-        message:
-          'Vecdo keeps files with passwords, keys and tokens from agents. Let the tool that holds a key use it, like git, gh or aws, and ask the user when the work needs one.',
+        message: own
+          ? 'A secret of this task stays out of the conversation. Use it only inside a command, straight from its file, and never print its value.'
+          : 'Vecdo keeps files with passwords, keys and tokens from agents. Let the tool that holds a key use it, like git, gh or aws, and ask the user when the work needs one.',
       }
     }
   } else if (tool_name === QUESTION_TOOL) {

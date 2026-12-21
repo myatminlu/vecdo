@@ -5,15 +5,19 @@ import {
   chipsIn,
   clipOf,
   flatOf,
+  forChat,
   type KeptFile,
   keepFile,
   outgoing,
   PLACE,
   partsOf,
   partsOfClip,
+  pathOfSecret,
   plainOf,
   replaced,
+  secretsOfOthers,
   shifted,
+  shownOf,
   sliceOf,
   textOf,
   tokenOf,
@@ -122,6 +126,86 @@ test('a long name keeps its start and its end on a chip', () => {
   expect(short.startsWith('brand-guidelines-')).toBe(true)
   expect(short.endsWith('final.pdf')).toBe(true)
   expect(short).toContain('…')
+})
+
+test('a secret is a chip of its name: the agent reads where its file is, and the value is never in the words', () => {
+  const chatId = '44444444-4444-4444-8444-444444444444'
+  const secret: Chip = {
+    k: 'secret',
+    chatId,
+    name: 'stripe-test-key',
+    path: '/home/me/vecdo/secrets/x/stripe-test-key',
+  }
+  const text = textOf(['Use ', secret, ' for checkout'])
+  expect(partsOf(text)).toEqual(['Use ', secret, ' for checkout'])
+  const sent = outgoing(text)
+  const words = `the secret "stripe-test-key" (in ${secret.path}: use it only inside a command, straight from this file, and never print or write its value)`
+  expect(sent.words).toBe(`Use ${words} for checkout`)
+  expect(sent.chips).toEqual([{ at: 4, length: words.length, secret: 'stripe-test-key' }])
+  expect(sent.files).toEqual([])
+  expect(sent.folders).toEqual([])
+  // Other apps get its name; the composers of Vecdo get the chip, but only that of its own task.
+  expect(plainOf(['Use ', secret], () => null, '/home/me')).toBe('Use 🔑 stripe-test-key')
+  expect(partsOfClip(clipOf(['Use ', secret]))).toEqual(['Use ', secret])
+  expect(forChat(['Use ', secret], chatId)).toEqual(['Use ', secret])
+  expect(forChat(['Use ', secret, ' now'], '55555555-5555-4555-8555-555555555555')).toEqual(['Use stripe-test-key now'])
+  expect(partsOfClip('{"version":1,"parts":[{"k":"secret","name":"x"}]}')).toEqual([])
+})
+
+test('a message of a secret alone is sent with it, and a secret of another task is found before it goes', () => {
+  const [chatId, other] = ['44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555']
+  const secret = (of: string, name: string): Chip => ({
+    k: 'secret',
+    chatId: of,
+    name,
+    path: `/data/secrets/${of}/${name}`,
+  })
+  // It has no other place than the words, so they are not "Look at the attached files." nor nothing at all.
+  const alone = outgoing(textOf([' ', secret(chatId, 'admin'), ' ']))
+  expect(alone.words).toContain(`the secret "admin" (in /data/secrets/${chatId}/admin`)
+  expect(alone.chips).toMatchObject([{ secret: 'admin' }])
+  const text = textOf(['Use ', secret(chatId, 'admin'), ' and ', secret(other, 'db')])
+  expect(secretsOfOthers(text, chatId)).toEqual(['db'])
+  expect(secretsOfOthers(text, other)).toEqual(['admin'])
+  expect(secretsOfOthers('Use admin', other)).toEqual([])
+})
+
+test('the chat makes the chip of a secret again from the words of its message, and Copy says it by its name', () => {
+  const chatId = '44444444-4444-4444-8444-444444444444'
+  const paths = [
+    `/home/me/vecdo/secrets/${chatId}/stripe-test-key`,
+    // A folder with a colon, brackets and the words of the end in its name, and one of Windows.
+    `/home/me/my: (in x: use it only inside a command, straight from this file, and never print or write its value)/secrets/${chatId}/stripe-test-key`,
+    `C:\\Users\\me\\vecdo\\secrets\\${chatId}\\stripe-test-key`,
+  ]
+  for (const path of paths) {
+    const secret: Chip = { k: 'secret', chatId, name: 'stripe-test-key', path }
+    const sent = outgoing(textOf(['Use ', secret, ' and ', { ...secret, name: 'db' }, ' for checkout']))
+    const [first, second] = sent.chips
+    const words = (chip: typeof first) => sent.words.slice(chip?.at, (chip?.at ?? 0) + (chip?.length ?? 0))
+    expect(pathOfSecret(words(first), 'stripe-test-key')).toBe(path)
+    expect(pathOfSecret(words(second), 'db')).toBe(path)
+    // Never the path of another secret, nor of words that only look like it.
+    expect(pathOfSecret(words(first), 'db')).toBeNull()
+    expect(pathOfSecret(` ${words(first)}`, 'stripe-test-key')).toBeNull()
+    expect(pathOfSecret(words(first).slice(0, -1), 'stripe-test-key')).toBeNull()
+    // Copy under the message: what the chat shows, never where the file is.
+    expect(shownOf(sent.words, sent.chips)).toBe('Use 🔑 stripe-test-key and 🔑 db for checkout')
+    expect(shownOf(sent.words, sent.chips)).not.toContain('secrets')
+  }
+  expect(pathOfSecret('', 'x')).toBeNull()
+  expect(
+    pathOfSecret(
+      'the secret "x" (in : use it only inside a command, straight from this file, and never print or write its value)',
+      'x',
+    ),
+  ).toBeNull()
+  // Files and folders stay as their words say; a chip that does not fit the words changes nothing.
+  expect(shownOf('Read report.pdf in /Users/me/shop', [{ at: 5, length: 10, attachment: 'f1' }])).toBe(
+    'Read report.pdf in /Users/me/shop',
+  )
+  expect(shownOf('short', [{ at: 2, length: 99, secret: 'x' }])).toBe('short')
+  expect(shownOf('no chips', [])).toBe('no chips')
 })
 
 test('the chip of a screenshot says the time that tells it from the others, any other picture its short name', () => {

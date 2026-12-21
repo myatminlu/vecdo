@@ -182,6 +182,12 @@ export function settingInWords(key: string, value: unknown): string[] {
   return [`change the setting ${key}`]
 }
 
+/** The task of a chat, as the user sees it in the sidebar. */
+function taskOf(store: Store, chatId: unknown): string {
+  const chat = store.findChat(String(chatId))
+  return (chat && store.findWorkspace(chat.workspaceId)?.name) || 'a task'
+}
+
 /** What a request would do, in words after "From the terminal:", and the exact request without secrets. */
 export function describe(store: Store, method: string, params: unknown): { title: string; detail: string | null } {
   const given = (params ?? {}) as Record<string, unknown>
@@ -220,6 +226,16 @@ export function describe(store: Store, method: string, params: unknown): { title
           ? 'Its agents and checks would run without the data guard and without the usual questions, as in your own terminal.'
           : null,
     }
+  }
+  if (method === 'secret.reveal' || method === 'secret.remove') {
+    const secret = `the secret ${String(given.name ?? '')} of ${taskOf(store, given.chatId)}`
+    return method === 'secret.reveal'
+      ? {
+          title: `show ${secret}`,
+          detail:
+            'The terminal gets its value, and with it every program that asked in your place. Say yes only when you just asked for it with vecdo secret.',
+        }
+      : { title: `remove ${secret}`, detail: 'Its file goes for good, and its agent can no longer read it.' }
   }
   const titles: Record<string, string> = {
     'checks.set': `set the checks of ${named('project', given.projectId)}`,
