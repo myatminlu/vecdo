@@ -9,17 +9,22 @@ const LONGEST = 4_000
  */
 export class Thoughts {
   readonly #say: (text: string) => void
+  readonly #hide: (text: string) => string
   #text = ''
 
-  constructor(say: (text: string) => void) {
+  /** `hide`: hides what the task keeps as secrets under its name, before anything else that looks like one. */
+  constructor(say: (text: string) => void, hide: (text: string) => string = (text) => text) {
     this.#say = say
+    this.#hide = hide
   }
 
   add(piece: string): void {
     this.#text += piece
     const end = this.#text.lastIndexOf('\n\n')
     if (end === -1 && this.#text.length < LONGEST) return
-    const done = end === -1 ? this.#text.length : end
+    // One that goes on and on is cut between two words, so that a secret stays whole there too.
+    const between = this.#text.search(/\s\S*$/)
+    const done = end !== -1 ? end : between > 0 ? between : this.#text.length
     const whole = this.#text.slice(0, done)
     this.#text = this.#text.slice(done).trimStart()
     this.#give(whole)
@@ -33,7 +38,7 @@ export class Thoughts {
   }
 
   #give(text: string): void {
-    const said = withoutSecrets(text).trim().slice(0, LONGEST)
+    const said = withoutSecrets(this.#hide(text)).trim().slice(0, LONGEST)
     if (said) this.#say(said)
   }
 }

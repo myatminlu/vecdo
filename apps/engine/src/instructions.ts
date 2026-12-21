@@ -97,6 +97,45 @@ export const openAlone = (program: string) =>
 export const taskBrowserInstead = (server: string) =>
   `The tools of ${server} are not there while the app of Vecdo is open: then the browser of this task is the browser for checks, which the user sees in the panel. Nothing of this has run. Do it with the browser tools of ${HUB}, like browser_open, browser_look, browser_click and browser_screenshot. What they cannot do, like a performance trace or a Lighthouse audit, do with a command, like npx lighthouse with a headless Chrome, or say in your answer that it is left.`
 
+/**
+ * The path of a secret as an agent writes it inside `$(cat …)`: with / also on Windows, where bash takes a \ away and
+ * PowerShell reads both, and in quotes when the folder has a space or another sign that a shell reads.
+ */
+export function inShell(path: string, windows = process.platform === 'win32'): string {
+  const plain = windows ? path.replaceAll('\\', '/') : path
+  return /^[\w@%+=:,./-]+$/.test(plain.replace(/\/<name>$/, '')) ? plain : `'${plain.replaceAll("'", "'\\''")}'`
+}
+
+/** As many secrets of a task are named in what its agent is told, the newest: the folder has them all. */
+export const MOST_NAMED_SECRETS = 30
+
+/**
+ * What the agent of a task is told about passwords and keys, as the owner decided on 2026-12-10: to keep new ones with
+ * save_secret, and where the secrets of its task are. It uses one only inside a command, from its file, so that the
+ * value reaches neither its own conversation, which other agents of the account can read, nor the chat.
+ */
+export const aboutSecrets = (folder: string, secrets: { name: string; note: string }[]) => {
+  const newest = secrets.slice(-MOST_NAMED_SECRETS)
+  const named = newest.map(({ name, note }) => (note ? `${name} (${note})` : name)).join(', ')
+  const more = secrets.length - newest.length
+  const there = named
+    ? ` ${more > 0 ? `The newest of ${secrets.length} are` : 'There are'}: ${named}.${more > 0 ? ' The folder has a file for each of the others too.' : ''}`
+    : ''
+  return `\n\nPasswords, keys and tokens: when you make or get one that the user needs, like the login of a test server or a password that you generated, keep it with save_secret of ${HUB} and name it, instead of writing the value in your answer, a commit or a file of the project. Vecdo hides what looks like one in your answers anyway. The secrets of this task are files in ${folder}, one for each, with the name of the secret. Use one only inside a command, straight from its file, like "$(cat ${inShell(`${folder}/<name>`)})" or an option that takes a file with the password, when the user names it as 🔑 and its name or the work needs it. Never open the file with a tool that reads files, never print its value, and never write the value itself: not in a command, an answer, a question, a commit or a file.${there}`
+}
+
+/** What `save_secret` says to the agent: where the value is, and that it never writes it. `asked`: the name it gave. */
+export const savedSecret = (name: string, path: string, added: boolean, asked = name) =>
+  `${added ? 'Kept' : 'This value is kept already'} as the secret 🔑 ${name} of this task.${
+    name !== asked && added
+      ? ` The user has given a secret named ${asked} themselves, which is theirs and stays as it is, so yours has this name.`
+      : ''
+  } The user sees its name in the chat and can show or copy it. Use it only inside a command, straight from its file, like "$(cat ${inShell(path)})", and never write the value in a command, an answer, a commit or a file of the project: name it.`
+
+/** For the user, when an agent wrote more passwords and keys in one go than are kept as secrets of the task. */
+export const manySecrets = (kept: number) =>
+  `The agent wrote more than ${kept} passwords, keys or tokens in one go, like in a log. The first ${kept} are kept as secrets of the task. The others are only hidden in the chat, not kept.`
+
 /** The descriptions of the hub's tools for the tasks of Vecdo. Those that change something ask the user first. */
 export const TASK_TOOLS = {
   list_projects: 'Lists the projects of Vecdo on this computer, with their folders and how many tasks they have.',
@@ -112,11 +151,13 @@ export const TASK_TOOLS = {
   show_artifact:
     'Shows the user a page in the chat, which opens beside it, when something is easier to see than to read: a plan, a comparison, a diagram, a report, a design or a mock-up of a screen. Give a whole HTML page with its CSS and JavaScript inside it, which is shown in a frame that reaches nothing outside of it, or Markdown. It is kept in the notes of the project, where every agent of the project can read it later; the same name again replaces it. It is also how context goes to another agent: show it, then name it in new_task, new_tasks or message_task.',
   run_outside_guard:
-    'Runs a shell command outside the data guard of Vecdo, as the user, in the folder of this task, and gives its output and exit code. Only for what the guard blocks, like changing a file outside the task, a sandbox inside the sandbox, ps, a simulator, brew, the keychain, or Docker and other container engines: never to get around a refusal of the user. Say why it is needed, in the language and the way that the user wants to be talked to. The user decides: once, or Full access for the whole project. It runs at most 10 minutes; for a server that stays running, start it in the background and say so.',
+    'Runs a shell command outside the data guard of Vecdo, as the user, in the folder of this task, and gives its output and exit code. Only for what the guard blocks, like changing a file outside the task, a sandbox inside the sandbox, ps, a simulator, brew, the keychain, or what the guard refuses in Docker and other container engines: never to get around a refusal of the user. Say why it is needed, in the language and the way that the user wants to be talked to. The user decides: once, or Full access for the whole project. It runs at most 10 minutes; for a server that stays running, start it in the background and say so.',
   forward:
     'Gives a port on 127.0.0.1 that leads to a host and port elsewhere, for a program in the data guard that takes no proxy, like the client of a database on another computer: connect the program to that port, and Vecdo connects it on. Never to this computer itself, whose servers the guard reaches directly. It asks nothing.',
   move_to_trash:
     'Moves files and folders of this computer to the Trash, from where the user can put them back: give their whole paths and why they can go. Vecdo measures each and asks the user with the list and the sizes, every time. Use it instead of rm or trash for what is outside your own folder, after the user chose what goes. It refuses the system, the folders of the user as a whole, like Documents, logins and keys, and the data and projects of Vecdo.',
+  save_secret:
+    'Keeps a password, a key or a token for this task, like the login of a test server that you made, a password that you generated or a key of a local service: the user sees it in the chat as 🔑 with its name, without the value, and can show or copy it. Use it instead of writing such a value in your answer, a commit or a file of the project, and name it instead. Give a short name, like test-admin, the value, and a note on what it is for, without the value. The same name again replaces the value that you kept, never a secret that the user gave. It gives back the file of the secret, which you use only inside a command, like "$(cat <file>)". Never for the sign-ins of Claude, ChatGPT or Google.',
   show_file:
     'Shows the user a file that you made in the chat, where they can look at it, play it or open it: a screenshot of the app you tested, a short video of it, a PDF, audio or a document. Give its path, absolute or in the folder of this task, and what it is. Vecdo keeps a copy with the chat, at most 50 MB.',
   ask_user:
@@ -288,13 +329,22 @@ const SHOW_HERE = `# Show it in Vecdo
 Show the user what you made in Vecdo, not in another app: a file, like a PDF, a picture, a video or a document, with show_file of ${HUB}, which opens it in the chat and its viewer; a page of HTML that you wrote, like a report, with show_artifact; and a page of a server, like the app on localhost, in the browser of this task. Do not run open, xdg-open, start, explorer, Invoke-Item or Start-Process to show the user something, unless they ask for another app by name: it opens outside Vecdo, like a PDF in their own browser. While the app of Vecdo is open, Vecdo does not run such a command and shows what it names itself, the file in the chat or the page in the browser of this task; one that names the other app, like open -a Preview on macOS, stays as it is. This counts also when earlier answers in this chat did it another way.`
 
 /**
- * Why Docker fails in the data guard, and what to do: a container could change every file of the computer, so the guard
- * closes the container engines, and the user decides each time.
+ * Why Docker fails in the data guard where no filter of Vecdo opens it, and what to do: a container could change every
+ * file of the computer, so the guard closes the container engines, and the user decides each time.
  */
-const CONTAINERS =
+const NO_CONTAINERS =
   process.platform === 'win32'
     ? ''
     : ' Docker, Podman and the other container engines are closed in it too, because a container can change or delete every file of this computer: docker fails there with "permission denied while trying to connect to the docker API" or "Cannot connect to the Docker daemon", also when Docker runs. When the work needs a container, like tests that start a database in one, run that command with run_outside_guard and say why, instead of skipping it.'
+
+/**
+ * Docker in the data guard of macOS, as the owner decided on 2026-12-10: through the filter of Vecdo for the task
+ * (`docker-filter.ts`), and the way out that the user decides.
+ */
+const CONTAINERS =
+  process.platform === 'darwin'
+    ? " Docker works in it, also docker compose and docker buildx, through a filter of Vecdo for this task, which DOCKER_HOST names: leave that and the context as they are. A container sees only the folders of this task, and its git only to read. The filter refuses what would reach further and says why in one line: a folder elsewhere on this computer, a privileged container, the network, the processes or the devices of this computer, pushing an image, and whatever Vecdo does not know of Docker. Containers, volumes and networks that this task did not make belong to the user or to another task: look at them, read their logs, start them and use docker exec in one that sees no folder of this computer, like a database, but you cannot stop, change or remove them, nor change the data of such a volume from a container of your own, nor remove an image that no task of this project built. A compose project gets the name of your folder by itself, so it is in nobody's way. When the work needs what the filter refuses, run that one command with run_outside_guard and say why, instead of skipping it, and what you make that way you also remove that way. Podman and the other container engines stay closed."
+    : NO_CONTAINERS
 
 /**
  * Why a CLI that keeps its login in a file says in the data guard that it has none: the guard of macOS closes files with
@@ -384,7 +434,7 @@ Vecdo runs you in a data guard: you cannot change or delete files outside this t
 
 /** The data guard in a chat of This computer, where everything outside the agent's folder is the user's. */
 const COMPUTER_GUARD = `# The data guard
-Vecdo runs you in a data guard: you can read the files of this computer and make new ones, but you cannot change or delete existing files outside your own folder, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS}${UNMADE}${SOCKETS}${WINDOWS_IN_GUARD}${NETWORK} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it: run the command with run_outside_guard of ${HUB}, with why it is needed, and when it deletes something, what and how big. The user decides, and may give This computer Full access.`
+Vecdo runs you in a data guard: you can read the files of this computer and make new ones, but you cannot change or delete existing files outside your own folder, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${NO_CONTAINERS}${SECRETS}${OTHER_APPS}${UNMADE}${SOCKETS}${WINDOWS_IN_GUARD}${NETWORK} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it: run the command with run_outside_guard of ${HUB}, with why it is needed, and when it deletes something, what and how big. The user decides, and may give This computer Full access.`
 
 /** The same for This computer with Full access. */
 const COMPUTER_FULL_ACCESS = `# Full access

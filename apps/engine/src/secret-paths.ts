@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { realPath } from './platform.ts'
 import type { Dialect } from './shell.ts'
 
 /**
@@ -44,6 +45,8 @@ const SECRET_PATTERNS: RegExp[] = [
   /(^|\/)vecdo\/(engine\.json(\.new)?|terminal\.key(\.new)?|seal\.key|data\.db[^/]*|(private|turn-keys|device-keys)\/.+)$/,
   // What Vecdo kept of what commands took away, for Undo: it can hold an env file with secrets.
   /(^|\/)vecdo\/backups\/kept(\/|$)/,
+  // The passwords, keys and tokens of its tasks, a folder for each (`withOwnSecrets`).
+  /(^|\/)vecdo\/secrets\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/|$)/,
 ]
 
 /**
@@ -62,6 +65,42 @@ export function keepFromAgents(...folders: string[]): void {
 /** Whether a path, as `asCompared` writes it, is one of the folders of `keepFromAgents`, or in one. */
 const isKeptFromAgents = (normal: string) =>
   [...KEPT_FROM_AGENTS].some((folder) => normal === folder || normal.startsWith(`${folder}/`))
+
+/** The folder with the secrets of the task whose command is judged, in all its names, while `withOwnSecrets` judges. */
+let ownSecrets: readonly string[] = []
+
+/**
+ * Judges a command of the agent of a task, whose own secrets are in `folder` (task-secrets.ts): using one straight from
+ * its file, like `mysql -p"$(cat <file>)"`, is what they are for, so it is no secret to it, while those of every other
+ * task are. Only for its commands: never for the tools of an agent that read files, whose answer has the value in the
+ * conversation, for what it shows the user, nor for one that only looks. `null`: it has none.
+ */
+export function withOwnSecrets<T>(folder: string | null, judge: () => T): T {
+  const before = ownSecrets
+  ownSecrets = folder === null ? [] : namesOf(folder)
+  try {
+    return judge()
+  } finally {
+    ownSecrets = before
+  }
+}
+
+/**
+ * The names of a folder: as it is given, and behind the links above it. None when it is not there, like for a run that
+ * only reports, or when it is a link itself, which may lead to the secrets of another task.
+ */
+function namesOf(folder: string): string[] {
+  if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) return []
+  return [...new Set([folder, realPath(folder)])].map((path) => asCompared(resolve(path)))
+}
+
+/** Whether every place that a path may be is in the folder of `withOwnSecrets`, with no way up out of it. */
+const isOwnSecret = (places: Iterable<string>) =>
+  ownSecrets.length > 0 &&
+  [...places].map(asCompared).every((place) => {
+    const inOwn = ownSecrets.some((folder) => place === folder || place.startsWith(`${folder}/`))
+    return inOwn && !place.split('/').includes('..')
+  })
 
 /**
  * Whether a path is a file with secrets: as written, as the whole path, and as the real path behind a link. `folder` is
@@ -86,6 +125,8 @@ export function isSecretPath(path: string, folder = process.cwd()): boolean {
   } catch {
     // No link.
   }
+  // As written, a relative path or one with ~ is no place of its own.
+  if (isOwnSecret([...candidates].filter((candidate) => candidate === whole || isAbsolute(candidate)))) return false
   const home = homedir().replaceAll('\\', '/').toLowerCase()
   for (const candidate of candidates) {
     const normal = candidate.replaceAll('\\', '/').toLowerCase()
@@ -153,6 +194,16 @@ const NEVER_READS = new Set([
   'write-output',
 ])
 
+/**
+ * What is before the first folder that a word names, like "Bearer $(cat " of "Bearer $(cat /home/me/x)". On Windows the
+ * drive belongs to the path, but not the end of a variable, like the X: of $X:/x: without it no path is in a folder that
+ * Vecdo knows, like the one with the secrets of the task itself.
+ */
+export function beforePath(word: string, windows = process.platform === 'win32'): string {
+  const start = windows ? /^.*?(?=(?:(?<![\w$%}])[A-Za-z]:)?[\\/]\.?\w)/ : /^.*?(?=[\\/]\.?\w)/
+  return start.exec(word)?.[0] ?? ''
+}
+
 /** What `secretPath` said of a word in a folder lately, for long lines and repeated words. */
 const judged = new Map<string, { at: number; secret: boolean }>()
 
@@ -162,7 +213,7 @@ const judged = new Map<string, { at: number; secret: boolean }>()
  * folders in it alone. `unsure`: the folder of the command is unknown, so a relative name counts by itself.
  */
 function secretPath(value: string, folder: string, unsure: boolean): boolean {
-  const key = `${folder}\0${unsure}\0${value}`
+  const key = `${ownSecrets[0] ?? ''}\0${folder}\0${unsure}\0${value}`
   const kept = judged.get(key)
   if (kept && Date.now() - kept.at < 10_000) return kept.secret
   const expanded = expandHome(value)
@@ -170,7 +221,7 @@ function secretPath(value: string, folder: string, unsure: boolean): boolean {
   if (/[$%`]/.test(expanded)) {
     // Not expanded: by what it names, without the disk. A name alone, like $OUT/credentials.json, only when it is a
     // secret wherever it is; one with its folders, like $X/.ssh/id_ed25519, by them, as the re-review of cc88d93 asked.
-    const tail = expanded.replace(/^.*?(?=[\\/]\.?\w)/, '')
+    const tail = expanded.slice(beforePath(expanded).length)
     secret = ANYWHERE_NAMES.test(basename(expanded)) || (/[\\/].*[\\/]/.test(tail) && isSecretPath(tail, '/'))
   } else if (unsure && !isAbsolute(expanded)) {
     // After cd to a folder that Vecdo cannot tell, the same.

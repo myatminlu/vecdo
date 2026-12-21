@@ -82,6 +82,7 @@ test('only chips of the message itself hold: inside its words, of its files and 
       { at: 0, length: 7, folder: '/elsewhere' }, // not of this message
       { at: 0, length: 7 }, // neither
       { at: 0, length: 7, attachment: file, folder: '/x/VECDO' }, // both
+      { at: 0, length: 7, secret: 'stripe-test-key' }, // of a task without secrets, like the words of an idea
     ],
     [file],
     folders,

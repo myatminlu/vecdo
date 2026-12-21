@@ -1,4 +1,5 @@
 import type { ArtifactKind, ChatEvent } from '@vecdo/protocol'
+import { shownOf } from '../composer/chips.ts'
 import type { Member } from '../shell/lead.ts'
 import { type HandedOver, handedOverOf } from './delivered.ts'
 import type { Shown } from './shown.ts'
@@ -84,13 +85,13 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
     const here = { ...base, at, seq }
     switch (event.type) {
       case 'turn.started':
-        if (started++ > 0) lines.push({ ...here, kind: 'to', text: event.text })
+        if (started++ > 0) lines.push({ ...here, kind: 'to', text: shownOf(event.text, event.chips ?? []) })
         words = ''
         said = ''
         handedOver = null
         break
       case 'message.added':
-        lines.push({ ...here, kind: 'to', text: event.text })
+        lines.push({ ...here, kind: 'to', text: shownOf(event.text, event.chips ?? []) })
         break
       case 'text.delta':
         words += event.text

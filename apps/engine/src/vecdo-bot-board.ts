@@ -109,8 +109,10 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
   const led = store.ledChats()
   const taskOf = (chat: Chat): BotTask => {
     const workspace = workspaces.get(chat.workspaceId)
+    // As the bot reads it: without what the task keeps as secrets, also where the user typed one, like in its name.
+    const name = store.quoted(chat.id, workspace?.name ?? chat.title)
     return {
-      ...{ workspaceId: chat.workspaceId, chatId: chat.id, name: workspace?.name ?? chat.title },
+      ...{ workspaceId: chat.workspaceId, chatId: chat.id, name },
       project: projects.get(workspace?.projectId ?? '') ?? '',
       ...{ status: chat.status, led: led.has(chat.id), detail: detailOf(chat), at: chat.updatedAt },
     }

@@ -36,7 +36,7 @@ test('keys with a known format are hidden wherever they are', () => {
   expect(withoutSecrets(`output: ${tail}\ndone`)).toBe('output: [hidden key]\ndone')
   const putty =
     'Public-Lines: 1\nAAAAC3NzaC1lZDI1NTE5AAAAIOpqr\nPrivate-Lines: 1\nAAAAIGxQ9mNz4V8bS2pR7tY1uW3eX5cZ0aB6dF8gH2jK4lM\nPrivate-MAC: 9c2f'
-  expect(withoutSecrets(putty)).toBe('Public-Lines: 1\nAAAAC3NzaC1lZDI1NTE5AAAAIOpqr\n[hidden key]Private-MAC: 9c2f')
+  expect(withoutSecrets(putty)).toBe('Public-Lines: 1\nAAAAC3NzaC1lZDI1NTE5AAAAIOpqr\n[hidden key]\nPrivate-MAC: 9c2f')
   // The end of a key with the name of its file and the number of the line in front, as grep -rn shows it.
   const found = tail.split('\n').map((line, n) => `keys/id_rsa:${n + 20}:${line}`)
   expect(withoutSecrets(`${found.join('\n')}\ndone`)).toBe('[hidden key]\ndone')

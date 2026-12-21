@@ -28,6 +28,8 @@ export interface MenuRow {
   selected?: boolean
   /** A row that is turned on and off, like one of several choices: the menu stays open after it. */
   toggles?: boolean
+  /** The menu stays open after it, to say what it did, like Show of a secret, whose value the heading then has. */
+  stays?: boolean
   /** Seen, but it does nothing now, like Reset to defaults while nothing was changed. */
   disabled?: boolean
   /** Opens a menu beside this one, with a chevron, instead of doing something. */
@@ -304,7 +306,7 @@ function Panel({
     if (!row || row.disabled) return
     if (row.opens) return onOpen?.(row.key, keys)
     row.onPick?.()
-    if (!row.toggles) onClose()
+    if (!row.toggles && !row.stays) onClose()
   }
 
   /** The next row that can be chosen, down or up from `from`, round the ends. */

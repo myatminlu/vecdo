@@ -64,7 +64,8 @@ export class Preferences {
     }
     const text = clean(said)
     if (!text || text.length > LONGEST) throw invalid(`Say it in one sentence of at most ${LONGEST} letters.`)
-    if (withoutSecrets(text) !== text || withoutSecrets(quote) !== quote) throw invalid('Never remember a secret.')
+    const hidden = (words: string) => withoutSecrets(this.#store.quoted(turn.chatId, words))
+    if (hidden(text) !== text || hidden(quote) !== quote) throw invalid('Never remember a secret.')
     if (ALLOWS.some((pattern) => pattern.test(text))) {
       throw invalid(
         'This is about what agents may do, which only the user sets, in Settings › When to ask. Only how they like to work and to be answered is remembered.',

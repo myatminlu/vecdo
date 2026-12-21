@@ -51,6 +51,7 @@ import type { SkillInstaller } from './skill-install.ts'
 import type { Skills } from './skills.ts'
 import type { StorageOfData } from './storage.ts'
 import type { Store } from './store.ts'
+import { SecretRefused, type TaskSecrets } from './task-secrets.ts'
 import type { Terminals, Viewer } from './terminals.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -94,6 +95,7 @@ interface Parts {
   devices: Devices
   confirmations: Confirmations
   backups: Backups
+  taskSecrets: TaskSecrets
   service: Service
   github: GitHub
   finder: FileFinder
@@ -217,6 +219,7 @@ class Connection implements Viewer {
       service,
       github,
       finder,
+      taskSecrets,
     } = engine
     const { addAccount, changeAccount, removeAccount, separateAccount } = engine
     /** The skills at these folders, as `skill.list` describes them, for every project or for one. */
@@ -518,6 +521,31 @@ class Connection implements Viewer {
       'automation.runs': ({ id }) => store.listAutomationRuns(id),
       'automation.notes': ({ id }) => context.automationNotes(id),
       'automation.writeNotes': ({ id, text }) => context.writeAutomationNotes(id, text),
+      'secret.list': ({ chatId }) =>
+        (chatId ? [chatId] : taskSecrets.chats()).flatMap((id) =>
+          taskSecrets.list(id).map((secret) => ({ chatId: id, ...secret, path: taskSecrets.pathOf(id, secret.name) })),
+        ),
+      'secret.add': ({ chatId, name, value, note }) => {
+        store.getChat(chatId)
+        if (store.getBot().chatId === chatId) {
+          throw new RequestError('invalid', 'Vecdo Bot gets no secrets. Give this one to the task that needs it.')
+        }
+        try {
+          const kept = taskSecrets.keep(chatId, { name, value, note: note ?? '', by: 'user' })
+          const secret = taskSecrets.list(chatId).find((other) => other.name === kept.name)
+          if (!secret) throw new RequestError('internal', 'The secret was kept, but cannot be read')
+          return { chatId, ...secret, path: taskSecrets.pathOf(chatId, secret.name) }
+        } catch (error) {
+          if (error instanceof SecretRefused) throw new RequestError('invalid', error.message)
+          throw error
+        }
+      },
+      'secret.reveal': ({ chatId, name }) => {
+        const value = taskSecrets.read(chatId, name)
+        if (value === null) throw new RequestError('not_found', 'There is no such secret')
+        return { value }
+      },
+      'secret.remove': ({ chatId, name }) => ({ removed: taskSecrets.remove(chatId, name) }),
     }
     const timer = setTimeout(() => socket.terminate(), HELLO_TIMEOUT_MS)
     socket.on('close', () => clearTimeout(timer))

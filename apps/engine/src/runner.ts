@@ -4,6 +4,7 @@ import { basename, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
+  ChatMasker,
   type Check,
   type CiCommand,
   CONTINUE,
@@ -13,7 +14,9 @@ import {
   FAMILY_NAMES,
   type FailureReason,
   type Family,
+  hideInChat,
   isPaused,
+  type Keep,
   type LocalCi,
   leftNow,
   loginChanged,
@@ -34,6 +37,7 @@ import {
   type Turn,
   type TurnEvent,
   type Woke,
+  type WordsPlace,
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
@@ -49,12 +53,14 @@ import {
 } from './checks.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
-import { type Decisions, onlyLooking } from './decisions.ts'
+import { type Decisions, IN_SHELL, onlyLooking } from './decisions.ts'
 import { Delivery } from './delivered.ts'
-import { type Guard, ownBranch, throughProxy } from './guard.ts'
+import type { DockerFilter } from './docker-filter.ts'
+import { type Guard, ownBranch, throughProxy, withDocker } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
 import {
+  aboutSecrets,
   andList,
   askedAbout,
   attachedFiles,
@@ -76,6 +82,7 @@ import {
   instructions,
   isOwnQuestion,
   keptThen,
+  manySecrets,
   mentionsIn,
   mergeReviewRequest,
   notRead,
@@ -112,6 +119,7 @@ import { sharedFolder } from './shared-folders.ts'
 import { type Dialect, withoutShell } from './shell.ts'
 import type { Skills } from './skills.ts'
 import type { Store, TurnBy } from './store.ts'
+import type { TaskSecrets } from './task-secrets.ts'
 import { Thoughts } from './thoughts.ts'
 import { afterTurn, type GitAtStart, gitAtStart, toldAfterTurn } from './turn-git.ts'
 import { accessOf, fullGuardOf, goesOnWith, maySwitch, toldAccess } from './vecdo-bot-rules.ts'
@@ -179,6 +187,9 @@ type Running = {
    */
   declined: boolean
 }
+
+/** As many passwords and keys of what an agent writes in one go are kept as secrets of the task; see `#attempt`. */
+export const MOST_KEPT_AT_ONCE = 20
 
 /** Who stopped a turn: the user, the end of the engine, or a pause, which ends it as `paused`. */
 type Stopped = 'user' | 'engine' | 'pause'
@@ -303,6 +314,9 @@ function answerSince(events: readonly TurnEvent[], from: number): string {
   return text.length > 4000 ? `…${text.slice(-4000)}` : text
 }
 
+/** Who writes in a chat and is not the user, nor sends their words on, like a run of an automation that they wrote. */
+const BY_OTHERS: ReadonlySet<TurnBy> = new Set<TurnBy>(['task', 'bot', 'decider', 'vecdo'])
+
 /** What a reviewer hears when it would change something: it may only look. */
 const REVIEWER_LOOKS = { allowed: false, message: 'A reviewer may only look.' } as const
 /** What the agent hears when it would change something while it says what a review left to the user. */
@@ -331,11 +345,13 @@ export class Runner {
   readonly #decisions: Decisions
   readonly #adapters: Adapters
   readonly #secrets: Secrets
+  readonly #taskSecrets: TaskSecrets
   readonly #skills: Skills
   readonly #hub: Hub
   readonly #guard: Guard
   /** The proxy of the engine on Windows, through which the guard of each task reaches the network (network.ts). */
   readonly #network: Network | null
+  readonly #docker: DockerFilter | null
   readonly #attachments: Attachments
   /** What agents hand over at the end of their answers. */
   readonly #delivery: Delivery
@@ -391,11 +407,15 @@ export class Runner {
     decisions: Decisions
     adapters: Adapters
     secrets: Secrets
+    /** The passwords and keys of the tasks, which the agent of a task gives it or writes in the chat. */
+    taskSecrets: TaskSecrets
     skills: Skills
     hub: Hub
     /** For the checks, because an agent may have changed what they run. */
     guard: Guard
     network?: Network
+    /** Docker for the agents and checks in the guard, through a socket of Vecdo for each task. */
+    docker?: DockerFilter | null | undefined
     attachments: Attachments
     logDir: string
     /** The data of Vecdo, which a folder added to a message must not hold. */
@@ -418,10 +438,12 @@ export class Runner {
     this.#decisions = parts.decisions
     this.#adapters = parts.adapters
     this.#secrets = parts.secrets
+    this.#taskSecrets = parts.taskSecrets
     this.#skills = parts.skills
     this.#hub = parts.hub
     this.#guard = parts.guard
     this.#network = parts.network ?? null
+    this.#docker = parts.docker ?? null
     this.#attachments = parts.attachments
     this.#delivery = new Delivery(parts)
     this.#logDir = parts.logDir
@@ -437,6 +459,30 @@ export class Runner {
       if (status === 'waiting') this.#running.get(turnId)?.settle?.()
     })
     this.#titles = parts.titles ?? false
+  }
+
+  /**
+   * The socket of the filter of Docker for the agent and the checks of a turn in the data guard, whose chat hears what
+   * it refuses. `null` where nobody gets one: for This computer, whose agents have no folder of a project, and with Full
+   * access (`accessOf`), where Docker is open as in the user's own terminal, or closed by the minimum guard. Also when
+   * it cannot open: then Docker is closed in the guard.
+   */
+  #dockerOf(turn: Turn): string | null {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const { projectId } = this.#store.getWorkspace(workspaceId)
+    if (!this.#docker || accessOf(this.#store, projectId, turn.chatId).unguarded) return null
+    if (this.#store.getProject(projectId).computer) return null
+    const task = {
+      ...{ workspaceId, projectId, folders: this.#workspaces.folders(workspaceId).map(({ path }) => path) },
+      isGone: (id: string) => this.#store.findWorkspace(id)?.archivedAt !== null,
+    }
+    try {
+      // What it refused can have words of the agent.
+      return this.#docker.open(task, (text) => this.#notice(turn, withoutSecrets(text)), turn.id)
+    } catch (error) {
+      console.error('The filter of Docker did not open', error)
+      return null
+    }
   }
 
   /**
@@ -604,6 +650,11 @@ export class Runner {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
+    // What another task, Vecdo Bot, the Decider or Vecdo itself writes in a chat never has a value that the chat keeps as
+    // a secret. The words of the user stay as they are.
+    if (typeof by === 'object' || BY_OTHERS.has(by)) {
+      params = { ...params, text: this.#store.quoted(params.chatId, params.text) }
+    }
     // Vecdo Bot works for its user and for what happened, and for nobody else who could write in its chat.
     const bot = this.#isBot(params.chatId)
     if (bot && by !== 'user' && !(by === 'vecdo' && woke))
@@ -631,6 +682,11 @@ export class Runner {
         const folder = shared[index]
         return folder ? [{ given, path: folder.path }] : []
       }),
+      (params.chips ?? []).some(({ secret }) => secret !== undefined)
+        ? this.#taskSecrets
+            .list(params.chatId)
+            .map(({ name }) => ({ name, path: this.#taskSecrets.pathOf(params.chatId, name) }))
+        : [],
     )
     const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips, by) : null
     if (added) return added
@@ -721,7 +777,7 @@ export class Runner {
           )
     const input = {
       ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly, unguarded, key: null },
-      ...{ led, onlyHub: bot },
+      ...{ led, onlyHub: bot, docker: readOnly ? null : this.#dockerOf(turn) },
       ...{ instructions: '', withoutConversation: '', skills: this.#skills.folders(cwd) },
       hub: { url: `${this.#hub.url}/mcp`, token },
       // Like Figma, which lets only certain apps sign in: the CLIs on its list connect themselves.
@@ -1314,7 +1370,7 @@ export class Runner {
         ...input,
         ...{ account, model: now.model, effort: low ? 'low' : null, key: null, session: null },
         // Like a reviewer: none of the task's servers, tools or permissions. It reads what the agent answered.
-        ...{ writable: [], readOnly: true, hub: null, direct: [], log: () => {} },
+        ...{ writable: [], readOnly: true, hub: null, direct: [], docker: null, log: () => {} },
         ...{ instructions: TITLE_INSTRUCTIONS, withoutConversation: '' },
         text: titleRequest(this.#asked(now), answer, this.#context.style()),
         attachments: [],
@@ -1554,11 +1610,17 @@ export class Runner {
         `${name} does not have the conversation itself. It goes on from the notes, the files and the branch.`,
       )
     }
+    const secrets = input.readOnly ? null : this.#taskSecrets.ensure(turn.chatId)
     const ready = {
       ...input,
-      instructions: context.instructions + (await this.#hub.aboutSignIns(input.account)),
+      instructions:
+        context.instructions +
+        (await this.#hub.aboutSignIns(input.account)) +
+        (secrets ? aboutSecrets(secrets, this.#taskSecrets.list(turn.chatId)) : ''),
       withoutConversation: context.notes && earlier.length > 0 ? withoutConversation(context.notes) : '',
       writable: [...input.writable, ...context.writable],
+      // The secrets of the task, which only its own agent reads, never one that only looks.
+      readable: secrets ? [secrets] : [],
     }
     return { input: ready, trees }
   }
@@ -1781,7 +1843,7 @@ export class Runner {
     const tell: TurnInput = {
       ...this.#now(turn, input),
       ...{ account: teller, session, text: reviewLeft(left), attachments: [] },
-      ...{ readOnly: true, writable: [], unguarded: false, hub: null, direct: [] },
+      ...{ readOnly: true, writable: [], unguarded: false, hub: null, direct: [], docker: null },
       ask: async () => NO_QUESTIONS,
       useTool: async () => REPORT_ONLY,
       permit: onlyLooking(input.cwd, REPORT_ONLY.message, this.#store.getChat(turn.chatId).createdAt),
@@ -1866,8 +1928,8 @@ export class Runner {
       running,
       {
         ...input,
-        // A reviewer only looks, also in a project with Full access: the guard keeps the code closed.
-        ...{ account, model, effort: null, session: null, writable, readOnly: true, unguarded: false },
+        // A reviewer only looks, also in a project with Full access: the guard keeps the code closed, and Docker.
+        ...{ account, model, effort: null, session: null, writable, readOnly: true, unguarded: false, docker: null },
         ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
         text,
         attachments: [],
@@ -2183,7 +2245,8 @@ export class Runner {
     // With Full access the checks run as the agents do, without the guard, like the tests of Vecdo itself need.
     // Those of a task of Vecdo Bot in the minimum guard, like its agent.
     const guard =
-      fullGuardOf(this.#store, projectId, turn.chatId) ?? throughProxy(this.#guard, await this.#proxyOf(workspaceId))
+      fullGuardOf(this.#store, projectId, turn.chatId) ??
+      withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId)), this.#dockerOf(turn))
     for (const { name, command, container, image } of commands) {
       const shown = `${name} (CI here)`
       this.#store.append(turn, { type: 'check.started', name: shown, command })
@@ -2191,7 +2254,7 @@ export class Runner {
       const writable = [path, gitCommonDir(path)]
       const { signal: stop } = running.check
       // A container of the CI is started by the engine itself, with a copy of the commit and no folder of this
-      // computer: the guard closes Docker for everything else, also for a script of the project that starts one.
+      // computer. A script of the project that starts one gets it through the filter of Docker of the task.
       const { ok, seconds, output } = await (container
         ? runInContainer({ repository: path, sha, image: image ?? '', command, signal: stop, timeoutMs: LOCAL_CI_MS })
         : runCheck(command, path, guard, writable, stop, LOCAL_CI_MS)
@@ -2364,7 +2427,8 @@ export class Runner {
         event.type === 'message.added' ? [askedAbout({ ...event, about: event.about ?? null })] : [],
       )
     const asked = [...new Set([...texts, ...added])].join('\n\nThen the user wrote:\n')
-    return withoutSecrets(woke ? [asked, WOKE_ASKED].filter(Boolean).join('\n\n') : asked || turn.text)
+    const all = woke ? [asked, WOKE_ASKED].filter(Boolean).join('\n\n') : asked || turn.text
+    return withoutSecrets(this.#store.quoted(turn.chatId, all))
   }
 
   /** Removes the files that a reviewer has made in the folders of the task, although it may only look. */
@@ -2419,7 +2483,7 @@ export class Runner {
           // Those of a task of Vecdo Bot in the minimum guard, like its agent.
           const guard =
             fullGuardOf(this.#store, projectId, turn.chatId) ??
-            throughProxy(this.#guard, await this.#proxyOf(workspaceId))
+            withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId)), this.#dockerOf(turn))
           result = await runCheck(check.command, path, guard, [path, gitCommonDir(path)], running.check.signal)
         } catch (error) {
           // Like on a computer without the data guard.
@@ -2682,6 +2746,38 @@ export class Runner {
   }
 
   /**
+   * Keeps a password or a key that the agent wrote as a secret of the task, and says so in the chat, before the words
+   * are stored with its name in its place. `null` when it could not be kept: then it is only hidden, like in the chat of
+   * Vecdo Bot, which has no secrets. `added`: it is a new one.
+   */
+  #keepSecret(turn: Turn, value: string, name: string, note: string): { name: string; added: boolean } | null {
+    if (this.#isBot(turn.chatId)) return null
+    try {
+      const kept = this.#taskSecrets.keep(turn.chatId, { name, value, note, by: 'agent' })
+      if (kept.added) this.#store.append(turn, { type: 'secret.saved', name: kept.name, note: kept.note, by: 'agent' })
+      return kept
+    } catch (error) {
+      // Never the value, only why.
+      console.error('A secret of the chat could not be kept:', error instanceof Error ? error.message : String(error))
+      return null
+    }
+  }
+
+  /**
+   * What an agent asks with, like a command, as it may be stored: a password or a key in it is kept as a secret of the
+   * task and hidden, as in what the agent writes. A question may come before the chat has the command, or without it,
+   * like for what runs outside the data guard.
+   */
+  hidden(turn: Turn, text: string, place: WordsPlace): string {
+    let tried = 0
+    const keep: Keep = (value, name, note) =>
+      tried++ < MOST_KEPT_AT_ONCE
+        ? (this.#keepSecret(turn, value, name, note)?.name ?? null)
+        : this.#taskSecrets.nameOf(turn.chatId, value)
+    return hideInChat(text, place, keep, 0, this.#taskSecrets.known(turn.chatId))
+  }
+
+  /**
    * One account works on the turn until it ends in one way or another. `takesMessages`: whether what the user writes
    * meanwhile goes to it.
    */
@@ -2712,6 +2808,29 @@ export class Runner {
       hung = true
       running.run?.stop()
     }, this.#silenceMs)
+    // What the agent writes, with its passwords and keys kept and hidden before they are stored (see the loop below).
+    // Only so many new ones in one go: an answer with hundreds of tokens, like a log or fixtures, would fill the task
+    // with secrets that nobody asked for. The rest is hidden and not kept, and the chat says so once.
+    let keptNow = 0
+    let toldMany = false
+    const keep: Keep = (value, name, note) => {
+      if (keptNow >= MOST_KEPT_AT_ONCE) {
+        const has = this.#taskSecrets.nameOf(turn.chatId, value)
+        if (has === null && !toldMany) this.#notice(turn, manySecrets(MOST_KEPT_AT_ONCE))
+        toldMany ||= has === null
+        return has
+      }
+      const kept = this.#keepSecret(turn, value, name, note)
+      if (kept?.added) keptNow++
+      return kept?.name ?? null
+    }
+    // And the values that the task has as secrets already, wherever the agent writes one again, as they are now.
+    const known = () => this.#taskSecrets.known(turn.chatId)
+    const masker = new ChatMasker(keep, known)
+    const shownAll = () => {
+      const text = masker.flush()
+      if (text) this.#store.append(turn, { type: 'text.delta', text })
+    }
     // What the chat says once a command has run well, like data of a database here that it deletes without a question:
     // never before, as the review of #167 asked, so that a command that fails, or that the guard blocks, claims nothing.
     const told = new Told((text) => this.#store.append(turn, { type: 'notice', text }))
@@ -2747,7 +2866,10 @@ export class Runner {
       if (running.pausing && !running.stoppedBy && running.safe?.()) this.#pauseNow(turn.id, running, false)
     }
     if (takesMessages) running.settle = settled
-    const thoughts = new Thoughts((text) => this.#store.append(turn, { type: 'thinking', text }))
+    const thoughts = new Thoughts(
+      (text) => this.#store.append(turn, { type: 'thinking', text }),
+      (text) => known().hide(text),
+    )
     /** Commands take as long as they take, and so do answers of the user. */
     const wait = async <T>(work: Promise<T>): Promise<T> => {
       const id = randomUUID()
@@ -2795,6 +2917,8 @@ export class Runner {
       for await (const event of running.run.events) {
         timer.refresh()
         if (event.type === 'thinking') {
+          // What it said before goes before it, also what still waited for the end of its line.
+          shownAll()
           thoughts.add(event.text)
           continue
         }
@@ -2802,6 +2926,7 @@ export class Runner {
         // A CLI that has only just started can take messages now.
         this.#give(running)
         if (event.type === 'turn.finished' || event.type === 'turn.failed') {
+          shownAll()
           end = event
           break
         }
@@ -2829,7 +2954,20 @@ export class Runner {
         }
         if (!['session.started', 'notice', 'cost', 'context.updated', 'message.read'].includes(event.type))
           worked = true
-        this.#store.append(turn, event)
+        // A password or a key in what the agent writes is kept and hidden before it is stored, as the owner decided
+        // on 2026-12-10 (5a). Words that wait for the end of their line go before anything else, so the order holds.
+        if (event.type === 'text.delta') {
+          const text = masker.push(event.text)
+          if (text) this.#store.append(turn, { type: 'text.delta', text })
+          continue
+        }
+        shownAll()
+        this.#store.append(
+          turn,
+          event.type === 'tool.started'
+            ? { ...event, title: hideInChat(event.title, IN_SHELL, keep, 0, known()) }
+            : event,
+        )
         if (event.type === 'tool.finished') told.finished(event.id, event.ok)
         running.makeWay()
         settled()
@@ -2849,6 +2987,7 @@ export class Runner {
       const message = error instanceof Error ? error.message : String(error)
       end = { type: 'turn.failed', reason: missing || error instanceof RequestError ? 'other' : 'crashed', message }
     }
+    shownAll()
     clearTimeout(timer)
     thoughts.end()
     // What the CLI never said the end of may have run: told rather than kept from the user.

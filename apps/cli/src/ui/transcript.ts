@@ -19,7 +19,17 @@ import {
   wokeTasks,
   workedUntil,
 } from '@vecdo/protocol'
-import { describeAbout, dollars, forUserWords, keptWords, lastLines, thoughtLine, VERBS, whenWords } from '../print.ts'
+import {
+  describeAbout,
+  dollars,
+  forUserWords,
+  keptWords,
+  lastLines,
+  secretWords,
+  thoughtLine,
+  VERBS,
+  whenWords,
+} from '../print.ts'
 import { deliveredText, STATUS_COLOURS, statusText } from '../status.ts'
 import { Lines, spokenText } from './parts.ts'
 import { amber, blue, bold, colored, green, markdownTheme, quiet, red } from './theme.ts'
@@ -198,6 +208,10 @@ export class Transcript extends Container {
         break
       case 'jobs':
         if (event.waiting && event.jobs.length > 0) this.say(waitingFor(event.jobs))
+        break
+      case 'secret.saved':
+        // Its name and note: the value never is in the chat.
+        this.#add(new Text(secretWords(event).line, 2, 0))
         break
       case 'turn.waits':
         this.say(goesOnAt(event.until), amber)
