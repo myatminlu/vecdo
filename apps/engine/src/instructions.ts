@@ -97,6 +97,15 @@ export const openAlone = (program: string) =>
 export const taskBrowserInstead = (server: string) =>
   `The tools of ${server} are not there while the app of Vecdo is open: then the browser of this task is the browser for checks, which the user sees in the panel. Nothing of this has run. Do it with the browser tools of ${HUB}, like browser_open, browser_look, browser_click and browser_screenshot. What they cannot do, like a performance trace or a Lighthouse audit, do with a command, like npx lighthouse with a headless Chrome, or say in your answer that it is left.`
 
+/**
+ * The path of a secret as an agent writes it inside `$(cat …)`: with / also on Windows, where bash takes a \ away and
+ * PowerShell reads both, and in quotes when the folder has a space or another sign that a shell reads.
+ */
+export function inShell(path: string, windows = process.platform === 'win32'): string {
+  const plain = windows ? path.replaceAll('\\', '/') : path
+  return /^[\w@%+=:,./-]+$/.test(plain.replace(/\/<name>$/, '')) ? plain : `'${plain.replaceAll("'", "'\\''")}'`
+}
+
 /** As many secrets of a task are named in what its agent is told, the newest: the folder has them all. */
 export const MOST_NAMED_SECRETS = 30
 
@@ -112,7 +121,7 @@ export const aboutSecrets = (folder: string, secrets: { name: string; note: stri
   const there = named
     ? ` ${more > 0 ? `The newest of ${secrets.length} are` : 'There are'}: ${named}.${more > 0 ? ' The folder has a file for each of the others too.' : ''}`
     : ''
-  return `\n\nPasswords, keys and tokens: when you make or get one that the user needs, like the login of a test server or a password that you generated, keep it with save_secret of ${HUB} and name it, instead of writing the value in your answer, a commit or a file of the project. Vecdo hides what looks like one in your answers anyway. The secrets of this task are files in ${folder}, one for each, with the name of the secret. Use one only inside a command, straight from its file, like "$(cat ${folder}/<name>)" or an option that takes a file with the password, when the user names it as 🔑 and its name or the work needs it. Never open the file with a tool that reads files, never print its value, and never write the value itself: not in a command, an answer, a question, a commit or a file.${there}`
+  return `\n\nPasswords, keys and tokens: when you make or get one that the user needs, like the login of a test server or a password that you generated, keep it with save_secret of ${HUB} and name it, instead of writing the value in your answer, a commit or a file of the project. Vecdo hides what looks like one in your answers anyway. The secrets of this task are files in ${folder}, one for each, with the name of the secret. Use one only inside a command, straight from its file, like "$(cat ${inShell(`${folder}/<name>`)})" or an option that takes a file with the password, when the user names it as 🔑 and its name or the work needs it. Never open the file with a tool that reads files, never print its value, and never write the value itself: not in a command, an answer, a question, a commit or a file.${there}`
 }
 
 /** What `save_secret` says to the agent: where the value is, and that it never writes it. `asked`: the name it gave. */
@@ -121,7 +130,7 @@ export const savedSecret = (name: string, path: string, added: boolean, asked = 
     name !== asked && added
       ? ` The user has given a secret named ${asked} themselves, which is theirs and stays as it is, so yours has this name.`
       : ''
-  } The user sees its name in the chat and can show or copy it. Use it only inside a command, straight from its file, like "$(cat ${path})", and never write the value in a command, an answer, a commit or a file of the project: name it.`
+  } The user sees its name in the chat and can show or copy it. Use it only inside a command, straight from its file, like "$(cat ${inShell(path)})", and never write the value in a command, an answer, a commit or a file of the project: name it.`
 
 /** For the user, when an agent wrote more passwords and keys in one go than are kept as secrets of the task. */
 export const manySecrets = (kept: number) =>

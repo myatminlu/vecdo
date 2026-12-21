@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type { ChatEvent } from '@vecdo/protocol'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../../engine/src/adapters/echo.ts'
 import { startEngine } from '../../engine/src/engine.ts'
 import {
@@ -49,13 +49,22 @@ const messages = (events: ChatEvent[]) =>
   events.flatMap(({ event }) => (event.type === 'turn.started' || event.type === 'message.added' ? [event] : []))
 
 test('a message with a secret comes back from the engine with its chip, first and while the agent works', async () => {
-  const { chat, add, send, events } = await setUp()
+  const { client, chat, add, send, events } = await setUp()
   const secret = await add(chat.id, 'stripe-test-key', VALUE)
-  const first = outgoing(textOf(['work 20 ', secret, ' for checkout']))
+  const first = outgoing(textOf(['ask Is ', secret, ' for checkout? | Yes | No']))
   await send(first.words, first.chips)
-  await expect.poll(() => events.some(({ event }) => event.type === 'tool.started')).toBe(true)
+  // The agent works until its question is answered, however slow the computer is.
+  const question = await vi.waitFor(
+    async () => {
+      const [waiting] = await client.request('decision.list', { status: 'waiting' })
+      if (!waiting) throw new Error('Nothing asked yet')
+      return waiting
+    },
+    { timeout: 20_000, interval: 20 },
+  )
   const alone = outgoing(textOf([secret]))
   await send(alone.words, alone.chips)
+  await client.request('decision.answer', { id: question.id, answer: 'Yes' })
   await ended(events)
 
   const [started, added] = messages(events)
@@ -63,7 +72,7 @@ test('a message with a secret comes back from the engine with its chip, first an
   expect(added).toMatchObject({ type: 'message.added', chips: alone.chips })
   // The chat draws and copies them as 🔑 with the name, and the chip is whole again for the composers.
   for (const [message, shown] of [
-    [started, 'work 20 🔑 stripe-test-key for checkout'],
+    [started, 'ask Is 🔑 stripe-test-key for checkout? | Yes | No'],
     [added, '🔑 stripe-test-key'],
   ] as const) {
     const [chip] = message?.chips ?? []

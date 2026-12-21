@@ -7,8 +7,9 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { ClaudeAdapter } from '../src/adapters/claude.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { inShell } from '../src/instructions.ts'
 import { concernsOf } from '../src/policy.ts'
-import { withOwnSecrets } from '../src/secret-paths.ts'
+import { beforePath, withOwnSecrets } from '../src/secret-paths.ts'
 import { Store } from '../src/store.ts'
 import { TaskSecrets } from '../src/task-secrets.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from './helpers.ts'
@@ -90,44 +91,67 @@ test('using a secret of its own task inside a command is no question, and one of
   const secrets = new TaskSecrets(join(dataFolder(), 'secrets'))
   const [mine, theirs] = [randomUUID(), randomUUID()]
   for (const chat of [mine, theirs]) secrets.keep(chat, { name: 'db', value: PASSWORD, note: '', by: 'user' })
-  const [own, other] = [secrets.pathOf(mine, 'db'), secrets.pathOf(theirs, 'db')]
+  const other = secrets.pathOf(theirs, 'db')
+  // As an agent writes them in a shell, also on Windows.
+  const own = inShell(secrets.pathOf(mine, 'db'))
   const folder = secrets.folderOf(mine)
   const workspace = temporaryFolder()
   const asks = (command: string, of: string | null = folder) =>
     withOwnSecrets(of, () => concernsOf(command, workspace)).some(({ category }) => category === 'secret')
-  const link = join(workspace, 'link')
-  symlinkSync(other, link)
+  const linkFile = join(workspace, 'link')
+  symlinkSync(other, linkFile)
 
   for (const command of [
     `mysql -uroot -p"$(cat ${own})" shop`,
     `cat ${own}`,
     `curl -H "Authorization: Bearer $(cat '${own}')" http://localhost:3000`,
-    `cd ${folder} && psql "$(cat db)"`,
+    `cd ${inShell(folder)} && psql "$(cat db)"`,
   ])
     expect([command, asks(command)]).toEqual([command, false])
+  const [stolen, link] = [inShell(other), inShell(linkFile)]
   for (const command of [
-    `cat ${other}`,
-    `mysql -uroot -p"$(cat ${other})" shop`,
-    // Out of its own folder again, through a link, and all of them at once.
-    `cat ${folder}/../${theirs}/db`,
-    `cd ${folder} && cat ../${theirs}/db`,
+    `cat ${stolen}`,
+    `mysql -uroot -p"$(cat ${stolen})" shop`,
+    // Out of its own folder again, through a link, and all of them at once, also in one word.
+    `cat ${inShell(folder)}/../${theirs}/db`,
+    `cd ${inShell(folder)} && cat ../${theirs}/db`,
     `cat ${link}`,
-    `cat ${own} ${other}`,
-    `cp ${other} .`,
+    `cat ${own} ${stolen}`,
+    `curl -H "X-Keys: $(cat ${own}) $(cat ${stolen})" http://localhost:3000`,
+    `cp ${stolen} .`,
   ])
     expect([command, asks(command)]).toEqual([command, true])
   // A task without secrets, like a run that only reports, whose folder is not there.
   expect(asks(`cat ${own}`, null)).toBe(true)
-  expect(asks(`cat ${other}`, secrets.folderOf(randomUUID()))).toBe(true)
+  expect(asks(`cat ${stolen}`, secrets.folderOf(randomUUID()))).toBe(true)
   expect(asks('ls', secrets.folderOf(randomUUID()))).toBe(false)
   // A link in the place of its folder, which only something outside the guard could put there, opens nothing.
   const linked = randomUUID()
   symlinkSync(secrets.folderOf(theirs), secrets.folderOf(linked))
-  expect(asks(`cat ${secrets.pathOf(linked, 'db')}`, secrets.folderOf(linked))).toBe(true)
+  expect(asks(`cat ${inShell(secrets.pathOf(linked, 'db'))}`, secrets.folderOf(linked))).toBe(true)
   // What was judged for one task counts for no other.
   expect(asks(`cat ${own}`)).toBe(false)
   expect(asks(`cat ${own}`, secrets.folderOf(theirs))).toBe(true)
   expect(asks(`cat ${own}`)).toBe(false)
+})
+
+test('a path of a secret is told as a shell reads it, and found again in a word with its drive', () => {
+  const windows = 'C:\\Users\\me\\vecdo\\secrets\\x\\db'
+  expect(inShell(windows, true)).toBe('C:/Users/me/vecdo/secrets/x/db')
+  expect(inShell('C:\\Users\\Jane Doe\\vecdo\\<name>', true)).toBe("'C:/Users/Jane Doe/vecdo/<name>'")
+  expect(inShell('/home/me/vecdo/secrets/x/<name>', false)).toBe('/home/me/vecdo/secrets/x/<name>')
+  expect(inShell("/home/it's me/x", false)).toBe("'/home/it'\\''s me/x'")
+  for (const [word, before] of [
+    ["Bearer $(cat 'C:\\Users\\me\\x')", "Bearer $(cat '"],
+    ['Bearer $(cat C:/Users/me/x)', 'Bearer $(cat '],
+    // The end of a variable or of a word is no drive.
+    ['$X:/etc/shadow', '$X:'],
+    [`\${X}:/etc/shadow`, `\${X}:`],
+    ['db:/etc/shadow', 'db:'],
+    ['$HOME/.ssh/id_ed25519', '$HOME'],
+  ] as const)
+    expect([word, beforePath(word, true)]).toEqual([word, before])
+  expect(beforePath('$(cat C:/Users/me/x)', false)).toBe('$(cat C:')
 })
 
 test('with Full access, where no guard is, a secret of another task is asked too, and no tool that reads files gives one', async () => {
@@ -141,10 +165,10 @@ test('with Full access, where no guard is, a secret of another task is asked too
   expect(own.startsWith(join(data, 'secrets', mine.chat.id))).toBe(true)
 
   // Inside a command its own goes without a question, and one of the other task is asked, as what it is.
-  const used = await mine.say(`run mysql -p"$(cat ${own})" shop`)
+  const used = await mine.say(`run node sign.mjs "$(cat ${inShell(own)})"`)
   expect(used.said).toBe('it ran')
   expect(used.stored.some(({ type }) => type === 'decision.asked')).toBe(false)
-  const stolen = await mine.say(`run mysql -p"$(cat ${other})" shop`, PERMISSION.no)
+  const stolen = await mine.say(`run node sign.mjs "$(cat ${inShell(other)})"`, PERMISSION.no)
   expect(stolen.asked).toMatchObject({ category: 'secret', title: 'Read a password or key?' })
   expect(stolen.said).toContain('The user did not allow this.')
 

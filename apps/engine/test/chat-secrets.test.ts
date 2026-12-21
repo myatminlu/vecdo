@@ -335,7 +335,7 @@ test('the agent is told where the secrets of its task are and to use one only in
   expect(few.readable).toEqual([folder])
   expect(few.instructions).toContain(`The secrets of this task are files in ${folder}, one for each`)
   expect(few.instructions).toContain(
-    `Use one only inside a command, straight from its file, like "$(cat ${folder}/<name>)"`,
+    `Use one only inside a command, straight from its file, like "$(cat ${folder.replaceAll('\\', '/')}/<name>)"`,
   )
   expect(few.instructions).toContain('Never open the file with a tool that reads files, never print its value')
   expect(few.instructions).toContain(' There are: db-password (staging), api-key.')

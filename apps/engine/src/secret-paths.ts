@@ -194,6 +194,16 @@ const NEVER_READS = new Set([
   'write-output',
 ])
 
+/**
+ * What is before the first folder that a word names, like "Bearer $(cat " of "Bearer $(cat /home/me/x)". On Windows the
+ * drive belongs to the path, but not the end of a variable, like the X: of $X:/x: without it no path is in a folder that
+ * Vecdo knows, like the one with the secrets of the task itself.
+ */
+export function beforePath(word: string, windows = process.platform === 'win32'): string {
+  const start = windows ? /^.*?(?=(?:(?<![\w$%}])[A-Za-z]:)?[\\/]\.?\w)/ : /^.*?(?=[\\/]\.?\w)/
+  return start.exec(word)?.[0] ?? ''
+}
+
 /** What `secretPath` said of a word in a folder lately, for long lines and repeated words. */
 const judged = new Map<string, { at: number; secret: boolean }>()
 
@@ -211,7 +221,7 @@ function secretPath(value: string, folder: string, unsure: boolean): boolean {
   if (/[$%`]/.test(expanded)) {
     // Not expanded: by what it names, without the disk. A name alone, like $OUT/credentials.json, only when it is a
     // secret wherever it is; one with its folders, like $X/.ssh/id_ed25519, by them, as the re-review of cc88d93 asked.
-    const tail = expanded.replace(/^.*?(?=[\\/]\.?\w)/, '')
+    const tail = expanded.slice(beforePath(expanded).length)
     secret = ANYWHERE_NAMES.test(basename(expanded)) || (/[\\/].*[\\/]/.test(tail) && isSecretPath(tail, '/'))
   } else if (unsure && !isAbsolute(expanded)) {
     // After cd to a folder that Vecdo cannot tell, the same.
