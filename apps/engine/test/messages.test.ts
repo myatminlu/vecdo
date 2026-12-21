@@ -32,9 +32,11 @@ const deaf = (delayMs: number): AgentAdapter => {
 async function setup({
   echo = echoAdapter({ delayMs: 40 }),
   silenceMs,
+  wakeMs,
 }: {
   echo?: AgentAdapter
   silenceMs?: number
+  wakeMs?: number
 } = {}) {
   const folder = temporaryFolder()
   const guard = (command: string[]) => command
@@ -48,6 +50,7 @@ async function setup({
         checkDir: join(folder, 'data/cli'),
         tmpDir: join(folder, 'data/claude-tmp'),
         command: fake('claude'),
+        ...(wakeMs ? { wakeMs } : {}),
       }),
       codex: new CodexAdapter({ guard, command: fake('codex') }),
     },
@@ -241,6 +244,129 @@ test('claude: a turn that waits for a command in the background can be stopped',
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
 })
 
+/** What "leaves" of the stand-in for Claude says of its commands in the background and of the CLI. */
+const leaves = (plan: object) => `leaves ${JSON.stringify(plan)}`
+const said = (events: ChatEvent[]) => textOf(events).replace(/\s+/g, ' ')
+const ends = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (/^turn\.(finished|failed|stopped|paused)$/.test(event.type) ? [event.type] : []))
+
+test('claude: a turn goes on when its command in the background ends while the agent writes its last answer', async () => {
+  const { client, account, chat, events, send } = await setup()
+  const report = '```vecdo-status\n{"deliver": {"items": [{"link": "https://example.com/pull/31"}]}}\n```'
+  const plan = {
+    jobs: ['Watch the checks'],
+    end: 'during',
+    runs: 'echo on',
+    says: `I go on when it ends.\n\n${report}\n`,
+  }
+  await send(await account('claude'), leaves(plan))
+  await ended(events)
+
+  // The CLI began another round right after its result, in which the agent could still use its tools.
+  expect(said(events)).toMatch(/^I go on when it ends\. .* and it went on$/)
+  expect(ends(events)).toEqual(['turn.finished'])
+  expect((await client.request('chat.list', {})).find(({ id }) => id === chat.id)?.status).toBe('finished')
+  // What the first answer handed over is not lost with the second, which names nothing.
+  const handed = events.flatMap(({ event }) => (event.type === 'delivered' ? [event.items] : []))
+  expect(handed.at(-1)).toMatchObject([{ kind: 'link', url: 'https://example.com/pull/31' }])
+})
+
+test.each(['during', 'after'])(
+  'claude: several commands that end together %s the answer wake the agent',
+  async (end) => {
+    // The CLI ends a round for each of them, of which only the last asks the model: none of those is the end of the turn.
+    const { account, events, send } = await setup()
+    await send(await account('claude'), leaves({ jobs: ['Build', 'Lint', 'Test'], end, runs: 'echo on' }))
+    await ended(events)
+    expect(said(events)).toBe('it runs in the background and it went on')
+    expect(ends(events)).toEqual(['turn.finished'])
+  },
+)
+
+// Longer than a test may take: a turn that waited for this would not end in time.
+const NEVER_MS = 60 * 60_000
+
+test.each([true, false])(
+  'claude: what the agent has heard of is not waited for, when the CLI says its state: %s',
+  async (states) => {
+    const { account, events, send } = await setup({ wakeMs: NEVER_MS })
+    await send(await account('claude'), leaves({ jobs: ['Build'], end: 'before', states }))
+    await ended(events)
+    expect(said(events)).toBe('it runs in the background')
+    expect(ends(events)).toEqual(['turn.finished'])
+    expect(events.some(({ event }) => event.type === 'jobs' && event.waiting)).toBe(false)
+  },
+)
+
+test('claude: a CLI that does not say its state goes on too, and one that lists no commands ends as before', async () => {
+  const { account, events, send } = await setup({ wakeMs: NEVER_MS })
+  const claude = await account('claude')
+  await send(claude, leaves({ jobs: ['Build', 'Test'], end: 'during', runs: 'echo on', states: false }))
+  await ended(events)
+  expect(said(events)).toBe('it runs in the background and it went on')
+
+  const from = events.length
+  await send(claude, leaves({ jobs: ['Build'], end: 'during', runs: 'echo on', states: false, lists: false }))
+  await ended(events, 2)
+  expect(said(events.slice(from))).toBe('it runs in the background')
+  expect(ends(events)).toEqual(['turn.finished', 'turn.finished'])
+})
+
+test.each(['during', 'after'])(
+  'claude: a CLI that does not go on after a command that ended %s the answer does not hold the turn',
+  async (end) => {
+    const { account, events, send } = await setup({ wakeMs: 300 })
+    await send(await account('claude'), leaves({ jobs: ['Build'], end, wakes: false }))
+    await ended(events)
+    expect(said(events)).toBe('it runs in the background')
+    expect(ends(events)).toEqual(['turn.finished'])
+    // Nothing is left that a client would show as running.
+    expect(events.findLast(({ event }) => event.type === 'jobs')?.event).toEqual({
+      type: 'jobs',
+      jobs: [],
+      waiting: false,
+    })
+  },
+)
+
+test('claude: a message written while a command ends is answered in the same turn, after what the command brought', async () => {
+  const { account, events, send, seen } = await setup()
+  const claude = await account('claude')
+  const turn = await send(claude, leaves({ jobs: ['Build'], end: 'during', until: 'message' }))
+  await seen((event) => event.type === 'text.delta')
+  const message = randomUUID()
+  expect((await send(claude, 'and lint it', message)).id).toBe(turn.id)
+  await ended(events)
+  expect(said(events)).toBe('it runs in the background and it has ended heard and lint it')
+  expect(read(events)).toEqual([message])
+  expect(ends(events)).toEqual(['turn.finished'])
+})
+
+test('claude: a turn whose agent is about to go on can be stopped, paused and written to', async () => {
+  const { client, account, chat, events, send, seen } = await setup({ wakeMs: NEVER_MS })
+  const claude = await account('claude')
+  const waits = leaves({ jobs: ['Build'], end: 'during', wakes: false })
+  const waiting = (from: number) =>
+    vi.waitFor(
+      () => expect(events.slice(from).some(({ event }) => event.type === 'jobs' && event.waiting)).toBe(true),
+      {
+        timeout: 10_000,
+      },
+    )
+  const { id } = await send(claude, waits)
+  await waiting(0)
+  await client.request('turn.stop', { id })
+  await ended(events)
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
+
+  const from = events.length
+  await send(claude, waits)
+  await waiting(from)
+  await client.request('pause.start', { id: randomUUID(), chatIds: [chat.id], except: [] })
+  await seen((event) => event.type === 'turn.paused')
+  expect(ends(events)).toEqual(['turn.stopped', 'turn.paused'])
+})
+
 test('claude: the agent of a task is told that Vecdo waits for its jobs, and to watch instead of asking', async () => {
   const { account, events, send } = await setup()
   await send(await account('claude'), 'jobs told')
@@ -262,17 +388,24 @@ test('claude: a reviewer or the Decider does not wait for what it left running',
   const works = new Background(true)
   works.read(line)
   expect(works.waits).toBe(true)
-  expect(works.waiting()).toEqual({
-    type: 'jobs',
-    jobs: [{ id: 'b1', title: 'Run the tests', since: 5 }],
-    waiting: true,
-  })
+  expect(works.waiting()).toEqual([
+    { type: 'jobs', jobs: [{ id: 'b1', title: 'Run the tests', since: 5 }], waiting: true },
+  ])
+  // What an agent that it started says is no other round of its own.
+  expect(works.read('{"type":"stream_event","event":{},"parent_tool_use_id":"t1"}')).toEqual([])
   // The agent works again: the CLI started another round.
   expect(works.read('{"type":"stream_event","event":{}}')).toEqual([
     { type: 'jobs', jobs: [{ id: 'b1', title: 'Run the tests', since: 5 }], waiting: false },
   ])
   expect(works.ended()).toEqual([{ type: 'jobs', jobs: [], waiting: false }])
   expect(new Background(true).ended()).toEqual([])
+  // Nor for the end of one of them that the agent has not heard of.
+  const none = JSON.stringify({ type: 'system', subtype: 'background_tasks_changed', tasks: [] })
+  for (const one of [looks, works]) {
+    one.read(line)
+    one.read(none)
+  }
+  expect([looks.waits, works.waits]).toEqual([false, true])
 })
 
 test('codex: a message is steered into the turn that runs', async () => {

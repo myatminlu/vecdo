@@ -87,6 +87,8 @@ interface Options {
   tmpDir: string
   /** The CLI to start. Found automatically when empty. */
   command?: string[]
+  /** How long a run waits for the CLI to go on by itself, other than `WAKE_MS`, for tests. */
+  wakeMs?: number
 }
 
 /** How long the temporary files of a task stay when no turn of it ran (`tidy`). */
@@ -97,6 +99,12 @@ const TIDY_LOOKS = 100_000
 const QUESTION_TOOL = 'AskUserQuestion'
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+/**
+ * How long a run waits after an answer for the CLI to begin another round, or to say that it is idle, when nothing runs in
+ * the background any more. It does one of them at once (within 20 ms, 2.1.353), so this is only for a CLI that does not:
+ * then the run ends with the answer that it has.
+ */
+const WAKE_MS = 30_000
 /** How long Claude may take to connect to the servers whose sign-in is asked about, and how often it is asked. */
 const SIGN_IN_CHECK_MS = 30_000
 const STATUS_EVERY_MS = 500
@@ -140,6 +148,7 @@ export class ClaudeAdapter implements AgentAdapter {
   run(input: TurnInput): AgentRun {
     let process: AgentProcess | undefined
     const inbox = new Inbox()
+    const { wakeMs = WAKE_MS } = this.#options
     const start = () => {
       const history = shareHistory(this.#options.historyDir, input)
       const sessionId = input.session?.id ?? randomUUID()
@@ -212,7 +221,14 @@ export class ClaudeAdapter implements AgentAdapter {
           cwd: input.cwd,
           // The agents that this one starts work with the model of the chat, unless it or their own file names another.
           // The built-in Explore keeps the model that Claude Code gives it, which this setting does not reach.
-          env: { ...env(input.account), CLAUDE_CODE_TMPDIR: scratch, CLAUDE_CODE_SUBAGENT_MODEL: input.model, ...hub },
+          env: {
+            ...env(input.account),
+            CLAUDE_CODE_TMPDIR: scratch,
+            CLAUDE_CODE_SUBAGENT_MODEL: input.model,
+            // It says when it is idle, so when nothing comes any more after an answer (`Background`).
+            CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
+            ...hub,
+          },
         },
       )
       // A conversation also counts what it has cost before, so the cost of this run starts from there.
@@ -228,7 +244,7 @@ export class ClaudeAdapter implements AgentAdapter {
     return {
       events: (async function* () {
         try {
-          yield* follow(start, input, inbox)
+          yield* follow(start, input, inbox, wakeMs)
         } finally {
           inbox.closed = true
         }
@@ -847,10 +863,27 @@ export class Inbox {
  * change: a long render, a build, or a watcher that ends when the user has done something outside Vecdo. Like Claude Code
  * itself, a run that may wait does not end with the answer while one of them runs: the CLI wakes the agent when one ends,
  * in another round of the same process. Ending the process would stop them.
+ *
+ * One that ends while the agent writes its answer has left the list before the `result`, and the CLI wakes the agent
+ * right after it. A run that ended there closed the input of an agent that went on, whose tools then all failed, and the
+ * task stood still as finished (seen on 2026-12-21). `queued_turn_count` of the result counts only messages of a person.
+ * So the run also goes on while the agent has not heard of an end (`#news`), and after any of them has ended until the
+ * CLI says that it is idle, which it does only when nothing is left. Several that end together get a round each, of which
+ * only the last asks the model. All of it was measured with 2.1.341, 2.1.346 and 2.1.353; an older CLI that does not say
+ * its state is waited for only by `#news`.
  */
 export class Background {
   readonly #mayWait: boolean
   #jobs: Job[] = []
+  /** One of them has ended in this run. */
+  #ended = false
+  /** One of them has ended after the last request to the model, which takes in all that ended before it. */
+  #news = false
+  /** What the CLI says about its session. `null` when it does not. */
+  #idle: boolean | null = null
+  /** The agent has ended its answer, and no other round has begun. */
+  #answered = false
+  /** What was said last: that the run waits. */
   #waiting = false
   #shown = false
 
@@ -860,48 +893,74 @@ export class Background {
 
   /** What a line of the CLI says about them: their list, or that the agent works again after it waited. */
   read(line: string): AgentEvent[] {
-    if (line.includes('"background_tasks_changed"')) {
-      // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
-      let message: any
-      try {
-        message = JSON.parse(line)
-      } catch {
-        return []
-      }
-      if (message.type !== 'system' || !Array.isArray(message.tasks)) return []
-      // biome-ignore lint/suspicious/noExplicitAny: see above
-      this.#jobs = message.tasks.map((task: any) => ({
-        id: String(task.task_id ?? ''),
-        title: String(task.description || 'A command in the background'),
-        since: Number.isSafeInteger(task.start_time) ? task.start_time : Date.now(),
-      }))
-      // When the last one has ended, the CLI wakes the agent at once.
-      if (this.#jobs.length === 0) this.#waiting = false
-      return [this.#event()]
+    // Agents that Claude starts itself report in the same stream, also while the one of the chat waits for them.
+    if (line.startsWith('{"type":"stream_event"') || line.startsWith('{"type":"assistant"'))
+      return line.includes('"parent_tool_use_id":"') ? [] : this.#works()
+    if (!line.includes('"type":"system"')) return []
+    // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+    let message: any
+    try {
+      message = JSON.parse(line)
+    } catch {
+      return []
     }
+    if (message.type !== 'system') return []
+    if (message.subtype === 'session_state_changed') this.#idle = message.state === 'idle'
+    if (message.subtype === 'status' && message.status === 'requesting') this.#news = false
     // A new round: one of them ended, or the user wrote something.
-    if (this.#waiting && (line.startsWith('{"type":"stream_event"') || line.startsWith('{"type":"assistant"'))) {
-      this.#waiting = false
-      return [this.#event()]
+    if (message.subtype === 'init') return this.#works()
+    if (message.subtype !== 'background_tasks_changed' || !Array.isArray(message.tasks)) return []
+    // biome-ignore lint/suspicious/noExplicitAny: see above
+    const jobs: Job[] = message.tasks.map((task: any) => ({
+      id: String(task.task_id ?? ''),
+      title: String(task.description || 'A command in the background'),
+      since: Number.isSafeInteger(task.start_time) ? task.start_time : Date.now(),
+    }))
+    if (this.#jobs.some(({ id }) => !jobs.some((job) => job.id === id))) {
+      this.#ended = true
+      this.#news = true
     }
-    return []
+    this.#jobs = jobs
+    // When the last one has ended, the CLI wakes the agent at once.
+    if (jobs.length === 0) this.#waiting = false
+    return [this.#event()]
   }
 
-  /** Whether the run goes on after an answer, because the agent goes on when one of them ends. */
+  /** Whether the run goes on after an answer, because the agent goes on when one of them ends, or has ended. */
   get waits(): boolean {
-    return this.#mayWait && this.#jobs.length > 0
+    return this.#mayWait && (this.#jobs.length > 0 || this.#news || (this.#ended && this.#idle === false))
   }
 
-  /** The agent has ended its answer, and the run waits for them. */
-  waiting(): AgentEvent {
+  /** The agent has ended its answer, and the run waits. Nothing to show while only the CLI has to say that it is idle. */
+  waiting(): AgentEvent[] {
+    this.#answered = true
+    if (this.#jobs.length === 0 && !this.#news) return []
     this.#waiting = true
-    return this.#event()
+    return [this.#event()]
+  }
+
+  /** Whether the CLI has to go on at once after the answer, or be idle, since nothing runs any more. */
+  get due(): boolean {
+    return this.#answered && this.#jobs.length === 0
+  }
+
+  /** Whether nothing comes any more after the answer, as the CLI says. */
+  get over(): boolean {
+    return this.due && this.#idle === true && !this.#news
   }
 
   /** At the end of the run, which also ends them: that nothing runs any more, when something was shown. */
   ended(): AgentEvent[] {
     if (!this.#shown || (this.#jobs.length === 0 && !this.#waiting)) return []
     this.#jobs = []
+    this.#waiting = false
+    return [this.#event()]
+  }
+
+  /** The agent works again. */
+  #works(): AgentEvent[] {
+    this.#answered = false
+    if (!this.#waiting) return []
     this.#waiting = false
     return [this.#event()]
   }
@@ -954,6 +1013,7 @@ async function* follow(
   start: () => { process: AgentProcess; isLost: boolean; fresh: boolean },
   input: TurnInput,
   inbox: Inbox,
+  wakeMs: number,
 ): AsyncGenerator<AgentEvent> {
   const { process, isLost, fresh } = start()
   if (isLost) yield { type: 'notice', text: CONVERSATION_LOST }
@@ -969,6 +1029,32 @@ async function* follow(
     if (keychain || !KEYCHAIN.test(process.stderr)) return []
     keychain = true
     return [{ type: 'notice', text: KEYCHAIN_CLOSED }]
+  }
+  /** The end of an answer after which the run waits for another round of the CLI. */
+  let answered: AgentEvent | null = null
+  /** The CLI has begun none and is not idle: its input is ended, so that it ends too. */
+  let gaveUp = false
+  let late: NodeJS.Timeout | undefined
+  const watchTheClock = () => {
+    if (!background.due) {
+      clearTimeout(late)
+      late = undefined
+      return
+    }
+    late ??= setTimeout(() => {
+      gaveUp = true
+      inbox.closed = true
+      void process.finish()
+    }, wakeMs).unref()
+  }
+  const end = async function* (event: AgentEvent): AsyncGenerator<AgentEvent> {
+    clearTimeout(late)
+    inbox.closed = true
+    yield* background.ended()
+    // The conversation has to be completely on disk before another turn can continue it.
+    await process.finish()
+    yield* keychainNotice()
+    yield event
   }
   for await (const line of process.lines) {
     yield* keychainNotice()
@@ -1013,26 +1099,24 @@ async function* follow(
       continue
     }
     yield* background.read(line)
+    // A message of the user that is still in the queue of the CLI gets another round too.
+    if (answered && background.over && !inbox.pending) return yield* end(answered)
+    watchTheClock()
     for (const event of parse(line)) {
       // Another round answers what came at the end, or the message of the run after the CLI reported what was left.
       if (event.type === 'turn.finished' && inbox.pending) continue
       // The CLI wakes the agent when one of them ends, in another round of the same process.
       if (event.type === 'turn.finished' && background.waits) {
-        yield background.waiting()
+        answered = event
+        yield* background.waiting()
+        watchTheClock()
         continue
       }
-      if (event.type === 'turn.finished' || event.type === 'turn.failed') {
-        inbox.closed = true
-        yield* background.ended()
-        // The conversation has to be completely on disk before another turn can continue it.
-        await process.finish()
-        yield* keychainNotice()
-        yield event
-        return
-      }
+      if (event.type === 'turn.finished' || event.type === 'turn.failed') return yield* end(event)
       yield event
     }
   }
+  if (gaveUp && answered) return yield* end(answered)
   throw new Error(process.stderr.trim() || 'Claude ended without a result')
 }
 

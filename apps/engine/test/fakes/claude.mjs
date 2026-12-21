@@ -105,18 +105,26 @@ if (option('--session-id') && existsSync(transcript)) {
 
 /** The message that is answered now. */
 let current = null
-/** A command of "job" that runs in the background. It ends with the process. */
-let job = null
+/** The commands of "job" and "leaves" that run in the background, by their id. They end with the process. */
+const jobs = new Map()
+/** What ended in the background and the agent has not heard of: the CLI wakes it with each in another round. */
+const news = []
+/** What "leaves" says about the CLI and its agent. */
+let plan = {}
+/** Whether the agent works for "job" or "leaves": what ends meanwhile waits for its next request or the next round. */
+let busy = false
 // A command of the last process that still ran in the background when it ended. Like the real one (2.1.339), the next
 // process reports it as stopped, in a round of its own without a model, and queues the message for the round after.
 const left = `${transcript}.background`
 let unfinished = option('--resume') && existsSync(left) ? readFileSync(left, 'utf8') : null
-const end = (result, is_error = false) => {
+const end = (result, is_error = false, num_turns = 1) => {
   lifecycle(current, 'completed')
   current = null
   // The tokens of this round, and the cost of the whole conversation, like the real one.
   const usage = { input_tokens: 2, cache_read_input_tokens: 300, cache_creation_input_tokens: 40, output_tokens: 7 }
-  say({ type: 'result', subtype: 'success', is_error, result, session_id: session, total_cost_usd: bill(), usage })
+  const total = { session_id: session, total_cost_usd: bill(), ...(num_turns > 0 ? { usage } : {}) }
+  // Only messages of a person count as queued, never the end of a command in the background.
+  say({ type: 'result', subtype: 'success', is_error, result, num_turns, queued_turn_count: 0, ...total })
 }
 const text = (value) => {
   say({
@@ -168,6 +176,100 @@ const askUs = (tool_name, input, tool_use_id) =>
     const request = { subtype: 'can_use_tool', tool_name, input, ...(tool_use_id ? { tool_use_id } : {}) }
     say({ type: 'control_request', request_id, request })
   })
+
+/** What the session does now, for a client that asked for it, unless "leaves" plays an older CLI. */
+function sayState(state) {
+  if (process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS !== '1' || plan.states === false) return
+  say({ type: 'system', subtype: 'session_state_changed', state, session_id: session })
+}
+
+/** A request to the model, which takes in all that has ended in the background until now. */
+function askModel() {
+  news.length = 0
+  say({ type: 'system', subtype: 'status', status: 'requesting', session_id: session })
+}
+
+function listJobs() {
+  if (plan.lists === false) return
+  const tasks = [...jobs.values()].map(({ task }) => task)
+  say({ type: 'system', subtype: 'background_tasks_changed', tasks, session_id: session })
+}
+
+/** Runs a command in the background, which ends after `ms`, or when `endJob` says so. */
+function startJob(description, ms) {
+  const task_id = `b${jobs.size + 1}`
+  const task = { task_id, task_type: 'local_bash', description, start_time: Date.now() }
+  jobs.set(task_id, { task, timer: ms === undefined ? undefined : setTimeout(() => endJob(task_id), ms) })
+  listJobs()
+  say({ type: 'system', subtype: 'task_started', ...task, is_backgrounded: true })
+}
+
+/** The CLI says at once that one has ended, and tells the agent at its next request, or wakes it with another round. */
+function endJob(task_id) {
+  const { task, timer } = jobs.get(task_id)
+  clearTimeout(timer)
+  jobs.delete(task_id)
+  say({ type: 'system', subtype: 'task_updated', task_id, patch: { status: 'completed' } })
+  say({ type: 'system', subtype: 'task_notification', task_id, status: 'completed', summary: task.description })
+  listJobs()
+  news.push(task)
+  if (!busy) setImmediate(goOn)
+}
+
+/**
+ * After a result, like the real one (measured with 2.1.341 to 2.1.353): another round at once for each command that ended
+ * and that the agent has not heard of, of which only the last one asks the model, then one for each message of the user
+ * that came meanwhile. Only when nothing is left it says that it is idle, also while other commands still run.
+ */
+async function goOn() {
+  if (busy || plan.wakes === false) return
+  while (news.length > 0 || queue.length > 0) {
+    busy = working = true
+    sayState('running')
+    const init = () =>
+      say({ type: 'system', subtype: 'init', session_id: session, model: option('--model'), mcp_servers: mcpServers() })
+    init()
+    if (news.length > 0) {
+      for (let more = news.length - 1; more > 0; more--) {
+        end('', false, 0)
+        init()
+      }
+      askModel()
+      if (plan.runs) {
+        const { behavior } = await askUs('Bash', { command: plan.runs }, 'after-the-job')
+        text(behavior === 'allow' ? ' and it went on' : ' and its tools failed')
+      } else text(' and it has ended')
+    } else {
+      current = queue.shift()
+      lifecycle(current, 'started')
+      askModel()
+      text(` heard ${current.message.content}`)
+    }
+    end('ok')
+    busy = working = false
+  }
+  sayState('idle')
+}
+
+/** "leaves": see where it is asked. */
+async function leaves() {
+  busy = working = true
+  sayState('running')
+  askModel()
+  for (const job of plan.jobs) startJob(job)
+  const endAll = () => {
+    for (const id of [...jobs.keys()]) endJob(id)
+  }
+  if (plan.end === 'before') endAll()
+  askModel()
+  text(plan.says ?? 'it runs in the background')
+  if (plan.until === 'message') while (queue.length === 0) await new Promise((resolve) => setTimeout(resolve, 10))
+  if (plan.end === 'during') endAll()
+  end('ok')
+  busy = working = false
+  if (plan.end === 'after') endAll()
+  void goOn()
+}
 
 /** Every step is one answer of the model, and all but the last one use a tool. */
 async function spend(usd, steps) {
@@ -506,24 +608,19 @@ for await (const line of createInterface({ input: process.stdin })) {
     // "job <ms> <what>": ends its answer while a command of its own runs in the background, like a render. Like the real
     // one, it wakes the agent in another round when the command ends, as long as nothing has ended the process.
     const [, ms, ...what] = request.split(' ')
-    const task = { task_id: 'b1', task_type: 'local_bash', description: what.join(' '), start_time: Date.now() }
-    say({ type: 'system', subtype: 'task_started', ...task, is_backgrounded: true })
-    say({ type: 'system', subtype: 'background_tasks_changed', tasks: [task] })
+    sayState('running')
+    startJob(what.join(' '), Number(ms))
+    askModel()
     text('it runs in the background')
     end('ok')
-    job = setTimeout(() => {
-      say({
-        type: 'system',
-        subtype: 'task_notification',
-        task_id: 'b1',
-        status: 'completed',
-        summary: task.description,
-      })
-      say({ type: 'system', subtype: 'background_tasks_changed', tasks: [] })
-      say({ type: 'system', subtype: 'init', session_id: session, model: option('--model'), mcp_servers: mcpServers() })
-      text(' and it has ended')
-      end('ok')
-    }, Number(ms))
+    sayState('idle')
+  } else if (request.startsWith('leaves ')) {
+    // "leaves <json>": like "job", with the commands `jobs`, which `end` "before" its last request to the model, "during"
+    // its answer or right "after" it. `says`: its answer, which goes on `until` a "message" of the user came. `runs`: the
+    // command that it runs once it was woken. `wakes`, `states` and `lists` are false for a CLI that begins no other
+    // round and is not idle either, one that does not say its state, and one that lists no commands.
+    plan = JSON.parse(request.slice(7))
+    void leaves()
   } else if (request.startsWith('background ')) {
     // "background <what>": leaves a command running in the background at the end of its answer, like a long render.
     writeFileSync(left, request.slice(11))
@@ -555,4 +652,6 @@ for await (const line of createInterface({ input: process.stdin })) {
     end('ok')
   }
 }
-clearTimeout(job)
+// Its input has ended: commands end with it, and what it asks gets no answer any more, like "Stream closed".
+for (const { timer } of jobs.values()) clearTimeout(timer)
+if (plan.runs) for (const resolve of asked.values()) resolve({ behavior: 'deny', message: 'Stream closed' })

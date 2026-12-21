@@ -2862,9 +2862,9 @@ export class Runner {
         if (event.type === 'tool.finished') told.finished(event.id, event.ok)
         running.makeWay()
         settled()
-        // An answer that ended while its jobs still run hands over now, not when they end, which may be hours later.
-        if (event.type === 'jobs' && event.waiting && event.jobs.length > 0)
-          handedUntil = await this.#delivery.note(turn, handedUntil)
+        // An answer that ended while its jobs still run hands over now, not when they end, which may be hours later. Also
+        // one after which the agent goes on because they have just ended: its next answer has only its own list.
+        if (event.type === 'jobs' && event.waiting) handedUntil = await this.#delivery.note(turn, handedUntil)
         // Other tasks spend from the same budget, and this task only what the user has allowed.
         if (
           event.type === 'cost' &&
