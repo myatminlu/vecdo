@@ -55,8 +55,8 @@ const LOCAL_WAIT_MS = 1_000
 /** A tool may take long. It only fails when it stops reporting progress for this long. */
 const CALL_TIMEOUT_MS = 10 * 60_000
 const ERROR_LENGTH = 500
-/** The client secrets of Google have 24 letters and more. */
-const SHORTEST_CLIENT_SECRET = 20
+/** The client secrets of Google have 24 letters and more, and one is known by its first ones. */
+const CLIENT_SECRET_START = 20
 
 /** Agents add their own name in front of a tool, so the whole has to stay short. */
 const NAME_LENGTH = 44
@@ -218,7 +218,7 @@ export class McpServers {
   readonly #live = new Map<string, Live>()
   /** Sign-ins that wait for the browser, by their `state`. */
   readonly #logins = new Map<string, Returned>()
-  /** The client secrets of Google's servers that this engine has used, to know one that an agent writes. */
+  /** How the client secrets of Google's servers that this engine has used begin, to know one wherever it is written. */
   readonly #clientSecrets = new Set<string>()
   readonly #changeListeners = new Set<(change: Change) => void>()
   /** The automatic import that runs now, which another one joins, so that nothing is added twice. */
@@ -332,7 +332,7 @@ export class McpServers {
 
   /** Whether a value has the client secret of a server of Google in it, which no task may keep (`TaskSecrets`). */
   hasClientSecret(value: string): boolean {
-    return [...this.#clientSecrets].some((secret) => value.includes(secret))
+    return [...this.#clientSecrets].some((start) => value.includes(start))
   }
 
   /**
@@ -347,10 +347,13 @@ export class McpServers {
     )
   }
 
-  /** One that is shorter than any of Google's was typed wrong, and would be found in words that have nothing to hide. */
+  /**
+   * By its start, so that one is known also where it was cut, like in the title of a new task. One that is shorter than
+   * any of Google's was typed wrong, and would be found in words that have nothing to hide.
+   */
   #know(client: StoredOAuthClientInformation | undefined): void {
-    const secret = client?.client_secret
-    if (secret && secret.length >= SHORTEST_CLIENT_SECRET) this.#clientSecrets.add(secret)
+    const start = client?.client_secret?.slice(0, CLIENT_SECRET_START)
+    if (start?.length === CLIENT_SECRET_START) this.#clientSecrets.add(start)
   }
 
   /**

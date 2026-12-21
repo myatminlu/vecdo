@@ -167,7 +167,7 @@ test('an agent that writes the client secret or a token, wherever it has them fr
   await client.request('mcp.login', { id })
   const say = await agentOf({ client }, id)
   const own = `The client: ${CLIENT.secret}`
-  const another = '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-the-user'
+  const another = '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nother'
   leaked = `${own}\nThe sign-in: ${[...google.tokens].at(-1)}\nTo renew it: ${[...google.refreshes].at(-1)}\nThe website: ${another}`
   const said = await say('tool gmail__search_threads {}')
   expect(said).toContain('The client: [hidden]')
@@ -208,7 +208,10 @@ test('the client secret that the user puts in a message by mistake is refused, a
   await expect(client.request('idea.save', idea)).rejects.toThrow(why)
   const task = { id: randomUUID(), projectId: project.id, name: words }
   await expect(client.request('workspace.create', task)).rejects.toThrow(why)
-  expect(written()).not.toContain(CLIENT.secret)
+  // The title of a new task is cut, and the secret in it with it.
+  const cut = { ...task, id: randomUUID(), name: words.slice(0, -5) }
+  await expect(client.request('workspace.create', cut)).rejects.toThrow(why)
+  expect(written()).not.toContain(CLIENT.secret.slice(0, -5))
   // The same words without it go on, and the form takes it again for the other server.
   expect(await say('Here is it: nothing')).toContain('Here is it: nothing')
   await client.request('mcp.remove', { id })
