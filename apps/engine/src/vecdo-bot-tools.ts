@@ -43,6 +43,17 @@ interface Caller {
   projectId: string
 }
 
+/**
+ * What the bot writes to a task has names of its secrets, never a password, a key or a token itself: the bot has none, and
+ * the words would be in the chat of the task as they are. Refused with the way there, because a task needs the value.
+ */
+function hasNoKeys(...texts: string[]): void {
+  if (texts.every((text) => withoutSecrets(text) === text)) return
+  throw new BotRefused(
+    'This has what looks like a password, a key or a token, which you never write to a task. Write it without: the owner gives it to the task in its own chat, with "Add a secret…".',
+  )
+}
+
 export class BotTools {
   readonly tools: Tool[] = BOT_TOOLS
   readonly #bot: VecdoBot
@@ -148,6 +159,7 @@ export class BotTools {
     from: string
   }): Promise<string> {
     if (!asked.task) throw new BotRefused('Say what the new task should do.')
+    hasNoKeys(asked.task, asked.name)
     if (asked.task.length > MESSAGE_LETTERS) throw new BotRefused(`At most ${MESSAGE_LETTERS} letters.`)
     const project = this.#project(asked.project)
     // Taken before anything waits, so that several calls at the same moment never pass the same brake together.
@@ -258,6 +270,7 @@ export class BotTools {
 
   async #message({ workspace, chat }: Task, message: string): Promise<string> {
     if (!message) throw new BotRefused('Say what to tell the task.')
+    hasNoKeys(message)
     if (message.length > MESSAGE_LETTERS) throw new BotRefused(`At most ${MESSAGE_LETTERS} letters.`)
     this.#bot.mayAct()
     if (workspace.archivedAt !== null) throw new BotRefused(`"${workspace.name}" is archived.`)

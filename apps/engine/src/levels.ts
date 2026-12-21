@@ -194,6 +194,14 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'automation.runs': 'read',
   'automation.notes': 'read',
   'automation.writeNotes': 'authority',
+  // The names and notes of the secrets, which the chats say too, never a value.
+  'secret.list': 'read',
+  // Gives a task something, like a message to it. It never writes over a secret that is there.
+  'secret.add': 'work',
+  // A value leaves the engine only for an app, or for a terminal after a yes in an app: the key of the terminal is one
+  // that every program outside a guard can read, and showing a password is not only reading.
+  'secret.reveal': 'authority',
+  'secret.remove': 'authority',
 }
 
 /** What a connection has to have proved for this request. */

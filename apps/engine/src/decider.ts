@@ -463,7 +463,8 @@ export class Decider {
     const { turn: own, woke } = askedIn(this.#store, started)
     const added = addedIn(this.#store.readTurn(turn.id))
     const asked = [...(own ? [askedAbout(own)] : []), ...added].join('\n\nThen the user wrote:\n')
-    return withoutSecrets(woke ? [asked, WOKE_ASKED].filter(Boolean).join('\n\n') : asked)
+    const all = woke ? [asked, WOKE_ASKED].filter(Boolean).join('\n\n') : asked
+    return withoutSecrets(this.#store.quoted(turn.chatId, all))
   }
 
   async #think(
@@ -475,7 +476,7 @@ export class Decider {
     by: DeciderAgent,
   ): Promise<void> {
     const { depth, sure } = this.#store.getSettings().decider
-    const before = withoutSecrets(workSoFar(this.#store.readTurn(turn.id)))
+    const before = withoutSecrets(this.#store.quoted(turn.chatId, workSoFar(this.#store.readTurn(turn.id))))
     const pictureAt = this.#pictureAt
     const text = deciderRequest(
       decision,
@@ -768,7 +769,7 @@ export class Decider {
     const run = this.#store.getDeciderRun(id)
     const items = run.items ?? []
     if (items.length === 0) return
-    const text = deciderCompareRequest(items, withoutSecrets(reply.text))
+    const text = deciderCompareRequest(items, withoutSecrets(this.#store.quoted(reply.chatId, reply.text)))
     const ended = this.#store.findTurn(run.turnId)
     if (!ended) return
     const input = this.#input(ended, { accountId: run.accountId, model: run.model }, DECIDER_COMPARE_INSTRUCTIONS, text)

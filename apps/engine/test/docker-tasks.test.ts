@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { join } from 'node:path'
 import { test as anyTest, expect, onTestFinished, vi } from 'vitest'
@@ -91,9 +91,10 @@ async function setup(docker: Awaited<ReturnType<typeof pretendDocker>>, data = j
       if (input.text === 'write') writeFileSync(join(input.cwd, 'login.ts'), 'export const a = 1\n')
       const running = echo.run(input)
       // What its agent asks of Docker while it runs, like a container with all rights.
-      if (!input.text.startsWith('privileged')) return running
+      const binds = /^binds (.*)/.exec(input.text)?.[1]
+      if (!binds && !input.text.startsWith('privileged')) return running
       const events = async function* () {
-        during.push(await run(input.docker, { Privileged: true }))
+        during.push(await run(input.docker, binds ? { Binds: JSON.parse(binds) } : { Privileged: true }))
         yield* running.events
       }
       return { ...running, events: events() }
@@ -159,6 +160,31 @@ test('what Docker was refused is told in the chat of the task, once a turn', asy
   expect(notices(events)).toEqual([
     'Docker refused a privileged container, which reaches everything of this computer. The agent asks with run_outside_guard when it needs it.',
   ])
+})
+
+test('a container never sees the secrets of a task, and what the chat says of it has no password or key', async () => {
+  const docker = await pretendDocker()
+  const { client, say, during, data } = await setup(docker)
+  const account = await addAccount(client, 'echo')
+  const { chat, workspace } = await newChat(client)
+  const value = 'Tr0ub4dor-fake-93x'
+  await client.request('secret.add', { chatId: chat.id, name: 'db-password', value })
+  // Not its own, which its agent reads in the guard, nor those of others, nor all of them, also through a link.
+  const secrets = join(data, 'secrets')
+  symlinkSync(join(secrets, chat.id), join(workspace.path, 'linked'))
+  for (const folder of [secrets, join(secrets, chat.id), join(secrets, chat.id, 'db-password'), data]) {
+    await say(chat.id, account, `binds ${JSON.stringify([`${folder}:/x:ro`])}`)
+  }
+  await say(chat.id, account, `binds ${JSON.stringify([`${workspace.path}/linked:/x:ro`])}`)
+  expect(during).toEqual([403, 403, 403, 403, 403])
+  // A refusal names what the agent asked for, which may have a value of the task or a new key in it.
+  const token = ['ghp', 'Fake1'.padEnd(36, 'xY7')].join('_')
+  const events = await say(chat.id, account, `binds ${JSON.stringify([`/away/${value}/${token}:/x`])}`)
+  expect(during.at(-1)).toBe(403)
+  expect(docker.made).toEqual([])
+  const notices = events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+  expect(notices.at(-1)).toContain('Docker refused a container that would see /away/🔑 db-password (hidden)/[hidden')
+  for (const secret of [value, token]) expect(JSON.stringify(notices)).not.toContain(secret)
 })
 
 test('This computer, a project with Full access and a run that only reads get no Docker through the filter', async () => {

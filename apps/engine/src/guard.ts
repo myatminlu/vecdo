@@ -23,8 +23,7 @@ import { sealClosed } from './windows-helper.ts'
  * Wraps a command so that it cannot destroy files outside the `writable` folders, nor change or make anything in the
  * `closed` ones, also inside `writable`. In an entry, `*` stands for any part of a name, and at the end for every path
  * that starts like it.
- */
-/**
+ *
  * `logins`: the files of the agent's own default login of `keepLogins`, which it may read, like ~/.codex/auth.json for
  * the first login of Codex. All others stay closed.
  *
@@ -32,6 +31,9 @@ import { sealClosed } from './windows-helper.ts'
  * On macOS, where a new file may be made outside the open folders, none is made in their git folders (`gitElsewhere`).
  *
  * `docker`: the socket of Vecdo's filter of Docker for the task (`withDocker`).
+ *
+ * `readable`: folders inside those of `keepPrivate` that it may read but not change: the secrets of its own task
+ * (`withReadable`).
  */
 export type Guard = ((
   command: string[],
@@ -40,6 +42,7 @@ export type Guard = ((
   logins?: string[],
   looked?: string[],
   docker?: string | null,
+  readable?: string[],
 ) => string[]) & {
   /**
    * The same guard, whose programs reach the network through `proxy`, the proxy of the engine for one task, which keeps
@@ -61,7 +64,21 @@ export const throughProxy = (guard: Guard, proxy: string | null | undefined): Gu
  */
 export const withDocker = (guard: Guard, socket: string | null | undefined): Guard =>
   socket
-    ? (command, writable, closed, logins, looked) => guard(command, writable, closed, logins, looked, socket)
+    ? (command, writable, closed, logins, looked, _docker, readable) =>
+        guard(command, writable, closed, logins, looked, socket, readable)
+    : guard
+
+/**
+ * `guard`, in which a command also reads `folders`, which are closed to everything else in it, and changes nothing in
+ * them: the secrets of its own task (`task-secrets.ts`). In the data guard and in the minimum guard.
+ */
+export const withReadable = (guard: Guard, folders: string[] | undefined): Guard =>
+  folders?.length
+    ? (command, writable, closed, logins, looked, docker, readable = [], ...later) =>
+        (guard as (...args: unknown[]) => string[])(
+          ...[command, writable, closed, logins, looked, docker, [...folders, ...readable]],
+          ...(later as unknown[]),
+        )
     : guard
 
 /**
@@ -298,9 +315,10 @@ export function keepUnreadable(...paths: string[]): void {
 }
 
 /**
- * Folders that nothing in the guard may read but the folders of them that it may change: those of the accounts of Vecdo,
- * with their logins, like the auth.json of Codex. An agent reads only the folder of its own account, which its adapter
- * opens. The engine names them when it starts (`keepPrivate`).
+ * Folders that nothing in the guard may read but the folders of them that it may change or read: those of the accounts
+ * of Vecdo, with their logins, like the auth.json of Codex, and the secrets of the tasks. An agent reads only the folder
+ * of its own account, which its adapter opens, and the secrets of its own task (`readable`). The engine names them when
+ * it starts (`keepPrivate`).
  */
 const PRIVATE = new Set<string>()
 
@@ -365,12 +383,14 @@ function linkedFile(path: string): string[] {
 /**
  * Places in which nothing in the guard may change or make anything, like the settings of the user's own CLIs, which
  * would start programs or give instructions later, outside the guard, also when a turn of another account made them
- * (H2, the review of 2026-12-11), and on macOS the folders above them too (`aboveClosed`). The engine names them when it
- * starts (`keepClosed`).
+ * (H2, the review of 2026-12-11), and on macOS the folders above them too (`aboveClosed`). And the folders of the
+ * engine's own that only the engine writes, like the secrets of the tasks: no new file, folder or link there either,
+ * which the engine would find in the place of its own later and follow outside the guard, also when they are in an open
+ * folder, like a data folder in /tmp. The engine names them when it starts (`keepClosed`).
  */
 const CLOSED = new Set<string>()
 
-/** Keeps everything in the guard from changing or making these places, from now on. */
+/** Keeps everything in the guard from changing or making these places, or anything in them, from now on. */
 export function keepClosed(...places: string[]): void {
   for (const place of places) CLOSED.add(place)
 }
@@ -465,6 +485,16 @@ function privateFolders(open: string[]): string {
     ...(folders.length > 0 ? [`(deny file-read-data ${paths(folders)})`] : []),
     ...(folders.length > 0 && own.length > 0 ? [`(allow file-read-data ${paths(own)})`] : []),
   ].join('\n')
+}
+
+/**
+ * The rule of a profile that keeps the places of `keepClosed` as they are, by their path and their real path, in every
+ * way of writing: also their flags and attributes, with which a file would stay when the engine removes it.
+ */
+function closedPlaces(): string {
+  const paths = [...new Set([...CLOSED].flatMap((path) => [path, real(path)]))]
+  // The operations that the open folders allow are named too (WRITES): "file-write*" alone would not win against them.
+  return paths.length === 0 ? '' : `(deny ${WRITES} ${paths.map(filter).join(' ')})`
 }
 
 /**
@@ -1366,7 +1396,15 @@ function dockerVariables(socket: string, temporary: string | null): string[] {
  * reach another app through its socket (`socketsByPlace`), and it has a temporary folder of its own (`ownTemporary`).
  * The system enforces it for every process the command starts, also one that leaves it.
  */
-export const macGuard: Guard = (command, writable, more = [], logins = [], looked = [], docker = null) => {
+export const macGuard: Guard = (
+  command,
+  writable,
+  more = [],
+  logins = [],
+  looked = [],
+  docker = null,
+  readable = [],
+) => {
   const home = homedir()
   makeHomeFolders(home)
   // As the system finds them, but never through a link that something in the guard put there (`asFound`). A cache only
@@ -1425,6 +1463,9 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     aboveClosed([...CLOSED, ...more], open, home),
     // The folders of the programs that the engine and the user run by their names.
     closedPrograms(),
+    // The places of `keepClosed` in every way of writing, like the secrets of the tasks, which only the engine writes:
+    // nothing new there either, wherever the folder is.
+    closedPlaces(),
     // Docker and the like, through which a container could change every file of this computer.
     closedEngines(engines),
     // But the filter of Vecdo for this task, which lets a container see only the folders of the task.
@@ -1439,8 +1480,9 @@ export const macGuard: Guard = (command, writable, more = [], logins = [], looke
     closedSecrets(),
     // The default logins of the CLIs, but the agent's own.
     closedLogins(logins),
-    // The logins of the other accounts, so that the folder of the agent's own account stays open.
-    privateFolders(open),
+    // The logins of the other accounts and the secrets of other tasks, so that the folder of the agent's own account and
+    // the secrets of its own task stay open, as the guard found them: never through a link either.
+    privateFolders([...open, ...readable.flatMap((path) => asFound(path))]),
     // The user's own conversations and the like, which a turn may add to but not take from.
     undeleted(),
     // The places through which programs of the user take orders: last, so that no open folder lets anything through.
@@ -2019,7 +2061,8 @@ function windowsGuardThrough(
   network: GuardNetwork | null,
   sealed: { done: boolean },
 ): Guard {
-  const guard: Guard = (command, writable, more = [], logins = []) => {
+  // Nothing in it is looked at only and it has no filter of Docker, but the secrets of the command's own task are read.
+  const guard: Guard = (command, writable, more = [], logins = [], _looked, _docker, readable = []) => {
     // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
     // them. MXC knows no patterns, so a path with *, like ~\.claude.json* of the default login of Claude Code, opens the
     // files that are there.
@@ -2035,7 +2078,9 @@ function windowsGuardThrough(
         ...WINDOWS_AUTORUN.map((path) => join(home, path)),
         ...writable.flatMap(gitSettings),
         ...DATA,
-        ...CLOSED,
+        // But those that cannot be read either (`keepPrivate`), like the secrets of the tasks: here they would be named
+        // as folders that can be read, next to the same folders that cannot.
+        ...[...CLOSED].filter((place) => !PRIVATE.has(place)),
         ...more,
       ]
         .flatMap(expanded)
@@ -2046,6 +2091,10 @@ function windowsGuardThrough(
     ]
       // Only what lies in an open folder: the rest of every drive can only be read anyway.
       .filter((path) => open.some((parent) => isInside(parent, path)))
+      // And the secrets of its own task, inside a folder that cannot be read, which MXC reads only: the more specific
+      // path wins. Only a folder that is there itself, where it should be: never what a link in its place leads to, like
+      // the secrets of another task.
+      .concat(readable.filter((path) => kindOf(path, false) === 'folder' && isWhereItShouldBe(path)).map(realPath))
     // The key of the engine, the folders of the accounts, of which the open folder of its own account wins, as the more
     // specific path does in MXC, the default logins of the CLIs but the agent's own, and the files with passwords, keys
     // and tokens, as the files that are there of a path with *. A file that is not there yet is named in its folder
@@ -2574,8 +2623,9 @@ export const hasMinimumGuard = (): boolean => process.platform === 'darwin'
  * made, changed, moved and removed everywhere. But:
  *
  * - Vecdo's own files cannot be read, changed, moved or linked by any name: `engine.json`, the database and what else
- *   `keepUnreadable` names, the folders of the other accounts (`keepPrivate`) and the default logins of the other CLIs
- *   (`keepLogins`). Nor is anything written in the data folder but the command's own folders there (`keepData`).
+ *   `keepUnreadable` names, the folders of the other accounts, the secrets of the other tasks and the logs of the turns
+ *   (`keepPrivate`) and the default logins of the other CLIs (`keepLogins`). Nor is anything written in the data folder
+ *   but the command's own folders there (`keepData`): also not in the secrets of its own task, which it reads.
  * - Nothing is made or changed that starts a program later outside a guard, as far as the data guard knows such places:
  *   those of AUTORUN, the folders of PATH, the settings of the CLIs (`keepClosed`), the settings and hooks of git, the
  *   programs of Vecdo itself (`keepPrograms`) and the data of its app, and the settings of the container engines, whose
@@ -2607,7 +2657,7 @@ export const hasMinimumGuard = (): boolean => process.platform === 'darwin'
  * on 2026-12-19); Linux has no data guard either. On Windows nothing is measured yet. There it throws
  * `NoMinimumGuard`, and what would run in it does not run.
  */
-export const minimumGuard: Guard = (command, writable, more = [], logins = []) => {
+export const minimumGuard: Guard = (command, writable, more = [], logins = [], _looked, _docker, readable = []) => {
   if (!hasMinimumGuard()) {
     throw new NoMinimumGuard(
       "This computer cannot keep Vecdo's own files closed outside the data guard, which only macOS can for now. So nothing runs outside the data guard here unless the user allows it themselves.",
@@ -2673,7 +2723,8 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = []) =
     // the user's own terminal, where reading them is asked in commands.
     `(deny file-read* (regex ${JSON.stringify(`^${escaped(real(home))}/Library/Application Support/Vecdo[^/]*/(.*/)?(Login Data|Cookies|Web Data)(-journal)?$`)}))`,
     closedLogins(logins),
-    privateFolders(open),
+    // Nor the folders of the other accounts and the secrets of other tasks, as in the data guard.
+    privateFolders([...open, ...readable.flatMap((path) => asFound(path))]),
     // The places through which programs of the user take orders, as in the data guard: such a program would read for
     // the command, outside the guard. Last, so that no open folder lets anything through.
     keptOut(),

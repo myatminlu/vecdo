@@ -416,10 +416,17 @@ export class Wakes {
     const last = chat.lastTurn
     const patient = now - wake.createdAt < PATIENCE_MS
     const tell = (detail: string | null, more: Partial<WakeNews> = {}): Looked => ({
-      ready: {
-        ...{ kind: wake.kind, name: task.name, chatId, workspaceId: task.id, branch: task.branch },
+      // For another chat, so without what this one keeps as secrets, also where the user typed one, like in its name.
+      ready: this.#store.quoted(chatId, {
+        ...{
+          kind: wake.kind,
+          name: this.#store.quoted(chatId, task.name),
+          chatId,
+          workspaceId: task.id,
+          branch: task.branch,
+        },
         ...{ detail: detail === null ? null : withoutSecrets(detail), said: saidLast(chat), ...more },
-      },
+      }),
     })
     const isLast = (...statuses: Turn['status'][]) => last?.id === turnId && statuses.includes(last.status)
     if (wake.kind === 'task.asks') {

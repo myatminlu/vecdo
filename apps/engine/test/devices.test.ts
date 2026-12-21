@@ -352,6 +352,67 @@ test('what a terminal asks that only an app grants waits for a yes in the app', 
   await gone
 })
 
+test('the value of a secret goes only to an app, or to a terminal after a yes in the app', async () => {
+  const { engine, dataDir } = await start()
+  const app = await connect(engine)
+  const { chat } = await newChat(app)
+  const [value, second] = [`Quiet-${'river'}-41!`, `Loud-${'stone'}-77!`]
+  await app.request('secret.add', { chatId: chat.id, name: 'test-admin', value })
+  const one = { chatId: chat.id, name: 'test-admin' }
+
+  // The key of the engine alone reads the names, never a value, and gives and takes away nothing.
+  const reader = await asReader(engine)
+  const names = await reader.request('secret.list', { chatId: chat.id })
+  expect(names.map(({ name }) => name)).toEqual(['test-admin'])
+  expect(JSON.stringify(names)).not.toContain(value)
+  await expect(reader.request('secret.reveal', one)).rejects.toMatchObject(REFUSED)
+  await expect(reader.request('secret.remove', one)).rejects.toMatchObject(REFUSED)
+  await expect(reader.request('secret.add', { ...one, value: second })).rejects.toMatchObject(REFUSED)
+
+  // Nor does an app that nobody accepted, which cannot ask either.
+  const pending = await connect(engine, appOf(dataDir, 'Second app'))
+  await expect(pending.request('secret.reveal', one)).rejects.toMatchObject(REFUSED)
+  await expect(pending.request('secret.remove', one)).rejects.toMatchObject(REFUSED)
+  expect(await app.request('confirmation.list', {})).toEqual([])
+
+  // A terminal gives a task one, like a message to it, and never over one that is there.
+  const terminal = await asTerminal(engine)
+  expect(await terminal.request('secret.add', { ...one, value: second })).toMatchObject({ name: 'test-admin-2' })
+
+  // For a value it waits, and the app says which secret of which task it would show. A no shows nothing.
+  const waits = async () =>
+    vi.waitFor(async () => {
+      const [waiting, ...others] = await app.request('confirmation.list', {})
+      if (!waiting || others.length > 0) throw new Error('Not one waits')
+      return waiting
+    })
+  const task = (await app.request('workspace.list', {})).find(({ id }) => id === chat.workspaceId)?.name
+  const no = expect(terminal.request('secret.reveal', one)).rejects.toThrow('You said no in the Vecdo app.')
+  const asked = await waits()
+  expect(asked).toMatchObject({
+    method: 'secret.reveal',
+    title: `show the secret test-admin of ${task}`,
+    proven: false,
+  })
+  expect(asked.detail).toContain('Say yes only when you just asked for it')
+  expect(JSON.stringify(asked)).not.toContain(value)
+  await expect(terminal.request('confirmation.answer', { id: asked.id, yes: true })).rejects.toMatchObject(REFUSED)
+  await app.request('confirmation.answer', { id: asked.id, yes: false })
+  await no
+  const shown = terminal.request('secret.reveal', one)
+  await app.request('confirmation.answer', { id: (await waits()).id, yes: true })
+  expect(await shown).toEqual({ value })
+
+  // Removing one waits too.
+  const removed = terminal.request('secret.remove', one)
+  const last = await waits()
+  expect(last.title).toBe(`remove the secret test-admin of ${task}`)
+  expect(await app.request('secret.reveal', one)).toEqual({ value })
+  await app.request('confirmation.answer', { id: last.id, yes: true })
+  expect(await removed).toEqual({ removed: true })
+  await expect(app.request('secret.reveal', one)).rejects.toThrow('no such secret')
+})
+
 test('nobody confirms in time: nothing was changed', async () => {
   const { engine } = await start(undefined, 150)
   const app = await connect(engine)

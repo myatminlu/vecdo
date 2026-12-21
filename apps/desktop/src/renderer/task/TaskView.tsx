@@ -17,7 +17,7 @@ import iconFile from '../assets/icon-file-14.svg'
 import { BotMark } from '../bot/BotMark.tsx'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
-import { type Outgoing, outgoing, shifted, wordsOnly } from '../composer/chips.ts'
+import { type Outgoing, outgoing, secretsOfOthers, shifted, wordsOnly } from '../composer/chips.ts'
 import { activeChoice, type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
 import { useDraft, useDraftPick } from '../composer/drafts.ts'
@@ -62,6 +62,7 @@ import { signInProblem } from './left.ts'
 import { differs, limitMove } from './moving.ts'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
+import type { SecretActions } from './Secret.tsx'
 import { SwitchBar } from './SwitchBar.tsx'
 import { type ShownFor, shownFor } from './shown.ts'
 import type { TaskPlace } from './steps.ts'
@@ -359,6 +360,12 @@ export function TaskView({
     const named = /^@(\d+)\s+([\s\S]+)$/.exec(words)
     const addressed = named ? members.find((member) => String(member.number) === named[1]) : undefined
     const to = decision ? null : (addressed ?? targetMember)
+    const [strange] = secretsOfOthers(text, to?.task.chat.id ?? chat.id)
+    if (strange) {
+      return setProblem(
+        `The agent of ${to ? `task ${to.number}` : 'the main chat'} cannot read the secret ${strange}, which is of another task. Choose who it goes to first, then add the secret there.`,
+      )
+    }
     try {
       // While the agent waits for a decision, what the user writes answers it, in their own words.
       if (decision) await client.request('decision.answer', { id: decision.id, answer: words })
@@ -430,6 +437,31 @@ export function TaskView({
   }, [])
 
   const readAttachment = useCallback((id: string) => client.request('attachment.read', { id }), [client])
+  // The passwords and keys of the task, as the owner decided on 2026-12-10: the chat shows or copies one for a moment,
+  // and the composer gives the task one as a chip. The values stay with the engine.
+  const secrets = useMemo<SecretActions>(
+    () => ({
+      chatId: chat.id,
+      reveal: (name) => client.request('secret.reveal', { chatId: chat.id, name }).then(({ value }) => value),
+      where: (name) =>
+        client
+          .request('secret.list', { chatId: chat.id })
+          .then((all) => all.find((secret) => secret.name === name)?.path ?? null),
+    }),
+    [client, chat.id],
+  )
+  // A secret is of the task that the message goes to, whose agent alone can read it.
+  const givenTo = targetMember?.task.chat.id ?? chat.id
+  const giveSecret = useMemo(
+    () => ({
+      chatId: givenTo,
+      add: (name: string, value: string) =>
+        client
+          .request('secret.add', { chatId: givenTo, name, value })
+          .then((kept) => ({ name: kept.name, path: kept.path })),
+    }),
+    [client, givenTo],
+  )
   /** What the composer needs for the files and folders of its chips: the engine looks at folders and keeps sent files. */
   const chips = useMemo(
     () => ({
@@ -786,6 +818,7 @@ export function TaskView({
                   onAnswers={answerLeft}
                   onAnswerQuestion={answerQuestion}
                   onSignIn={signIn}
+                  secrets={secrets}
                   skills={data.skills ?? []}
                   onOpenSkill={onOpenSkill}
                 />
@@ -911,6 +944,7 @@ export function TaskView({
                           : undefined
                       }
                       chips={chips}
+                      secrets={giveSecret}
                       reference={
                         about
                           ? {
