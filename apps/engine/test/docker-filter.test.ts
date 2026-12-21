@@ -297,7 +297,10 @@ async function fakeDocker() {
       // Like Docker, which goes on with requests on a connection whose upgrade it refused.
       if (fake.refuses) raw.write(`HTTP/1.1 201 Created\r\nContent-Length: ${yes.length}\r\n\r\n${yes}`)
       else raw.write('HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n')
-      raw.on('data', (data: Buffer) => raw.write(`echo:${data}`))
+      raw.on('data', (data: Buffer) => {
+        if (String(data) === 'exit') raw.end('last words')
+        else raw.write(`echo:${data}`)
+      })
     }),
   )
   await new Promise<void>((done) => server.listen(socket, done))
@@ -373,8 +376,11 @@ test('the socket of a task sends on what may go, changed, and answers a refusal 
   expect(docker.got.at(-1)).toMatchObject({ method: 'POST', path: '/v1.47/exec/abc/start' })
 })
 
-/** Sends a request as it is on one connection, `then` once something came back, and gives all that came. */
-const raw = (socket: string, lines: string[], body = '', then = '') =>
+/**
+ * Sends a request as it is on one connection, `then` once something came back, and gives all that came. `late`: its body
+ * comes on its own, after its headers.
+ */
+const raw = (socket: string, lines: string[], body = '', then: string | Buffer = '', late = false) =>
   new Promise<string>((done) => {
     const connection = connect(socket)
     let text = ''
@@ -384,8 +390,11 @@ const raw = (socket: string, lines: string[], body = '', then = '') =>
     })
     connection.on('error', () => {})
     connection.on('close', () => done(text))
-    const length = body ? [`Content-Length: ${Buffer.byteLength(body)}`] : []
-    connection.write(`${[...lines, 'Host: d', ...length].join('\r\n')}\r\n\r\n${body}`)
+    const chunked = lines.includes('Transfer-Encoding: chunked')
+    const length = body && !chunked ? [`Content-Length: ${Buffer.byteLength(body)}`] : []
+    const head = `${[...lines, 'Host: d', ...length].join('\r\n')}\r\n\r\n`
+    connection.write(late ? head : head + body)
+    if (late) setTimeout(() => connection.write(body), 50)
     setTimeout(() => connection.destroy(), 1_000)
   })
 const UPGRADE = ['Connection: Upgrade', 'Upgrade: tcp']
@@ -432,6 +441,30 @@ test('what starts in a container is read before the connection goes over, and th
   expect(refused).toMatch(/^HTTP\/1\.1 403 /)
   expect(refused).toContain('the setting Privileged of docker exec')
   expect(docker.got).toHaveLength(1)
+})
+
+// An error that nobody catches ends the engine, with every task in it, and what comes here is what an agent chose.
+test('a request that takes its connection over may send its body later, and nothing of it ends Vecdo', async () => {
+  const docker = await fakeDocker()
+  const { socket } = await filterOf(() => docker.socket, docker.dir)
+  const start = (body: string, then: string) =>
+    raw(socket, ['POST /v1.56/exec/abc/start HTTP/1.1', ...UPGRADE], body, then, true)
+  const echoed = await start('{"Detach":false,"Tty":true}', 'hello')
+  expect(echoed).toMatch(/^HTTP\/1\.1 101 /)
+  expect(echoed).toContain('echo:hello')
+  expect(JSON.parse(docker.got.at(-1)?.body ?? '')).toEqual({ Detach: false, Tty: true })
+  // What Docker says last arrives, although it closes the connection right after it.
+  expect(await start('{"Detach":false}', 'exit')).toMatch(/last words$/)
+  expect(await start('{"Privileged":true}', 'hello')).toMatch(/^HTTP\/1\.1 403 /)
+
+  // BuildKit gets a connection without a body: HTTP/2 does not begin on one whose body comes later.
+  const build = ['POST /grpc HTTP/1.1', 'Connection: Upgrade', 'Upgrade: h2c']
+  const chunked = [...build, 'Transfer-Encoding: chunked']
+  for (const late of [false, true]) {
+    expect(await raw(socket, build, 'x', '', late)).toContain('begins without a body')
+    expect(await raw(socket, chunked, '1\r\nx\r\n0\r\n\r\n', '', late)).toMatch(/^HTTP\/1\.1 400 /)
+  }
+  expect((await ask(socket, 'GET', '/containers/json')).status).toBe(201)
 })
 
 test('a form or a header that Docker would read before what was judged does not go on', async () => {
@@ -608,6 +641,27 @@ test('every request of a build is judged, also on the connection that BuildKit h
       ]),
     )
   }
+
+  // One that HTTP/2 does not send on, which only Node's own client would not write: refused alone, and nothing of it
+  // ends Vecdo. As its frames are: the settings, and the headers, each with its name and its value.
+  const text = (value: string) => Buffer.concat([Buffer.from([value.length]), Buffer.from(value)])
+  const frame = (type: number, flags: number, stream: number, content = Buffer.alloc(0)) =>
+    Buffer.concat([Buffer.from([0, 0, content.length, type, flags, 0, 0, 0, stream]), content])
+  const headers = Object.entries({
+    ...{ ':method': 'POST', ':scheme': 'http', ':authority': 'd', ':path': '/moby.buildkit.v1.Control/ListWorkers' },
+    'http2-settings': 'AAM',
+  }).map(([name, value]) => Buffer.concat([Buffer.from([0]), text(name), text(value)]))
+  const written = [
+    Buffer.from('PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n'),
+    frame(4, 0, 0),
+    frame(1, 5, 1, Buffer.concat(headers)),
+  ]
+  const before = got.length
+  const upgrade = ['POST /grpc HTTP/1.1', 'Connection: Upgrade', 'Upgrade: h2c']
+  // The end of the frame of its answer: headers (1) that also end (5) the request (1).
+  expect(await raw(socket, upgrade, '', Buffer.concat(written))).toContain('\x01\x05\0\0\0\x01')
+  expect(got).toHaveLength(before)
+  expect(await call('/moby.buildkit.v1.Control/ListWorkers', Buffer.alloc(0))).toEqual({ status: '0', said: '' })
 
   const passed = got.length
   const push = (value: string) => field(2, field(1, 'push'), field(2, value))

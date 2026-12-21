@@ -57,7 +57,14 @@ export function joinBuild(client: Duplex, docker: Duplex, task: DockerTask, refu
     }
     const send = (message: Buffer | null) => {
       if (there.destroyed) return say(stream, UNAVAILABLE, 'Docker has closed the connection')
-      const asked = there.request(passed(headers) as never, { endStream: false })
+      let asked: http2.ClientHttp2Stream
+      try {
+        asked = there.request(passed(headers) as never, { endStream: false })
+      } catch {
+        // Like a header that HTTP/2 forbids, or a connection that Docker is about to close. Thrown on, it would end Vecdo.
+        stream.resume()
+        return say(stream, UNAVAILABLE, 'Vecdo could not pass this request of a build on')
+      }
       asked.on('response', (answer, flags) => {
         const only = (flags & http2.constants.NGHTTP2_FLAG_END_STREAM) !== 0
         stream.respond(answer as never, only ? { endStream: true } : { waitForTrailers: true })

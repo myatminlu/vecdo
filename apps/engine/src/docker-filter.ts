@@ -11,6 +11,7 @@ import {
 import { connect, type Socket } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import type { Duplex } from 'node:stream'
 import { joinBuild } from './docker-build.ts'
 import {
   type DockerLook,
@@ -165,10 +166,10 @@ export class DockerFilter {
       socket.on('close', () => sockets.delete(socket))
     })
     server.on('request', (incoming: IncomingMessage, outgoing: ServerResponse) => {
-      void this.#request(opened, incoming, outgoing)
+      this.#request(opened, incoming, outgoing).catch(ends(outgoing))
     })
-    server.on('upgrade', (incoming: IncomingMessage, socket: Socket, head: Buffer) => {
-      void this.#upgrade(opened, incoming, socket, head)
+    server.on('upgrade', (incoming, socket, head) => {
+      this.#upgrade(opened, incoming, socket, head).catch(ends(socket))
     })
     this.#opened.set(task.workspaceId, opened)
     return path
@@ -335,7 +336,7 @@ export class DockerFilter {
    * other, and joined to Docker only after Docker itself said that it goes on that way. Else the connection would stay
    * one of requests, of which only the first was judged.
    */
-  async #upgrade(opened: Opened, incoming: IncomingMessage, socket: Socket, head: Buffer): Promise<void> {
+  async #upgrade(opened: Opened, incoming: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     socket.on('error', () => socket.destroy())
     const answer = (status: number, body: Buffer, type = 'application/json') => {
       const lines = [`HTTP/1.1 ${status} Vecdo`, `Content-Type: ${type}`, `Content-Length: ${body.length}`]
@@ -346,6 +347,8 @@ export class DockerFilter {
     if (!judged) return
     const { sent, upstream } = judged
     if (!sent.joins) return reply(400, 'This request to Docker does not take the connection over')
+    // docker sends none. When one comes later than its headers, `socket` is no socket, and HTTP/2 throws at it.
+    if (sent.joins === 'build' && hasBody(incoming)) return reply(400, 'A connection to BuildKit begins without a body')
     const upgrade = sent.joins === 'build' ? 'h2c' : (incoming.headers.upgrade ?? 'tcp')
     const forward = request({
       ...{ method: incoming.method, path: sent.path },
@@ -365,7 +368,7 @@ export class DockerFilter {
       docker.on('error', () => socket.destroy())
       socket.on('close', () => docker.destroy())
       if (sent.joins === 'build') return joinBuild(socket, docker, opened.task, (why) => this.#refused(opened, why))
-      docker.on('close', () => socket.destroySoon())
+      docker.on('close', () => endSoon(socket))
       docker.pipe(socket)
       socket.pipe(docker)
     })
@@ -433,6 +436,26 @@ export class DockerFilter {
     }
     return `Vecdo's data guard refused ${why}. ${WAY_OUT}`
   }
+}
+
+/** Ends a connection whose request Vecdo itself failed at, and only that: the agent chooses what it sends. */
+const ends = (connection: { destroy(): unknown }) => (error: unknown) => {
+  console.error('A request to the filter of Docker failed', error)
+  connection.destroy()
+}
+
+/** Whether a request says that it has a body, also one that has not come yet. */
+const hasBody = ({ headers }: IncomingMessage) =>
+  headers['transfer-encoding'] !== undefined || Number(headers['content-length'] ?? 0) !== 0
+
+/**
+ * Closes a connection after all that was written to it went out, as `destroySoon` of a socket does. What Node gives for
+ * a request that takes its connection over is only a socket when its body came together with its headers.
+ */
+function endSoon(connection: Duplex): void {
+  connection.end()
+  if (connection.writableFinished) connection.destroy()
+  else connection.once('finish', () => connection.destroy())
 }
 
 /** A label of the volumes that are a folder of a task, with which `leave` finds them. */
