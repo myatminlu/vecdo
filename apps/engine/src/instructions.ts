@@ -174,6 +174,10 @@ export const TASK_TOOLS = {
   remember_preference:
     'Remembers how the user likes to work or to be answered, for every agent in every project, when what they wrote in this chat shows it, like "Say first what it means for users". Vecdo checks that the user wrote the quote. It can never allow anything. Without a question, and the chat shows it with Undo.',
   cancel_follow_up: 'Cancels a follow-up of this chat that still waits, when it is not needed any more.',
+  local_setup:
+    'Lists what this project has on this computer already for its work, looked at just now: its databases, containers, ports, env files and where a test account is written. Look here before you make a database, a container or an env file, and use what is there. Before you make another database all the same, because none of these does, call it with the name in making and why in reason, which the user sees beside it in the settings of the project.',
+  copy_database:
+    'Makes a copy of a database of the local setup for this task alone, on the same server and with the same rows, up to 1 GB. Use it when this task changes the schema, like with a migration, or destroys data, and never for only reading or adding rows, for which all tasks share one. Vecdo makes the copy, proves that it has the same rows and removes it when the task is archived, kept for Undo for 7 days. Give the name of the database and why. It asks nothing, and the database that is copied is only read.',
   add_project:
     'Adds a folder on this computer as a project of Vecdo, or clones a repository from its address into a new folder and adds that. Without a folder for the clone, it goes next to the folder of this project. Use it only when the user asks for it. The user is asked first.',
   change_repository:
@@ -470,6 +474,13 @@ const MINIMUM_GUARD_NOTE = `# The minimum guard
 The user gave this project Full access, and Vecdo Bot leads this task in the user's place, so the app, Vecdo, runs you in its minimum guard. The computer is open as in the user's own terminal, and files are made, changed, moved and removed everywhere, so stay inside this task unless the work needs more, and say what you changed outside it. But Vecdo's own files and the logins of other accounts cannot be read, nothing is made or changed that starts a program later, like in the folders of PATH or the startup files of a shell, container engines like Docker are closed, and asking the system to open another app or to start something later, like with open, osascript or launchctl, fails. Nor do you reach another program of the user through its socket or its named pipe, like a tmux, a screen, an editor or a daemon that runs: a server on a socket and a named pipe work only in the folders of this task and in $TMPDIR, which is a folder of your own, while a server on a port works as always. And a folder outside this task, the caches and the temporary folders is not moved or removed, like with rm -rf or mv, though the files in it are. When a command fails because of it, like with "Operation not permitted", do not work around it, and never skip or weaken a test to get past it. Running it with run_outside_guard of ${HUB} helps only when the user says yes themselves: what Vecdo Bot allows runs in this same guard. So say what you need and why, and ask the user. Vecdo still asks the user before you delete data, rewrite history of git that it could not keep first, spend money or show a password, a key or a token.`
 
 /**
+ * For an agent of a task that Vecdo Bot leads: who may answer what it asks (authority.ts). What the bot answers says so
+ * itself, so this only keeps the agent from taking it for the user, and from making a question look smaller than it is.
+ */
+const LED_NOTE = `# Who leads this task
+Vecdo Bot, an agent, leads this task for the user, and what you ask may go to it first. When it answered or refused, the result says so: that is no word of the user, and what you have to ask them you still ask. What it leaves to them they answer themselves, which can take longer. Ask as you always do, each thing by itself, with what it does, why, and how it is undone. Vecdo tells from the command itself who may answer, never from what you say of it: so never word a question or a command to look smaller than it is, and do not try another way after a no.`
+
+/**
  * How every final answer ends, so that the user always knows where the task stands: what is done, what still runs,
  * what is left, what they decide, and what they should know. It is a block that Vecdo draws as a checklist with a colour
  * for each kind, as the owner chose on 2026-12-09; the agent sorts each point itself. The rules of the user come after it
@@ -561,7 +572,7 @@ export function instructions(
   if (computer) {
     const guard = access === 'full' ? (led ? MINIMUM_GUARD_NOTE : COMPUTER_FULL_ACCESS) : COMPUTER_GUARD
     const parts = [
-      ...[WORK_ANYWHERE, SHOW_FIRST, SHOW_HERE, guard, aboutComputer(computer)],
+      ...[WORK_ANYWHERE, SHOW_FIRST, SHOW_HERE, guard, led && LED_NOTE, aboutComputer(computer)],
       ...[notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],
     ]
     return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
@@ -569,12 +580,22 @@ export function instructions(
   const parts = [
     ...[WORK, aboutSkills(skills), SHOW_FIRST, CHECK_IT, SHOW_HERE],
     access === 'full' ? (led ? MINIMUM_GUARD_NOTE + SERVICES_IN_MINIMUM : FULL_ACCESS_NOTE) : GUARD_NOTE,
+    led && LED_NOTE,
     // A copy of a folder without git has no branch and no main.
     ...[folder ? aboutFolder(folder) : aboutBranchAndMain(main), aboutRepositories(repositories)],
     ...[aboutChecks(checks), notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],
   ]
   return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
 }
+
+/** What the project has on this computer already, as the engine saw it itself (`local-setup.ts`). */
+export const aboutLocalSetup = (lines: readonly string[]): string =>
+  lines.length === 0
+    ? ''
+    : `\n\n# Local setup
+What this project has on this computer already, as Vecdo saw it itself. Use it, and make no second one beside it:
+${lines.join('\n')}
+All tasks share these. When yours changes the schema of a database or destroys its data, call copy_database of ${HUB} first and work on that copy, which goes with the task. Make a new one only when none of these does, and say why first with local_setup. That one also looks again where each is now, because a name proves nothing: another server may listen on a port tomorrow.`
 
 function aboutRepositories(repositories: Repository[]): string | false {
   if (repositories.length === 0) return false

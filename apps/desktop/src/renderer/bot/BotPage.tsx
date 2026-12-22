@@ -19,7 +19,7 @@ import { transcript } from '../task/transcript.ts'
 import { Board } from './Board.tsx'
 import { BotIcon } from './BotMark.tsx'
 import styles from './BotPage.module.css'
-import { askerName, botQuestions, fromWholeTurn, ledByBot, RECENT_EVENTS, stoppedWords } from './plan.ts'
+import { askerName, botQuestions, fromWholeTurn, haltedWords, ledByBot, RECENT_EVENTS, stoppedWords } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -50,7 +50,7 @@ interface PageProps {
 
 /**
  * Vecdo Bot: one chat for all projects with the board beside it, as the owner chose on 2026-12-19 (design 1). The
- * questions of its tasks come together here, each with what the bot would answer, and only the user answers them.
+ * questions of its tasks that are the user's come together here, each with what the bot prepared or would answer.
  */
 export function BotPage(props: PageProps) {
   const { bot, board, room, onRoom, data, onOpenTask, onSettings } = props
@@ -80,7 +80,8 @@ export function BotPage(props: PageProps) {
             back to you when something needs you.
           </p>
           <ul className={styles.emptyList}>
-            <li>It changes no code itself, and it answers no question in your place.</li>
+            <li>It changes no code itself, and answers for you only what can be undone.</li>
+            <li>Money, passwords, releases and the main branch stay yours.</li>
             <li>It and its tasks use only the logins you tick, never an API key.</li>
             <li>One button stops it and everything it started.</li>
           </ul>
@@ -267,6 +268,13 @@ function BotChat({
   )
   const stopped = bot.on ? bot.stopped : null
   const words = stopped ? stoppedWords(stopped) : null
+  const halted = bot.on && !stopped && bot.halted ? haltedWords(bot.halted) : null
+  const letAnswer = () => {
+    setProblem(null)
+    client
+      .request('settings.set', { vecdoBot: { answers: true } })
+      .catch((error: unknown) => setProblem(messageOf(error)))
+  }
   const start = all[0]?.seq ?? 1
 
   return (
@@ -277,6 +285,17 @@ function BotChat({
           <span className={styles.bannerRest}>{words.rest}</span>
           <Button look="primary" disabled={busy} onClick={onResume}>
             {words.action}
+          </Button>
+        </div>
+      )}
+      {halted && (
+        <div className={styles.banner} role="status" data-bot="halted">
+          {/* One text, because why takes more than one line. */}
+          <span className={styles.bannerRest}>
+            <span className={styles.bannerStrong}>{halted.strong}</span> {halted.rest}
+          </span>
+          <Button look="primary" onClick={letAnswer}>
+            Let it answer again
           </Button>
         </div>
       )}

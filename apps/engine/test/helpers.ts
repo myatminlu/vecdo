@@ -29,9 +29,8 @@ export function temporaryFolder(): string {
   return folder
 }
 
-/** A git repository with one commit. */
-export function temporaryRepository(): string {
-  const folder = temporaryFolder()
+/** A git repository with one commit. `folder`: where, like outside the temporary folders, in which deleting is free. */
+export function temporaryRepository(folder = temporaryFolder()): string {
   writeFileSync(join(folder, 'README.md'), '# Test\n')
   const git = (...args: string[]) => execFileSync('git', ['-C', folder, ...args], { stdio: 'pipe' })
   git('init', '--quiet', '--initial-branch=main')
@@ -42,6 +41,14 @@ export function temporaryRepository(): string {
   git('add', '-A')
   git('commit', '--quiet', '-m', 'First')
   return folder
+}
+
+/** A repository that knows a server, `origin`: another folder on this disk, to which nothing is pushed. */
+export function withServer(repository = temporaryRepository()): string {
+  const server = join(temporaryFolder(), 'server.git')
+  execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch=main', server], { stdio: 'pipe' })
+  execFileSync('git', ['-C', repository, 'remote', 'add', 'origin', server], { stdio: 'pipe' })
+  return repository
 }
 
 /** Secrets in the memory of the test, never in the keychain of this computer. */
@@ -94,8 +101,8 @@ export async function addAccount(
 }
 
 /** A chat in a new workspace of a new repository. */
-export async function newChat(client: EngineClient) {
-  const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+export async function newChat(client: EngineClient, repository = temporaryRepository()) {
+  const project = await client.request('project.add', { id: randomUUID(), path: repository })
   const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Test' })
   const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'Test' })
   return { project, workspace, chat }

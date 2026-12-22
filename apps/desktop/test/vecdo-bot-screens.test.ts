@@ -2,11 +2,14 @@
 import type { EngineClient } from '@vecdo/client'
 import {
   type Account,
+  type Backup,
   BOT_DEFAULTS,
+  type BotAnswer,
   type BotTask,
   type Chat,
   type ChatEvent,
   type Decision,
+  PERMISSION,
   type Project,
   type Resumed,
   type Settings,
@@ -27,6 +30,7 @@ const load = async () => ({
   ...(await import('../src/renderer/bot/Board.tsx')),
   ...(await import('../src/renderer/bot/BotPage.tsx')),
   ...(await import('../src/renderer/decisions/BotLog.tsx')),
+  ...(await import('../src/renderer/settings/kept.ts')),
   ...(await import('../src/renderer/settings/VecdoBotPage.tsx')),
   ...(await import('../src/renderer/shell/Sidebar.tsx')),
   ...(await import('../src/renderer/task/Conversation.tsx')),
@@ -189,6 +193,68 @@ test('a question of its task shows what the bot would answer: on the card and on
   expect(permission.textContent).not.toContain('Vecdo Bot')
 })
 
+const said = (did: BotAnswer['did'], more: Partial<BotAnswer> = {}): BotAnswer => ({
+  ...{ did, answer: null, why: null, left: null, changes: null, back: null, check: null, backup: null, at: 0 },
+  ...more,
+})
+
+test('a deploy that the bot prepared waits for one click of the user, with what changes, the way back and why', async () => {
+  const { started } = world()
+  const answered: string[] = []
+  const deploy = question(started.chat, 'Put version 1.4 live?', 1, {
+    ...{ category: 'deploy', options: [], detail: 'pnpm deploy:production' },
+    bot: said('prepared', {
+      ...{ answer: PERMISSION.once, why: 'All checks are green.', left: 'No backup undoes what goes live.' },
+      ...{ changes: 'The shop runs version 1.4.', back: 'Deploy 1.3 again.' },
+    }),
+  })
+  const card = (decision: Decision) =>
+    createElement(app.DecisionCard, {
+      ...{ decision, account: 'Saya', task: 'ဆိုင် · Checkout', position: 1, count: 1, onMove: () => {} },
+      onAnswer: async (words: string) => answered.push(words) > 0,
+    })
+  const shown = await draw(card(deploy))
+  const prepared = shown.querySelector('[data-bot="prepared"]')
+  expect(prepared?.textContent).toBe(
+    'Prepared by Vecdo Bot · needs you' +
+      'WhatThe shop runs version 1.4.UndoDeploy 1.3 again.' +
+      'It wouldallow it once · All checks are green.Why youNo backup undoes what goes live.',
+  )
+  // The exact command stands in the card, and nothing went before the click.
+  expect(shown.textContent).toContain('pnpm deploy:production')
+  expect(answered).toEqual([])
+  await click(button('Allow once', shown))
+  expect(answered).toEqual([PERMISSION.once])
+
+  const looks = await draw(card({ ...deploy, id: crypto.randomUUID(), bot: said('looks') }))
+  expect(looks.querySelector('[data-bot="looks"]')?.textContent).toContain('You can answer it too')
+  expect(looks.textContent).toContain('Vecdo Bot looks first · ')
+  expect(looks.textContent).not.toContain('Waiting for your answer')
+  expect(shown.textContent).toContain('Waiting for your answer · ')
+  expect(button('Allow once', looks).disabled).toBe(false)
+})
+
+test('an answer of the bot stands in the chat by its name with why, and never as words of the user', async () => {
+  const { started } = world()
+  const decision = question(started.chat, 'Delete dist?', 1, {
+    ...{ category: 'data', status: 'answered', answer: PERMISSION.once, byBot: true },
+    bot: said('answered', { why: 'They are old builds.', check: { says: 'yes', why: 'You asked for it.' } }),
+  })
+  const answer = { type: 'answer' as const, key: 'a', decisionId: decision.id, question: decision.title, at: 0 }
+  const chat = (byBot: Decision[]) =>
+    createElement(app.Conversation, {
+      ...{ blocks: [{ ...answer, answer: PERMISSION.once, byBot: true }], turn: null, folder: null, onContinue: null },
+      ...{ nameOf: () => ({ name: 'Saya', account: null }), byBot },
+    })
+  const shown = await draw(chat([decision]))
+  const block = shown.querySelector('section[aria-label="by the bot: Delete dist?"]')
+  expect(block?.textContent).toBe(
+    'by the botDelete dist?Allowed onceThey are old builds.Independent check: agreed. You asked for it.',
+  )
+  // The words of the answer alone, before the window has the decision: still by the bot.
+  expect((await draw(chat([]))).textContent).toContain('by the botDelete dist?Allowed once')
+})
+
 test('what the bot writes to a task has its name, and does not count as an answer of the user', async () => {
   const blocks = [
     { type: 'user' as const, key: 'u', id: 'u', text: 'Run the tests again', about: null, at: 0, byBot: true },
@@ -277,7 +343,7 @@ test('never turned on, its page says what it is and leads to its settings, with 
   const never = { on: false, projectId: null, workspaceId: null, chatId: null, worksOn: null }
   const holder = await draw(pageOf(world(never).data, engine().client, { onSettings }))
   expect(holder.textContent).toContain('One chat for all your projects')
-  expect(holder.textContent).toContain('it answers no question in your place')
+  expect(holder.textContent).toContain('answers for you only what can be undone')
   expect(holder.querySelector('[contenteditable], textarea')).toBeNull()
   await click(button('Set it up', holder))
   expect(onSettings).toHaveBeenCalledOnce()
@@ -463,6 +529,55 @@ test('without the internet nothing goes on until the user says so', async () => 
   expect(of('bot.resume').map(({ offline }) => offline)).toEqual([undefined, true])
 })
 
+test('after a trip wire its page says why it answers nothing any more, and only a click lets it again', async () => {
+  const halted = { at: AT, why: 'It allowed 15 things within 10 minutes.' }
+  const { client, of } = engine()
+  const holder = await draw(pageOf(world({ halted, answering: false }).data, client))
+  const banner = holder.querySelector('[data-bot="halted"]') as HTMLElement
+  expect(banner.textContent).toContain('Vecdo Bot answers nothing for you any more · 2:02 pm')
+  expect(banner.textContent).toContain('It allowed 15 things within 10 minutes.')
+  expect(of('settings.set')).toEqual([])
+  await click(button('Let it answer again', banner))
+  expect(of('settings.set')).toEqual([{ vecdoBot: { answers: true } }])
+  // Off or stopped, that says more: nothing of it works.
+  const stopped = { at: AT, by: 'user' as const, tasks: 0, kept: 0, events: 0 }
+  for (const more of [{ on: false }, { stopped }]) {
+    const other = await draw(pageOf(world({ halted, ...more }).data, engine().client))
+    expect(other.querySelector('[data-bot="halted"]')).toBeNull()
+  }
+})
+
+test('its settings have a switch of their own for its answers, which is part of turning it on', async () => {
+  const { client, of } = engine()
+  const props = { state: new EngineState(client), busy: false, onOpen: () => {}, onStop: () => {}, onResume: () => {} }
+  const page = (data: EngineData, answers: boolean | null) => {
+    const settings = { vecdoBot: { ...BOT_DEFAULTS, answers } } as unknown as Settings
+    return createElement(app.VecdoBotPage, { ...props, data, settings })
+  }
+  const answers = (holder: HTMLElement) =>
+    holder.querySelector('[role="switch"][aria-label="Vecdo Bot answers for you"]') as HTMLElement
+  // It was on before it could answer: that stays off until the user turns it on.
+  const before = await draw(page(world().data, null))
+  expect(answers(before).getAttribute('aria-checked')).toBe('false')
+  expect(before.textContent).toContain('What it may do')
+  expect(before.textContent).toContain('Money · passwords, keys and tokens · sign-ins')
+  await click(answers(before))
+  expect(of('settings.set')).toEqual([{ vecdoBot: { answers: true } }])
+
+  // Turning it on lets it answer, and what the user took away stays away.
+  const never = { on: false, projectId: null, workspaceId: null, chatId: null, worksOn: null }
+  const fresh = await draw(page(world(never).data, null))
+  expect(answers(fresh).getAttribute('aria-checked')).toBe('true')
+  await click(fresh.querySelector('[role="switch"]') as HTMLElement)
+  const taken = await draw(page(world(never).data, false))
+  expect(answers(taken).getAttribute('aria-checked')).toBe('false')
+  await click(taken.querySelector('[role="switch"]') as HTMLElement)
+  expect(of('bot.switch')).toEqual([
+    expect.objectContaining({ on: true, answers: true }),
+    expect.objectContaining({ on: true, answers: false }),
+  ])
+})
+
 test('its settings tick only logins, send only what changed, and turn it on with ids of the window', async () => {
   const { data, saya, own } = world({ on: false, projectId: null, workspaceId: null, chatId: null, worksOn: null })
   const { client, of } = engine()
@@ -559,6 +674,36 @@ test('logins ticked quickly one after the other are all kept, also before the en
   expect(holder.textContent).toContain('It is gone')
 })
 
+test('its log says why it answered and until when it can be undone, with Undo beside it', async () => {
+  const { data, started } = world()
+  const at = Date.now()
+  const backup = { id: crypto.randomUUID(), status: 'kept', expiresAt: at + 86_400_000, what: 'dist' } as Backup
+  const decision = question(started.chat, 'Delete dist?', 1, {
+    ...{ category: 'data', status: 'answered', answer: PERMISSION.once, byBot: true },
+    bot: said('answered', { why: 'Old builds.', backup: backup.id }),
+  })
+  const row = { id: crypto.randomUUID(), kind: 'allow', text: 'Delete dist?', chatId: started.chat.id, at }
+  const { client } = engine({ 'bot.log': () => [{ ...row, decisionId: decision.id }] })
+  const log = createElement(app.BotLog, {
+    ...{ state: new EngineState(client), data: { ...data, backups: [backup] }, decisions: [decision] },
+    onOpen: () => {},
+  })
+  const asked: string[] = []
+  const kept = {
+    ...{ list: [backup], open: () => {}, undo: async () => null },
+    inTheWay: async (id: string) => {
+      asked.push(id)
+      return []
+    },
+  }
+  const holder = await draw(createElement(app.KeptBackups.Provider, { value: kept }, log))
+  expect(holder.textContent).toContain('1 answer')
+  expect(holder.textContent).toMatch(/Allowed onceDelete dist\?Old builds\. · backup proven, until \w+ \d+/)
+  await click(button('Undo', holder))
+  // It asks first, with what is in the way.
+  expect(asked).toEqual([backup.id])
+})
+
 test('its log tells what it did by itself, by day, and opens the task that it is about', async () => {
   const { data, started } = world()
   const at = Date.now()
@@ -578,7 +723,10 @@ test('its log tells what it did by itself, by day, and opens the task that it is
   })
   const opened: string[] = []
   const holder = await draw(
-    createElement(app.BotLog, { state: new EngineState(client), data, onOpen: (id) => opened.push(id) }),
+    createElement(app.BotLog, {
+      ...{ state: new EngineState(client), data, decisions: [] },
+      onOpen: (id: string) => opened.push(id),
+    }),
   )
   expect(holder.textContent).toContain('1 wake-up · 1 task started')
   await click(button('Checkout in ဆိုင်', holder))
@@ -586,7 +734,7 @@ test('its log tells what it did by itself, by day, and opens the task that it is
   expect(button('A task that was deleted', holder).disabled).toBe(true)
   const empty = await draw(
     createElement(app.BotLog, {
-      ...{ state: new EngineState(engine({ 'bot.log': () => [] }).client), data, onOpen: () => {} },
+      ...{ state: new EngineState(engine({ 'bot.log': () => [] }).client), data, decisions: [], onOpen: () => {} },
     }),
   )
   expect(empty.textContent).toContain('Vecdo Bot has not done anything yet.')

@@ -13,9 +13,12 @@ import {
 import { expect, onTestFinished, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import type { FindServer } from '../src/database-servers.ts'
 import { startEngine } from '../src/engine.ts'
+import { NotKept } from '../src/kept-files.ts'
+import type { LocalEyes } from '../src/local-look.ts'
 import type { BotDelays } from '../src/vecdo-bot.ts'
-import { OWNER_WRITES } from '../src/vecdo-bot-words.ts'
+import { CHECKER_INSTRUCTIONS, OWNER_WRITES } from '../src/vecdo-bot-words.ts'
 import type { WakeDelays } from '../src/wakes.ts'
 import {
   addAccount,
@@ -26,6 +29,7 @@ import {
   temporaryFolder,
   temporaryRepository,
   textOf,
+  withServer,
 } from './helpers.ts'
 
 // An engine with Vecdo Bot and pretended logins, for its tests. The test says what the bot and the agents of tasks do
@@ -58,8 +62,54 @@ export const MODELS = [
   { id: 'opus', name: 'Opus 5.5', isDefault: false, efforts: ['low', 'high'], defaultEffort: null },
 ]
 
+/** What the bot answers with, by the id that the engine wrote beside the question, see `replies`. */
+export interface Reply {
+  answer: string
+  why?: string
+  changes?: string
+  back?: string
+  /** Which question, by words of it, when several wait. */
+  to?: string
+}
+
+const echoes = echoAdapter({ delayMs: 1 })
+
+/** The id beside the question that has these words, as the bot reads it. The last one when it says none. */
+export function decisionIn(text: string, words = ''): string {
+  const parts = text.split(/(?=^[0-9a-f]{8} ")/m).filter((part) => /\(decision [0-9a-f]{8},/.test(part))
+  const part = parts.findLast((one) => one.includes(words))
+  return /\(decision ([0-9a-f]{8}),/.exec(part ?? '')?.[1] ?? 'none'
+}
+
+/** Whether the bot was told of a question that it can still do something about. */
+const IS_ASKED =
+  / asks (?:a question that you|for what (?:you may|only the owner)|something that only)[^\n]*\(decision /
+
+/** The bot answers what it was told of, one after the other, like its agent would with its tool. */
+export const replies = (...given: Reply[]): Script =>
+  async function* (input) {
+    for (const { to, why = 'The owner asked for it.', ...said } of given) {
+      const call = tool('answer_task', { decision: decisionIn(input.text, to), why, ...said })
+      for await (const event of echoes.run({ ...input, text: call }).events) {
+        if (event.type !== 'turn.finished') yield event
+      }
+    }
+    yield { type: 'turn.finished' }
+  }
+
+/** The agent of a task does this, in words that nobody but it wrote, like a line for the echo agent. */
+export const does =
+  (text: string): Script =>
+  (input) =>
+    echoes.run({ ...input, text }).events as ReturnType<Script>
+
+/** What the independent check says. */
+export const says = (what: 'yes' | 'no' | 'unsure', why = 'Because.') => JSON.stringify({ says: what, why })
+
 export async function setup({
   on = true,
+  /** Whether the bot answers for the user from the start. */
+  answers = false,
   bot = {} as Partial<BotSettings>,
   settings = {} as Partial<Settings>,
   delays = {} as Partial<BotDelays>,
@@ -67,6 +117,16 @@ export async function setup({
   guard = ((command: string[]) => command) as (command: string[]) => string[],
   githubCommand = undefined as string[] | undefined,
   goOnRetryMs = 60_000,
+  /** The folder of the project, a temporary one unless a test wants another. */
+  repository = undefined as string | undefined,
+  /** What the engine is told of its gate: no sample and a minimum guard, unless a test wants something else. */
+  gate = {} as { checkMs?: number; sampled?: () => boolean; minimum?: () => boolean },
+  /** Where the engine finds the servers of databases that it keeps. None, unless a test brings one. */
+  servers = (async () => {
+    throw new NotKept('there is no server')
+  }) as FindServer,
+  /** What the engine sees of the containers and programs of this computer for the local setup. */
+  local = undefined as LocalEyes | undefined,
 } = {}) {
   const real = Date.now.bind(Date)
   const clock = { ahead: 0 }
@@ -82,6 +142,14 @@ export async function setup({
     owner: [] as (string | Script)[],
     /** What the agent of a task does with its next turn, by the beginning of its words. */
     tasks: new Map<string, Script>(),
+    /** What the bot answers the next times that it is told of a question that is not the user's already. */
+    answers: [] as Reply[][],
+    /** What the independent check says the next times: its words, or a script. */
+    checks: [] as (string | Script)[],
+  }
+  const answering = (text: string) => {
+    const next = IS_ASKED.test(text) ? plan.answers.shift() : undefined
+    return next && replies(...next)
   }
   /** What every agent was given, in order. */
   const inputs: TurnInput[] = []
@@ -104,7 +172,12 @@ export async function setup({
       inputs.push(input)
       const said = (text: string) => echo.run({ ...input, text })
       const own = input.text.includes(OWNER_WRITES) ? plan.owner.shift() : undefined
-      const asked = input.onlyHub ? (own ?? plan.bot.shift() ?? 'Nothing to do.') : scriptOf(input)
+      const checks = input.instructions === CHECKER_INSTRUCTIONS
+      const asked = checks
+        ? saying(plan.checks.shift() ?? 'Nobody told me.')
+        : input.onlyHub
+          ? (own ?? answering(input.text) ?? plan.bot.shift() ?? 'Nothing to do.')
+          : scriptOf(input)
       if (asked === null) return echo.run(input)
       if (typeof asked === 'string') return said(asked)
       let stop = () => {}
@@ -129,11 +202,23 @@ export async function setup({
       data,
       { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
       {
-        ...{ guard, secrets: memorySecrets(), goOnRetryMs, online: async () => true, retryWait: () => 1 },
+        ...{
+          guard,
+          secrets: memorySecrets(),
+          keeping: { servers },
+          goOnRetryMs,
+          online: async () => true,
+          retryWait: () => 1,
+        },
         ...{ accountPauseMs: 20, pauseGraceMs: 60_000, automations: { tickMs: 20 } },
         wakes: { soonMs: 40, finishedMs: 200, againMs: 20, laterMs: 60, ...wakes },
-        vecdoBot: { tickMs: 20, soonMs: 40, laterMs: 60, boardMs: 20, ...delays },
+        vecdoBot: {
+          ...{ tickMs: 20, soonMs: 40, laterMs: 60, boardMs: 20, sampled: () => false, minimum: () => true },
+          ...delays,
+          ...gate,
+        },
         ...(githubCommand ? { githubCommand } : {}),
+        ...(local ? { local } : {}),
       },
     )
   let engine = await open()
@@ -150,11 +235,14 @@ export async function setup({
   for (const label of ['Saya', 'YEC']) await login(label)
   const idOf = (label: string) => ids.get(label) ?? ''
   const nameOf = (id: string | undefined) => [...ids].find(([, known]) => known === id)?.[0]
-  const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  const project = await client.request('project.add', {
+    id: randomUUID(),
+    path: withServer(temporaryRepository(repository)),
+  })
 
-  const turnOn = async () => {
+  const turnOn = async (lets?: boolean) => {
     const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }
-    return client.request('bot.switch', { on: true, ...places })
+    return client.request('bot.switch', { on: true, ...places, ...(lets === undefined ? {} : { answers: lets }) })
   }
   const get = () => client.request('bot.get', {})
   const chat = { id: '', workspaceId: '', events: [] as ChatEvent[] }
@@ -165,7 +253,7 @@ export async function setup({
   }
   if (on) {
     await client.request('settings.set', { vecdoBot: { logins: [idOf('Saya'), idOf('YEC')], ...bot } })
-    await turnOn()
+    await turnOn(answers ? true : undefined)
     await follow()
   }
 
@@ -219,7 +307,10 @@ export async function setup({
     }
   }
   /** What the bot was given in each of its turns. */
-  const botInputs = () => inputs.filter(({ onlyHub }) => onlyHub)
+  const isCheck = ({ instructions }: TurnInput) => instructions === CHECKER_INSTRUCTIONS
+  const botInputs = () => inputs.filter((input) => input.onlyHub && !isCheck(input))
+  /** What the independent check was given, each time. */
+  const checks = () => inputs.filter(isCheck)
 
   const chats = () => client.request('chat.list', {})
   const chatNamed = async (title: string) => (await chats()).find((one) => one.title === title)
@@ -249,12 +340,27 @@ export async function setup({
     await vi.waitFor(async () => expect(await decisions()).toHaveLength(n), PATIENTLY)
     return decisions()
   }
+  /** A question of a task once it is so, like answered by the bot or left to the user. */
+  const decided = async (title: string, is: (decision: Decision) => boolean): Promise<Decision> => {
+    const find = async () => (await client.request('decision.list', {})).find((d) => d.title.includes(title) && is(d))
+    await vi.waitFor(async () => expect(await find()).toBeDefined(), PATIENTLY)
+    return (await find()) as Decision
+  }
+  /** A task that the owner handed to the bot, which then does this. */
+  const led = async (name: string, text: string | null = null) => {
+    const own = await task(name)
+    await client.request('bot.hand', { workspaceId: own.workspaceId, to: true })
+    if (text !== null) await start(own.id, text)
+    return own
+  }
   const answer = async (said: string = PERMISSION.once) => {
     const [first] = await asked()
     if (first) await client.request('decision.answer', { id: first.id, answer: said })
   }
-  const restart = async () => {
+  /** `between`: what happens while no engine runs. */
+  const restart = async (between = () => {}) => {
     await engine.close()
+    between()
     engine = await open()
     client = await connect(engine)
     await follow()
@@ -264,10 +370,19 @@ export async function setup({
   return {
     ...{ clock, plan, inputs, botInputs, data, login, idOf, nameOf, project, chat, turnOn, get, follow },
     ...{ wakesOf, woken, tell, busy, chats, chatNamed, has, task, start, eventsOf, decisions, asked, answer },
-    ...{ restart, log, working },
+    ...{ restart, log, working, checks, decided, led },
     client: (): EngineClient => client,
     engine: () => engine,
   }
 }
+
+/** Words of an agent as its whole answer. */
+const saying = (what: string | Script): Script =>
+  typeof what === 'string'
+    ? async function* () {
+        yield { type: 'text.delta', text: what }
+        yield { type: 'turn.finished' }
+      }
+    : what
 
 export type World = Awaited<ReturnType<typeof setup>>

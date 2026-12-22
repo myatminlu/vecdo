@@ -25,6 +25,7 @@ import {
   forUserWords,
   keptWords,
   lastLines,
+  learnedWords,
   secretWords,
   thoughtLine,
   VERBS,
@@ -182,7 +183,11 @@ export class Transcript extends Container {
         break
       case 'decision.answered':
         this.#add(
-          new Text(`${amber('?')} ${this.#questions.get(event.decisionId) ?? ''}\n  ${bold(event.answer)}`, 2, 0),
+          new Text(
+            `${amber('?')} ${this.#questions.get(event.decisionId) ?? ''}\n  ${bold(event.answer)}${event.byBot ? quiet(' · by Vecdo Bot') : ''}`,
+            2,
+            0,
+          ),
         )
         break
       case 'preference':
@@ -190,6 +195,9 @@ export class Transcript extends Container {
         break
       case 'backup':
         this.say(keptWords(event), quiet)
+        break
+      case 'learned':
+        this.say(learnedWords(event), quiet)
         break
       case 'followup':
         this.say(`Looks again ${whenWords(event.dueAt)}: ${event.title}`, quiet)

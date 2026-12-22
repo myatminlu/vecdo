@@ -121,6 +121,9 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   // Lets it decide again after the user stopped it.
   'bot.resume': 'authority',
   'bot.hand': 'authority',
+  // What it does by itself from now on. Taking it back only brings the question back.
+  'bot.handOver': 'authority',
+  'bot.takeBack': 'work',
   'bot.log': 'read',
   'bot.notes': 'read',
   // Its notes are what it goes by the next time, like those of an automation.
@@ -185,6 +188,9 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   // Only the user puts back or removes what Vecdo kept: an Undo writes over what is there now, and removing deletes.
   'backup.undo': 'authority',
   'backup.remove': 'authority',
+  'local.list': 'read',
+  // Removes a database, also one that Vecdo keeps first.
+  'local.remove': 'authority',
   'followup.list': 'read',
   'followup.change': 'work',
   'followup.start': 'work',

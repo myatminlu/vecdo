@@ -28,6 +28,7 @@ import {
   memorySecrets,
   newChat,
   temporaryFolder,
+  withServer,
 } from './helpers.ts'
 
 // What proves that an answer comes from the user, as the owner decided on 2026-12-19 (`devices.ts`).
@@ -209,7 +210,7 @@ test('where the engine knows no app, like on a server, the terminal stands in fo
   expect(terminal.level).toBe('app')
   expect(terminal.standsIn).toBe(true)
   const accountId = await addAccount(terminal, 'echo')
-  const { project, chat } = await newChat(terminal)
+  const { project, chat } = await newChat(terminal, withServer())
   await terminal.request('settings.set', { review: false, askBefore: { push: true, publish: false, branch: false } })
   await terminal.request('project.access', { id: project.id, access: 'full' })
   expect((await terminal.request('project.list', {}))[0]?.access).toBe('full')
@@ -558,6 +559,22 @@ test('a row that grants something without the signature of a device grants nothi
   expect(kinds).toEqual(expect.arrayContaining(['access', 'allowed', 'setting']))
 })
 
+test('an answer for the task that an older version kept without its rule is asked once more, and then counts', async () => {
+  const first = await start()
+  const { dataDir } = first
+  let app = await connect(first.engine)
+  const accountId = await addAccount(app, 'echo')
+  const { chat } = await newChat(app)
+  await push(app, app, PERMISSION.forTask, chat.id, accountId)
+  expect(await push(app, app, PERMISSION.once, chat.id, accountId)).toBeNull()
+  await first.close()
+  writeDatabase(dataDir, (db) => db.prepare("update decision set lasting = '{}'").run())
+  const second = await start(dataDir)
+  app = await connect(second.engine)
+  expect((await push(app, app, PERMISSION.forTask, chat.id, accountId))?.title).toBe('Push to the server?')
+  expect(await push(app, app, PERMISSION.once, chat.id, accountId)).toBeNull()
+})
+
 test('Vecdo Bot is turned on, let go on and given tasks only from an app, its stop works from a terminal, and a row grants nothing', async () => {
   const first = await start()
   const { dataDir } = first
@@ -600,6 +617,11 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   // A terminal turns it on only with a yes in an app, which signs it.
   const terminal = await asTerminal(first.engine)
   await saysNo(terminal.request('bot.switch', { on: true, ...places }), 'turn Vecdo Bot on', true)
+  await saysNo(
+    terminal.request('bot.switch', { on: true, answers: true, ...places }),
+    'turn Vecdo Bot on, and let it answer the questions of its tasks for you',
+    true,
+  )
   expect(await app.request('bot.get', {})).toMatchObject({ on: false })
   // An app turns it on, and sets its brakes and its logins.
   expect(await app.request('bot.switch', { on: true, ...places })).toMatchObject({ on: true, chatId: places.chatId })
@@ -611,6 +633,24 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
     true,
   )
   expect((await app.request('settings.get', {})).vecdoBot).toMatchObject({ keep: 30, agents: 6 })
+
+  // That it answers for the user is a word of an app too, whichever way it is asked, and so is taking it away.
+  expect(await app.request('bot.get', {})).toMatchObject({ answering: false, halted: null })
+  await expect(reader.request('settings.set', { vecdoBot: { answers: true } })).rejects.toMatchObject(REFUSED)
+  await saysNo(
+    terminal.request('settings.set', { vecdoBot: { answers: true } }),
+    'let Vecdo Bot answer the questions of its tasks for you',
+    true,
+  )
+  expect(await app.request('bot.get', {})).toMatchObject({ answering: false })
+  await app.request('settings.set', { vecdoBot: { answers: true } })
+  expect(await app.request('bot.get', {})).toMatchObject({ answering: true })
+  expect((await app.request('settings.get', {})).vecdoBot).toMatchObject({ on: true, answers: true, keep: 30 })
+  await saysNo(
+    terminal.request('settings.set', { vecdoBot: { answers: false } }),
+    'stop Vecdo Bot from answering the questions of its tasks for you',
+    true,
+  )
 
   // Its stop always works, also from a terminal, at once and without a signature.
   expect((await terminal.request('bot.stop', { id: randomUUID() })).stopped).toMatchObject({ by: 'user' })
@@ -687,6 +727,13 @@ test('what a request grants comes from its own words, and a signature covers exa
   const places = { projectId: id, workspaceId: id, chatId: id }
   expect(covers('bot.switch', { on: true, ...places })).toEqual([{ what: 'setting vecdoBot.on', value: 'true' }])
   expect(covers('bot.switch', { on: false, ...places })).toEqual([{ what: 'setting vecdoBot.on', value: 'false' }])
+  expect(covers('bot.switch', { on: true, answers: true, ...places })).toEqual([
+    { what: 'setting vecdoBot.on', value: 'true' },
+    { what: 'setting vecdoBot.answers', value: 'true' },
+  ])
+  expect(covers('settings.set', { vecdoBot: { answers: true } })).toEqual([
+    { what: 'setting vecdoBot.answers', value: 'true' },
+  ])
   expect(covers('settings.set', { vecdoBot: { logins: ['a'], keep: 0 } })).toEqual([
     { what: 'setting vecdoBot.logins', value: '["a"]' },
     { what: 'setting vecdoBot.keep', value: '0' },

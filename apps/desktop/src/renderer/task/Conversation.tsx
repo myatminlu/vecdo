@@ -36,6 +36,9 @@ import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
 import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
+import { BotAnswered } from '../bot/BotSays.tsx'
+import { LearnedLine } from '../bot/LearnedLine.tsx'
+import { BY_THE_BOT } from '../bot/plan.ts'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { keptFile, shownOf } from '../composer/chips.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
@@ -133,6 +136,7 @@ export function Conversation({
   readArtifact,
   decider,
   fromTerminal = NO_DECISIONS,
+  byBot = NO_DECISIONS,
   onArtifact,
   beside = null,
   onOpenTask,
@@ -149,9 +153,9 @@ export function Conversation({
   nameOf: NameOf
   /**
    * The turn that runs now, how long it has really worked, whether it waits for the user, and the colour of the agent
-   * that runs it. `null` when none runs.
+   * that runs it. `waitsFor`: what stands there while it waits for somebody else. `null` when none runs.
    */
-  turn: { worked: Worked; waiting: boolean; colour: string; label?: string } | null
+  turn: { worked: Worked; waiting: boolean; colour: string; label?: string; waitsFor?: string } | null
   /** What the agent of the running turn runs in the background, and whether the turn waits for it. */
   jobs?: { jobs: Job[]; waiting: boolean } | null
   /** Stops the turn that runs, with what it runs in the background. */
@@ -182,6 +186,8 @@ export function Conversation({
   decider?: { chatId: string; runs: DeciderRun[]; onRate: Rate }
   /** The decisions that were answered with `vecdo` in a terminal, whose answers here say so. */
   fromTerminal?: Decision[]
+  /** Those that Vecdo Bot answered in the user's place, with why. */
+  byBot?: Decision[]
   /** Opens a page that the agent showed beside the chat, as a tab of the tool panel. */
   onArtifact?: (artifact: PageTab) => void
   /** The name of the page that the open panel shows beside the chat, whose card here says so. */
@@ -216,14 +222,20 @@ export function Conversation({
   const lastKey = blocks.findLast(
     (block) => block.type !== 'left' && !(block.type === 'note' && block.note.kind === 'notice'),
   )?.key
-  // An answer of the Decider keeps its own look, with how it was decided.
-  const byDecider = (block: AnswerBlock) =>
-    decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided'
-  const shown = withAnswersTogether(blocks, byDecider)
+  // An answer of the Decider or of Vecdo Bot keeps its own look, with why it was given: it is none of the user.
+  const notOfUser = (block: AnswerBlock) =>
+    block.byBot === true ||
+    (decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided')
+  const shown = withAnswersTogether(blocks, notOfUser)
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
   // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
   const lastOfPage = new Map(
     blocks.flatMap((block) => (block.type === 'artifact' ? [[block.name, block.key] as const] : [])),
+  )
+
+  // A rule that the bot offers again, like in its week, is asked only where it stands last.
+  const lastOfRule = new Map(
+    blocks.flatMap((block) => (block.type === 'learned' ? block.rules.map((id) => [id, block.key] as const) : [])),
   )
 
   // What opens a page keeps its identity, whatever the chat was given this time.
@@ -390,6 +402,16 @@ export function Conversation({
               const { key, type: _, ...kept } = block
               return <BackupLine key={key} {...kept} />
             }
+            case 'learned':
+              return (
+                <LearnedLine
+                  key={block.key}
+                  did={block.did}
+                  text={block.text}
+                  rules={block.rules}
+                  last={block.rules.filter((id) => lastOfRule.get(id) === block.key)}
+                />
+              )
             case 'followup':
               return <FollowUpCard key={block.key} block={block} />
             case 'artifact':
@@ -482,6 +504,10 @@ export function Conversation({
                 <EndOfTurn key={block.key} block={block} copy={<CopySaid said={said.get(block.key)} root={root} />} />
               )
             case 'answer': {
+              if (block.byBot) {
+                const why = byBot.find(({ id }) => id === block.decisionId) ?? null
+                return <BotAnswered key={block.key} question={block.question} answer={block.answer} decision={why} />
+              }
               const run = decider ? runOfDecision(decider.runs, block.decisionId) : null
               if (run?.status === 'decided' && decider)
                 return <DeciderAnswer key={block.key} run={run} question={block.question} onRate={decider.onRate} />
@@ -618,7 +644,7 @@ function Working({
   nameOf,
 }: {
   blocks: Block[]
-  turn: { worked: Worked; waiting: boolean; colour: string; label?: string }
+  turn: { worked: Worked; waiting: boolean; colour: string; label?: string; waitsFor?: string }
   jobs: { jobs: Job[]; waiting: boolean } | null
   onStop: (() => void) | undefined
   folder: string | null
@@ -709,7 +735,7 @@ function Working({
         ? 'Waiting to try again'
         : 'Trying again'
   const label = turn.waiting
-    ? 'Waiting for you'
+    ? (turn.waitsFor ?? 'Waiting for you')
     : turn.label || trying || doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0
   const thought = turn.waiting ? null : currentThought(blocks)
@@ -1716,7 +1742,10 @@ function MemberLine({
           <p className={styles.memberAnswered} data-copy-text={`${line.question} → ${line.answer}`}>
             <span className={styles.memberQuestion}>{line.question}</span>
             <span className={styles.memberArrow}>→</span>
-            <span className={styles.memberAnswer}>{line.answer}</span>
+            <span className={styles.memberAnswer}>
+              {line.answer}
+              {line.byBot && ` · ${BY_THE_BOT}`}
+            </span>
             <span className={styles.memberTime} data-copy="skip">
               {timeOfDay(line.at)}
             </span>

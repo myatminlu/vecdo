@@ -100,6 +100,21 @@ function listenerWhere(target: { port: number } | { socket: string }, before = f
   return 'here'
 }
 
+/**
+ * Who listens on a port or a socket of this computer now, looked at again and never as it was a moment ago: containers,
+ * or a server that runs here by itself. `null` when nobody does, when Vecdo cannot tell, and when both do, since only one
+ * of them answers.
+ */
+export function listenerNow(target: { port: number } | { socket: string }): 'container' | 'program' | null {
+  const key = JSON.stringify(target)
+  listened.delete(key)
+  if (listenerWhere(target) !== 'here') return null
+  const names = listened.get(key)?.names ?? []
+  if (names.length === 0) return null
+  const engines = names.filter((name) => ENGINES.test(name))
+  return engines.length === 0 ? 'program' : engines.length === names.length ? 'container' : null
+}
+
 /** The names of this computer itself, and of its loopback. */
 function isLoopback(host: string): boolean {
   // An address of IPv4 written as one of IPv6, like ::ffff:10.0.0.5, is that address of IPv4.
@@ -114,7 +129,7 @@ function isLoopback(host: string): boolean {
 }
 
 /** What a command connects to: a socket, a port of a host, a file, or what cannot be known. */
-type Target =
+export type Target =
   | { kind: 'default'; port?: number }
   | { kind: 'socket'; path: string }
   | { kind: 'tcp'; host: string; port: number | null }
@@ -134,6 +149,20 @@ export interface Place {
   before?: boolean
   /** The container that the client runs in, see `Client`. */
   container?: { of?: string; how?: 'compose' | 'exec' | 'run' }
+  /** Hears of each database that `toolWhere` found by the settings of a tool, see `NamedDatabase`. */
+  found?: (named: NamedDatabase) => void
+}
+
+/**
+ * A database as the settings of a tool name it, for `databases-taken.ts`: where its server or its file is, and its name
+ * and user, never its password. `files`: where a file of SQLite may be, which tools take from different folders.
+ */
+export interface NamedDatabase {
+  engine: 'postgres' | 'mysql' | 'sqlite'
+  target?: Target
+  name?: string
+  user?: string
+  files?: string[]
 }
 
 /**
@@ -749,7 +778,11 @@ function mysqlWhere(args: readonly string[], env: Record<string, string | undefi
 }
 
 /** Where a client goes, by its own options. `env`: the variables that the call sets for itself. */
-function clientTargets(client: string, args: readonly string[], env: Record<string, string | undefined>): Target[] {
+export function clientTargets(
+  client: string,
+  args: readonly string[],
+  env: Record<string, string | undefined>,
+): Target[] {
   switch (client) {
     case 'psql':
     case 'pgcli':
@@ -1174,7 +1207,16 @@ export interface Client {
    * It runs in a container of a docker or podman whose engine is `engine`, with variables of its own when `env`. `of`:
    * the service of compose, the container or the image it runs in, and `how` it is reached.
    */
-  container: { engine: Where; env: boolean; of?: string; how?: 'compose' | 'exec' | 'run' } | null
+  container: {
+    engine: Where
+    env: boolean
+    of?: string
+    how?: 'compose' | 'exec' | 'run'
+    /** The program, like docker, its own options, and those of compose, like -p shop: what `of` is a name in. */
+    program?: string
+    globals?: readonly string[]
+    compose?: readonly string[]
+  } | null
   /** The variables that the call sets for it. */
   env: Record<string, string>
   /** Its options are not all its own, like a misspelt or unknown one: where it goes cannot be told. */
@@ -1206,8 +1248,10 @@ export function clientIn(call: Call, passed: Record<string, string> = {}): Clien
   let i = globals.next
   let sub = words[i] ?? ''
   const isCompose = program === 'docker-compose' || sub === 'compose'
+  let composeOptions: readonly string[] = []
   if (isCompose) {
     const compose = composeStart(words, sub === 'compose' ? i + 1 : i)
+    composeOptions = compose.options
     sub = compose.sub
     i = compose.next - 1
   } else if (sub === 'container') {
@@ -1244,7 +1288,12 @@ export function clientIn(call: Call, passed: Record<string, string> = {}): Clien
     name: inner,
     args: words.slice(i + 1),
     // With the network of the computer, a container reaches what this computer does.
-    container: hostNetwork ? null : { engine, env: containerEnv, of, how: isCompose ? 'compose' : sub },
+    container: hostNetwork
+      ? null
+      : {
+          ...{ engine, env: containerEnv, of, how: isCompose ? 'compose' : sub },
+          ...{ program, globals: program === 'docker-compose' ? [] : globals.options, compose: composeOptions },
+        },
     env,
   })
 }
@@ -1449,13 +1498,15 @@ export function toolWhere(
       if (!schemaFile) return 'unknown'
       if (config && !/['"]dotenv\/config['"]/.test(config)) return 'unknown'
       const source = /datasource\s+\w+\s*\{([^}]*)\}/.exec(readSmall(schemaFile) ?? '')?.[1] ?? ''
+      // A file of SQLite is named from the folder of the schema, or from where prisma runs.
+      const folders = [dirname(schemaFile), join(place.folder, 'prisma'), place.folder]
       const literal = /\burl\s*=\s*"([^"]+)"/.exec(source)?.[1]
-      if (literal) return addressOfTool(literal, place)
+      if (literal) return addressOfTool(literal, place, folders)
       const name = /\burl\s*=\s*env\(\s*"(\w+)"\s*\)/.exec(source)?.[1]
       if (!name) return 'unknown'
       // Prisma loads .env of the project and of the folder of the schema, never .env.local.
       const found = value(name, [join(place.folder, '.env'), join(dirname(schemaFile), '.env')])
-      return found === undefined ? 'unknown' : addressOfTool(found, place)
+      return found === undefined ? 'unknown' : addressOfTool(found, place, folders)
     }
     case 'drizzle-kit': {
       const config = ['drizzle.config.ts', 'drizzle.config.js', 'drizzle.config.mjs', 'drizzle.config.json']
@@ -1482,15 +1533,33 @@ export function toolWhere(
       if (url !== undefined) return addressOfTool(url, place)
       const settings = readSmall(join(place.folder, 'config/database.yml'))
       if (!settings || /<%/.test(settings)) return 'unknown'
-      const block = /^development:\s*\n((?:[ \t]+.*\n?|\s*\n)*)/m.exec(settings)?.[1] ?? ''
+      const own = /^development:\s*\n((?:[ \t]+.*\n?|\s*\n)*)/m.exec(settings)?.[1] ?? ''
+      // With what it takes from another block, like <<: *default, whose host counts where it names none itself.
+      const from = [...own.matchAll(/<<:\s*\*([\w-]+)/g)].map(([, name]) => {
+        return new RegExp(`^[\\w-]+:\\s*&${name}\\s*\\n((?:[ \\t]+.*\\n?|\\s*\\n)*)`, 'm').exec(settings)?.[1]
+      })
+      if (from.includes(undefined)) return 'unknown'
+      const block = [own, ...from].join('\n')
+      // What another environment takes, like RAILS_ENV=test, is in its own block, which is not read here.
+      const chosen = env.RAILS_ENV ?? process.env.RAILS_ENV ?? env.RACK_ENV ?? process.env.RACK_ENV ?? environment
+      const found = (named: NamedDatabase) => {
+        if (chosen === undefined || chosen === 'development') place.found?.(named)
+      }
       if (/adapter:\s*sqlite/.test(block)) {
         const file = /^\s+database:\s*["']?([^"'\s#]+)/m.exec(block)?.[1]
+        if (file) found({ engine: 'sqlite', files: [resolve(place.folder, file)] })
         return file && isTaskFile(file, place) ? 'here' : 'unknown'
       }
       if (/^\s+url:/m.test(block)) return 'unknown'
       const client = /postgres/.test(block) ? 'psql' : 'mysql'
       const host = /^\s+host:\s*["']?([^"'\s#]+)/m.exec(block)?.[1]
       const port = /^\s+port:\s*["']?(\d+)/m.exec(block)?.[1]
+      found({
+        engine: client === 'psql' ? 'postgres' : 'mysql',
+        target: host === undefined ? { kind: 'default' } : hostTarget(host, port),
+        name: /^\s+database:\s*["']?([^"'\s#]+)/m.exec(block)?.[1],
+        user: /^\s+username:\s*["']?([^"'\s#]+)/m.exec(block)?.[1],
+      })
       return host === undefined ? defaultWhere(client) : targetWhere(hostTarget(host, port), client, false, place)
     }
     case 'artisan': {
@@ -1498,6 +1567,7 @@ export function toolWhere(
       const connection = value('DB_CONNECTION', files)
       if (connection === 'sqlite') {
         const file = value('DB_DATABASE', files)
+        if (file) place.found?.({ engine: 'sqlite', files: [resolve(place.folder, file)] })
         return file && isTaskFile(file, place) ? 'here' : 'unknown'
       }
       const url = value('DB_URL', files) ?? value('DATABASE_URL', files)
@@ -1505,7 +1575,12 @@ export function toolWhere(
       const host = value('DB_HOST', files)
       if (host === undefined) return 'unknown'
       const client = connection === 'pgsql' ? 'psql' : 'mysql'
-      return targetWhere(hostTarget(host, value('DB_PORT', files)), client, false, place)
+      const target = hostTarget(host, value('DB_PORT', files))
+      place.found?.({
+        ...{ engine: connection === 'pgsql' ? 'postgres' : 'mysql', target },
+        ...{ name: value('DB_DATABASE', files), user: value('DB_USERNAME', files) },
+      })
+      return targetWhere(target, client, false, place)
     }
     case 'supabase':
       if (args[0] === 'db' && args[1] === 'push') {
@@ -1519,9 +1594,13 @@ export function toolWhere(
   }
 }
 
-/** Where an address that a tool was given is, like postgresql://localhost:5433/dev or file:./dev.db. */
-function addressOfTool(address: string, place: Place): Where {
+/**
+ * Where an address that a tool was given is, like postgresql://localhost:5433/dev or file:./dev.db. `folders`: from
+ * where the tool may name a file of SQLite.
+ */
+export function addressOfTool(address: string, place: Place, folders: readonly string[] = [place.folder]): Where {
   if (/[$`]/.test(address)) return 'unknown'
+  if (place.found) for (const named of namedBy(address, folders)) place.found(named)
   const file = /^(file:|sqlite:\/*)(.+)$/i.exec(address)?.[2]
   if (file) return isTaskFile(file.replace(/\?.*$/, ''), place) ? 'here' : 'unknown'
   if (/^postgres(ql)?:\/\//i.test(address)) {
@@ -1534,6 +1613,32 @@ function addressOfTool(address: string, place: Place): Where {
     return targetWhere({ kind: 'tcp', host: host?.[1] ?? '', port: Number(host?.[2]) || 3306 }, 'mysql', false, place)
   }
   return 'unknown'
+}
+
+/** Where a server is that a setting names by its host, like DB_HOST of an env file, for a program like `client`. */
+export const hostWhere = (host: string, port: string | undefined, client: string, place: Place): Where =>
+  targetWhere(hostTarget(host, port), client, false, place)
+
+/** The database that an address names, without its password: none for an address that Vecdo cannot read. */
+export function namedBy(address: string, folders: readonly string[]): NamedDatabase[] {
+  const file = /^(file:|sqlite:\/*)(.+)$/i.exec(address)?.[2]?.replace(/\?.*$/, '')
+  if (file) return [{ engine: 'sqlite', files: [...new Set(folders.map((folder) => resolve(folder, file)))] }]
+  const parts =
+    /^(postgres(?:ql)?|mysql|mariadb)(?:\+\w+)?:\/\/(?:([^:@/?#]*)(?::[^@/]*)?@)?[^/?#]*(?:\/([^?#]*))?/i.exec(address)
+  if (!parts) return []
+  const [, scheme = '', user = '', name = ''] = parts
+  const engine = /^postgres/i.test(scheme) ? 'postgres' : 'mysql'
+  const targets = engine === 'postgres' ? postgresTargets(address) : clientTargets('mysql', [address], {})
+  // Several hosts are several databases, of which a tool takes the one that answers.
+  const target = targets.length === 1 ? targets[0] : undefined
+  // What its query says of them counts more, which Vecdo does not follow.
+  if (!target || /[?&](dbname|user|options)=/i.test(address)) return [{ engine }]
+  try {
+    const [as, database] = [decodeURIComponent(user), decodeURIComponent(name)]
+    return [{ engine, target, name: database || undefined, user: as || undefined }]
+  } catch {
+    return [{ engine }]
+  }
 }
 
 /** The value of a variable in these files, the first that has it. */

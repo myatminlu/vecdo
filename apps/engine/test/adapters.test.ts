@@ -54,6 +54,7 @@ import {
   STOPS_WITHIN_MS,
   temporaryFolder,
   textOf,
+  withServer,
 } from './helpers.ts'
 import { browser } from './notes-server.ts'
 
@@ -61,7 +62,7 @@ const fake = (name: string) => [process.execPath, fileURLToPath(new URL(`fakes/$
 
 /** The engine's own tools in the hub, before those of the servers of the user. */
 const OWN_TOOLS = [
-  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file ask_user list_artifacts read_artifact message_task follow_up remember_preference cancel_follow_up add_project save_secret move_to_trash run_outside_guard change_repository switch_branch stop_task',
+  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file ask_user list_artifacts read_artifact message_task follow_up remember_preference cancel_follow_up local_setup copy_database add_project save_secret move_to_trash run_outside_guard change_repository switch_branch stop_task',
   'browser_open browser_look browser_click browser_type browser_press browser_scroll browser_history browser_screenshot browser_logs browser_run browser_wait',
 ].join(' ')
 
@@ -74,10 +75,13 @@ async function setup({
   platform,
   folder = temporaryFolder(),
   again,
+  repository,
 }: {
   platform?: NodeJS.Platform
   folder?: string
   again?: Awaited<ReturnType<typeof newChat>> & { turns: number }
+  /** The repository of the project, for a test that needs more than an empty one. */
+  repository?: string
 } = {}) {
   const guard = vi.fn((command: string[], _writable: string[], _closed?: string[], _logins?: string[]) => command)
   const userSkills = join(folder, 'skills')
@@ -141,7 +145,7 @@ async function setup({
   }
   /** The account's own folder, where agy keeps its app data on Windows. */
   const homeOf = async (id: string) => (await client.request('account.list', {})).find((one) => one.id === id)?.home
-  const { chat, workspace, project } = again ?? (await newChat(client))
+  const { chat, workspace, project } = again ?? (await newChat(client, repository))
   const events = await collect(client, chat.id)
   let turns = again?.turns ?? 0
   if (again) await ended(events, turns) // what it had before
@@ -578,7 +582,7 @@ test('codex: a turn that only waits for an answer can be stopped', async () => {
 test.each(['claude', 'codex', 'antigravity'] as const)(
   '%s: only commands that matter wait for the user',
   async (family) => {
-    const { client, account, say } = await setup()
+    const { client, account, say } = await setup({ repository: withServer() })
     const id = await account(family, 'one')
     const asked = answering(client, 'Allow', 'Not before Monday', "Don't allow")
     expect((await say(id, 'run npm test && rm -rf dist')).text).toBe('it ran')
@@ -820,7 +824,7 @@ test('codex: a command is judged in the folder it runs in', async () => {
 })
 
 test('a permission for the task is not asked again, and does not count for something else', async () => {
-  const { client, account, say } = await setup()
+  const { client, account, say } = await setup({ repository: withServer() })
   const id = await account('claude', 'one')
   const asked = answering(client, 'Allow for this task', "Don't allow", "Don't allow")
   expect((await say(id, 'run git push origin main')).text).toBe('it ran')

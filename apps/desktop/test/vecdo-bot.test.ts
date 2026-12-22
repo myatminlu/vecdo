@@ -1,17 +1,34 @@
-import type { Account, BotTask, Chat, ChatEvent, Decision, Project, VecdoBot, Workspace } from '@vecdo/protocol'
+import {
+  type Account,
+  type Backup,
+  type BotAnswer,
+  type BotTask,
+  type Chat,
+  type ChatEvent,
+  type Decision,
+  PERMISSION,
+  type Project,
+  type VecdoBot,
+  type Workspace,
+} from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
   actionName,
+  answeredWords,
   awayLines,
   boardRows,
   botLogins,
   botQuestions,
   botRoute,
+  botSaid,
+  checkWords,
   daySummary,
   fromWholeTurn,
+  haltedWords,
   headWords,
   lasted,
   ledByBot,
+  logDetail,
   loginDetail,
   loginWord,
   lookedAfter,
@@ -23,11 +40,12 @@ import {
   stoppedWords,
   typedNumber,
   wakeChoiceOf,
+  whileBotLooks,
   withoutBot,
   worksOnWords,
 } from '../src/renderer/bot/plan.ts'
 import { NO_PAUSE, pauseView } from '../src/renderer/shell/pause-plan.ts'
-import { applyChange, type EngineData, NO_DATA } from '../src/renderer/state/engine-state.ts'
+import { applyChange, applyDecision, type EngineData, NO_DATA } from '../src/renderer/state/engine-state.ts'
 import { listsOf } from '../src/renderer/state/same.ts'
 
 // What the app shows of Vecdo Bot. The app decides nothing: what it leads, what it may and what it is told are the
@@ -167,6 +185,110 @@ test('the questions of its tasks come together, the first asked first, without t
   const [late, early, own] = [question(started.chat, 30), question(split.chat, 10), question(mine.chat, 1)]
   const led = ledByBot(main, data.workspaces, data.chats)
   expect(botQuestions(led, [late, own, early], data.chats)).toEqual([early, late])
+})
+
+const said = (did: BotAnswer['did'], more: Partial<BotAnswer> = {}): BotAnswer => ({
+  ...{ did, answer: null, why: null, left: null, changes: null, back: null, check: null, backup: null, at: 0 },
+  ...more,
+})
+
+test('what the bot looks at first calls nobody: its task works on in the lists, and the question comes when it is the user’s', () => {
+  const { started, split, data, main } = world()
+  const asks = (chat: Chat, decision: Decision): Chat => ({
+    ...{ ...chat, status: 'waiting' as const },
+    waitingFor: { decisionId: decision.id, title: decision.title, category: decision.category },
+  })
+  const looked = question(started.chat, 10, { bot: said('looks') })
+  const mine = question(split.chat, 20, { bot: said('left', { left: 'It is a release.' }) })
+  const chats = [asks(started.chat, looked), asks(split.chat, mine)]
+  const calm = whileBotLooks({ chats, waiting: [looked, mine] })
+  expect(calm.waiting).toEqual([mine])
+  expect(calm.chats[0]).toMatchObject({ status: 'running', waitingFor: null })
+  expect(calm.chats[1]).toBe(chats[1])
+  // With another question that is the user's, the task waits for that one.
+  const both = question(started.chat, 11)
+  expect(whileBotLooks({ chats, waiting: [looked, both] }).chats[0]).toMatchObject({
+    ...{ status: 'waiting', waitingFor: { decisionId: both.id } },
+  })
+  // Nothing that it looks at: the same object, so that nothing is drawn again.
+  const usual = { chats, waiting: [mine] }
+  expect(whileBotLooks(usual)).toBe(usual)
+
+  const led = ledByBot(main, data.workspaces, data.chats)
+  expect(botQuestions(led, [looked, mine], data.chats)).toEqual([mine])
+})
+
+test('the card says who looks first, and what the bot prepared with why it is the user’s', () => {
+  const { started } = world()
+  const of = (bot: BotAnswer | null, more: Partial<Decision> = {}) =>
+    botSaid(question(started.chat, 1, { bot, ...more }))
+  expect(of(null)).toBeNull()
+  expect(of(said('looks'))).toEqual({ title: 'Vecdo Bot looks at this first. You can answer it too.', rows: [] })
+  const deploy = said('prepared', {
+    ...{ answer: PERMISSION.once, why: 'All checks are green.', left: 'It puts something live.' },
+    ...{ changes: 'Version 1.4 goes live.', back: 'Deploy 1.3 again.', check: { says: 'yes', why: 'As asked.' } },
+  })
+  expect(of(deploy)).toEqual({
+    title: 'Prepared by Vecdo Bot · needs you',
+    rows: [
+      { name: 'What', text: 'Version 1.4 goes live.' },
+      { name: 'Undo', text: 'Deploy 1.3 again.' },
+      { name: 'It would', text: 'allow it once · All checks are green.' },
+      { name: 'Checked', text: 'Independent check: agreed. As asked.' },
+      { name: 'Why you', text: 'It puts something live.' },
+    ],
+  })
+  // Nothing that it did not say is made up, and a check that did not agree is the reason, said once.
+  const left = said('left', { left: 'The independent check said no.', check: { says: 'no', why: 'Not asked for.' } })
+  expect(of(left)).toEqual({
+    ...{ title: 'Vecdo Bot leaves this to you' },
+    rows: [{ name: 'Why you', text: 'The independent check said no.' }],
+  })
+  // What it only suggests stands in the card already, and an answered one says it in the chat.
+  expect(of(left, { suggestion: { answer: 'Yes', why: 'So said the list.', at: 0 } })).toBeNull()
+  expect(of(said('answered'), { status: 'answered' })).toBeNull()
+})
+
+test('its answers have words for people, with why, the check, and the backup as long as it can be put back', () => {
+  expect([PERMISSION.once, PERMISSION.no, 'Round to 10'].map(answeredWords)).toEqual([
+    ...['Allowed once', 'Not allowed', 'Round to 10'],
+  ])
+  expect(checkWords(null)).toBeNull()
+  expect(checkWords({ says: 'unsure', why: '' })).toBe('Independent check: was not sure')
+  expect(haltedWords({ at: AT, why: 'it allowed 15 things within 10 minutes.' })).toEqual({
+    strong: 'Vecdo Bot answers nothing for you any more · 2:02 pm',
+    rest: 'It allowed 15 things within 10 minutes. That may mean that something is wrong, so what its tasks ask comes to you.',
+  })
+
+  const { started } = world()
+  const now = new Date(2026, 11, 22, 12).getTime()
+  const id = crypto.randomUUID()
+  const deleted = question(started.chat, 1, {
+    ...{ category: 'data', status: 'answered', answer: PERMISSION.once, byBot: true },
+    bot: said('answered', { why: 'Old builds.', check: { says: 'yes', why: '' }, backup: id }),
+  })
+  const kept = { id, status: 'kept', expiresAt: new Date(2026, 11, 29, 12).getTime() } as Backup
+  expect(logDetail(deleted, kept, now)).toBe('Old builds. · backup proven, until Dec 29 · Independent check: agreed')
+  expect(logDetail(deleted, { ...kept, status: 'undone' }, now)).toContain('put back')
+  expect(logDetail(deleted, kept, kept.expiresAt + 1)).toContain('no longer kept')
+  const left = question(started.chat, 1, { bot: said('left', { left: 'It is a release.' }) })
+  expect(logDetail(left, null, now)).toBe('It is a release. · waits for you')
+  expect(logDetail({ ...left, status: 'answered' }, null, now)).toBe('It is a release. · you answered it')
+  expect(logDetail({ ...left, status: 'dropped' }, null, now)).toBe('It is a release.')
+  expect(logDetail(null, null, now)).toBeNull()
+  expect(logDetail({ ...left, bot: null }, null, now)).toBeNull()
+})
+
+test('the window keeps what the bot answered, and forgets nothing of the terminal for it', () => {
+  const { started, data } = world()
+  const asked = question(started.chat, 1, { bot: said('looks') })
+  const waits = applyDecision(data, asked)
+  expect([waits.waiting, waits.byBot]).toEqual([[asked], []])
+  const answered: Decision = { ...asked, status: 'answered', answer: 'Yes', byBot: true, bot: said('answered') }
+  const done = applyDecision(waits, answered)
+  expect([done.waiting, done.byBot, done.fromTerminal]).toEqual([[], [answered], []])
+  const own = applyDecision(waits, { ...asked, status: 'answered', answer: 'Yes' })
+  expect(own.byBot).toEqual([])
 })
 
 test('its row says first what the user has to do, then why it cannot work, then that it works', () => {
@@ -329,9 +451,13 @@ test('a chat that is not read from its beginning begins with a whole turn', () =
 })
 
 test('its log has a name for every kind, also for one of a newer engine, and its settings take whole numbers', () => {
-  expect([actionName('start'), actionName('answer')]).toEqual(['Started', 'Did'])
+  expect(['start', 'allow', 'left', 'something-new'].map(actionName)).toEqual([
+    ...['Started', 'Allowed once', 'Left to you', 'Did'],
+  ])
   const kinds = ['wake', 'wake', 'start', 'suggest', 'tell'].map((kind) => ({ kind }))
   expect(daySummary(kinds)).toBe('2 wake-ups · 1 task started · 1 answer suggested')
+  const answers = ['answer', 'allow', 'deny', 'prepared', 'left', 'wake'].map((kind) => ({ kind }))
+  expect(daySummary(answers)).toBe('3 answers · 2 left to you · 1 wake-up')
   expect([noteName('memory'), noteName('todo'), noteName('plans/shop.md')]).toEqual([
     'Memory',
     'Todo list',

@@ -7,7 +7,8 @@ import styles from './PreferenceLine.module.css'
 
 /**
  * Where a command took something away that Vecdo kept first: what it was, how big and until when, with Undo while it
- * is kept. `asked`: the user allowed the command; else nobody was asked, because it was kept first.
+ * is kept. `asked`: the user allowed the command; else nobody was asked, because it was kept first. `kind`: a database
+ * of this computer, about which nobody would have been asked without it either.
  */
 export function BackupLine({
   id,
@@ -16,6 +17,7 @@ export function BackupLine({
   bytes,
   expiresAt,
   asked,
+  kind,
 }: {
   id: string
   what: string
@@ -23,6 +25,7 @@ export function BackupLine({
   bytes: number
   expiresAt: number
   asked: boolean
+  kind?: 'database' | undefined
 }) {
   const here = useContext(KeptBackups)
   const [undoing, setUndoing] = useState(false)
@@ -35,9 +38,11 @@ export function BackupLine({
     ? 'Put back: '
     : gone
       ? 'No longer kept: '
-      : asked
-        ? 'Kept before it went: '
-        : 'Not asked, because Vecdo kept it first: '
+      : kind === 'database'
+        ? 'Kept first: '
+        : asked
+          ? 'Kept before it went: '
+          : 'Not asked, because Vecdo kept it first: '
   const after = back || gone ? (detail ? ` · ${detail}` : '') : restOf(now ?? { detail, bytes, expiresAt })
   return (
     <div className={styles.line}>

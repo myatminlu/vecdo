@@ -17,7 +17,9 @@ import iconFile from '../assets/icon-file-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import iconShield from '../assets/icon-shield.svg'
+import { BotSays } from '../bot/BotSays.tsx'
 import { BotSuggestion, BotTag } from '../bot/BotSuggestion.tsx'
+import { BOT_LOOKS, botLooks } from '../bot/plan.ts'
 import { composing } from '../composer/MessageEditor.tsx'
 import { DeciderAdvice } from '../decider/DeciderAnswer.tsx'
 import { adviceOfRun, type DeciderAdviceInfo } from '../decider/plan.ts'
@@ -236,6 +238,7 @@ export function DecisionCard({
       )}
       {decider && <DeciderAdvice run={decider} />}
       {suggestion && <BotSuggestion suggestion={suggestion} />}
+      <BotSays decision={decision} />
 
       {look === 'question' || look === 'spend' || look === 'signIn'
         ? decision.detail && <p className={styles.explanation}>{decision.detail}</p>
@@ -578,6 +581,7 @@ function Card({
   onSend?: (() => void) | null
   children: ReactNode
 }) {
+  const waits = botLooks(decision) ? BOT_LOOKS : 'Waiting for your answer'
   const body = useId()
   const inside = useRef<HTMLDivElement>(null)
   const foldButton = useRef<HTMLButtonElement>(null)
@@ -670,7 +674,7 @@ function Card({
               {pager.position} of {pager.count}
             </span>
           )}
-          <Waited since={decision.createdAt} short />
+          <Waited since={decision.createdAt} words={waits} short />
           {onStop && (
             <button
               type="button"
@@ -715,7 +719,7 @@ function Card({
           ) : (
             <span className={styles.task}>{task}</span>
           )}
-          <Waited since={decision.createdAt} />
+          <Waited since={decision.createdAt} words={waits} />
           {pager && (
             <span className={styles.pager}>
               <button
@@ -926,7 +930,7 @@ function noteNeedsLine(row: HTMLElement, note: HTMLElement): boolean {
  * How long the decision has waited for the user, as the owner decided on 2026-12-10: only here, never on the clock of
  * the working line, which stands still meanwhile. It counts on every frame without drawing the card again.
  */
-function Waited({ since, short = false }: { since: number; short?: boolean }) {
+function Waited({ since, words, short = false }: { since: number; words: string; short?: boolean }) {
   const clock = useRef<HTMLSpanElement>(null)
   useEffect(() => {
     const timer = setInterval(() => {
@@ -935,12 +939,12 @@ function Waited({ since, short = false }: { since: number; short?: boolean }) {
     return () => clearInterval(timer)
   }, [since])
   return short ? (
-    <span className={styles.waited} title="Waiting for your answer" ref={clock} data-copy="skip">
+    <span className={styles.waited} title={words} ref={clock} data-copy="skip">
       {elapsed(Date.now() - since)}
     </span>
   ) : (
-    <span className={styles.waited} title="Waiting for your answer">
-      <span className={styles.waitedWords}>Waiting for your answer · </span>
+    <span className={styles.waited} title={words}>
+      <span className={styles.waitedWords}>{words} · </span>
       <span ref={clock}>{elapsed(Date.now() - since)}</span>
     </span>
   )

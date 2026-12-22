@@ -12,6 +12,7 @@ import {
   type Turn,
   type Workspace,
 } from '@vecdo/protocol'
+import type { Authority } from './authority.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Runner } from './runner.ts'
 import type { Found, Store } from './store.ts'
@@ -19,13 +20,14 @@ import type { TaskTools } from './task-tools.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { inLine, shortId } from './vecdo-bot-board.ts'
 import { BOT_FAMILY, botSettings, closedFor, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
-import { BOT_TOOLS, untrusted } from './vecdo-bot-words.ts'
+import { ANSWER_TOOL, BOT_TOOLS, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // The tools of Vecdo Bot, which are all that it has: the hub gives it no other, and refuses every other name. They
 // start, write to and stop tasks without a question, as the owner decided on 2026-12-19 (R2), because its brakes hold
 // instead, which are asked here before anything happens. None of them changes a setting, a brake, an account or the
-// access of a project, answers a decision, or runs anything itself.
+// access of a project, or runs anything itself. The one that answers a question of a task (R1) goes through the gate in
+// authority.ts, which goes by what the engine knows of the question, never by what the bot says of it.
 
 /** How long what the bot writes to a task may be. */
 const MESSAGE_LETTERS = 20_000
@@ -55,8 +57,8 @@ function hasNoKeys(...texts: string[]): void {
 }
 
 export class BotTools {
-  readonly tools: Tool[] = BOT_TOOLS
   readonly #bot: VecdoBot
+  readonly #gate: Pick<Authority, 'answer' | 'isAnswering' | 'leave' | 'spreads'>
   readonly #store: Store
   readonly #workspaces: Workspaces
   readonly #runner: Runner
@@ -65,6 +67,7 @@ export class BotTools {
 
   constructor(parts: {
     bot: VecdoBot
+    gate: Pick<Authority, 'answer' | 'isAnswering' | 'leave' | 'spreads'>
     store: Store
     workspaces: Workspaces
     runner: Runner
@@ -72,6 +75,7 @@ export class BotTools {
     now?: (() => number) | undefined
   }) {
     this.#bot = parts.bot
+    this.#gate = parts.gate
     this.#store = parts.store
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
@@ -79,9 +83,15 @@ export class BotTools {
     this.#now = parts.now ?? Date.now
   }
 
+  /** All that it has now: it is shown the tool that answers only while the user lets it answer. */
+  get tools(): Tool[] {
+    return this.#gate.isAnswering() ? BOT_TOOLS : BOT_TOOLS.filter(({ name }) => name !== ANSWER_TOOL)
+  }
+
   /** What fails says why, so that the bot can do something about it, and the hub gives it as a failure. */
   async call(caller: Caller, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
-    if (!this.tools.some((tool) => tool.name === name)) throw new BotRefused(`You have no tool ${name}.`)
+    // With the one that answers, also when it was taken away in the middle of its turn: the gate says why then.
+    if (!BOT_TOOLS.some((tool) => tool.name === name)) throw new BotRefused(`You have no tool ${name}.`)
     // A turn that ended can do nothing any more, whatever its process still sends.
     if (this.#store.findTurn(caller.turn.id)?.status !== 'running') throw new BotRefused('This turn has ended.')
     return { content: [{ type: 'text', text: await this.#call(caller, name, args) }] }
@@ -112,6 +122,12 @@ export class BotTools {
         return this.#message(this.#own(text('task')), text('message'))
       case 'stop_task':
         return this.#stop(this.#own(text('task')), text('why'))
+      case ANSWER_TOOL:
+        return this.#gate.answer(caller.turn, {
+          ...{ decision: text('decision'), answer: text('answer').slice(0, ANSWER_LETTERS) },
+          ...{ why: text('why').slice(0, WHY_LETTERS), changes: text('changes').slice(0, WHY_LETTERS) },
+          back: text('back').slice(0, WHY_LETTERS),
+        })
       case 'suggest_answer':
         return this.#suggest(this.#own(text('task')), text('answer'), text('why'))
       case 'write_memory':
@@ -143,10 +159,17 @@ export class BotTools {
     if (!query) throw new BotRefused('Say what to look for.')
     const found = this.#store.searchHistory(null, query, FOUND, turn.id)
     if (found.length === 0) return `Nothing with "${query}" in any project.`
+    for (const { chatId } of found) this.#gate.spreads(chatId, turn.chatId)
     const day = (at: number) => new Date(at).toISOString().slice(0, 10)
     const line = ({ task, at, what, text, chatId }: Found) =>
       `${shortId(chatId)} "${task}", ${day(at)}, ${what}:\n${withoutSecrets(text).slice(0, 1_200)}`
     return asContent(found.map(line).join('\n\n'))
+  }
+
+  /** Before its words go to a task: they carry what it read of others in this turn, see `Authority.spreads`. */
+  #tells(chatId: string): void {
+    const { chatId: botId } = this.#store.getBot()
+    if (botId) this.#gate.spreads(botId, chatId)
   }
 
   async #newTask(asked: {
@@ -184,6 +207,7 @@ export class BotTools {
           `Started "${inLine(name, 80)}" in ${project.name}, with ${account.label}.`,
           chat.id,
         )
+        this.#tells(chat.id)
         const params = { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: asked.task }
         this.#runner.start(params, 'bot')
       } catch (error) {
@@ -278,7 +302,9 @@ export class BotTools {
       throw new BotRefused(`"${workspace.name}" is paused by the owner, and only they let it go on.`)
     if (chat.status === 'waiting')
       throw new BotRefused(
-        `"${workspace.name}" waits for an answer of the owner, which you cannot give. Use suggest_answer for a question.`,
+        this.#gate.isAnswering()
+          ? `"${workspace.name}" waits for an answer to what it asks, and no message is one. Use answer_task, as far as Vecdo says that you may answer it.`
+          : `"${workspace.name}" waits for an answer of the owner, which you cannot give. Use suggest_answer for a question.`,
       )
     const last = chat.lastTurn
     const said = `"${inLine(message, 100)}"`
@@ -291,6 +317,7 @@ export class BotTools {
         )
       }
       this.#bot.noteAction('tell', `Wrote to "${inLine(workspace.name, 80)}": ${said}`, chat.id)
+      this.#tells(chat.id)
       const { accountId, model, effort } = last
       this.#runner.start({ id: randomUUID(), chatId: chat.id, accountId, model, effort, text: message }, 'bot')
       return `Sent. "${workspace.name}" works now and takes it in at its next step.`
@@ -301,6 +328,7 @@ export class BotTools {
       const { account, model, effort } = this.#goesOnWith(last)
       this.#bot.mayAct()
       this.#bot.noteAction('again', `Went on with "${inLine(workspace.name, 80)}": ${said}`, chat.id)
+      this.#tells(chat.id)
       this.#runner.start(
         { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: message },
         'bot',
@@ -333,6 +361,7 @@ export class BotTools {
     const reason = inLine(why, 300)
     this.#bot.noteAction('stop', `Stopped "${inLine(workspace.name, 80)}": ${reason}`, chat.id)
     await this.#runner.stop(turn.id, 'user')
+    this.#tells(chat.id)
     this.#runner.notice(turn.id, `Vecdo Bot stopped this task: ${reason}`)
     return `Stopped "${workspace.name}". What it has done stays.`
   }
@@ -344,7 +373,7 @@ export class BotTools {
     if (!question) {
       throw new BotRefused(
         waiting.length > 0
-          ? `"${workspace.name}" asks for a permission, for which you suggest nothing: only the owner decides it.`
+          ? `"${workspace.name}" asks for a permission, for which you suggest nothing.`
           : `"${workspace.name}" asks nothing now.`,
       )
     }
@@ -353,7 +382,9 @@ export class BotTools {
       at: this.#now(),
     }
     if (!this.#store.suggestAnswer(question.id, suggestion)) throw new BotRefused('It was answered meanwhile.')
-    this.#bot.noteAction('suggest', `Suggested for "${inLine(workspace.name, 80)}": ${inLine(answer, 100)}`, chat.id)
+    const words = `Suggested for "${inLine(workspace.name, 80)}": ${inLine(answer, 100)}`
+    this.#bot.noteAction('suggest', words, chat.id, question.id)
+    this.#gate.leave(question.id)
     return 'The owner sees it on the card of the question, and answers it themselves.'
   }
 

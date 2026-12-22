@@ -42,6 +42,7 @@ import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
 import { findGit } from './install.ts'
 import { may, needOf, refusal } from './levels.ts'
+import type { LocalSetup } from './local-setup.ts'
 import type { McpServers } from './mcp-servers.ts'
 import type { Pauses } from './pauses.ts'
 import type { Preferences } from './preferences.ts'
@@ -95,6 +96,7 @@ interface Parts {
   devices: Devices
   confirmations: Confirmations
   backups: Backups
+  localSetup: LocalSetup
   taskSecrets: TaskSecrets
   service: Service
   github: GitHub
@@ -216,6 +218,7 @@ class Connection implements Viewer {
       devices,
       confirmations,
       backups,
+      localSetup,
       service,
       github,
       finder,
@@ -294,7 +297,13 @@ class Connection implements Viewer {
       'diagnostics.task': () => engine.diagnosticsTask(),
       'diagnostics.collect': (ask) => engine.diagnostics(ask),
       'settings.get': () => store.getSettings(),
-      'settings.set': (params) => store.changeSettings(params),
+      'settings.set': (params) => {
+        const settings = store.changeSettings(params)
+        const answers = params.vecdoBot?.answers
+        // At once, also what it looks at or checks now.
+        if (answers !== undefined) vecdoBot.answersSwitched(answers)
+        return settings
+      },
       'account.add': async (params) => {
         const added = await addAccount(params)
         mcp.accountsChanged()
@@ -416,6 +425,8 @@ class Connection implements Viewer {
       'bot.resume': (params) => vecdoBot.resume(params),
       'bot.hand': (params) => vecdoBot.hand(params),
       'bot.log': ({ limit }) => vecdoBot.log(limit),
+      'bot.handOver': (params) => vecdoBot.handOver(params),
+      'bot.takeBack': (params) => vecdoBot.takeBack(params),
       'bot.notes': () => vecdoBot.notes.list(),
       'bot.note': (params) => vecdoBot.writeNote(params),
       'turn.switch': (params) => runner.switch(params),
@@ -507,6 +518,9 @@ class Connection implements Viewer {
       // Only a client asks this: no agent has a tool that puts back or removes what Vecdo kept.
       'backup.undo': ({ id }) => backups.undo(id),
       'backup.remove': async ({ id }) => ({ freed: await backups.remove(id) }),
+      'local.list': ({ projectId, look }) => localSetup.list(projectId, look),
+      // Only a client asks this: no agent has a tool that removes something of the setup.
+      'local.remove': ({ id }) => localSetup.remove(id),
       'followup.list': () => store.listFollowUps(),
       'followup.change': (params) => followUps.change(params),
       'followup.start': ({ id }) => followUps.startNow(id),

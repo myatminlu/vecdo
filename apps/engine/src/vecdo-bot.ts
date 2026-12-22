@@ -22,6 +22,7 @@ import {
   type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
+import { type Authority, triedBefore } from './authority.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
 import type { Runner } from './runner.ts'
@@ -45,6 +46,7 @@ import {
 import type { BotPulls } from './vecdo-bot-pulls.ts'
 import { botSettings, botWorker, workingForBot } from './vecdo-bot-rules.ts'
 import {
+  answeringText,
   BOT_WAKE_STATUS,
   botBrake,
   botInstructions,
@@ -95,6 +97,9 @@ const DELAYS: BotDelays = {
 const SEEN_MS = 5 * 60_000
 /** What it did is kept this long. */
 const LOG_MS = 90 * 24 * HOUR_MS
+/** What it needs of the gate that its answers go through (authority.ts). */
+type GateHere = Pick<Authority, 'isAnswering' | 'switched' | 'release' | 'tick' | 'isBusy' | 'learned' | 'reads'>
+
 /** How old what a login has left may be, before its CLI is asked again for a new task. */
 const FRESH_MS = 5 * 60_000
 /** How often it may write to one task in a day, and how often that may start the task again. */
@@ -121,6 +126,7 @@ export class VecdoBot implements BotWakes {
   readonly #delays: BotDelays
   readonly #now: () => number
   #wakes: Wakes | null = null
+  #gate: GateHere | null = null
   #timer: NodeJS.Timeout | null = null
   #telling: NodeJS.Timeout | null = null
   /** The last state that clients were told, without its time, so that they are told only what changed. */
@@ -163,6 +169,11 @@ export class VecdoBot implements BotWakes {
     this.#wakes = wakes
   }
 
+  /** The gate that its answers go through (authority.ts), which hears when they end. */
+  useGate(gate: GateHere): void {
+    this.#gate = gate
+  }
+
   /** When the engine has started, before the wake queue does. */
   begin(): void {
     const now = this.#now()
@@ -203,7 +214,7 @@ export class VecdoBot implements BotWakes {
 
   get(): VecdoBotState {
     const { vecdoBot = BOT_DEFAULTS } = this.#store.getSettings()
-    const { chatId, workspaceId, stopped } = this.#store.getBot()
+    const { chatId, workspaceId, stopped, halted } = this.#store.getBot()
     const now = this.#now()
     const place = workspaceId ? this.#store.findWorkspace(workspaceId) : undefined
     const worker = botWorker(this.#store, { now })
@@ -227,10 +238,25 @@ export class VecdoBot implements BotWakes {
         kept: paused.reduce((sum, id) => sum + this.#store.heldDecisions(id).length, 0),
         events: chatId ? this.#store.listWakes({ chatId, status: ['waiting'] }).length : 0,
       },
+      answering: this.#gate?.isAnswering() ?? false,
+      halted,
       worksOn: 'problem' in worker ? null : { accountId: worker.account.id, model: worker.model },
       problem,
       board: makeBoard(this.#store, { pulls: this.#pulls.list(dayStart(now)), brakes, todo: this.notes.todo }, now),
+      ...(this.#gate ? { learned: this.#gate.learned.get() } : {}),
     }
+  }
+
+  /** The user hands over what they allowed again and again, which their app signed (learned.ts). */
+  handOver(params: Params<'bot.handOver'>): VecdoBotState {
+    this.#gate?.learned.handOver(params)
+    return this.get()
+  }
+
+  /** The user is asked again, or goes on being asked. */
+  takeBack(params: Params<'bot.takeBack'>): VecdoBotState {
+    this.#gate?.learned.takeBack(params)
+    return this.get()
   }
 
   /** Turns it on or off. One request after the other, so that two of them never make two chats. */
@@ -240,7 +266,7 @@ export class VecdoBot implements BotWakes {
     return switching
   }
 
-  async #turnOn({ projectId, workspaceId, chatId }: Params<'bot.switch'>): Promise<VecdoBotState> {
+  async #turnOn({ projectId, workspaceId, chatId, answers }: Params<'bot.switch'>): Promise<VecdoBotState> {
     const known = this.#store.getBot()
     const place = known.workspaceId ? this.#store.findWorkspace(known.workspaceId) : undefined
     if (place && place.archivedAt !== null) await this.#workspaces.restore(place.id)
@@ -255,8 +281,9 @@ export class VecdoBot implements BotWakes {
     const now = this.#now()
     if (!this.#isOn()) {
       this.#store.changeBot({ stopped: null, seenAt: now, lookedAt: now })
-      this.#store.switchBot(true)
+      this.#store.switchBot(true, answers)
       this.#log('on', 'You turned it on.')
+      if (answers !== undefined) this.answersSwitched(answers)
       // The questions of its tasks that wait now, which it was not told: what waited in its queue was dropped when it was
       // turned off, and while it was off nobody was told of them. One that it was told of is not told twice.
       const led = new Set(this.#led())
@@ -264,6 +291,9 @@ export class VecdoBot implements BotWakes {
         const about = { turnId, decisionId: id }
         if (led.has(asking)) this.#wake('task.asks', `asks:${id}`, asking, about, now + this.#delays.soonMs, true)
       }
+    } else if (answers !== undefined && answers !== (this.#store.getSettings().vecdoBot?.answers ?? false)) {
+      this.#store.switchBot(true, answers)
+      this.answersSwitched(answers)
     }
     this.#awakeSince = now
     return this.get()
@@ -276,6 +306,7 @@ export class VecdoBot implements BotWakes {
     if (!this.#store.botRowIsOn()) return this.get()
     this.#store.switchBot(false)
     this.#log('off', 'You turned it off.')
+    this.#gate?.release()
     const { chatId } = this.#store.getBot()
     if (chatId) {
       const waiting = this.#store.listWakes({ chatId, status: ['waiting', 'held'] })
@@ -292,6 +323,12 @@ export class VecdoBot implements BotWakes {
     return this.get()
   }
 
+  /** The user let it answer the questions of its tasks, or took that away, which counts at once. */
+  answersSwitched(answers: boolean): void {
+    this.#gate?.switched(answers)
+    this.#touch()
+  }
+
   /** The one button: it is not woken, and all that it started pauses at a safe point. */
   stop({ id }: Params<'bot.stop'>): VecdoBotState {
     const { chatId, stopped } = this.#store.getBot()
@@ -304,6 +341,7 @@ export class VecdoBot implements BotWakes {
     // Written down before anything stops: from here on nothing of it starts, whatever comes first.
     this.#store.changeBot({ stopped: { at: this.#now(), by: 'user', chatIds } })
     this.#log('stopped', `You stopped it and ${count(chatIds.length, 'task')}.`, null, id)
+    this.#gate?.release()
     const own = this.#store.findChat(chatId)?.lastTurn
     // It only has tools of Vecdo, so nothing half done is left when its turn just ends.
     if (own?.status === 'running') void this.#runner.stop(own.id, 'user').catch(() => {})
@@ -346,7 +384,10 @@ export class VecdoBot implements BotWakes {
     if (!to) {
       if (workspace.leadChatId === null) return workspace
       this.#log('taken', `You took back "${inLine(workspace.name, 80)}".`)
-      return this.#store.setLead(workspaceId, null)
+      const taken = this.#store.setLead(workspaceId, null)
+      // What it looked at there is the user's again, now.
+      this.#gate?.tick()
+      return taken
     }
     if (!this.#isOn()) throw new RequestError('invalid', 'Vecdo Bot is off. Turn it on in Settings first.')
     if (workspace.archivedAt !== null) throw new RequestError('invalid', `"${workspace.name}" is archived`)
@@ -393,11 +434,13 @@ export class VecdoBot implements BotWakes {
     const ready = stopped?.by === 'user' ? [] : (this.#wakes?.ready(chatId) ?? [])
     const { account, model } = worker
     this.#store.changeBot({ lookedAt: this.#now() })
+    const said = this.#untrusted(ready)
     const turn = this.#runner.start(
       { ...params, accountId: account.id, model, effort: null },
       'user',
-      this.#state(ready, account, OWNER_WRITES),
+      this.#state(ready, account, OWNER_WRITES, said.text),
     )
+    this.#gate?.reads(turn.id, said.from)
     const told = { status: 'sent' as const, turnId: turn.id, endedAt: this.#now() }
     this.#store.changeWakes(
       ready.map(({ wake }) => wake.id),
@@ -410,7 +453,7 @@ export class VecdoBot implements BotWakes {
 
   /** What the agent of the bot is told before its turn. The same each time, but for the rules of the user. */
   instructions(): string {
-    return botInstructions(this.#rules())
+    return botInstructions({ ...this.#rules(), answers: this.#gate?.isAnswering() ?? false })
   }
 
   /** Whether Vecdo may wake it now. */
@@ -420,7 +463,11 @@ export class VecdoBot implements BotWakes {
 
   /** Every event the engine has stored, before the wake queue hears it. */
   heard({ chatId, turnId, event }: ChatEvent): void {
-    if (this.#closed || !this.is(chatId)) return
+    if (this.#closed) return
+    if (!this.is(chatId)) {
+      if (event.type === 'decision.asked') this.#askedFurther(chatId, turnId, event.decisionId)
+      return
+    }
     if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped') {
       // While nothing works, it looks once at the steps that are open, and then not again at the same ones.
       const looked = this.#store.listWakes({ turnId }).some(({ kind }) => kind === 'bot.heartbeat')
@@ -433,6 +480,18 @@ export class VecdoBot implements BotWakes {
       this.#cutOff(turnId, event.type === 'turn.failed' ? this.#delays.laterMs : this.#delays.soonMs)
   }
 
+  /**
+   * A task of a task that the user handed over asks something: the queue tells its own main chat, and the bot, which
+   * leads both, is told too while it answers, because it is asked first.
+   */
+  #askedFurther(chatId: string, turnId: string, decisionId: string): void {
+    if (!this.#gate?.isAnswering() || !this.leads(chatId)) return
+    const { leadChatId } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    if (leadChatId === this.#store.getBot().chatId) return
+    const about = { turnId, decisionId }
+    this.#wake('task.asks', `asks:bot:${decisionId}`, chatId, about, this.#now() + this.#delays.soonMs, true)
+  }
+
   #cutOff(turnId: string, inMs = this.#delays.soonMs): void {
     const { chatId } = this.#store.getBot()
     if (!chatId || !this.#isOn()) return
@@ -443,7 +502,9 @@ export class VecdoBot implements BotWakes {
 
   /** What is so now of a row of its own kinds, see `Wakes`. `null`: one that the queue itself knows. */
   look(wake: Wake, now: number): Looked | null {
-    const { chatId, turnId, away, pull } = wake.about
+    const { chatId, turnId, away, pull, decisionId } = wake.about
+    // The engine answers it by a rule of the user, and only checks it first: the bot is told when that did not let it go.
+    if (wake.kind === 'task.asks' && decisionId && this.#gate?.isBusy(decisionId)) return { later: true }
     if (wake.kind.startsWith('bot.')) {
       const detail = away ? `${clock(away.from)} – ${clock(away.to)}` : null
       return { ready: { kind: wake.kind, name: '', chatId, workspaceId: '', branch: '', detail, said: null } }
@@ -488,6 +549,7 @@ export class VecdoBot implements BotWakes {
       )
       const last = this.#store.findChat(chatId)?.lastTurn
       if (last) this.#store.append(last, { type: 'notice', text: botBrake(WAKES_AN_HOUR), needsYou: true })
+      this.#gate?.release()
       return this.#delays.laterMs
     }
     const { used, of } = this.#brakes(settings, now).wakes
@@ -495,6 +557,8 @@ export class VecdoBot implements BotWakes {
     if (of !== null && used >= of && !ready.some(({ news }) => news.kind === 'task.asks')) return this.#delays.laterMs
     const worker = botWorker(this.#store, { now })
     if ('problem' in worker) {
+      // What waits for its answer is the user's meanwhile.
+      this.#gate?.tick()
       this.#touch()
       return this.#delays.laterMs
     }
@@ -517,6 +581,8 @@ export class VecdoBot implements BotWakes {
     this.#store.changeBot({ lookedAt: now })
     const rows = ready.map(({ wake }) => wake.id)
     this.#store.changeWakes(rows, { turnId })
+    const said = this.#untrusted(ready)
+    this.#gate?.reads(turnId, said.from)
     try {
       this.#runner.start(
         {
@@ -529,7 +595,7 @@ export class VecdoBot implements BotWakes {
         },
         'vecdo',
         // What happened comes last, as the words of this turn, which the chat keeps.
-        this.#state([], account, NOBODY_WRITES, this.#untrusted(ready)),
+        this.#state([], account, NOBODY_WRITES, said.text),
         [],
         woke,
       )
@@ -635,9 +701,9 @@ export class VecdoBot implements BotWakes {
     this.#touch()
   }
 
-  /** Writes down what the bot does. Before it does it, see `bot_log`. */
-  noteAction(kind: string, text: string, chatId?: string): void {
-    this.#log(kind, text, chatId)
+  /** Writes down what the bot does. Before it does it, see `bot_log`. `decisionId`: the question that it is about. */
+  noteAction(kind: string, text: string, chatId?: string, decisionId?: string): void {
+    this.#log(kind, text, chatId, randomUUID(), decisionId)
   }
 
   // ---- The clock ----
@@ -650,6 +716,7 @@ export class VecdoBot implements BotWakes {
     this.#last = now
     const { chatId, seenAt, stopped, lookedAt, saw } = this.#store.getBot()
     if (!chatId || !this.#isOn()) return
+    this.#gate?.tick()
     if (seenAt === null || Math.abs(now - seenAt) >= SEEN_MS) this.#store.changeBot({ seenAt: now })
     if (now - before > this.#delays.sleptMs) {
       this.#awakeSince = now
@@ -724,9 +791,9 @@ export class VecdoBot implements BotWakes {
 
   /**
    * All that the bot reads before its turn, each part within its limit. `ready`: what happened, when its user writes.
-   * `ends`: how it ends, with who writes.
+   * `ends`: how it ends, with who writes. `said`: what tasks said (`#untrusted`).
    */
-  #state(ready: Ready[], account: Account, ends: string, said = this.#untrusted(ready)): string {
+  #state(ready: Ready[], account: Account, ends: string, said: string): string {
     const bot = this.get()
     const { board, stopped } = bot
     const { board: boardTokens, memory, todo, said: words, news } = BOT_LIMITS
@@ -735,7 +802,7 @@ export class VecdoBot implements BotWakes {
     const state = stateText({
       at: clock(board.at),
       news: stopped?.by === 'user' ? `${STOPPED_NOTE}\n${happened}`.trim() : happened,
-      authority: authorityText(board, `${account.label} (${FAMILY_NAMES[account.family]})`),
+      authority: `${authorityText(board, `${account.label} (${FAMILY_NAMES[account.family]})`)}\n${answeringText(bot)}`,
       board: boardText(board, boardTokens),
       memory: cutTo(this.notes.memory, memory),
       todo: cutTo(todoText(this.notes.todo, all), todo),
@@ -782,8 +849,11 @@ export class VecdoBot implements BotWakes {
     return parts.toReversed().join('\n\n')
   }
 
-  /** What tasks said: the questions that wait, why one failed and how its last answer ended, each quoted as content. */
-  #untrusted(ready: Ready[]): string {
+  /**
+   * What tasks said: the questions that wait, why one failed and how its last answer ended, each quoted as content, and
+   * `from` which chats.
+   */
+  #untrusted(ready: Ready[]): { text: string; from: string[] } {
     const asked = new Set(ready.flatMap(({ news }) => (news.kind === 'task.asks' ? [news.chatId] : [])))
     const told = ready
       .filter(({ news }) => !news.kind.startsWith('bot.') && !news.kind.startsWith('pull.'))
@@ -794,14 +864,27 @@ export class VecdoBot implements BotWakes {
           ...(said ? [end(said, 900)] : []),
         ].filter((text): text is string => Boolean(text))
         if (parts.length === 0) return []
-        return [`${shortId(chatId)} "${inLine(name, 70)}" said last:\n${untrusted(withoutSecrets(parts.join('\n')))}`]
+        const text = `${shortId(chatId)} "${inLine(name, 70)}" said last:\n${untrusted(withoutSecrets(parts.join('\n')))}`
+        return [{ chatId, text }]
       })
     const questions = this.#store
       .listDecisions({ status: 'waiting' })
       .filter(({ chatId }) => asked.has(chatId) || this.leads(chatId))
-      .map((decision) => questionText(decision, this.#nameOf(decision.chatId)))
-    const { lines, left } = fitting([...questions, ...told], BOT_LIMITS.untrusted)
-    return [...lines, ...(left > 0 ? [`… and ${left} more, which read_task shows.`] : [])].join('\n\n')
+      .map((decision) => ({
+        chatId: decision.chatId,
+        text: questionText(decision, this.#nameOf(decision.chatId), {
+          answering: this.#gate?.isAnswering() === true && this.leads(decision.chatId),
+        }),
+      }))
+    const all = [...questions, ...told]
+    const { lines, left } = fitting(
+      all.map(({ text }) => text),
+      BOT_LIMITS.untrusted,
+    )
+    return {
+      text: [...lines, ...(left > 0 ? [`… and ${left} more, which read_task shows.`] : [])].join('\n\n'),
+      from: all.slice(0, lines.length).map(({ chatId }) => chatId),
+    }
   }
 
   #nameOf(chatId: string): string {
@@ -885,8 +968,14 @@ export class VecdoBot implements BotWakes {
   }
 
   /** `id`: that of the request of a client that asked for it, so that the same one again does nothing. */
-  #log(kind: string, text: string, chatId: string | null = null, id: string = randomUUID()): void {
-    this.#store.logBot({ id, kind, text: withoutSecrets(text), chatId, at: this.#now() })
+  #log(
+    kind: string,
+    text: string,
+    chatId: string | null = null,
+    id: string = randomUUID(),
+    decisionId: string | null = null,
+  ): void {
+    this.#store.logBot({ id, kind, text: withoutSecrets(text), chatId, decisionId, at: this.#now() })
     this.#touch()
   }
 
@@ -934,18 +1023,42 @@ function wakeWords(ready: Ready[], woke: Woke): string {
   return `Vecdo woke it: ${[...own, ...rest].join(', ')}.`
 }
 
-/** The question or permission of a task, as content of it, with what the bot can do about it. */
-function questionText({ title, detail, options, category, chatId }: Decision, name: string): string {
+/**
+ * The question or permission of a task, as content of it, with what the bot can do about it, as the engine knows it.
+ * `answering`: whether it answers for the user now, in this task.
+ */
+function questionText(decision: Decision, name: string, { answering }: { answering: boolean }): string {
+  const { title, detail, options, category, chatId } = decision
   const permission = category !== 'question'
-  const asks = permission
-    ? 'asks the owner for a permission, which you cannot suggest anything for'
-    : 'asks the owner a question, for which you can suggest an answer'
+  const asks = answering
+    ? mayAnswer(decision)
+    : permission
+      ? 'asks the owner for a permission, which you cannot suggest anything for'
+      : 'asks the owner a question, for which you can suggest an answer'
   const lines = [
     inLine(title, 400),
-    ...(detail && !permission ? [inLine(detail, 500)] : []),
+    // The whole of what it would allow, as far as it fits: the engine judges all of it, whatever the bot reads.
+    ...(detail && (!permission || answering) ? [inLine(detail, permission ? 1_500 : 500)] : []),
+    ...(answering ? decision.also.map((other) => `also: ${inLine(other.title, 200)}`) : []),
+    ...(answering && decision.about ? [`what its agent says of it: ${inLine(decision.about, 300)}`] : []),
     ...(permission ? [] : options.map(({ label }) => `- ${inLine(label, 120)}`)),
   ]
   return `${shortId(chatId)} "${inLine(name, 70)}" ${asks}:\n${untrusted(lines.join('\n'))}`
+}
+
+/** What the bot may do about a question of a task that it leads, with the id that it answers it by. */
+function mayAnswer(decision: Decision): string {
+  const { id, category, authority } = decision
+  const which = `(decision ${shortId(id)}, ${category === 'question' ? 'a question' : `a permission of the kind "${category}"`})`
+  if (triedBefore(decision)) return `asks something that is the owner's now, and they see it: leave it to them ${which}`
+  const { class: is, why } = authority ?? { class: 'C', why: 'Vecdo does not know what it is about.' }
+  if (is === 'N') return `asks something that only the owner ever answers: leave it to them ${which}. ${why}`
+  if (is === 'C') return `asks for what only the owner decides: prepare it for them with answer_task ${which}. ${why}`
+  if (is === 'B')
+    return `asks for what you may allow once, or not: Vecdo has it checked and keeps what goes first ${which}. ${why}`
+  return category === 'question'
+    ? `asks a question that you may answer ${which}`
+    : `asks for what you may allow once, or not ${which}. ${why}`
 }
 
 /** What happened, as the engine knows it. What tasks said about it stands apart, see `#untrusted`. */

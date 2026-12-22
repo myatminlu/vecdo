@@ -55,6 +55,12 @@
   composes: uiMedium main cut from "../type.module.css";
 }
 
+/* A command as the name, which is never cut: the user decides about all of it. */
+.nameCode {
+  composes: code main from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
 /* The name with what stands next to it, like the chips of a device. */
 .nameLine {
   display: flex;

@@ -2,6 +2,7 @@ import type {
   About,
   AccountInfo,
   Attachment,
+  AuthorityClass,
   AutomationTrigger,
   Check,
   CiCommand,
@@ -10,6 +11,7 @@ import type {
   DeciderMerge,
   DeciderTrace,
   Decision,
+  DecisionCategory,
   DecisionOption,
   FailureReason,
   FoundChat,
@@ -24,6 +26,8 @@ import type {
   TurnEvent,
 } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
+import type { Where } from './databases.ts'
+import type { DatabaseAt } from './databases-taken.ts'
 
 /**
  * What the watcher of an automation knows, kept between its looks: when it looked last, the keys of what it has seen,
@@ -181,6 +185,11 @@ export const chats = sqliteTable(
     titledAt: integer('titled_at'),
     /** The newest event that the user has seen in an app, so that every app shows the same chats as new. */
     readSeq: integer('read_seq').notNull().default(0),
+    /**
+     * When its agent first read text from outside, like a page of the web or an issue, and what: what it asks for since
+     * may be what that text wanted (authority.ts).
+     */
+    outside: text({ mode: 'json' }).$type<{ at: number; what: string }>(),
   },
   (t) => [index('chat_workspace').on(t.workspaceId)],
 )
@@ -264,7 +273,7 @@ export const usages = sqliteTable(
       .notNull()
       .references(() => accounts.id),
     model: text().notNull(),
-    kind: text({ enum: ['turn', 'review', 'decider', 'title'] }).notNull(),
+    kind: text({ enum: ['turn', 'review', 'decider', 'title', 'check'] }).notNull(),
     at: integer().notNull(),
     input: integer().notNull(),
     cacheRead: integer('cache_read').notNull(),
@@ -361,8 +370,54 @@ export const decisions = sqliteTable(
     lasting: text({ mode: 'json' }).$type<Decision['lasting']>().notNull().default({}),
     /** What Vecdo Bot would answer, which it only suggests (vecdo-bot.ts). */
     suggestion: text({ mode: 'json' }).$type<Decision['suggestion']>(),
+    /** What Vecdo Bot may do about it, told from the command itself when it was asked (authority.ts). */
+    authority: text({ mode: 'json' }).$type<Decision['authority']>(),
+    /** Answered by Vecdo Bot, which is never an answer of the user. */
+    byBot: integer('by_bot', { mode: 'boolean' }).notNull().default(false),
+    /** What Vecdo Bot did with it. */
+    bot: text({ mode: 'json' }).$type<Decision['bot']>(),
+    /** What an answer of the user to it teaches (learned.ts). Only the engine reads it. */
+    teaches: text({ mode: 'json' }).$type<Teaches>(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
+)
+
+/**
+ * What an answer of the user to a question teaches: a refusal ends what was learned of each of its `parts`, and a yes
+ * counts for `rule` and `class`, which a question has only when it is about one thing that Vecdo Bot may learn.
+ */
+export interface Teaches {
+  parts: { category: DecisionCategory; title: string; covers: string }[]
+  learns: { rule: string; class: AuthorityClass } | null
+}
+
+/**
+ * What the user allowed again and again themselves, in an app, as the engine counts it (learned.ts): the only place from
+ * which Vecdo Bot learns what it may do. `counting`: not enough yet, which no client sees. `allowed`: the answers that
+ * count, each of which a device of the user signed. `by`: whether it widened by itself, because it can be undone, or
+ * the user handed it over, which their app signed. `again`: it was taken back once, so it never widens by itself.
+ */
+export const learned = sqliteTable(
+  'learned',
+  {
+    id: text().primaryKey(),
+    /** Empty: in every project. Not `null`, of which each is another to a unique index. */
+    projectId: text('project_id').notNull(),
+    category: text({ enum: CATEGORIES }).notNull(),
+    title: text().notNull(),
+    rule: text().notNull(),
+    covers: text().notNull(),
+    class: text({ enum: ['A', 'B', 'C', 'N'] }).notNull(),
+    status: text({ enum: ['counting', 'offered', 'kept', 'active'] }).notNull(),
+    by: text({ enum: ['itself', 'user'] }),
+    again: integer({ mode: 'boolean' }).notNull().default(false),
+    allowed: text({ mode: 'json' }).$type<{ decisionId: string; answer: string; at: number }[]>().notNull(),
+    since: integer(),
+    used: integer().notNull().default(0),
+    lastUsedAt: integer('last_used_at'),
+    changedAt: integer('changed_at').notNull(),
+  },
+  (t) => [uniqueIndex('learned_rule').on(t.projectId, t.category, t.title, t.rule, t.covers, t.class)],
 )
 
 const TOPICS = [
@@ -694,7 +749,7 @@ export const keptBackups = sqliteTable(
     workspaceId: text('workspace_id'),
     chatId: text('chat_id'),
     decisionId: text('decision_id'),
-    kind: text({ enum: ['files', 'branches', 'stash', 'worktree', 'push'] }).notNull(),
+    kind: text({ enum: ['files', 'branches', 'stash', 'worktree', 'push', 'database'] }).notNull(),
     what: text().notNull(),
     detail: text().notNull(),
     command: text().notNull(),
@@ -708,6 +763,69 @@ export const keptBackups = sqliteTable(
     undoneAt: integer('undone_at'),
   },
   (t) => [index('backup_decision').on(t.decisionId)],
+)
+
+/** What the engine knows of a thing of the local setup besides what clients see (`local-setup.ts`). Never a password. */
+export interface LocalItems {
+  /** How a command or an env file names it, looked at again before each use. */
+  at?: DatabaseAt
+  /** The server that it is on, the same for the same server only, `null` when Vecdo could not get in. */
+  server?: string | null
+  /** The container that it is in, or that it is. */
+  container?: { id: string; name: string } | null
+  /** Who made that container and when, as its labels say: a workspace. */
+  containerBy?: string | null
+  containerAt?: number | null
+  /** What tells it from another one of its name that is made after it, `null` where its server has nothing like it. */
+  birth?: string | null
+  /** What its server counts of its sessions, and since when that is the same. */
+  activity?: string | null
+  quietSince?: number | null
+  /** An env file of the project names it. */
+  inEnv?: string | null
+  /** The port of this computer that leads to it. */
+  port?: number | null
+  /** An env file by its path in the folder of the repository. */
+  file?: string
+  /** Where the database is that it leads to, never its address, `null` when it names none. */
+  leads?: Where | null
+}
+
+/**
+ * What a project has on this computer for its work, as the engine saw it: databases, containers, ports, env files and
+ * where a test account is written (`local-setup.ts`). `key`: what makes it the same thing. `madeBy`: the workspace whose
+ * command made it, only when the engine saw that it was not there before the command and was after it. `uses`: when each
+ * task used it last. `backupId`: what was kept when it was removed.
+ */
+export const localThings = sqliteTable(
+  'local_thing',
+  {
+    id: text().primaryKey(),
+    projectId: text('project_id').notNull(),
+    kind: text({ enum: ['database', 'container', 'port', 'env', 'account'] }).notNull(),
+    key: text().notNull(),
+    name: text().notNull(),
+    what: text().notNull(),
+    where: text().notNull(),
+    bytes: integer(),
+    /** `gone`: it went without Vecdo, which no client sees, so that who made it is still known when it is made again. */
+    status: text({ enum: ['there', 'stopped', 'unknown', 'removed', 'gone'] }).notNull(),
+    madeBy: text('made_by'),
+    /** Its name when it made it, which stays when the task is deleted. */
+    madeByName: text('made_by_name'),
+    madeAt: integer('made_at'),
+    reason: text(),
+    copyOf: text('copy_of'),
+    uses: text({ mode: 'json' }).$type<Record<string, number>>().notNull(),
+    usedAt: integer('used_at'),
+    seenAt: integer('seen_at').notNull(),
+    lookedAt: integer('looked_at').notNull(),
+    items: text({ mode: 'json' }).$type<LocalItems>().notNull(),
+    backupId: text('backup_id'),
+    removedBy: text('removed_by', { enum: ['user', 'bot', 'task'] }),
+    removedAt: integer('removed_at'),
+  },
+  (t) => [uniqueIndex('local_thing_key').on(t.projectId, t.kind, t.key)],
 )
 
 /** What a row of the wake queue is about: the chat it happened in, its turn, and the question when it is one. */
@@ -764,6 +882,8 @@ export const botLog = sqliteTable(
     text: text().notNull(),
     /** The chat that it is about, without a reference, so that the count stays when a task is deleted. */
     chatId: text('chat_id'),
+    /** The question that it is about, without a reference for the same reason. */
+    decisionId: text('decision_id'),
     at: integer().notNull(),
   },
   (t) => [index('bot_log_at').on(t.at)],

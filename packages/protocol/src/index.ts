@@ -538,7 +538,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('preference'), id: Id, text: z.string() }),
   /**
    * Vecdo kept what the next command takes away (`Backup`), where it happened. `asked`: the user allowed the command;
-   * else nobody was asked, because it was kept first. How it stands now is in `backup.list`.
+   * else nobody was asked, because it was kept first. `kind`: only for a database, which nobody would have been asked
+   * about without it either. How it stands now is in `backup.list`.
    */
   z.object({
     type: z.literal('backup'),
@@ -548,6 +549,20 @@ export const TurnEvent = z.discriminatedUnion('type', [
     bytes: z.int(),
     expiresAt: z.int(),
     asked: z.boolean(),
+    kind: z.literal('database').optional(),
+  }),
+  /**
+   * In the chat of Vecdo Bot: what it learned from the user's own answers (`LearnedRule`), as the engine counted it.
+   * `widened`: it does this by itself from now on. `offered`: the user is asked once whether to hand it over. `handed`:
+   * they did. `used`: it did one that no backup undoes, told the first times. `ended`: it asks again. `week`: how often
+   * the user was asked in a week, and what waits for their word. `text` says all of it, and how a rule stands now is in
+   * `VecdoBot.learned`.
+   */
+  z.object({
+    type: z.literal('learned'),
+    did: z.enum(['widened', 'offered', 'handed', 'used', 'ended', 'week']),
+    text: z.string(),
+    rules: z.array(Id),
   }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
@@ -625,7 +640,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
   /** The files are again what they were before the turn. */
   z.object({ type: z.literal('turn.undone') }),
   z.object({ type: z.literal('decision.asked'), decisionId: Id, title: z.string() }),
-  z.object({ type: z.literal('decision.answered'), decisionId: Id, answer: z.string() }),
+  z.object({
+    type: z.literal('decision.answered'),
+    decisionId: Id,
+    answer: z.string(),
+    /** Vecdo Bot answered it in the user's place (`Decision.bot` says why), so it is no word of the user. */
+    byBot: z.literal(true).optional(),
+  }),
   // An agent in a clean session reviews what the turn has changed.
   z.object({
     type: z.literal('review.started'),
@@ -731,6 +752,110 @@ export type DecisionOption = z.infer<typeof DecisionOption>
 export const TrashItem = z.object({ path: z.string(), bytes: z.int().nullable() })
 export type TrashItem = z.infer<typeof TrashItem>
 
+/**
+ * What Vecdo Bot may do about a question of a task that it leads, as the owner decided on 2026-12-19 (R1). `A`: it
+ * answers, because it can be undone. `B`: only once the engine kept what goes and proved it. `C`: no backup undoes it,
+ * so it goes to the user, prepared. `N`: never, like money, passwords and sign-ins. The engine tells it from the command
+ * itself, never from what an agent says (`apps/engine/src/authority.ts`).
+ */
+export const AuthorityClass = z.enum(['A', 'B', 'C', 'N'])
+export type AuthorityClass = z.infer<typeof AuthorityClass>
+
+/** What the independent check says of a command (R8): anything but `yes` leaves the question to the user. */
+export const BotCheck = z.object({ says: z.enum(['yes', 'no', 'unsure']), why: z.string() })
+export type BotCheck = z.infer<typeof BotCheck>
+
+/** What Vecdo Bot did with a question of a task that it leads. */
+export const BotAnswer = z.object({
+  /**
+   * `looks`: it is asked first, and the app tells the user only when the question comes to them. `answered`: by the bot.
+   * `prepared`: it is the user's, and the bot prepared it. `left`: it is the user's.
+   */
+  did: z.enum(['looks', 'answered', 'prepared', 'left']),
+  /** What the bot would answer, or answered. */
+  answer: z.string().nullable(),
+  /** Why, in the words of the bot. */
+  why: z.string().nullable(),
+  /** Why it is the user's, in the words of the engine. */
+  left: z.string().nullable(),
+  /** What the bot prepared for the user: what changes, and how to go back. */
+  changes: z.string().nullable(),
+  back: z.string().nullable(),
+  check: BotCheck.nullable(),
+  /** The backup that the engine made and proved first, which Undo puts back. */
+  backup: Id.nullable(),
+  /**
+   * The rule of the user's own answers by which the engine answered in its name (`LearnedRule`), without waking it.
+   * `why` then says how often and when the user allowed the same. Older engines do not say it.
+   */
+  learned: Id.nullable().optional(),
+  at: z.int(),
+})
+export type BotAnswer = z.infer<typeof BotAnswer>
+
+/**
+ * What Vecdo Bot does by itself because the user allowed the same again and again, as the owner decided on 2026-12-19
+ * (R6): the engine counts it from the user's own answers in an app, and no model writes or judges it. `rule`: what can
+ * be undone is a kind of action or a tool, and what cannot is exactly one command line.
+ */
+export const LearnedRule = z.object({
+  id: Id,
+  /** `null`: in every project, which only the user says. */
+  projectId: Id.nullable(),
+  category: DecisionCategory,
+  /** The question that it answers, like `Deploy?`. */
+  title: z.string(),
+  /** Like `git push of its own branch`, or a whole command line. Empty for a tool, which its title names. */
+  rule: z.string(),
+  /** What Vecdo reads the command as, like the command that a script runs: another one is asked again. */
+  covers: z.string(),
+  class: AuthorityClass,
+  /** `offered`: the user is asked once whether to hand it over. `kept`: they want to be asked. `active`: the bot does it. */
+  status: z.enum(['offered', 'kept', 'active']),
+  /** `itself`: it widened by itself, because it can be undone. `user`: the user handed it over. */
+  by: z.enum(['itself', 'user']).nullable(),
+  /** When the user allowed the same, each time that counts. */
+  allowed: z.array(z.int()),
+  /** Since when the bot does it. */
+  since: z.int().nullable(),
+  used: z.int(),
+  lastUsedAt: z.int().nullable(),
+})
+export type LearnedRule = z.infer<typeof LearnedRule>
+
+/** What a rule lets Vecdo Bot do, in words that go on after "may" or "let it". */
+export function learnedAction({ category, title, rule }: Pick<LearnedRule, 'category' | 'title' | 'rule'>): string {
+  const line = rule.replace(/\s+/g, ' ').trim()
+  const words = title.replace(/\?$/, '').replace(/\s+/g, ' ').trim()
+  if (category === 'guard') return `run “${line}” outside the data guard, in the minimum guard`
+  if (title === 'Push its own branch?') return 'push a task’s own branch'
+  if (category === 'tool' || line.startsWith('gh pr ')) return `${words.charAt(0).toLowerCase()}${words.slice(1)}`
+  return `run “${line}”`
+}
+
+/** Days like "Dec 14, 16, Jan 2", each once, the oldest first. */
+export function daysOf(times: readonly number[]): string {
+  const days = [...new Set(times.map((time) => new Date(time).setHours(0, 0, 0, 0)))].toSorted((a, b) => a - b)
+  let month = ''
+  return days
+    .map((day) => {
+      const name = new Date(day).toLocaleDateString('en-US', { month: 'short' })
+      const date = new Date(day).getDate()
+      const same = name === month
+      month = name
+      return same ? String(date) : `${name} ${date}`
+    })
+    .join(', ')
+}
+
+/** What makes a rule the one that it is, which the user's app signs. */
+const RULE = { projectId: true, category: true, title: true, rule: true, covers: true } as const
+
+/** How often, and in how many days, the user allows the same before Vecdo Bot learns it, and within how many days. */
+export const LEARNS_AFTER = { times: 3, days: 2, withinDays: 30 }
+/** What Vecdo Bot learned ends after so many days in which nothing used it. */
+export const LEARNED_DAYS = 90
+
 export const Decision = z.object({
   id: Id,
   chatId: Id,
@@ -801,6 +926,15 @@ export const Decision = z.object({
    * the user does, and the question goes on waiting until then. Never for a permission. Older engines do not say it.
    */
   suggestion: z.object({ answer: z.string(), why: z.string(), at: z.int() }).nullable().optional(),
+  /**
+   * What Vecdo Bot may do about it, with why, as the engine told it from the command itself when it was asked. `null`:
+   * nothing, because nobody told it, so it is the user's. Older engines do not say it.
+   */
+  authority: z.object({ class: AuthorityClass, why: z.string() }).nullable().optional(),
+  /** Answered by Vecdo Bot. Never counted as an answer of the user, for nothing that Vecdo learns or allows. */
+  byBot: z.boolean().optional(),
+  /** What Vecdo Bot did with it, in a task that it leads while it may answer. Older engines do not say it. */
+  bot: BotAnswer.nullable().optional(),
 })
 export type Decision = z.infer<typeof Decision>
 
@@ -819,14 +953,15 @@ export const Backup = z.object({
   chatId: Id.nullable(),
   /**
    * `files`: files and folders. `branches`: branches that were deleted or put elsewhere. `stash`: entries of the stash.
-   * `worktree`: a folder of a worktree with what was not committed. `push`: what a branch was on the server.
+   * `worktree`: a folder of a worktree with what was not committed. `push`: what a branch was on the server. `database`:
+   * a database of this computer, whose copy was loaded once and had the same tables and rows.
    */
-  kind: z.enum(['files', 'branches', 'stash', 'worktree', 'push']),
+  kind: z.enum(['files', 'branches', 'stash', 'worktree', 'push', 'database']),
   /** What was kept, like "Branch feature/login". */
   what: z.string(),
   /** More about it, like "3 commits that are only on it". */
   detail: z.string(),
-  /** The command that took it away, or "Undo" for what an Undo wrote over. */
+  /** The command that took it away, or "Undo" for what an Undo wrote over. Of a database without its passwords. */
   command: z.string(),
   /** Where it was: the folder, the repository, or the server. */
   where: z.string(),
@@ -842,6 +977,63 @@ export const Backup = z.object({
   undoneAt: z.int().nullable(),
 })
 export type Backup = z.infer<typeof Backup>
+
+/** For how many days nobody has to use a database that a task made before Vecdo Bot removes it. */
+export const LOCAL_IDLE_DAYS = 7
+
+/** A task as the list of the local setup names it. Its name stays when the task is deleted. */
+export const LocalTask = z.object({ workspaceId: Id, name: z.string() })
+export type LocalTask = z.infer<typeof LocalTask>
+
+/**
+ * A thing that a project has on this computer for its work, as the engine saw it itself, never as an agent said it. The
+ * password of a database or of an account is never in it, only where it is written.
+ */
+export const LocalThing = z.object({
+  id: Id,
+  projectId: Id,
+  /**
+   * `database`; `container`, one without a database that is listed, like of Redis; `port`, where a program of the
+   * project listened; `env`, a file with settings; `account`, a test account, by its email.
+   */
+  kind: z.enum(['database', 'container', 'port', 'env', 'account']),
+  /** Like "shop_dev", "shop-redis-1", "3000", ".env.local" or "admin@shop.test". */
+  name: z.string(),
+  /** What it is, like "PostgreSQL 18", the image of a container or the program on a port. */
+  what: z.string(),
+  /** Where it is: like "localhost:5432", the folder of the program, or the file that has the account. */
+  where: z.string(),
+  /** The container that it is in, with the task that made that one. */
+  container: z.object({ name: z.string(), madeBy: LocalTask.nullable(), madeAt: z.int().nullable() }).nullable(),
+  bytes: z.int().nullable(),
+  /** `unknown`: Vecdo cannot look into it, like a server that asks for a password. */
+  status: z.enum(['there', 'stopped', 'unknown', 'removed']),
+  /** The task that made it, as the engine saw it. `null`: it was there before, or made in another way. */
+  madeBy: LocalTask.nullable(),
+  madeAt: z.int().nullable(),
+  /** Why a task made another one, in its words. */
+  reason: z.string().nullable(),
+  /** The database that it is a copy of, for a task that changes the schema. It goes when that task is archived. */
+  copyOf: z.string().nullable(),
+  seenAt: z.int(),
+  usedAt: z.int().nullable(),
+  /** The tasks that used it since the day began, on the computer of the engine. */
+  usedToday: z.array(LocalTask),
+  /** Whether its task is finished or archived, for one that a task made. */
+  taskEnded: z.boolean(),
+  /** Used within the last days, named by an env file of the project, or made by a task that is not finished. */
+  inUse: z.boolean(),
+  /** The user can remove it, after Vecdo has kept it. Else `why` says why not, where there is something to say. */
+  removable: z.boolean(),
+  why: z.string().nullable(),
+  /** What was kept when it was removed, which `backup.undo` puts back, and who removed it. */
+  removed: z.object({ backupId: Id, by: z.enum(['user', 'bot', 'task']), at: z.int() }).nullable(),
+})
+export type LocalThing = z.infer<typeof LocalThing>
+
+/** The local setup of a project, with how it makes its data again, like "pnpm db:migrate, then pnpm db:seed". */
+export const LocalSetup = z.object({ things: z.array(LocalThing), remake: z.string().nullable() })
+export type LocalSetup = z.infer<typeof LocalSetup>
 
 /**
  * The answer of what was picked with a note of the user after it, like "Try again — only the login test": the pick comes
@@ -876,10 +1068,12 @@ export function trashChosen(answer: string, items: TrashItem[]): string[] | null
 }
 
 /**
- * The options of a permission. Every other answer means no, and the agent is told what it says. `forTask` counts for the
- * same question in the same task, like every push but not a merge. `always` counts for that kind of action in the same
- * project, like every `gh pr merge`, or else for that part of the command, and is never offered for deleting data or git
- * history.
+ * The options of a permission. Every other answer means no, and the agent is told what it says. `always` counts for that
+ * kind of action in the same project, like every `gh pr merge`, or else for that part of the command, and is never
+ * offered for deleting data or git history. `forTask` counts in the same task, for what `always` would allow of a deploy,
+ * of publishing, of a password or a key, and of a push or a pull request that is not the task's own: allowed for
+ * staging, production is asked. Of the rest it counts for the same question, like every push of the task's own branch, or
+ * every use of a tool.
  */
 export const PERMISSION = {
   once: 'Allow',
@@ -1682,6 +1876,12 @@ export const BotSettings = z.object({
    * its tasks wake it. More than `WAKES_AN_HOUR` in an hour always stop it, also without a limit.
    */
   wakesADay: z.int().min(10).max(5_000).nullable(),
+  /**
+   * Whether it answers the questions of its tasks that can be undone, as the owner decided on 2026-12-19 (R1). Part of
+   * turning it on, with a switch of its own that takes the answering away at once. Older engines do not say it, and one
+   * that was turned on before it could answer does not answer until the user turns this on.
+   */
+  answers: z.boolean().optional(),
 })
 export type BotSettings = z.infer<typeof BotSettings>
 
@@ -2934,6 +3134,8 @@ export const BotTask = z.object({
   led: z.boolean(),
   /** The question that waits or why it failed, in a line. */
   detail: z.string().nullable(),
+  /** What it asks waits for Vecdo Bot, which looks at it first, and for nobody else yet. Older engines do not say it. */
+  asksBot: z.literal(true).optional(),
   /** When something of it last changed. */
   at: z.int(),
 })
@@ -3015,22 +3217,42 @@ export const VecdoBot = z.object({
       events: z.int().min(0),
     })
     .nullable(),
+  /** Whether it answers the questions of its tasks now. Older engines do not say it. */
+  answering: z.boolean().optional(),
+  /**
+   * Since when it answers nothing any more, because one of the trip wires was touched, with which. It leads its tasks
+   * on, and their questions are the user's, until the user lets it answer again. Older engines do not say it.
+   */
+  halted: z.object({ at: z.int(), why: z.string() }).nullable().optional(),
   /** The login and model that it would work on now. */
   worksOn: z.object({ accountId: Id, model: z.string() }).nullable(),
   /** Why it cannot work now although it is on, like that no login is ticked. */
   problem: z.string().nullable(),
   board: BotBoard,
+  /**
+   * What it learned from the user's own answers, the newest first, and how often the user was asked in the last seven
+   * days and in the seven before. Older engines do not say it.
+   */
+  learned: z
+    .object({ rules: z.array(LearnedRule), asked: z.object({ week: z.int().min(0), before: z.int().min(0) }) })
+    .optional(),
 })
 export type VecdoBot = z.infer<typeof VecdoBot>
 
 /** Something that Vecdo Bot did by itself, or that was done with it, as the engine wrote it down. */
 export const BotAction = z.object({
   id: Id,
-  /** `wake`, `start`, `tell`, `stop`, `suggest`, `stopped`, `resumed`, `on`, `off`, `handed`, `taken`. Open, for more to come. */
+  /**
+   * `wake`, `start`, `tell`, `stop`, `suggest`, `stopped`, `resumed`, `on`, `off`, `handed`, `taken`, and of the questions
+   * of its tasks: `answer`, `allow`, `deny`, `prepared`, `left`, `refused`, `halted`, `answers`, and of what it learned:
+   * `learned`, `offered`, `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
+   */
   kind: z.string(),
   text: z.string(),
   /** The chat that it is about. */
   chatId: Id.nullable(),
+  /** The question that it is about, with what the bot did in it. Older engines do not say it. */
+  decisionId: Id.nullable().optional(),
   at: z.int(),
 })
 export type BotAction = z.infer<typeof BotAction>
@@ -3065,6 +3287,8 @@ export const Change = z.discriminatedUnion('kind', [
   /** Only for a connection that proved a device: everything of the terminal that waits for a yes in an app. */
   z.object({ kind: z.literal('confirmations'), confirmations: z.array(Confirmation) }),
   z.object({ kind: z.literal('backup'), backup: Backup }),
+  /** Something of the local setup of a project is new, was used or went (`local.list`). */
+  z.object({ kind: z.literal('local'), projectId: Id }),
   /** Vecdo Bot or its board, at most once in a moment, however much changes. */
   z.object({ kind: z.literal('bot'), bot: VecdoBot }),
 ])
@@ -3653,10 +3877,12 @@ export const methods = {
   'bot.get': { params: z.object({}), result: VecdoBot },
   /**
    * Turns Vecdo Bot on or off. The first time on, its chat is made in This computer, with these ids. Off: nothing
-   * wakes it, what it does now ends, and its tasks work on as tasks of the user. Its chat and its notes stay.
+   * wakes it, what it does now ends, and its tasks work on as tasks of the user. Its chat and its notes stay. `answers`:
+   * whether it answers the questions of its tasks (`BotSettings.answers`), which is part of turning it on. Without it,
+   * that stays as it is.
    */
   'bot.switch': {
-    params: z.object({ on: z.boolean(), projectId: Id, workspaceId: Id, chatId: Id }),
+    params: z.object({ on: z.boolean(), projectId: Id, workspaceId: Id, chatId: Id, answers: z.boolean().optional() }),
     result: VecdoBot,
   },
   /**
@@ -3675,6 +3901,16 @@ export const methods = {
   },
   /** "Hand to Vecdo Bot": Vecdo Bot leads this task from now on. With `to: false` the user takes it back. */
   'bot.hand': { params: z.object({ workspaceId: Id, to: z.boolean() }), result: Workspace },
+  /**
+   * "Hand over": Vecdo Bot does this by itself from now on. The request says all of the rule, so that the signature of the
+   * user's app covers exactly that, and it is refused when the engine has it otherwise by now.
+   */
+  'bot.handOver': {
+    params: z.object({ id: Id, ...LearnedRule.pick(RULE).shape }),
+    result: VecdoBot,
+  },
+  /** "Take back" and "Keep asking me": the user is asked again. A rule that was only offered is not offered again. */
+  'bot.takeBack': { params: z.object({ id: Id }), result: VecdoBot },
   /** What Vecdo Bot did, the newest first. */
   'bot.log': { params: z.object({ limit: z.int().min(1).max(500).optional() }), result: z.array(BotAction) },
   /** The notes that Vecdo Bot wrote for itself, which the user can read, change and empty. */
@@ -3984,6 +4220,13 @@ export const methods = {
   'backup.undo': { params: z.object({ id: Id }), result: Backup },
   /** Removes a backup for good, or all of them without an `id`. Returns how many bytes it freed. */
   'backup.remove': { params: z.object({ id: Id.optional() }), result: z.object({ freed: z.int() }) },
+  /** What a project has on this computer for its work. `look`: looked at again first, which takes a moment. */
+  'local.list': { params: z.object({ projectId: Id, look: z.boolean().optional() }), result: LocalSetup },
+  /**
+   * Removes a database of the local setup, once the engine has kept it and proved the copy. What cannot be kept stays,
+   * and the error says why. Only a client can: no agent has a tool for it.
+   */
+  'local.remove': { params: z.object({ id: Id }), result: LocalThing },
   /** What agents look at again later, the first due first: what waits or could not start, and the newest that ran. */
   'followup.list': { params: z.object({}), result: z.array(FollowUp) },
   /** Changes one that waits or could not start, which then waits for its time, or cancels it. */

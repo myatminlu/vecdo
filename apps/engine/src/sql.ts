@@ -430,7 +430,7 @@ const LITERAL_PRODUCERS = new Set(['echo', 'printf', 'cat'])
  * that Vecdo cannot read. `calls` are those of the line, `index` where the client's call is, `folder` where relative
  * files are.
  */
-function statementsOf(
+export function clientStatements(
   client: Client,
   calls: readonly Call[],
   index: number,
@@ -511,7 +511,7 @@ export function clientEffect(client: Client, calls: readonly Call[], index: numb
     if (effect !== null && !call.piped && !call.stdin) return effect
     unseen = true
   }
-  const statements = statementsOf(client, calls, index, folder)
+  const statements = clientStatements(client, calls, index, folder)
   const { texts } = statements
   unseen ||= statements.unseen
   const all = texts.join('\n')
@@ -524,6 +524,84 @@ export function clientEffect(client: Client, calls: readonly Call[], index: numb
   if (DESTROYS_DATA.test(all)) return 'delete'
   if (unseen || all.trim() === '') return 'change'
   return onlyReads(all, sqlRules(name)) ? 'read' : 'change'
+}
+
+/** Statements that change what holds the rows, like a table or an index, but not a database or a user of the server. */
+const SCHEMA =
+  /^\s*(create|alter|drop|rename|truncate|comment\s+on)\b(?!\s+(or\s+replace\s+)?(global\s+|local\s+)?(temp|temporary|user|role|group|login|tablespace|server|subscription|publication|event\s+trigger)\b)/i
+
+/** Whether SQL changes the schema of a database, or drops it, as far as Vecdo can read it. */
+export function changesSchema(sql: string, client: string): boolean {
+  const read = readSql(sql, sqlRules(client))
+  // What cannot be read in one pass: its words count, also those in strings, which is never too little.
+  if (read === null) return /\b(create|alter|drop|rename|truncate)\b/i.test(sql)
+  return read
+    .split(';')
+    .some((statement) => SCHEMA.test(statement) && !/^\s*(create|alter)\s+(database|schema)\b/i.test(statement))
+}
+
+/** A command of psql that may do something else than show, print, set or copy. */
+const OTHER_META =
+  /\\(?![\s\\'"!]|(?:echo|qecho|warn|d\w*|l|set|unset|timing|x|q|r|p|pset|a|t|g|gx|o|w|copy|conninfo|encoding|h)(?!\w))/
+
+/**
+ * Which databases SQL names itself: those that it drops, whether it changes others too, and what stands before a table
+ * with a dot, which is a database for MySQL. `null` when Vecdo cannot tell: a name in a variable or in a string, one of
+ * a USE, or SQL that it cannot read.
+ */
+export function namesOfDatabases(
+  sql: string,
+  client: string,
+): { dropped: string[]; others: boolean; qualified: string[] } | null {
+  const rules = sqlRules(client)
+  const read = readSql(sql, rules)
+  // Each line by itself, so that a text of empty lines takes no longer than another.
+  if (read === null || /(^|;|\n)[^\S\n]*use\b/i.test(read)) return null
+  // Commands of the client itself, of which only these stay in the database that it is in: not \u of mysql, which is
+  // USE, nor \gexec of psql, which runs what a query gives.
+  if (rules.postgres ? OTHER_META.test(sql) : /\\[ur]\b/i.test(sql)) return null
+  const statements = read.split(';').filter((statement) => statement.trim() !== '')
+  const drops = statements.filter((statement) => /^\s*drop\s+(database|schema)\b/i.test(statement))
+  // DROP SCHEMA of PostgreSQL drops what is in one database, of MySQL the database.
+  const databases = drops.filter((statement) => !rules.postgres || /^\s*drop\s+database\b/i.test(statement))
+  const what = rules.postgres ? 'database' : '(?:database|schema)'
+  const name = '("(?:[^"]|"")+"|`(?:[^`]|``)+`|[A-Za-z_][\\w$-]*)'
+  const found = [...sql.matchAll(new RegExp(`\\bdrop\\s+${what}\\s+(?:if\\s+exists\\s+)?${name}`, 'gi'))].map(
+    ([, word = '']) => plainName(word, rules.postgres),
+  )
+  // Each one that it drops has to have a name that was read, and no other text that looks like one.
+  if (found.length !== databases.length) return null
+  const others = statements.some(
+    (statement) =>
+      !databases.includes(statement) &&
+      !/^\s*(create|alter)\s+database\b/i.test(statement) &&
+      !/^\s*\\/.test(statement) &&
+      !onlyReads(statement, rules),
+  )
+  const qualified = [
+    ...sql.matchAll(
+      /\b(?:table|from|into|update|truncate|join|on|view|index|exists|references|like)\s+`?([\w$-]+)`?\s*\.\s*`?[\w$-]+/gi,
+    ),
+  ].map(([, before = '']) => before)
+  return { dropped: [...new Set(found)], others, qualified }
+}
+
+/** The databases that SQL makes, by their names as they stand in it. */
+export function databasesMade(sql: string, client: string): string[] {
+  const rules = sqlRules(client)
+  if (readSql(sql, rules) === null) return []
+  const what = rules.postgres ? 'database' : '(?:database|schema)'
+  const name = '("(?:[^"]|"")+"|`(?:[^`]|``)+`|[A-Za-z_][\\w$-]*)'
+  const made = sql.matchAll(
+    new RegExp(`(?:^|;|\\n)[^\\S\\n]*create\\s+${what}\\s+(?:if\\s+not\\s+exists\\s+)?${name}`, 'gi'),
+  )
+  return [...made].map(([, word = '']) => plainName(word, rules.postgres))
+}
+
+/** A name as the server takes it: without its quotes, and in small letters where PostgreSQL makes them so. */
+function plainName(word: string, postgres: boolean | undefined): string {
+  if (/^["`]/.test(word)) return word.slice(1, -1).replaceAll(word[0] === '"' ? '""' : '``', word[0] ?? '')
+  return postgres ? word.toLowerCase() : word
 }
 
 /** What the statements of a client do besides SQL. */
@@ -557,7 +635,7 @@ export function clientEscapes(client: Client, calls: readonly Call[], index: num
     if (inner === '') escapes.unreadable = true
     else escapes.commands.push(inner)
   }
-  const { texts } = statementsOf(client, calls, index, folder)
+  const { texts } = clientStatements(client, calls, index, folder)
   for (const text of texts) {
     if (['psql', 'pgcli', 'usql'].includes(name)) {
       for (const [, inner] of text.matchAll(/\\!([^\n]*)/g)) command(inner)

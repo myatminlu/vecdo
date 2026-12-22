@@ -4,6 +4,24 @@ import { mkdir, statfs } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { BACKUP_DAYS, type Backup, RequestError } from '@vecdo/protocol'
+import {
+  DATABASE_BYTES,
+  DATABASES_SHARE,
+  type DatabaseContext,
+  type DatabaseItems,
+  type DatabaseUndo,
+  databaseAway,
+  databaseBack,
+  databaseCopied,
+  databaseInTheWay,
+  findServer,
+  NothingThere,
+  prepareDatabase,
+  tidyDatabase,
+} from './database-backups.ts'
+import { type FindServer, TookTooLong } from './database-servers.ts'
+import { shown } from './databases.ts'
+import { type DatabaseAt, keyOfDatabase } from './databases-taken.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { copyTree, digestOf, lookAtTree, NotKept, readTree, sameTree, type TreeEntry, tooBig } from './kept-files.ts'
 import { copyOwn, readOwn, removeTree, writeOwn } from './own-files.ts'
@@ -248,8 +266,13 @@ export interface Kept {
 export class Backups {
   readonly #root: string
   #keeping: Keeping | null = null
-  /** What is kept of what commands take away, one after another, so that the room on the disk is measured for each. */
-  #last: Promise<unknown> = Promise.resolve()
+  /** The databases whose copy was not ready in time, by `keyOfDatabase`, each until when none is tried again. */
+  readonly #slow = new Map<string, number>()
+  /**
+   * What is kept of what commands take away, one after another, so that the room on the disk is measured for each. A
+   * database, which may take minutes, has a line of its own, so that nothing else waits for it.
+   */
+  readonly #last: Record<Lane, Promise<unknown>> = { databases: Promise.resolve(), others: Promise.resolve() }
 
   constructor(root: string) {
     this.#root = root
@@ -388,15 +411,15 @@ export class Backups {
 
   /**
    * Whether what a command takes away would be kept, with what, or why not, in words for its question. It only reads,
-   * also from a server.
+   * also from a server. `unasked`: whether `keep` would make it without the user, for whoever answers in their place.
    */
-  async look(goes: Goes, taking: Taking): Promise<{ kept: boolean; text: string }> {
+  async look(goes: Goes, taking: Taking): Promise<{ kept: boolean; text: string; unasked: boolean }> {
     try {
       const prepared = await this.#prepare(goes, taking)
       await this.#fits(prepared)
-      return { kept: true, text: wordsOf(prepared) }
+      return { kept: true, text: wordsOf(prepared), unasked: prepared.asked === undefined }
     } catch (error) {
-      return { kept: false, text: `${sentence(whyOf(error))}.` }
+      return { kept: false, text: `${sentence(whyOf(error))}.`, unasked: false }
     }
   }
 
@@ -410,7 +433,7 @@ export class Backups {
   keep(goes: Goes, taking: Taking): Promise<Made>
   keep(goes: Goes, taking: Taking, unasked: true): Promise<Made | { asked: string }>
   keep(goes: Goes, taking: Taking, unasked = false): Promise<Made | { asked: string }> {
-    return this.#alone(() => this.#keep(goes, taking, false, unasked))
+    return this.#alone(() => this.#keep(goes, taking, false, unasked), laneOf(goes.kind))
   }
 
   async #keep(goes: Goes, taking: Taking, ours = false, unasked = false): Promise<Made | { asked: string }> {
@@ -421,7 +444,7 @@ export class Backups {
       prepared = await this.#prepare(goes, taking, ours)
       await this.#fits(prepared)
     } catch (error) {
-      return { why: whyOf(error) }
+      return { why: whyOf(error), ...(error instanceof NothingThere ? { nothing: true } : {}) }
     }
     if (unasked && prepared.asked) return { asked: `${wordsOf(prepared)} ${sentence(prepared.asked)}.` }
     const id = randomUUID()
@@ -429,7 +452,13 @@ export class Backups {
     const row: KeptRow = {
       ...{ id, projectId: taking.projectId, workspaceId: taking.workspaceId, chatId: taking.chatId },
       ...{ decisionId: taking.decisionId, kind: prepared.kind, what: prepared.what, detail: prepared.detail },
-      ...{ command: taking.command, where: prepared.where, bytes: 0, status: 'making', items: {} },
+      ...{
+        command: commandOf(prepared.kind, taking.command),
+        where: prepared.where,
+        bytes: 0,
+        status: 'making',
+        items: prepared.begun ?? {},
+      },
       ...{ undoOf: taking.undoOf ?? null, createdAt: now, expiresAt: now + this.#limits.ms, undoneAt: null },
     }
     // Written down before anything is made: an engine that stops in the middle finds it and removes what is half made.
@@ -438,16 +467,95 @@ export class Backups {
       const folder = this.#folderOf(id)
       await mkdir(folder, { recursive: true, mode: 0o700 })
       const made = await prepared.make(id, realpathSync(folder))
+      if ('same' in made) {
+        // What is there was kept already and nothing changed since: that one is kept as long as a new one would be.
+        await this.#discard({ ...row, items: {} })
+        keeping.store.dropKept(id)
+        return { backup: keeping.store.saveKept({ ...this.#kept(made.same), expiresAt: row.expiresAt }), again: true }
+      }
       // Measured again as it is now: what came from a server could not be measured before it was fetched.
       await this.#fits({ kind: prepared.kind, bytes: made.bytes }, true)
-      return { backup: keeping.store.saveKept({ ...row, items: made.items, bytes: made.bytes, status: 'kept' }) }
+      const { items, bytes, detail = prepared.detail } = made
+      return { backup: keeping.store.saveKept({ ...row, items, bytes, detail, status: 'kept' }) }
     } catch (error) {
       // What was half made goes, also the commits that the copy of the repository got.
-      const part = prepared.repository ? { kind: 'branches', repository: refOfRepository(prepared.repository) } : {}
-      await this.#discard({ ...row, items: part }).catch(() => {})
-      keeping.store.dropKept(id)
+      const part = prepared.repository
+        ? { kind: 'branches', repository: refOfRepository(prepared.repository) }
+        : (prepared.begun ?? {})
+      const gone = await this.#discard({ ...row, items: part }).then(
+        () => true,
+        () => prepared.kind !== 'database',
+      )
+      // A throwaway database that could not be removed now stays written down, so that `sweep` removes it.
+      if (gone) keeping.store.dropKept(id)
+      // A command waits for this once, and not each one that comes after it.
+      const slow = error instanceof TookTooLong && this.#now() - now >= SLOW_MS
+      if (slow && goes.kind === 'database') this.#slow.set(keyOfDatabase(goes.at), this.#now() + SLOW_FOR_MS)
       return { why: whyOf(error) }
     }
+  }
+
+  /**
+   * Removes a database for the user or Vecdo Bot, for whom no command runs: kept and proven first, and only as it was
+   * kept. Without a proof, or when somebody uses it, it stays, and `why` says so. `stays`: asked once more when it is
+   * kept and about to go, because making the copy takes a while: why it stays after all, `null` when it goes.
+   */
+  removeDatabase(
+    at: DatabaseAt,
+    taking: Taking,
+    stays: () => string | null = () => null,
+  ): Promise<{ backup: Backup } | { why: string; nothing?: true }> {
+    return this.#alone(async () => {
+      const made = await this.#keep({ kind: 'database', at }, taking)
+      if (!('backup' in made)) return 'why' in made ? made : { why: made.asked }
+      try {
+        const why = stays()
+        if (why !== null) throw new NotKept(why)
+        await databaseAway(this.#kept(made.backup.id).items as DatabaseItems, this.#handling(made.backup.id))
+        return { backup: made.backup }
+      } catch (error) {
+        await this.#unneeded(made)
+        return { why: whyOf(error) }
+      }
+    }, 'databases')
+  }
+
+  /** Makes a copy of a database under another name on its server, for a task that changes the schema, and proves it. */
+  copyDatabase(
+    at: DatabaseAt,
+    name: string,
+    taking: Taking,
+  ): Promise<{ where: string; tables: number; rows: number } | { why: string }> {
+    return this.#alone(async () => {
+      const made = await this.#keep({ kind: 'database', at }, taking)
+      if (!('backup' in made)) return { why: 'why' in made ? made.why : made.asked }
+      const { id } = made.backup
+      try {
+        const folder = realpathSync(this.#folderOf(id))
+        return await databaseCopied(this.#kept(id).items as DatabaseItems, name, { ...this.#handling(id), folder })
+      } catch (error) {
+        return { why: whyOf(error) }
+      } finally {
+        // Nothing went, so there is nothing to undo.
+        await this.#unneeded(made)
+      }
+    }, 'databases')
+  }
+
+  #handling(id: string): Pick<DatabaseUndo, 'find' | 'save'> {
+    return {
+      find: this.#find,
+      save: (items) => void this.#store.saveKept({ ...this.#kept(id), items }),
+    }
+  }
+
+  /** Removes a backup that nothing needs, unless it was there before or still says what is to be put right. */
+  async #unneeded({ backup, again }: { backup: Backup; again?: true }): Promise<void> {
+    const row = this.#kept(backup.id)
+    const { scratch, old } = row.items as DatabaseItems
+    if (again || scratch !== null || old !== null) return
+    await this.#discard(row)
+    this.#store.dropKept(row.id)
   }
 
   /** The proven backup that was made for a decision and still is there, `null` when there is none. */
@@ -466,7 +574,7 @@ export class Backups {
       if (!row) return
       await this.#discard(row)
       this.#keeping?.store.dropKept(id)
-    })
+    }, this.#laneOf(id))
   }
 
   /** What is in the way of an Undo now, each in words. Undo keeps it first. */
@@ -479,6 +587,7 @@ export class Backups {
         .filter(({ path }) => lstatSync(path, { throwIfNoEntry: false }))
         .map(({ path }) => `${path} is there again`)
     }
+    if (items.kind === 'database') return databaseInTheWay(items, this.#find)
     const cwd = cwdOf(items)
     if (items.kind === 'branches') {
       const lines: string[] = []
@@ -522,42 +631,49 @@ export class Backups {
         ...{ command: 'Undo', undoOf: row.id },
       }
       /** Keeps what is in the way first, or nothing is put back. */
-      const first = async (goes: Goes): Promise<void> => {
+      const first = async (goes: Goes): Promise<Backup> => {
         const made = await this.#keep(goes, taking, true)
-        if ('why' in made) {
-          const why = `What is there now could not be kept first, because ${made.why}. Nothing was put back.`
-          throw new RequestError('invalid', why)
-        }
+        if ('backup' in made) return made.backup
+        const why = 'why' in made ? made.why : made.asked
+        throw new RequestError(
+          'invalid',
+          `What is there now could not be kept first, because ${why}. Nothing was put back.`,
+        )
       }
       try {
-        if (items.kind === 'files') await this.#filesBack(row, items, first)
-        else if (items.kind === 'branches') await this.#branchesBack(row, items, first)
+        if (items.kind === 'files') await this.#filesBack(row, items, async (goes) => void (await first(goes)))
+        else if (items.kind === 'database') await this.#databaseBack(row, items, first)
+        else if (items.kind === 'branches')
+          await this.#branchesBack(row, items, async (goes) => void (await first(goes)))
         else if (items.kind === 'stash') await this.#stashBack(row, items)
         else if (items.kind === 'worktree') await this.#worktreeBack(row, items)
-        else await this.#pushBack(row, items, first)
+        else await this.#pushBack(row, items, async (goes) => void (await first(goes)))
       } catch (error) {
         if (error instanceof RequestError) throw error
         const why = error instanceof NotKept ? error.message : firstLine(error)
         throw new RequestError('invalid', `It could not be put back: ${why}`)
       }
       // It is back where it was, so what Vecdo held of it goes, and its room is free again.
-      await this.#discard(row)
-      return this.#store.saveKept({ ...row, status: 'undone', bytes: 0, undoneAt: this.#now() })
-    })
+      await this.#discard(this.#kept(id))
+      return this.#store.saveKept({ ...this.#kept(id), status: 'undone', bytes: 0, undoneAt: this.#now() })
+    }, this.#laneOf(id))
   }
 
   /** Removes a backup for good, or all of them without an `id`. Returns how many bytes it freed. */
   remove(id?: string): Promise<number> {
-    return this.#alone(async () => {
-      const rows = this.#store.keptRows().filter((row) => (id ? row.id === id : row.status !== 'making'))
-      let freed = 0
-      for (const row of rows) {
-        await this.#discard(row)
-        this.#store.dropKept(row.id)
-        freed += row.bytes
-      }
-      return freed
-    })
+    return this.#alone(
+      async () => {
+        const rows = this.#store.keptRows().filter((row) => (id ? row.id === id : row.status !== 'making'))
+        let freed = 0
+        for (const row of rows) {
+          await this.#discard(row)
+          this.#store.dropKept(row.id)
+          freed += row.bytes
+        }
+        return freed
+      },
+      id ? this.#laneOf(id) : 'all',
+    )
   }
 
   /**
@@ -571,12 +687,19 @@ export class Backups {
       const projects = new Set(this.#keeping.projects())
       const known = new Set<string>()
       for (const row of this.#store.keptRows()) {
-        if (row.status !== 'making' && row.expiresAt > now && projects.has(row.projectId)) {
+        const over = row.expiresAt <= now || !projects.has(row.projectId)
+        if (row.status !== 'making' && !over) {
           known.add(row.id)
+          await this.#tidied(row)
           continue
         }
-        await this.#discard(row).catch((error) => console.error(`A backup could not be removed: ${firstLine(error)}`))
-        this.#store.dropKept(row.id)
+        const gone = await this.#discard(row).then(
+          () => true,
+          // Never with what a program of a server said, which may be its rows.
+          (error) => void console.error(`A backup could not be removed: ${firstLine(error)}`),
+        )
+        // The throwaway database of one that was half made is tried again, as long as a backup is kept.
+        if (gone || over || row.kind !== 'database') this.#store.dropKept(row.id)
       }
       const folder = this.keptFolder
       for (const name of existsSync(folder) ? readdirSync(folder) : []) {
@@ -592,7 +715,27 @@ export class Backups {
           }
         }
       }
-    })
+    }, 'all')
+  }
+
+  /** Puts right what an Undo of a database that never ended left on its server, when that can be reached. */
+  async #tidied(row: KeptRow): Promise<void> {
+    const items = row.items as Items
+    if (items.kind !== 'database' || (items.scratch === null && items.old === null)) return
+    await tidyDatabase(items, this.#find).then(
+      () => this.#store.saveKept({ ...row, items: { ...items, scratch: null, old: null } }),
+      () => {},
+    )
+  }
+
+  /** How the servers of databases are found. */
+  get #find(): FindServer {
+    return this.#keeping?.servers ?? findServer
+  }
+
+  /** The most that is kept of one database. */
+  get #most(): number {
+    return Math.min(this.#limits.each, DATABASE_BYTES)
   }
 
   get #store(): Store {
@@ -618,10 +761,16 @@ export class Backups {
     return join(this.keptFolder, id)
   }
 
-  #alone<T>(work: () => Promise<T>): Promise<T> {
-    const next = this.#last.then(work, work)
-    this.#last = next.catch(() => {})
+  #alone<T>(work: () => Promise<T>, lane: Lane | 'all' = 'others'): Promise<T> {
+    const lanes: Lane[] = lane === 'all' ? ['others', 'databases'] : [lane]
+    const next = Promise.all(lanes.map((one) => this.#last[one])).then(work)
+    for (const one of lanes) this.#last[one] = next.catch(() => {})
     return next
+  }
+
+  #laneOf(id: string): Lane {
+    const row = this.#keeping?.store.findKept(id)
+    return row ? laneOf(row.kind) : 'others'
   }
 
   /**
@@ -635,6 +784,14 @@ export class Backups {
     if (takes > each) throw new NotKept(tooBig(each))
     const rows = this.#store.keptRows().filter((row) => row.status !== 'making')
     const kept = rows.reduce((sum, row) => sum + onDisk(row.kind, row.bytes), 0)
+    if (kind === 'database') {
+      const databases = rows.filter((row) => row.kind === kind).reduce((sum, row) => sum + row.bytes, 0)
+      const most = all * DATABASES_SHARE
+      if (databases + takes > most) {
+        const why = `Vecdo already keeps ${bytesInWords(databases)} of databases, and keeps ${bytesInWords(most)} at most`
+        throw new NotKept(`${why}. You can remove some in Settings › Storage`)
+      }
+    }
     if (kept + takes > all) {
       const why = `Vecdo already keeps ${bytesInWords(kept)} for Undo, and keeps ${bytesInWords(all)} at most`
       throw new NotKept(`${why}. You can remove some in Settings › Storage`)
@@ -686,6 +843,11 @@ export class Backups {
   /** Removes what a backup holds: its folder, and its commits in the copy of the repository, which go when git cleans up. */
   async #discard(row: KeptRow): Promise<void> {
     await removeTree(this.#folderOf(row.id))
+    if (row.kind === 'database') {
+      const items = row.items as Partial<DatabaseItems>
+      if (items.kind === 'database') await tidyDatabase(items as DatabaseItems, this.#find)
+      return
+    }
     const items = row.items as Partial<BranchItems>
     const name = items.repository?.backup ?? null
     const repository = name ? join(this.#root, `${name}.git`) : null
@@ -704,6 +866,7 @@ export class Backups {
     if (goes.kind === 'branches') return this.#branches(goes, taking, ours)
     if (goes.kind === 'stash') return this.#stash(goes, taking)
     if (goes.kind === 'worktree') return this.#worktree(goes, taking)
+    if (goes.kind === 'database') return this.#database(goes.at, taking, ours)
     return this.#push(goes, taking, ours)
   }
 
@@ -785,7 +948,9 @@ export class Backups {
       if (!path || !seen) continue // not there, so it does not go
       const root = roots.find((folder) => isInside(folder, path))
       if (!root) throw new NotKept(`it is in no folder of this project (${word})`)
-      if (isInside(data, path) || isInside(path, data)) throw new NotKept("it holds Vecdo's own files")
+      // The folder of a task may be in the folder of Vecdo's data: what is in it is the task's, not Vecdo's own.
+      const inTask = roots.some((folder) => isInside(folder, path) && isInside(data, folder) && folder !== data)
+      if ((isInside(data, path) && !inTask) || isInside(path, data)) throw new NotKept("it holds Vecdo's own files")
       if (/^[\\/]{2}/.test(path) || statSync(root).dev !== seen.dev) {
         throw new NotKept('it is not on the disk of the project')
       }
@@ -864,6 +1029,38 @@ export class Backups {
       await copyTree(copy, path, limits, list)
       if (!sameTree(list, await readTree(path, limits))) throw new NotKept('what was put back is not what was kept')
     }
+  }
+
+  /** A database of this computer. `ours`: for an Undo, which keeps it again unless it did not change. */
+  async #database(at: DatabaseAt, taking: Taking, ours: boolean): Promise<Prepared> {
+    const { projectId, decisionId } = taking
+    const now = this.#now()
+    // One that a question waits for is its own, as it goes when the user says no.
+    const again = ours || decisionId === null
+    if (decisionId === null && !ours && (this.#slow.get(keyOfDatabase(at)) ?? 0) > now) {
+      throw new NotKept('copying it took too long within the last hour')
+    }
+    const rows = again ? this.#store.keptRows().filter((row) => row.projectId === projectId && row.expiresAt > now) : []
+    const places = this.#places(projectId)
+    const found = await prepareDatabase(at, { ...places, rows, find: this.#find, most: this.#most, undoing: ours })
+    // A chat of This computer has no folders of a project, and there whatever deletes is asked every time.
+    return places.roots.length > 0 ? found : { ...found, asked: 'in a chat of This computer it is asked every time' }
+  }
+
+  /** The folders of a project as the system finds them, and the folder of Vecdo's own data. */
+  #places(projectId: string): Pick<DatabaseContext, 'roots' | 'data'> {
+    const roots = (this.#keeping?.foldersOf(projectId) ?? []).flatMap((folder) => realOf(folder) ?? [])
+    return { roots, data: realOf(dirname(this.#root)) ?? dirname(this.#root) }
+  }
+
+  async #databaseBack(row: KeptRow, items: DatabaseItems, first: (goes: Goes) => Promise<Backup>): Promise<void> {
+    await databaseBack(items, {
+      ...{ roots: this.#places(row.projectId).roots, folder: realpathSync(this.#folderOf(row.id)) },
+      ...{ find: this.#find, most: this.#most },
+      first: async (at) => this.#kept((await first({ kind: 'database', at })).id).items as DatabaseItems,
+      firstFiles: async (paths) => void (await first({ kind: 'files', paths })),
+      save: (now) => void this.#store.saveKept({ ...row, items: now }),
+    })
   }
 
   async #branches(goes: Extract<Goes, { kind: 'branches' }>, taking: Taking, ours: boolean): Promise<Prepared> {
@@ -1393,7 +1590,20 @@ export interface Keeping {
   /** The free bytes of the disk of a folder, `null` when nobody can tell. */
   free?: (folder: string) => Promise<number | null>
   limits?: Partial<KeepLimits>
+  /** How the servers of databases are found, which the tests replace. */
+  servers?: FindServer
 }
+
+/** What waits for what: a database only for databases. */
+type Lane = 'databases' | 'others'
+const laneOf = (kind: Backup['kind']): Lane => (kind === 'database' ? 'databases' : 'others')
+
+/** A copy of a database that took this long and was not ready is not tried again for a while, whatever takes it. */
+const SLOW_MS = 60_000
+const SLOW_FOR_MS = 60 * 60_000
+
+/** The command as the list of the backups has it: one that names a database may have its password in it. */
+const commandOf = (kind: Backup['kind'], command: string) => (kind === 'database' ? shown(command, 2_000) : command)
 
 /** Whose command takes something away, as the engine knows it. */
 export interface Taking {
@@ -1407,7 +1617,11 @@ export interface Taking {
   undoOf?: string
 }
 
-type Made = { backup: Backup } | { why: string }
+/**
+ * What was kept, `again` when a backup from before holds the same, or why nothing was: `nothing`, because nothing of it
+ * is there.
+ */
+type Made = { backup: Backup; again?: true } | { why: string; nothing?: true }
 
 /** How big a backup is, for whether it fits. */
 interface Sized {
@@ -1429,15 +1643,17 @@ interface Prepared extends Sized {
   asked?: string
   /** The repository whose copy gets its commits, which go again when it cannot be proven. */
   repository?: KeptRepository
-  /** Makes it in `folder` and proves it. Throws when it cannot. */
-  make: (id: string, folder: string) => Promise<{ items: Items; bytes: number }>
+  /** What is written down before it is made, for what an engine that stops in the middle leaves elsewhere. */
+  begun?: Items
+  /** Makes it in `folder` and proves it. `same`: a backup that holds the same already. Throws when it cannot. */
+  make: (id: string, folder: string) => Promise<{ items: Items; bytes: number; detail?: string } | { same: string }>
 }
 
 type RepositoryRef = Pick<KeptRepository, 'backup' | 'source'>
 type KeptBranch = { name: string; sha: string; remote: string | null; merge: string | null }
 
 /** What a backup holds, which only the engine reads (`KeptRow.items`). */
-type Items = FilesItems | BranchItems | StashItems | WorktreeItems | PushItems
+type Items = FilesItems | BranchItems | StashItems | WorktreeItems | PushItems | DatabaseItems
 interface FilesItems {
   kind: 'files'
   /** Each as `files-<n>` in the folder of the backup, with its list in `files-<n>.json`. */
@@ -1492,7 +1708,7 @@ interface PushItems {
 const refOfRepository = ({ backup, source }: KeptRepository): RepositoryRef => ({ backup, source })
 
 /** Where git runs for what a backup holds: the folder the command ran in, or the repository when that is gone. */
-const cwdOf = (items: Exclude<Items, FilesItems>): string =>
+const cwdOf = (items: Exclude<Items, FilesItems | DatabaseItems>): string =>
   'folder' in items && existsSync(items.folder) ? items.folder : items.repository.source
 
 /** The branches of a backup in the order of its refs. */
@@ -1573,12 +1789,13 @@ async function onlyWhatItNames(folder: string, remote: string, bare: boolean): P
 }
 
 /** What a backup takes on the disk: what is of git is in the copy of the repository and in its bundle, so twice. */
-const onDisk = (kind: Backup['kind'], bytes: number): number => (kind === 'files' ? bytes : bytes * 2)
+const onDisk = (kind: Backup['kind'], bytes: number): number =>
+  kind === 'files' || kind === 'database' ? bytes : bytes * 2
 
 /** What is kept and for how long, in the words of a question. */
 function wordsOf({ kind, what, detail, bytes }: Prepared): string {
   // The size of files is what the user weighs; of git history it is small and says little.
-  const size = kind === 'files' ? bytesInWords(bytes) : ''
+  const size = kind === 'files' || kind === 'database' ? bytesInWords(bytes) : ''
   const about = [detail, size].filter(Boolean).join(', ')
   return `${what}: ${about}. Undo puts it back, for ${BACKUP_DAYS} days.`
 }

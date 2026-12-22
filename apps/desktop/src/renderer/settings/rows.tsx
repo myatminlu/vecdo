@@ -28,6 +28,7 @@ export function SettingsList({ children, label }: { children: ReactNode; label?:
 /** Settings / Row: one setting with its control on the right. */
 export function SettingsRow({
   name,
+  codeName,
   marks,
   detail,
   code,
@@ -35,6 +36,8 @@ export function SettingsRow({
   control,
 }: {
   name: string
+  /** The name is a command, in Geist Mono, whole. */
+  codeName?: boolean
   /** What stands next to the name, like the chip "this one" of a device. */
   marks?: ReactNode
   /** The quiet line under the name. */
@@ -49,7 +52,7 @@ export function SettingsRow({
     <div className={wrap ? styles.rowWrap : styles.row}>
       <span className={styles.text}>
         {marks === undefined ? (
-          <span className={styles.name}>{name}</span>
+          <span className={codeName ? styles.nameCode : styles.name}>{name}</span>
         ) : (
           <span className={styles.nameLine}>
             <span className={styles.name}>{name}</span>

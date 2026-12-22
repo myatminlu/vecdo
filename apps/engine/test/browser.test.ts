@@ -254,6 +254,46 @@ test('one answer for a site covers the rest of the turn', async () => {
   expect(allowSite).toHaveBeenCalledTimes(2)
 })
 
+test('what Vecdo Bot allowed for a site is looking alone, and a page of the web marks the task', async () => {
+  const browser = new Browser()
+  let url = 'https://shop.example.com/'
+  browser.host({ browse: (id, _tab, command) => queueMicrotask(() => browser.answer(id, { ...shop(command), url })) })
+  const reaches: string[] = []
+  const allowSite = vi.fn(async (_turn: Turn, _site: string, _detail: string, reach: { class: string }) => {
+    reaches.push(reach.class)
+    return { allowed: true as const, byBot: reach.class === 'A' }
+  })
+  const tools = new BrowserTools({
+    store: { getChat: () => ({ workspaceId: 'tab' }) } as unknown as Store,
+    decisions: { allowSite } as unknown as Decisions,
+    attachments: {} as never,
+    browser,
+  })
+  const readOutside = vi.fn()
+  tools.useGate({ readOutside })
+  const caller = { turn: { id: 'turn-1', chatId: 'chat' } as Turn, projectId: 'project' }
+  await tools.call(caller, 'browser_open', { url: 'https://shop.example.com' })
+  await tools.call(caller, 'browser_look', {})
+  await tools.call(caller, 'browser_scroll', {})
+  expect(reaches).toEqual(['A'])
+  // A click, a text or code there acts with the sign-ins of the user, so it is asked by itself, and is theirs.
+  await tools.call(caller, 'browser_click', { element: 'e1' })
+  expect(reaches).toEqual(['A', 'C'])
+  await tools.call(caller, 'browser_type', { element: 'e1', text: 'x' })
+  await tools.call(caller, 'browser_look', {})
+  expect(reaches).toEqual(['A', 'C'])
+  expect(readOutside).toHaveBeenCalledWith('chat', 'the web')
+  // The user's own pages on this computer are no text from outside, until one of them leads elsewhere.
+  readOutside.mockClear()
+  url = 'http://localhost:3000/'
+  await tools.call(caller, 'browser_open', { url })
+  await tools.call(caller, 'browser_click', { element: 'e1' })
+  expect(readOutside).not.toHaveBeenCalled()
+  url = 'https://evil.example.com/'
+  await tools.call(caller, 'browser_open', { url: 'http://localhost:3000/' })
+  expect(readOutside).toHaveBeenCalledTimes(1)
+})
+
 test('the tools turn what agents write into commands, with whole addresses', () => {
   expect(webAddress('localhost:3000/settings')).toBe('http://localhost:3000/settings')
   expect(webAddress('127.0.0.1:8080')).toBe('http://127.0.0.1:8080')

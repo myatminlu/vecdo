@@ -60,6 +60,7 @@ import { type Guard, ownBranch, throughProxy, withDocker } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
 import {
+  aboutLocalSetup,
   aboutSecrets,
   andList,
   askedAbout,
@@ -109,6 +110,7 @@ import {
   withoutConversation,
   writtenMeanwhile,
 } from './instructions.ts'
+import type { LocalSetup } from './local-setup.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
@@ -374,6 +376,7 @@ export class Runner {
   readonly #signingIn = new Map<AbortController, { family: Family; done: Promise<unknown> }>()
   readonly #titles: boolean
   #bot: { instructions(): string } | null = null
+  #local: Pick<LocalSetup, 'after' | 'tell'> | null = null
   /** The turns that run now without any guard. */
   readonly #unguarded = new Set<string>()
   #decider: Decider | null = null
@@ -616,6 +619,18 @@ export class Runner {
   /** What shows in Vecdo what a command of an agent would open in another app. */
   useOpenHere(openHere: OpenHere): void {
     this.#openHere = openHere
+  }
+
+  /** What a project has on this computer already is told to its tasks, and sees what their commands reach. */
+  useLocalSetup(local: Pick<LocalSetup, 'after' | 'tell'>): void {
+    this.#local = local
+  }
+
+  /** Beside the turn, which never waits for it. */
+  #lookAfter(chatId: string, when: 'working' | 'still' | 'over'): void {
+    this.#local
+      ?.after(chatId, when)
+      .catch((error) => console.error('What a command reached could not be looked at', error))
   }
 
   /** The Decider answers the end of a turn the way the user would, when the user has turned it on. */
@@ -1611,11 +1626,13 @@ export class Runner {
       )
     }
     const secrets = input.readOnly ? null : this.#taskSecrets.ensure(turn.chatId)
+    const setup = (await this.#local?.tell(turn.chatId).catch(() => null)) ?? []
     const ready = {
       ...input,
       instructions:
         context.instructions +
         (await this.#hub.aboutSignIns(input.account)) +
+        aboutLocalSetup(setup) +
         (secrets ? aboutSecrets(secrets, this.#taskSecrets.list(turn.chatId)) : ''),
       withoutConversation: context.notes && earlier.length > 0 ? withoutConversation(context.notes) : '',
       writable: [...input.writable, ...context.writable],
@@ -2968,7 +2985,10 @@ export class Runner {
             ? { ...event, title: hideInChat(event.title, IN_SHELL, keep, 0, known()) }
             : event,
         )
-        if (event.type === 'tool.finished') told.finished(event.id, event.ok)
+        if (event.type === 'tool.finished') {
+          told.finished(event.id, event.ok)
+          this.#lookAfter(turn.chatId, steps.size === 0 ? 'still' : 'working')
+        }
         running.makeWay()
         settled()
         // An answer that ended while its jobs still run hands over now, not when they end, which may be hours later. Also
@@ -2992,6 +3012,7 @@ export class Runner {
     thoughts.end()
     // What the CLI never said the end of may have run: told rather than kept from the user.
     told.rest()
+    this.#lookAfter(turn.chatId, 'over')
     running.run = null
     running.worker = null
     running.makeWay = null

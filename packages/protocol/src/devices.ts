@@ -109,6 +109,7 @@ export const PROVEN = [
   'device.accept',
   'device.add',
   'bot.switch',
+  'bot.handOver',
 ] as const
 export type Proven = (typeof PROVEN)[number]
 export const isProven = (method: string): method is Proven => (PROVEN as readonly string[]).includes(method)
@@ -158,6 +159,12 @@ export function settingSubjects(key: string, value: unknown): Subject[] {
  */
 export const botSubject = (on: boolean): Subject => ({ what: 'setting vecdoBot.on', value: canonical(on) })
 
+/** Whether Vecdo Bot answers the questions of its tasks, which `bot.switch` and `settings.set` both change. */
+export const botAnswersSubject = (answers: boolean): Subject => ({
+  what: 'setting vecdoBot.answers',
+  value: canonical(answers),
+})
+
 /** A project with Full access. */
 export const accessSubject = (projectId: string): Subject => ({ what: `access ${projectId}`, value: 'full' })
 
@@ -166,6 +173,21 @@ export const allowedSubject = (
   projectId: string,
   rule: { category: string; title: string; detail: string | null },
 ): Subject => ({ what: `allowed ${canonical([projectId, rule.category, rule.title, rule.detail])}`, value: 'yes' })
+
+/** What makes a rule that Vecdo Bot learned the one that it is (`LearnedRule`). `projectId` `null`: in every project. */
+export interface LearnedKey {
+  projectId: string | null
+  category: string
+  title: string
+  rule: string
+  covers: string
+}
+
+/** What the user handed over to Vecdo Bot, exactly this. */
+export const learnedSubject = ({ projectId, category, title, rule, covers }: LearnedKey): Subject => ({
+  what: `learned ${canonical([projectId, category, title, rule, covers])}`,
+  value: 'yes',
+})
 
 /** An answer to a question, as given. */
 export const answerSubject = (decisionId: string, answer: string): Subject => ({
@@ -198,7 +220,16 @@ export function covers(method: string, params: unknown): Subject[] {
     if (typeof given.id !== 'string' || typeof given.answer !== 'string') return []
     return [answerSubject(given.id, given.answer.trim()), ...subjects(given.grants)]
   }
-  if (method === 'bot.switch') return typeof given.on === 'boolean' ? [botSubject(given.on)] : []
+  if (method === 'bot.switch') {
+    if (typeof given.on !== 'boolean') return []
+    return [botSubject(given.on), ...(typeof given.answers === 'boolean' ? [botAnswersSubject(given.answers)] : [])]
+  }
+  if (method === 'bot.handOver') {
+    const { projectId, category, title, rule, covers: read } = given
+    const words = [category, title, rule, read].every((each) => typeof each === 'string')
+    if (!words || (projectId !== null && typeof projectId !== 'string')) return []
+    return [learnedSubject({ projectId, category, title, rule, covers: read } as LearnedKey)]
+  }
   if (method === 'grant.adopt') return subjects(given.subjects)
   if (method === 'device.accept' || method === 'device.add') {
     return typeof given.id === 'string' && typeof given.publicKey === 'string'

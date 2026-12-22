@@ -107,6 +107,7 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
   )
   const chats = store.listChats().filter(({ id, workspaceId }) => id !== botChat && workspaces.has(workspaceId))
   const led = store.ledChats()
+  const asking = store.askingBot()
   const taskOf = (chat: Chat): BotTask => {
     const workspace = workspaces.get(chat.workspaceId)
     // As the bot reads it: without what the task keeps as secrets, also where the user typed one, like in its name.
@@ -115,6 +116,7 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
       ...{ workspaceId: chat.workspaceId, chatId: chat.id, name },
       project: projects.get(workspace?.projectId ?? '') ?? '',
       ...{ status: chat.status, led: led.has(chat.id), detail: detailOf(chat), at: chat.updatedAt },
+      ...(chat.status === 'waiting' && asking.has(chat.id) ? { asksBot: true as const } : {}),
     }
   }
   const all = chats.map(taskOf).toSorted((a, b) => Number(b.led) - Number(a.led) || b.at - a.at)
@@ -125,9 +127,10 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
     at: now,
     tasks: new Set(all.map(({ workspaceId }) => workspaceId)).size,
     projects: new Set(all.map(({ project }) => project)).size,
-    working: list(of('running')),
+    // What only the bot is asked waits for nobody: the user hears of it when it comes to them.
+    working: list(all.filter(({ status, asksBot }) => status === 'running' || asksBot)),
     paused: list(of('paused')),
-    waiting: list(of('waiting')),
+    waiting: list(of('waiting').filter(({ asksBot }) => !asksBot)),
     finished: list(of('finished').filter(({ at }) => at >= since)),
     failed: list(of('failed', 'interrupted')),
     pulls,
@@ -198,6 +201,9 @@ const STATUS_WORDS: Record<string, string> = {
   new: 'never worked',
 }
 
+/** A task whose questions are the bot's to answer first. */
+const ASKS_BOT = 'waits for your answer'
+
 /** The todo list as the bot reads it: its own words, with the state from the database behind each step with a task. */
 export function todoText(todo: string, tasks: BotTask[]): string {
   return todo
@@ -206,7 +212,7 @@ export function todoText(todo: string, tasks: BotTask[]): string {
       const id = STEP.test(line) ? OF_TASK.exec(line)?.[1]?.toLowerCase() : undefined
       if (!id) return line
       const task = tasks.find(({ chatId }) => chatId.startsWith(id))
-      return `${line} — ENGINE: ${task ? (STATUS_WORDS[task.status] ?? task.status) : 'there is no such task any more'}`
+      return `${line} — ENGINE: ${task ? (task.asksBot ? ASKS_BOT : (STATUS_WORDS[task.status] ?? task.status)) : 'there is no such task any more'}`
     })
     .join('\n')
 }
@@ -225,9 +231,18 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
   }
   const { waiting, failed, working, paused, finished, pulls } = board
   const mine = [
+    ...part(
+      'Waiting for your answer',
+      working.filter(({ asksBot }) => asksBot),
+      true,
+    ),
     ...part('Waiting for the owner', waiting, true),
     ...part('Failed', failed, true),
-    ...part('Working', working, true),
+    ...part(
+      'Working',
+      working.filter(({ asksBot }) => !asksBot),
+      true,
+    ),
     ...part('Paused', paused, true),
     ...part('Finished today', finished, true),
   ]

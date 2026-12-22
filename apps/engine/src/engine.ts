@@ -14,12 +14,15 @@ import {
 } from '@vecdo/protocol'
 import { AccountPauses } from './account-pauses.ts'
 import { Attachments } from './attachments.ts'
+import { Authority } from './authority.ts'
 import { Automations } from './automations.ts'
 import { Backups, type Keeping } from './backups.ts'
 import { Browser, BrowserTools } from './browser.ts'
+import { Checker } from './checker.ts'
 import { codeOf } from './code.ts'
 import { Confirmations } from './confirmations.ts'
 import { Context } from './context.ts'
+import { findServer } from './database-backups.ts'
 import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
 import { DEVICE_KEYS, TERMINAL_KEY } from './device-key.ts'
@@ -51,6 +54,8 @@ import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
 import { type CliFamily, ensureCliReady, install } from './install.ts'
 import { LimitWatch } from './limit-watch.ts'
+import type { LocalEyes } from './local-look.ts'
+import { LocalSetup } from './local-setup.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import type { Network } from './network.ts'
@@ -156,7 +161,9 @@ interface Options {
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
   githubCommand?: string[]
   /** How much is kept of what commands take away, the room of the disk and the clock for it. Other in tests. */
-  keeping?: Partial<Pick<Keeping, 'limits' | 'free' | 'now' | 'pullRequests' | 'pullRequestsInto'>>
+  keeping?: Partial<Pick<Keeping, 'limits' | 'free' | 'now' | 'pullRequests' | 'pullRequestsInto' | 'servers'>>
+  /** How the engine sees the containers and programs of this computer for the local setup. Without it there is none. */
+  local?: LocalEyes
   /**
    * Gets what says for a waiting question whether the engine kept what its command takes away and proved it
    * (`Decisions.keepFor`), which whoever answers for the user asks first. Tests ask it.
@@ -185,7 +192,13 @@ interface Options {
    */
   wakes?: Partial<WakeDelays> & { now?: () => number; held?: (chatId: string) => boolean }
   /** How long Vecdo Bot waits for what, and its clock, which are others in tests. */
-  vecdoBot?: Partial<BotDelays> & { now?: () => number }
+  vecdoBot?: Partial<BotDelays> & {
+    now?: () => number
+    /** How long the independent check may take, whether one permission is taken as a sample, and the minimum guard. */
+    checkMs?: number
+    sampled?: () => boolean
+    minimum?: () => boolean
+  }
 }
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
@@ -477,16 +490,35 @@ export async function startEngine(
     ...{ delays: options.wakes, now: options.wakes?.now, bot: vecdoBot },
   })
   vecdoBot.useWakes(wakes)
+  // What a project has on this computer for its work, which its tasks use again (local-setup.ts).
+  const localSetup = new LocalSetup({
+    ...{ store, backups, eyes: options.local ?? null, find: options.keeping?.servers ?? findServer },
+    ...{ foldersOf: (projectId) => workspaces.keptFolders(projectId), now: options.keeping?.now },
+  })
+  // What Vecdo Bot may answer for the user, and the independent check before what it lets go on in some cases.
+  const checker = new Checker({
+    ...{ store, adapters, dataDir, folder: join(dataDir, 'check') },
+    ...{ checkMs: options.vecdoBot?.checkMs, now: options.vecdoBot?.now },
+  })
+  const authority = new Authority({
+    ...{ store, decisions, checker, bot: vecdoBot },
+    ...{ now: options.vecdoBot?.now, sampled: options.vecdoBot?.sampled, minimum: options.vecdoBot?.minimum },
+  })
+  decisions.useGate(authority)
+  vecdoBot.useGate(authority)
   const taskTools = new TaskTools({
+    local: localSetup,
     ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
     ...{ followUps, preferences, wakes },
     ...{ trash: options.trash, network: options.network, bot: vecdoBot },
   })
   hub.useTasks(taskTools)
+  hub.useGate(authority)
+  taskTools.useGate(authority)
   hub.useBot({
     is: (chatId) => vecdoBot.is(chatId),
     tools: new BotTools({
-      ...{ bot: vecdoBot, store, workspaces, runner, tasks: taskTools },
+      ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools },
       now: options.vecdoBot?.now,
     }),
   })
@@ -512,6 +544,8 @@ export async function startEngine(
     ...options.keeping,
   })
   decisions.useBackups(backups)
+  decisions.useLocalSetup(localSetup)
+  runner.useLocalSetup(localSetup)
   decisions.useHiding((turn, text, place) => runner.hidden(turn, text, place))
   options.keepGate?.((decisionId) => decisions.keepFor(decisionId))
   const automations = new Automations({
@@ -521,6 +555,7 @@ export async function startEngine(
   const browser = new Browser()
   const browserTools = new BrowserTools({ store, decisions, attachments, browser })
   hub.useBrowser(browserTools)
+  browserTools.useGate(authority)
   // What a command of an agent would open in another app, like `open report.pdf`, is shown in Vecdo instead.
   const openHere = new OpenHere({ store, attachments, browser: browserTools })
   runner.useOpenHere(openHere)
@@ -658,7 +693,12 @@ export async function startEngine(
     const { turns, other } = runner.cliWork(family)
     return {
       turns: counted ? turns.filter((id) => counted.has(id)).length : turns.length,
-      other: other || separating.includes(family) || mcp.busyWith(family) || importer.busyWith(family),
+      other:
+        other ||
+        checker.runs(family) ||
+        separating.includes(family) ||
+        mcp.busyWith(family) ||
+        importer.busyWith(family),
     }
   }
   const cliBusy = (family: CliFamily, counted: Counted) => {
@@ -872,6 +912,7 @@ export async function startEngine(
       ideas,
       preferences,
       backups,
+      localSetup,
       browser,
       devices,
       confirmations,
@@ -905,6 +946,7 @@ export async function startEngine(
   store.onEvent((event) => goingOn.heard(event))
   // The bot before the queue, which may wake it again at once when its turn ends.
   store.onEvent((event) => vecdoBot.heard(event))
+  store.onEvent((event) => authority.heard(event))
   store.onEvent((event) => wakes.heard(event))
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
@@ -950,7 +992,12 @@ export async function startEngine(
   cliUpdates?.unref()
 
   // What was kept for Undo goes after its days, and what an engine that stopped in the middle left half made at once.
-  const sweep = () => void backups.sweep().catch((error) => console.error('Old backups could not be removed', error))
+  // The local setup after it, of which some goes by itself once it is kept.
+  const sweep = () =>
+    void backups
+      .sweep()
+      .catch((error) => console.error('Old backups could not be removed', error))
+      .then(() => localSetup.sweep())
   sweep()
   const sweeping = setInterval(sweep, SWEEP_EVERY_MS)
   sweeping.unref()
@@ -1018,6 +1065,8 @@ export async function startEngine(
       followUps.close()
       vecdoBot.close()
       wakes.close()
+      authority.close()
+      await checker.close()
       await decider.close()
       await runner.close()
       await Promise.allSettled(installing.values())
