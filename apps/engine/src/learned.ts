@@ -458,5 +458,15 @@ export class Learned {
 const isAbout = (row: LearnedRow, part: Teaches['parts'][number]) =>
   row.category === part.category && row.title === part.title && row.covers === part.covers
 
+/**
+ * Whether the user keeps one of these for themselves: they took it back from Vecdo Bot or want to be asked about it, in
+ * this project or in every one, and did not hand it over since. Then nothing suggests to them to allow it for good.
+ */
+export const isKeptByUser = (rows: readonly LearnedRow[], projectId: string, asked: readonly Asked[]): boolean =>
+  rows
+    .filter((row) => row.projectId === projectId || row.projectId === '')
+    .filter(({ status, again }) => status === 'kept' || (again && status !== 'active'))
+    .some((row) => asked.some(({ category, title, rule }) => isAbout(row, { category, title, covers: rule ?? '' })))
+
 const isSame = (one: LearnedRow, other: LearnedRow) =>
   isAbout(one, other) && one.rule === other.rule && one.class === other.class

@@ -343,6 +343,47 @@ test('"Keep asking me" is not offered again', async () => {
   expect(learnedOf(chat.events).filter(({ did }) => did === 'offered')).toHaveLength(1)
 })
 
+test('what the user takes back or wants to be asked about does not come with "Always" already picked', async () => {
+  const { enough, rule, client, start, mine, decided, has, handOver, clock } = await world()
+  /** Whether the card of this has "Always" picked, in a task of the user. It is offered in any case. */
+  const picked = async (line: string) => {
+    await start(mine.id, `run ${line}`)
+    const asked = await decided('', ({ status, chatId }) => status === 'waiting' && chatId === mine.id)
+    await client().request('decision.answer', { id: asked.id, answer: ONCE })
+    await has('Mine', 'finished')
+    const always = asked.options.find(({ label }) => label === PERMISSION.always)
+    expect(always?.description).toContain('Also later in this project: ')
+    expect(always?.description?.includes('You allowed this')).toBe(always?.recommended === true)
+    return always?.recommended === true
+  }
+  // Kept, before it was ever handed over.
+  await enough(DEPLOY)
+  expect(await picked(DEPLOY)).toBe(true)
+  await client().request('bot.takeBack', { id: (await rule({ status: 'offered' }))?.id ?? '' })
+  expect(await picked(DEPLOY)).toBe(false)
+  // Another one, which was handed over and then taken back.
+  const staging = `${DEPLOY} --target=staging`
+  await enough(staging)
+  const offered = await rule({ status: 'offered', rule: staging })
+  if (!offered) throw new Error('No offer')
+  await handOver(offered)
+  expect(await picked(staging)).toBe(true)
+  await client().request('bot.takeBack', { id: offered.id })
+  expect(await picked(staging)).toBe(false)
+  // Also of what can be undone, however often they allow it once from then on.
+  await enough(PUSH)
+  await client().request('bot.takeBack', { id: (await rule({ status: 'active' }))?.id ?? '' })
+  expect(await picked(PUSH)).toBe(false)
+  clock.ahead += DAY
+  expect(await picked(PUSH)).toBe(false)
+  expect(await picked(PUSH)).toBe(false)
+  const again = await rule({ status: 'offered', category: 'push' })
+  expect(await picked(PUSH)).toBe(false)
+  // Until they hand it over themselves.
+  if (again) await handOver(again)
+  expect(await picked(PUSH)).toBe(true)
+})
+
 test('a refusal sets the count to zero, also in words of their own and from a terminal', async () => {
   const { answers, rules, rule, clock, engine } = await world()
   const terminal = await connect(engine(), terminalSigner(engine().dataDir))

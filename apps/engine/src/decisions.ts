@@ -15,6 +15,7 @@ import {
   FULL_ACCESS,
   PERMISSION,
   RequestError,
+  type Subject,
   type TrashItem,
   type Turn,
   trashChosen,
@@ -26,7 +27,7 @@ import type { Backups, Taking } from './backups.ts'
 import { keyOfDatabase, type Taken } from './databases-taken.ts'
 import type { Decider } from './decider.ts'
 import { onlyReports } from './instructions.ts'
-import type { Lesson } from './learned.ts'
+import { isKeptByUser, type Lesson } from './learned.ts'
 import { type Concern, concernsOf, forReadOnlyTurns, type Goes, sinceChat, takingDatabases } from './policy.ts'
 import type { Teaches } from './schema.ts'
 import { reachesVecdo, withOwnSecrets } from './secret-paths.ts'
@@ -76,6 +77,8 @@ const IN_JSON: WordsPlace = { fence: { mark: '```', language: 'json' } }
 
 /** After this many answers that allowed the same once, "Always" is suggested. */
 const SUGGEST_AFTER = 2
+/** Of these only exactly the same rule is the same, but for the task's own branch and pull request. */
+const EXACTLY: ReadonlySet<Decision['category']> = new Set(['push', 'deploy', 'publish', 'secret'])
 /** The answer that trusts an MCP server, so that the tools it marks as only reading stop asking. */
 export const trustLabel = (server: string) => `Trust ${server}`
 
@@ -869,6 +872,8 @@ export class Decisions {
     asked = this.#store.quoted(turn.chatId, this.#hidden(turn, asked, place))
     // What can lose data is asked every time: only once, never for the task or for good.
     const canAlways = asked.every((each) => !ALWAYS_ASKED.has(each.category))
+    // What "Always" grants, each rule of the line, which the app signs with that answer.
+    const rules = asked.map((each) => allowedSubject(projectId, { ...each, detail: each.rule }))
     // Allowed again and again: the user probably wants it for good. Each part of the line, so that "Always" is never
     // suggested for a part that was not allowed before.
     const allowedBefore = this.#store
@@ -877,10 +882,21 @@ export class Decisions {
       // Not what was answered from a terminal, which is never the user's for what Vecdo learns.
       .filter((d) => !d.fromTerminal && (d.answer === PERMISSION.once || d.answer === PERMISSION.forTask))
       .filter((d) => this.#store.projectOf(d.chatId) === projectId)
+    // What nothing takes back is the same only by its rule: a deploy to staging is none to production, though both have
+    // the same title. Of the rest the title says enough, like of a push of the task's own branch.
+    const exactly = (category: Decision['category']) =>
+      EXACTLY.has(category) && parts.some((part) => part.category === category && !part.own)
+    const allows = (earlier: Decision, category: Decision['category'], title: string, rule: Subject | undefined) =>
+      exactly(category)
+        ? (earlier.lasting?.[PERMISSION.always] ?? []).some(({ what }) => what === rule?.what)
+        : asksAbout(earlier, category, title)
     const times = Math.min(
-      ...asked.map((each) => allowedBefore.filter((d) => asksAbout(d, each.category, each.title)).length),
+      ...asked.map(({ category, title }, n) => {
+        return allowedBefore.filter((earlier) => allows(earlier, category, title, rules[n])).length
+      }),
     )
-    const suggested = canAlways && times >= SUGGEST_AFTER
+    // Nor what the user took back from Vecdo Bot, or said that they want to be asked about: that is their last word.
+    const suggested = canAlways && times >= SUGGEST_AFTER && !isKeptByUser(this.#store.listLearned(), projectId, asked)
     const covers = covering ?? inWords([...new Set(asked.map(({ rule }) => rule ?? 'this tool'))])
     const options: DecisionOption[] = Object.values(PERMISSION)
       .filter((label) => label !== PERMISSION.everything)
@@ -904,8 +920,6 @@ export class Decisions {
       }
       options.splice(options.length - 1, 0, everything)
     }
-    // What "Always" grants, each rule of the line, which the app signs with that answer.
-    const rules = asked.map((each) => allowedSubject(projectId, { ...each, detail: each.rule }))
     const lasting: Decision['lasting'] = canAlways ? { [PERMISSION.always]: rules } : {}
     const answer = await this.#wait(turn, { ...decision, options, multiple: false, lasting }, parts, id, {
       asked,
