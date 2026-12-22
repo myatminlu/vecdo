@@ -9,7 +9,17 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { probe } from '../src/databases.ts'
 import { startEngine } from '../src/engine.ts'
 import { NotKept } from '../src/kept-files.ts'
-import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from './helpers.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  memorySecrets,
+  newChat,
+  temporaryFolder,
+  textOf,
+  withServer,
+} from './helpers.ts'
 
 const original = { ...probe }
 // The containers of the tests are of a database, as docker would say of them, without a docker here.
@@ -44,7 +54,7 @@ async function setup({ minuteMs }: { minuteMs?: number } = {}) {
   const accountId = await addAccount(client, 'echo')
   /** A task in a new project. `say` answers what is asked with `answer`, and tells what was asked. */
   const task = async () => {
-    const { chat, project, workspace } = await newChat(client)
+    const { chat, project, workspace } = await newChat(client, withServer())
     const events = await collect(client, chat.id)
     let turns = 0
     const say = async (text: string, answer?: string) => {

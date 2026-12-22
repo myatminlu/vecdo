@@ -182,7 +182,11 @@ export class Transcript extends Container {
         break
       case 'decision.answered':
         this.#add(
-          new Text(`${amber('?')} ${this.#questions.get(event.decisionId) ?? ''}\n  ${bold(event.answer)}`, 2, 0),
+          new Text(
+            `${amber('?')} ${this.#questions.get(event.decisionId) ?? ''}\n  ${bold(event.answer)}${event.byBot ? quiet(' · by Vecdo Bot') : ''}`,
+            2,
+            0,
+          ),
         )
         break
       case 'preference':

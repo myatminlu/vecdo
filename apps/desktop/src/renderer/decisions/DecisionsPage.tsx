@@ -1,6 +1,7 @@
 import type { Allowed, Decision } from '@vecdo/protocol'
 import { useCallback, useEffect, useState } from 'react'
 import iconRepository from '../assets/icon-repository.svg'
+import { BY_THE_BOT } from '../bot/plan.ts'
 import { Icon, projectIcon, Tile } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { LazyPicture } from '../task/ShownFiles.tsx'
@@ -152,6 +153,11 @@ export function DecisionsPage({
                     {/* What the agent said its command does, when it said it, else the question. */}
                     <span className={styles.what}>{decision.about ?? decision.title}</span>
                     {decision.fromTerminal && <span className={styles.fromTerminal}>{FROM_TERMINAL}</span>}
+                    {decision.byBot && (
+                      <span className={styles.fromTerminal} title={decision.bot?.why ?? undefined}>
+                        {BY_THE_BOT}
+                      </span>
+                    )}
                     <span className={styles.result}>{resultOf(decision)}</span>
                     <span className={styles.time}>{timeOfDay(decidedAt(decision))}</span>
                   </button>
@@ -173,7 +179,9 @@ export function DecisionsPage({
           />
         )}
 
-        {tab === 'bot' && <BotLog state={state} data={data} onOpen={onOpen} />}
+        {tab === 'bot' && (
+          <BotLog state={state} data={data} decisions={[...(decided ?? []), ...data.waiting]} onOpen={onOpen} />
+        )}
 
         {tab === 'allowed' && allowed?.length === 0 && (
           <p className={styles.empty}>

@@ -15,6 +15,7 @@ import { lessMotion } from '../appearance/prefs.ts'
 import iconChat from '../assets/icon-chat.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import { BotMark } from '../bot/BotMark.tsx'
+import { BOT_LOOKS, botLooks } from '../bot/plan.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
 import { type Outgoing, outgoing, secretsOfOthers, shifted, wordsOnly } from '../composer/chips.ts'
@@ -746,8 +747,10 @@ export function TaskView({
                 <div className={styles.partOf} data-bot="led">
                   <BotMark />
                   <span className={styles.partText}>
-                    Led by <b className={styles.partLead}>Vecdo Bot</b>, which watches it and may write to it. You
-                    answer its questions, here or there.
+                    Led by <b className={styles.partLead}>Vecdo Bot</b>, which watches it and may write to it.{' '}
+                    {data.bot?.answering
+                      ? 'It answers what can be undone, and the rest comes to you.'
+                      : 'You answer its questions, here or there.'}
                   </span>
                   <button type="button" className={styles.partOpen} onClick={onOpenBot}>
                     Open Vecdo Bot
@@ -787,6 +790,7 @@ export function TaskView({
                           // Until its events have come, since it started.
                           worked: worked ?? { ms: 0, since: chat.lastTurn.createdAt },
                           waiting: ownDecisions.length > 0,
+                          ...(ownDecisions.length > 0 && ownDecisions.every(botLooks) ? { waitsFor: BOT_LOOKS } : {}),
                           colour: workingColour,
                         }
                       : null
@@ -806,6 +810,7 @@ export function TaskView({
                   readArtifact={readArtifact}
                   decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}
                   fromTerminal={data.fromTerminal}
+                  byBot={data.byBot}
                   onArtifact={openBeside}
                   beside={panelOpen ? (pageBeside?.name ?? null) : null}
                   onOpenTask={onOpenTask}

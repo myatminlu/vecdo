@@ -58,7 +58,7 @@ function hasNoKeys(...texts: string[]): void {
 
 export class BotTools {
   readonly #bot: VecdoBot
-  readonly #gate: Pick<Authority, 'answer' | 'isAnswering' | 'leave'>
+  readonly #gate: Pick<Authority, 'answer' | 'isAnswering' | 'leave' | 'spreads'>
   readonly #store: Store
   readonly #workspaces: Workspaces
   readonly #runner: Runner
@@ -67,7 +67,7 @@ export class BotTools {
 
   constructor(parts: {
     bot: VecdoBot
-    gate: Pick<Authority, 'answer' | 'isAnswering' | 'leave'>
+    gate: Pick<Authority, 'answer' | 'isAnswering' | 'leave' | 'spreads'>
     store: Store
     workspaces: Workspaces
     runner: Runner
@@ -159,10 +159,17 @@ export class BotTools {
     if (!query) throw new BotRefused('Say what to look for.')
     const found = this.#store.searchHistory(null, query, FOUND, turn.id)
     if (found.length === 0) return `Nothing with "${query}" in any project.`
+    for (const { chatId } of found) this.#gate.spreads(chatId, turn.chatId)
     const day = (at: number) => new Date(at).toISOString().slice(0, 10)
     const line = ({ task, at, what, text, chatId }: Found) =>
       `${shortId(chatId)} "${task}", ${day(at)}, ${what}:\n${withoutSecrets(text).slice(0, 1_200)}`
     return asContent(found.map(line).join('\n\n'))
+  }
+
+  /** Before its words go to a task: they carry what it read of others in this turn, see `Authority.spreads`. */
+  #tells(chatId: string): void {
+    const { chatId: botId } = this.#store.getBot()
+    if (botId) this.#gate.spreads(botId, chatId)
   }
 
   async #newTask(asked: {
@@ -200,6 +207,7 @@ export class BotTools {
           `Started "${inLine(name, 80)}" in ${project.name}, with ${account.label}.`,
           chat.id,
         )
+        this.#tells(chat.id)
         const params = { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: asked.task }
         this.#runner.start(params, 'bot')
       } catch (error) {
@@ -309,6 +317,7 @@ export class BotTools {
         )
       }
       this.#bot.noteAction('tell', `Wrote to "${inLine(workspace.name, 80)}": ${said}`, chat.id)
+      this.#tells(chat.id)
       const { accountId, model, effort } = last
       this.#runner.start({ id: randomUUID(), chatId: chat.id, accountId, model, effort, text: message }, 'bot')
       return `Sent. "${workspace.name}" works now and takes it in at its next step.`
@@ -319,6 +328,7 @@ export class BotTools {
       const { account, model, effort } = this.#goesOnWith(last)
       this.#bot.mayAct()
       this.#bot.noteAction('again', `Went on with "${inLine(workspace.name, 80)}": ${said}`, chat.id)
+      this.#tells(chat.id)
       this.#runner.start(
         { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: message },
         'bot',
@@ -351,6 +361,7 @@ export class BotTools {
     const reason = inLine(why, 300)
     this.#bot.noteAction('stop', `Stopped "${inLine(workspace.name, 80)}": ${reason}`, chat.id)
     await this.#runner.stop(turn.id, 'user')
+    this.#tells(chat.id)
     this.#runner.notice(turn.id, `Vecdo Bot stopped this task: ${reason}`)
     return `Stopped "${workspace.name}". What it has done stays.`
   }

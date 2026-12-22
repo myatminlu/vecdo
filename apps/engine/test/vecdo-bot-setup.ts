@@ -28,6 +28,7 @@ import {
   temporaryFolder,
   temporaryRepository,
   textOf,
+  withServer,
 } from './helpers.ts'
 
 // An engine with Vecdo Bot and pretended logins, for its tests. The test says what the bot and the agents of tasks do
@@ -230,7 +231,10 @@ export async function setup({
   for (const label of ['Saya', 'YEC']) await login(label)
   const idOf = (label: string) => ids.get(label) ?? ''
   const nameOf = (id: string | undefined) => [...ids].find(([, known]) => known === id)?.[0]
-  const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository(repository) })
+  const project = await client.request('project.add', {
+    id: randomUUID(),
+    path: withServer(temporaryRepository(repository)),
+  })
 
   const turnOn = async (lets?: boolean) => {
     const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }

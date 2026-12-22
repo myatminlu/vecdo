@@ -43,6 +43,14 @@ export function temporaryRepository(folder = temporaryFolder()): string {
   return folder
 }
 
+/** A repository that knows a server, `origin`: another folder on this disk, to which nothing is pushed. */
+export function withServer(repository = temporaryRepository()): string {
+  const server = join(temporaryFolder(), 'server.git')
+  execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch=main', server], { stdio: 'pipe' })
+  execFileSync('git', ['-C', repository, 'remote', 'add', 'origin', server], { stdio: 'pipe' })
+  return repository
+}
+
 /** Secrets in the memory of the test, never in the keychain of this computer. */
 export function memorySecrets(): Secrets & { kept: Map<string, string> } {
   const kept = new Map<string, string>()
@@ -93,8 +101,8 @@ export async function addAccount(
 }
 
 /** A chat in a new workspace of a new repository. */
-export async function newChat(client: EngineClient) {
-  const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+export async function newChat(client: EngineClient, repository = temporaryRepository()) {
+  const project = await client.request('project.add', { id: randomUUID(), path: repository })
   const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Test' })
   const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'Test' })
   return { project, workspace, chat }

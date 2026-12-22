@@ -84,6 +84,7 @@
   align-items: center;
   gap: 12px;
   width: 100%;
+  min-width: 0;
   height: 36px;
   padding: 0 16px;
   border: none;
@@ -92,8 +93,37 @@
   text-align: left;
 }
 
+/* With why under it. */
+.rowOfTwo {
+  composes: row;
+  height: auto;
+  min-height: 48px;
+  padding: 6px 16px;
+}
+
 .row:hover:enabled {
   background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+/* A row of what Vecdo Bot did: the row itself opens the task, and Undo stands beside it. */
+.botRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  container-type: inline-size;
+}
+
+.twoLines {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* With room below, so that what hangs under the line in Burmese is not cut. */
+.whatMore {
+  composes: meta quiet cut from "../type.module.css";
+  padding-bottom: 3px;
 }
 
 .noTile {
@@ -164,6 +194,20 @@
   width: 66px;
   text-align: right;
   white-space: nowrap;
+}
+
+/* In a narrow window what the bot did takes the lines that it needs, instead of ending after two words. */
+@container (width < 560px) {
+  .botRow > button:first-child {
+    height: auto;
+    min-height: 36px;
+    padding: 6px 8px;
+  }
+
+  .twoLines > * {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 /* A command that is always allowed, like a History row, with Remove instead of the time. */

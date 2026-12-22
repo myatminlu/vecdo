@@ -403,6 +403,22 @@ export function keptWords(event: Omit<Extract<TurnEvent, { type: 'backup' }>, 't
   return `${before}: ${event.what}${event.detail ? ` · ${event.detail}` : ''} · until ${until}. Undo is in the app, in Settings › Storage.`
 }
 
+/** Whether Vecdo Bot looks at a question first: the user may answer it too, but it does not wait for them yet. */
+export const botLooks = ({ bot }: Pick<Decision, 'bot'>): boolean => bot?.did === 'looks'
+
+/** What Vecdo Bot says of a question of a task that it leads: that it looks at it first, or what it prepared, and why it is the user's. */
+export function botWords({ bot }: Pick<Decision, 'bot'>): string[] {
+  if (!bot || bot.did === 'answered') return []
+  if (bot.did === 'looks') return ['Vecdo Bot looks at this first. You can answer it too.']
+  const rows = [
+    bot.did === 'prepared' ? 'Prepared by Vecdo Bot, for you to decide.' : '',
+    bot.changes && `What changes: ${bot.changes}`,
+    bot.back && `How to go back: ${bot.back}`,
+    bot.left && `Why you: ${bot.left}`,
+  ]
+  return rows.flatMap((row) => row || [])
+}
+
 /** When agents ask the user first, and how long a question waits. For the terminal and the screen. */
 export function describeAsking({ askBefore, answerAfter }: Pick<Settings, 'askBefore' | 'answerAfter'>): string {
   const line = (on: boolean, what: string, key: string) =>
@@ -687,7 +703,7 @@ export class Transcript {
         console.log(bold(event.title))
         break
       case 'decision.answered':
-        this.#line(dim(`Answer: ${event.answer}\n`))
+        this.#line(dim(`${event.byBot ? 'Vecdo Bot answered for you' : 'Answer'}: ${event.answer}\n`))
         break
       case 'preference':
         this.#line(dim(`Remembered for all agents: ${event.text}\n`))
@@ -834,7 +850,9 @@ function describeEnd(
   return warn(event.by === 'user' ? 'Stopped.' : 'Cut off, because the engine was stopped.') + spent
 }
 
-export function printDecision({ about, detail, options, multiple }: Decision): void {
+export function printDecision(decision: Decision): void {
+  const { about, detail, options, multiple } = decision
+  for (const line of botWords(decision)) console.log(dim(line))
   // What the agent says its command does, before the command.
   if (about) console.log(about)
   if (detail) console.log(dim(detail))

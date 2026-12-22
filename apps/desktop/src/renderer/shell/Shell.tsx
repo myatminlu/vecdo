@@ -20,7 +20,7 @@ import { AutomationsPage } from '../automations/AutomationsPage.tsx'
 import { useBotActions } from '../bot/actions.tsx'
 import { BotIcon } from '../bot/BotMark.tsx'
 import { BotPage } from '../bot/BotPage.tsx'
-import { BOT_NAME, botRoute, headWords, ledByBot, sideOf, withoutBot } from '../bot/plan.ts'
+import { BOT_NAME, botRoute, headWords, ledByBot, sideOf, whileBotLooks, withoutBot } from '../bot/plan.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { withoutSigns } from '../composer/chips.ts'
 import { pickedOf } from '../composer/choice.ts'
@@ -1048,7 +1048,9 @@ export function Shell({ client }: { client: EngineClient }) {
   // The sidebar and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay the
   // same objects until a list would show them differently, and what they call stays the same functions. Before, every
   // change that the engine said, several a second while agents work, drew all of them again under the keys.
-  const lists = useLists(data, tasks, sideOf(everything, botChat !== undefined && front))
+  // What Vecdo Bot looks at first waits for nobody yet, so it is not in the Decision Box of the sidebar.
+  const calm = useMemo(() => whileBotLooks(data), [data])
+  const lists = useLists(calm, tasks, sideOf(whileBotLooks(everything), botChat !== undefined && front))
   // While tasks are selected to pause, a click on a task of the sidebar selects it.
   const onRoute = useStable((to: Route) =>
     pausing.selection && to.kind === 'task' ? pausing.selection.toggle(to.workspaceId) : go(to),

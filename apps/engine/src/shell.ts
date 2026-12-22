@@ -454,16 +454,47 @@ function endOfDoubleQuotes(text: string, start: number): number {
   return text.length
 }
 
+/**
+ * The index of the ) that ends ( … ), whose ( is at `start`. The text of a heredoc in it and a comment are no words, so
+ * their quotes end nothing: git commit -m "$(cat <<'EOF' … It's … EOF )" && git push hid everything after it.
+ */
 function endOfParentheses(text: string, start: number): number {
   let depth = 0
+  let heredocs: { end: string; tabs: boolean }[] = []
   for (let i = start; i < text.length; i++) {
-    if (text[i] === '\\') i++
-    else if (text[i] === "'") i = indexOrEnd(text, "'", i + 1)
-    else if (text[i] === '"') i = endOfDoubleQuotes(text, i)
-    else if (text[i] === '(') depth++
-    else if (text[i] === ')' && --depth === 0) return i
+    const c = text[i]
+    if (c === '\\') i++
+    else if (c === "'") i = indexOrEnd(text, "'", i + 1)
+    else if (c === '"') i = endOfDoubleQuotes(text, i)
+    else if (c === '(') depth++
+    else if (c === ')' && --depth === 0) return i
+    else if (c === '#' && /[\s;&|(]/.test(text[i - 1] ?? '') && text.includes('\n', i)) i = text.indexOf('\n', i) - 1
+    else if (c === '<' && text.startsWith('<<<', i)) i += 2
+    else if (c === '<' && text[i + 1] === '<') {
+      const match = /^<<(-?)\s*(['"]?)([\w.-]+)\2/.exec(text.slice(i, i + 200))
+      if (match) heredocs.push({ end: match[3] ?? '', tabs: match[1] === '-' })
+      i += (match?.[0].length ?? 2) - 1
+    } else if (c === '\n' && heredocs.length > 0) {
+      for (const { end, tabs } of heredocs) {
+        const after = endOfHeredoc(text, i, end, tabs)
+        // Without its end it is none, like the << of $((1 << 2)).
+        if (after !== null) i = after
+      }
+      heredocs = []
+    }
   }
   return text.length
+}
+
+/** The index of the last letter of the line that ends a heredoc whose text begins after the line end at `from`. */
+function endOfHeredoc(text: string, from: number, end: string, tabs: boolean): number | null {
+  for (let at = from + 1; at <= text.length; ) {
+    const stop = indexOrEnd(text, '\n', at)
+    const line = text.slice(at, stop)
+    if ((tabs ? line.trimStart() : line) === end) return stop - 1
+    at = stop + 1
+  }
+  return null
 }
 
 function substitutionsIn(text: string): string[] {

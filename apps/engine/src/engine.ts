@@ -502,6 +502,7 @@ export async function startEngine(
     ...{ trash: options.trash, network: options.network, bot: vecdoBot },
   })
   hub.useTasks(taskTools)
+  hub.useGate(authority)
   taskTools.useGate(authority)
   hub.useBot({
     is: (chatId) => vecdoBot.is(chatId),

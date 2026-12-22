@@ -110,6 +110,7 @@ function renderNewConversation(accounts: Account[]) {
       devices: [],
       confirmations: [],
       fromTerminal: [],
+      byBot: [],
       pause: { all: null, pausing: [], kept: 0 },
       backups: [],
       bot: null,
@@ -292,7 +293,7 @@ test('steering a running turn falls back from an unavailable saved pick while fi
     ...{ loaded: true, settings, accounts: [claude, signedOutCodex], allAccounts: [claude, signedOutCodex] },
     ...{ projects: [project], workspaces: [runningTask.workspace], chats: [runningTask.chat], waiting: [], skills: [] },
     ...{ servers: [], deciderRuns: [], automations: [], followUps: [], ideas: [], preferences: [], backups: [] },
-    ...{ devices: [], confirmations: [], fromTerminal: [] },
+    ...{ devices: [], confirmations: [], fromTerminal: [], byBot: [] },
     pause: { all: null, pausing: [], kept: 0 },
     bot: null,
   }
