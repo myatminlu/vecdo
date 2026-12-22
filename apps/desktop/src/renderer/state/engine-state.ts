@@ -65,6 +65,8 @@ export interface EngineData {
   pause: PauseState
   /** What Vecdo kept before a command took it away, for Undo, the newest first. `null` until known. */
   backups: Backup[] | null
+  /** How often the local setup of each project changed since the app began, so that what shows it asks for it again. */
+  localChanges: Record<string, number>
   /** Vecdo Bot with its board. `null` for an engine from before it, which knows none. */
   bot: VecdoBot | null
 }
@@ -91,6 +93,7 @@ export const NO_DATA: EngineData = {
   byBot: [],
   pause: { all: null, pausing: [], kept: 0 },
   backups: null,
+  localChanges: {},
   bot: null,
 }
 
@@ -164,6 +167,10 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       return { ...data, pause: change.pause }
     case 'bot':
       return { ...data, bot: change.bot }
+    case 'local': {
+      const { projectId } = change
+      return { ...data, localChanges: { ...data.localChanges, [projectId]: (data.localChanges[projectId] ?? 0) + 1 } }
+    }
     case 'backup': {
       // Until the list has come, which will have it.
       if (!data.backups) return data

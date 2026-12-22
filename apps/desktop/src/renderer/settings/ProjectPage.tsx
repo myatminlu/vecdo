@@ -9,6 +9,7 @@ import { RenameField } from '../parts/RenameField.tsx'
 import { ConnectGit } from '../project/ConnectGit.tsx'
 import { BranchMenu } from '../shell/BranchMenu.tsx'
 import { type EngineState, useEngineData } from '../state/engine-state.ts'
+import { LocalSetupList } from './LocalSetupList.tsx'
 import { MemoryEditor } from './MemoryEditor.tsx'
 import { NoteEditor } from './NoteEditor.tsx'
 import own from './ProjectPage.module.css'
@@ -250,6 +251,8 @@ export function ProjectPage({
           projectName={project.name}
           computer={computer}
         />
+
+        {!computer && <LocalSetupList key={`local:${project.id}`} state={state} project={project} />}
 
         <SettingsHeading
           title={computer ? 'Always allowed for this computer' : 'Always allowed in this project'}
