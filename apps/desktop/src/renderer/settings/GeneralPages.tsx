@@ -478,7 +478,7 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
     items: [
       'Deploying, publishing and releasing: what leaves this computer for good.',
       'Deleting or changing a database elsewhere, like staging or production.',
-      'Pushing to main or other shared branches, and merging, as the switches below say.',
+      'Pushing to main, other shared branches or another server, and merging, as the switches below say. So is changing to which server git pushes.',
       'Force pushing, rewriting git history and deleting branches on the server, unless Vecdo kept what goes first and the switch below is off.',
       'In the data guard, changing or deleting your files outside the task, and a container that reaches more than the folders of the task, which then runs outside it.',
       'Showing a password, a key or a token, like gh auth token or a file in ~/.ssh.',
