@@ -29,9 +29,8 @@ export function temporaryFolder(): string {
   return folder
 }
 
-/** A git repository with one commit. */
-export function temporaryRepository(): string {
-  const folder = temporaryFolder()
+/** A git repository with one commit. `folder`: where, like outside the temporary folders, in which deleting is free. */
+export function temporaryRepository(folder = temporaryFolder()): string {
   writeFileSync(join(folder, 'README.md'), '# Test\n')
   const git = (...args: string[]) => execFileSync('git', ['-C', folder, ...args], { stdio: 'pipe' })
   git('init', '--quiet', '--initial-branch=main')

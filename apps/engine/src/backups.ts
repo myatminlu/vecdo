@@ -408,15 +408,15 @@ export class Backups {
 
   /**
    * Whether what a command takes away would be kept, with what, or why not, in words for its question. It only reads,
-   * also from a server.
+   * also from a server. `unasked`: whether `keep` would make it without the user, for whoever answers in their place.
    */
-  async look(goes: Goes, taking: Taking): Promise<{ kept: boolean; text: string }> {
+  async look(goes: Goes, taking: Taking): Promise<{ kept: boolean; text: string; unasked: boolean }> {
     try {
       const prepared = await this.#prepare(goes, taking)
       await this.#fits(prepared)
-      return { kept: true, text: wordsOf(prepared) }
+      return { kept: true, text: wordsOf(prepared), unasked: prepared.asked === undefined }
     } catch (error) {
-      return { kept: false, text: `${sentence(whyOf(error))}.` }
+      return { kept: false, text: `${sentence(whyOf(error))}.`, unasked: false }
     }
   }
 

@@ -158,6 +158,12 @@ export function settingSubjects(key: string, value: unknown): Subject[] {
  */
 export const botSubject = (on: boolean): Subject => ({ what: 'setting vecdoBot.on', value: canonical(on) })
 
+/** Whether Vecdo Bot answers the questions of its tasks, which `bot.switch` and `settings.set` both change. */
+export const botAnswersSubject = (answers: boolean): Subject => ({
+  what: 'setting vecdoBot.answers',
+  value: canonical(answers),
+})
+
 /** A project with Full access. */
 export const accessSubject = (projectId: string): Subject => ({ what: `access ${projectId}`, value: 'full' })
 
@@ -198,7 +204,10 @@ export function covers(method: string, params: unknown): Subject[] {
     if (typeof given.id !== 'string' || typeof given.answer !== 'string') return []
     return [answerSubject(given.id, given.answer.trim()), ...subjects(given.grants)]
   }
-  if (method === 'bot.switch') return typeof given.on === 'boolean' ? [botSubject(given.on)] : []
+  if (method === 'bot.switch') {
+    if (typeof given.on !== 'boolean') return []
+    return [botSubject(given.on), ...(typeof given.answers === 'boolean' ? [botAnswersSubject(given.answers)] : [])]
+  }
   if (method === 'grant.adopt') return subjects(given.subjects)
   if (method === 'device.accept' || method === 'device.add') {
     return typeof given.id === 'string' && typeof given.publicKey === 'string'

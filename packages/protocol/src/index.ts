@@ -627,7 +627,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
   /** The files are again what they were before the turn. */
   z.object({ type: z.literal('turn.undone') }),
   z.object({ type: z.literal('decision.asked'), decisionId: Id, title: z.string() }),
-  z.object({ type: z.literal('decision.answered'), decisionId: Id, answer: z.string() }),
+  z.object({
+    type: z.literal('decision.answered'),
+    decisionId: Id,
+    answer: z.string(),
+    /** Vecdo Bot answered it in the user's place (`Decision.bot` says why), so it is no word of the user. */
+    byBot: z.literal(true).optional(),
+  }),
   // An agent in a clean session reviews what the turn has changed.
   z.object({
     type: z.literal('review.started'),
@@ -733,6 +739,42 @@ export type DecisionOption = z.infer<typeof DecisionOption>
 export const TrashItem = z.object({ path: z.string(), bytes: z.int().nullable() })
 export type TrashItem = z.infer<typeof TrashItem>
 
+/**
+ * What Vecdo Bot may do about a question of a task that it leads, as the owner decided on 2026-12-19 (R1). `A`: it
+ * answers, because it can be undone. `B`: only once the engine kept what goes and proved it. `C`: no backup undoes it,
+ * so it goes to the user, prepared. `N`: never, like money, passwords and sign-ins. The engine tells it from the command
+ * itself, never from what an agent says (`apps/engine/src/authority.ts`).
+ */
+export const AuthorityClass = z.enum(['A', 'B', 'C', 'N'])
+export type AuthorityClass = z.infer<typeof AuthorityClass>
+
+/** What the independent check says of a command (R8): anything but `yes` leaves the question to the user. */
+export const BotCheck = z.object({ says: z.enum(['yes', 'no', 'unsure']), why: z.string() })
+export type BotCheck = z.infer<typeof BotCheck>
+
+/** What Vecdo Bot did with a question of a task that it leads. */
+export const BotAnswer = z.object({
+  /**
+   * `looks`: it is asked first, and the app tells the user only when the question comes to them. `answered`: by the bot.
+   * `prepared`: it is the user's, and the bot prepared it. `left`: it is the user's.
+   */
+  did: z.enum(['looks', 'answered', 'prepared', 'left']),
+  /** What the bot would answer, or answered. */
+  answer: z.string().nullable(),
+  /** Why, in the words of the bot. */
+  why: z.string().nullable(),
+  /** Why it is the user's, in the words of the engine. */
+  left: z.string().nullable(),
+  /** What the bot prepared for the user: what changes, and how to go back. */
+  changes: z.string().nullable(),
+  back: z.string().nullable(),
+  check: BotCheck.nullable(),
+  /** The backup that the engine made and proved first, which Undo puts back. */
+  backup: Id.nullable(),
+  at: z.int(),
+})
+export type BotAnswer = z.infer<typeof BotAnswer>
+
 export const Decision = z.object({
   id: Id,
   chatId: Id,
@@ -803,6 +845,15 @@ export const Decision = z.object({
    * the user does, and the question goes on waiting until then. Never for a permission. Older engines do not say it.
    */
   suggestion: z.object({ answer: z.string(), why: z.string(), at: z.int() }).nullable().optional(),
+  /**
+   * What Vecdo Bot may do about it, with why, as the engine told it from the command itself when it was asked. `null`:
+   * nothing, because nobody told it, so it is the user's. Older engines do not say it.
+   */
+  authority: z.object({ class: AuthorityClass, why: z.string() }).nullable().optional(),
+  /** Answered by Vecdo Bot. Never counted as an answer of the user, for nothing that Vecdo learns or allows. */
+  byBot: z.boolean().optional(),
+  /** What Vecdo Bot did with it, in a task that it leads while it may answer. Older engines do not say it. */
+  bot: BotAnswer.nullable().optional(),
 })
 export type Decision = z.infer<typeof Decision>
 
@@ -1685,6 +1736,12 @@ export const BotSettings = z.object({
    * its tasks wake it. More than `WAKES_AN_HOUR` in an hour always stop it, also without a limit.
    */
   wakesADay: z.int().min(10).max(5_000).nullable(),
+  /**
+   * Whether it answers the questions of its tasks that can be undone, as the owner decided on 2026-12-19 (R1). Part of
+   * turning it on, with a switch of its own that takes the answering away at once. Older engines do not say it, and one
+   * that was turned on before it could answer does not answer until the user turns this on.
+   */
+  answers: z.boolean().optional(),
 })
 export type BotSettings = z.infer<typeof BotSettings>
 
@@ -2937,6 +2994,8 @@ export const BotTask = z.object({
   led: z.boolean(),
   /** The question that waits or why it failed, in a line. */
   detail: z.string().nullable(),
+  /** What it asks waits for Vecdo Bot, which looks at it first, and for nobody else yet. Older engines do not say it. */
+  asksBot: z.literal(true).optional(),
   /** When something of it last changed. */
   at: z.int(),
 })
@@ -3018,6 +3077,13 @@ export const VecdoBot = z.object({
       events: z.int().min(0),
     })
     .nullable(),
+  /** Whether it answers the questions of its tasks now. Older engines do not say it. */
+  answering: z.boolean().optional(),
+  /**
+   * Since when it answers nothing any more, because one of the trip wires was touched, with which. It leads its tasks
+   * on, and their questions are the user's, until the user lets it answer again. Older engines do not say it.
+   */
+  halted: z.object({ at: z.int(), why: z.string() }).nullable().optional(),
   /** The login and model that it would work on now. */
   worksOn: z.object({ accountId: Id, model: z.string() }).nullable(),
   /** Why it cannot work now although it is on, like that no login is ticked. */
@@ -3029,11 +3095,16 @@ export type VecdoBot = z.infer<typeof VecdoBot>
 /** Something that Vecdo Bot did by itself, or that was done with it, as the engine wrote it down. */
 export const BotAction = z.object({
   id: Id,
-  /** `wake`, `start`, `tell`, `stop`, `suggest`, `stopped`, `resumed`, `on`, `off`, `handed`, `taken`. Open, for more to come. */
+  /**
+   * `wake`, `start`, `tell`, `stop`, `suggest`, `stopped`, `resumed`, `on`, `off`, `handed`, `taken`, and of the questions
+   * of its tasks: `answer`, `allow`, `deny`, `prepared`, `left`, `refused`, `halted`, `answers`. Open, for more to come.
+   */
   kind: z.string(),
   text: z.string(),
   /** The chat that it is about. */
   chatId: Id.nullable(),
+  /** The question that it is about, with what the bot did in it. Older engines do not say it. */
+  decisionId: Id.nullable().optional(),
   at: z.int(),
 })
 export type BotAction = z.infer<typeof BotAction>
@@ -3656,10 +3727,12 @@ export const methods = {
   'bot.get': { params: z.object({}), result: VecdoBot },
   /**
    * Turns Vecdo Bot on or off. The first time on, its chat is made in This computer, with these ids. Off: nothing
-   * wakes it, what it does now ends, and its tasks work on as tasks of the user. Its chat and its notes stay.
+   * wakes it, what it does now ends, and its tasks work on as tasks of the user. Its chat and its notes stay. `answers`:
+   * whether it answers the questions of its tasks (`BotSettings.answers`), which is part of turning it on. Without it,
+   * that stays as it is.
    */
   'bot.switch': {
-    params: z.object({ on: z.boolean(), projectId: Id, workspaceId: Id, chatId: Id }),
+    params: z.object({ on: z.boolean(), projectId: Id, workspaceId: Id, chatId: Id, answers: z.boolean().optional() }),
     result: VecdoBot,
   },
   /**

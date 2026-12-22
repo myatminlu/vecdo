@@ -181,6 +181,11 @@ export const chats = sqliteTable(
     titledAt: integer('titled_at'),
     /** The newest event that the user has seen in an app, so that every app shows the same chats as new. */
     readSeq: integer('read_seq').notNull().default(0),
+    /**
+     * When its agent first read text from outside, like a page of the web or an issue, and what: what it asks for since
+     * may be what that text wanted (authority.ts).
+     */
+    outside: text({ mode: 'json' }).$type<{ at: number; what: string }>(),
   },
   (t) => [index('chat_workspace').on(t.workspaceId)],
 )
@@ -264,7 +269,7 @@ export const usages = sqliteTable(
       .notNull()
       .references(() => accounts.id),
     model: text().notNull(),
-    kind: text({ enum: ['turn', 'review', 'decider', 'title'] }).notNull(),
+    kind: text({ enum: ['turn', 'review', 'decider', 'title', 'check'] }).notNull(),
     at: integer().notNull(),
     input: integer().notNull(),
     cacheRead: integer('cache_read').notNull(),
@@ -361,6 +366,12 @@ export const decisions = sqliteTable(
     lasting: text({ mode: 'json' }).$type<Decision['lasting']>().notNull().default({}),
     /** What Vecdo Bot would answer, which it only suggests (vecdo-bot.ts). */
     suggestion: text({ mode: 'json' }).$type<Decision['suggestion']>(),
+    /** What Vecdo Bot may do about it, told from the command itself when it was asked (authority.ts). */
+    authority: text({ mode: 'json' }).$type<Decision['authority']>(),
+    /** Answered by Vecdo Bot, which is never an answer of the user. */
+    byBot: integer('by_bot', { mode: 'boolean' }).notNull().default(false),
+    /** What Vecdo Bot did with it. */
+    bot: text({ mode: 'json' }).$type<Decision['bot']>(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )
@@ -764,6 +775,8 @@ export const botLog = sqliteTable(
     text: text().notNull(),
     /** The chat that it is about, without a reference, so that the count stays when a task is deleted. */
     chatId: text('chat_id'),
+    /** The question that it is about, without a reference for the same reason. */
+    decisionId: text('decision_id'),
     at: integer().notNull(),
   },
   (t) => [index('bot_log_at').on(t.at)],

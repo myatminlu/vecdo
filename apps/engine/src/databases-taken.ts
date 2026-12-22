@@ -44,8 +44,8 @@ export interface Taken {
   at: DatabaseAt | null
   /** It is a file that is not there yet, so nothing of it goes. */
   none?: true
-  /** It is of a kind that Vecdo does not keep, like Redis. */
-  other?: true
+  /** It is of a kind that Vecdo does not keep, like Redis, or a whole volume of Docker. */
+  other?: 'kind' | 'volume'
   /** It deletes data, not only changes what holds it. */
   deletes: boolean
 }
@@ -74,7 +74,7 @@ export function takenByClient(
   project: () => string | null,
 ): Taken & { schema: boolean } {
   const family = FAMILY[client.name]
-  if (!family) return { at: null, other: true, deletes, schema: false }
+  if (!family) return { at: null, other: 'kind', deletes, schema: false }
   if (folder === null) return { at: null, deletes, schema: false }
   const { texts, unseen } = clientStatements(client, calls, index, folder)
   const schema = texts.some((text) => changesSchema(text, client.name))

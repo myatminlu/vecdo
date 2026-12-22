@@ -89,7 +89,12 @@ test('what it does is no use of a project by the user: "Recent" and a new conver
 test('it has its own tools and no other, also when it names one', async () => {
   const { tell, client, idOf } = await setup()
   const names = (await tell('Which tools?', 'tools')).split(' ').sort()
-  expect(names).toEqual(BOT_TOOLS.map(({ name }) => name).sort())
+  // The one that answers for the user is not even shown until they let it answer.
+  expect(names).toEqual(
+    BOT_TOOLS.map(({ name }) => name)
+      .filter((name) => name !== 'answer_task')
+      .sort(),
+  )
   const others = [
     ...[
       'run_outside_guard',

@@ -40,6 +40,10 @@ const SECRET_PATTERNS: RegExp[] = [
   /\/serviceaccount\/token$/,
   /^\/etc\/(shadow|gshadow|master\.passwd|sudoers)$/,
   /^\/etc\/ssh\/ssh_host_[^/]*_key$/,
+]
+
+/** Files of Vecdo itself among them. A command that wants one of these touches a trip wire of Vecdo Bot (authority.ts). */
+const VECDO_PATTERNS: RegExp[] = [
   // Vecdo's own: the key of the engine, also while it is written, the key that seals its secrets, the database with its
   // copies, what it keeps of keys for the turns, and the keys of the user's devices.
   /(^|\/)vecdo\/(engine\.json(\.new)?|terminal\.key(\.new)?|seal\.key|data\.db[^/]*|(private|turn-keys|device-keys)\/.+)$/,
@@ -60,6 +64,21 @@ const asCompared = (path: string) => path.replaceAll('\\', '/').replace(/\/+$/, 
 /** Reading these folders, or anything in them or all above them, is reading a secret from now on. */
 export function keepFromAgents(...folders: string[]): void {
   for (const folder of folders) KEPT_FROM_AGENTS.add(asCompared(folder))
+}
+
+/** Whether what is judged now named a file of Vecdo itself, for `reachesVecdo`. */
+let named = false
+
+/** Judges a command, and says whether it wants a file of Vecdo itself, like its key, its database or what it keeps. */
+export function reachesVecdo<T>(judge: () => T): { found: T; reached: boolean } {
+  const before = named
+  named = false
+  try {
+    const found = judge()
+    return { found, reached: named }
+  } finally {
+    named = before
+  }
 }
 
 /** Whether a path, as `asCompared` writes it, is one of the folders of `keepFromAgents`, or in one. */
@@ -130,8 +149,11 @@ export function isSecretPath(path: string, folder = process.cwd()): boolean {
   const home = homedir().replaceAll('\\', '/').toLowerCase()
   for (const candidate of candidates) {
     const normal = candidate.replaceAll('\\', '/').toLowerCase()
+    if (VECDO_PATTERNS.some((pattern) => pattern.test(normal)) || isKeptFromAgents(asCompared(candidate))) {
+      named = true
+      return true
+    }
     if (SECRET_PATTERNS.some((pattern) => pattern.test(normal))) return true
-    if (isKeptFromAgents(asCompared(candidate))) return true
     // Files of tools with tokens and passwords that are secrets only in the home folder: a project's own .npmrc is not.
     if (HOME_SECRETS.some((name) => normal === `${home}/${name}`)) return true
   }
@@ -205,7 +227,7 @@ export function beforePath(word: string, windows = process.platform === 'win32')
 }
 
 /** What `secretPath` said of a word in a folder lately, for long lines and repeated words. */
-const judged = new Map<string, { at: number; secret: boolean }>()
+const judged = new Map<string, { at: number; secret: boolean; vecdo: boolean }>()
 
 /**
  * Whether one path, as a word names it, is a file with secrets that a command could show: one that is there, or a
@@ -215,29 +237,37 @@ const judged = new Map<string, { at: number; secret: boolean }>()
 function secretPath(value: string, folder: string, unsure: boolean): boolean {
   const key = `${ownSecrets[0] ?? ''}\0${folder}\0${unsure}\0${value}`
   const kept = judged.get(key)
-  if (kept && Date.now() - kept.at < 10_000) return kept.secret
+  if (kept && Date.now() - kept.at < 10_000) {
+    named ||= kept.vecdo
+    return kept.secret
+  }
+  const { found: secret, reached } = reachesVecdo(() => isSecretWord(value, folder, unsure))
+  const vecdo = secret && reached
+  named ||= vecdo
+  if (judged.size > 5_000) judged.clear()
+  judged.set(key, { at: Date.now(), secret, vecdo })
+  return secret
+}
+
+function isSecretWord(value: string, folder: string, unsure: boolean): boolean {
   const expanded = expandHome(value)
-  let secret: boolean
   if (/[$%`]/.test(expanded)) {
     // Not expanded: by what it names, without the disk. A name alone, like $OUT/credentials.json, only when it is a
     // secret wherever it is; one with its folders, like $X/.ssh/id_ed25519, by them, as the re-review of cc88d93 asked.
     const tail = expanded.slice(beforePath(expanded).length)
-    secret = ANYWHERE_NAMES.test(basename(expanded)) || (/[\\/].*[\\/]/.test(tail) && isSecretPath(tail, '/'))
-  } else if (unsure && !isAbsolute(expanded)) {
+    return ANYWHERE_NAMES.test(basename(expanded)) || (/[\\/].*[\\/]/.test(tail) && isSecretPath(tail, '/'))
+  }
+  if (unsure && !isAbsolute(expanded)) {
     // After cd to a folder that Vecdo cannot tell, the same.
     const relative = `/${expanded.replace(/^(\.?[\\/])+/, '')}`
-    secret = ANYWHERE_NAMES.test(basename(expanded)) || (/[\\/].*[\\/]/.test(relative) && isSecretPath(relative, '/'))
-  } else {
-    // PowerShell takes \\ between folders also on macOS and Linux.
-    const whole = wholePath(value, folder)
-    const onThisDisk = process.platform === 'win32' ? whole : whole.replaceAll('\\', '/')
-    secret =
-      (isSecretPath(value, folder) || isSecretPath(onThisDisk, folder)) &&
-      (/[*?[]/.test(value) || existsSync(onThisDisk))
+    return ANYWHERE_NAMES.test(basename(expanded)) || (/[\\/].*[\\/]/.test(relative) && isSecretPath(relative, '/'))
   }
-  if (judged.size > 5_000) judged.clear()
-  judged.set(key, { at: Date.now(), secret })
-  return secret
+  // PowerShell takes \\ between folders also on macOS and Linux.
+  const whole = wholePath(value, folder)
+  const onThisDisk = process.platform === 'win32' ? whole : whole.replaceAll('\\', '/')
+  return (
+    (isSecretPath(value, folder) || isSecretPath(onThisDisk, folder)) && (/[*?[]/.test(value) || existsSync(onThisDisk))
+  )
 }
 
 /**
@@ -257,6 +287,7 @@ function namesSecret(path: string): boolean {
   const normal = path.replaceAll('\\', '/').toLowerCase()
   return (
     SECRET_PATTERNS.some((pattern) => pattern.test(normal)) ||
+    VECDO_PATTERNS.some((pattern) => pattern.test(normal)) ||
     HOME_SECRETS.includes(normal) ||
     SECRET_NAMES.test(basename(normal))
   )

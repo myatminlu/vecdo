@@ -555,7 +555,8 @@ export function namesOfDatabases(
 ): { dropped: string[]; others: boolean; qualified: string[] } | null {
   const rules = sqlRules(client)
   const read = readSql(sql, rules)
-  if (read === null || /(^|;|\n)\s*use\b/i.test(read)) return null
+  // Each line by itself, so that a text of empty lines takes no longer than another.
+  if (read === null || /(^|;|\n)[^\S\n]*use\b/i.test(read)) return null
   // Commands of the client itself, of which only these stay in the database that it is in: not \u of mysql, which is
   // USE, nor \gexec of psql, which runs what a query gives.
   if (rules.postgres ? OTHER_META.test(sql) : /\\[ur]\b/i.test(sql)) return null

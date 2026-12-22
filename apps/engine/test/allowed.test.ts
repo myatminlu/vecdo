@@ -297,7 +297,7 @@ test('data of a database on this computer goes without a question, and the chat 
   const both = await shop.say('run docker volume rm shop_db && git push origin main', PERMISSION.once)
   expect(both.asked?.title).toBe('Push to the server?')
   expect(both.notices).toEqual([
-    'Deletes the Docker volumes of the databases of shop on this computer with their data, without asking: docker volume rm shop_db. To make it again: pnpm db:migrate, then pnpm db:seed.',
+    'Deletes the Docker volumes of the databases of shop on this computer with their data, without asking: docker volume rm shop_db. To make it again: pnpm db:migrate, then pnpm db:seed. Vecdo kept nothing of them first.',
   ])
   // The same with Full access, where the agent works without the data guard.
   await client.request('project.access', { id: shop.project.id, access: 'full' })

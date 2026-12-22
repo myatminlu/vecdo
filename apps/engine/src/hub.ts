@@ -8,6 +8,7 @@ import { type CallToolResult, createMcpHandler, Server, type Tool } from '@model
 import { type Account, AGENT_NAMES, isLocalPage, type Turn } from '@vecdo/protocol'
 import type { DirectServer } from './adapter.ts'
 import { isElsewhere, readFileItself } from './as-agent.ts'
+import { BEYOND, toolOf } from './authority.ts'
 import type { BrowserTools } from './browser.ts'
 import type { Decisions } from './decisions.ts'
 import {
@@ -373,6 +374,9 @@ export class Hub {
         `Use ${found.tool.name} of ${found.server}`,
         toolDetail(args),
         trust,
+        {
+          reach: toolOf(found.tool.name, { trusted: found.trusted, deletes: found.tool.annotations?.destructiveHint }),
+        },
       )
       if (!permission.allowed) return failure(permission.message)
     }
@@ -469,7 +473,7 @@ export class Hub {
         `${description}\n\nFrom ${path}, into ~/.agents/skills, where every agent of every account reads it.`,
         null,
         // What an agent of Vecdo Bot's tasks adds for every project is asked, also where the project has Full access.
-        { alsoFull: this.#store.ledByBot(turn.chatId) },
+        { alsoFull: this.#store.ledByBot(turn.chatId), reach: BEYOND },
       )
       if (!permission.allowed) return failure(permission.message)
       // After the answer, which may take long: the copy is still the folder that was made, with no link in it.

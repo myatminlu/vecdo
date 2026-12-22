@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/server'
 import { BrowserCommand, type BrowserReply, isLocalPage, isWebPage, type Turn } from '@vecdo/protocol'
 import type { Attachments } from './attachments.ts'
+import { type Authority, SITE_ACTS, SITE_LOOKS } from './authority.ts'
 import type { Decisions } from './decisions.ts'
 import { BROWSER_TOOLS } from './instructions.ts'
 import type { Store } from './store.ts'
@@ -234,6 +235,11 @@ function timeoutOf(command: BrowserCommand): number {
   return 30_000
 }
 
+/** What only looks at a page, or goes to one. The rest clicks, types or runs code there, with the user's sign-ins. */
+const ONLY_LOOKS = new Set<BrowserCommand['action']>([
+  ...(['where', 'open', 'look', 'screenshot', 'scroll', 'history', 'logs', 'wait'] as const),
+])
+
 /** What the agent wants to do, for the question to the user. */
 function doing(command: BrowserCommand, url: string): string {
   if (command.action === 'open') return `Open ${url}`
@@ -272,14 +278,23 @@ export class BrowserTools {
   readonly #decisions: Decisions
   readonly #attachments: Attachments
   readonly #browser: Browser
-  /** The sites that each turn may use, once the user has said so, so that one answer covers what follows in the turn. */
-  readonly #allowed = new Map<string, Set<string>>()
+  /**
+   * The sites that each turn may use, once the user has said so, so that one answer covers what follows in the turn.
+   * `looks`: only to look at, because Vecdo Bot said so: a click or a text there is asked by itself.
+   */
+  readonly #allowed = new Map<string, Map<string, 'all' | 'looks'>>()
+  #gate: Pick<Authority, 'readOutside'> | null = null
 
   constructor(parts: { store: Store; decisions: Decisions; attachments: Attachments; browser: Browser }) {
     this.#store = parts.store
     this.#decisions = parts.decisions
     this.#attachments = parts.attachments
     this.#browser = parts.browser
+  }
+
+  /** A task that looks at a page of the web is marked, because the page may want something of it (authority.ts). */
+  useGate(gate: Pick<Authority, 'readOutside'>): void {
+    this.#gate = gate
   }
 
   get tools(): Tool[] {
@@ -314,10 +329,13 @@ export class BrowserTools {
       }
       url = where.url
     }
-    const refused = await this.#allowSite(caller.turn, url, doing(command, url))
+    const refused = await this.#allowSite(caller.turn, url, doing(command, url), !ONLY_LOOKS.has(command.action))
     if (refused) return failure(refused)
+    this.#sees(caller.turn, url)
     const reply = await this.#browser.run(tab, command, timeoutOf(command))
     if (!reply.ok) return failure(reply.error)
+    // A page of this computer may lead to one elsewhere.
+    this.#sees(caller.turn, reply.url)
     const words = [`${reply.title || 'A page without a title'} at ${reply.url}`, reply.text]
       .filter(Boolean)
       .join('\n\n')
@@ -336,8 +354,12 @@ export class BrowserTools {
     return { content: [picture, { type: 'text', text: `${words}\n\nThe user sees this picture in the chat now.` }] }
   }
 
-  /** Why the agent may not use this site, or `null` when it may. */
-  async #allowSite(turn: Turn, url: string, detail: string): Promise<string | null> {
+  #sees({ chatId }: Turn, url: string): void {
+    if (isWebPage(url) && url !== 'about:blank' && !isLocalPage(url)) this.#gate?.readOutside(chatId, 'the web')
+  }
+
+  /** Why the agent may not use this site, or `null` when it may. `acts`: it would do more there than look. */
+  async #allowSite(turn: Turn, url: string, detail: string, acts: boolean): Promise<string | null> {
     if (isLocalPage(url)) return null
     let site: string
     try {
@@ -345,11 +367,12 @@ export class BrowserTools {
     } catch {
       return 'This is not an address of the web.'
     }
-    if (this.#allowed.get(turn.id)?.has(site)) return null
-    const permission = await this.#decisions.allowSite(turn, site, detail)
+    const before = this.#allowed.get(turn.id)?.get(site)
+    if (before === 'all' || (before === 'looks' && !acts)) return null
+    const permission = await this.#decisions.allowSite(turn, site, detail, acts ? SITE_ACTS : SITE_LOOKS)
     if (!permission.allowed) return permission.message
-    const sites = this.#allowed.get(turn.id) ?? new Set<string>()
-    this.#allowed.set(turn.id, sites.add(site))
+    const sites = this.#allowed.get(turn.id) ?? new Map<string, 'all' | 'looks'>()
+    this.#allowed.set(turn.id, sites.set(site, permission.byBot ? 'looks' : 'all'))
     // Only the latest turns are remembered.
     for (const old of this.#allowed.keys()) {
       if (this.#allowed.size <= 200) break

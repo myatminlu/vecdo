@@ -8735,6 +8735,7 @@ const containersOf =
       const databases = new Set(project.volumes.filter(({ database }) => database).map(({ name }) => name))
       if (named.length === 0 || !named.every((name) => databases.has(name))) return asked
     } else if (!project.volumes.every(({ database }) => database)) return asked
+    taking?.push({ at: null, other: 'volume', deletes: true })
     const what = `Deletes the Docker volumes of the databases of ${project.name} on this computer with their data`
     return {
       ...asked,
