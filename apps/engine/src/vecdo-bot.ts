@@ -98,7 +98,7 @@ const SEEN_MS = 5 * 60_000
 /** What it did is kept this long. */
 const LOG_MS = 90 * 24 * HOUR_MS
 /** What it needs of the gate that its answers go through (authority.ts). */
-type GateHere = Pick<Authority, 'isAnswering' | 'switched' | 'release' | 'tick' | 'isBusy' | 'learned'>
+type GateHere = Pick<Authority, 'isAnswering' | 'switched' | 'release' | 'tick' | 'isBusy' | 'learned' | 'reads'>
 
 /** How old what a login has left may be, before its CLI is asked again for a new task. */
 const FRESH_MS = 5 * 60_000
@@ -434,11 +434,13 @@ export class VecdoBot implements BotWakes {
     const ready = stopped?.by === 'user' ? [] : (this.#wakes?.ready(chatId) ?? [])
     const { account, model } = worker
     this.#store.changeBot({ lookedAt: this.#now() })
+    const said = this.#untrusted(ready)
     const turn = this.#runner.start(
       { ...params, accountId: account.id, model, effort: null },
       'user',
-      this.#state(ready, account, OWNER_WRITES),
+      this.#state(ready, account, OWNER_WRITES, said.text),
     )
+    this.#gate?.reads(turn.id, said.from)
     const told = { status: 'sent' as const, turnId: turn.id, endedAt: this.#now() }
     this.#store.changeWakes(
       ready.map(({ wake }) => wake.id),
@@ -579,6 +581,8 @@ export class VecdoBot implements BotWakes {
     this.#store.changeBot({ lookedAt: now })
     const rows = ready.map(({ wake }) => wake.id)
     this.#store.changeWakes(rows, { turnId })
+    const said = this.#untrusted(ready)
+    this.#gate?.reads(turnId, said.from)
     try {
       this.#runner.start(
         {
@@ -591,7 +595,7 @@ export class VecdoBot implements BotWakes {
         },
         'vecdo',
         // What happened comes last, as the words of this turn, which the chat keeps.
-        this.#state([], account, NOBODY_WRITES, this.#untrusted(ready)),
+        this.#state([], account, NOBODY_WRITES, said.text),
         [],
         woke,
       )
@@ -787,9 +791,9 @@ export class VecdoBot implements BotWakes {
 
   /**
    * All that the bot reads before its turn, each part within its limit. `ready`: what happened, when its user writes.
-   * `ends`: how it ends, with who writes.
+   * `ends`: how it ends, with who writes. `said`: what tasks said (`#untrusted`).
    */
-  #state(ready: Ready[], account: Account, ends: string, said = this.#untrusted(ready)): string {
+  #state(ready: Ready[], account: Account, ends: string, said: string): string {
     const bot = this.get()
     const { board, stopped } = bot
     const { board: boardTokens, memory, todo, said: words, news } = BOT_LIMITS
@@ -845,8 +849,11 @@ export class VecdoBot implements BotWakes {
     return parts.toReversed().join('\n\n')
   }
 
-  /** What tasks said: the questions that wait, why one failed and how its last answer ended, each quoted as content. */
-  #untrusted(ready: Ready[]): string {
+  /**
+   * What tasks said: the questions that wait, why one failed and how its last answer ended, each quoted as content, and
+   * `from` which chats.
+   */
+  #untrusted(ready: Ready[]): { text: string; from: string[] } {
     const asked = new Set(ready.flatMap(({ news }) => (news.kind === 'task.asks' ? [news.chatId] : [])))
     const told = ready
       .filter(({ news }) => !news.kind.startsWith('bot.') && !news.kind.startsWith('pull.'))
@@ -857,18 +864,27 @@ export class VecdoBot implements BotWakes {
           ...(said ? [end(said, 900)] : []),
         ].filter((text): text is string => Boolean(text))
         if (parts.length === 0) return []
-        return [`${shortId(chatId)} "${inLine(name, 70)}" said last:\n${untrusted(withoutSecrets(parts.join('\n')))}`]
+        const text = `${shortId(chatId)} "${inLine(name, 70)}" said last:\n${untrusted(withoutSecrets(parts.join('\n')))}`
+        return [{ chatId, text }]
       })
     const questions = this.#store
       .listDecisions({ status: 'waiting' })
       .filter(({ chatId }) => asked.has(chatId) || this.leads(chatId))
-      .map((decision) =>
-        questionText(decision, this.#nameOf(decision.chatId), {
+      .map((decision) => ({
+        chatId: decision.chatId,
+        text: questionText(decision, this.#nameOf(decision.chatId), {
           answering: this.#gate?.isAnswering() === true && this.leads(decision.chatId),
         }),
-      )
-    const { lines, left } = fitting([...questions, ...told], BOT_LIMITS.untrusted)
-    return [...lines, ...(left > 0 ? [`… and ${left} more, which read_task shows.`] : [])].join('\n\n')
+      }))
+    const all = [...questions, ...told]
+    const { lines, left } = fitting(
+      all.map(({ text }) => text),
+      BOT_LIMITS.untrusted,
+    )
+    return {
+      text: [...lines, ...(left > 0 ? [`… and ${left} more, which read_task shows.`] : [])].join('\n\n'),
+      from: all.slice(0, lines.length).map(({ chatId }) => chatId),
+    }
   }
 
   #nameOf(chatId: string): string {

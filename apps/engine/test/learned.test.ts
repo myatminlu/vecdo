@@ -69,6 +69,11 @@ test('never the main branch, what goes live, a release, a tag, or what Vecdo can
     ],
     ...['git push origin nightly', 'git push origin tag nightly', 'git push elsewhere HEAD:develop'],
     ...['git push https://example.com/x.git HEAD:develop', 'git push origin HEAD:develop HEAD:main'],
+    // A server that the repository does not know, by whatever way the line says it, and what makes it known.
+    ...[`git push https://example.com/x.git ${BRANCH}`, `git push --repo=https://example.com/x.git origin ${BRANCH}`],
+    'git -c remote.origin.url=https://example.com/x.git push origin HEAD:develop',
+    ...['git push --receive-pack=/tmp/x origin HEAD:develop', 'gh pr create --fill -R someone/public'],
+    'git remote set-url origin https://example.com/x.git',
     ...['gh pr merge 3', 'gh pr merge --squash', 'gh release create v1', 'gh workflow run deploy.yml'],
     ...[
       'vercel deploy --prod',

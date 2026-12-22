@@ -8,7 +8,7 @@ import { type CallToolResult, createMcpHandler, Server, type Tool } from '@model
 import { type Account, AGENT_NAMES, isLocalPage, type Turn } from '@vecdo/protocol'
 import type { DirectServer } from './adapter.ts'
 import { isElsewhere, readFileItself } from './as-agent.ts'
-import { BEYOND, toolOf } from './authority.ts'
+import { type Authority, BEYOND, toolOf } from './authority.ts'
 import type { BrowserTools } from './browser.ts'
 import type { Decisions } from './decisions.ts'
 import {
@@ -143,6 +143,7 @@ export class Hub {
   readonly #callers = new Map<string, Caller>()
   /** The tools for the tasks of Vecdo, which need the runner, which is made after the hub. */
   #tasks: TaskTools | null = null
+  #gate: Pick<Authority, 'spreads'> | null = null
   /** The tools for the browser of a task, which the app hosts. */
   #browser: BrowserTools | null = null
   /** The runner, which is made after the hub. */
@@ -196,6 +197,11 @@ export class Hub {
       ...{ login: account.label, cli: AGENT_NAMES[account.family], figma },
       figmaApp: figma ? await this.#servers.figmaApp() : { name: null, answers: null, installed: false },
     })
+  }
+
+  /** What marks a task that reads the words of one that read text from outside. */
+  useGate(gate: Pick<Authority, 'spreads'>): void {
+    this.#gate = gate
   }
 
   useTasks(tools: TaskTools): void {
@@ -513,6 +519,7 @@ export class Hub {
   #searchHistory({ projectId, turn }: Caller, query: string): CallToolResult {
     const found = this.#store.searchHistory(projectId, query, FOUND, turn.id)
     if (found.length === 0) return text(`Nothing with "${query}" in this project.`)
+    for (const { chatId } of found) this.#gate?.spreads(chatId, turn.chatId)
     const day = (at: number) => new Date(at).toISOString().slice(0, 10)
     const lines = found.map(
       ({ task, branch, at, what, text }) =>

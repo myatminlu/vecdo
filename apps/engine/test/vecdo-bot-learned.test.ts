@@ -5,7 +5,7 @@ import { type ChatEvent, type Decision, type LearnedRule, type Params, PERMISSIO
 import Database from 'better-sqlite3'
 import { expect, test, vi } from 'vitest'
 import { terminalSigner } from '../src/device-key.ts'
-import { connect, temporaryRepository } from './helpers.ts'
+import { connect, withServer } from './helpers.ts'
 import { DAY, PATIENTLY, type Script, says, settled, setup } from './vecdo-bot-setup.ts'
 
 // What Vecdo Bot learns from the user's own answers (R6), with an engine and a clock that the test moves: never by
@@ -262,7 +262,7 @@ test('what it does in three projects is offered once for all of them, and one re
   const { client, start, has, clock, rule, rules, handOver, task, answers, decided } = made
   const others = await Promise.all(
     ['Second', 'Third', 'Fourth'].map(async (name) => {
-      const project = await client().request('project.add', { id: randomUUID(), path: temporaryRepository() })
+      const project = await client().request('project.add', { id: randomUUID(), path: withServer() })
       return { name, projectId: project.id, ...(await task(name, null, { in: project.id })) }
     }),
   )
