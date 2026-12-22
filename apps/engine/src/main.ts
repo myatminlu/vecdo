@@ -10,6 +10,7 @@ import { echoAdapter } from './adapters/echo.ts'
 import { dataDir } from './data-dir.ts'
 import { openInBrowser, startEngine } from './engine.ts'
 import { hostGuard, windowsGuard, windowsHasGuard, windowsSshAgentInGuard } from './guard.ts'
+import { localEyes } from './local-look.ts'
 import { Network } from './network.ts'
 import { startWithoutDebugger, withoutDebugger } from './no-debugger.ts'
 import { hostService } from './service.ts'
@@ -72,6 +73,7 @@ const engine = await startEngine(dataDir, adapters, {
   titles: true,
   importTools: true,
   watchLimits: true,
+  local: localEyes,
   maintainClis: true,
   service,
   // engine.quit ends it like SIGTERM, which Windows does not have.

@@ -174,6 +174,10 @@ export const TASK_TOOLS = {
   remember_preference:
     'Remembers how the user likes to work or to be answered, for every agent in every project, when what they wrote in this chat shows it, like "Say first what it means for users". Vecdo checks that the user wrote the quote. It can never allow anything. Without a question, and the chat shows it with Undo.',
   cancel_follow_up: 'Cancels a follow-up of this chat that still waits, when it is not needed any more.',
+  local_setup:
+    'Lists what this project has on this computer already for its work, looked at just now: its databases, containers, ports, env files and where a test account is written. Look here before you make a database, a container or an env file, and use what is there. Before you make another database all the same, because none of these does, call it with the name in making and why in reason, which the user sees beside it in the settings of the project.',
+  copy_database:
+    'Makes a copy of a database of the local setup for this task alone, on the same server and with the same rows, up to 1 GB. Use it when this task changes the schema, like with a migration, or destroys data, and never for only reading or adding rows, for which all tasks share one. Vecdo makes the copy, proves that it has the same rows and removes it when the task is archived, kept for Undo for 7 days. Give the name of the database and why. It asks nothing, and the database that is copied is only read.',
   add_project:
     'Adds a folder on this computer as a project of Vecdo, or clones a repository from its address into a new folder and adds that. Without a folder for the clone, it goes next to the folder of this project. Use it only when the user asks for it. The user is asked first.',
   change_repository:
@@ -583,6 +587,15 @@ export function instructions(
   ]
   return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
 }
+
+/** What the project has on this computer already, as the engine saw it itself (`local-setup.ts`). */
+export const aboutLocalSetup = (lines: readonly string[]): string =>
+  lines.length === 0
+    ? ''
+    : `\n\n# Local setup
+What this project has on this computer already, as Vecdo saw it itself. Use it, and make no second one beside it:
+${lines.join('\n')}
+All tasks share these. When yours changes the schema of a database or destroys its data, call copy_database of ${HUB} first and work on that copy, which goes with the task. Make a new one only when none of these does, and say why first with local_setup. That one also looks again where each is now, because a name proves nothing: another server may listen on a port tomorrow.`
 
 function aboutRepositories(repositories: Repository[]): string | false {
   if (repositories.length === 0) return false

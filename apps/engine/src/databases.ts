@@ -1598,7 +1598,7 @@ export function toolWhere(
  * Where an address that a tool was given is, like postgresql://localhost:5433/dev or file:./dev.db. `folders`: from
  * where the tool may name a file of SQLite.
  */
-function addressOfTool(address: string, place: Place, folders: readonly string[] = [place.folder]): Where {
+export function addressOfTool(address: string, place: Place, folders: readonly string[] = [place.folder]): Where {
   if (/[$`]/.test(address)) return 'unknown'
   if (place.found) for (const named of namedBy(address, folders)) place.found(named)
   const file = /^(file:|sqlite:\/*)(.+)$/i.exec(address)?.[2]
@@ -1614,6 +1614,10 @@ function addressOfTool(address: string, place: Place, folders: readonly string[]
   }
   return 'unknown'
 }
+
+/** Where a server is that a setting names by its host, like DB_HOST of an env file, for a program like `client`. */
+export const hostWhere = (host: string, port: string | undefined, client: string, place: Place): Where =>
+  targetWhere(hostTarget(host, port), client, false, place)
 
 /** The database that an address names, without its password: none for an address that Vecdo cannot read. */
 export function namedBy(address: string, folders: readonly string[]): NamedDatabase[] {

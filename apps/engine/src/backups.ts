@@ -9,7 +9,10 @@ import {
   DATABASES_SHARE,
   type DatabaseContext,
   type DatabaseItems,
+  type DatabaseUndo,
+  databaseAway,
   databaseBack,
+  databaseCopied,
   databaseInTheWay,
   findServer,
   NothingThere,
@@ -490,6 +493,69 @@ export class Backups {
       if (slow && goes.kind === 'database') this.#slow.set(keyOfDatabase(goes.at), this.#now() + SLOW_FOR_MS)
       return { why: whyOf(error) }
     }
+  }
+
+  /**
+   * Removes a database for the user or Vecdo Bot, for whom no command runs: kept and proven first, and only as it was
+   * kept. Without a proof, or when somebody uses it, it stays, and `why` says so. `stays`: asked once more when it is
+   * kept and about to go, because making the copy takes a while: why it stays after all, `null` when it goes.
+   */
+  removeDatabase(
+    at: DatabaseAt,
+    taking: Taking,
+    stays: () => string | null = () => null,
+  ): Promise<{ backup: Backup } | { why: string; nothing?: true }> {
+    return this.#alone(async () => {
+      const made = await this.#keep({ kind: 'database', at }, taking)
+      if (!('backup' in made)) return 'why' in made ? made : { why: made.asked }
+      try {
+        const why = stays()
+        if (why !== null) throw new NotKept(why)
+        await databaseAway(this.#kept(made.backup.id).items as DatabaseItems, this.#handling(made.backup.id))
+        return { backup: made.backup }
+      } catch (error) {
+        await this.#unneeded(made)
+        return { why: whyOf(error) }
+      }
+    }, 'databases')
+  }
+
+  /** Makes a copy of a database under another name on its server, for a task that changes the schema, and proves it. */
+  copyDatabase(
+    at: DatabaseAt,
+    name: string,
+    taking: Taking,
+  ): Promise<{ where: string; tables: number; rows: number } | { why: string }> {
+    return this.#alone(async () => {
+      const made = await this.#keep({ kind: 'database', at }, taking)
+      if (!('backup' in made)) return { why: 'why' in made ? made.why : made.asked }
+      const { id } = made.backup
+      try {
+        const folder = realpathSync(this.#folderOf(id))
+        return await databaseCopied(this.#kept(id).items as DatabaseItems, name, { ...this.#handling(id), folder })
+      } catch (error) {
+        return { why: whyOf(error) }
+      } finally {
+        // Nothing went, so there is nothing to undo.
+        await this.#unneeded(made)
+      }
+    }, 'databases')
+  }
+
+  #handling(id: string): Pick<DatabaseUndo, 'find' | 'save'> {
+    return {
+      find: this.#find,
+      save: (items) => void this.#store.saveKept({ ...this.#kept(id), items }),
+    }
+  }
+
+  /** Removes a backup that nothing needs, unless it was there before or still says what is to be put right. */
+  async #unneeded({ backup, again }: { backup: Backup; again?: true }): Promise<void> {
+    const row = this.#kept(backup.id)
+    const { scratch, old } = row.items as DatabaseItems
+    if (again || scratch !== null || old !== null) return
+    await this.#discard(row)
+    this.#store.dropKept(row.id)
   }
 
   /** The proven backup that was made for a decision and still is there, `null` when there is none. */

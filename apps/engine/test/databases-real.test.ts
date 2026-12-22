@@ -4,8 +4,9 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from 'vitest'
-import { findServer } from '../src/database-backups.ts'
+import { type DatabaseItems, databaseAway, findServer, tidyDatabase } from '../src/database-backups.ts'
 import type { ServerDatabase } from '../src/database-servers.ts'
+import type { LocalEyes } from '../src/local-look.ts'
 import { probe } from '../src/local-servers.ts'
 import { setup } from './database-setup.ts'
 import { temporaryFolder } from './helpers.ts'
@@ -191,13 +192,13 @@ function postgres(make: () => Promise<Postgres>) {
         FROM pg_database d WHERE datname = 'shop'`,
       'postgres',
     )
-  const agent = async () => {
+  const agent = async (local?: LocalEyes) => {
     if (!server.says('').startsWith('docker')) {
       const { listener } = probe
       probe.listener = () => ['postgres']
       onTestFinished(() => void Object.assign(probe, { listener }))
     }
-    const engine = await setup()
+    const engine = await setup(local ? { local } : {})
     return { ...engine, ...(await engine.task()) }
   }
 
@@ -315,6 +316,107 @@ function postgres(make: () => Promise<Postgres>) {
     expect(both.text).toContain('because Vecdo cannot tell which server answers there')
   })
 
+  test('what the server counts of a database is not changed by a look of Vecdo, and tells the next one of its name', async () => {
+    await agent()
+    const look = async () => {
+      const found = await findServer(server.at, AbortSignal.timeout(60_000))
+      await found.size()
+      return found.activity()
+    }
+    // What the sessions before it did is counted a moment after they ended.
+    await vi.waitFor(async () => expect(await look()).toEqual(await look()), 30_000)
+    const quiet = await look()
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    expect(await look()).toEqual(quiet)
+    const counts = Number(server.sql('SHOW server_version_num')) >= 140_000
+    expect(quiet).toMatchObject({ connected: 0, birth: expect.stringMatching(/^\d+$/) })
+    // One that only reads is somebody who uses it, too.
+    if (counts) await vi.waitFor(async () => expect((await look()).sessions).not.toBe(quiet.sessions), 30_000)
+    const client = server.open()
+    onTestFinished(() => void client.kill())
+    await vi.waitFor(async () => expect((await look()).connected).toBe(1), 30_000)
+    client.stdin?.end()
+    await vi.waitFor(async () => expect((await look()).connected).toBe(0), 30_000)
+    server.sql('CREATE DATABASE other', 'postgres')
+    const birth = async (name = 'other') =>
+      (await (await findServer({ ...server.at, name }, AbortSignal.timeout(60_000))).activity()).birth
+    const newest = async () => Number((await look()).newest)
+    const first = await birth()
+    expect(await newest()).toBe(Number(first))
+    server.sql('DROP DATABASE other', 'postgres')
+    expect(await birth()).toBeNull()
+    const last = await newest()
+    server.sql('CREATE DATABASE other', 'postgres')
+    // One that is made has a higher number than all that were there, and keeps it under another name.
+    const second = await birth()
+    expect(Number(second)).toBeGreaterThan(Math.max(last, Number(first)))
+    server.sql('ALTER DATABASE other RENAME TO another', 'postgres')
+    expect(await birth('another')).toBe(second)
+    expect(await newest()).toBe(Number(second))
+    server.sql('DROP DATABASE another', 'postgres')
+  })
+
+  test('from the local setup it goes only when nobody is in it, and a copy of it is the same and goes with its task', async () => {
+    const { say, client, workspace, project, undo } = await agent({
+      containers: async () => [],
+      programs: async () => [],
+    })
+    const [before, belongs] = [server.all(), about()]
+    await say(`do ${server.says('select 1')}`)
+    const find = async (name: string) =>
+      (await client.request('local.list', { projectId: project.id, look: true })).things.find(
+        (one) => one.name === name,
+      )
+    const shop = await vi.waitFor(async () => {
+      const found = await find('shop')
+      if (!found) throw new Error('Not in the list yet')
+      return found
+    }, 30_000)
+    expect(shop).toMatchObject({ kind: 'database', status: 'there', madeBy: null, removable: true })
+    expect(shop.bytes).toBeGreaterThan(1_000_000)
+    const copied = await say('tool copy_database {"name": "shop", "reason": "A migration"}')
+    expect(copied.text).toContain('Made shop_task_test, a copy of shop')
+    expect(databases()).toBe('postgres\nshop\nshop_task_test')
+    expect(server.all('shop_task_test')).toBe(before)
+    await client.request('workspace.archive', { id: workspace.id })
+    await vi.waitFor(() => expect(databases()).toBe('postgres\nshop'), { timeout: 60_000, interval: 500 })
+    const remove = () => client.request('local.remove', { id: shop.id })
+    const user = server.open()
+    onTestFinished(() => void user.kill())
+    user.stdin?.write('SELECT 1;\n')
+    await new Promise((answered) => user.stdout?.once('data', answered))
+    await expect(remove()).rejects.toThrow('shop stays as it is, because something is connected to it now')
+    expect([server.all(), about()]).toEqual([before, belongs])
+    user.stdin?.end()
+    const removed = await vi.waitFor(remove, { timeout: 30_000, interval: 500 })
+    expect(databases()).toBe('postgres')
+    await undo(removed.removed?.backupId ?? '')
+    expect([server.all(), about(), databases()]).toEqual([before, belongs, 'postgres\nshop'])
+  })
+
+  test('one that something wrote into since it was kept stays as it is, also when Vecdo ended in the middle of it', async () => {
+    await agent()
+    const before = [server.all(), about(), databases()]
+    const { id } = await findServer(server.at, AbortSignal.timeout(60_000))
+    // Kept as something else than what is in it now.
+    const items: DatabaseItems = {
+      ...{ kind: 'database', at: server.at, server: id, digest: 'another', copy: '', parts: [] },
+      ...{ scratch: null, old: null },
+    }
+    const saved: (string | null)[] = []
+    const away = databaseAway(items, { find: findServer, save: ({ old }) => void saved.push(old) })
+    await expect(away).rejects.toThrow('something wrote into it meanwhile')
+    expect([server.all(), about(), databases()]).toEqual(before)
+    // Under which name it was for a moment was written down first, and that is over.
+    const [old] = saved
+    expect(saved).toEqual([expect.stringMatching(/^vecdo_old_[0-9a-f]{16}$/), null])
+    // Vecdo ended there, and puts it right when it starts again.
+    server.sql(`ALTER DATABASE shop RENAME TO ${old}`, 'postgres')
+    server.sql(`ALTER DATABASE ${old} WITH ALLOW_CONNECTIONS false`, 'postgres')
+    await tidyDatabase({ ...items, old: old ?? null }, findServer)
+    expect([server.all(), about(), databases()]).toEqual(before)
+  })
+
   test('what a copy cannot have is not kept', async () => {
     const { say } = await agent()
     server.sql('CREATE PUBLICATION changes FOR ALL TABLES')
@@ -396,6 +498,29 @@ describe.runIf(DOCKER).each([
     const gone = await say(`do ${drop('drop database shop')}`)
     await engine.undo(gone.kept[0]?.id as string)
     expect(all()).toBe(before)
+  })
+
+  test('from the local setup it goes with a proven copy, and one for a task goes with the task', async () => {
+    const engine = await setup({ local: { containers: async () => [], programs: async () => [] } })
+    const { say, project, workspace } = await engine.task()
+    const [before, there] = [all(), databases()]
+    await say(`do ${drop('select 1')}`)
+    const shop = await vi.waitFor(async () => {
+      const { things } = await engine.client.request('local.list', { projectId: project.id })
+      if (!things[0]) throw new Error('Not in the list yet')
+      return things[0]
+    }, 30_000)
+    expect(shop).toMatchObject({ name: 'shop', status: 'there', madeBy: null })
+    expect((await say('tool copy_database {"name": "shop", "reason": "A migration"}')).text).toContain(
+      'Made shop_task_test, a copy of shop',
+    )
+    expect(databases()).toContain('shop_task_test')
+    await engine.client.request('workspace.archive', { id: workspace.id })
+    await vi.waitFor(() => expect(databases()).toBe(there), { timeout: 60_000, interval: 500 })
+    const { removed } = await engine.client.request('local.remove', { id: shop.id })
+    expect(databases()).not.toContain('shop')
+    await engine.undo(removed?.backupId ?? '')
+    expect([all(), databases()]).toEqual([before, there])
   })
 
   test('what a copy of one moment cannot have is not kept', async () => {

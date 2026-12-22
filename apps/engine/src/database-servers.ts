@@ -59,6 +59,32 @@ export interface DatabaseServer {
   replace(file: string, scratch: string, old: string, about: string, was: string | null): Promise<DatabaseState>
   /** Puts back what a `replace` that never ended left. */
   repair(scratch: string, old: string): Promise<void>
+  /**
+   * Removes the database, which was kept with `was` in it, as `digestOfState` says it. Nothing when somebody is
+   * connected to it, or when something changed since: then `putBack` gives it back as it is.
+   */
+  remove(old: string, was: string): Promise<void>
+  /** Gives the database its name back after a `remove` that never ended. Fails when there is another one of it now. */
+  putBack(old: string): Promise<void>
+  /** Makes the database `name` out of `file`, by way of `scratch` where the server can. Fails when it is there. */
+  copyAs(file: string, scratch: string, name: string, about: string): Promise<DatabaseState>
+  /** What the server knows of who uses the database. */
+  activity(): Promise<Activity>
+  /** The container that the server is in, `null` for one that runs beside Vecdo. */
+  container: { id: string; name: string } | null
+}
+
+/**
+ * `connected`: how many are connected now. `sessions`: what the server counts of all that ever were, the same as long as
+ * nobody connects, `null` for a server that does not count them for one database. `birth`: another one for each database
+ * that is made, also of the same name, `null` for a server that does not say. `newest`: the highest `birth` of all that
+ * are on the server, so that one made later has a higher one, and one that only got another name has not.
+ */
+export interface Activity {
+  connected: number
+  sessions: string | null
+  birth: string | null
+  newest: string | null
 }
 
 /** Finds the server of a database that a command names, by looking again what is there now. Throws `NotKept`. */

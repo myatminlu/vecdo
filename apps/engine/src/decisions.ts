@@ -24,10 +24,11 @@ import {
 import type { Permission, Question, TurnInput } from './adapter.ts'
 import type { Authority, Judged, Part } from './authority.ts'
 import type { Backups, Taking } from './backups.ts'
-import { keyOfDatabase, type Taken } from './databases-taken.ts'
+import { keyOfDatabase, type Reached, type Taken } from './databases-taken.ts'
 import type { Decider } from './decider.ts'
 import { onlyReports } from './instructions.ts'
 import { isKeptByUser, type Lesson } from './learned.ts'
+import type { LocalSetup } from './local-setup.ts'
 import { type Concern, concernsOf, forReadOnlyTurns, type Goes, sinceChat, takingDatabases } from './policy.ts'
 import type { Teaches } from './schema.ts'
 import { reachesVecdo, withOwnSecrets } from './secret-paths.ts'
@@ -114,6 +115,7 @@ export class Decisions {
   #decider: Decider | null = null
   #gate: Gate | null = null
   #backups: Backups | null = null
+  #local: Pick<LocalSetup, 'before'> | null = null
   #hide: Hiding = (_turn, text) => text
   /** What the command of a waiting question takes away, as the engine read it from the command, for `keepFor`. */
   readonly #taken = new Map<string, { goes: Goes; taking: Taking }>()
@@ -134,6 +136,11 @@ export class Decisions {
   /** `value` as it may be stored: every password and key in its texts is kept as a secret of the task first, and hidden. */
   #hidden<T>(turn: Turn, value: T, place: WordsPlace): T {
     return eachText(value, (text) => this.#hide(turn, text, place))
+  }
+
+  /** The local setup of projects hears of the databases that a command reaches, before it runs. */
+  useLocalSetup(local: Pick<LocalSetup, 'before'>): void {
+    this.#local = local
   }
 
   /** What commands take away is kept first by these, when the engine can tell exactly what it is. */
@@ -404,11 +411,13 @@ export class Decisions {
     run: 'report' | 'code' | null = null,
     shell: Dialect = 'sh',
   ): Promise<Permission> {
-    const { concerns, taken } = await this.#concernsOf(turn, command, workspace, folder, shell)
+    const { concerns, taken, reached } = await this.#concernsOf(turn, command, workspace, folder, shell)
     const line = this.#judge(turn, command, concerns, run)
     const { worst, open, detail } = line
-    const letRun = async (goes?: Goes) =>
-      allowedWith(await this.#keepDatabases(turn, detail, taken, goes, () => line.ran()))
+    const letRun = async (goes?: Goes) => {
+      await this.#local?.before(turn.chatId, reached, taken)
+      return allowedWith(await this.#keepDatabases(turn, detail, taken, goes, () => line.ran()))
+    }
     if (run === 'report' && worst) {
       return { allowed: false, message: onlyReports(worst.title.replace(/\?$/, '').toLowerCase()) }
     }
@@ -574,7 +583,7 @@ export class Decisions {
     folder: string | undefined,
     shell: Dialect,
     unguarded = false,
-  ): Promise<{ concerns: Concern[]; taken: Taken[] }> {
+  ): Promise<{ concerns: Concern[]; taken: Taken[]; reached: Reached[] }> {
     // In a chat of This computer, deleting outside the agent's own folder is asked too, and so it is with Full access or
     // outside the data guard, where nothing guards the folders outside the task, as the re-review of cc88d93 asked.
     const { computer, access } = this.#store.getProject(this.#store.projectOf(turn.chatId))
@@ -582,14 +591,14 @@ export class Decisions {
     // The files that set up a shell count without reading them only as they were before the chat began (R5-1).
     const began = this.#store.getChat(turn.chatId).createdAt
     // And the secrets of its own task are the agent's to use in a command, never those of another task.
-    const { found: read, reached } = reachesVecdo(() =>
+    const { found: read, reached: inVecdo } = reachesVecdo(() =>
       withOwnSecrets(this.#secretsOf(turn.chatId), () =>
         sinceChat(began, () => takingDatabases(() => concernsOf(command, workspace, folder, 0, outside, shell))),
       ),
     )
-    const { judged: concerns, taken } = read
-    if (reached) this.#gate?.touched(turn.chatId)
-    if (!concerns.some((concern) => concern.worktree)) return { concerns: bySeverity(concerns), taken }
+    const { judged: concerns, ...databases } = read
+    if (inVecdo) this.#gate?.touched(turn.chatId)
+    if (!concerns.some((concern) => concern.worktree)) return { concerns: bySeverity(concerns), ...databases }
     // The folders of tasks and projects are always asked about, also when they would lose nothing, and so is every
     // worktree in a chat of This computer, where whatever deletes is asked every time.
     const own = typeof workspace === 'string' ? [workspace] : workspace
@@ -602,7 +611,7 @@ export class Decisions {
     const found = await Promise.all(
       concerns.map((concern) => worktreeRemoval(concern, { kept, own, computer: computer === true })),
     )
-    return { concerns: bySeverity(found.filter((concern) => concern !== null)), taken }
+    return { concerns: bySeverity(found.filter((concern) => concern !== null)), ...databases }
   }
 
   /**
@@ -655,7 +664,7 @@ export class Decisions {
   ): Promise<{ ran: 'once' | 'full'; told: string[]; byBot: boolean } | { refused: string }> {
     const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
     // What else the line does that is asked comes into the same question: one for the line, and nothing hides behind it.
-    const { concerns, taken } = await this.#concernsOf(turn, command, workspace, undefined, 'sh', true)
+    const { concerns, taken, reached } = await this.#concernsOf(turn, command, workspace, undefined, 'sh', true)
     const line = this.#judge(turn, command, concerns, null)
     const also = distinct(line.open.map(({ category, title }) => ({ category, title })))
     const full = {
@@ -707,6 +716,7 @@ export class Decisions {
       const unproven = ran !== null && byBot && databases.length > 0 && !proven
       if (ran && !unproven) {
         if (proven) this.#kept(turn, proven, true)
+        await this.#local?.before(turn.chatId, reached, taken)
         // What goes without a question in the line, like data of a database here, is told once it has run well, by the
         // caller, which runs it, as the re-review of the freedom fixes found.
         const told = await this.#keepDatabases(turn, line.detail, taken, proven ? goes : undefined, () => line.ran())

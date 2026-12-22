@@ -23,7 +23,15 @@ import {
   withoutWrappers,
   wordsShown,
 } from './databases.ts'
-import { type DatabaseAt, type Taken, takenByClient, takenByTool } from './databases-taken.ts'
+import {
+  asDropping,
+  type DatabaseAt,
+  type Reached,
+  reachedByClient,
+  type Taken,
+  takenByClient,
+  takenByTool,
+} from './databases-taken.ts'
 import { blobId, gitObjects, treeEntries } from './git-objects.ts'
 import { readItself } from './own-files.ts'
 import { isInside as isWithin, realPath } from './platform.ts'
@@ -799,20 +807,23 @@ function hooksFor<T>(call: Call, find: () => T): T {
 
 /** What the lines judged now do to databases that are here for certain, see `takingDatabases`. */
 let taking: Taken[] | null = null
+/** What the lines judged now reach, for the list of the local setup, see `Reached`. */
+let reaching: Reached[] | null = null
 
 /**
  * The databases of this computer whose schema a command changes, or which it empties or deletes, also in the scripts
  * that it runs: those that Vecdo knows to be here, whose data goes without a question, so that the engine keeps them
- * first (`Decisions`). `judge` reads the command, like with `concernsOf`.
+ * first (`Decisions`). `judge` reads the command, like with `concernsOf`. `reached`: every database that it names.
  */
-export function takingDatabases<T>(judge: () => T): { judged: T; taken: Taken[] } {
-  const outer = taking
-  const taken: Taken[] = []
+export function takingDatabases<T>(judge: () => T): { judged: T; taken: Taken[]; reached: Reached[] } {
+  const outer = [taking, reaching] as const
+  const [taken, reached]: [Taken[], Reached[]] = [[], []]
   taking = taken
+  reaching = reached
   try {
-    return { judged: judge(), taken }
+    return { judged: judge(), taken, reached }
   } finally {
-    taking = outer
+    ;[taking, reaching] = outer
   }
 }
 
@@ -871,8 +882,23 @@ function databaseConcerns(command: string, placed: Placed[], depth: number): Con
             })
           : { at: null, deletes: effect === 'delete', schema: false }
     if (taken && !taken.none && where === 'here' && (taken.deletes || taken.schema)) taking?.push(taken)
+    if (plain && !at.unsure) {
+      const project = () => composeProject(client.container?.compose ?? [], at)?.name ?? null
+      const here = () => clientWhere(client, place) === 'here'
+      reaching?.push(...reachedByClient(client, calls, index, at.folder, here, project))
+    }
     return [{ client, at, where, effect, taken }]
   })
+  // createdb and mysqladmin create ask nothing and are no client above, but what they make belongs into the list.
+  for (const [index, { call, at }] of placed.entries()) {
+    const words = reaching && !at.elsewhere && !at.doubtful && !at.unsure ? asDropping(call.words) : null
+    const client = words && clientIn({ ...call, words }, passedOn(call.words, passed))
+    if (!client) continue
+    const project = () => composeProject(client.container?.compose ?? [], at)?.name ?? null
+    const here = () => clientWhere(client, { folder: at.folder, task: at.workspace }) === 'here'
+    const made = reachedByClient(client, calls, index, at.folder, here, project)
+    reaching?.push(...made.map((one) => ({ ...one, makes: true })))
+  }
   const away = ({ where, at }: { where: Where; at: Place }) => where !== 'here' || at.computer === true
   const deleting = judged.filter(({ effect }) => effect === 'delete')
   const changing = judged.filter(({ effect }) => effect === 'change')
@@ -9353,6 +9379,9 @@ const databaseTool =
     // Planting rows, like db:seed, changes no schema.
     const taken = where === 'here' && (drops || !/\bseed/.test(line)) ? takenByTool(named, drops) : null
     if (taken && !taken.none) taking?.push(taken)
+    const it = where === 'here' ? takenByTool(named, drops).at : null
+    // Migrations make the database when it is not there.
+    if (it) reaching?.push({ at: it, makes: true, here: () => true })
     if (drops) {
       if (where !== 'here') return { ...sql, never: NOT_LOCAL[where] }
       if (at.computer === true) return taken?.at ? { ...sql, goes: { kind: 'database', at: taken.at } } : sql

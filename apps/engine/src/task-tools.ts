@@ -14,6 +14,7 @@ import {
   methods,
   type Params,
   type Project,
+  RequestError,
   type Turn,
   type Workspace,
   wokeLine,
@@ -26,6 +27,7 @@ import { type Decisions, TurnEnded } from './decisions.ts'
 import type { FollowUps } from './follow-ups.ts'
 import { fullAccessGuard } from './guard.ts'
 import { handedArtifacts, repositoryComing, repositoryOpened, savedSecret, TASK_TOOLS } from './instructions.ts'
+import type { LocalSetup } from './local-setup.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import type { OpenHere } from './open-here.ts'
@@ -291,6 +293,29 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     annotations: CHANGES,
   },
   {
+    name: 'local_setup',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        making: words('The name of a database that you are about to make, because none of those that are there does'),
+        reason: words('Why none of those does, in one sentence, in the language of the user'),
+      },
+    },
+    annotations: CHANGES,
+  },
+  {
+    name: 'copy_database',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: words('The name of the database to copy, as local_setup lists it'),
+        reason: words('Why this task needs a copy, in one sentence, in the language of the user'),
+      },
+      required: ['name', 'reason'],
+    },
+    annotations: CHANGES,
+  },
+  {
     name: 'add_project',
     inputSchema: {
       type: 'object',
@@ -462,6 +487,7 @@ export class TaskTools {
   /** Vecdo's own data, which never goes to the Trash. */
   readonly #dataDir: string
   readonly #taskSecrets: TaskSecrets
+  readonly #local: LocalSetup
   readonly #followUps: FollowUps
   readonly #preferences: Preferences
   readonly #wakes: Pick<Wakes, 'tells'>
@@ -481,6 +507,7 @@ export class TaskTools {
     dataDir: string
     taskSecrets: TaskSecrets
     trash?: Trash | undefined
+    local: LocalSetup
     followUps: FollowUps
     wakes: Pick<Wakes, 'tells'>
     bot: Brakes
@@ -497,6 +524,7 @@ export class TaskTools {
     this.#attachments = parts.attachments
     this.#dataDir = parts.dataDir
     this.#taskSecrets = parts.taskSecrets
+    this.#local = parts.local
     this.#followUps = parts.followUps
     this.#preferences = parts.preferences
     this.#wakes = parts.wakes
@@ -562,6 +590,17 @@ export class TaskTools {
         })
       case 'cancel_follow_up':
         return this.#cancelFollowUp(caller, text('title'))
+      case 'local_setup': {
+        const [name, reason] = [text('making'), told('reason')]
+        if (name && !reason) throw new Refused('Say in reason why none of the databases that are there does.')
+        return this.#local.forAgent(caller.turn, name ? { name, reason } : null)
+      }
+      case 'copy_database': {
+        if (!text('name') || !text('reason')) throw new Refused('Say which database, and why this task needs a copy.')
+        return this.#local.copy(caller.turn, text('name'), told('reason')).catch((error) => {
+          throw error instanceof RequestError ? new Refused(`${error.message}.`) : error
+        })
+      }
       case 'stop_task':
         return this.#stop(caller, this.#other(caller, text('task')))
       case 'add_project':

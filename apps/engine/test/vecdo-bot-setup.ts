@@ -16,6 +16,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import type { FindServer } from '../src/database-servers.ts'
 import { startEngine } from '../src/engine.ts'
 import { NotKept } from '../src/kept-files.ts'
+import type { LocalEyes } from '../src/local-look.ts'
 import type { BotDelays } from '../src/vecdo-bot.ts'
 import { CHECKER_INSTRUCTIONS, OWNER_WRITES } from '../src/vecdo-bot-words.ts'
 import type { WakeDelays } from '../src/wakes.ts'
@@ -124,6 +125,8 @@ export async function setup({
   servers = (async () => {
     throw new NotKept('there is no server')
   }) as FindServer,
+  /** What the engine sees of the containers and programs of this computer for the local setup. */
+  local = undefined as LocalEyes | undefined,
 } = {}) {
   const real = Date.now.bind(Date)
   const clock = { ahead: 0 }
@@ -215,6 +218,7 @@ export async function setup({
           ...gate,
         },
         ...(githubCommand ? { githubCommand } : {}),
+        ...(local ? { local } : {}),
       },
     )
   let engine = await open()

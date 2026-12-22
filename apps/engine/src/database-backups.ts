@@ -46,7 +46,7 @@ export interface DatabaseItems {
   parts: string[]
   /** What Vecdo made on the server for a moment and has not removed yet. */
   scratch: string | null
-  /** While an Undo changes the names of databases: what the one that was there is called. */
+  /** While an Undo changes the names of databases, or one is removed: what the one that was there is called. */
   old: string | null
 }
 
@@ -186,6 +186,8 @@ export async function tidyDatabase({ at, server, scratch, old }: DatabaseItems, 
   if (server !== null && now.id !== server) throw new NotKept('another server is there now')
   if (old !== null && scratch !== null) await now.repair(scratch, old)
   else if (scratch !== null) await now.drop(scratch)
+  // One that was about to be removed, which is there under another name.
+  else if (old !== null) await now.putBack(old)
 }
 
 /** What is in the way of an Undo of a database now, in words. */
@@ -244,6 +246,60 @@ export async function databaseBack(items: DatabaseItems, undo: DatabaseUndo): Pr
     )
     throw error
   }
+}
+
+/**
+ * Removes a database that was kept: only the very same server and exactly what was kept, and only while nobody is
+ * connected to it. Else it is there as it was, and this fails with why. `save`: as for `DatabaseUndo`.
+ */
+export async function databaseAway(
+  items: DatabaseItems,
+  { find, save }: Pick<DatabaseUndo, 'find' | 'save'>,
+): Promise<void> {
+  const server = await sameServer(items, find)
+  const old = scratchName('old')
+  save({ ...items, old })
+  try {
+    await server.remove(old, items.digest)
+  } catch (error) {
+    await tidyDatabase({ ...items, old }, find).then(
+      () => save(items),
+      () => {},
+    )
+    throw error
+  }
+  save(items)
+}
+
+/** Makes another database, `name`, of what was kept of one, on the same server, and proves that it has the same. */
+export async function databaseCopied(
+  items: DatabaseItems,
+  name: string,
+  { folder, find, save }: Pick<DatabaseUndo, 'folder' | 'find' | 'save'>,
+): Promise<{ where: string; tables: number; rows: number }> {
+  if ((await seal(folder)) !== items.copy) throw new NotKept('what was kept has changed')
+  const about = readOwn(join(folder, 'database.json'), folder, 16 * 1024 * 1024)
+  const server = await sameServer(items, find)
+  const scratch = scratchName('undo')
+  save({ ...items, scratch })
+  try {
+    const state = await server.copyAs(join(folder, 'database.dump'), scratch, name, about)
+    if (digestOfState(state) !== items.digest) throw new NotKept('what came out of its copy is not what is in it')
+    return { where: server.where, tables: Object.keys(state.tables).length, rows: rowsOf(state) }
+  } finally {
+    // What is left of one that failed. One that was made has its own name by now.
+    await tidyDatabase({ ...items, scratch }, find).then(
+      () => save(items),
+      () => {},
+    )
+  }
+}
+
+async function sameServer(items: DatabaseItems, find: FindServer): Promise<DatabaseServer> {
+  if (items.at.engine === 'sqlite') throw new NotKept('it is a file, which goes with its folder')
+  const server = await find(items.at, AbortSignal.timeout(UNDO_MS))
+  if (server.id !== items.server) throw new NotKept('another server is there now than the one it was on')
+  return server
 }
 
 async function prepareFile(

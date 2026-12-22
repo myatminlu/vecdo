@@ -111,6 +111,7 @@ import {
   keyAllowances,
   learned,
   limitChecks,
+  localThings,
   madeBranches,
   mcpServers,
   nativeSessions,
@@ -2881,6 +2882,31 @@ export class Store {
     if (changes > 0) this.#changed({ kind: 'removed', what: 'backup', id })
   }
 
+  /** What a project has on this computer for its work, the first seen first (`local-setup.ts`). */
+  localThings(projectId?: string): LocalRow[] {
+    return this.#db
+      .select()
+      .from(localThings)
+      .where(projectId === undefined ? undefined : eq(localThings.projectId, projectId))
+      .orderBy(asc(localThings.seenAt), asc(sql`rowid`))
+      .all()
+  }
+
+  findLocal(id: string): LocalRow | undefined {
+    return this.#db.select().from(localThings).where(eq(localThings.id, id)).get()
+  }
+
+  saveLocal(row: LocalRow): LocalRow {
+    this.#db.insert(localThings).values(row).onConflictDoUpdate({ target: localThings.id, set: row }).run()
+    this.#changed({ kind: 'local', projectId: row.projectId })
+    return row
+  }
+
+  dropLocal({ id, projectId }: Pick<LocalRow, 'id' | 'projectId'>): void {
+    const { changes } = this.#db.delete(localThings).where(eq(localThings.id, id)).run()
+    if (changes > 0) this.#changed({ kind: 'local', projectId })
+  }
+
   /**
    * Stores something that a chat is to be told, before anything is sent. The same `id` is stored once. `again`: one that
    * was dropped waits again, like a task that Vecdo was going to go on with and then could not. Whether it waits now.
@@ -3278,6 +3304,9 @@ export function withKnownLimits(
   const at = before.limitsAt === undefined && before.limits.length > 0 ? checkedAt : before.limitsAt
   return { ...info, limits: before.limits, limitsAt: at ?? null }
 }
+
+/** A thing of the local setup as the engine keeps it, with how it finds it again (`items`). */
+export type LocalRow = typeof localThings.$inferSelect
 
 /** A backup as the engine keeps it, with what exactly it holds (`items`). */
 export type KeptRow = typeof keptBackups.$inferSelect

@@ -22,6 +22,7 @@ import { Checker } from './checker.ts'
 import { codeOf } from './code.ts'
 import { Confirmations } from './confirmations.ts'
 import { Context } from './context.ts'
+import { findServer } from './database-backups.ts'
 import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
 import { DEVICE_KEYS, TERMINAL_KEY } from './device-key.ts'
@@ -53,6 +54,8 @@ import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
 import { type CliFamily, ensureCliReady, install } from './install.ts'
 import { LimitWatch } from './limit-watch.ts'
+import type { LocalEyes } from './local-look.ts'
+import { LocalSetup } from './local-setup.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import type { Network } from './network.ts'
@@ -159,6 +162,8 @@ interface Options {
   githubCommand?: string[]
   /** How much is kept of what commands take away, the room of the disk and the clock for it. Other in tests. */
   keeping?: Partial<Pick<Keeping, 'limits' | 'free' | 'now' | 'pullRequests' | 'pullRequestsInto' | 'servers'>>
+  /** How the engine sees the containers and programs of this computer for the local setup. Without it there is none. */
+  local?: LocalEyes
   /**
    * Gets what says for a waiting question whether the engine kept what its command takes away and proved it
    * (`Decisions.keepFor`), which whoever answers for the user asks first. Tests ask it.
@@ -485,6 +490,11 @@ export async function startEngine(
     ...{ delays: options.wakes, now: options.wakes?.now, bot: vecdoBot },
   })
   vecdoBot.useWakes(wakes)
+  // What a project has on this computer for its work, which its tasks use again (local-setup.ts).
+  const localSetup = new LocalSetup({
+    ...{ store, backups, eyes: options.local ?? null, find: options.keeping?.servers ?? findServer },
+    ...{ foldersOf: (projectId) => workspaces.keptFolders(projectId), now: options.keeping?.now },
+  })
   // What Vecdo Bot may answer for the user, and the independent check before what it lets go on in some cases.
   const checker = new Checker({
     ...{ store, adapters, dataDir, folder: join(dataDir, 'check') },
@@ -497,6 +507,7 @@ export async function startEngine(
   decisions.useGate(authority)
   vecdoBot.useGate(authority)
   const taskTools = new TaskTools({
+    local: localSetup,
     ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
     ...{ followUps, preferences, wakes },
     ...{ trash: options.trash, network: options.network, bot: vecdoBot },
@@ -533,6 +544,8 @@ export async function startEngine(
     ...options.keeping,
   })
   decisions.useBackups(backups)
+  decisions.useLocalSetup(localSetup)
+  runner.useLocalSetup(localSetup)
   decisions.useHiding((turn, text, place) => runner.hidden(turn, text, place))
   options.keepGate?.((decisionId) => decisions.keepFor(decisionId))
   const automations = new Automations({
@@ -899,6 +912,7 @@ export async function startEngine(
       ideas,
       preferences,
       backups,
+      localSetup,
       browser,
       devices,
       confirmations,
@@ -978,7 +992,12 @@ export async function startEngine(
   cliUpdates?.unref()
 
   // What was kept for Undo goes after its days, and what an engine that stopped in the middle left half made at once.
-  const sweep = () => void backups.sweep().catch((error) => console.error('Old backups could not be removed', error))
+  // The local setup after it, of which some goes by itself once it is kept.
+  const sweep = () =>
+    void backups
+      .sweep()
+      .catch((error) => console.error('Old backups could not be removed', error))
+      .then(() => localSetup.sweep())
   sweep()
   const sweeping = setInterval(sweep, SWEEP_EVERY_MS)
   sweeping.unref()

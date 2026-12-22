@@ -188,6 +188,9 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   // Only the user puts back or removes what Vecdo kept: an Undo writes over what is there now, and removing deletes.
   'backup.undo': 'authority',
   'backup.remove': 'authority',
+  'local.list': 'read',
+  // Removes a database, also one that Vecdo keeps first.
+  'local.remove': 'authority',
   'followup.list': 'read',
   'followup.change': 'work',
   'followup.start': 'work',
