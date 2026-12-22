@@ -2087,7 +2087,7 @@ export class Store {
     const { turnId } = this.getDecision(id)
     const turn = found('turn', turnId, this.findTurn(turnId))
     this.#publishDecision(id)
-    this.append(turn, { type: 'decision.answered', decisionId: id, answer })
+    this.append(turn, { type: 'decision.answered', decisionId: id, answer, ...(bot ? { byBot: true } : {}) })
     return true
   }
 
@@ -2109,6 +2109,14 @@ export class Store {
     })
     if (changed) this.#publishDecision(id)
     return changed
+  }
+
+  /** The chats whose questions all wait for Vecdo Bot, which looks at them first: none of them is the user's yet. */
+  askingBot(): Set<string> {
+    const asking = new Map<string, boolean>()
+    for (const { chatId, bot } of this.listDecisions({ status: 'waiting' }))
+      asking.set(chatId, asking.get(chatId) !== false && bot?.did === 'looks')
+    return new Set([...asking].flatMap(([id, all]) => (all ? [id] : [])))
   }
 
   /** The decisions whose id begins so, as Vecdo Bot names them. At most two, which is enough to tell that it is not one. */

@@ -625,7 +625,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
   /** The files are again what they were before the turn. */
   z.object({ type: z.literal('turn.undone') }),
   z.object({ type: z.literal('decision.asked'), decisionId: Id, title: z.string() }),
-  z.object({ type: z.literal('decision.answered'), decisionId: Id, answer: z.string() }),
+  z.object({
+    type: z.literal('decision.answered'),
+    decisionId: Id,
+    answer: z.string(),
+    /** Vecdo Bot answered it in the user's place (`Decision.bot` says why), so it is no word of the user. */
+    byBot: z.literal(true).optional(),
+  }),
   // An agent in a clean session reviews what the turn has changed.
   z.object({
     type: z.literal('review.started'),
@@ -2985,6 +2991,8 @@ export const BotTask = z.object({
   led: z.boolean(),
   /** The question that waits or why it failed, in a line. */
   detail: z.string().nullable(),
+  /** What it asks waits for Vecdo Bot, which looks at it first, and for nobody else yet. Older engines do not say it. */
+  asksBot: z.literal(true).optional(),
   /** When something of it last changed. */
   at: z.int(),
 })

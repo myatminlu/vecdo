@@ -249,9 +249,16 @@ test('what it does not get to, leaves or may no longer lead comes to the user', 
   await start(task.id, 'ask Second? | A | B')
   expect((await decided('Second?', waits)).bot).toMatchObject({ did: 'looks', left: null })
   await settled()
+  // Nobody is told that it waits for the user while the bot looks at it.
+  const board = async () => {
+    const { working, waiting } = (await client().request('bot.get', {})).board
+    return [working, waiting].map((tasks) => tasks.map(({ name, asksBot }) => [name, asksBot === true]))
+  }
+  expect(await board()).toEqual([[['Colors', true]], []])
   expect((await decided('Second?', waits)).bot?.did).toBe('looks')
   clock.ahead += 11 * MINUTE
   expect((await decided('Second?', isLeft)).bot?.left).toContain('ten minutes')
+  expect(await board()).toEqual([[], [['Colors', false]]])
   await answer('A')
   await has('Colors', 'finished')
   // The user takes the task back.

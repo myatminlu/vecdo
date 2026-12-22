@@ -94,6 +94,8 @@ test('the todo list shows the true state of each task, whatever is ticked', () =
   expect(text).toContain(`- [x] The API (${id}) — ENGINE: failed`)
   expect(text).toContain('(deadbeef) — ENGINE: there is no such task any more')
   expect(text).toContain('- [ ] The screens\n')
+  expect(todoText(todo, [{ ...done, status: 'waiting' }])).toContain('ENGINE: waits for the owner')
+  expect(todoText(todo, [{ ...done, status: 'waiting', asksBot: true }])).toContain('ENGINE: waits for your answer')
   expect(hasOpenSteps(todo)).toBe(true)
   expect(hasOpenSteps('# Done\n- [x] All')).toBe(false)
   expect(hasOpenSteps('Just words')).toBe(false)

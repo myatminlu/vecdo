@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type ChatEvent, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import { soFar } from '../src/reports.ts'
 import { decisionIn, does, PATIENTLY, says, settled, setup, tool } from './vecdo-bot-setup.ts'
 
 // Vecdo Bot answers for the user (R1, R4, R8): what it may answer, what it may not, and that it never counts as them.
@@ -39,7 +40,7 @@ test('it answers nothing until the user lets it, and then it has the tool for it
 })
 
 test('it answers a question of its task, marked as by the bot, which is no permission and no word of the user', async () => {
-  const { plan, led, decided, has, log, tell, client, project, data } = await setup({ answers: true })
+  const { plan, led, decided, has, log, tell, client, project, data, eventsOf } = await setup({ answers: true })
   plan.answers.push([{ answer: 'blue', why: 'You said that you like blue.' }])
   await led('Colors', 'ask Which colour? | Red | Blue')
   const done = await decided('Which colour?', ({ status }) => status === 'answered')
@@ -52,6 +53,11 @@ test('it answers a question of its task, marked as by the bot, which is no permi
   // Where agents read what was decided, nobody takes it for a decision of the user.
   const found = await tell('Look', tool('search_history', { query: 'colour' }))
   expect(found).toContain('answered by Vecdo Bot, not by the user')
+  const said = (await eventsOf(done.chatId))
+    .map(({ event }) => event)
+    .filter(({ type }) => type === 'decision.answered')
+  expect(said).toEqual([{ type: 'decision.answered', decisionId: done.id, answer: 'Blue', byBot: true }])
+  expect(soFar(said)).toBe('**Vecdo Bot, not the user:** Blue')
   expect(project.id && data).toBeTruthy()
   expect(await client().request('decision.list', { status: 'waiting' })).toEqual([])
 })

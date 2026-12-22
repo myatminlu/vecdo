@@ -125,7 +125,8 @@ function saidIn(events: TurnEvent[]): string[] {
     if (event.type === 'tool.started') add('tools', `- ${event.kind}: ${cut(oneLine(event.title), 200)}`, '\n')
     if (event.type === 'skill.used') add('tools', `- skill: ${event.name}`, '\n')
     if (event.type === 'decision.asked') add('other', `**Question to the user:** ${event.title}`)
-    if (event.type === 'decision.answered') add('other', `**User:** ${event.answer}`)
+    if (event.type === 'decision.answered')
+      add('other', `**${event.byBot ? 'Vecdo Bot, not the user' : 'User'}:** ${event.answer}`)
     if (event.type === 'message.added') {
       add('other', `**User, while it worked:** ${cut(said({ ...event, about: event.about ?? null }), LONG)}`)
     }
