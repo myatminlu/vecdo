@@ -749,7 +749,7 @@ export function TaskView({
                   <span className={styles.partText}>
                     Led by <b className={styles.partLead}>Vecdo Bot</b>, which watches it and may write to it.{' '}
                     {data.bot?.answering
-                      ? 'It answers what can be undone, and the rest comes to you.'
+                      ? 'It answers what can be undone and what you handed over. The rest comes to you.'
                       : 'You answer its questions, here or there.'}
                   </span>
                   <button type="button" className={styles.partOpen} onClick={onOpenBot}>

@@ -21,6 +21,7 @@ import { canUndo, dayOf } from '../settings/kept.ts'
 import type { Route } from '../shell/plan.ts'
 import type { EngineData } from '../state/engine-state.ts'
 import { timeOfDay } from '../task/transcript.ts'
+import { LEARNED_FROM_YOU } from './learned.ts'
 
 // What the app shows of Vecdo Bot, from the data of the engine. The app decides nothing here: whether the bot may do
 // something, what it leads and what it is told are the engine's. No React here, so that tests can check it.
@@ -294,11 +295,11 @@ export const MAY_DO: { name: string; detail: string; how: string }[] = [
   {
     name: 'Prepared, then you',
     detail:
-      'Production and staging · releases and packages · messages to people · the main branch · data of a database · whatever Vecdo cannot tell',
+      'Production and staging · releases and packages · messages to people · the main branch · data of a database · whatever Vecdo cannot tell. What you allow again and again you may hand over, but never what names production or the main branch.',
     how: 'one click',
   },
   {
-    name: 'Never',
+    name: 'Never, and never learned',
     detail: 'Money · passwords, keys and tokens · sign-ins · Full access · this page and its brakes',
     how: 'only you',
   },
@@ -475,6 +476,12 @@ const ACTIONS: Record<string, string> = {
   refused: 'Refused',
   halted: 'Answers ended',
   answers: 'Answering',
+  learned: 'Learned',
+  offered: 'Hand over?',
+  handedOver: 'Handed over',
+  kept: 'You keep it',
+  takenBack: 'Asks again',
+  week: 'This week',
 }
 export const actionName = (kind: string): string => ACTIONS[kind] ?? 'Did'
 
@@ -510,7 +517,7 @@ export function logDetail(decision: Decision | null, backup: Backup | null, now 
         : 'no longer kept'
     : ''
   // The backup before the check, so that a line that is cut still says that it can be undone.
-  const parts = [byBot ? bot.why : bot.left, kept, byBot && checkWords(bot.check), own]
+  const parts = [bot.learned && LEARNED_FROM_YOU, byBot ? bot.why : bot.left, kept, byBot && checkWords(bot.check), own]
   return parts.filter(Boolean).join(' · ') || null
 }
 

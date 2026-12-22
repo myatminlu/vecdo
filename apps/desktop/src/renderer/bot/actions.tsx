@@ -128,7 +128,9 @@ export function useBotActions({
         icon: iconBot,
         name: 'Hand to Vecdo Bot',
         title: `Vecdo Bot watches it, goes on with it and writes to it, within its brakes. ${
-          bot.answering ? 'It answers what can be undone, and the rest comes to you.' : 'Its questions stay yours.'
+          bot.answering
+            ? 'It answers what can be undone and what you handed over. The rest comes to you.'
+            : 'Its questions stay yours.'
         }`,
         onPick: () => hand(workspace.id, true),
       },

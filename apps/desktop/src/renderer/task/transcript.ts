@@ -168,6 +168,8 @@ export type Block =
       expiresAt: number
       asked: boolean
     }
+  /** In the chat of Vecdo Bot: what it learned from the user's own answers. How a rule stands now is in `LearnedRules`. */
+  | ({ type: 'learned'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'learned' }>, 'type'>)
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
   | { type: 'secret'; key: string; name: string; note: string; by: 'agent' | 'user' }
@@ -477,6 +479,7 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'preference':
       case 'followup':
       case 'backup':
+      case 'learned':
         blocks.push({ ...event, key })
         break
       case 'artifact':

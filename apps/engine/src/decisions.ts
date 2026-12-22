@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isAbsolute, relative } from 'node:path'
 import {
   accessSubject,
   allowedSubject,
@@ -24,7 +25,9 @@ import type { Authority, Judged, Part } from './authority.ts'
 import type { Backups, Taking } from './backups.ts'
 import type { Decider } from './decider.ts'
 import { onlyReports } from './instructions.ts'
+import type { Lesson } from './learned.ts'
 import { type Concern, concernsOf, forReadOnlyTurns, type Goes, sinceChat } from './policy.ts'
+import type { Teaches } from './schema.ts'
 import { reachesVecdo, withOwnSecrets } from './secret-paths.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 import { type AnsweredBy, eachText, type Store } from './store.ts'
@@ -105,7 +108,7 @@ export class Decisions {
     { turnId: string; resolve: (answer: string) => void; reject: (e: Error) => void; timer?: NodeJS.Timeout }
   >()
   #decider: Decider | null = null
-  #gate: Pick<Authority, 'judge' | 'begins' | 'touched'> | null = null
+  #gate: Gate | null = null
   #backups: Backups | null = null
   #hide: Hiding = (_turn, text) => text
   /** What the command of a waiting question takes away, as the engine read it from the command, for `keepFor`. */
@@ -182,7 +185,7 @@ export class Decisions {
    * Vecdo Bot looks first at what the tasks that it leads ask, when the user lets it answer: what it may do about each
    * question is told by this gate when it is asked, and kept with it.
    */
-  useGate(gate: Pick<Authority, 'judge' | 'begins' | 'touched'>): void {
+  useGate(gate: Gate): void {
     this.#gate = gate
   }
 
@@ -395,9 +398,12 @@ export class Decisions {
     // What Vecdo Bot may do about it. Only files that the engine would keep, and prove, are kept without the user: git
     // history that it keeps is not even asked, but where the user wants that, or where what it is stays theirs.
     const kept = goes?.kind === 'files' && backup?.kept === true && PASSES_HERE
-    const parts = open.map(({ category, own }) => ({ category, own, kept }))
+    const parts = open.map(({ category, own, apart }) => ({ category, own, apart, kept }))
+    const at = placeIn(workspace, folder)
     try {
-      const permission = await this.#ask(turn, { ...decision, backup }, asked, { afterRefusal: others, parts, id })
+      const permission = await this.#ask(turn, { ...decision, backup }, asked, {
+        ...{ afterRefusal: others, parts, folder: at, id },
+      })
       // Whoever answered for the user may have had it kept already (`keepFor`).
       const proven = (await this.#keeping.get(id)) ?? backups?.provenFor(id) ?? null
       if (!permission.allowed) {
@@ -412,7 +418,7 @@ export class Decisions {
           // The question said that it is kept first, and it could not be: asked again, with why, before anything runs.
           const without = { ...decision, backup: { kept: false, text: `${sentence(made.why)}.` } }
           const unkept = open.map(({ category, own }) => ({ category, own }))
-          const again = await this.#ask(turn, without, asked, { afterRefusal: others, parts: unkept })
+          const again = await this.#ask(turn, without, asked, { afterRefusal: others, parts: unkept, folder: at })
           if (!again.allowed) return again
         }
       }
@@ -604,7 +610,10 @@ export class Decisions {
       ...line.open.map(({ category, own }) => ({ category, own })),
     ]
     const id = randomUUID()
-    const answer = await this.#wait(turn, { ...decision, options, multiple: false }, parts, id)
+    const { category, title, detail } = decision
+    const inside = line.open.map((one) => ({ category: one.category, title: one.title, rule: one.rule ?? detail }))
+    const lesson = { asked: [{ category, title, rule: detail }, ...this.#hidden(turn, inside, IN_SHELL)], folder: null }
+    const answer = await this.#wait(turn, { ...decision, options, multiple: false }, parts, id, lesson)
     const byBot = this.#store.getDecision(id).byBot === true
     // What goes without a question in the line, like data of a database here, is told once it has run well, by the
     // caller, which runs it, as the re-review of the freedom fixes found.
@@ -749,7 +758,7 @@ export class Decisions {
     decision: Pick<Decision, 'category' | 'title' | 'detail' | 'about' | 'also'> &
       Partial<Pick<Decision, 'backup' | 'consequence'>>,
     asked: readonly { category: Decision['category']; title: string; rule: string | null }[],
-    { parts, afterRefusal = '', extra = null, covering = null, id = randomUUID() }: Asking,
+    { parts, afterRefusal = '', extra = null, covering = null, folder = null, id = randomUUID() }: Asking,
   ): Promise<Permission> {
     const projectId = this.#store.projectOf(turn.chatId)
     // As the store has them, without a password or a key, before anything is made of them: so a rule of the project
@@ -797,7 +806,10 @@ export class Decisions {
     // What "Always" grants, each rule of the line, which the app signs with that answer.
     const rules = asked.map((each) => allowedSubject(projectId, { ...each, detail: each.rule }))
     const lasting: Decision['lasting'] = canAlways ? { [PERMISSION.always]: rules } : {}
-    const answer = await this.#wait(turn, { ...decision, options, multiple: false, lasting }, parts, id)
+    const answer = await this.#wait(turn, { ...decision, options, multiple: false, lasting }, parts, id, {
+      asked,
+      folder,
+    })
     // Vecdo Bot says once or no (authority.ts). Whatever else came in its name would allow nothing.
     if (this.#store.getDecision(id).byBot && answer !== PERMISSION.once) {
       const message = `${this.#refusal(id, answer, 'allow this')} Do not try to reach the same in another way.${afterRefusal}`
@@ -852,6 +864,7 @@ export class Decisions {
     this.#waiting.delete(id)
     const decision = this.#store.getDecision(id)
     this.#decider?.answered(decision)
+    this.#gate?.answered(decision)
     return decision
   }
 
@@ -863,6 +876,8 @@ export class Decisions {
     /** All that it is about, by which the gate of Vecdo Bot tells what the bot may do about it. */
     parts: readonly Part[],
     id: string = randomUUID(),
+    /** What it asks to allow, by which an answer of the user teaches something. `null`: nothing. */
+    lesson: Pick<Lesson, 'asked' | 'folder'> | null = null,
   ): Promise<string> {
     // Only the running turn can wait, as the store keeps it: what a turn waits for is dropped when it ends. A turn that
     // ended while this question was made ready, which may take a while, asks nothing. Checked in the same tick as the
@@ -873,7 +888,12 @@ export class Decisions {
       // Kept with the question in the same moment, so that no app tells the user of what Vecdo Bot looks at first.
       const authority = this.#gate?.judge(turn.chatId, parts) ?? null
       const bot = (authority && this.#gate?.begins(turn.chatId, authority)) ?? null
-      this.#store.addDecision(turn, { id, ...decision, authority, bot })
+      const line = decision.detail ?? null
+      const teaches: Teaches | null =
+        (lesson && this.#gate?.teaches(turn.chatId, { ...lesson, parts, line }, authority)) ?? null
+      this.#store.addDecision(turn, { id, ...decision, authority, bot, teaches })
+      // What the user handed over by their own answers, the engine answers at once in the name of the bot.
+      void this.#gate?.byRule(id)
     })
   }
 }
@@ -885,6 +905,17 @@ export class Decisions {
  */
 const PASSES_HERE = process.platform !== 'win32'
 
+/** What this needs of the gate of Vecdo Bot (authority.ts). */
+type Gate = Pick<Authority, 'judge' | 'begins' | 'touched' | 'teaches' | 'answered' | 'byRule'>
+
+/** Where a command runs, from the folder of its task: `null` for the folder itself, and as it is outside it. */
+function placeIn(workspace: string | readonly string[], folder: string | undefined): string | null {
+  const own = typeof workspace === 'string' ? workspace : workspace[0]
+  if (!folder || own === undefined) return null
+  const inside = relative(own, folder)
+  return inside === '' ? null : inside.startsWith('..') || isAbsolute(inside) ? folder : inside
+}
+
 /** How something is asked, beside what it is. */
 interface Asking {
   /** All that it is about, see `Part`. */
@@ -895,6 +926,8 @@ interface Asking {
   extra?: { label: string; description: string; chosen: () => void } | null
   /** What "Always" allows, in words, when it is not the rule or one tool, like a site of the browser. */
   covering?: string | null
+  /** Where the command runs, see `placeIn`. */
+  folder?: string | null
   id?: string
 }
 

@@ -1,6 +1,6 @@
 import { type ChatEvent, PERMISSION, type TurnEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { botLooks, botWords, Transcript as Printer } from '../src/print.ts'
+import { botLooks, botWords, learnedWords, Transcript as Printer } from '../src/print.ts'
 import { Transcript as Screen } from '../src/ui/transcript.ts'
 
 // What Vecdo Bot does with the questions of its tasks, in the terminal: it is named, and never taken for the user.
@@ -33,4 +33,15 @@ test('an answer of Vecdo Bot is named as its own, on the screen and in what is p
   const printed = print.mock.calls.flat().join('\n')
   print.mockRestore()
   expect(printed).toContain('Vecdo Bot answered for you: Allow')
+})
+
+test('what Vecdo Bot learned stands in its chat, and a rule is handed over only in the app', () => {
+  const event = { type: 'learned' as const, did: 'widened' as const, text: 'It may now push by itself.', rules: [] }
+  expect(learnedWords(event)).toBe('It may now push by itself.')
+  expect(learnedWords({ ...event, did: 'offered', text: 'Let it deploy?' })).toBe(
+    'Let it deploy? Hand it over in the app, in Settings › Vecdo Bot.',
+  )
+  const screen = new Screen(() => 'Saya')
+  screen.show({ event, at: 0 })
+  expect(screen.render(80).join('\n')).toContain('It may now push by itself.')
 })

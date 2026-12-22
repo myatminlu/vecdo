@@ -1,6 +1,9 @@
 import type { Decision } from '@vecdo/protocol'
+import { useContext } from 'react'
 import styles from './BotAnswer.module.css'
 import { BotMark } from './BotMark.tsx'
+import { TakeBack } from './LearnedLine.tsx'
+import { LEARNED_FROM_YOU, LearnedRules } from './learned.ts'
 import { answeredWords, BY_THE_BOT, botSaid, checkWords } from './plan.ts'
 
 /**
@@ -43,13 +46,18 @@ export function BotAnswered({
   answer: string
   decision: Decision | null
 }) {
+  const here = useContext(LearnedRules)
   const check = checkWords(decision?.bot?.check ?? null)
+  const learned = decision?.bot?.learned ?? null
+  const rule = here?.rules?.find(({ id, status }) => id === learned && status === 'active')
   return (
     <section className={styles.answered} aria-label={`${BY_THE_BOT}: ${question}`}>
-      <p className={styles.by}>
+      <div className={styles.by}>
         <BotMark />
         {BY_THE_BOT}
-      </p>
+        {learned && ` · ${LEARNED_FROM_YOU}`}
+        {rule && <TakeBack rule={rule} />}
+      </div>
       {question && <p className={styles.question}>{question}</p>}
       <p className={styles.answer}>{answeredWords(answer)}</p>
       {decision?.bot?.why && <p className={styles.why}>{decision.bot.why}</p>}

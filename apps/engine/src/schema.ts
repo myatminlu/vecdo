@@ -2,6 +2,7 @@ import type {
   About,
   AccountInfo,
   Attachment,
+  AuthorityClass,
   AutomationTrigger,
   Check,
   CiCommand,
@@ -10,6 +11,7 @@ import type {
   DeciderMerge,
   DeciderTrace,
   Decision,
+  DecisionCategory,
   DecisionOption,
   FailureReason,
   FoundChat,
@@ -372,8 +374,48 @@ export const decisions = sqliteTable(
     byBot: integer('by_bot', { mode: 'boolean' }).notNull().default(false),
     /** What Vecdo Bot did with it. */
     bot: text({ mode: 'json' }).$type<Decision['bot']>(),
+    /** What an answer of the user to it teaches (learned.ts). Only the engine reads it. */
+    teaches: text({ mode: 'json' }).$type<Teaches>(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
+)
+
+/**
+ * What an answer of the user to a question teaches: a refusal ends what was learned of each of its `parts`, and a yes
+ * counts for `rule` and `class`, which a question has only when it is about one thing that Vecdo Bot may learn.
+ */
+export interface Teaches {
+  parts: { category: DecisionCategory; title: string; covers: string }[]
+  learns: { rule: string; class: AuthorityClass } | null
+}
+
+/**
+ * What the user allowed again and again themselves, in an app, as the engine counts it (learned.ts): the only place from
+ * which Vecdo Bot learns what it may do. `counting`: not enough yet, which no client sees. `allowed`: the answers that
+ * count, each of which a device of the user signed. `by`: whether it widened by itself, because it can be undone, or
+ * the user handed it over, which their app signed. `again`: it was taken back once, so it never widens by itself.
+ */
+export const learned = sqliteTable(
+  'learned',
+  {
+    id: text().primaryKey(),
+    /** Empty: in every project. Not `null`, of which each is another to a unique index. */
+    projectId: text('project_id').notNull(),
+    category: text({ enum: CATEGORIES }).notNull(),
+    title: text().notNull(),
+    rule: text().notNull(),
+    covers: text().notNull(),
+    class: text({ enum: ['A', 'B', 'C', 'N'] }).notNull(),
+    status: text({ enum: ['counting', 'offered', 'kept', 'active'] }).notNull(),
+    by: text({ enum: ['itself', 'user'] }),
+    again: integer({ mode: 'boolean' }).notNull().default(false),
+    allowed: text({ mode: 'json' }).$type<{ decisionId: string; answer: string; at: number }[]>().notNull(),
+    since: integer(),
+    used: integer().notNull().default(0),
+    lastUsedAt: integer('last_used_at'),
+    changedAt: integer('changed_at').notNull(),
+  },
+  (t) => [uniqueIndex('learned_rule').on(t.projectId, t.category, t.title, t.rule, t.covers, t.class)],
 )
 
 const TOPICS = [

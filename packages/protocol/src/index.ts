@@ -549,6 +549,19 @@ export const TurnEvent = z.discriminatedUnion('type', [
     expiresAt: z.int(),
     asked: z.boolean(),
   }),
+  /**
+   * In the chat of Vecdo Bot: what it learned from the user's own answers (`LearnedRule`), as the engine counted it.
+   * `widened`: it does this by itself from now on. `offered`: the user is asked once whether to hand it over. `handed`:
+   * they did. `used`: it did one that no backup undoes, told the first times. `ended`: it asks again. `week`: how often
+   * the user was asked in a week, and what waits for their word. `text` says all of it, and how a rule stands now is in
+   * `VecdoBot.learned`.
+   */
+  z.object({
+    type: z.literal('learned'),
+    did: z.enum(['widened', 'offered', 'handed', 'used', 'ended', 'week']),
+    text: z.string(),
+    rules: z.array(Id),
+  }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
   z.object({
@@ -769,9 +782,77 @@ export const BotAnswer = z.object({
   check: BotCheck.nullable(),
   /** The backup that the engine made and proved first, which Undo puts back. */
   backup: Id.nullable(),
+  /**
+   * The rule of the user's own answers by which the engine answered in its name (`LearnedRule`), without waking it.
+   * `why` then says how often and when the user allowed the same. Older engines do not say it.
+   */
+  learned: Id.nullable().optional(),
   at: z.int(),
 })
 export type BotAnswer = z.infer<typeof BotAnswer>
+
+/**
+ * What Vecdo Bot does by itself because the user allowed the same again and again, as the owner decided on 2026-12-19
+ * (R6): the engine counts it from the user's own answers in an app, and no model writes or judges it. `rule`: what can
+ * be undone is a kind of action or a tool, and what cannot is exactly one command line.
+ */
+export const LearnedRule = z.object({
+  id: Id,
+  /** `null`: in every project, which only the user says. */
+  projectId: Id.nullable(),
+  category: DecisionCategory,
+  /** The question that it answers, like `Deploy?`. */
+  title: z.string(),
+  /** Like `git push of its own branch`, or a whole command line. Empty for a tool, which its title names. */
+  rule: z.string(),
+  /** What Vecdo reads the command as, like the command that a script runs: another one is asked again. */
+  covers: z.string(),
+  class: AuthorityClass,
+  /** `offered`: the user is asked once whether to hand it over. `kept`: they want to be asked. `active`: the bot does it. */
+  status: z.enum(['offered', 'kept', 'active']),
+  /** `itself`: it widened by itself, because it can be undone. `user`: the user handed it over. */
+  by: z.enum(['itself', 'user']).nullable(),
+  /** When the user allowed the same, each time that counts. */
+  allowed: z.array(z.int()),
+  /** Since when the bot does it. */
+  since: z.int().nullable(),
+  used: z.int(),
+  lastUsedAt: z.int().nullable(),
+})
+export type LearnedRule = z.infer<typeof LearnedRule>
+
+/** What a rule lets Vecdo Bot do, in words that go on after "may" or "let it". */
+export function learnedAction({ category, title, rule }: Pick<LearnedRule, 'category' | 'title' | 'rule'>): string {
+  const line = rule.replace(/\s+/g, ' ').trim()
+  const words = title.replace(/\?$/, '').replace(/\s+/g, ' ').trim()
+  if (category === 'guard') return `run “${line}” outside the data guard, in the minimum guard`
+  if (title === 'Push its own branch?') return 'push a task’s own branch'
+  if (category === 'tool' || line.startsWith('gh pr ')) return `${words.charAt(0).toLowerCase()}${words.slice(1)}`
+  return `run “${line}”`
+}
+
+/** Days like "Dec 14, 16, Jan 2", each once, the oldest first. */
+export function daysOf(times: readonly number[]): string {
+  const days = [...new Set(times.map((time) => new Date(time).setHours(0, 0, 0, 0)))].toSorted((a, b) => a - b)
+  let month = ''
+  return days
+    .map((day) => {
+      const name = new Date(day).toLocaleDateString('en-US', { month: 'short' })
+      const date = new Date(day).getDate()
+      const same = name === month
+      month = name
+      return same ? String(date) : `${name} ${date}`
+    })
+    .join(', ')
+}
+
+/** What makes a rule the one that it is, which the user's app signs. */
+const RULE = { projectId: true, category: true, title: true, rule: true, covers: true } as const
+
+/** How often, and in how many days, the user allows the same before Vecdo Bot learns it, and within how many days. */
+export const LEARNS_AFTER = { times: 3, days: 2, withinDays: 30 }
+/** What Vecdo Bot learned ends after so many days in which nothing used it. */
+export const LEARNED_DAYS = 90
 
 export const Decision = z.object({
   id: Id,
@@ -3086,6 +3167,13 @@ export const VecdoBot = z.object({
   /** Why it cannot work now although it is on, like that no login is ticked. */
   problem: z.string().nullable(),
   board: BotBoard,
+  /**
+   * What it learned from the user's own answers, the newest first, and how often the user was asked in the last seven
+   * days and in the seven before. Older engines do not say it.
+   */
+  learned: z
+    .object({ rules: z.array(LearnedRule), asked: z.object({ week: z.int().min(0), before: z.int().min(0) }) })
+    .optional(),
 })
 export type VecdoBot = z.infer<typeof VecdoBot>
 
@@ -3094,7 +3182,8 @@ export const BotAction = z.object({
   id: Id,
   /**
    * `wake`, `start`, `tell`, `stop`, `suggest`, `stopped`, `resumed`, `on`, `off`, `handed`, `taken`, and of the questions
-   * of its tasks: `answer`, `allow`, `deny`, `prepared`, `left`, `refused`, `halted`, `answers`. Open, for more to come.
+   * of its tasks: `answer`, `allow`, `deny`, `prepared`, `left`, `refused`, `halted`, `answers`, and of what it learned:
+   * `learned`, `offered`, `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
    */
   kind: z.string(),
   text: z.string(),
@@ -3748,6 +3837,16 @@ export const methods = {
   },
   /** "Hand to Vecdo Bot": Vecdo Bot leads this task from now on. With `to: false` the user takes it back. */
   'bot.hand': { params: z.object({ workspaceId: Id, to: z.boolean() }), result: Workspace },
+  /**
+   * "Hand over": Vecdo Bot does this by itself from now on. The request says all of the rule, so that the signature of the
+   * user's app covers exactly that, and it is refused when the engine has it otherwise by now.
+   */
+  'bot.handOver': {
+    params: z.object({ id: Id, ...LearnedRule.pick(RULE).shape }),
+    result: VecdoBot,
+  },
+  /** "Take back" and "Keep asking me": the user is asked again. A rule that was only offered is not offered again. */
+  'bot.takeBack': { params: z.object({ id: Id }), result: VecdoBot },
   /** What Vecdo Bot did, the newest first. */
   'bot.log': { params: z.object({ limit: z.int().min(1).max(500).optional() }), result: z.array(BotAction) },
   /** The notes that Vecdo Bot wrote for itself, which the user can read, change and empty. */

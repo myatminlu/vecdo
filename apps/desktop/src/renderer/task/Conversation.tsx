@@ -37,6 +37,7 @@ import iconProblem from '../assets/icon-problem-12.svg'
 import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
 import { BotAnswered } from '../bot/BotSays.tsx'
+import { LearnedLine } from '../bot/LearnedLine.tsx'
 import { BY_THE_BOT } from '../bot/plan.ts'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { keptFile, shownOf } from '../composer/chips.ts'
@@ -232,6 +233,11 @@ export function Conversation({
     blocks.flatMap((block) => (block.type === 'artifact' ? [[block.name, block.key] as const] : [])),
   )
 
+  // A rule that the bot offers again, like in its week, is asked only where it stands last.
+  const lastOfRule = new Map(
+    blocks.flatMap((block) => (block.type === 'learned' ? block.rules.map((id) => [id, block.key] as const) : [])),
+  )
+
   // What opens a page keeps its identity, whatever the chat was given this time.
   const artifactNow = useRef(onArtifact)
   artifactNow.current = onArtifact
@@ -396,6 +402,16 @@ export function Conversation({
               const { key, type: _, ...kept } = block
               return <BackupLine key={key} {...kept} />
             }
+            case 'learned':
+              return (
+                <LearnedLine
+                  key={block.key}
+                  did={block.did}
+                  text={block.text}
+                  rules={block.rules}
+                  last={block.rules.filter((id) => lastOfRule.get(id) === block.key)}
+                />
+              )
             case 'followup':
               return <FollowUpCard key={block.key} block={block} />
             case 'artifact':

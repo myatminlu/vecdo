@@ -1,5 +1,5 @@
 import { createTask, type EngineClient } from '@vecdo/client'
-import type { Chat, Params } from '@vecdo/protocol'
+import type { Chat, LearnedRule, Params } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import iconBranch from '../assets/icon-branch-14.svg'
@@ -20,6 +20,7 @@ import { AutomationsPage } from '../automations/AutomationsPage.tsx'
 import { useBotActions } from '../bot/actions.tsx'
 import { BotIcon } from '../bot/BotMark.tsx'
 import { BotPage } from '../bot/BotPage.tsx'
+import { LearnedRules } from '../bot/learned.ts'
 import { BOT_NAME, botRoute, headWords, ledByBot, sideOf, whileBotLooks, withoutBot } from '../bot/plan.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { withoutSigns } from '../composer/chips.ts'
@@ -1043,6 +1044,14 @@ export function Shell({ client }: { client: EngineClient }) {
     undo: (id: string) => client.request('backup.undo', { id }),
     open: () => go({ kind: 'settings', page: 'storage' }),
   }
+  // What Vecdo Bot learned from the user's own answers, for its chat, the log and its settings.
+  const learned = {
+    rules: data.bot?.learned?.rules ?? null,
+    projectName: (id: string) => data.projects.find((project) => project.id === id)?.name ?? null,
+    handOver: ({ id, projectId, category, title, rule, covers }: LearnedRule) =>
+      client.request('bot.handOver', { id, projectId, category, title, rule, covers }),
+    takeBack: (id: string) => client.request('bot.takeBack', { id }),
+  }
   const editModels = () => go({ kind: 'settings', page: 'models' })
 
   // The sidebar and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay the
@@ -1449,7 +1458,11 @@ export function Shell({ client }: { client: EngineClient }) {
     </EditModels>
   )
   // What Vecdo kept before commands took it away, for the lines of the chats and for Storage.
-  return <KeptBackups value={kept}>{screen}</KeptBackups>
+  return (
+    <KeptBackups value={kept}>
+      <LearnedRules value={learned}>{screen}</LearnedRules>
+    </KeptBackups>
+  )
 }
 
 /** The data without the chat of Vecdo Bot, with lists that stay the same objects while nothing in them changes. */

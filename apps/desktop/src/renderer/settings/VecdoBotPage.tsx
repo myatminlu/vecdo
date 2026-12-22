@@ -13,6 +13,7 @@ import {
 } from '../bot/plan.ts'
 import { Button, CheckBox, Segmented, Tile, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { BotLearned } from './BotLearned.tsx'
 import { BotNotes } from './BotNotes.tsx'
 import page from './page.module.css'
 import { FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -128,7 +129,7 @@ export function VecdoBotPage({
             wrap
             detail={
               answers
-                ? 'What can be undone, in the tasks that it leads. Each answer is marked “by the bot” and counts for nothing else. The rest comes to you, prepared. Turned off, it answers nothing any more, at once.'
+                ? 'What can be undone, and what you handed over, in the tasks that it leads. Each answer is marked “by the bot” and counts for nothing else. The rest comes to you, prepared. Turned off, it answers nothing any more, at once.'
                 : 'Off: every question of its tasks comes to you, and it may only suggest an answer.'
             }
             control={
@@ -165,6 +166,8 @@ export function VecdoBotPage({
           Vecdo tells from the command itself what it is, never from what an agent says of it. What it cannot tell is
           yours.
         </p>
+
+        {bot.learned && <BotLearned learned={bot.learned} />}
 
         <SettingsHeading title="Logins it and its tasks may use" note={`${ticked} of ${logins.length} ticked`} />
         <SettingsList label="Logins it may use">

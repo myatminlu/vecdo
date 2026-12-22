@@ -41,6 +41,11 @@ export interface Concern {
   /** The task's own branch or its pull request, which can be undone: asked only when the user wants that. */
   own?: true
   /**
+   * A push that Vecdo can tell reaches neither the main branch of its server, nor a branch that releases or goes live,
+   * nor a tag. What the user allows again and again is learned of these alone (`learned.ts`).
+   */
+  apart?: true
+  /**
    * Data on this computer that the project can make again, like a database on localhost or in a container of Docker: not
    * asked, as the owner decided on 2026-12-10, but told in the chat with this text, what goes and how to make it again.
    */
@@ -8259,7 +8264,11 @@ const git: Rule = (all, start) => {
       const targets = pushTargets(rest, current)
       if (current && targets?.every((target) => target === current))
         return { ...push('Push its own branch?'), own: true, rule: 'git push of its own branch' }
-      return { ...push('Push to the server?'), ...(targets ? { rule: `git push to ${targets.join(' ')}` } : {}) }
+      return {
+        ...push('Push to the server?'),
+        ...(targets ? { rule: `git push to ${targets.join(' ')}` } : {}),
+        ...(targets && reachesNoMain(rest, targets, at.folder) ? { apart: true as const } : {}),
+      }
     }
     case 'switch':
     case 'checkout': {
@@ -8578,6 +8587,35 @@ export const sharedWhy = (name: string) =>
 /** Branches that others work on too. A push to them is never only the task's own business. */
 export const SHARED =
   /^(main|master|trunk|develop|development|dev|staging|stage|production|prod|release|gh-pages)$|^(release|hotfix)\//
+
+/** Branches from which something may be released or go live by a word of their name, beside the main one of a server. */
+const LIVE = /(^|[^a-z0-9])(main|master|trunk|production|prod|prd|live|stable|releases?|hotfix|gh-pages)([^a-z0-9]|$)/i
+
+/** The branch that a server takes for its main one, as the repository knows it. `null` when it does not say. */
+function mainOf(folder: string, remote: string): string | null {
+  const found = gitFolders(folder)
+  if (!found || !remotesOf(folder).includes(remote)) return null
+  const head = read(`refs/remotes/${remote}/HEAD`, found.common) ?? ''
+  const [, of, name] = /^ref: refs\/remotes\/([^/]+)\/(.+)$/m.exec(head) ?? []
+  return of === remote && name ? name.trim() : null
+}
+
+/**
+ * Whether a push reaches neither the main branch of its server, nor a branch that releases or goes live, nor a tag.
+ * What Vecdo cannot tell, like without a remote that it knows, may be any of them.
+ */
+function reachesNoMain(args: string[], targets: readonly string[], folder: string): boolean {
+  const [remote, ...refspecs] = args.filter((arg) => !arg.startsWith('-'))
+  const main = remote === undefined ? null : mainOf(folder, remote)
+  const common = gitFolders(folder)?.common
+  if (main === null || !common || refspecs.length !== targets.length || refspecs.includes('tag')) return false
+  const packed = read('packed-refs', common) ?? ''
+  const isTag = (name: string) =>
+    /^v?\d+(\.\d+)+/.test(name) ||
+    read(`refs/tags/${name}`, common) !== null ||
+    packed.split('\n').some((line) => line.endsWith(` refs/tags/${name}`))
+  return targets.every((name) => name !== main && !LIVE.test(name) && !isTag(name))
+}
 
 /**
  * The branch that a worktree of the task is on, when the command runs in it and the branch is not one that others work

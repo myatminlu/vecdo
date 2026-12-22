@@ -15,9 +15,11 @@ import type { Checker } from './checker.ts'
 import type { Decisions } from './decisions.ts'
 import { hasMinimumGuard } from './guard.ts'
 import { HUB } from './instructions.ts'
+import { Learned, type Lesson, teachesOf } from './learned.ts'
 import { withoutSecrets } from './masking.ts'
 import { readsOutside } from './outside-text.ts'
-import type { Store } from './store.ts'
+import type { Teaches } from './schema.ts'
+import type { LearnedRow, Store } from './store.ts'
 import { BotRefused } from './vecdo-bot.ts'
 import { inLine, shortId } from './vecdo-bot-board.ts'
 import { botWorker } from './vecdo-bot-rules.ts'
@@ -28,6 +30,9 @@ import { botHalted } from './vecdo-bot-words.ts'
 // itself and everything else that its line does (`judge`), and kept with it: nothing that an agent, a page or the bot
 // writes changes it. Whatever is not sure is the user's. The bot says once or no, never what lasts longer, and what it
 // said never counts as an answer of the user.
+//
+// What the user allowed again and again themselves (R6, learned.ts) goes through the same gate, by the engine at once in
+// the name of the bot, so that nobody has to be woken for it.
 
 /** What Vecdo Bot may do about something, and why, in words for the user. */
 export interface Judged {
@@ -54,6 +59,8 @@ export interface Part {
   tool?: Judged | undefined
   /** The agent works in the minimum guard already, as in a project with Full access, so what it asks for has none. */
   unguarded?: boolean | undefined
+  /** A push that reaches neither the main branch nor what releases or goes live, as the policy could tell. */
+  apart?: boolean | undefined
 }
 
 /**
@@ -182,7 +189,11 @@ export interface Asked {
 /** What it gives to a question that it is asked first about, see `BotAnswer`. */
 const blank = (did: BotAnswer['did'], at: number): BotAnswer => ({
   ...{ did, answer: null, why: null, left: null, changes: null, back: null, check: null, backup: null, at },
+  learned: null,
 })
+
+/** Who allows something in the name of the bot: the bot in a turn of its own, or the engine by a rule of the user. */
+type By = Turn | LearnedRow
 
 /** What the gate needs of Vecdo Bot (vecdo-bot.ts). */
 export interface GateOfBot {
@@ -197,6 +208,8 @@ export class Authority {
   readonly #decisions: Pick<Decisions, 'answer' | 'keepFor' | 'withoutBot'>
   readonly #bot: GateOfBot
   readonly #checker: Pick<Checker, 'check'>
+  /** What the user allowed again and again, by which the engine answers at once. */
+  readonly learned: Learned
   readonly #now: () => number
   readonly #sampled: () => boolean
   readonly #minimum: () => boolean
@@ -220,6 +233,7 @@ export class Authority {
     this.#bot = parts.bot
     this.#checker = parts.checker
     this.#now = parts.now ?? Date.now
+    this.learned = new Learned({ store: parts.store, bot: parts.bot, now: parts.now })
     this.#sampled = parts.sampled ?? (() => Math.random() < 1 / SAMPLE)
     this.#minimum = parts.minimum ?? hasMinimumGuard
   }
@@ -247,6 +261,22 @@ export class Authority {
     return blank('looks', at)
   }
 
+  /** What an answer of the user to a question teaches, which is kept with it (learned.ts). */
+  teaches(chatId: string, lesson: Lesson, judged: Judged | null): Teaches {
+    const { projectId, branch } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    return teachesOf(lesson, judged, { branch, computer: this.#store.getProject(projectId).computer === true })
+  }
+
+  /** A question was answered: by the user, whose word is counted, or in their place, which counts for nothing. */
+  answered(decision: Decision): void {
+    this.learned.answered(decision, this.isAnswering())
+  }
+
+  /** Whether an answer to a question is being checked now, so that the bot need not be told of it. */
+  isBusy(decisionId: string): boolean {
+    return this.#busy.has(decisionId)
+  }
+
   /** Whether it answers questions of its tasks now. */
   isAnswering(): boolean {
     return this.#whyNot() === null
@@ -270,7 +300,7 @@ export class Authority {
   async answer(turn: Turn, asked: Asked): Promise<string> {
     this.#mayAnswer()
     const decision = this.#find(asked.decision)
-    const { id, chatId } = decision
+    const { chatId } = decision
     if (this.#bot.is(chatId) || !this.#store.ledByBot(chatId))
       this.#refuse(decision, 'You do not lead the task that asks this, so only the owner answers it.')
     if (decision.status !== 'waiting') throw new BotRefused(GONE)
@@ -286,6 +316,48 @@ export class Authority {
     if (judged.class === 'C') return this.#prepare(decision, bot, judged, asked)
     // Saying no takes nothing away: the task goes on without it, and the user sees it.
     if (!permission || said === PERMISSION.no) return this.#give(turn, decision, bot, judged)
+    return this.#allow(turn, decision, bot, judged)
+  }
+
+  /**
+   * What the user allowed again and again, so that it is Vecdo Bot's now (learned.ts): the engine answers it at once in
+   * its name, through the same gate, without waking it. Not in a task that read text from outside, which may be what
+   * wants it. Whatever does not fit exactly waits for the bot as always.
+   */
+  async byRule(decisionId: string): Promise<void> {
+    try {
+      const decision = this.#store.findDecision(decisionId)
+      if (decision?.status !== 'waiting' || decision.bot?.did !== 'looks' || !this.isAnswering()) return
+      const rule = this.#ruleFor(decision)
+      if (!rule) return
+      const why = this.learned.whyOf(rule)
+      const bot = { ...blank('answered', this.#now()), answer: PERMISSION.once, why, learned: rule.id }
+      await this.#allow(rule, decision, bot, this.#judgedNow(decision))
+      // A check or a backup may have left it to the user.
+      const { byBot } = this.#store.getDecision(decisionId)
+      if (byBot) this.learned.used(rule.id, decision, bot.check !== null)
+      this.#bot.changed()
+    } catch (error) {
+      // The user or the time was faster, or a trip wire was touched, which says so itself.
+      if (!(error instanceof BotRefused)) console.error('What the user handed over could not be answered', error)
+    }
+  }
+
+  /** The rule by which the engine may answer a question now. */
+  #ruleFor(decision: Decision): LearnedRow | null {
+    if (this.#store.outsideOf(decision.chatId) !== null || !this.#store.ledByBot(decision.chatId)) return null
+    // Without a turn of the bot there are no words of the user to check it with, and nowhere to say it.
+    return this.#lastOfBot() && this.learned.fits(decision)
+  }
+
+  #lastOfBot(): Turn | null {
+    const { chatId } = this.#store.getBot()
+    return chatId ? (this.#store.findChat(chatId)?.lastTurn ?? null) : null
+  }
+
+  /** Allows it once, after what its class asks for: the independent check, and a backup that the engine proved. */
+  async #allow(by: By, decision: Decision, bot: BotAnswer, judged: Judged): Promise<string> {
+    const { id, chatId } = decision
     if (this.#busy.has(id)) throw new BotRefused('This is being checked already. Wait for that.')
     const stop = new AbortController()
     this.#busy.set(id, stop)
@@ -293,24 +365,29 @@ export class Authority {
       const guard = [decision, ...decision.also].some(({ category }) => category === 'guard')
       // Whatever a task wants after it read text from outside is checked, because that text may be what wants it.
       const outside = this.#store.outsideOf(chatId) !== null
-      if (judged.class === 'B' || guard || outside || this.#sampled()) {
-        const check = await this.#checker
-          .check(turn, decision, stop.signal)
-          .catch((): BotCheck => ({ says: 'unsure', why: 'The check failed.' }))
+      // What no backup undoes gets this far only by a rule that the user handed over: checked every time.
+      if (judged.class !== 'A' || guard || outside || this.#sampled()) {
+        const turn = 'chatId' in by ? by : this.#lastOfBot()
+        const handed = 'chatId' in by ? null : this.learned.whyOf(by)
+        const check: BotCheck = turn
+          ? await this.#checker
+              .check(turn, decision, stop.signal, handed)
+              .catch((): BotCheck => ({ says: 'unsure', why: 'The check failed.' }))
+          : { says: 'unsure', why: 'Vecdo Bot has no chat to check it with.' }
         bot.check = check
-        const changed = this.#changed(turn, id, judged, stop.signal)
+        const changed = this.#changed(by, id, judged, stop.signal)
         if (changed) return this.#gone(decision, bot, changed)
         if (check.says !== 'yes') return this.#leave(decision, bot, saidOf(check))
       }
       if (judged.class === 'B') {
         // Made and proven by the engine itself, right before the command goes on.
         const backup = await this.#decisions.keepFor(id).catch(() => null)
-        const changed = this.#changed(turn, id, judged, stop.signal)
+        const changed = this.#changed(by, id, judged, stop.signal)
         if (changed) return this.#gone(decision, bot, changed)
         if (!backup) return this.#leave(decision, bot, 'Vecdo could not keep what goes first, or not prove it.')
         bot.backup = backup.id
       }
-      return this.#give(turn, decision, bot, judged)
+      return this.#give(by, decision, bot, judged)
     } finally {
       this.#busy.delete(id)
     }
@@ -355,15 +432,17 @@ export class Authority {
   }
 
   /** What is no longer so since it began to look, `null` when the answer may be given. */
-  #changed(turn: Turn, decisionId: string, judged: Judged, stop: AbortSignal): string | null {
+  #changed(by: By, decisionId: string, judged: Judged, stop: AbortSignal): string | null {
     const why = this.#whyNot()
     if (why) return why
     if (stop.aborted) return 'It was stopped while this was checked.'
-    if (this.#store.findTurn(turn.id)?.status !== 'running')
+    if ('chatId' in by && this.#store.findTurn(by.id)?.status !== 'running')
       return 'The turn of Vecdo Bot ended while this was checked.'
     const decision = this.#store.getDecision(decisionId)
     if (decision.status !== 'waiting') return GONE
     if (!this.#store.ledByBot(decision.chatId)) return 'Vecdo Bot does not lead the task any more.'
+    if (!('chatId' in by) && this.#ruleFor(decision)?.id !== by.id)
+      return 'You took back that Vecdo Bot may do this, or the task read text from outside meanwhile.'
     const now = this.#judgedNow(decision)
     return SEVERITY[now.class] > SEVERITY[judged.class] ? now.why : null
   }
@@ -374,9 +453,9 @@ export class Authority {
   }
 
   /** The answer itself, with its trip wires counted right before it. */
-  #give(turn: Turn, decision: Decision, bot: BotAnswer, judged: Judged): string {
+  #give(by: By, decision: Decision, bot: BotAnswer, judged: Judged): string {
     const { id, chatId } = decision
-    const changed = this.#changed(turn, id, judged, new AbortController().signal)
+    const changed = this.#changed(by, id, judged, new AbortController().signal)
     if (changed) return this.#gone(decision, bot, changed)
     const allows = decision.category !== 'question' && bot.answer === PERMISSION.once
     const now = this.#now()
@@ -511,6 +590,7 @@ export class Authority {
   /** What waited too long for the bot is the user's, and so is all of it while the bot has no login to work on. */
   tick(): void {
     this.release()
+    this.learned.tick(this.isAnswering())
     if (!this.isAnswering()) return
     const now = this.#now()
     const led = this.#store.ledChats()

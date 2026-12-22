@@ -66,6 +66,10 @@
   gap: 6px;
 }
 
+.by > :last-child:not(:first-child) {
+  margin-left: auto;
+}
+
 .question {
   composes: meta quiet from "../type.module.css";
   overflow-wrap: anywhere;

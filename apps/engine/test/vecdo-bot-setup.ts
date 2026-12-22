@@ -336,8 +336,10 @@ export async function setup({
     const [first] = await asked()
     if (first) await client.request('decision.answer', { id: first.id, answer: said })
   }
-  const restart = async () => {
+  /** `between`: what happens while no engine runs. */
+  const restart = async (between = () => {}) => {
     await engine.close()
+    between()
     engine = await open()
     client = await connect(engine)
     await follow()

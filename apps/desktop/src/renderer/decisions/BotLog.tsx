@@ -1,5 +1,7 @@
 import type { Backup, BotAction, Decision } from '@vecdo/protocol'
 import { useContext, useEffect, useState } from 'react'
+import { TakeBack } from '../bot/LearnedLine.tsx'
+import { LearnedRules } from '../bot/learned.ts'
 import { actionName, daySummary, logDetail } from '../bot/plan.ts'
 import { Button } from '../parts/parts.tsx'
 import { canUndo, KeptBackups } from '../settings/kept.ts'
@@ -32,6 +34,7 @@ export function BotLog({
 }) {
   const { client } = state
   const here = useContext(KeptBackups)
+  const rules = useContext(LearnedRules)?.rules
   const [undoing, setUndoing] = useState<Backup | null>(null)
   const [actions, setActions] = useState<BotAction[] | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -74,6 +77,7 @@ export function BotLog({
             const decision = decisions.find(({ id }) => id === action.decisionId) ?? null
             const backup = data.backups?.find(({ id }) => id === decision?.bot?.backup) ?? null
             const detail = logDetail(decision, backup)
+            const rule = rules?.find(({ id, status }) => id === decision?.bot?.learned && status === 'active')
             return (
               <div key={action.id} className={styles.botRow}>
                 <button
@@ -95,6 +99,7 @@ export function BotLog({
                     Undo
                   </Button>
                 )}
+                {rule && <TakeBack rule={rule} />}
               </div>
             )
           })}

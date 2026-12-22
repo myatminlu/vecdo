@@ -402,6 +402,10 @@ export function keptWords(event: { what: string; detail: string; asked: boolean;
   return `${before}: ${event.what}${event.detail ? ` · ${event.detail}` : ''} · until ${until}. Undo is in the app, in Settings › Storage.`
 }
 
+/** What Vecdo Bot learned from the user's own answers. A rule is handed over only in an app, whose key signs it. */
+export const learnedWords = ({ did, text }: { did: string; text: string }): string =>
+  did === 'offered' || did === 'week' ? `${text} Hand it over in the app, in Settings › Vecdo Bot.` : text
+
 /** Whether Vecdo Bot looks at a question first: the user may answer it too, but it does not wait for them yet. */
 export const botLooks = ({ bot }: Pick<Decision, 'bot'>): boolean => bot?.did === 'looks'
 
@@ -709,6 +713,9 @@ export class Transcript {
         break
       case 'backup':
         this.#line(dim(`${keptWords(event)}\n`))
+        break
+      case 'learned':
+        this.#line(dim(`${learnedWords(event)}\n`))
         break
       case 'followup':
         this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))
