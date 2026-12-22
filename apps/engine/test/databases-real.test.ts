@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from 'node:child_process'
+import { type ChildProcess, execFile, execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -63,7 +63,7 @@ const quoted = (text: string) => `"${text.replaceAll('"', '\\"')}"`
 const plain = (text: string) =>
   text.replace(/^\\(un)?restrict .*$/gm, '').replace(/^SELECT pg_catalog\.setval.*$/gm, (line) => line)
 
-async function native(bin: string): Promise<Real & { stop: () => void }> {
+async function native(bin: string): Promise<Postgres> {
   const folder = mkdtempSync('/tmp/vecdo-pg-')
   const port = await freePort()
   const tool = (name: string) => join(bin, name)
@@ -75,6 +75,7 @@ async function native(bin: string): Promise<Real & { stop: () => void }> {
   return {
     sql: (text, database = 'shop', user = 'app') =>
       run(tool('psql'), [...at, '-U', user, '-d', database, '-XAtq', '-v', 'ON_ERROR_STOP=1'], text).trim(),
+    open: () => execFile(tool('psql'), [...at, '-U', 'app', '-d', 'shop', '-Xq']),
     says: (text, user = 'app') => `psql -h localhost -p ${port} -U ${user} -d shop -c ${quoted(text)}`,
     at: { engine: 'postgres', server: { kind: 'port', port }, name: 'shop', user: 'app' },
     all: (database = 'shop') => plain(run(tool('pg_dump'), [...at, '-U', 'app', '-d', database])),
@@ -103,7 +104,7 @@ async function container(image: string, env: string[], data: string, inside: num
 
 const ready = (check: () => string) => vi.waitFor(() => void check(), { timeout: 90_000, interval: 500 })
 
-async function postgresIn(image: string): Promise<Real & { stop: () => void }> {
+async function postgresIn(image: string): Promise<Postgres> {
   const { name, port, stop } = await container(
     image,
     ['POSTGRES_USER=app', 'POSTGRES_PASSWORD=made-up', 'POSTGRES_DB=postgres'],
@@ -117,6 +118,7 @@ async function postgresIn(image: string): Promise<Real & { stop: () => void }> {
     ...{ stop, port, vector: true },
     sql: (text, database = 'shop', user = 'app') =>
       inside('psql', ['-U', user, '-d', database, '-XAtq', '-v', 'ON_ERROR_STOP=1'], text).trim(),
+    open: () => execFile('docker', ['exec', '-i', name, 'psql', '-U', 'app', '-d', 'shop', '-Xq']),
     says: (text, user = 'app') => `docker exec ${name} psql -U ${user} -d shop -c ${quoted(text)}`,
     at: { engine: 'postgres', server: { kind: 'container', name, port: null }, name: 'shop', user: 'app' },
     all: (database = 'shop') => plain(inside('pg_dump', ['-U', 'app', '-d', database])),
@@ -158,8 +160,11 @@ CREATE TABLE meaning (id int PRIMARY KEY, words vector(3));
 INSERT INTO meaning SELECT n, ARRAY[n, n / 7.0, 0.1]::real[]::vector FROM generate_series(1, 500) n;
 CREATE INDEX near ON meaning USING hnsw (words vector_cosine_ops);`
 
-function postgres(make: () => Promise<Real & { stop: () => void }>) {
-  let server: Real & { stop: () => void }
+/** `open`: a client that stays in the database shop and runs what it is given. */
+type Postgres = Real & { open: () => ChildProcess; stop: () => void }
+
+function postgres(make: () => Promise<Postgres>) {
+  let server: Postgres
   beforeAll(async () => {
     server = await make()
     server.sql(
@@ -217,12 +222,7 @@ function postgres(make: () => Promise<Real & { stop: () => void }>) {
     server.sql('CREATE TABLE debit (n serial, at int); CREATE TABLE credit (n serial, at int)')
     // Two rows that belong together, again and again, from a client of its own.
     const each = 'BEGIN; INSERT INTO debit (at) VALUES (1); INSERT INTO credit (at) VALUES (1); COMMIT;\n'
-    const says = server.says('').split(' ')
-    const [file, args] =
-      says[0] === 'docker'
-        ? ['docker', ['exec', '-i', says[2] as string, 'psql', '-U', 'app', '-d', 'shop', '-Xq']]
-        : [join(BIN as string, 'psql'), [...says.slice(1, -1), '-Xq']]
-    const writer = execFile(file, args)
+    const writer = server.open()
     writer.stdin?.on('error', () => {})
     let writing = true
     const write = () => {
@@ -253,12 +253,11 @@ function postgres(make: () => Promise<Real & { stop: () => void }>) {
     expect(said.kept).toMatchObject([{ what: 'Database shop' }])
     expect(databases()).toBe('postgres')
     server.sql('CREATE DATABASE shop', 'postgres')
-    const says = server.says('').split(' ')
-    const open =
-      says[0] === 'docker'
-        ? execFile('docker', ['exec', '-i', says[2] as string, 'psql', '-U', 'app', '-d', 'shop'])
-        : execFile(join(BIN as string, 'psql'), says.slice(1, -1))
-    onTestFinished(() => void open.kill())
+    const client = server.open()
+    onTestFinished(() => void client.kill())
+    // Its session is open once it has answered, and stays so.
+    client.stdin?.write('SELECT 1;\n')
+    await new Promise((answered) => client.stdout?.once('data', answered))
     await undo(said.kept[0]?.id as string)
     expect(server.all()).toBe(before)
     expect(about()).toBe(belongs)
