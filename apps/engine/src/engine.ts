@@ -14,9 +14,11 @@ import {
 } from '@vecdo/protocol'
 import { AccountPauses } from './account-pauses.ts'
 import { Attachments } from './attachments.ts'
+import { Authority } from './authority.ts'
 import { Automations } from './automations.ts'
 import { Backups, type Keeping } from './backups.ts'
 import { Browser, BrowserTools } from './browser.ts'
+import { Checker } from './checker.ts'
 import { codeOf } from './code.ts'
 import { Confirmations } from './confirmations.ts'
 import { Context } from './context.ts'
@@ -185,7 +187,13 @@ interface Options {
    */
   wakes?: Partial<WakeDelays> & { now?: () => number; held?: (chatId: string) => boolean }
   /** How long Vecdo Bot waits for what, and its clock, which are others in tests. */
-  vecdoBot?: Partial<BotDelays> & { now?: () => number }
+  vecdoBot?: Partial<BotDelays> & {
+    now?: () => number
+    /** How long the independent check may take, whether one permission is taken as a sample, and the minimum guard. */
+    checkMs?: number
+    sampled?: () => boolean
+    minimum?: () => boolean
+  }
 }
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
@@ -477,16 +485,28 @@ export async function startEngine(
     ...{ delays: options.wakes, now: options.wakes?.now, bot: vecdoBot },
   })
   vecdoBot.useWakes(wakes)
+  // What Vecdo Bot may answer for the user, and the independent check before what it lets go on in some cases.
+  const checker = new Checker({
+    ...{ store, adapters, dataDir, folder: join(dataDir, 'check') },
+    ...{ checkMs: options.vecdoBot?.checkMs, now: options.vecdoBot?.now },
+  })
+  const authority = new Authority({
+    ...{ store, decisions, checker, bot: vecdoBot },
+    ...{ now: options.vecdoBot?.now, sampled: options.vecdoBot?.sampled, minimum: options.vecdoBot?.minimum },
+  })
+  decisions.useGate(authority)
+  vecdoBot.useGate(authority)
   const taskTools = new TaskTools({
     ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
     ...{ followUps, preferences, wakes },
     ...{ trash: options.trash, network: options.network, bot: vecdoBot },
   })
   hub.useTasks(taskTools)
+  taskTools.useGate(authority)
   hub.useBot({
     is: (chatId) => vecdoBot.is(chatId),
     tools: new BotTools({
-      ...{ bot: vecdoBot, store, workspaces, runner, tasks: taskTools },
+      ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools },
       now: options.vecdoBot?.now,
     }),
   })
@@ -521,6 +541,7 @@ export async function startEngine(
   const browser = new Browser()
   const browserTools = new BrowserTools({ store, decisions, attachments, browser })
   hub.useBrowser(browserTools)
+  browserTools.useGate(authority)
   // What a command of an agent would open in another app, like `open report.pdf`, is shown in Vecdo instead.
   const openHere = new OpenHere({ store, attachments, browser: browserTools })
   runner.useOpenHere(openHere)
@@ -658,7 +679,12 @@ export async function startEngine(
     const { turns, other } = runner.cliWork(family)
     return {
       turns: counted ? turns.filter((id) => counted.has(id)).length : turns.length,
-      other: other || separating.includes(family) || mcp.busyWith(family) || importer.busyWith(family),
+      other:
+        other ||
+        checker.runs(family) ||
+        separating.includes(family) ||
+        mcp.busyWith(family) ||
+        importer.busyWith(family),
     }
   }
   const cliBusy = (family: CliFamily, counted: Counted) => {
@@ -905,6 +931,7 @@ export async function startEngine(
   store.onEvent((event) => goingOn.heard(event))
   // The bot before the queue, which may wake it again at once when its turn ends.
   store.onEvent((event) => vecdoBot.heard(event))
+  store.onEvent((event) => authority.heard(event))
   store.onEvent((event) => wakes.heard(event))
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
@@ -1018,6 +1045,8 @@ export async function startEngine(
       followUps.close()
       vecdoBot.close()
       wakes.close()
+      authority.close()
+      await checker.close()
       await decider.close()
       await runner.close()
       await Promise.allSettled(installing.values())

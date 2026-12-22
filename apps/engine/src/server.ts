@@ -294,7 +294,13 @@ class Connection implements Viewer {
       'diagnostics.task': () => engine.diagnosticsTask(),
       'diagnostics.collect': (ask) => engine.diagnostics(ask),
       'settings.get': () => store.getSettings(),
-      'settings.set': (params) => store.changeSettings(params),
+      'settings.set': (params) => {
+        const settings = store.changeSettings(params)
+        const answers = params.vecdoBot?.answers
+        // At once, also what it looks at or checks now.
+        if (answers !== undefined) vecdoBot.answersSwitched(answers)
+        return settings
+      },
       'account.add': async (params) => {
         const added = await addAccount(params)
         mcp.accountsChanged()
