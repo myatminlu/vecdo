@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { DecisionCategory, daysOf } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { judge, type Part, SITE_ACTS, toolOf, WITHIN } from '../src/authority.ts'
-import { teachesOf } from '../src/learned.ts'
+import { type Asked, teachesOf } from '../src/learned.ts'
 import { concernsOf } from '../src/policy.ts'
 import { temporaryRepository } from './helpers.ts'
 
@@ -157,6 +157,33 @@ test('a tool is learned by its name only when it can be undone, and a command ou
   expect(teach({ ...guard, unguarded: true }, outside, 'pnpm check', 'pnpm check')).toBeNull()
   // A value that Vecdo hides would be the same words for another value.
   expect(teach(guard, outside, 'login 🔑 token (hidden)', 'login 🔑 token (hidden)')).toBeNull()
+})
+
+test('a database that a line takes besides is never learned with it, and one alone as exactly its line', () => {
+  const learns = (asked: Asked[], parts: Part[], line: string) => {
+    const judged = judge(parts, { computer: false, minimum: true, outside: null })
+    return [
+      judged.class,
+      teachesOf({ asked, parts, line, folder: null }, judged, { branch: BRANCH, computer: false }).learns,
+    ]
+  }
+  const drop = 'psql -h localhost -d shop -c "drop table customer"'
+  const guard = { category: 'guard' as const, title: 'Run outside the data guard', rule: drop }
+  // The question names only the guard. That the line empties a database the engine knows, and says in the parts.
+  expect(learns([guard], [{ category: 'guard' }, { category: 'data', kept: true }], drop)).toEqual(['B', null])
+  expect(learns([guard], [{ category: 'guard' }, { category: 'data', kept: false }], drop)).toEqual(['C', null])
+  const push = { category: 'push' as const, title: 'Push its own branch?', rule: 'git push of its own branch' }
+  const both = `${drop} && git push`
+  const pushed: Part[] = [
+    { category: 'push', own: true },
+    { category: 'data', kept: true },
+  ]
+  expect(learns([push], pushed, both)).toEqual(['C', null])
+  // A file of SQLite in the project, which the engine keeps and proves each time.
+  const file = 'sqlite3 dev.db "DROP TABLE customer"'
+  const data = { category: 'data' as const, title: 'Change or delete data?', rule: file }
+  expect(learns([data], [{ category: 'data', kept: true }], file)).toEqual(['B', { rule: file, class: 'B' }])
+  expect(learns([data], [{ category: 'data', kept: false }], file)).toEqual(['C', null])
 })
 
 test('a refusal of a line ends all that it is about', () => {

@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import type { EngineClient } from '@vecdo/client'
 import { type ChatEvent, type Decision, type LearnedRule, type Params, PERMISSION } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { terminalSigner } from '../src/device-key.ts'
-import { connect, withServer } from './helpers.ts'
-import { DAY, PATIENTLY, type Script, says, settled, setup } from './vecdo-bot-setup.ts'
+import { connect, notOnWindowsYet, withServer } from './helpers.ts'
+import { everyPortIsPostgres, Pretend } from './pretend-databases.ts'
+import { DAY, does, PATIENTLY, type Script, says, settled, setup, tool } from './vecdo-bot-setup.ts'
 
 // What Vecdo Bot learns from the user's own answers (R6), with an engine and a clock that the test moves: never by
 // waiting for two real days.
@@ -211,6 +213,103 @@ test.skipIf(process.platform === 'win32')(
     expect(checks()[0]?.text).not.toMatch(/handed (this|it)/)
   },
 )
+
+notOnWindowsYet('a rule for a command outside the guard ends where its script begins to take a database', async () => {
+  everyPortIsPostgres()
+  const server = new Pretend()
+  server.databases.set('shop', { customer: ['Aye', 'Mya'] })
+  const made = await world({ servers: server.find })
+  const { client, start, has, clock, plan, mine, its, rule, rules, decided, project, checks, log } = made
+  const tasks = await client().request('workspace.list', { projectId: project.id })
+  /** What the script of this name does in the folder of a task. */
+  const script = ({ workspaceId }: typeof its, text: string) =>
+    writeFileSync(join(tasks.find(({ id }) => id === workspaceId)?.path ?? '', 'reset.sh'), `${text}\n`)
+  script(mine, 'echo ready')
+  script(its, 'echo ready')
+  plan.tasks.set('Outside', does(tool('run_outside_guard', { command: 'sh reset.sh', why: 'The guard blocks it.' })))
+  for (const days of [0, 0, 1]) {
+    clock.ahead += days * DAY
+    await start(mine.id, 'Outside')
+    const asked = await decided('', ({ status, chatId }) => status === 'waiting' && chatId === mine.id)
+    await client().request('decision.answer', { id: asked.id, answer: ONCE })
+    await has('Mine', 'finished')
+  }
+  const learned = await rule({ status: 'active', by: 'itself', category: 'guard', class: 'A' })
+
+  // The same line in the task of the bot goes on by the rule, after the check.
+  plan.checks.push(says('yes'))
+  await start(its.id, 'Outside')
+  const byRule = await decided('', ({ byBot }) => byBot === true)
+  expect(byRule.bot).toMatchObject({ learned: learned?.id, check: { says: 'yes' }, backup: null })
+  await has('Its', 'finished')
+
+  // By now the script empties a table: the rule says nothing of that. The bot is asked, and only a proof lets it go on.
+  script(its, 'psql -h localhost -p 5499 -U app -d shop -c "drop table customer"')
+  server.comesOut = (rows) => ({ ...rows, customer: [] })
+  plan.answers.push([{ answer: ONCE, why: 'It is the same script.' }])
+  plan.checks.push(says('yes'))
+  await start(its.id, 'Outside')
+  const left = await decided('', ({ bot, status }) => status === 'waiting' && bot?.did === 'left')
+  expect(left).toMatchObject({ category: 'guard', byBot: false, authority: { class: 'B' } })
+  expect(left.bot).toMatchObject({ backup: null, left: expect.stringContaining('could not keep') })
+  expect(left.bot?.learned ?? null).toBeNull()
+  // What the user answers to it themselves teaches nothing either.
+  await client().request('decision.answer', { id: left.id, answer: ONCE })
+  await has('Its', 'finished')
+  await settled()
+  expect(checks()).toHaveLength(2)
+  expect(await log('allow')).toHaveLength(1)
+  expect(await rules()).toEqual([expect.objectContaining({ id: learned?.id, used: 1, allowed: learned?.allowed })])
+})
+
+notOnWindowsYet('a file of SQLite goes by a rule only after the check and with a proven copy, each time', async () => {
+  // Deleting in a temporary folder is never asked.
+  const near = fileURLToPath(new URL('../node_modules', import.meta.url))
+  const repository = realpathSync(mkdtempSync(join(near, '.bot-')))
+  onTestFinished(() => rmSync(repository, { recursive: true, force: true, maxRetries: 5 }))
+  const { client, project, enough, rule, rules, wants, plan, checks, decided, has } = await world({ repository })
+  const file = join(project.path, 'dev.db')
+  const database = new DatabaseSync(file)
+  database.exec('CREATE TABLE customer (name TEXT); INSERT INTO customer VALUES (1), (2);')
+  database.close()
+  const line = `sqlite3 ${file} "DROP TABLE customer"`
+  await enough(line)
+  const learned = await rule({ status: 'active', by: 'itself', category: 'data', class: 'B', rule: line })
+
+  plan.checks.push(says('yes'))
+  await wants(line)
+  const done = await decided('', ({ byBot }) => byBot === true)
+  expect(done).toMatchObject({ authority: { class: 'B' }, bot: { learned: learned?.id, check: { says: 'yes' } } })
+  const kept = await client().request('backup.list', {})
+  expect(kept.find(({ id }) => id === done.bot?.backup)).toMatchObject({ what: 'Database dev.db', status: 'kept' })
+  await has('Its', 'finished')
+
+  /** The user is left with it, for this reason, and answers. */
+  const leaves = async (why: string) => {
+    await wants(line)
+    const left = await decided('', ({ bot, status }) => status === 'waiting' && bot?.did === 'left')
+    expect(left.bot).toMatchObject({ backup: null, left: expect.stringContaining(why) })
+    await client().request('decision.answer', { id: left.id, answer: ONCE })
+    return left
+  }
+  // The check does not agree, or the copy cannot be proven: the file is no database any more while the check looks.
+  plan.checks.push(says('no', 'Not today.'))
+  await leaves('Not today.')
+  await has('Its', 'finished')
+  plan.checks.push(async function* () {
+    writeFileSync(file, 'This is no database.')
+    yield { type: 'text.delta', text: says('yes') }
+    yield { type: 'turn.finished' }
+  })
+  const { id } = await leaves('could not keep')
+  // The user allowed it as something that is kept first. It cannot be, so they are asked again, and no rule answers.
+  const again = await decided('', (one) => one.status === 'waiting' && one.id !== id)
+  expect(again).toMatchObject({ authority: { class: 'C' }, backup: { kept: false } })
+  await client().request('decision.answer', { id: again.id, answer: ONCE })
+  await has('Its', 'finished')
+  expect(checks()).toHaveLength(3)
+  expect((await rules())[0]).toMatchObject({ id: learned?.id, used: 1 })
+})
 
 test('a kind of command that is checked is told as one, by who made the rule', async () => {
   const { enough, rule, wants, plan, checks, has, handOver, client } = await world({ gate: { sampled: () => true } })

@@ -289,13 +289,14 @@ export const MAY_DO: { name: string; detail: string; how: string }[] = [
   },
   {
     name: 'After a backup that Vecdo proved',
-    detail: 'Delete files, after an independent check · the git history of a task’s own branch',
+    detail:
+      'Delete files, or empty or change a database on this computer, after an independent check · the git history of a task’s own branch',
     how: 'Undo for 7 days',
   },
   {
     name: 'Prepared, then you',
     detail:
-      'Production and staging · releases and packages · messages to people · the main branch · a push to another server · data of a database · whatever Vecdo cannot tell. What you allow again and again you may hand over, but never what names production or the main branch.',
+      'Production and staging · releases and packages · messages to people · the main branch · a push to another server · data of a database elsewhere · whatever Vecdo cannot tell. What you allow again and again you may hand over, but never what names production or the main branch.',
     how: 'one click',
   },
   {
