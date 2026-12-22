@@ -428,6 +428,55 @@ test('a question that covers more than what was allowed before does not suggest 
   })
 })
 
+test('"Always" is suggested for a deploy, a publish, a key or a push of others only when exactly that was allowed', async () => {
+  const { task } = await setup()
+  const shop = await task()
+  const always = async (line: string) => {
+    const { asked } = await shop.say(`run ${line}`, PERMISSION.once)
+    const { description, recommended } = asked?.options.find(({ label }) => label === PERMISSION.always) ?? {}
+    return [recommended === true, description]
+  }
+  const pairs = [
+    ['vercel deploy --target=staging', 'vercel deploy --prod'],
+    ['npm publish --tag next', 'npm publish'],
+    ['git push origin HEAD:dev', 'git push origin main', 'git push to dev', 'git push to main'],
+    ['security find-generic-password -s shop -w', 'security find-generic-password -s bank -w'],
+  ]
+  for (const [often = '', other = '', rule = often, others = other] of pairs) {
+    const later = `Also later in this project: ${rule}`
+    expect(await always(often)).toEqual([false, later])
+    expect(await always(often)).toEqual([false, later])
+    expect(await always(other)).toEqual([false, `Also later in this project: ${others}`])
+    expect(await always(often)).toEqual([true, `You allowed this 2 times. ${later}`])
+  }
+  // A line is suggested only when each of its parts was allowed so often.
+  expect((await always('vercel deploy --target=staging && npm publish'))[0]).toBe(false)
+  // Another project has another target behind the same words.
+  const other = await task()
+  const { asked } = await other.say('run vercel deploy --target=staging', PERMISSION.no)
+  expect(asked?.options.some(({ recommended }) => recommended)).toBe(false)
+})
+
+test('for the own branch and pull request of a task "Always" is suggested by what they are, not for those of others', async () => {
+  const { client, task } = await setup()
+  const settings = await client.request('settings.get', {})
+  await client.request('settings.set', { askBefore: { ...settings.askBefore, branch: true } })
+  const shop = await task()
+  const suggested = async (line: string) => {
+    const { asked } = await shop.say(`run ${line}`, PERMISSION.once)
+    return asked?.options.find(({ label }) => label === PERMISSION.always)?.recommended === true
+  }
+  expect(await suggested('git push')).toBe(false)
+  expect(await suggested('git push -u origin HEAD')).toBe(false)
+  expect(await suggested('git push')).toBe(true)
+  expect(await suggested('gh pr create --fill')).toBe(false)
+  expect(await suggested('gh pr create --draft --fill')).toBe(false)
+  expect(await suggested('gh pr create --fill')).toBe(true)
+  // The same titles, but a pull request where others read it, and a line that also pushes to a branch of others.
+  expect(await suggested('gh pr create --fill -R someone/else')).toBe(false)
+  expect(await suggested('git push && git push origin main')).toBe(false)
+})
+
 test('only the user bypasses all permissions, where it was offered', async () => {
   const { task } = await setup()
   const shop = await task()
