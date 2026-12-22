@@ -8770,7 +8770,8 @@ function asItStands(at: Place): boolean {
   const task = at.workspace.find((path) => isWithin(real(path), real(at.folder)))
   if (!task || real(dotGitOf(at.folder)?.place ?? '') !== real(task)) return false
   if (Object.keys(at.env ?? {}).some((name) => STEERS.test(name))) return false
-  if ([at.line ?? '', ...context.lines].some(buildsNames) || changesWhatGitRuns(running, at)) return false
+  const lines = [at.line ?? '', ...context.lines]
+  if (lines.some((line) => buildsNames(line) || OWN_GIT.test(line)) || changesWhatGitRuns(running, at)) return false
   // find -execdir and containers run it in a folder, or on a disk, that Vecdo does not see.
   const elsewhere = ({ words }: Call) => {
     const program = nameOfProgram(runs(words).path, at.dialect)
@@ -8781,6 +8782,21 @@ function asItStands(at: Place): boolean {
   return !context.calls.some(({ call, at: there }) => call !== running && steersGit(call, there, below))
 }
 
+/** A function of the line's own by the name of git or gh, as sh, fish and PowerShell write one. */
+const OWN_GIT = /(?:^|[\s;&|({])(?:function\s+(?:\w+:)?(?:git|gh)(?:\.exe)?(?![\w.-])|(?:git|gh)\s*\(\s*\))/i
+
+/**
+ * Whether a call gives a word another meaning for what comes after it, like alias git='git -c …', hash -p /tmp/x git,
+ * Set-Alias of PowerShell or doskey of cmd. Of any word: an alias of zsh for every place (-g), one of env or one that
+ * ends in a space changes a git after it as well. The aliases that only list or go away do not.
+ */
+function givesNames(program: string, args: string[]): boolean {
+  const names = args.filter((arg) => !arg.startsWith('-'))
+  if (program === 'alias') return names.length > 1 || names.some((name) => name.includes('='))
+  if (program === 'hash') return names.length > 0
+  return /^(set-alias|new-alias|import-alias|sal|nal|ipal|doskey|abbr)$/i.test(program)
+}
+
 /** Whether a call of a line may change where git and gh send something, see `asItStands`. `below`: in a subfolder. */
 function steersGit(call: Call, at: Place, below: boolean): boolean {
   const { path, args, env } = runs(call.words)
@@ -8789,6 +8805,7 @@ function steersGit(call: Call, at: Place, below: boolean): boolean {
   if (Object.keys(env).some((name) => STEERS.test(name))) return true
   if (call.words.some((word) => STEERS.test(named(word)))) return true
   const program = nameOfProgram(path, at.dialect)
+  if (givesNames(program, args) || call.words.some((word) => /^[${]*(alias|function):/i.test(word))) return true
   if (program === 'git') {
     const { command, rest } = gitIn(args, at)
     if (command === 'submodule') return true

