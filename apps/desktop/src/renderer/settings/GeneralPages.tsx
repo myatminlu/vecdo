@@ -571,7 +571,7 @@ export function WhenToAskPage({ state, settings }: { state: EngineState; setting
           />
           <SettingsRow
             name="Pushing other branches, merging and deploying"
-            detail="Before an agent pushes to a branch like main, merges a pull request or deploys."
+            detail="Before an agent pushes to a branch like main or to another server, merges a pull request or deploys."
             control={
               <Toggle
                 on={ask.push}

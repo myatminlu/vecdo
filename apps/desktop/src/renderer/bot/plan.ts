@@ -283,7 +283,7 @@ export const MAY_DO: { name: string; detail: string; how: string }[] = [
   {
     name: 'Without asking',
     detail:
-      'Start, stop and go on with tasks · answer their questions · push a task’s own branch and its pull request · of servers you trust, tools that make or change one issue, task, page, note or the like · on a Mac, a command outside the data guard, once, after an independent check',
+      'Start, stop and go on with tasks · answer their questions · push a task’s own branch to the project’s own server, with its pull request · with tools of servers you trust, make or change one issue, task, page or note · on a Mac, a command outside the data guard, once, after an independent check',
     how: 'by the bot',
   },
   {
@@ -294,7 +294,7 @@ export const MAY_DO: { name: string; detail: string; how: string }[] = [
   {
     name: 'Prepared, then you',
     detail:
-      'Production and staging · releases and packages · messages to people · the main branch · data of a database · whatever Vecdo cannot tell',
+      'Production and staging · releases and packages · messages to people · the main branch · a push to another server · data of a database · whatever Vecdo cannot tell',
     how: 'one click',
   },
   {
