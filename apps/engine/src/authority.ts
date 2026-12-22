@@ -212,6 +212,8 @@ export class Authority {
   readonly #busy = new Map<string, AbortController>()
   /** Chats that are marked already, so that no step of an agent is written twice. */
   readonly #marked = new Set<string>()
+  /** The turn of the bot that has words of a marked task before it, and that task, see `spreads`. */
+  #carries: { turnId: string; from: string } | null = null
 
   constructor(parts: {
     store: Store
@@ -413,6 +415,9 @@ export class Authority {
       // The user, or the time, was faster.
       throw new BotRefused(GONE)
     }
+    // Words of its own, which the agent of the task reads: not one of the choices that the task gave itself.
+    const own = kind === 'deny' || (kind === 'answer' && !decision.options.some(({ label }) => label === bot.answer))
+    if (own) this.spreads(turn.chatId, chatId)
     this.#bot.changed()
     if (kind === 'answer')
       return `Answered. It is no permission: what "${this.#nameOf(chatId)}" does next is asked by itself.`
@@ -568,10 +573,35 @@ export class Authority {
     this.#store.markOutside(chatId, what)
   }
 
-  /** What one task says to another carries what it read. */
+  /**
+   * Words of one chat reach another, by a message, a task that it starts or an answer, or because the other reads them:
+   * they carry what the first one read outside. Vecdo Bot reads of every task that it leads, so a mark on its chat would
+   * soon be on all of them and say nothing. It carries the words only in the turn that has them before it, to what it
+   * writes to, starts or answers after that, because each of its turns is a session of its own. What it takes along
+   * itself, in its notes and its own last words, carries no mark.
+   */
   spreads(from: string, to: string): void {
-    const outside = this.#store.outsideOf(from)
-    if (outside) this.readOutside(to, `through the task ${shortId(from)}`)
+    if (from === to) return
+    const byBot = this.#bot.is(from)
+    const source = byBot ? this.#carriedIn(from) : this.#store.outsideOf(from) ? from : null
+    if (source === null) return
+    if (this.#bot.is(to)) {
+      const turn = this.#store.findChat(to)?.lastTurn
+      if (turn) this.reads(turn.id, [source])
+    } else this.readOutside(to, `through ${byBot ? 'Vecdo Bot, from ' : ''}the task ${shortId(source)}`)
+  }
+
+  /** A turn of the bot begins with words of these chats before it, like what a task that finished said last. */
+  reads(turnId: string, chatIds: readonly string[]): void {
+    if (this.#carries?.turnId === turnId) return
+    const from = chatIds.find((chatId) => this.#store.outsideOf(chatId) !== null)
+    if (from) this.#carries = { turnId, from }
+  }
+
+  /** The marked task whose words the bot has before it in the turn that it works on. */
+  #carriedIn(botId: string): string | null {
+    const turn = this.#store.findChat(botId)?.lastTurn
+    return turn && this.#carries?.turnId === turn.id ? this.#carries.from : null
   }
 
   close(): void {

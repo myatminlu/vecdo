@@ -629,8 +629,13 @@ export class TaskTools {
     const project = which ? this.#project(which) : this.#store.getProject(caller.projectId)
     const tasks = this.#tasks(project.id).sort((a, b) => b.chat.updatedAt - a.chat.updatedAt)
     if (tasks.length === 0) return `${project.name} has no tasks yet.`
+    // Vecdo Bot and what it leads look at such a list often: of a task that read text from outside it has no words, so
+    // that looking alone does not mark who looks (`Authority.spreads`).
+    const { chatId: asks } = caller.turn
+    const careful = (this.#bot.is(asks) || this.#bot.leads(asks)) && this.#store.outsideOf(asks) === null
     const lines = tasks.map(({ workspace, chat }) => {
       const turn = this.#store.quoted(chat.id, chat.lastTurn)
+      const quiet = careful && chat.id !== asks && this.#store.outsideOf(chat.id) !== null
       const woke = turn && this.#store.wokeOf(turn.id)
       const who = turn ? `, ${this.#accountName(turn.accountId)} ${turn.model}` : ''
       const own = chat.id === caller.turn.chatId ? ' (this task)' : ''
@@ -638,8 +643,9 @@ export class TaskTools {
         `- ${this.#store.quoted(chat.id, workspace.name)}${own} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
         // What Vecdo wrote to wake a chat is not what was asked there.
         turn && (woke ? `  ${wokeLine(woke)}` : `  Asked: ${short(turn.text)}`),
-        turn?.result && `  Result: ${short(turn.result)}`,
-        chat.waitingFor && `  Waits for the user: ${short(chat.waitingFor.title)}`,
+        turn?.result && !quiet && `  Result: ${short(turn.result)}`,
+        chat.waitingFor && `  Waits for the user${quiet ? '' : `: ${short(chat.waitingFor.title)}`}`,
+        quiet && '  It read text from outside, so its own words are not here: read_task shows them.',
       ]
       return parts.filter(Boolean).join('\n')
     })
@@ -1134,6 +1140,7 @@ export class TaskTools {
         const all = known.map((one) => one.name).join(', ') || 'none'
         throw new Refused(`There is no artifact ${name} in this project. Its artifacts: ${all}.`)
       }
+      this.#gate?.spreads(entry.chatId, caller.turn.chatId)
       return { title: entry.title, file: this.#context.artifactFile(caller.projectId, entry.name) }
     })
     return handedArtifacts(pages)
@@ -1162,6 +1169,8 @@ export class TaskTools {
     } catch {
       throw new Refused(`There is no artifact ${name} in ${project.name}. list_artifacts shows its artifacts.`)
     }
+    const by = this.#context.listArtifacts(project.id).find((page) => page.name === name)?.chatId
+    if (by) this.#gate?.spreads(by, caller.turn.chatId)
     return text.length > MOST_READ ? `${text.slice(0, MOST_READ)}\n\n[The rest is cut.]` : text
   }
 
