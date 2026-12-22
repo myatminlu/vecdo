@@ -824,7 +824,7 @@ test('codex: a command is judged in the folder it runs in', async () => {
 })
 
 test('a permission for the task is not asked again, and does not count for something else', async () => {
-  const { client, account, say } = await setup()
+  const { client, account, say } = await setup({ repository: withServer() })
   const id = await account('claude', 'one')
   const asked = answering(client, 'Allow for this task', "Don't allow", "Don't allow")
   expect((await say(id, 'run git push origin main')).text).toBe('it ran')

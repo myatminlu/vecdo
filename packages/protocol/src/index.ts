@@ -1011,10 +1011,12 @@ export function trashChosen(answer: string, items: TrashItem[]): string[] | null
 }
 
 /**
- * The options of a permission. Every other answer means no, and the agent is told what it says. `forTask` counts for the
- * same question in the same task, like every push but not a merge. `always` counts for that kind of action in the same
- * project, like every `gh pr merge`, or else for that part of the command, and is never offered for deleting data or git
- * history.
+ * The options of a permission. Every other answer means no, and the agent is told what it says. `always` counts for that
+ * kind of action in the same project, like every `gh pr merge`, or else for that part of the command, and is never
+ * offered for deleting data or git history. `forTask` counts in the same task, for what `always` would allow of a deploy,
+ * of publishing, of a password or a key, and of a push or a pull request that is not the task's own: allowed for
+ * staging, production is asked. Of the rest it counts for the same question, like every push of the task's own branch, or
+ * every use of a tool.
  */
 export const PERMISSION = {
   once: 'Allow',

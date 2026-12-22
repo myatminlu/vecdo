@@ -498,8 +498,59 @@ test('what is allowed for this task is not asked again, beside what is still ask
   expect(both.asked).toMatchObject({ category: 'publish', title: 'Publish a package?', also: [] })
   expect(both.notices).toEqual([])
   // The same command twice in one line is named once.
-  const twice = await shop.say('run npm publish && npm publish --tag next && git push origin dev', PERMISSION.no)
+  const twice = await shop.say('run npm publish && npm publish --tag next && git push origin main', PERMISSION.no)
   expect(twice.asked).toMatchObject({ category: 'publish', title: 'Publish a package?', also: [] })
+  // A push to another branch was not allowed with it.
+  const dev = await shop.say('run npm publish && git push origin dev', PERMISSION.no)
+  expect(dev.asked?.also).toEqual([{ category: 'push', title: 'Push to the server?' }])
+})
+
+test('a deploy, a publish, a key or a push of others that is allowed for this task allows only exactly that', async () => {
+  const { task } = await setup()
+  const shop = await task()
+  const pairs = [
+    ['vercel deploy --target=staging', 'vercel deploy --prod'],
+    ['npm publish --tag next', 'npm publish'],
+    ['git push origin HEAD:dev', 'git push origin main'],
+    ['security find-generic-password -s shop -w', 'security find-generic-password -s bank -w'],
+  ]
+  for (const [allowed, other] of pairs) {
+    const first = await shop.say(`run ${allowed}`, PERMISSION.forTask)
+    expect(first.asked).not.toBeNull()
+    expect(await shop.say(`run ${allowed}`)).toMatchObject({ asked: null, text: `I would run it now: ${allowed}` })
+    const asked = await shop.say(`run ${other}`, PERMISSION.no)
+    expect(asked.asked).toMatchObject({ title: first.asked?.title, detail: other })
+    expect(asked.text).not.toContain('I would run it now')
+  }
+  // Of a line that does two things, each has to be allowed, and the answer to such a line allows each of them.
+  const both = 'vercel deploy --target=staging && npm publish --tag next'
+  expect((await shop.say(`run ${both}`)).asked).toBeNull()
+  const line = 'vercel deploy --target=staging && vercel deploy --prod && npm publish'
+  const rest = await shop.say(`run ${line}`, PERMISSION.forTask)
+  expect(rest.asked).toMatchObject({ category: 'deploy', also: [{ category: 'publish' }] })
+  expect((await shop.say('run vercel deploy --prod')).asked).toBeNull()
+  expect((await shop.say('run npm publish')).asked).toBeNull()
+  // In another task nothing of it counts.
+  const other = await task()
+  expect((await other.say('run vercel deploy --target=staging', PERMISSION.no)).asked?.category).toBe('deploy')
+})
+
+test('the own branch and pull request of a task are allowed for the task by what they are', async () => {
+  const { client, task } = await setup()
+  const settings = await client.request('settings.get', {})
+  await client.request('settings.set', { askBefore: { ...settings.askBefore, branch: true } })
+  const shop = await task()
+  expect((await shop.say('run git push', PERMISSION.forTask)).asked?.title).toBe('Push its own branch?')
+  expect((await shop.say('run git push')).asked).toBeNull()
+  expect((await shop.say('run git push -u origin HEAD')).asked).toBeNull()
+  expect((await shop.say('run gh pr create --fill', PERMISSION.forTask)).asked?.title).toBe('Open a pull request?')
+  expect((await shop.say('run gh pr create --draft --fill')).asked).toBeNull()
+  // The same title, but where others read it.
+  const others = await shop.say('run gh pr create --fill -R someone/else', PERMISSION.no)
+  expect(others.asked?.title).toBe('Open a pull request?')
+  expect((await shop.say('run git push && git push origin main', PERMISSION.no)).asked?.title).toBe(
+    'Push to the server?',
+  )
 })
 
 test('a merge that is always allowed does not let a forced push after it pass', async () => {
