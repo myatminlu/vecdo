@@ -30,7 +30,10 @@ export function brief(
   })
   const answers = decisions
     .filter(({ status, category }) => status === 'answered' && category === 'question')
-    .map((d) => ({ at: d.createdAt, text: `## ${time(d.createdAt)}, answer to "${oneLine(d.title)}"\n${d.answer}` }))
+    .map((d) => ({
+      at: d.createdAt,
+      text: `## ${time(d.createdAt)}, answer to "${oneLine(d.title)}"${d.byBot ? ` (${BY_BOT})` : ''}\n${d.answer}`,
+    }))
   const parts = [...messages, ...answers].sort((a, b) => a.at - b.at).map(({ text }) => text)
   return page('What the user asked for in this task', 'The newer one counts when two contradict each other.', parts)
 }
@@ -164,12 +167,18 @@ function checksIn(events: TurnEvent[]): string[] {
   return [...last].map(([name, ok]) => `${name}: ${ok ? 'passed' : 'failed'}`)
 }
 
+/** After an answer that Vecdo Bot gave, so that nobody takes it for a decision of the user. */
+export const BY_BOT = 'answered by Vecdo Bot, not by the user, who may still decide otherwise'
+
 /** What the user has decided in any task of the project. */
 export function decisionLog(decisions: (Decision & { task: string })[]): string {
   const parts = decisions
     .filter(({ status, category }) => status === 'answered' && category === 'question')
     .slice(-200)
-    .map((d) => `- ${time(d.createdAt)}, ${d.task}: **${oneLine(d.title)}** ${cut(oneLine(d.answer ?? ''), 500)}`)
+    .map(
+      (d) =>
+        `- ${time(d.createdAt)}, ${d.task}: **${oneLine(d.title)}** ${cut(oneLine(d.answer ?? ''), 500)}${d.byBot ? ` (${BY_BOT})` : ''}`,
+    )
   return page('What the user has decided', 'Newest last. The newer one counts when two contradict each other.', [
     parts.join('\n') || 'Nothing yet.',
   ])

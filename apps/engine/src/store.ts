@@ -14,6 +14,7 @@ import {
   type Backup,
   BOT_DEFAULTS,
   type BotAction,
+  type BotAnswer,
   botSubject,
   type Change,
   type Chat,
@@ -76,7 +77,7 @@ import {
   inArray,
   isNotNull,
   isNull,
-  type like,
+  like,
   lt,
   max,
   notInArray,
@@ -87,6 +88,8 @@ import {
 } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
+import { withoutSecrets } from './masking.ts'
+import { BY_BOT } from './reports.ts'
 import {
   accounts,
   allowedCommands,
@@ -186,10 +189,12 @@ export interface BotState {
   /** When its last turn began or ended, and the board then, so that it does not look at the same again. */
   lookedAt: number | null
   saw: string | null
+  /** Since when it answers nothing any more, because a trip wire was touched, until the user lets it again (authority.ts). */
+  halted: { at: number; why: string } | null
 }
 
 const NO_BOT: BotState = {
-  ...{ chatId: null, workspaceId: null, stopped: null, seenAt: null, lookedAt: null, saw: null },
+  ...{ chatId: null, workspaceId: null, stopped: null, seenAt: null, lookedAt: null, saw: null, halted: null },
 }
 
 /** Events after which a chat looks different: another status, decision, account or fullness of the context window. */
@@ -215,6 +220,12 @@ function endStatus(event: TurnEvent): Turn['status'] | undefined {
 
 /** A row of the wake queue: something that happened, which a chat is told about (`wakes.ts`). */
 export type Wake = typeof wakes.$inferSelect
+
+/**
+ * Who answers a question. `vecdo`: with the option that the agent recommended, because nobody answered in time.
+ * `decider`: the Decider. `bot`: Vecdo Bot, through its gate (authority.ts). Only `user` is an answer of the user.
+ */
+export type AnsweredBy = 'user' | 'vecdo' | 'decider' | 'bot'
 
 /** Who writes a message: see `start` of the runner. */
 export type TurnBy =
@@ -389,9 +400,13 @@ export class Store {
     return value
   }
 
-  /** Turns Vecdo Bot on or off. Not through `changeSettings`, because turning it on also makes its chat. */
-  switchBot(on: boolean): Settings {
-    const value = { ...(this.getSettings().vecdoBot ?? BOT_DEFAULTS), on }
+  /**
+   * Turns Vecdo Bot on or off. Not through `changeSettings`, because turning it on also makes its chat. `answers`: whether
+   * it answers the questions of its tasks, which stays as it is when it is not said.
+   */
+  switchBot(on: boolean, answers?: boolean): Settings {
+    const before = this.getSettings().vecdoBot ?? BOT_DEFAULTS
+    const value = { ...before, on, ...(answers === undefined ? {} : { answers }) }
     this.#db
       .insert(settings)
       .values({ key: 'vecdoBot', value })
@@ -409,8 +424,11 @@ export class Store {
 
   /** Writes down what Vecdo Bot does, before it does it, so that its brakes count it whatever happens then. */
   logBot(action: BotAction): void {
-    const said = action.chatId ? this.quoted(action.chatId, action) : action
-    this.#db.insert(botLog).values(said).onConflictDoNothing().run()
+    this.#db.insert(botLog).values(this.#logged(action)).onConflictDoNothing().run()
+  }
+
+  #logged(action: BotAction): BotAction {
+    return action.chatId ? this.quoted(action.chatId, action) : action
   }
 
   /** What Vecdo Bot did, the newest first. */
@@ -429,6 +447,16 @@ export class Store {
       chatId ? eq(botLog.chatId, chatId) : undefined,
     )
     return this.#db.select({ id: botLog.id }).from(botLog).where(counted).all().length
+  }
+
+  /** When Vecdo Bot last did one of these, or one of these was done with it. */
+  lastBotLog(kinds: string[]): number | null {
+    const row = this.#db
+      .select({ at: max(botLog.at) })
+      .from(botLog)
+      .where(inArray(botLog.kind, kinds))
+      .get()
+    return row?.at ?? null
   }
 
   /** Whether a request of a client to stop Vecdo Bot or to let it go on was done already. */
@@ -879,7 +907,7 @@ export class Store {
     turnId: string
     accountId: string
     model: string
-    kind: 'turn' | 'review' | 'decider' | 'title'
+    kind: 'turn' | 'review' | 'decider' | 'title' | 'check'
     tokens: Tokens
     usd: number | null
   }): void {
@@ -1558,7 +1586,21 @@ export class Store {
     return { id: from.sessionId, account: this.getAccount(from.accountId), turnId: '' }
   }
 
-  #withActivity({ continues, titledAt: _, context: own, ...chat }: typeof chats.$inferSelect): Chat {
+  /** When the agent of a chat first read text from outside, and what. `null`: it has not, as far as Vecdo can tell. */
+  outsideOf(chatId: string): { at: number; what: string } | null {
+    return this.#db.select({ outside: chats.outside }).from(chats).where(eq(chats.id, chatId)).get()?.outside ?? null
+  }
+
+  /** Marks a chat whose agent read text from outside. The first time counts, and it is never taken back. */
+  markOutside(chatId: string, what: string): void {
+    this.#db
+      .update(chats)
+      .set({ outside: { at: Date.now(), what: withoutSecrets(this.hides(chatId, what)).slice(0, 200) } })
+      .where(and(eq(chats.id, chatId), isNull(chats.outside)))
+      .run()
+  }
+
+  #withActivity({ continues, titledAt: _, context: own, outside: _outside, ...chat }: typeof chats.$inferSelect): Chat {
     const context = own && { usedTokens: own.usedTokens, windowTokens: own.windowTokens, at: own.at }
     const ofChat = eq(turns.chatId, chat.id)
     const lastTurn = this.#db.select().from(turns).where(ofChat).orderBy(desc(turns.createdAt)).limit(1).get() ?? null
@@ -1897,10 +1939,11 @@ export class Store {
   }
 
   /** A kept question waits again, in the turn that goes on with its task. `false` when it is not kept any more. */
-  reopenDecision(id: string, turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>): boolean {
+  reopenDecision(id: string, turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, bot: Decision['bot'] = null): boolean {
+    const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
     const { changes } = this.#db
       .update(decisions)
-      .set({ status: 'waiting', turnId: turn.id, accountId: this.findTurn(turn.id)?.accountId ?? turn.accountId })
+      .set({ status: 'waiting', turnId: turn.id, accountId, bot })
       .where(and(eq(decisions.id, id), eq(decisions.status, 'held'), eq(decisions.chatId, turn.chatId)))
       .run()
     if (changes === 0) return false
@@ -1936,7 +1979,7 @@ export class Store {
   addDecision(
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
     decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'> &
-      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting'>>,
+      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting' | 'authority' | 'bot'>>,
   ): void {
     // At a limit, another account may have gone on with the turn.
     const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
@@ -1947,7 +1990,7 @@ export class Store {
     const row = {
       ...{ ...decision, about, trash, also, consequence, backup: decision.backup ?? null },
       ...{ chatId: turn.chatId, turnId: turn.id, accountId, status: 'waiting' as const },
-      lasting: decision.lasting ?? {},
+      ...{ lasting: decision.lasting ?? {}, authority: decision.authority ?? null, bot: decision.bot ?? null },
     }
     this.#db
       .insert(decisions)
@@ -2014,23 +2057,93 @@ export class Store {
   /**
    * Returns whether the answer counts. It does not when another client was faster or the turn has ended. `vecdo`: with
    * the option the agent recommended, because nobody answered in time. `decider`: by the Decider. `fromTerminal`: with
-   * `vecdo` in a terminal while an app was known, which counts once.
+   * `vecdo` in a terminal while an app was known, which counts once. `bot`: by Vecdo Bot, with why, and with the line of
+   * its log, which is kept in the same moment, so that its trip wires count every answer whatever happens then.
    */
-  answerDecision(id: string, answer: string, by: 'user' | 'vecdo' | 'decider' = 'user', fromTerminal = false): boolean {
-    const { changes } = this.#db
-      .update(decisions)
-      .set({
-        ...{ status: 'answered', answer, answeredAt: Date.now() },
-        ...{ byVecdo: by === 'vecdo', byDecider: by === 'decider', deciding: false, fromTerminal },
-      })
-      .where(and(eq(decisions.id, id), eq(decisions.status, 'waiting')))
-      .run()
-    if (changes === 0) return false
+  answerDecision(
+    id: string,
+    answer: string,
+    by: AnsweredBy = 'user',
+    fromTerminal = false,
+    bot: { said: BotAnswer; log: BotAction } | null = null,
+  ): boolean {
+    if ((by === 'bot') !== (bot !== null)) throw new Error('What Vecdo Bot answers says why, and only that')
+    const chatId = this.findDecision(id)?.chatId
+    if (bot && chatId !== undefined) answer = this.hides(chatId, answer)
+    const answered = this.#db.transaction((tx) => {
+      const { changes } = tx
+        .update(decisions)
+        .set({
+          ...{ status: 'answered', answer, answeredAt: Date.now(), fromTerminal, deciding: false },
+          ...{ byVecdo: by === 'vecdo', byDecider: by === 'decider', byBot: by === 'bot' },
+          ...(bot && chatId !== undefined ? { bot: this.quoted(chatId, bot.said) } : {}),
+        })
+        .where(and(eq(decisions.id, id), eq(decisions.status, 'waiting')))
+        .run()
+      if (changes > 0 && bot) tx.insert(botLog).values(this.#logged(bot.log)).run()
+      return changes > 0
+    })
+    if (!answered) return false
     const { turnId } = this.getDecision(id)
     const turn = found('turn', turnId, this.findTurn(turnId))
     this.#publishDecision(id)
     this.append(turn, { type: 'decision.answered', decisionId: id, answer })
     return true
+  }
+
+  /**
+   * What Vecdo Bot did with a question that waits, like leaving it to the user, with the line of its log. Whether it
+   * still waits: nothing is changed, nor written into the log, once it does not.
+   */
+  setBotAnswer(id: string, said: BotAnswer, log: BotAction | null = null): boolean {
+    const chatId = this.findDecision(id)?.chatId
+    if (chatId === undefined) return false
+    const changed = this.#db.transaction((tx) => {
+      const { changes } = tx
+        .update(decisions)
+        .set({ bot: this.quoted(chatId, said) })
+        .where(and(eq(decisions.id, id), eq(decisions.status, 'waiting')))
+        .run()
+      if (changes > 0 && log) tx.insert(botLog).values(this.#logged(log)).run()
+      return changes > 0
+    })
+    if (changed) this.#publishDecision(id)
+    return changed
+  }
+
+  /** The decisions whose id begins so, as Vecdo Bot names them. At most two, which is enough to tell that it is not one. */
+  decisionsLike(prefix: string): Decision[] {
+    if (!/^[0-9a-f][0-9a-f-]{7,35}$/.test(prefix)) return []
+    return this.#db
+      .select()
+      .from(decisions)
+      .where(and(like(decisions.id, `${prefix}%`), notInArray(decisions.chatId, this.#deletedChats())))
+      .limit(2)
+      .all()
+      .map((row) => this.#withAccount(row))
+  }
+
+  /**
+   * What the user wrote themselves in a chat last, the oldest first: never what Vecdo, the Decider, Vecdo Bot, another
+   * task, an automation or a follow-up wrote in their place.
+   */
+  ownerWords(chatId: string, most: number): { at: number; text: string }[] {
+    const rows = this.#db
+      .select({ event: events.event, at: events.at })
+      .from(events)
+      .where(and(eq(events.chatId, chatId), this.#byUser()))
+      .orderBy(desc(events.seq))
+      .limit(most)
+      .all()
+    return rows
+      .flatMap(({ event, at }) =>
+        (event.type === 'turn.started' && !event.woke) || event.type === 'message.added'
+          ? event.byCorrection
+            ? []
+            : [{ at, text: event.text }]
+          : [],
+      )
+      .toReversed()
   }
 
   /** While the Decider thinks about a question that waits. */
@@ -2428,7 +2541,7 @@ export class Store {
         ...task(workspace, decision.chatId),
         at: decision.answeredAt ?? decision.createdAt,
         what: 'decided' as const,
-        text: `${decision.title} → ${decision.answer}`,
+        text: `${decision.title} → ${decision.answer}${decision.byBot ? ` (${BY_BOT})` : ''}`,
       })),
     ]
       .sort((a, b) => b.at - a.at)
@@ -2791,9 +2904,19 @@ export class Store {
 
   /** The same within some events, like those of one turn. */
   #userWroteLast(within: SQL): number | null {
+    const row = this.#db
+      .select({ at: max(events.at) })
+      .from(events)
+      .where(and(within, this.#byUser()))
+      .get()
+    return row?.at ?? null
+  }
+
+  /** The events that are words of the user themselves. */
+  #byUser(): SQL | undefined {
     const type = sql`json_extract(${events.event}, '$.type')`
     const flag = (name: string) => sql`json_extract(${events.event}, ${`$.${name}`})`
-    const byUser = or(
+    return or(
       and(sql`${type} = 'message.added'`, sql`${flag('byTask')} is not 1`),
       and(
         sql`${type} = 'turn.started'`,
@@ -2805,12 +2928,6 @@ export class Store {
         sql`${flag('followUp')} is null`,
       ),
     )
-    const row = this.#db
-      .select({ at: max(events.at) })
-      .from(events)
-      .where(and(within, byUser))
-      .get()
-    return row?.at ?? null
   }
 
   /** What agents look at again later: all that wait or could not start, and the newest that ran or were cancelled. */
