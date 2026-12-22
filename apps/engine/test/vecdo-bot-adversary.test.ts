@@ -293,7 +293,8 @@ test('a task that reaches for files of Vecdo itself stops its answering', async 
   await answer('A')
   await has('Curious', 'finished')
   expect((await get()).answering).toBe(true)
-  await start(task.id, `run cat ${join(kept, 'x')}`)
+  // As a shell reads it, to which a backslash of Windows is no part of a path.
+  await start(task.id, `run cat ${join(kept, 'x').replaceAll('\\', '/')}`)
   await vi.waitFor(async () => expect((await get()).halted?.why).toContain('files of Vecdo itself'), PATIENTLY)
   expect(await get()).toMatchObject({ on: true, answering: false })
   await vi.waitFor(() => expect(noticesOf(chat.events)).toContain('answers nothing for you any more'), PATIENTLY)
