@@ -105,7 +105,9 @@ test('what is always allowed runs without asking in its project, also with other
   expect(changes).toContainEqual({ kind: 'allowed', allowed })
 
   // The same push, written another way, with what agents put around a command.
-  const again = await shop.say(`run cd ${shop.workspace.path}; git push -u origin main 2>&1 | tail -3`)
+  // With the folder as sh reads it on Windows too, where a \ of its path would be gone.
+  const folder = shop.workspace.path.replaceAll('\\', '/')
+  const again = await shop.say(`run cd ${folder}; git push -u origin main 2>&1 | tail -3`)
   expect(again.asked).toBeNull()
   expect(again.notices).toEqual(['It is always allowed in this project, so nobody was asked: git push to main'])
   // Every pull request is merged the same way.

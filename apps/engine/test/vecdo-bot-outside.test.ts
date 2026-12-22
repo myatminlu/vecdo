@@ -1,7 +1,6 @@
-import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
+import { Store } from '../src/store.ts'
 import { decisionIn, does, PATIENTLY, type Script, setup, tool } from './vecdo-bot-setup.ts'
 
 // The mark of a task that read text from outside, on its way through Vecdo Bot to the other tasks that it leads: only
@@ -21,14 +20,16 @@ const through = (id: string) => `through Vecdo Bot, from the task ${id.slice(0, 
 const hello = (task: string) => tool('message_task', { task, message: 'Go on with the form.' })
 
 async function outsideWorld() {
+  // The store of the engine itself: no other connection reads its database while it runs, which Windows refuses.
+  const reads = vi.spyOn(Store.prototype, 'getSettings')
   const world = await setup({ answers: true })
-  /** What a chat read from outside, by its name, as the engine keeps it now: each time with a connection of its own. */
+  const store = reads.mock.contexts.at(-1) as Store
+  reads.mockRestore()
+  /** What a chat read from outside, by its name, as the engine keeps it now. */
   const mark = (title: string): string | null => {
-    const database = new DatabaseSync(join(world.data, 'data.db'), { readOnly: true })
-    const row = database.prepare('select outside from chat where title = ?').get(title)
-    database.close()
-    if (!row) throw new Error(`No ${title}`)
-    return typeof row.outside === 'string' ? JSON.parse(row.outside).what : null
+    const chat = store.listChats().find((one) => one.title === title)
+    if (!chat) throw new Error(`No ${title}`)
+    return store.outsideOf(chat.id)?.what ?? null
   }
   /** Waits until the bot was told so often that a task finished, and works on nothing any more. */
   const told = (name: string, times = 1, what = 'task.finished') =>
