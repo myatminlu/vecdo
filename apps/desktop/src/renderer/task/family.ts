@@ -17,7 +17,7 @@ export type FamilyEvent =
   /** A question that waits for the user, with its place among all that wait in the main chat. */
   | { kind: 'asked'; question: string; order: number }
   /** A question that was answered, here or in the task. */
-  | { kind: 'answered'; question: string; answer: string }
+  | { kind: 'answered'; question: string; answer: string; byBot?: boolean }
   /** A page it showed, like a plan or a design, with the project of its task, whose page it is. */
   | { kind: 'artifact'; name: string; artifact: string; artifactKind: ArtifactKind; projectId: string }
   /**
@@ -140,6 +140,7 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
         lines.push({
           ...{ ...here, kind: 'answered' },
           ...{ question: questions.get(event.decisionId) ?? '', answer: event.answer },
+          ...(event.byBot ? { byBot: true } : {}),
         })
         break
       case 'artifact':

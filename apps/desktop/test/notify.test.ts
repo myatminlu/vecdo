@@ -208,6 +208,16 @@ test('a question waits for the Decider first, and is told when the Decider leave
   ).toEqual([expect.objectContaining({ id: 'decision:chat-1:decision-1', title: 'Login page asks you' })])
 })
 
+test('a question that Vecdo Bot looks at first is told only when it is the user’s', () => {
+  const bot = { answer: null, why: null, left: null, changes: null, back: null, check: null, backup: null, at: 0 }
+  const looks = decision({ bot: { ...bot, did: 'looks' } })
+  expect(changesOf(seen(), seen({ waiting: waitingFor([looks]) }), prefs()).show).toEqual([])
+  const left = decision({ bot: { ...bot, did: 'left', left: 'It is a release.' } })
+  expect(
+    changesOf(seen({ waiting: waitingFor([looks]) }), seen({ waiting: waitingFor([left]) }), prefs()).show,
+  ).toEqual([expect.objectContaining({ id: 'decision:chat-1:decision-1' })])
+})
+
 test('decisions that come together become one notification', () => {
   const waiting = [decision(), decision({ id: 'decision-2', chatId: 'chat-2' })]
   const chats = [chat(), chat({ id: 'chat-2', title: 'Coupons' })]

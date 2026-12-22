@@ -1,0 +1,105 @@
+/* What Vecdo Bot learned from the user's own answers: a quiet line in its chat, and the card that offers a rule. */
+.line {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 8px;
+}
+
+.chip {
+  composes: meta from "../type.module.css";
+  flex: none;
+  margin-top: 1px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--status-running) 14%, transparent);
+  color: var(--status-running);
+}
+
+.words {
+  flex: 1 1 240px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.state {
+  color: var(--text-quiet);
+}
+
+.back {
+  flex: none;
+  margin: -4px 0;
+}
+
+.card {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-waiting);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.asks {
+  composes: meta from "../type.module.css";
+  align-self: flex-start;
+  padding: 0 8px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--status-waiting) 16%, transparent);
+  color: var(--status-waiting);
+}
+
+.title {
+  composes: uiStrong main from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 2px 12px;
+}
+
+.name {
+  composes: ui quiet from "../type.module.css";
+}
+
+.text {
+  composes: ui soft from "../type.module.css";
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.code {
+  composes: code main from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  color: var(--status-danger);
+}
+
+/* Narrow, like beside the board: the name stands over its words. */
+@container (width < 360px) {
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

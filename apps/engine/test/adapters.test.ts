@@ -54,6 +54,7 @@ import {
   STOPS_WITHIN_MS,
   temporaryFolder,
   textOf,
+  withServer,
 } from './helpers.ts'
 import { browser } from './notes-server.ts'
 
@@ -74,10 +75,13 @@ async function setup({
   platform,
   folder = temporaryFolder(),
   again,
+  repository,
 }: {
   platform?: NodeJS.Platform
   folder?: string
   again?: Awaited<ReturnType<typeof newChat>> & { turns: number }
+  /** The repository of the project, for a test that needs more than an empty one. */
+  repository?: string
 } = {}) {
   const guard = vi.fn((command: string[], _writable: string[], _closed?: string[], _logins?: string[]) => command)
   const userSkills = join(folder, 'skills')
@@ -141,7 +145,7 @@ async function setup({
   }
   /** The account's own folder, where agy keeps its app data on Windows. */
   const homeOf = async (id: string) => (await client.request('account.list', {})).find((one) => one.id === id)?.home
-  const { chat, workspace, project } = again ?? (await newChat(client))
+  const { chat, workspace, project } = again ?? (await newChat(client, repository))
   const events = await collect(client, chat.id)
   let turns = again?.turns ?? 0
   if (again) await ended(events, turns) // what it had before
@@ -578,7 +582,7 @@ test('codex: a turn that only waits for an answer can be stopped', async () => {
 test.each(['claude', 'codex', 'antigravity'] as const)(
   '%s: only commands that matter wait for the user',
   async (family) => {
-    const { client, account, say } = await setup()
+    const { client, account, say } = await setup({ repository: withServer() })
     const id = await account(family, 'one')
     const asked = answering(client, 'Allow', 'Not before Monday', "Don't allow")
     expect((await say(id, 'run npm test && rm -rf dist')).text).toBe('it ran')

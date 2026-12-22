@@ -8,7 +8,18 @@ import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { probe } from '../src/databases.ts'
 import { startEngine } from '../src/engine.ts'
-import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from './helpers.ts'
+import { NotKept } from '../src/kept-files.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  memorySecrets,
+  newChat,
+  temporaryFolder,
+  textOf,
+  withServer,
+} from './helpers.ts'
 
 const original = { ...probe }
 // The containers of the tests are of a database, as docker would say of them, without a docker here.
@@ -22,6 +33,11 @@ afterEach(() => {
 
 const NOTES = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
 
+/** No test here reaches a real server of a database, or the Docker of whoever runs them. */
+const noServer = async () => {
+  throw new NotKept('its server does not answer')
+}
+
 /** An engine with the echo agent, which runs "run <command>" and calls "tool <name> <arguments>" of the hub. */
 async function setup({ minuteMs }: { minuteMs?: number } = {}) {
   const echo = echoAdapter({ delayMs: 0 })
@@ -29,7 +45,7 @@ async function setup({ minuteMs }: { minuteMs?: number } = {}) {
     join(temporaryFolder(), 'data'),
     { echo, claude: echo, codex: echo, antigravity: echo },
     // The MCP server runs without the data guard here, because it only exists on macOS.
-    { secrets: memorySecrets(), guard: (command) => command, minuteMs },
+    { secrets: memorySecrets(), guard: (command) => command, minuteMs, keeping: { servers: noServer } },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -38,7 +54,7 @@ async function setup({ minuteMs }: { minuteMs?: number } = {}) {
   const accountId = await addAccount(client, 'echo')
   /** A task in a new project. `say` answers what is asked with `answer`, and tells what was asked. */
   const task = async () => {
-    const { chat, project, workspace } = await newChat(client)
+    const { chat, project, workspace } = await newChat(client, withServer())
     const events = await collect(client, chat.id)
     let turns = 0
     const say = async (text: string, answer?: string) => {
@@ -89,7 +105,9 @@ test('what is always allowed runs without asking in its project, also with other
   expect(changes).toContainEqual({ kind: 'allowed', allowed })
 
   // The same push, written another way, with what agents put around a command.
-  const again = await shop.say(`run cd ${shop.workspace.path}; git push -u origin main 2>&1 | tail -3`)
+  // With the folder as sh reads it on Windows too, where a \ of its path would be gone.
+  const folder = shop.workspace.path.replaceAll('\\', '/')
+  const again = await shop.say(`run cd ${folder}; git push -u origin main 2>&1 | tail -3`)
   expect(again.asked).toBeNull()
   expect(again.notices).toEqual(['It is always allowed in this project, so nobody was asked: git push to main'])
   // Every pull request is merged the same way.
@@ -274,7 +292,9 @@ test('data of a database on this computer goes without a question, and the chat 
   expect(reset.asked).toBeNull()
   expect(reset.text).toBe('I would run it now: docker exec shop-db psql -U shop -c "DROP SCHEMA public CASCADE"')
   expect(reset.notices).toEqual([
-    'Deletes data of a database on this computer, without asking: docker exec shop-db psql -U shop -c "DROP SCHEMA public CASCADE". To make it again: pnpm db:migrate, then pnpm db:seed.',
+    expect.stringMatching(
+      /^Deletes data of a database on this computer, without asking: docker exec shop-db psql -U shop -c "DROP SCHEMA public CASCADE"\. To make it again: pnpm db:migrate, then pnpm db:seed\. Vecdo kept nothing of it first, because [^.]+\.$/,
+    ),
   ])
   // Elsewhere it is asked, and nothing is told when the user says no.
   const remote = await shop.say('run psql -h db.example.com -c "DROP TABLE users"', PERMISSION.no)
@@ -289,7 +309,7 @@ test('data of a database on this computer goes without a question, and the chat 
   const both = await shop.say('run docker volume rm shop_db && git push origin main', PERMISSION.once)
   expect(both.asked?.title).toBe('Push to the server?')
   expect(both.notices).toEqual([
-    'Deletes the Docker volumes of the databases of shop on this computer with their data, without asking: docker volume rm shop_db. To make it again: pnpm db:migrate, then pnpm db:seed.',
+    'Deletes the Docker volumes of the databases of shop on this computer with their data, without asking: docker volume rm shop_db. To make it again: pnpm db:migrate, then pnpm db:seed. Vecdo kept nothing of them first.',
   ])
   // The same with Full access, where the agent works without the data guard.
   await client.request('project.access', { id: shop.project.id, access: 'full' })

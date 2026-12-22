@@ -109,6 +109,7 @@ import {
   ideas,
   keptBackups,
   keyAllowances,
+  learned,
   limitChecks,
   madeBranches,
   mcpServers,
@@ -119,6 +120,7 @@ import {
   projects,
   proofs,
   settings,
+  type Teaches,
   turns,
   usages,
   type WatchState,
@@ -137,6 +139,8 @@ export type StoredMcpServer = typeof mcpServers.$inferSelect
 /** A device with how it came: the signature of the key of the terminal for an app that came with it. */
 export type StoredDevice = Device & { introduction: string | null }
 export type StoredProof = typeof proofs.$inferSelect
+/** What the user allowed again and again, as the engine counts it (learned.ts). */
+export type LearnedRow = typeof learned.$inferSelect
 
 /** Something said or decided in a task, found by `searchHistory`. */
 export interface Found {
@@ -1186,6 +1190,8 @@ export class Store {
     this.getProject(id)
     this.#db.update(projects).set({ removedAt: Date.now() }).where(eq(projects.id, id)).run()
     this.#changed({ kind: 'removed', what: 'project', id })
+    // What Vecdo Bot learned there goes too: a project that is added again begins anew.
+    this.#db.delete(learned).where(eq(learned.projectId, id)).run()
     // Its automations would only fail from now on. The tasks of their runs went with the project.
     for (const automation of this.listAutomations().filter(({ projectId }) => projectId === id))
       this.removeAutomation(automation.id)
@@ -1979,7 +1985,11 @@ export class Store {
   addDecision(
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
     decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'> &
-      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting' | 'authority' | 'bot'>>,
+      Partial<
+        Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting' | 'authority' | 'bot'>
+      > & {
+        teaches?: Teaches | null
+      },
   ): void {
     // At a limit, another account may have gone on with the turn.
     const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
@@ -2030,11 +2040,63 @@ export class Store {
   }
 
   /** The migration has given every older decision an account, so the turn is only a net. */
-  #withAccount({ accountId, ...decision }: typeof decisions.$inferSelect): Decision {
+  #withAccount({ accountId, teaches: _teaches, ...decision }: typeof decisions.$inferSelect): Decision {
     return {
       ...decision,
       accountId: accountId ?? found('turn', decision.turnId, this.findTurn(decision.turnId)).accountId,
     }
+  }
+
+  /** What an answer of the user to a question teaches, as the engine told it when it was asked (learned.ts). */
+  teachesOf(id: string): Teaches | null {
+    const row = this.#db.select({ teaches: decisions.teaches }).from(decisions).where(eq(decisions.id, id)).get()
+    return row?.teaches ?? null
+  }
+
+  /**
+   * What the user was asked between two times, each with what it teaches: not what somebody answered in their place, nor
+   * what Vecdo Bot still looks at.
+   */
+  askedSince(since: number, until: number): (Teaches | null)[] {
+    return this.#db
+      .select({ teaches: decisions.teaches, bot: decisions.bot })
+      .from(decisions)
+      .where(
+        and(
+          gte(decisions.createdAt, since),
+          lt(decisions.createdAt, until),
+          eq(decisions.byBot, false),
+          eq(decisions.byDecider, false),
+          eq(decisions.byVecdo, false),
+        ),
+      )
+      .all()
+      .flatMap(({ teaches, bot }) => (bot?.did === 'looks' ? [] : [teaches]))
+  }
+
+  /** What the user allowed again and again, of the projects that are still there. */
+  listLearned(): LearnedRow[] {
+    return this.#db.select().from(learned).orderBy(asc(learned.changedAt), asc(learned.id)).all()
+  }
+
+  findLearned(
+    rule: Pick<LearnedRow, 'projectId' | 'category' | 'title' | 'rule' | 'covers' | 'class'>,
+  ): LearnedRow | undefined {
+    const { projectId, category, title, covers } = rule
+    return this.#db
+      .select()
+      .from(learned)
+      .where(
+        and(
+          ...[eq(learned.projectId, projectId), eq(learned.category, category), eq(learned.title, title)],
+          ...[eq(learned.rule, rule.rule), eq(learned.covers, covers), eq(learned.class, rule.class)],
+        ),
+      )
+      .get()
+  }
+
+  putLearned(row: LearnedRow): void {
+    this.#db.insert(learned).values(row).onConflictDoUpdate({ target: learned.id, set: row }).run()
   }
 
   /** The answered decisions in all tasks of a project, oldest first. */
@@ -3161,6 +3223,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'jobs':
     case 'followup':
     case 'backup':
+    case 'learned':
     case 'review.finished':
     case 'secret.saved':
     case 'merge':

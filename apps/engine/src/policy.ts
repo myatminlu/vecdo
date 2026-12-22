@@ -13,6 +13,7 @@ import {
   DATABASE_IMAGES,
   dockerGlobals,
   engineWhere,
+  type NamedDatabase,
   opensTunnel,
   readSmall,
   remakeOf,
@@ -22,6 +23,7 @@ import {
   withoutWrappers,
   wordsShown,
 } from './databases.ts'
+import { type DatabaseAt, type Taken, takenByClient, takenByTool } from './databases-taken.ts'
 import { blobId, gitObjects, treeEntries } from './git-objects.ts'
 import { readItself } from './own-files.ts'
 import { isInside as isWithin, realPath } from './platform.ts'
@@ -40,6 +42,11 @@ export interface Concern {
   rule?: string
   /** The task's own branch or its pull request, which can be undone: asked only when the user wants that. */
   own?: true
+  /**
+   * A push that Vecdo can tell reaches neither the main branch of its server, nor a branch that releases or goes live,
+   * nor a tag. What the user allows again and again is learned of these alone (`learned.ts`).
+   */
+  apart?: true
   /**
    * Data on this computer that the project can make again, like a database on localhost or in a container of Docker: not
    * asked, as the owner decided on 2026-12-10, but told in the chat with this text, what goes and how to make it again.
@@ -71,6 +78,7 @@ export interface Concern {
  * commits of `names`, which are deleted or put elsewhere, with `renamed`, which only loses its name. `stash`: entries
  * of the stash. `worktree`: the folder of a worktree. `push`: what `branches` are on the server `remote`, which a forced
  * push replaces or `deletes` removes; `null` for the remote or the branch that git itself takes for the branch it is on.
+ * `database`: one database of this computer.
  */
 export type Goes =
   | { kind: 'files'; paths: string[] }
@@ -78,6 +86,7 @@ export type Goes =
   | { kind: 'stash'; folder: string; entries: number[] | 'all' }
   | { kind: 'worktree'; folder: string; path: string }
   | { kind: 'push'; folder: string; remote: string | null; branches: string[] | null; deletes: boolean }
+  | { kind: 'database'; at: DatabaseAt }
 
 /** Scripts call scripts. Deeper than this is not followed. */
 const MAX_DEPTH = 6
@@ -788,6 +797,33 @@ function hooksFor<T>(call: Call, find: () => T): T {
   }
 }
 
+/** What the lines judged now do to databases that are here for certain, see `takingDatabases`. */
+let taking: Taken[] | null = null
+
+/**
+ * The databases of this computer whose schema a command changes, or which it empties or deletes, also in the scripts
+ * that it runs: those that Vecdo knows to be here, whose data goes without a question, so that the engine keeps them
+ * first (`Decisions`). `judge` reads the command, like with `concernsOf`.
+ */
+export function takingDatabases<T>(judge: () => T): { judged: T; taken: Taken[] } {
+  const outer = taking
+  const taken: Taken[] = []
+  taking = taken
+  try {
+    return { judged: judge(), taken }
+  } finally {
+    taking = outer
+  }
+}
+
+/** Why nothing is kept of a database that Vecdo does not know to be on this computer, whatever its name says. */
+const NOT_LOCAL: Record<Exclude<Where, 'here'>, string> = {
+  elsewhere:
+    'this database is not on this computer, and people may write to it after a copy is made, which an Undo would lose, so Vecdo keeps nothing first',
+  unknown:
+    'Vecdo cannot tell that this database is on this computer and that nobody else writes to it, so it counts as production and nothing is kept first',
+}
+
 /**
  * What the clients of databases in a line do, like psql or docker exec db psql, as the review of #167 asked: their
  * statements come from their options, the files they read, a heredoc or a pipe. Deleting data of a database that is
@@ -825,15 +861,38 @@ function databaseConcerns(command: string, placed: Placed[], depth: number): Con
       concerns.push(...concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, 'sh', doubtOf(at)))
     }
     if (escapes.unreadable) concerns.push(data('Run a command through the database client?'))
-    return [{ client, at, where, effect }]
+    const plain = !at.elsewhere && !at.doubtful && !escapes.switches
+    const taken =
+      effect === 'read'
+        ? null
+        : plain
+          ? takenByClient(client, calls, index, at.unsure ? null : at.folder, effect === 'delete', () => {
+              return composeProject(client.container?.compose ?? [], at)?.name ?? null
+            })
+          : { at: null, deletes: effect === 'delete', schema: false }
+    if (taken && !taken.none && where === 'here' && (taken.deletes || taken.schema)) taking?.push(taken)
+    return [{ client, at, where, effect, taken }]
   })
   const away = ({ where, at }: { where: Where; at: Place }) => where !== 'here' || at.computer === true
   const deleting = judged.filter(({ effect }) => effect === 'delete')
   const changing = judged.filter(({ effect }) => effect === 'change')
-  if (deleting.some(away)) concerns.push(data('Delete database data?'))
+  // The one database that the line changes, where the engine can keep it itself: here, or a file of SQLite, which it
+  // opens itself and keeps only in a folder of the project. Never one of a server that Vecdo does not know to be here:
+  // what answers there may lead to production, and what it says of itself is no proof.
+  const [only, another] = [...deleting, ...changing]
+  const keeps = only && !another && (only.where === 'here' || only.taken?.at?.engine === 'sqlite') ? only : undefined
+  const asked = (title: string): Concern => {
+    if (keeps?.taken?.at) return { ...data(title), goes: { kind: 'database', at: keeps.taken.at } }
+    const far = [...deleting, ...changing].filter(({ where }) => where !== 'here')
+    const [place] = far
+    if (!place) return data(title)
+    const where = far.some((each) => each.where === 'unknown') ? 'unknown' : 'elsewhere'
+    return { ...data(title), never: NOT_LOCAL[where] }
+  }
+  if (deleting.some(away)) concerns.push(asked('Delete database data?'))
   if (changing.some(away)) {
     const elsewhere = changing.some(({ where }) => where === 'elsewhere')
-    concerns.push(data(elsewhere ? 'Change a database elsewhere?' : 'Change the database?'))
+    concerns.push(asked(elsewhere ? 'Change a database elsewhere?' : 'Change the database?'))
   }
   const local = deleting.filter((judgedOne) => !away(judgedOne))
   const [first] = local
@@ -8186,12 +8245,14 @@ const git: Rule = (all, start) => {
   while (args[0]?.startsWith('-')) {
     options.push(args[0])
     if (args[0] === '-C' || args[0] === '--work-tree') at = inFolder(at, args[1] ?? '')
+    const joined = /^(?:-c|--config-env=)(.+)$/.exec(args[0])?.[1]
     if (args[0] === '-c' || args[0] === '--config-env') settings.push((args[1] ?? '').split('=')[0] ?? '')
-    else if (/^-c./.test(args[0])) settings.push(args[0].slice(2).split('=')[0] ?? '')
+    else if (joined) settings.push(joined.split('=')[0] ?? '')
     args = args.slice(['-C', '-c', '--git-dir', '--work-tree', '--config-env'].includes(args[0]) ? 2 : 1)
   }
   const configured = settings.length > 0 || Object.keys(start.env ?? {}).some((name) => /^GIT_CONFIG(_|$)/.test(name))
-  const [command = '', ...rest] = args
+  const [command = '', ...given] = args
+  const rest = command === 'push' ? withoutFiles(given) : given
   const has = (...options: string[]) => rest.some((arg) => options.includes(arg))
   // Whether the engine's own git would find the same as this call: no alias, no settings or variables of git for it,
   // no other git folder, and nothing that xargs gives it. Only then is what goes said (`Goes`).
@@ -8244,7 +8305,8 @@ const git: Rule = (all, start) => {
       ) {
         return data('Delete or overwrite branches on the server?')
       }
-      const forced = rest.some((arg) => /^(-f|--force.*|--mirror|\+.+)$/.test(arg))
+      // Also among other short options, like -uf, but not in the value of -o.
+      const forced = rest.some((arg) => /^(-[a-np-zA-Z0-9]*f[a-zA-Z0-9]*|--force.*|--mirror|\+.+)$/.test(arg))
       // Not the same category, so that a standing permission to push does not cover it.
       if (forced) {
         const goes = pushGone(rest, at, false)
@@ -8257,10 +8319,22 @@ const git: Rule = (all, start) => {
       }
       const current = ownBranch(at)
       const targets = pushTargets(rest, current)
-      if (current && targets?.every((target) => target === current))
+      // Where Vecdo cannot tell that it goes to a server that the repository knows already, it is a push like any other,
+      // and "Always" allows only this very command, not one to the same branch of another server.
+      if (!targets || !toKnownRemote(rest, options, settings, at)) return push('Push to the server?')
+      if (current && targets.every((target) => target === current))
         return { ...push('Push its own branch?'), own: true, rule: 'git push of its own branch' }
-      return { ...push('Push to the server?'), ...(targets ? { rule: `git push to ${targets.join(' ')}` } : {}) }
+      return {
+        ...push('Push to the server?'),
+        rule: `git push to ${targets.join(' ')}`,
+        ...(reachesNoMain(rest, targets, at.folder) ? { apart: true as const } : {}),
+      }
     }
+    case 'remote':
+    case 'config':
+      return changesAddress(command, rest) && reachesItsRepository(rest, at)
+        ? { ...push('Change where git sends the work?'), consequence: ELSEWHERE_LATER }
+        : null
     case 'switch':
     case 'checkout': {
       // -B and -C put a branch that is there where the task is, like git branch -f: also main.
@@ -8462,10 +8536,12 @@ const gh: Rule = (given, at) => {
         : 'Close the pull request and delete its branch?',
     )
   }
-  // Its own pull request can be closed again, like its branch can be deleted.
-  if (group === 'pr' && verb === 'create') return { ...push('Open a pull request?'), own: true, rule: 'gh pr create' }
-  if (group === 'pr' && (verb === 'edit' || verb === 'ready'))
-    return { ...push('Change a pull request?'), own: true, rule: `gh pr ${verb}` }
+  // Its own pull request can be closed again, like its branch can be deleted: only in the repository of the task, not in
+  // one that -R, a variable or an address names, where others would read it. Without that, "Always" is this command.
+  if (group === 'pr' && (verb === 'create' || verb === 'edit' || verb === 'ready')) {
+    const asked = push(verb === 'create' ? 'Open a pull request?' : 'Change a pull request?')
+    return inItsRepository(given, at) ? { ...asked, own: true, rule: `gh pr ${verb}` } : asked
+  }
   if (group === 'pr' && verb === 'merge')
     return {
       ...push('Merge the pull request?'),
@@ -8579,13 +8655,43 @@ export const sharedWhy = (name: string) =>
 export const SHARED =
   /^(main|master|trunk|develop|development|dev|staging|stage|production|prod|release|gh-pages)$|^(release|hotfix)\//
 
+/** Branches from which something may be released or go live by a word of their name, beside the main one of a server. */
+const LIVE = /(^|[^a-z0-9])(main|master|trunk|production|prod|prd|live|stable|releases?|hotfix|gh-pages)([^a-z0-9]|$)/i
+
+/** The branch that a server takes for its main one, as the repository knows it. `null` when it does not say. */
+function mainOf(folder: string, remote: string): string | null {
+  const found = gitFolders(folder)
+  if (!found || !remotesOf(folder).includes(remote)) return null
+  const head = read(`refs/remotes/${remote}/HEAD`, found.common) ?? ''
+  const [, of, name] = /^ref: refs\/remotes\/([^/]+)\/(.+)$/m.exec(head) ?? []
+  return of === remote && name ? name.trim() : null
+}
+
+/**
+ * Whether a push reaches neither the main branch of its server, nor a branch that releases or goes live, nor a tag.
+ * What Vecdo cannot tell, like without a remote that it knows, may be any of them.
+ */
+function reachesNoMain(args: string[], targets: readonly string[], folder: string): boolean {
+  const [remote, ...refspecs] = args.filter((arg) => !arg.startsWith('-'))
+  const main = remote === undefined ? null : mainOf(folder, remote)
+  const common = gitFolders(folder)?.common
+  if (main === null || !common || refspecs.length !== targets.length || refspecs.includes('tag')) return false
+  const packed = read('packed-refs', common) ?? ''
+  const isTag = (name: string) =>
+    /^v?\d+(\.\d+)+/.test(name) ||
+    read(`refs/tags/${name}`, common) !== null ||
+    packed.split('\n').some((line) => line.endsWith(` refs/tags/${name}`))
+  return targets.every((name) => name !== main && !LIVE.test(name) && !isTag(name))
+}
+
 /**
  * The branch that a worktree of the task is on, when the command runs in it and the branch is not one that others work
  * on too, like main or the default branch of the server.
  */
 function ownBranch({ workspace, folder }: Place): string | null {
   const task = workspace.find((path) => isWithin(real(path), real(folder)))
-  if (!task) return null
+  // Another repository in the folder of the task, like one that it cloned there, has its own branches and servers.
+  if (!task || real(dotGitOf(folder)?.place ?? '') !== real(task)) return null
   const pointer = /^gitdir: (.+)$/m.exec(read('.git', task) ?? '')?.[1]?.trim()
   const gitDir = pointer ? resolve(task, pointer) : join(task, '.git')
   const branch = /^ref: refs\/heads\/(.+)$/m.exec(read('HEAD', gitDir) ?? '')?.[1]?.trim()
@@ -8616,6 +8722,270 @@ function pushTargets(args: string[], current: string | null): string[] | null {
     return target === 'HEAD' || target === '' ? current : target.replace(/^refs\/heads\//, '')
   })
   return targets.every((target): target is string => target !== null && !target.startsWith('refs/')) ? targets : null
+}
+
+/** The words of the call that is judged without the files of < and >, which come after its own, like 2>/dev/null. */
+function withoutFiles(rest: string[]): string[] {
+  const call = judgedNow()?.running.at(-1)
+  const files = [...(call?.outputs ?? []), ...(call?.inputs ?? [])]
+  let end = rest.length
+  while (rest.length - end < files.length && files.includes(rest[end - 1] ?? '')) end--
+  return rest.slice(0, end)
+}
+
+/** What changing the address of a server brings about, in the words of a question. */
+const ELSEWHERE_LATER = 'What git and gh send from this repository later may go to another server.'
+
+/** The settings that a git command gets for itself with -c and that say nothing about where a push goes. */
+const PLAIN_SETTING =
+  /^(user|author|committer|commit|gpg|color|column|advice|pack|gc|core\.(pager|editor|quotepath|autocrlf|eol|filemode|longpaths)|http\.(version|postbuffer|lowspeedlimit|lowspeedtime)|push\.autosetupremote)(\.|$)/i
+/** The options of a push that change nothing about where it goes, or what else it takes along. */
+const PLAIN_PUSH =
+  /^(-[uqv46]+|--((no-)?(set-upstream|quiet|verbose|verify|progress|porcelain|atomic|thin)|ipv4|ipv6|no-signed|no-follow-tags|no-recurse-submodules|recurse-submodules=(no|check)))$/
+/** What a push may tell the server, as GitLab takes it, but for merging what it opens. */
+const PLAIN_PUSH_OPTION = /^(ci\.skip|merge_request\.(create|draft|title|description|target|label|unlabel)(=[\s\S]*)?)$/
+/** The settings with which a push goes elsewhere, or takes more along than the branch that it names. */
+const PUSHES_MORE: readonly [key: RegExp, unless: RegExp][] = [
+  [/^push\.default$/i, /^(simple|current|nothing)$/i],
+  [/^push\.followtags$|^submodule\.recurse$/i, /^(false|no|off|0)$/i],
+  [/^push\.recursesubmodules$/i, /^(false|no|off|0|check)$/i],
+  [/^push\.pushoption$/i, /^$/],
+]
+/** The settings that decide to which server git and gh send something. */
+const ADDRESS =
+  /^(remote\..+\.(url|pushurl|receivepack|push|mirror|vcs|proxy|gh-resolved)|url\..+|include(if\..+)?\.path|core\.(sshcommand|gitproxy|worktree)|https?\.(.+\.)?(proxy|sslverify))$/i
+/** Those, and what else a push of the same line would go by. */
+const STEERS_PUSH =
+  /^(remote|url|branch|push|include|includeif|submodule|https?|core|credential|extensions|protocol|alias)\./i
+/** Variables with which git or gh work on another repository, on another server, or with other settings. */
+const STEERS =
+  /^(HOME|USERPROFILE|XDG_CONFIG_HOME|(GIT|GH|GITHUB)_(?!(TERMINAL_PROMPT|OPTIONAL_LOCKS|TRACE|CURL_VERBOSE|PAGER|EDITOR|SEQUENCE_EDITOR|MERGE_AUTOEDIT|LFS_SKIP_SMUDGE|LFS_SKIP_PUSH|(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)|PROMPT_DISABLED|NO_UPDATE_NOTIFIER|FORCE_TTY|SPINNER_DISABLED|DEBUG)$)\w+)$/i
+
+/** What git config writes, by the key that it writes: `null` where it only reads, '' where Vecdo cannot tell which. */
+function configKey(rest: string[]): string | null {
+  if (rest.some((arg) => /^(-l|--list|--get(-.*)?|-h|--help)$/.test(arg))) return null
+  const words = gitConfigWords(rest.filter((arg) => !/^--unset(-all)?$/.test(arg)))
+  if (words === null) return ''
+  const [first = '', second = ''] = words
+  if (/^(get|list|get-.*)$/.test(first)) return null
+  if (/^(edit|remove-section|rename-section)$/.test(first)) return ''
+  if (/^(set|add|unset)$/.test(first)) return second
+  return words.length > 1 || rest.some((arg) => arg.startsWith('--unset')) ? first : null
+}
+
+/** Whether git remote or git config changes to which server git sends something, see `ADDRESS`. */
+function changesAddress(command: string, rest: string[]): boolean {
+  if (command === 'remote') return ['add', 'set-url', 'rename'].includes(rest.find((arg) => !arg.startsWith('-')) ?? '')
+  const key = configKey(rest)
+  return key !== null && (key === '' || /[$`%]/.test(key) || ADDRESS.test(key))
+}
+
+/**
+ * Whether a change of the settings of git reaches the repository of the task: one there, or in the user's own settings
+ * for every repository. One of a repository elsewhere, like one that a test makes, does not.
+ */
+function reachesItsRepository(rest: string[], at: Place): boolean {
+  if (at.unsure || rest.some((arg) => /^(--global|--system|-f|--file(=.*)?)$/.test(arg))) return true
+  const common = gitFolders(at.folder)?.common
+  if (common === undefined) return false
+  return at.workspace.some((path) => real(gitFolders(path)?.common ?? '') === real(common))
+}
+
+/** The settings of git for a folder, by their keys, with every value that its files give them, in their order. */
+function gitSettingsOf(folder: string): Map<string, string[]> {
+  return once('settings of git', folder, () => {
+    const found = new Map<string, string[]>()
+    for (const file of gitConfigFiles(folder))
+      for (const [key, value] of gitSettings(readSmall(file) ?? '')) found.set(key, [...(found.get(key) ?? []), value])
+    return found
+  })
+}
+
+/** The servers that the repository of a folder knows, by their names, each with its address. */
+function serversOf(folder: string): Map<string, string> {
+  const found = new Map<string, string>()
+  for (const [key, values] of gitSettingsOf(folder)) {
+    const name = /^remote\.(.+)\.url$/.exec(key)?.[1]
+    if (name && values[0]) found.set(name, values[0])
+  }
+  return found
+}
+
+/**
+ * Whether git and gh do here what the settings of the task's repository say, as they are now, before the line runs. Not
+ * with a variable that names another repository or server, not in another repository, which the line may only make, and
+ * not after something in the line that changes those settings, or in a program that runs it elsewhere. What a script or
+ * a program of the project changes by itself Vecdo does not see.
+ */
+function asItStands(at: Place): boolean {
+  const context = judgedNow()
+  const running = context?.running.at(-1)
+  if (!context || !running || at.unsure || at.fed !== undefined || !existsSync(at.folder)) return false
+  const task = at.workspace.find((path) => isWithin(real(path), real(at.folder)))
+  if (!task || real(dotGitOf(at.folder)?.place ?? '') !== real(task)) return false
+  if (Object.keys(at.env ?? {}).some((name) => STEERS.test(name))) return false
+  const lines = [at.line ?? '', ...context.lines]
+  if (lines.some((line) => buildsNames(line) || OWN_GIT.test(line)) || changesWhatGitRuns(running, at)) return false
+  // find -execdir and containers run it in a folder, or on a disk, that Vecdo does not see.
+  const elsewhere = ({ words }: Call) => {
+    const program = nameOfProgram(runs(words).path, at.dialect)
+    return CONTAINER_PROGRAMS.has(program) || words.some((word) => /^-(execdir|okdir)$/.test(word))
+  }
+  if (context.running.some(elsewhere)) return false
+  const below = real(at.folder) !== real(task)
+  return !context.calls.some(({ call, at: there }) => call !== running && steersGit(call, there, below))
+}
+
+/** A function of the line's own by the name of git or gh, as sh, fish and PowerShell write one. */
+const OWN_GIT = /(?:^|[\s;&|({])(?:function\s+(?:\w+:)?(?:git|gh)(?:\.exe)?(?![\w.-])|(?:git|gh)\s*\(\s*\))/i
+
+/**
+ * Whether a call gives a word another meaning for what comes after it, like alias git='git -c …', hash -p /tmp/x git,
+ * Set-Alias of PowerShell or doskey of cmd. Of any word: an alias of zsh for every place (-g), one of env or one that
+ * ends in a space changes a git after it as well. The aliases that only list or go away do not.
+ */
+function givesNames(program: string, args: string[]): boolean {
+  const names = args.filter((arg) => !arg.startsWith('-'))
+  if (program === 'alias') return names.length > 1 || names.some((name) => name.includes('='))
+  if (program === 'hash') return names.length > 0
+  return /^(set-alias|new-alias|import-alias|sal|nal|ipal|doskey|abbr)$/i.test(program)
+}
+
+/** Whether a call of a line may change where git and gh send something, see `asItStands`. `below`: in a subfolder. */
+function steersGit(call: Call, at: Place, below: boolean): boolean {
+  const { path, args, env } = runs(call.words)
+  // A variable that the call sets, exports or reads, also as PowerShell and cmd write it.
+  const named = (word: string) => /^(?:\$\{?env:|env:)?([A-Za-z_]\w*)\}?(?:\s*\+?=|$)/i.exec(word)?.[1] ?? ''
+  if (Object.keys(env).some((name) => STEERS.test(name))) return true
+  if (call.words.some((word) => STEERS.test(named(word)))) return true
+  const program = nameOfProgram(path, at.dialect)
+  if (givesNames(program, args) || call.words.some((word) => /^[${]*(alias|function):/i.test(word))) return true
+  if (program === 'git') {
+    const { command, rest } = gitIn(args, at)
+    if (command === 'submodule') return true
+    if (command === 'remote') return changesAddress(command, rest)
+    if (command === 'config') {
+      const key = configKey(rest)
+      return key !== null && (key === '' || /[$`%]/.test(key) || STEERS_PUSH.test(key))
+    }
+    return below && (command === 'clone' || command === 'init' || command === 'worktree')
+  }
+  // The git folder itself, but for a lock that is left, like rm -f .git/index.lock.
+  if (call.words.some((word) => /(^|[\\/=])\.git([\\/]|$)/.test(word) && !/\.lock$/.test(word))) return true
+  // What may put another repository into a folder of the task.
+  return below && /^(gh|cp|mv|ln|rsync|ditto|tar|unzip|7z|robocopy|xcopy|copy|move|copy-item|move-item)$/.test(program)
+}
+
+/**
+ * Whether a `git push` goes to a server that the repository knows already, and takes only the branches along that it
+ * names: by its name, or the one that git takes by itself, and with nothing in the command, its line or the settings
+ * that sends it elsewhere, has the server run another program, or lets it write more. An option that Vecdo does not
+ * know counts as one that may.
+ */
+function toKnownRemote(rest: string[], options: string[], settings: string[], at: Place): boolean {
+  if (!options.every((option) => /^(-C|-c.*|-P|--no-pager|--no-optional-locks)$/.test(option))) return false
+  if (!settings.every((key) => PLAIN_SETTING.test(key)) || !asItStands(at)) return false
+  const words: string[] = []
+  for (let n = 0; n < rest.length; n++) {
+    const arg = rest[n] ?? ''
+    const told = /^(?:-o|--push-option)(?:=|$)|^-o/.test(arg)
+    if (told) {
+      const joined = arg.replace(/^(-o|--push-option=?)/, '')
+      if (!PLAIN_PUSH_OPTION.test(joined || (rest[++n] ?? ''))) return false
+    } else if (!arg.startsWith('-')) words.push(arg)
+    else if (!PLAIN_PUSH.test(arg)) return false
+  }
+  const [named, ...specs] = words
+  const branch = currentBranch(at.folder)
+  // Without a branch of its own words, it takes the one that the task is on, which a switch before it changes.
+  const onHead = specs.length === 0 || specs.some((spec) => !spec.includes(':') && /^(HEAD|@)$/.test(spec))
+  if (onHead && (branch === null || switchesBranch(at))) return false
+  const set = gitSettingsOf(at.folder)
+  const last = (key: string) => set.get(key)?.at(-1)
+  const servers = serversOf(at.folder)
+  const remote =
+    named ??
+    last(`branch.${branch}.pushremote`) ??
+    last('remote.pushdefault') ??
+    last(`branch.${branch}.remote`) ??
+    (servers.size === 1 ? [...servers.keys()][0] : 'origin')
+  if (remote === undefined || !servers.has(remote)) return false
+  if (set.has(`remote.${remote}.push`) || set.has(`remote.${remote}.vcs`)) return false
+  if (set.get(`remote.${remote}.mirror`)?.some((value) => !/^(false|no|off|0)$/i.test(value))) return false
+  // With push.default = upstream, also a branch that is named goes to the one that it follows, like main.
+  return [...set].every(([key, values]) => {
+    const [, unless] = PUSHES_MORE.find(([more]) => more.test(key)) ?? []
+    return !unless || values.every((value) => unless.test(value))
+  })
+}
+
+/** Whether something else in the line may put the task on another branch, like git switch develop before a push. */
+function switchesBranch(at: Place): boolean {
+  const running = judgedNow()?.running.at(-1)
+  return (judgedNow()?.calls ?? []).some(({ call, at: there }) => {
+    const { path, args } = runs(call.words)
+    if (call === running || nameOfProgram(path, there.dialect) !== 'git') return false
+    const { command, rest } = gitIn(args, at)
+    if (command === 'branch') return rest.some((arg) => /^(-[mM]|--move)$/.test(arg))
+    return ['checkout', 'switch', 'symbolic-ref'].includes(command) && !rest.includes('--')
+  })
+}
+
+/** The repository that an address or the words of -R name, like github.com/owner/shop, `null` where that is unclear. */
+function repositoryNamed(address: string): string | null {
+  const bare = address
+    .trim()
+    .replace(/[?#].*$/, '')
+    .replace(/\/+$/, '')
+  const url = /^(?:https?|ssh|git):\/\/(?:[^/@]*@)?([^/:@]+)(?::\d+)?\/([^/]+)\/([^/]+)$/i.exec(bare)
+  const scp = /^(?:[^/:@]+@)?([^/:@]+):([^/]+)\/([^/]+)$/.exec(bare)
+  const plain = /^(?:([^/:@]+)\/)?([\w.-]+)\/([\w.-]+)$/.exec(bare)
+  const [, host = 'github.com', owner = '', name = ''] = url ?? scp ?? plain ?? []
+  if (!owner || !name || /[$`%*{}]/.test(host + owner + name)) return null
+  // A host without a dot is a name of the settings of ssh, like github-work, and ssh.github.com is GitHub on port 443.
+  const server = !host.includes('.') || /^ssh\.github\.com$/i.test(host) ? 'github.com' : host
+  return `${server}/${owner}/${name.replace(/\.git$/i, '')}`.toLowerCase()
+}
+
+/**
+ * Whether gh works on the repository of the task itself: the one of its server `origin`, or of the only one that it
+ * knows. Not one that -R, GH_REPO, GH_HOST or the address of a pull request names, nor the one that the project was
+ * forked from, which gh takes where both are known, and not a pull request from the repository of someone else.
+ */
+function inItsRepository(given: string[], at: Place): boolean {
+  if (!asItStands(at)) return false
+  const servers = serversOf(at.folder)
+  const own = servers.has('origin') ? 'origin' : servers.size === 1 ? [...servers.keys()][0] : undefined
+  if (own === undefined) return false
+  const itself = repositoryNamed(servers.get(own) ?? '')
+  const names: (string | null)[] = []
+  for (let n = 0; n < given.length; n++) {
+    const arg = given[n] ?? ''
+    // Also after short options without a value, like -fR owner/shop.
+    const [, joined] = /^(?:-[defw]*R=?|--repo=)(.+)$/s.exec(arg) ?? []
+    if (/^(-[defw]*R|--repo)$/.test(arg)) names.push(given[++n] ?? '')
+    else if (joined) names.push(joined)
+    else if (/^(-[defw]*H|--head)$/.test(arg)) {
+      if ((given[++n] ?? '').includes(':')) return false
+    } else if (/^(-[defw]*H|--head=).*:/.test(arg)) return false
+    // The value of another option is no pull request, like the text of --body.
+    else if (
+      /^(-[abFtTBlmpr]|--(title|body|body-file|base|template|(add-|remove-)?(assignee|label|project|reviewer)|(remove-)?milestone|recover))$/.test(
+        arg,
+      )
+    )
+      n++
+    else if (/^https?:\/\//i.test(arg)) names.push(arg.replace(/\/pull\/\d+.*$/i, ''))
+  }
+  if (names.length > 0) return itself !== null && names.every((name) => repositoryNamed(name ?? '') === itself)
+  // Without a name, the one that gh repo set-default chose, else upstream before github before origin.
+  const chosen = [...servers.keys()].filter((name) => gitSettingsOf(at.folder).has(`remote.${name}.gh-resolved`))
+  const said = gitSettingsOf(at.folder).get(`remote.${chosen[0]}.gh-resolved`)?.at(-1)
+  if (chosen.length > 1) return false
+  if (said !== undefined && said !== 'base') return itself !== null && repositoryNamed(said) === itself
+  const first = ['upstream', 'github', 'origin'].find((name) => servers.has(name))
+  const base = chosen[0] ?? first ?? own
+  return base === own || (itself !== null && repositoryNamed(servers.get(base) ?? '') === itself)
 }
 
 const registry = when(
@@ -8681,6 +9051,7 @@ const containersOf =
       const databases = new Set(project.volumes.filter(({ database }) => database).map(({ name }) => name))
       if (named.length === 0 || !named.every((name) => databases.has(name))) return asked
     } else if (!project.volumes.every(({ database }) => database)) return asked
+    taking?.push({ at: null, other: 'volume', deletes: true })
     const what = `Deletes the Docker volumes of the databases of ${project.name} on this computer with their data`
     return {
       ...asked,
@@ -8967,24 +9338,28 @@ const databaseTool =
         return set ? [[set[1] ?? '', set[2] ?? '']] : []
       }),
     )
-    const plainly = () =>
-      toolWhere(tool, args, { ...(at.env ?? {}), ...assigned }, { folder: at.folder, task: at.workspace })
+    const named: NamedDatabase[] = []
+    const settings = { folder: at.folder, task: at.workspace, found: (one: NamedDatabase) => void named.push(one) }
+    const plainly = () => toolWhere(tool, args, { ...(at.env ?? {}), ...assigned }, settings)
     // Also with what the line exports, like . ./.env.test with export DATABASE_URL=…, which only ever adds doubt.
     const found = (): Where => {
       const plain = plainly()
       const exported = exportedBy(at)
       if (Object.keys(exported).length === 0 || plain === 'elsewhere') return plain
-      const place = { folder: at.folder, task: at.workspace }
-      const given = toolWhere(tool, args, { ...exported, ...(at.env ?? {}), ...assigned }, place)
+      const given = toolWhere(tool, args, { ...exported, ...(at.env ?? {}), ...assigned }, settings)
       return given === 'elsewhere' ? 'elsewhere' : plain === 'unknown' || given === 'unknown' ? 'unknown' : 'here'
     }
     const where: Where = at.elsewhere ? 'elsewhere' : at.doubtful ? 'unknown' : found()
+    // Planting rows, like db:seed, changes no schema.
+    const taken = where === 'here' && (drops || !/\bseed/.test(line)) ? takenByTool(named, drops) : null
+    if (taken && !taken.none) taking?.push(taken)
     if (drops) {
-      if (where !== 'here' || at.computer === true) return sql
+      if (where !== 'here') return { ...sql, never: NOT_LOCAL[where] }
+      if (at.computer === true) return taken?.at ? { ...sql, goes: { kind: 'database', at: taken.at } } : sql
       return { ...sql, told: toldDeleting('Deletes data of a database on this computer', `${tool} ${line}`, at) }
     }
-    if (where === 'elsewhere') return data('Change a database elsewhere?')
-    if (where === 'unknown' && asks?.test(line)) return data('Change the database?')
+    if (where === 'elsewhere') return { ...data('Change a database elsewhere?'), never: NOT_LOCAL.elsewhere }
+    if (where === 'unknown' && asks?.test(line)) return { ...data('Change the database?'), never: NOT_LOCAL.unknown }
     // What may change where the database is never lets a change of one elsewhere through, like . ./.env.test before
     // prisma db push, whose variables prisma does not get, as hyderabad's rows of #176 found.
     return at.doubtful && found() === 'elsewhere' ? data('Change the database?') : null

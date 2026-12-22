@@ -2,7 +2,9 @@ import { BOT_DEFAULTS, BOT_WAKES_A_DAY, type BotSettings, FAMILY_NAMES, type Set
 import { useRef, useState } from 'react'
 import {
   botLogins,
+  haltedWords,
   loginDetail,
+  MAY_DO,
   problemHere,
   typedNumber,
   type WakeChoice,
@@ -11,6 +13,7 @@ import {
 } from '../bot/plan.ts'
 import { Button, CheckBox, Segmented, Tile, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { BotLearned } from './BotLearned.tsx'
 import { BotNotes } from './BotNotes.tsx'
 import page from './page.module.css'
 import { FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -26,9 +29,9 @@ const WAKES: { value: WakeChoice; label: string }[] = [
 ]
 
 /**
- * Settings / Vecdo Bot, as the owner chose on 2026-12-19: whether it is on, the logins that it and its tasks may use,
- * its brakes, the one button that stops all of it, and the notes that it keeps for itself. Only the user changes what
- * is here: the engine gives the bot no tool for it.
+ * Settings / Vecdo Bot, as the owner chose on 2026-12-19: whether it is on and answers for the user, what it may do, the
+ * logins that it and its tasks may use, its brakes, the one button that stops all of it, and the notes that it keeps for
+ * itself. Only the user changes what is here: the engine gives the bot no tool for it.
  */
 export function VecdoBotPage({
   state,
@@ -78,7 +81,8 @@ export function VecdoBotPage({
     setProblem(null)
     setSwitching(true)
     client
-      .request('bot.switch', { on, ...ids.current })
+      // That it answers for the user is part of turning it on, unless they took that away before.
+      .request('bot.switch', { on, ...ids.current, ...(on ? { answers: own.answers ?? true } : {}) })
       .catch((error: unknown) => setProblem(messageOf(error)))
       .finally(() => setSwitching(false))
   }
@@ -87,14 +91,17 @@ export function VecdoBotPage({
   const hindered = problemHere(bot, data.accounts, ticks)
   const choice = custom ? 'own' : wakeChoiceOf(own.wakesADay, BOT_WAKES_A_DAY)
   const { brakes } = bot.board
+  /** Whether it answers, or would once it is on. */
+  const answers = own.answers ?? !bot.on
+  const halted = bot.on && bot.halted ? haltedWords(bot.halted) : null
 
   return (
     <div className={page.page}>
       <div className={page.content}>
         <h1 className={page.title}>Vecdo Bot</h1>
         <p className={page.intro}>
-          One chat that starts, watches and goes on with your tasks in every project. Only you change what is on this
-          page: the bot cannot.
+          One chat that starts, watches and answers your tasks in every project. Only you change what is on this page:
+          the bot cannot.
         </p>
         <div className={page.gap} />
         <SettingsList label="Vecdo Bot">
@@ -118,6 +125,18 @@ export function VecdoBotPage({
             }
           />
           <SettingsRow
+            name="Answers for you"
+            wrap
+            detail={
+              answers
+                ? 'What can be undone, and what you handed over, in the tasks that it leads. Each answer is marked “by the bot” and counts for nothing else. The rest comes to you, prepared. Turned off, it answers nothing any more, at once.'
+                : 'Off: every question of its tasks comes to you, and it may only suggest an answer.'
+            }
+            control={
+              <Toggle on={answers} label="Vecdo Bot answers for you" onChange={(on) => void change({ answers: on })} />
+            }
+          />
+          <SettingsRow
             name="Works on"
             wrap
             detail="Never an API key. Among the Claude logins you tick, the one with the most left."
@@ -125,6 +144,30 @@ export function VecdoBotPage({
           />
         </SettingsList>
         {hindered && <p className={styles.hindered}>{hindered}</p>}
+        {halted && (
+          <div className={styles.halted} role="status">
+            <p className={styles.haltedText}>
+              <b>{halted.strong}.</b> {halted.rest}
+            </p>
+            <Button onClick={() => void change({ answers: true })}>Let it answer again</Button>
+          </div>
+        )}
+
+        <SettingsHeading
+          title="What it may do"
+          note={answers ? 'In the tasks that it leads' : 'Only while it answers'}
+        />
+        <SettingsList label="What it may do">
+          {MAY_DO.map(({ name, detail, how }) => (
+            <SettingsRow key={name} name={name} wrap detail={detail} control={<FixedValue>{how}</FixedValue>} />
+          ))}
+        </SettingsList>
+        <p className={page.note}>
+          Vecdo tells from the command itself what it is, never from what an agent says of it. What it cannot tell is
+          yours.
+        </p>
+
+        {bot.learned && <BotLearned learned={bot.learned} />}
 
         <SettingsHeading title="Logins it and its tasks may use" note={`${ticked} of ${logins.length} ticked`} />
         <SettingsList label="Logins it may use">

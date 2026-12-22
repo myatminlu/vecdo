@@ -396,10 +396,31 @@ export function describeTakenOut({ written, removed }: { written: string[]; remo
 }
 
 /** What Vecdo kept before a command took it away, in one line. The app puts it back: Settings › Storage. */
-export function keptWords(event: { what: string; detail: string; asked: boolean; expiresAt: number }): string {
+export function keptWords(event: Omit<Extract<TurnEvent, { type: 'backup' }>, 'type' | 'id' | 'bytes'>): string {
   const until = new Date(event.expiresAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-  const before = event.asked ? 'Kept before it went' : 'Not asked, because Vecdo kept it first'
+  const why = event.asked ? 'Kept before it went' : 'Not asked, because Vecdo kept it first'
+  const before = event.kind === 'database' ? 'Kept first' : why
   return `${before}: ${event.what}${event.detail ? ` · ${event.detail}` : ''} · until ${until}. Undo is in the app, in Settings › Storage.`
+}
+
+/** What Vecdo Bot learned from the user's own answers. A rule is handed over only in an app, whose key signs it. */
+export const learnedWords = ({ did, text }: { did: string; text: string }): string =>
+  did === 'offered' || did === 'week' ? `${text} Hand it over in the app, in Settings › Vecdo Bot.` : text
+
+/** Whether Vecdo Bot looks at a question first: the user may answer it too, but it does not wait for them yet. */
+export const botLooks = ({ bot }: Pick<Decision, 'bot'>): boolean => bot?.did === 'looks'
+
+/** What Vecdo Bot says of a question of a task that it leads: that it looks at it first, or what it prepared, and why it is the user's. */
+export function botWords({ bot }: Pick<Decision, 'bot'>): string[] {
+  if (!bot || bot.did === 'answered') return []
+  if (bot.did === 'looks') return ['Vecdo Bot looks at this first. You can answer it too.']
+  const rows = [
+    bot.did === 'prepared' ? 'Prepared by Vecdo Bot, for you to decide.' : '',
+    bot.changes && `What changes: ${bot.changes}`,
+    bot.back && `How to go back: ${bot.back}`,
+    bot.left && `Why you: ${bot.left}`,
+  ]
+  return rows.flatMap((row) => row || [])
 }
 
 /** When agents ask the user first, and how long a question waits. For the terminal and the screen. */
@@ -686,13 +707,16 @@ export class Transcript {
         console.log(bold(event.title))
         break
       case 'decision.answered':
-        this.#line(dim(`Answer: ${event.answer}\n`))
+        this.#line(dim(`${event.byBot ? 'Vecdo Bot answered for you' : 'Answer'}: ${event.answer}\n`))
         break
       case 'preference':
         this.#line(dim(`Remembered for all agents: ${event.text}\n`))
         break
       case 'backup':
         this.#line(dim(`${keptWords(event)}\n`))
+        break
+      case 'learned':
+        this.#line(dim(`${learnedWords(event)}\n`))
         break
       case 'followup':
         this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))
@@ -833,7 +857,9 @@ function describeEnd(
   return warn(event.by === 'user' ? 'Stopped.' : 'Cut off, because the engine was stopped.') + spent
 }
 
-export function printDecision({ about, detail, options, multiple }: Decision): void {
+export function printDecision(decision: Decision): void {
+  const { about, detail, options, multiple } = decision
+  for (const line of botWords(decision)) console.log(dim(line))
   // What the agent says its command does, before the command.
   if (about) console.log(about)
   if (detail) console.log(dim(detail))

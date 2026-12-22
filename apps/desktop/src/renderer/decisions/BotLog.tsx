@@ -1,6 +1,11 @@
-import type { BotAction } from '@vecdo/protocol'
-import { useEffect, useState } from 'react'
-import { actionName, daySummary } from '../bot/plan.ts'
+import type { Backup, BotAction, Decision } from '@vecdo/protocol'
+import { useContext, useEffect, useState } from 'react'
+import { TakeBack } from '../bot/LearnedLine.tsx'
+import { LearnedRules } from '../bot/learned.ts'
+import { actionName, daySummary, logDetail } from '../bot/plan.ts'
+import { Button } from '../parts/parts.tsx'
+import { canUndo, KeptBackups } from '../settings/kept.ts'
+import { UndoBackup } from '../settings/UndoBackup.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import styles from './DecisionsPage.module.css'
@@ -13,18 +18,24 @@ const MOST = 300
 
 /**
  * Decision Box / By the bot: what Vecdo Bot did by itself, the newest first, by day, as the engine wrote it down. It
- * asks before none of it, so it is all told here.
+ * asks before none of it, so it is all told here: what it answered with why, and with Undo where Vecdo kept something.
  */
 export function BotLog({
   state,
   data,
+  decisions,
   onOpen,
 }: {
   state: EngineState
   data: EngineData
+  /** All decisions, for what the bot said of those that it answered or left to the user. */
+  decisions: Decision[]
   onOpen: (workspaceId: string) => void
 }) {
   const { client } = state
+  const here = useContext(KeptBackups)
+  const rules = useContext(LearnedRules)?.rules
+  const [undoing, setUndoing] = useState<Backup | null>(null)
   const [actions, setActions] = useState<BotAction[] | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   // It did something: the engine says the bot anew, at most once in a moment.
@@ -63,23 +74,38 @@ export function BotLog({
           <div className={styles.gap} />
           {list.map((action) => {
             const workspaceId = data.chats.find(({ id }) => id === action.chatId)?.workspaceId
+            const decision = decisions.find(({ id }) => id === action.decisionId) ?? null
+            const backup = data.backups?.find(({ id }) => id === decision?.bot?.backup) ?? null
+            const detail = logDetail(decision, backup)
+            const rule = rules?.find(({ id, status }) => id === decision?.bot?.learned && status === 'active')
             return (
-              <button
-                key={action.id}
-                type="button"
-                className={styles.row}
-                disabled={!workspaceId}
-                title={action.text}
-                onClick={() => workspaceId && onOpen(workspaceId)}
-              >
-                <span className={styles.did}>{actionName(action.kind)}</span>
-                <span className={styles.what}>{action.text}</span>
-                <span className={styles.time}>{timeOfDay(action.at)}</span>
-              </button>
+              <div key={action.id} className={styles.botRow}>
+                <button
+                  type="button"
+                  className={detail ? styles.rowOfTwo : styles.row}
+                  disabled={!workspaceId}
+                  title={[action.text, detail].filter(Boolean).join('\n')}
+                  onClick={() => workspaceId && onOpen(workspaceId)}
+                >
+                  <span className={styles.did}>{actionName(action.kind)}</span>
+                  <span className={styles.twoLines}>
+                    <span className={styles.what}>{action.text}</span>
+                    {detail && <span className={styles.whatMore}>{detail}</span>}
+                  </span>
+                  <span className={styles.time}>{timeOfDay(action.at)}</span>
+                </button>
+                {here && backup && canUndo(backup, Date.now()) && (
+                  <Button look="ghost" onClick={() => setUndoing(backup)}>
+                    Undo
+                  </Button>
+                )}
+                {rule && <TakeBack rule={rule} />}
+              </div>
             )
           })}
         </section>
       ))}
+      {undoing && <UndoBackup backup={undoing} onClose={() => setUndoing(null)} />}
       {actions?.length === MOST && <p className={styles.empty}>The newest {MOST} show here.</p>}
     </>
   )

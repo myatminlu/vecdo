@@ -158,7 +158,7 @@ interface Options {
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
   githubCommand?: string[]
   /** How much is kept of what commands take away, the room of the disk and the clock for it. Other in tests. */
-  keeping?: Partial<Pick<Keeping, 'limits' | 'free' | 'now' | 'pullRequests' | 'pullRequestsInto'>>
+  keeping?: Partial<Pick<Keeping, 'limits' | 'free' | 'now' | 'pullRequests' | 'pullRequestsInto' | 'servers'>>
   /**
    * Gets what says for a waiting question whether the engine kept what its command takes away and proved it
    * (`Decisions.keepFor`), which whoever answers for the user asks first. Tests ask it.
@@ -502,6 +502,7 @@ export async function startEngine(
     ...{ trash: options.trash, network: options.network, bot: vecdoBot },
   })
   hub.useTasks(taskTools)
+  hub.useGate(authority)
   taskTools.useGate(authority)
   hub.useBot({
     is: (chatId) => vecdoBot.is(chatId),

@@ -28,6 +28,7 @@ import {
   memorySecrets,
   newChat,
   temporaryFolder,
+  withServer,
 } from './helpers.ts'
 
 // What proves that an answer comes from the user, as the owner decided on 2026-12-19 (`devices.ts`).
@@ -209,7 +210,7 @@ test('where the engine knows no app, like on a server, the terminal stands in fo
   expect(terminal.level).toBe('app')
   expect(terminal.standsIn).toBe(true)
   const accountId = await addAccount(terminal, 'echo')
-  const { project, chat } = await newChat(terminal)
+  const { project, chat } = await newChat(terminal, withServer())
   await terminal.request('settings.set', { review: false, askBefore: { push: true, publish: false, branch: false } })
   await terminal.request('project.access', { id: project.id, access: 'full' })
   expect((await terminal.request('project.list', {}))[0]?.access).toBe('full')

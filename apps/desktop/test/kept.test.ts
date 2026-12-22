@@ -35,15 +35,16 @@ afterEach(() => {
 
 type Here = NonNullable<Parameters<typeof KeptBackups>[0]['value']>
 
-function line(list: Backup[] | null, asked: boolean, more: Partial<Here> = {}) {
+function line(list: Backup[] | null, asked: boolean, more: Partial<Here> = {}, kind?: 'database') {
   const here: Here = { list, inTheWay: async () => [], undo: async () => {}, open: () => {}, ...more }
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
   roots.push(root)
-  const kept = backup()
+  const kept = (kind && list?.[0]) || backup()
   const shown = createElement(BackupLine, {
     ...{ id: kept.id, what: kept.what, detail: kept.detail, bytes: kept.bytes, expiresAt: kept.expiresAt, asked },
+    ...(kind ? { kind } : {}),
   })
   act(() => root.render(createElement(KeptBackups, { value: here }, shown)))
   const buttons = () => [...document.querySelectorAll('button')]
@@ -110,6 +111,20 @@ test('Undo asks first, says what is in the way, and only then puts it back', asy
   await shown.click('Undo')
   await shown.click('Put back')
   expect(undo).toHaveBeenCalledExactlyOnceWith('b1')
+})
+
+test('a database: nobody would have been asked, and its Undo says what is not in it', async () => {
+  const database = backup({
+    ...{ kind: 'database', what: 'Database shop', where: 'PostgreSQL 18 in the container shop-db-1' },
+    ...{ detail: 'PostgreSQL 18 in the container shop-db-1, 14 tables with 1,203 rows', command: 'pnpm db:reset' },
+  })
+  const shown = line([database], false, {}, 'database')
+  expect(shown.text()).toContain('Kept first: Database shop · PostgreSQL 18 in the container shop-db-1, 14 tables')
+  await shown.click('Undo')
+  const dialog = document.querySelector('[role="alertdialog"]')?.textContent
+  expect(dialog).toContain('Put database shop back?')
+  expect(dialog).toContain('14 tables with 1,203 rows. All of it is again as it was before pnpm db:reset.')
+  expect(dialog).toContain('What was written into it since then is not in it')
 })
 
 test('an Undo that the engine refuses says why and stays open', async () => {

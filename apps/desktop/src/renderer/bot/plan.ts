@@ -1,5 +1,7 @@
 import {
   type Account,
+  type Backup,
+  type BotCheck,
   type BotLogin,
   type BotPull,
   type BotTask,
@@ -8,15 +10,18 @@ import {
   type Decision,
   isPaused,
   leftOf,
+  PERMISSION,
   type VecdoBot,
   type Woke,
   type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
 import { modelName } from '../new-conversation/plan.ts'
+import { canUndo, dayOf } from '../settings/kept.ts'
 import type { Route } from '../shell/plan.ts'
 import type { EngineData } from '../state/engine-state.ts'
 import { timeOfDay } from '../task/transcript.ts'
+import { LEARNED_FROM_YOU } from './learned.ts'
 
 // What the app shows of Vecdo Bot, from the data of the engine. The app decides nothing here: whether the bot may do
 // something, what it leads and what it is told are the engine's. No React here, so that tests can check it.
@@ -35,6 +40,34 @@ export function withoutBot<T extends Pick<EngineData, 'bot' | 'workspaces' | 'ch
     workspaces: data.workspaces.filter(({ id }) => id !== own),
     chats: data.chats.filter(({ workspaceId }) => workspaceId !== own),
   }
+}
+
+/** What stands where a question says for whom it waits, while Vecdo Bot looks at it. */
+export const BOT_LOOKS = `${BOT_NAME} looks first`
+
+/**
+ * Whether Vecdo Bot looks at a question first. The user may answer it too, at any time, but nothing calls them to it
+ * until it is theirs: then the engine says so, and the app tells them as of every question.
+ */
+export const botLooks = ({ status, bot }: Pick<Decision, 'status' | 'bot'>) =>
+  status === 'waiting' && bot?.did === 'looks'
+
+/**
+ * The data as lists show it: a task whose questions all wait for Vecdo Bot works on, and waits for nobody yet. The same
+ * object when there is nothing of that.
+ */
+export function whileBotLooks<T extends Pick<EngineData, 'chats' | 'waiting'>>(data: T): T {
+  if (!data.waiting.some(botLooks)) return data
+  const waiting = data.waiting.filter((decision) => !botLooks(decision))
+  const looked = new Set(data.waiting.filter(botLooks).map(({ chatId }) => chatId))
+  const chats = data.chats.map((chat) => {
+    if (chat.status !== 'waiting' || !looked.has(chat.id)) return chat
+    const own = waiting.find(({ chatId }) => chatId === chat.id)
+    if (!own) return { ...chat, status: 'running' as const, waitingFor: null }
+    const { id: decisionId, title, category } = own
+    return { ...chat, waitingFor: { decisionId, title, category } }
+  })
+  return { ...data, waiting, chats }
 }
 
 /** Where a route leads: the chat of Vecdo Bot has its own page, also from a notification or a search. */
@@ -79,7 +112,7 @@ export function lookedAfter({ bot, workspaces, chats }: Pick<EngineData, 'bot' |
   return new Set(looked.map(({ id }) => id))
 }
 
-/** The questions and permissions of its tasks that wait for the user, the one asked first first. */
+/** The questions and permissions of its tasks that are the user's to answer, the one asked first first. */
 export function botQuestions(
   led: ReadonlySet<string>,
   waiting: readonly Decision[],
@@ -87,7 +120,7 @@ export function botQuestions(
 ): Decision[] {
   const placeOf = new Map(chats.map(({ id, workspaceId }) => [id, workspaceId]))
   return waiting
-    .filter(({ chatId }) => led.has(placeOf.get(chatId) ?? ''))
+    .filter((decision) => led.has(placeOf.get(decision.chatId) ?? '') && !botLooks(decision))
     .toSorted((a, b) => a.createdAt - b.createdAt)
 }
 
@@ -193,6 +226,85 @@ export function stoppedWords(
     action: !on ? '' : tasks > 0 ? 'Resume the bot and its tasks' : 'Resume the bot',
   }
 }
+
+/** The banner over its chat after a trip wire was touched: it answers nothing any more, and leads its tasks on. */
+export function haltedWords({ at, why }: NonNullable<VecdoBot['halted']>): { strong: string; rest: string } {
+  return {
+    strong: `${BOT_NAME} answers nothing for you any more · ${timeOfDay(at)}`,
+    rest: `${why.charAt(0).toUpperCase()}${why.slice(1)} That may mean that something is wrong, so what its tasks ask comes to you.`,
+  }
+}
+
+/** What marks an answer that Vecdo Bot gave, in the chat and in the Decision Box. */
+export const BY_THE_BOT = 'by the bot'
+
+/** An answer of it as the chat says it: a permission in words, a question as it was answered. */
+export const answeredWords = (answer: string): string =>
+  answer === PERMISSION.once ? 'Allowed once' : answer === PERMISSION.no ? 'Not allowed' : answer
+
+/** What the independent check said, for the user. `null`: there was none. */
+export function checkWords(check: BotCheck | null): string | null {
+  if (!check) return null
+  const said = { yes: 'agreed', no: 'said no', unsure: 'was not sure' }[check.says]
+  return `Independent check: ${said}${check.why ? `. ${check.why}` : ''}`
+}
+
+/**
+ * What the card of a waiting question says of Vecdo Bot: that it looks at it first, or what it prepared, and why it is
+ * the user's. What it only suggests stands in the card already (`BotSuggestion`).
+ */
+export function botSaid({
+  status,
+  bot,
+  suggestion,
+}: Pick<Decision, 'status' | 'bot' | 'suggestion'>): { title: string; rows: { name: string; text: string }[] } | null {
+  if (status !== 'waiting' || !bot || bot.did === 'answered') return null
+  if (bot.did === 'looks') return { title: `${BOT_NAME} looks at this first. You can answer it too.`, rows: [] }
+  if (suggestion) return null
+  const rows = [
+    { name: 'What', text: bot.changes },
+    { name: 'Undo', text: bot.back },
+    { name: 'It would', text: bot.answer && [answeredBy(bot.answer), bot.why].filter(Boolean).join(' · ') },
+    // A check that did not agree is why it is the user's, which says so.
+    { name: 'Checked', text: bot.check?.says === 'yes' ? checkWords(bot.check) : null },
+    { name: 'Why you', text: bot.left },
+  ]
+  return {
+    title: bot.did === 'prepared' ? `Prepared by ${BOT_NAME} · needs you` : `${BOT_NAME} leaves this to you`,
+    rows: rows.flatMap(({ name, text }) => (text ? [{ name, text }] : [])),
+  }
+}
+
+/** What it would answer, as something to do. */
+const answeredBy = (answer: string) =>
+  answer === PERMISSION.once ? 'allow it once' : answer === PERMISSION.no ? 'not allow it' : `answer “${answer}”`
+
+/** What it may do, for its settings, as the engine has it (authority.ts). Only words: nothing here changes it. */
+export const MAY_DO: { name: string; detail: string; how: string }[] = [
+  {
+    name: 'Without asking',
+    detail:
+      'Start, stop and go on with tasks · answer their questions · push a task’s own branch to the project’s own server, with its pull request · with tools of servers you trust, make or change one issue, task, page or note · on a Mac, a command outside the data guard, once, after an independent check',
+    how: 'by the bot',
+  },
+  {
+    name: 'After a backup that Vecdo proved',
+    detail:
+      'Delete files, or empty or change a database on this computer, after an independent check · the git history of a task’s own branch',
+    how: 'Undo for 7 days',
+  },
+  {
+    name: 'Prepared, then you',
+    detail:
+      'Production and staging · releases and packages · messages to people · the main branch · a push to another server · data of a database elsewhere · whatever Vecdo cannot tell. What you allow again and again you may hand over, but never what names production or the main branch.',
+    how: 'one click',
+  },
+  {
+    name: 'Never, and never learned',
+    detail: 'Money · passwords, keys and tokens · sign-ins · Full access · this page and its brakes',
+    how: 'only you',
+  },
+]
 
 /** The colour of a state on the board, one of the status colours of the app. */
 export type Tone = 'working' | 'paused' | 'waiting' | 'done' | 'failed'
@@ -357,19 +469,57 @@ const ACTIONS: Record<string, string> = {
   off: 'Off',
   handed: 'Handed over',
   taken: 'Taken back',
+  answer: 'Answered',
+  allow: 'Allowed once',
+  deny: 'Not allowed',
+  prepared: 'Prepared',
+  left: 'Left to you',
+  refused: 'Refused',
+  halted: 'Answers ended',
+  answers: 'Answering',
+  learned: 'Learned',
+  offered: 'Hand over?',
+  handedOver: 'Handed over',
+  kept: 'You keep it',
+  takenBack: 'Asks again',
+  week: 'This week',
 }
 export const actionName = (kind: string): string => ACTIONS[kind] ?? 'Did'
 
-/** What the log says of a day: its wake-ups, the tasks it started and what it suggested. */
+/** What the log says of a day: what it answered and left to the user, its wake-ups, and what it started and suggested. */
 export function daySummary(actions: readonly { kind: string }[]): string {
-  const of = (kind: string) => actions.filter((action) => action.kind === kind).length
+  const of = (...kinds: string[]) => actions.filter(({ kind }) => kinds.includes(kind)).length
+  const answers = of('answer', 'allow', 'deny')
+  const left = of('prepared', 'left')
   return [
+    answers > 0 ? count(answers, 'answer') : '',
+    left > 0 ? `${left} left to you` : '',
     of('wake') > 0 ? count(of('wake'), 'wake-up') : '',
     of('start') > 0 ? `${count(of('start'), 'task')} started` : '',
     of('suggest') > 0 ? `${count(of('suggest'), 'answer')} suggested` : '',
   ]
     .filter(Boolean)
     .join(' · ')
+}
+
+/**
+ * The quiet line under a question in the log: why the bot answered so, the backup, what the check said, or how it ended
+ * when it was the user's. `null`: there is nothing to say.
+ */
+export function logDetail(decision: Decision | null, backup: Backup | null, now = Date.now()): string | null {
+  if (!decision?.bot) return null
+  const { bot, byBot, status } = decision
+  const own = !byBot && (status === 'waiting' ? 'waits for you' : status === 'answered' ? 'you answered it' : '')
+  const kept = bot.backup
+    ? backup && canUndo(backup, now)
+      ? `backup proven, until ${dayOf(backup.expiresAt)}`
+      : backup?.status === 'undone'
+        ? 'put back'
+        : 'no longer kept'
+    : ''
+  // The backup before the check, so that a line that is cut still says that it can be undone.
+  const parts = [bot.learned && LEARNED_FROM_YOU, byBot ? bot.why : bot.left, kept, byBot && checkWords(bot.check), own]
+  return parts.filter(Boolean).join(' · ') || null
 }
 
 /** The choices of "Wake-ups a day", as the owner decided: the usual number, no limit, or an own one. */

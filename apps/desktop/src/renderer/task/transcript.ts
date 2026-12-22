@@ -137,7 +137,16 @@ export type Block =
    */
   | { type: 'skill'; key: string; name: string; uses: { id: string; ok: boolean | null }[] }
   /** A question or a permission that is answered, with the answer of the user or of the Decider. */
-  | { type: 'answer'; key: string; decisionId: string; question: string; answer: string; at: number }
+  | {
+      type: 'answer'
+      key: string
+      decisionId: string
+      question: string
+      answer: string
+      at: number
+      /** Vecdo Bot answered it in the user's place. */
+      byBot?: boolean
+    }
   /**
    * How long a turn worked, without the time it waited for the user, after it finished, and what became of the problems
    * that its reviews found (`ReviewOutcome`): fixed, `open` with what is `left` to the user, only `found`, or `skipped`
@@ -158,7 +167,10 @@ export type Block =
       bytes: number
       expiresAt: number
       asked: boolean
+      kind?: 'database' | undefined
     }
+  /** In the chat of Vecdo Bot: what it learned from the user's own answers. How a rule stands now is in `LearnedRules`. */
+  | ({ type: 'learned'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'learned' }>, 'type'>)
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
   | { type: 'secret'; key: string; name: string; note: string; by: 'agent' | 'user' }
@@ -447,6 +459,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         blocks.push({
           ...{ type: 'answer', key, decisionId: event.decisionId },
           ...{ question: questions.get(event.decisionId) ?? '', answer: event.answer, at },
+          ...(event.byBot ? { byBot: true } : {}),
         })
         break
       case 'account.switched':
@@ -467,6 +480,7 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'preference':
       case 'followup':
       case 'backup':
+      case 'learned':
         blocks.push({ ...event, key })
         break
       case 'artifact':
