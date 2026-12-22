@@ -59,6 +59,8 @@ export interface EngineData {
   confirmations: Confirmation[]
   /** The decisions that were answered with `vecdo` in a terminal, which the chat marks. */
   fromTerminal: Decision[]
+  /** What Vecdo Bot answered in the user's place, which the chat marks, with why. */
+  byBot: Decision[]
   /** What the user paused: since when everything is held, which tasks are pausing, and how many questions are kept. */
   pause: PauseState
   /** What Vecdo kept before a command took it away, for Undo, the newest first. `null` until known. */
@@ -86,6 +88,7 @@ export const NO_DATA: EngineData = {
   devices: [],
   confirmations: [],
   fromTerminal: [],
+  byBot: [],
   pause: { all: null, pausing: [], kept: 0 },
   backups: null,
   bot: null,
@@ -176,7 +179,8 @@ export function applyDecision(data: EngineData, decision: Decision): EngineData 
   if (decision.status !== 'waiting') {
     // An answer from the terminal is kept, so that the chat can say where it came from.
     const fromTerminal = decision.fromTerminal ? upsert(data.fromTerminal, decision) : data.fromTerminal
-    return { ...data, waiting: others, fromTerminal }
+    const byBot = decision.byBot ? upsert(data.byBot, decision) : data.byBot
+    return { ...data, waiting: others, fromTerminal, byBot }
   }
   return { ...data, waiting: [...others, decision].sort((a, b) => a.createdAt - b.createdAt) }
 }
@@ -360,9 +364,15 @@ export class EngineState {
     // Only as the user: an app that is not accepted asks for nothing by itself.
     if (client.level === 'app') void client.request('mcp.importFound', {}).catch(() => {})
     void load('deciderRuns', client.request('decider.list', { limit: 300 })).catch(() => {})
+    // Read once for both.
+    const answered = client.request('decision.list', { status: 'answered' })
     void load(
       'fromTerminal',
-      client.request('decision.list', { status: 'answered' }).then((all) => all.filter((each) => each.fromTerminal)),
+      answered.then((all) => all.filter((each) => each.fromTerminal)),
+    ).catch(() => {})
+    void load(
+      'byBot',
+      answered.then((all) => all.filter((each) => each.byBot)),
     ).catch(() => {})
     // An engine that is older than this app, like one on another computer, knows no pausing: then nothing is paused.
     const paused = client

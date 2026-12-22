@@ -811,6 +811,11 @@ test('an agent of a task that Vecdo Bot leads is told what the minimum guard ref
   for (const said of ['socket', 'named pipe', '$TMPDIR', 'rm -rf', 'Operation not permitted', 'ask the user'])
     expect(led).toContain(said)
   expect(led).not.toContain('you run without Vecdo')
+  // Who may answer it, only for a task that the bot leads, in both guards.
+  for (const access of ['full', 'guarded'] as const) {
+    expect(told(access, true)).toContain('# Who leads this task')
+    expect(told(access, false)).not.toContain('Who leads this task')
+  }
   // The others are told what they were told before.
   expect(told('full', false)).toContain('# Full access')
   expect(told('full', false)).not.toContain('# The minimum guard')

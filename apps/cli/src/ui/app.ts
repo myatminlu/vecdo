@@ -41,6 +41,8 @@ import {
 import { parseAnswer } from '../answer.ts'
 import { editText } from '../edit.ts'
 import {
+  botLooks,
+  botWords,
   describeApplied,
   describeBudget,
   describeChecks,
@@ -297,8 +299,9 @@ class App {
     const tasks = await listTasks(this.#client)
     const count = (status: ChatStatus) => tasks.filter(({ chat }) => chat.status === status).length
     const open = count('running')
+    const waiting = this.#waiting.filter((decision) => !botLooks(decision)).length
     const lines = [
-      this.#waiting.length > 0 && `${amber(`${this.#waiting.length} waiting for you`)}${quiet(' · /decisions')}`,
+      waiting > 0 && `${amber(`${waiting} waiting for you`)}${quiet(' · /decisions')}`,
       open > 0 && `${blue(`${open} running`)}${quiet(' · /tasks')}`,
       count('interrupted') > 0 && `${amber(`${count('interrupted')} cut off`)}${quiet(' · /continue')}`,
       count('paused') > 0 && `${amber(`${count('paused')} paused`)}${quiet(' · /unpause')}`,
@@ -323,7 +326,8 @@ class App {
     const frame = FRAMES[Math.floor(Date.now() / 100) % FRAMES.length] ?? ''
     // Only the time it really worked: while it waits for the user, the question says for how long.
     const time = duration(this.#transcript.workedUntil(Date.now()))
-    const doing = this.#decision ? strongAmber('Waiting for you') : `${blue(frame)} ${this.#doing || 'Working'}`
+    const waits = this.#decision && strongAmber(botLooks(this.#decision) ? 'Vecdo Bot looks first' : 'Waiting for you')
+    const doing = waits ?? `${blue(frame)} ${this.#doing || 'Working'}`
     return [ends(` ${doing}`, quiet(`${time} · esc to stop `), width)]
   }
 
@@ -357,7 +361,10 @@ class App {
         ).render(width)
       : []
     // How long it has waited for the user, above it like in the app: here, and never on the clock of the status line.
-    const waited = new Text(quiet(`Waiting for your answer · ${duration(Date.now() - decision.createdAt)}`), 1, 0)
+    const waits = botLooks(decision) ? 'Vecdo Bot looks first' : 'Waiting for your answer'
+    const waited = new Text(quiet(`${waits} · ${duration(Date.now() - decision.createdAt)}`), 1, 0)
+    // What Vecdo Bot prepared, and why it is the user's.
+    const bot = botWords(decision).flatMap((line) => new Text(quiet(line), 1, 0).render(width))
     // What the agent says its command does, before the command.
     const about = decision.about ? new Text(decision.about, 1, 0).render(width).slice(0, 4) : []
     const detail = decision.detail
@@ -365,7 +372,7 @@ class App {
       : []
     const several = decision.multiple ? [quiet('   Several are possible, like 1,3')] : []
     return [
-      ...['', ...waited.render(width), ...title, ...consequence, ...also, ...backup],
+      ...['', ...waited.render(width), ...title, ...consequence, ...also, ...backup, ...bot],
       ...[...about, ...detail, ...options, ...several],
     ]
   }
@@ -378,7 +385,7 @@ class App {
           isPaused(account) && amber('paused'),
         ].filter(Boolean)
       : [usualAccounts(this.#accounts).length ? 'looking for the account with the most left' : 'no account chosen']
-    const others = this.#waiting.filter((d) => d.chatId !== this.#task?.chat.id).length
+    const others = this.#waiting.filter((d) => d.chatId !== this.#task?.chat.id && !botLooks(d)).length
     const task = this.#task ? taskName(this.#task.workspace) : 'new task'
     const right = others ? amber(`${others} waiting · /decisions`) : quiet('? for help')
     return [
@@ -1076,7 +1083,7 @@ class App {
       'At a limit',
       autoSwitch ? 'go on with the account of the same agent that has the most left' : 'stop and wait for you',
     ])
-    const others = this.#waiting.filter((d) => d.chatId !== task?.chat.id).length
+    const others = this.#waiting.filter((d) => d.chatId !== task?.chat.id && !botLooks(d)).length
     if (others) rows.push(['Waiting', `${others} in other tasks · /decisions`])
     const width = Math.max(...rows.map(([name]) => name.length)) + 2
     this.#transcript.say(rows.map(([name, value]) => `${quiet(name.padEnd(width))}${value}`).join('\n'), (text) => text)

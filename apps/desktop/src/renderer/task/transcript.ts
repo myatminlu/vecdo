@@ -137,7 +137,16 @@ export type Block =
    */
   | { type: 'skill'; key: string; name: string; uses: { id: string; ok: boolean | null }[] }
   /** A question or a permission that is answered, with the answer of the user or of the Decider. */
-  | { type: 'answer'; key: string; decisionId: string; question: string; answer: string; at: number }
+  | {
+      type: 'answer'
+      key: string
+      decisionId: string
+      question: string
+      answer: string
+      at: number
+      /** Vecdo Bot answered it in the user's place. */
+      byBot?: boolean
+    }
   /**
    * How long a turn worked, without the time it waited for the user, after it finished, and what became of the problems
    * that its reviews found (`ReviewOutcome`): fixed, `open` with what is `left` to the user, only `found`, or `skipped`
@@ -447,6 +456,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         blocks.push({
           ...{ type: 'answer', key, decisionId: event.decisionId },
           ...{ question: questions.get(event.decisionId) ?? '', answer: event.answer, at },
+          ...(event.byBot ? { byBot: true } : {}),
         })
         break
       case 'account.switched':

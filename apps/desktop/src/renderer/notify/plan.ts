@@ -8,6 +8,7 @@ import {
   PERMISSION,
 } from '@vecdo/protocol'
 import type { Note, NoteResponse } from '../../shared/notes.ts'
+import { botLooks } from '../bot/plan.ts'
 
 // Which notifications the app shows, without React or Electron, so that tests can check them.
 
@@ -202,8 +203,9 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
   return { show, close }
 }
 
-/** What waits for the user: not what the Decider still thinks about, which it may answer itself. */
-export const waitingFor = (decisions: Decision[]) => decisions.filter(({ deciding }) => !deciding)
+/** What waits for the user: not what the Decider still thinks about, or Vecdo Bot looks at first, and may answer. */
+export const waitingFor = (decisions: Decision[]) =>
+  decisions.filter((decision) => !decision.deciding && !botLooks(decision))
 
 /**
  * The notification when a question was answered for the user: by the Decider, or by Vecdo with the option the agent
