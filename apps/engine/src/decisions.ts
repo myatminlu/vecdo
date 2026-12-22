@@ -19,9 +19,10 @@ import {
 } from '@vecdo/protocol'
 import type { Permission, Question, TurnInput } from './adapter.ts'
 import type { Backups, Taking } from './backups.ts'
+import { keyOfDatabase, type Taken } from './databases-taken.ts'
 import type { Decider } from './decider.ts'
 import { onlyReports } from './instructions.ts'
-import { type Concern, concernsOf, forReadOnlyTurns, type Goes, sinceChat } from './policy.ts'
+import { type Concern, concernsOf, forReadOnlyTurns, type Goes, sinceChat, takingDatabases } from './policy.ts'
 import { withOwnSecrets } from './secret-paths.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 import { eachText, type Store } from './store.ts'
@@ -152,7 +153,7 @@ export class Decisions {
   }
 
   /** Whose command it is, as the engine knows it. `decisionId`: the question that a backup is made for. */
-  #taking(turn: Turn, decisionId: string, command: string): Taking {
+  #taking(turn: Turn, decisionId: string | null, command: string): Taking {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     return {
       projectId: this.#store.projectOf(turn.chatId),
@@ -164,8 +165,49 @@ export class Decisions {
   }
 
   /** Says in the chat, where it happened, what Vecdo kept, with Undo. `asked`: the user allowed the command. */
-  #kept(turn: Turn, { id, what, detail, bytes, expiresAt }: Backup, asked: boolean): void {
-    this.#store.append(turn, { type: 'backup', id, what, detail, bytes, expiresAt, asked })
+  #kept(turn: Turn, { id, what, detail, bytes, expiresAt, kind }: Backup, asked: boolean): void {
+    const event = { type: 'backup' as const, id, what, detail, bytes, expiresAt, asked }
+    this.#store.append(turn, kind === 'database' ? { ...event, kind } : event)
+  }
+
+  /**
+   * Keeps the databases of this computer whose schema a line changes, or which it empties or deletes, just before it
+   * runs, so that the user can put them back: `taken`, but for the one that was kept with its question (`goes`). It
+   * lets nothing pass that would be asked, and holds nothing up that would not: a database that cannot be kept goes as
+   * it did before, and what is told of it says why. Gives `told` with that.
+   */
+  async #keepDatabases(
+    turn: Turn,
+    command: string,
+    taken: readonly Taken[],
+    goes: Goes | undefined,
+    told: () => string[],
+  ): Promise<string[]> {
+    const backups = this.#backups
+    const asked = goes?.kind === 'database' ? keyOfDatabase(goes.at) : null
+    let why: string | null = null
+    const seen = new Set(asked === null ? [] : [asked])
+    for (const { at, deletes, other } of backups ? taken : []) {
+      if (at === null) {
+        if (deletes && other) why ??= 'Vecdo does not keep databases of this kind'
+        else if (deletes) why ??= 'Vecdo cannot tell from the command exactly which database it is'
+        continue
+      }
+      if (seen.has(keyOfDatabase(at))) continue
+      seen.add(keyOfDatabase(at))
+      const made = await backups?.keep({ kind: 'database', at }, this.#taking(turn, null, command))
+      if (!made) continue
+      if ('backup' in made) {
+        if (this.#store.findTurn(turn.id)?.status !== 'running') {
+          if (!made.again) await backups?.drop(made.backup.id)
+          throw new TurnEnded()
+        }
+        this.#kept(turn, made.backup, false)
+      } else if (deletes && !made.nothing) why ??= made.why
+    }
+    const texts = told()
+    const about = why === null ? -1 : texts.findIndex((text) => DATABASE_TOLD.test(text))
+    return about < 0 ? texts : texts.with(about, `${texts[about]} Vecdo kept nothing of it first, because ${why}.`)
   }
 
   /** The Decider thinks about the questions of agents, when the user has turned it on. */
@@ -308,9 +350,11 @@ export class Decisions {
     run: 'report' | 'code' | null = null,
     shell: Dialect = 'sh',
   ): Promise<Permission> {
-    const concerns = await this.#concernsOf(turn, command, workspace, folder, shell)
+    const { concerns, taken } = await this.#concernsOf(turn, command, workspace, folder, shell)
     const line = this.#judge(turn, command, concerns, run)
     const { worst, open, detail } = line
+    const letRun = async (goes?: Goes) =>
+      allowedWith(await this.#keepDatabases(turn, detail, taken, goes, () => line.ran()))
     if (run === 'report' && worst) {
       return { allowed: false, message: onlyReports(worst.title.replace(/\?$/, '').toLowerCase()) }
     }
@@ -321,7 +365,7 @@ export class Decisions {
         const text = `The automation changes code on its own branch, so nobody was asked: ${said}`
         this.#store.append(turn, { type: 'notice', text })
       }
-      return allowedWith(line.ran())
+      return letRun()
     }
     // A refusal holds up the whole line, also the harmless parts that the agent still needs.
     const others =
@@ -336,9 +380,11 @@ export class Decisions {
     // tell from the command itself exactly what goes (`Concern.goes`): never from what the agent says about it.
     const goes = backups && rest.length === 0 ? first.goes : undefined
     let backup: Decision['backup'] = null
-    if (backups && goes && goes.kind !== 'files' && PASSES_HERE && !this.#store.getSettings().askBefore.backedUp) {
+    const ofGit = goes && goes.kind !== 'files' && goes.kind !== 'database'
+    if (backups && ofGit && PASSES_HERE && !this.#store.getSettings().askBefore.backedUp) {
       // Git history that the engine kept and proved before the command runs goes on without a question, with Undo, as
-      // the owner decided on 2026-12-19, until the user turns that off in "When to ask". Files stay a question.
+      // the owner decided on 2026-12-19, until the user turns that off in "When to ask". Files stay a question, and so
+      // does a database that is asked about.
       const made = await backups.keep(goes, taking, true)
       if ('backup' in made) {
         if (this.#store.findTurn(turn.id)?.status !== 'running') {
@@ -346,7 +392,7 @@ export class Decisions {
           throw new TurnEnded()
         }
         this.#kept(turn, made.backup, false)
-        return allowedWith(line.ran())
+        return letRun(goes)
       }
       // What is the user's to answer whatever is kept, like a worktree that no task made: kept when they allow it.
       backup = 'asked' in made ? { kept: true, text: made.asked } : { kept: false, text: `${sentence(made.why)}.` }
@@ -381,7 +427,7 @@ export class Decisions {
           if (!again.allowed) return again
         }
       }
-      return allowedWith(line.ran())
+      return letRun(goes)
     } catch (error) {
       // The turn ended while the question waited: what was kept for a command that never runs goes again.
       const proven = (await this.#keeping.get(id)?.catch(() => null)) ?? backups?.provenFor(id)
@@ -458,7 +504,7 @@ export class Decisions {
     folder: string | undefined,
     shell: Dialect,
     unguarded = false,
-  ): Promise<Concern[]> {
+  ): Promise<{ concerns: Concern[]; taken: Taken[] }> {
     // In a chat of This computer, deleting outside the agent's own folder is asked too, and so it is with Full access or
     // outside the data guard, where nothing guards the folders outside the task, as the re-review of cc88d93 asked.
     const { computer, access } = this.#store.getProject(this.#store.projectOf(turn.chatId))
@@ -466,10 +512,10 @@ export class Decisions {
     // The files that set up a shell count without reading them only as they were before the chat began (R5-1).
     const began = this.#store.getChat(turn.chatId).createdAt
     // And the secrets of its own task are the agent's to use in a command, never those of another task.
-    const concerns = withOwnSecrets(this.#secretsOf(turn.chatId), () =>
-      sinceChat(began, () => concernsOf(command, workspace, folder, 0, outside, shell)),
+    const { judged: concerns, taken } = withOwnSecrets(this.#secretsOf(turn.chatId), () =>
+      sinceChat(began, () => takingDatabases(() => concernsOf(command, workspace, folder, 0, outside, shell))),
     )
-    if (!concerns.some((concern) => concern.worktree)) return bySeverity(concerns)
+    if (!concerns.some((concern) => concern.worktree)) return { concerns: bySeverity(concerns), taken }
     // The folders of tasks and projects are always asked about, also when they would lose nothing, and so is every
     // worktree in a chat of This computer, where whatever deletes is asked every time.
     const own = typeof workspace === 'string' ? [workspace] : workspace
@@ -482,7 +528,7 @@ export class Decisions {
     const found = await Promise.all(
       concerns.map((concern) => worktreeRemoval(concern, { kept, own, computer: computer === true })),
     )
-    return bySeverity(found.filter((concern) => concern !== null))
+    return { concerns: bySeverity(found.filter((concern) => concern !== null)), taken }
   }
 
   /**
@@ -529,12 +575,8 @@ export class Decisions {
   ): Promise<{ ran: 'once' | 'full'; told: string[] } | { refused: string }> {
     const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
     // What else the line does that is asked comes into the same question: one for the line, and nothing hides behind it.
-    const line = this.#judge(
-      turn,
-      command,
-      await this.#concernsOf(turn, command, workspace, undefined, 'sh', true),
-      null,
-    )
+    const { concerns, taken } = await this.#concernsOf(turn, command, workspace, undefined, 'sh', true)
+    const line = this.#judge(turn, command, concerns, null)
     const also = distinct(line.open.map(({ category, title }) => ({ category, title })))
     const full = {
       label: FULL_ACCESS,
@@ -557,8 +599,10 @@ export class Decisions {
     const answer = await this.#wait(turn, { ...decision, options, multiple: false })
     // What goes without a question in the line, like data of a database here, is told once it has run well, by the
     // caller, which runs it, as the re-review of the freedom fixes found.
-    if (answer === PERMISSION.once) return { ran: 'once', told: line.ran() }
-    if (answer === FULL_ACCESS) return { ran: 'full', told: line.ran() }
+    if (answer === PERMISSION.once || answer === FULL_ACCESS) {
+      const told = await this.#keepDatabases(turn, line.detail, taken, undefined, () => line.ran())
+      return { ran: answer === PERMISSION.once ? 'once' : 'full', told }
+    }
     const words = answer === PERMISSION.no ? '' : ` They said: ${answer}`
     return {
       refused: `The user did not let this run outside the data guard.${words} Do not reach the same in another way, like by skipping or weakening tests.`,
@@ -808,6 +852,9 @@ export class Decisions {
  * kept first, and asked.
  */
 const PASSES_HERE = process.platform !== 'win32'
+
+/** How the notice of data of a database that goes without a question starts, see `toldDeleting` in policy.ts. */
+const DATABASE_TOLD = /^Deletes data of a database on this computer/
 
 /** Why Vecdo keeps nothing of what a command takes away, in the words of its question. */
 const NOT_EXACT = 'Vecdo cannot tell from the command itself exactly what goes, so it keeps nothing first.'

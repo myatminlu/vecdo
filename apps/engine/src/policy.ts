@@ -13,6 +13,7 @@ import {
   DATABASE_IMAGES,
   dockerGlobals,
   engineWhere,
+  type NamedDatabase,
   opensTunnel,
   readSmall,
   remakeOf,
@@ -22,6 +23,7 @@ import {
   withoutWrappers,
   wordsShown,
 } from './databases.ts'
+import { type DatabaseAt, type Taken, takenByClient, takenByTool } from './databases-taken.ts'
 import { blobId, gitObjects, treeEntries } from './git-objects.ts'
 import { readItself } from './own-files.ts'
 import { isInside as isWithin, realPath } from './platform.ts'
@@ -71,6 +73,7 @@ export interface Concern {
  * commits of `names`, which are deleted or put elsewhere, with `renamed`, which only loses its name. `stash`: entries
  * of the stash. `worktree`: the folder of a worktree. `push`: what `branches` are on the server `remote`, which a forced
  * push replaces or `deletes` removes; `null` for the remote or the branch that git itself takes for the branch it is on.
+ * `database`: one database of this computer.
  */
 export type Goes =
   | { kind: 'files'; paths: string[] }
@@ -78,6 +81,7 @@ export type Goes =
   | { kind: 'stash'; folder: string; entries: number[] | 'all' }
   | { kind: 'worktree'; folder: string; path: string }
   | { kind: 'push'; folder: string; remote: string | null; branches: string[] | null; deletes: boolean }
+  | { kind: 'database'; at: DatabaseAt }
 
 /** Scripts call scripts. Deeper than this is not followed. */
 const MAX_DEPTH = 6
@@ -788,6 +792,33 @@ function hooksFor<T>(call: Call, find: () => T): T {
   }
 }
 
+/** What the lines judged now do to databases that are here for certain, see `takingDatabases`. */
+let taking: Taken[] | null = null
+
+/**
+ * The databases of this computer whose schema a command changes, or which it empties or deletes, also in the scripts
+ * that it runs: those that Vecdo knows to be here, whose data goes without a question, so that the engine keeps them
+ * first (`Decisions`). `judge` reads the command, like with `concernsOf`.
+ */
+export function takingDatabases<T>(judge: () => T): { judged: T; taken: Taken[] } {
+  const outer = taking
+  const taken: Taken[] = []
+  taking = taken
+  try {
+    return { judged: judge(), taken }
+  } finally {
+    taking = outer
+  }
+}
+
+/** Why nothing is kept of a database that Vecdo does not know to be on this computer, whatever its name says. */
+const NOT_LOCAL: Record<Exclude<Where, 'here'>, string> = {
+  elsewhere:
+    'this database is not on this computer, and people may write to it after a copy is made, which an Undo would lose, so Vecdo keeps nothing first',
+  unknown:
+    'Vecdo cannot tell that this database is on this computer and that nobody else writes to it, so it counts as production and nothing is kept first',
+}
+
 /**
  * What the clients of databases in a line do, like psql or docker exec db psql, as the review of #167 asked: their
  * statements come from their options, the files they read, a heredoc or a pipe. Deleting data of a database that is
@@ -825,15 +856,38 @@ function databaseConcerns(command: string, placed: Placed[], depth: number): Con
       concerns.push(...concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, 'sh', doubtOf(at)))
     }
     if (escapes.unreadable) concerns.push(data('Run a command through the database client?'))
-    return [{ client, at, where, effect }]
+    const plain = !at.elsewhere && !at.doubtful && !escapes.switches
+    const taken =
+      effect === 'read'
+        ? null
+        : plain
+          ? takenByClient(client, calls, index, at.unsure ? null : at.folder, effect === 'delete', () => {
+              return composeProject(client.container?.compose ?? [], at)?.name ?? null
+            })
+          : { at: null, deletes: effect === 'delete', schema: false }
+    if (taken && !taken.none && where === 'here' && (taken.deletes || taken.schema)) taking?.push(taken)
+    return [{ client, at, where, effect, taken }]
   })
   const away = ({ where, at }: { where: Where; at: Place }) => where !== 'here' || at.computer === true
   const deleting = judged.filter(({ effect }) => effect === 'delete')
   const changing = judged.filter(({ effect }) => effect === 'change')
-  if (deleting.some(away)) concerns.push(data('Delete database data?'))
+  // The one database that the line changes, where the engine can keep it itself: here, or a file of SQLite, which it
+  // opens itself and keeps only in a folder of the project. Never one of a server that Vecdo does not know to be here:
+  // what answers there may lead to production, and what it says of itself is no proof.
+  const [only, another] = [...deleting, ...changing]
+  const keeps = only && !another && (only.where === 'here' || only.taken?.at?.engine === 'sqlite') ? only : undefined
+  const asked = (title: string): Concern => {
+    if (keeps?.taken?.at) return { ...data(title), goes: { kind: 'database', at: keeps.taken.at } }
+    const far = [...deleting, ...changing].filter(({ where }) => where !== 'here')
+    const [place] = far
+    if (!place) return data(title)
+    const where = far.some((each) => each.where === 'unknown') ? 'unknown' : 'elsewhere'
+    return { ...data(title), never: NOT_LOCAL[where] }
+  }
+  if (deleting.some(away)) concerns.push(asked('Delete database data?'))
   if (changing.some(away)) {
     const elsewhere = changing.some(({ where }) => where === 'elsewhere')
-    concerns.push(data(elsewhere ? 'Change a database elsewhere?' : 'Change the database?'))
+    concerns.push(asked(elsewhere ? 'Change a database elsewhere?' : 'Change the database?'))
   }
   const local = deleting.filter((judgedOne) => !away(judgedOne))
   const [first] = local
@@ -8967,24 +9021,28 @@ const databaseTool =
         return set ? [[set[1] ?? '', set[2] ?? '']] : []
       }),
     )
-    const plainly = () =>
-      toolWhere(tool, args, { ...(at.env ?? {}), ...assigned }, { folder: at.folder, task: at.workspace })
+    const named: NamedDatabase[] = []
+    const settings = { folder: at.folder, task: at.workspace, found: (one: NamedDatabase) => void named.push(one) }
+    const plainly = () => toolWhere(tool, args, { ...(at.env ?? {}), ...assigned }, settings)
     // Also with what the line exports, like . ./.env.test with export DATABASE_URL=…, which only ever adds doubt.
     const found = (): Where => {
       const plain = plainly()
       const exported = exportedBy(at)
       if (Object.keys(exported).length === 0 || plain === 'elsewhere') return plain
-      const place = { folder: at.folder, task: at.workspace }
-      const given = toolWhere(tool, args, { ...exported, ...(at.env ?? {}), ...assigned }, place)
+      const given = toolWhere(tool, args, { ...exported, ...(at.env ?? {}), ...assigned }, settings)
       return given === 'elsewhere' ? 'elsewhere' : plain === 'unknown' || given === 'unknown' ? 'unknown' : 'here'
     }
     const where: Where = at.elsewhere ? 'elsewhere' : at.doubtful ? 'unknown' : found()
+    // Planting rows, like db:seed, changes no schema.
+    const taken = where === 'here' && (drops || !/\bseed/.test(line)) ? takenByTool(named, drops) : null
+    if (taken && !taken.none) taking?.push(taken)
     if (drops) {
-      if (where !== 'here' || at.computer === true) return sql
+      if (where !== 'here') return { ...sql, never: NOT_LOCAL[where] }
+      if (at.computer === true) return taken?.at ? { ...sql, goes: { kind: 'database', at: taken.at } } : sql
       return { ...sql, told: toldDeleting('Deletes data of a database on this computer', `${tool} ${line}`, at) }
     }
-    if (where === 'elsewhere') return data('Change a database elsewhere?')
-    if (where === 'unknown' && asks?.test(line)) return data('Change the database?')
+    if (where === 'elsewhere') return { ...data('Change a database elsewhere?'), never: NOT_LOCAL.elsewhere }
+    if (where === 'unknown' && asks?.test(line)) return { ...data('Change the database?'), never: NOT_LOCAL.unknown }
     // What may change where the database is never lets a change of one elsewhere through, like . ./.env.test before
     // prisma db push, whose variables prisma does not get, as hyderabad's rows of #176 found.
     return at.doubtful && found() === 'elsewhere' ? data('Change the database?') : null

@@ -538,7 +538,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('preference'), id: Id, text: z.string() }),
   /**
    * Vecdo kept what the next command takes away (`Backup`), where it happened. `asked`: the user allowed the command;
-   * else nobody was asked, because it was kept first. How it stands now is in `backup.list`.
+   * else nobody was asked, because it was kept first. `kind`: only for a database, which nobody would have been asked
+   * about without it either. How it stands now is in `backup.list`.
    */
   z.object({
     type: z.literal('backup'),
@@ -548,6 +549,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     bytes: z.int(),
     expiresAt: z.int(),
     asked: z.boolean(),
+    kind: z.literal('database').optional(),
   }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
@@ -819,14 +821,15 @@ export const Backup = z.object({
   chatId: Id.nullable(),
   /**
    * `files`: files and folders. `branches`: branches that were deleted or put elsewhere. `stash`: entries of the stash.
-   * `worktree`: a folder of a worktree with what was not committed. `push`: what a branch was on the server.
+   * `worktree`: a folder of a worktree with what was not committed. `push`: what a branch was on the server. `database`:
+   * a database of this computer, whose copy was loaded once and had the same tables and rows.
    */
-  kind: z.enum(['files', 'branches', 'stash', 'worktree', 'push']),
+  kind: z.enum(['files', 'branches', 'stash', 'worktree', 'push', 'database']),
   /** What was kept, like "Branch feature/login". */
   what: z.string(),
   /** More about it, like "3 commits that are only on it". */
   detail: z.string(),
-  /** The command that took it away, or "Undo" for what an Undo wrote over. */
+  /** The command that took it away, or "Undo" for what an Undo wrote over. Of a database without its passwords. */
   command: z.string(),
   /** Where it was: the folder, the repository, or the server. */
   where: z.string(),
