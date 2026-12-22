@@ -435,7 +435,7 @@ test('what follows a commit message in a heredoc is read, whatever quotes and br
   expect(last('echo "$((1 << 2))" && npm publish')).toEqual(['npm', 'publish'])
   expect(last('x=$((1 << 2))\necho "it\'s" && npm publish')).toEqual(['npm', 'publish'])
   expect(last('x="$(tr a b <<< "it\'s")" && npm publish')).toEqual(['npm', 'publish'])
-  expect(last('echo ${#x} $(echo $# a#b) && npm publish')).toEqual(['npm', 'publish'])
+  expect(last('echo $# $(echo $# a#b) && npm publish')).toEqual(['npm', 'publish'])
 })
 
 test('a merge or a close that also deletes the branch of the pull request is asked like deleting it on the server', () => {

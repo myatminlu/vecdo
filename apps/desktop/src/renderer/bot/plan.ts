@@ -283,7 +283,7 @@ export const MAY_DO: { name: string; detail: string; how: string }[] = [
   {
     name: 'Without asking',
     detail:
-      'Start, stop and go on with tasks · answer their questions · push a task’s own branch and its pull request · tools that make or change one thing, of servers you trust · on a Mac, a command outside the data guard, once, after an independent check',
+      'Start, stop and go on with tasks · answer their questions · push a task’s own branch and its pull request · of servers you trust, tools that make or change one issue, task, page, note or the like · on a Mac, a command outside the data guard, once, after an independent check',
     how: 'by the bot',
   },
   {

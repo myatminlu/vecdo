@@ -112,32 +112,40 @@ export function judge(parts: readonly Part[], { computer, minimum, outside }: Wh
 
 const readFromOutside = (what: string) => `The task read text from outside (${what}), which may be what wants this.`
 
-/** Words in the name of a tool that say what cannot be undone, or reaches people, money or rights. */
-const NEVER_IN_NAME =
-  /(^|_)(deletes?|removes?|drops?|destroys?|erases?|purges?|clears?|wipes?|resets?|truncates?|empty|cancels?|archives?|kills?|stops?|suspends?|sends?|mails?|emails?|messages?|comments?|repl(y|ies)|posts?|tweets?|publish(es)?|releases?|deploys?|deployments?|merges?|invites?|invitations?|shares?|notif(y|ies|ications?)|calls?|pays?|payments?|buys?|purchases?|orders?|subscriptions?|billing|charges?|refunds?|transfers?|members?|users?|roles?|permissions?|access|tokens?|secrets?|keys?|passwords?|credentials?|variables?|environments?|settings?|config(urations?)?|webhooks?|runs?|execut(e|es|ion)|scripts?|sql|quer(y|ies)|shell|eval(uate)?|productions?|prod|bulk|all)(_|$)/
+/** How the name of a tool begins that makes or changes something, which can be changed back. */
+const MAKES = new Set('create add new make update edit set write save rename move mark draft insert'.split(' '))
+/**
+ * What such a tool may make or change: notes and plans of the work, which cost nothing, run nothing, give nobody a right
+ * and are sent to nobody. A list of what is allowed, never of what is not: a tool that makes a server, a plan with a
+ * price, a campaign, an address or a meeting has a name that nobody thought of before.
+ */
+const THINGS = new Set('issue task subtask label page note document doc draft card checklist todo'.split(' '))
+/** What else the name may say: which one, and what of it. */
+const PLAIN = new Set(
+  `a an the new one single existing or and in to of for on with sub title name description body text content status
+  state priority due date estimate position parent color icon done complete completed`.split(/\s+/),
+)
 
-/** How the name of a tool begins that makes or changes one thing, which can be changed back. */
-const MAKES = /^(create|add|new|make|update|edit|set|write|save|rename|move|mark|assign|draft|upload|insert)(_|$)/
-
-/** `createIssue`, `create-issue` and `Create issue` as `create_issue`. */
+/** The words of the name of a tool, of `createIssue`, `create-issue` and `Create issue` alike. */
 const wordsOf = (name: string) =>
   name
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/[^A-Za-z0-9]+/g, '_')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .toLowerCase()
+    .split(/[\s_.:/-]+/)
+    .filter(Boolean)
 
 /**
  * What Vecdo Bot may do about one use of a tool of an MCP server. One that says that it deletes is the user's, and so is
  * one of a server that the user does not trust, since such a server could say anything of its tools. Of the others only
- * those whose name says that they make or change one thing: what a tool does not say, Vecdo cannot tell.
+ * those of whose name Vecdo knows every word: that it makes or changes one of `THINGS`, and nothing else.
  */
 export function toolOf(name: string, { trusted, deletes }: { trusted: boolean; deletes: boolean | undefined }): Judged {
-  const words = wordsOf(name)
   if (deletes) return C('The tool says that it may delete or overwrite something.')
   if (!trusted) return C('You do not trust the server of this tool.')
-  if (NEVER_IN_NAME.test(words)) return C('By its name, what this tool does cannot be undone, or it reaches people.')
-  if (!MAKES.test(words)) return C('Vecdo cannot tell what this tool changes.')
-  return A('One use of a tool that makes or changes one thing.')
+  const [first = '', ...rest] = wordsOf(name)
+  const known = MAKES.has(first) && rest.every((word) => MAKES.has(word) || THINGS.has(word) || PLAIN.has(word))
+  if (!known || !rest.some((word) => THINGS.has(word))) return C('Vecdo cannot tell by its name what this tool does.')
+  return A('It makes or changes one thing like an issue, a task, a page or a note.')
 }
 
 /** What a tool of Vecdo itself does for a task, when that stays within what Vecdo Bot leads, and may do itself. */
