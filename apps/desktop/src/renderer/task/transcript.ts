@@ -167,6 +167,7 @@ export type Block =
       bytes: number
       expiresAt: number
       asked: boolean
+      kind?: 'database' | undefined
     }
   /** In the chat of Vecdo Bot: what it learned from the user's own answers. How a rule stands now is in `LearnedRules`. */
   | ({ type: 'learned'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'learned' }>, 'type'>)

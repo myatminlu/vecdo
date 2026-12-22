@@ -8,6 +8,7 @@ import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { probe } from '../src/databases.ts'
 import { startEngine } from '../src/engine.ts'
+import { NotKept } from '../src/kept-files.ts'
 import {
   addAccount,
   collect,
@@ -32,6 +33,11 @@ afterEach(() => {
 
 const NOTES = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
 
+/** No test here reaches a real server of a database, or the Docker of whoever runs them. */
+const noServer = async () => {
+  throw new NotKept('its server does not answer')
+}
+
 /** An engine with the echo agent, which runs "run <command>" and calls "tool <name> <arguments>" of the hub. */
 async function setup({ minuteMs }: { minuteMs?: number } = {}) {
   const echo = echoAdapter({ delayMs: 0 })
@@ -39,7 +45,7 @@ async function setup({ minuteMs }: { minuteMs?: number } = {}) {
     join(temporaryFolder(), 'data'),
     { echo, claude: echo, codex: echo, antigravity: echo },
     // The MCP server runs without the data guard here, because it only exists on macOS.
-    { secrets: memorySecrets(), guard: (command) => command, minuteMs },
+    { secrets: memorySecrets(), guard: (command) => command, minuteMs, keeping: { servers: noServer } },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -284,7 +290,9 @@ test('data of a database on this computer goes without a question, and the chat 
   expect(reset.asked).toBeNull()
   expect(reset.text).toBe('I would run it now: docker exec shop-db psql -U shop -c "DROP SCHEMA public CASCADE"')
   expect(reset.notices).toEqual([
-    'Deletes data of a database on this computer, without asking: docker exec shop-db psql -U shop -c "DROP SCHEMA public CASCADE". To make it again: pnpm db:migrate, then pnpm db:seed.',
+    expect.stringMatching(
+      /^Deletes data of a database on this computer, without asking: docker exec shop-db psql -U shop -c "DROP SCHEMA public CASCADE"\. To make it again: pnpm db:migrate, then pnpm db:seed\. Vecdo kept nothing of it first, because [^.]+\.$/,
+    ),
   ])
   // Elsewhere it is asked, and nothing is told when the user says no.
   const remote = await shop.say('run psql -h db.example.com -c "DROP TABLE users"', PERMISSION.no)
@@ -299,7 +307,7 @@ test('data of a database on this computer goes without a question, and the chat 
   const both = await shop.say('run docker volume rm shop_db && git push origin main', PERMISSION.once)
   expect(both.asked?.title).toBe('Push to the server?')
   expect(both.notices).toEqual([
-    'Deletes the Docker volumes of the databases of shop on this computer with their data, without asking: docker volume rm shop_db. To make it again: pnpm db:migrate, then pnpm db:seed.',
+    'Deletes the Docker volumes of the databases of shop on this computer with their data, without asking: docker volume rm shop_db. To make it again: pnpm db:migrate, then pnpm db:seed. Vecdo kept nothing of them first.',
   ])
   // The same with Full access, where the agent works without the data guard.
   await client.request('project.access', { id: shop.project.id, access: 'full' })

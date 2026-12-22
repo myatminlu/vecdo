@@ -70,6 +70,9 @@ const REVIEWED: Record<string, Record<string, string>> = {
   },
   'as-agent.ts': { program: 'what a guard starts, by its whole path' },
   'checks.ts': { file: 'what a guard starts, or the shell of inShell, both by their whole paths' },
+  'database-servers.ts': {
+    file: "docker by program('docker'), or a tool of PostgreSQL by its whole path (FOLDERS in database-postgres.ts)",
+  },
   'github.ts': { cli: "gh by program('gh'), or the fake of a test" },
   'going-on.ts': {
     program: 'caffeinate by its whole path, systemd-inhibit or Windows PowerShell by systemProgram, or the helper',

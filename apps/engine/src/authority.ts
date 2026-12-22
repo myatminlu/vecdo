@@ -106,8 +106,10 @@ export function judge(parts: readonly Part[], { computer, minimum, outside }: Wh
   const judged = parts.map((part) => CLASSES[part.category]?.(part) ?? UNKNOWN)
   const worst = judged.reduce((one, other) => (SEVERITY[other.class] > SEVERITY[one.class] ? other : one))
   if (worst.class === 'C' || worst.class === 'N') return worst
-  // A backup is of the one thing that a line does: beside others, nobody can tell what is there when it runs.
-  if (worst.class === 'B' && parts.length > 1) return C('The line does more than what Vecdo would keep first.')
+  // A backup is of the one thing that a line does: beside others, nobody can tell what is there when it runs. Where it
+  // runs is not one more thing that it does.
+  if (worst.class === 'B' && parts.filter(({ category }) => category !== 'guard').length > 1)
+    return C('The line does more than what Vecdo would keep first.')
   if (computer && parts.some(({ category }) => category !== 'question'))
     return C('It changes this computer, outside every project.')
   if (parts.some(({ category }) => category === 'guard')) {
@@ -435,7 +437,7 @@ export class Authority {
   /** What was told when it was asked, or worse, by what is so now: never better. */
   #judgedNow({ authority, category, also, chatId }: Decision): Judged {
     if (!authority) return UNKNOWN
-    if (authority.class !== 'A') return authority
+    if (authority.class !== 'A' && authority.class !== 'B') return authority
     const guard = category === 'guard' || also.some((one) => one.category === 'guard')
     const outside = guard ? this.#store.outsideOf(chatId) : null
     return outside ? C(readFromOutside(outside.what)) : authority

@@ -747,7 +747,7 @@ export const keptBackups = sqliteTable(
     workspaceId: text('workspace_id'),
     chatId: text('chat_id'),
     decisionId: text('decision_id'),
-    kind: text({ enum: ['files', 'branches', 'stash', 'worktree', 'push'] }).notNull(),
+    kind: text({ enum: ['files', 'branches', 'stash', 'worktree', 'push', 'database'] }).notNull(),
     what: text().notNull(),
     detail: text().notNull(),
     command: text().notNull(),

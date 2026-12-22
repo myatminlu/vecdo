@@ -76,7 +76,16 @@ test('the most severe of all that a line does counts, and what nobody can tell i
       { category: 'push', own: true },
     ]),
   ).toBe('C')
-  expect(classOf([{ category: 'guard' }, { category: 'data', kept: true }])).toBe('C')
+  // Where a line runs is not one more thing that it does: the backup is still of all that it takes.
+  const outside: Part[] = [{ category: 'guard' }, { category: 'data', kept: true }]
+  expect(classOf(outside)).toBe('B')
+  expect(classOf(outside, { minimum: false })).toBe('C')
+  expect(classOf(outside, { outside: 'the web' })).toBe('C')
+  expect(classOf(outside, { computer: true })).toBe('C')
+  expect(classOf([{ category: 'guard', unguarded: true }, ...outside.slice(1)])).toBe('C')
+  expect(classOf([{ category: 'guard' }, { category: 'data', kept: false }])).toBe('C')
+  expect(classOf([...outside, { category: 'data', kept: true }])).toBe('C')
+  expect(classOf([...outside, { category: 'push', own: true }])).toBe('C')
   expect(classOf([])).toBe('C')
   // A kind of a later version, in a database that an older engine opens.
   expect(classOf([{ category: 'teleport' as Kind }])).toBe('C')

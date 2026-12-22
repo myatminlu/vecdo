@@ -13,7 +13,9 @@ import {
 import { expect, onTestFinished, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import type { FindServer } from '../src/database-servers.ts'
 import { startEngine } from '../src/engine.ts'
+import { NotKept } from '../src/kept-files.ts'
 import type { BotDelays } from '../src/vecdo-bot.ts'
 import { CHECKER_INSTRUCTIONS, OWNER_WRITES } from '../src/vecdo-bot-words.ts'
 import type { WakeDelays } from '../src/wakes.ts'
@@ -118,6 +120,10 @@ export async function setup({
   repository = undefined as string | undefined,
   /** What the engine is told of its gate: no sample and a minimum guard, unless a test wants something else. */
   gate = {} as { checkMs?: number; sampled?: () => boolean; minimum?: () => boolean },
+  /** Where the engine finds the servers of databases that it keeps. None, unless a test brings one. */
+  servers = (async () => {
+    throw new NotKept('there is no server')
+  }) as FindServer,
 } = {}) {
   const real = Date.now.bind(Date)
   const clock = { ahead: 0 }
@@ -193,7 +199,14 @@ export async function setup({
       data,
       { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
       {
-        ...{ guard, secrets: memorySecrets(), goOnRetryMs, online: async () => true, retryWait: () => 1 },
+        ...{
+          guard,
+          secrets: memorySecrets(),
+          keeping: { servers },
+          goOnRetryMs,
+          online: async () => true,
+          retryWait: () => 1,
+        },
         ...{ accountPauseMs: 20, pauseGraceMs: 60_000, automations: { tickMs: 20 } },
         wakes: { soonMs: 40, finishedMs: 200, againMs: 20, laterMs: 60, ...wakes },
         vecdoBot: {

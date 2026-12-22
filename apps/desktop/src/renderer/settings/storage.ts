@@ -59,7 +59,7 @@ export function storageLines(storage: Storage): StorageLine[] {
     {
       key: 'kept',
       name: 'Kept for Undo',
-      detail: 'What commands deleted, for 7 days',
+      detail: 'What commands deleted or changed, for 7 days',
       bytes: storage.kept ?? 0,
     },
     { key: 'logs', name: 'Logs', detail: 'What agents said in each turn', bytes: storage.logs },
