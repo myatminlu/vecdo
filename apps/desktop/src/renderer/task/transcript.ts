@@ -158,6 +158,7 @@ export type Block =
       bytes: number
       expiresAt: number
       asked: boolean
+      kind?: 'database' | undefined
     }
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */

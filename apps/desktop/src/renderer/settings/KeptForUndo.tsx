@@ -54,7 +54,7 @@ export function KeptForUndo({
     <>
       <SettingsHeading
         title="Kept for Undo"
-        note={`${formatBytes(list.length > 0 ? (measured ?? total) : 0)} · what commands deleted, for ${BACKUP_DAYS} days`}
+        note={`${formatBytes(list.length > 0 ? (measured ?? total) : 0)} · what commands deleted or changed, for ${BACKUP_DAYS} days`}
         action={
           list.length > 0 ? (
             <Button look="ghost" disabled={busy} onClick={() => setRemoving('all')}>
@@ -66,8 +66,8 @@ export function KeptForUndo({
       <SettingsList label="Kept for Undo">
         {list.length === 0 && (
           <p className={own.empty}>
-            Nothing is kept now. Before a command deletes files or git history that you allowed, Vecdo keeps them here
-            for {BACKUP_DAYS} days.
+            Nothing is kept now. Before a command that you allowed deletes files or git history, and before one changes
+            the tables of a database on this computer or deletes from it, Vecdo keeps them here for {BACKUP_DAYS} days.
           </p>
         )}
         {list.map((backup) => {

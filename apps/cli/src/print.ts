@@ -396,9 +396,10 @@ export function describeTakenOut({ written, removed }: { written: string[]; remo
 }
 
 /** What Vecdo kept before a command took it away, in one line. The app puts it back: Settings › Storage. */
-export function keptWords(event: { what: string; detail: string; asked: boolean; expiresAt: number }): string {
+export function keptWords(event: Omit<Extract<TurnEvent, { type: 'backup' }>, 'type' | 'id' | 'bytes'>): string {
   const until = new Date(event.expiresAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-  const before = event.asked ? 'Kept before it went' : 'Not asked, because Vecdo kept it first'
+  const why = event.asked ? 'Kept before it went' : 'Not asked, because Vecdo kept it first'
+  const before = event.kind === 'database' ? 'Kept first' : why
   return `${before}: ${event.what}${event.detail ? ` · ${event.detail}` : ''} · until ${until}. Undo is in the app, in Settings › Storage.`
 }
 
