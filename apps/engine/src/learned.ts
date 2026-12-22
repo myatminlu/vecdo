@@ -21,6 +21,7 @@ import type { GateOfBot, Judged, Part } from './authority.ts'
 import type { Teaches } from './schema.ts'
 import type { LearnedRow, Store } from './store.ts'
 import { count, dayStart, inLine } from './vecdo-bot-board.ts'
+import type { RuleTold } from './vecdo-bot-words.ts'
 
 // What Vecdo Bot learns to do by itself, as the owner decided on 2026-12-19 (R6): only from permissions that the user
 // answered themselves in an app, which the engine counts here. The same rule in the same project, allowed three times
@@ -321,6 +322,14 @@ export class Learned {
   whyOf(row: LearnedRow): string {
     const handed = row.by === 'user' && row.since !== null ? ` You handed it over on ${daysOf([row.since])}.` : ''
     return `${this.#allowedWords(row)}${handed}`
+  }
+
+  /** The same for the independent check, which has to know whether the user handed it over or only allowed it before. */
+  toldOf(row: LearnedRow): RuleTold {
+    // What can be undone is learned by its kind, but a command outside the data guard as it is, see `teachesOf`.
+    const isKind = row.class === 'A' && row.category !== 'guard'
+    const by = row.by === 'user' ? 'user' : 'itself'
+    return { by, isKind, everywhere: row.projectId === '', why: this.whyOf(row) }
   }
 
   // ---- What the user says ----

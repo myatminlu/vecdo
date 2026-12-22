@@ -7,7 +7,7 @@ import { withoutSecrets } from './masking.ts'
 import type { Store } from './store.ts'
 import { clock } from './vecdo-bot.ts'
 import { botWorker, toldAccess } from './vecdo-bot-rules.ts'
-import { CHECKER_INSTRUCTIONS, checkText } from './vecdo-bot-words.ts'
+import { CHECKER_INSTRUCTIONS, checkText, type RuleTold } from './vecdo-bot-words.ts'
 
 // The independent check, as the owner decided on 2026-12-19 (R8): before what Vecdo Bot lets go on in a few cases, an
 // agent in a clean session looks whether it is what the user asked for. It sees the words of the user, the exact command
@@ -70,10 +70,10 @@ export class Checker {
 
   /**
    * Whether a command is what the user asked for, does what its kind says and sends nothing out. `turn`: the turn of
-   * Vecdo Bot, for which what it uses counts. `handed`: the user handed exactly this over by their own answers, with how
-   * often and when, as the engine counted it. Never fails: what goes wrong is unsure.
+   * Vecdo Bot, for which what it uses counts. `rule`: what the user's own answers made of it, by which it goes on
+   * without a question. Never fails: what goes wrong is unsure.
    */
-  async check(turn: Turn, decision: Decision, stop: AbortSignal, handed: string | null = null): Promise<BotCheck> {
+  async check(turn: Turn, decision: Decision, stop: AbortSignal, rule: RuleTold | null = null): Promise<BotCheck> {
     const worker = botWorker(this.#store, { now: this.#now() })
     if (this.#closed || stop.aborted) return unsure('It was stopped.')
     if ('problem' in worker) return unsure('There was no login to check it with.')
@@ -84,7 +84,7 @@ export class Checker {
     if (this.#dataDir && family !== 'echo' && cliMaintenance(this.#dataDir, family))
       return unsure('The program that checks was being updated.')
     const job: Job = { family, run: null }
-    const running = run(this.#adapters[family], this.#input(worker, this.#text(decision, words, handed)), job, (used) =>
+    const running = run(this.#adapters[family], this.#input(worker, this.#text(decision, words, rule)), job, (used) =>
       this.#store.recordUsage({ turnId: turn.id, accountId: account.id, model, kind: 'check', ...used }),
     )
     // Until it has really ended, also when nobody waits for it any more.
@@ -130,7 +130,7 @@ export class Checker {
     return parts.toReversed().join('\n\n')
   }
 
-  #text(decision: Decision, words: string, handed: string | null): string {
+  #text(decision: Decision, words: string, rule: RuleTold | null): string {
     const { workspaceId } = this.#store.getChat(decision.chatId)
     const { branch, projectId } = this.#store.getWorkspace(workspaceId)
     const { access } = toldAccess(this.#store, projectId, decision.chatId)
@@ -143,7 +143,7 @@ export class Checker {
       access,
       backup: decision.backup?.text ?? null,
       outside: this.#store.outsideOf(decision.chatId)?.what ?? null,
-      handed,
+      rule,
     })
   }
 

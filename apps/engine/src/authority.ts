@@ -378,10 +378,10 @@ export class Authority {
       // What no backup undoes gets this far only by a rule that the user handed over: checked every time.
       if (judged.class !== 'A' || guard || outside || this.#sampled()) {
         const turn = 'chatId' in by ? by : this.#lastOfBot()
-        const handed = 'chatId' in by ? null : this.learned.whyOf(by)
+        const rule = 'chatId' in by ? null : this.learned.toldOf(by)
         const check: BotCheck = turn
           ? await this.#checker
-              .check(turn, decision, stop.signal, handed)
+              .check(turn, decision, stop.signal, rule)
               .catch((): BotCheck => ({ says: 'unsure', why: 'The check failed.' }))
           : { says: 'unsure', why: 'Vecdo Bot has no chat to check it with.' }
         bot.check = check

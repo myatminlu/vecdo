@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { EngineClient } from '@vecdo/client'
 import { type ChatEvent, type Decision, type LearnedRule, type Params, PERMISSION } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
-import { expect, test, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { terminalSigner } from '../src/device-key.ts'
 import { connect, withServer } from './helpers.ts'
 import { DAY, PATIENTLY, type Script, says, settled, setup } from './vecdo-bot-setup.ts'
@@ -183,6 +185,49 @@ test('what no backup undoes is offered once, and counts only with the word of an
   await answers(DEPLOY)
   await settled()
   expect(await rules()).toEqual([])
+})
+
+// Deleting outside the folders of a task is not judged the same on Windows, whose backups are not tested yet.
+test.skipIf(process.platform === 'win32')(
+  'the independent check hears that a rule widened by itself, and not that the user handed it over',
+  async () => {
+    // Deleting in a temporary folder is never asked.
+    const near = fileURLToPath(new URL('../node_modules', import.meta.url))
+    const repository = realpathSync(mkdtempSync(join(near, '.bot-')))
+    onTestFinished(() => rmSync(repository, { recursive: true, force: true, maxRetries: 5 }))
+    const { client, project, enough, rule, wants, plan, checks, decided, has } = await world({ repository })
+    await client().request('project.access', { id: project.id, access: 'full' })
+    const file = join(project.path, 'notes.txt')
+    writeFileSync(file, 'What nobody else has.')
+    await enough(`rm ${file}`)
+    await rule({ status: 'active', by: 'itself', class: 'B' })
+    plan.checks.push(says('yes', 'They allowed it before.'))
+    await wants(`rm ${file}`)
+    await decided('', ({ byBot, bot }) => byBot === true && Boolean(bot?.learned))
+    await has('Its', 'finished')
+    expect(checks()[0]?.text).toContain(
+      'The owner allowed exactly this command before in this project, and did not hand it over: They allowed it 3 times',
+    )
+    expect(checks()[0]?.text).not.toMatch(/handed (this|it)/)
+  },
+)
+
+test('a kind of command that is checked is told as one, by who made the rule', async () => {
+  const { enough, rule, wants, plan, checks, has, handOver, client } = await world({ gate: { sampled: () => true } })
+  await enough(PUSH)
+  const active = await rule({ status: 'active' })
+  plan.checks.push(says('yes'), says('yes'))
+  await wants(PUSH)
+  await has('Its', 'finished')
+  expect(checks()[0]?.text).toContain('The owner allowed this kind of command before in this project, and did not')
+  // Taken back, it is offered after three more times, and then the user hands it over themselves.
+  await client().request('bot.takeBack', { id: active?.id ?? '' })
+  await enough(PUSH)
+  const offered = await rule({ status: 'offered' })
+  if (offered) await handOver(offered)
+  await wants(PUSH)
+  await has('Its', 'finished')
+  expect(checks()[1]?.text).toContain('The owner handed this kind of command over in this project: They allowed it')
 })
 
 test('"Keep asking me" is not offered again', async () => {
