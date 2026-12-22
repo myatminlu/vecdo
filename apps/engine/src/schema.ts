@@ -26,6 +26,8 @@ import type {
   TurnEvent,
 } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
+import type { Where } from './databases.ts'
+import type { DatabaseAt } from './databases-taken.ts'
 
 /**
  * What the watcher of an automation knows, kept between its looks: when it looked last, the keys of what it has seen,
@@ -761,6 +763,69 @@ export const keptBackups = sqliteTable(
     undoneAt: integer('undone_at'),
   },
   (t) => [index('backup_decision').on(t.decisionId)],
+)
+
+/** What the engine knows of a thing of the local setup besides what clients see (`local-setup.ts`). Never a password. */
+export interface LocalItems {
+  /** How a command or an env file names it, looked at again before each use. */
+  at?: DatabaseAt
+  /** The server that it is on, the same for the same server only, `null` when Vecdo could not get in. */
+  server?: string | null
+  /** The container that it is in, or that it is. */
+  container?: { id: string; name: string } | null
+  /** Who made that container and when, as its labels say: a workspace. */
+  containerBy?: string | null
+  containerAt?: number | null
+  /** What tells it from another one of its name that is made after it, `null` where its server has nothing like it. */
+  birth?: string | null
+  /** What its server counts of its sessions, and since when that is the same. */
+  activity?: string | null
+  quietSince?: number | null
+  /** An env file of the project names it. */
+  inEnv?: string | null
+  /** The port of this computer that leads to it. */
+  port?: number | null
+  /** An env file by its path in the folder of the repository. */
+  file?: string
+  /** Where the database is that it leads to, never its address, `null` when it names none. */
+  leads?: Where | null
+}
+
+/**
+ * What a project has on this computer for its work, as the engine saw it: databases, containers, ports, env files and
+ * where a test account is written (`local-setup.ts`). `key`: what makes it the same thing. `madeBy`: the workspace whose
+ * command made it, only when the engine saw that it was not there before the command and was after it. `uses`: when each
+ * task used it last. `backupId`: what was kept when it was removed.
+ */
+export const localThings = sqliteTable(
+  'local_thing',
+  {
+    id: text().primaryKey(),
+    projectId: text('project_id').notNull(),
+    kind: text({ enum: ['database', 'container', 'port', 'env', 'account'] }).notNull(),
+    key: text().notNull(),
+    name: text().notNull(),
+    what: text().notNull(),
+    where: text().notNull(),
+    bytes: integer(),
+    /** `gone`: it went without Vecdo, which no client sees, so that who made it is still known when it is made again. */
+    status: text({ enum: ['there', 'stopped', 'unknown', 'removed', 'gone'] }).notNull(),
+    madeBy: text('made_by'),
+    /** Its name when it made it, which stays when the task is deleted. */
+    madeByName: text('made_by_name'),
+    madeAt: integer('made_at'),
+    reason: text(),
+    copyOf: text('copy_of'),
+    uses: text({ mode: 'json' }).$type<Record<string, number>>().notNull(),
+    usedAt: integer('used_at'),
+    seenAt: integer('seen_at').notNull(),
+    lookedAt: integer('looked_at').notNull(),
+    items: text({ mode: 'json' }).$type<LocalItems>().notNull(),
+    backupId: text('backup_id'),
+    removedBy: text('removed_by', { enum: ['user', 'bot', 'task'] }),
+    removedAt: integer('removed_at'),
+  },
+  (t) => [uniqueIndex('local_thing_key').on(t.projectId, t.kind, t.key)],
 )
 
 /** What a row of the wake queue is about: the chat it happened in, its turn, and the question when it is one. */

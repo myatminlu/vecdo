@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AgentEvent, Backup, Decision } from '@vecdo/protocol'
+import type { AgentEvent, Backup, Decision, Project } from '@vecdo/protocol'
 import { onTestFinished, vi } from 'vitest'
-import type { AgentAdapter } from '../src/adapter.ts'
+import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import type { KeepLimits } from '../src/backups.ts'
 import type { FindServer } from '../src/database-servers.ts'
 import { startEngine } from '../src/engine.ts'
+import type { LocalEyes } from '../src/local-look.ts'
 import {
   addAccount,
   collect,
@@ -24,15 +25,20 @@ export interface Options {
   free?: () => Promise<number | null>
   now?: () => number
   servers?: FindServer
+  /** What the engine sees of the containers and programs of this computer for the local setup. */
+  local?: LocalEyes
 }
 
 /** An engine whose agent asks to run what "do <command>" says, and then does what `run` makes of it. */
-export async function setup(options: Options = {}, dataDir = join(temporaryFolder(), 'data')) {
+export async function setup({ local, ...options }: Options = {}, dataDir = join(temporaryFolder(), 'data')) {
   const echo = echoAdapter({ delayMs: 0 })
   const does: { run: (command: string, cwd: string) => void } = { run: () => {} }
+  /** What every agent was given, in order. */
+  const inputs: TurnInput[] = []
   const agent: AgentAdapter = {
     ...echo,
     run: (input) => {
+      inputs.push(input)
       if (!input.text.startsWith('do ')) return echo.run(input)
       let stop = () => {}
       const stopped = new Promise<null>((resolve) => {
@@ -60,7 +66,7 @@ export async function setup(options: Options = {}, dataDir = join(temporaryFolde
     dataDir,
     { echo: agent, claude: agent, codex: agent, antigravity: agent },
     {
-      ...{ secrets: memorySecrets(), guard: (command) => command, keeping: options },
+      ...{ secrets: memorySecrets(), guard: (command) => command, keeping: options, ...(local ? { local } : {}) },
       keepGate: (gate) => {
         keepFor = gate
       },
@@ -75,15 +81,17 @@ export async function setup(options: Options = {}, dataDir = join(temporaryFolde
   const client = await connect(engine)
   const accountId = (await client.request('account.list', {}))[0]?.id ?? (await addAccount(client, 'echo'))
   /** A task of a project with this repository, or a chat of This computer for `null`. */
-  const task = async (repository: string | null = temporaryRepository()) => {
+  const task = async (repository: string | null = temporaryRepository(), name = 'Test', of?: Project) => {
     const id = randomUUID()
-    const project = await (repository === null
-      ? client.request('project.computer', { id })
-      : client.request('project.add', { id, path: repository }))
+    const project =
+      of ??
+      (await (repository === null
+        ? client.request('project.computer', { id })
+        : client.request('project.add', { id, path: repository })))
     const workspace = await client.request('workspace.create', {
-      ...{ id: randomUUID(), projectId: project.id, name: 'Test' },
+      ...{ id: randomUUID(), projectId: project.id, name },
     })
-    const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'Test' })
+    const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: name })
     const events = await collect(client, chat.id)
     let turns = 0
     const start = (text: string, id = randomUUID()) =>
@@ -116,5 +124,5 @@ export async function setup(options: Options = {}, dataDir = join(temporaryFolde
     const folder = join(dataDir, 'backups', 'kept')
     return existsSync(folder) ? readdirSync(folder) : []
   }
-  return { engine, client, dataDir, does, task, backups, undo, kept, gate: (id: string) => keepFor(id), close }
+  return { engine, client, dataDir, does, inputs, task, backups, undo, kept, gate: (id: string) => keepFor(id), close }
 }

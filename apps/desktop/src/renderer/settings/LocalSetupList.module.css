@@ -1,0 +1,78 @@
+/* What a project has on this computer: one row each, with whether it is used, and Remove or Undo. */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 60px;
+  padding: 10px 12px 10px 16px;
+}
+
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* Names and places wrap rather than being cut: which database it is has to be readable before Remove. */
+.title {
+  composes: ui soft from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.titleGone {
+  composes: title;
+  color: var(--text-quiet);
+}
+
+.what {
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.titleGone .what {
+  color: var(--text-soft);
+}
+
+.aside {
+  color: var(--text-quiet);
+}
+
+.code {
+  padding: 1px 4px;
+  border-radius: 5px;
+  background: var(--bg-control);
+  font: 400 12px / 18px var(--font-code);
+}
+
+.detail {
+  composes: meta quiet from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.detail .code {
+  font-size: 11px;
+}
+
+/* Whether it is used: a quiet chip in the colour of what is done, or of what waits. */
+.plain {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-control);
+  white-space: nowrap;
+}
+
+.used {
+  composes: plain;
+  background: color-mix(in oklab, var(--status-done) 14%, transparent);
+  color: var(--status-done);
+}
+
+.unused {
+  composes: plain;
+  background: color-mix(in oklab, var(--status-waiting) 14%, transparent);
+  color: var(--status-waiting);
+}

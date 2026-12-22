@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { statfs } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
+  type Activity,
   type Container,
   containerOf,
   type DatabaseServer,
@@ -201,10 +202,9 @@ async function besideOf(server: ServerAt, name: string, user: string, signal: Ab
   })
   const any = VERSIONS.flatMap(FOLDERS).find((folder) => existsSync(join(folder, 'psql')))
   if (!any) throw new NotKept('Vecdo finds no tools of PostgreSQL on this computer')
-  const said = await runTool(reach(any).start('psql', [...PSQL, '-U', user, '-d', name, '-c', VERSION]), signal).catch(
-    // The database may not be there, but its server is.
-    () => runTool(reach(any).start('psql', [...PSQL, '-U', user, '-d', 'postgres', '-c', VERSION]), signal),
-  )
+  // Never in the database itself, whose server counts who comes in.
+  const from = fromBeside(name)
+  const said = await runTool(reach(any).start('psql', [...PSQL, '-U', user, '-d', from, '-c', VERSION]), signal)
   const version = Math.floor(Number(said) / 10_000)
   for (const folder of FOLDERS(version)) {
     if (!(['psql', 'pg_dump', 'pg_restore'] as const).every((tool) => existsSync(join(folder, tool)))) continue
@@ -213,6 +213,9 @@ async function besideOf(server: ServerAt, name: string, user: string, signal: Ab
   }
   throw new NotKept(`Vecdo finds no tools of PostgreSQL ${version} on this computer, only of another version`)
 }
+
+/** The database from which another one is looked at, made and removed. */
+const fromBeside = (name: string): string => (name === 'postgres' ? 'template1' : 'postgres')
 
 const VERSION = "SELECT current_setting('server_version_num')"
 
@@ -264,7 +267,7 @@ class Postgres implements DatabaseServer {
     this.name = name
     this.#user = user
     this.#signal = signal
-    this.#from = name === 'postgres' ? 'template1' : 'postgres'
+    this.#from = fromBeside(name)
   }
 
   async open(): Promise<this> {
@@ -488,6 +491,72 @@ class Postgres implements DatabaseServer {
       if (tries === 50) throw new NotKept('something stays connected to it')
       await new Promise((resolve) => setTimeout(resolve, 200))
     }
+  }
+
+  get container(): { id: string; name: string } | null {
+    const { container } = this.#reach
+    return container && { id: container.id, name: container.name }
+  }
+
+  activity(): Promise<Activity> {
+    return own(async () => {
+      // Each server from 14 on counts the sessions of a database and how long they were, only those of clients.
+      const counted = `(SELECT concat_ws(' ', sessions, session_time, stats_reset) FROM pg_stat_database
+        WHERE datname = ${text(this.name)})`
+      return this.#one<Activity>(`SELECT json_build_object(
+        'connected', (SELECT count(*) FROM pg_stat_activity WHERE datname = ${text(this.name)}),
+        'sessions', ${this.#version >= 14 ? counted : 'NULL::text'},
+        'birth', (SELECT oid::text FROM pg_database WHERE datname = ${text(this.name)}),
+        'newest', (SELECT max(oid)::text FROM pg_database))`)
+    })
+  }
+
+  remove(old: string, was: string): Promise<void> {
+    return own(async () => {
+      const [it, away] = [ident(this.name), ident(old)]
+      const alone = async () => {
+        // Nobody's connection is cut for it: what somebody works with is not unused.
+        if ((await this.activity()).connected > 0) throw new NotKept('something is connected to it now')
+      }
+      await alone()
+      await this.#run([`ALTER DATABASE ${it} WITH ALLOW_CONNECTIONS false`])
+      try {
+        await alone()
+        await this.#run([`ALTER DATABASE ${it} RENAME TO ${away}`])
+      } catch (error) {
+        await this.#run([`ALTER DATABASE ${it} WITH ALLOW_CONNECTIONS true`])
+        throw error
+      }
+      await this.#run([`ALTER DATABASE ${away} WITH ALLOW_CONNECTIONS true`])
+      // What goes is exactly what was kept, or it stays: somebody wrote in between.
+      if (digestOfState(await this.#state(old)) !== was) throw new NotKept('something wrote into it meanwhile')
+      await this.drop(old)
+    })
+  }
+
+  putBack(old: string): Promise<void> {
+    return own(async () => {
+      const there = await this.#one<string[]>(
+        `SELECT coalesce(json_agg(datname), '[]'::json) FROM pg_database
+          WHERE datname IN (${[this.name, old].map(text).join(', ')})`,
+      )
+      if (there.includes(old)) {
+        if (there.includes(this.name)) throw new NotKept('there is another one of its name now')
+        await this.#run([`ALTER DATABASE ${ident(old)} RENAME TO ${ident(this.name)}`])
+      }
+      if (there.length > 0) await this.#run([`ALTER DATABASE ${ident(this.name)} WITH ALLOW_CONNECTIONS true`])
+    })
+  }
+
+  copyAs(file: string, scratch: string, name: string, about: string): Promise<DatabaseState> {
+    return own(async () => {
+      if (!NAME.test(name)) throw new Error('Not a name of a database')
+      const state = await this.load(file, scratch, about)
+      await this.#like(scratch, JSON.parse(about) as About)
+      // Fails when there is one of that name, which stays as it is.
+      await this.#run([`ALTER DATABASE ${ident(scratch)} RENAME TO ${ident(name)}`])
+      return state
+    })
   }
 
   repair(scratch: string, old: string): Promise<void> {

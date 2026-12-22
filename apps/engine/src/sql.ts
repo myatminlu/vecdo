@@ -567,10 +567,7 @@ export function namesOfDatabases(
   const what = rules.postgres ? 'database' : '(?:database|schema)'
   const name = '("(?:[^"]|"")+"|`(?:[^`]|``)+`|[A-Za-z_][\\w$-]*)'
   const found = [...sql.matchAll(new RegExp(`\\bdrop\\s+${what}\\s+(?:if\\s+exists\\s+)?${name}`, 'gi'))].map(
-    ([, word = '']) => {
-      if (/^["`]/.test(word)) return word.slice(1, -1).replaceAll(word[0] === '"' ? '""' : '``', word[0] ?? '')
-      return rules.postgres ? word.toLowerCase() : word
-    },
+    ([, word = '']) => plainName(word, rules.postgres),
   )
   // Each one that it drops has to have a name that was read, and no other text that looks like one.
   if (found.length !== databases.length) return null
@@ -587,6 +584,24 @@ export function namesOfDatabases(
     ),
   ].map(([, before = '']) => before)
   return { dropped: [...new Set(found)], others, qualified }
+}
+
+/** The databases that SQL makes, by their names as they stand in it. */
+export function databasesMade(sql: string, client: string): string[] {
+  const rules = sqlRules(client)
+  if (readSql(sql, rules) === null) return []
+  const what = rules.postgres ? 'database' : '(?:database|schema)'
+  const name = '("(?:[^"]|"")+"|`(?:[^`]|``)+`|[A-Za-z_][\\w$-]*)'
+  const made = sql.matchAll(
+    new RegExp(`(?:^|;|\\n)[^\\S\\n]*create\\s+${what}\\s+(?:if\\s+not\\s+exists\\s+)?${name}`, 'gi'),
+  )
+  return [...made].map(([, word = '']) => plainName(word, rules.postgres))
+}
+
+/** A name as the server takes it: without its quotes, and in small letters where PostgreSQL makes them so. */
+function plainName(word: string, postgres: boolean | undefined): string {
+  if (/^["`]/.test(word)) return word.slice(1, -1).replaceAll(word[0] === '"' ? '""' : '``', word[0] ?? '')
+  return postgres ? word.toLowerCase() : word
 }
 
 /** What the statements of a client do besides SQL. */

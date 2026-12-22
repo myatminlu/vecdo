@@ -85,6 +85,7 @@ const REVIEWED: Record<string, Record<string, string>> = {
     file: "run checks the whole path: winget from foundProgram, the maker's script with a system interpreter, a detected native CLI, or a test fixture",
   },
   'launch.ts': { node: 'process.execPath, or the Node.js of a test' },
+  'local-look.ts': { file: 'docker by the whole path that program found, or lsof by systemProgram' },
   'processes.ts': { program: 'what its caller gives, which this test looks at where that calls it' },
   'secrets.ts': { helper: 'the helper of Windows by its whole path' },
   'task-tools.ts': { shell: 'the shell of inShell or PowerShell of inPowerShell, maybe in a job of the helper' },

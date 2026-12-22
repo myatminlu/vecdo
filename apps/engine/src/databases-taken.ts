@@ -14,7 +14,7 @@ import {
   withoutWrappers,
 } from './databases.ts'
 import { programOf } from './shell.ts'
-import { changesSchema, clientStatements, namesOfDatabases } from './sql.ts'
+import { changesSchema, clientStatements, databasesMade, namesOfDatabases } from './sql.ts'
 
 /**
  * Exactly one database, as a command itself names it, for the backup that the engine makes before the command runs.
@@ -50,6 +50,18 @@ export interface Taken {
   deletes: boolean
 }
 
+/**
+ * What a command reaches, also when it only reads, for the list of the local setup of a project (`local-setup.ts`): a
+ * database, or the server of another kind, like Redis. `makes`: the command may make it. `here`: whether it is on this
+ * computer, looked at only when it is asked, since finding out what listens on a port takes a moment.
+ */
+export interface Reached {
+  at?: DatabaseAt
+  server?: ServerAt
+  makes: boolean
+  here: () => boolean
+}
+
 /** One name for a database, so that a line that takes it twice keeps it once. */
 export const keyOfDatabase = (at: DatabaseAt): string => JSON.stringify(at)
 
@@ -83,12 +95,83 @@ export function takenByClient(
   return { ...databaseOf(client, family, texts, folder, project), deletes, schema }
 }
 
+/** The databases that a client reaches or makes, as it names them itself, and nothing where Vecdo cannot tell. */
+export function reachedByClient(
+  client: Client,
+  calls: Parameters<typeof clientStatements>[1],
+  index: number,
+  folder: string,
+  here: () => boolean,
+  project: () => string | null,
+): Reached[] {
+  const family = FAMILY[client.name]
+  if (client.unread) return []
+  if (!family) {
+    const targets = clientTargets(client.name, client.args, client.container ? {} : client.env)
+    const [target] = targets
+    const port = OTHERS[client.name]
+    if (targets.length !== 1 || !target || port === undefined) return []
+    const server =
+      client.container || target.kind === 'tcp' || target.kind === 'default'
+        ? serverOf(client, target, project, port)
+        : null
+    return server ? [{ server, makes: false, here }] : []
+  }
+  const { texts, unseen } = clientStatements(client, calls, index, folder)
+  if (unseen) return []
+  const made = family === 'sqlite' ? [] : databasesMade(texts.join('\n;\n'), client.name).filter(isName)
+  const { at } = databaseOf(client, family, texts, folder, project, made.length > 0)
+  if (!at) return []
+  if (at.engine === 'sqlite') return [{ at, makes: false, here }]
+  return [
+    // The one that it only connects to, to make another, is no database of the project.
+    ...(made.length > 0 ? [] : [{ at, makes: false, here }]),
+    ...made.map((name) => ({ at: { ...at, name }, makes: true, here })),
+  ]
+}
+
+/** The ports of the servers of other kinds that a project may have, as their clients take them by themselves. */
+const OTHERS: Record<string, number> = { 'redis-cli': 6379, 'valkey-cli': 6379, mongosh: 27017, mongo: 27017 }
+
+/**
+ * The words of createdb, or of mysqladmin create, as those of the program that removes a database of the same name,
+ * which Vecdo reads the same way. `null` for any other call, and for options that it does not know.
+ */
+export function asDropping(words: readonly string[]): string[] | null {
+  const at = words.findIndex((word) => programOf(word) === 'createdb')
+  if (at < 0) {
+    const admin = words.findIndex((word) => programOf(word) === 'mysqladmin')
+    const create = words.indexOf('create', admin + 1)
+    return admin >= 0 && create > 0 ? words.map((word, n) => (n === create ? 'drop' : word)) : null
+  }
+  const own: string[] = []
+  const rest = words.slice(at + 1)
+  for (let n = 0; n < rest.length; n++) {
+    const word = rest[n] ?? ''
+    if (
+      /^(-[TOElDS]|--(template|owner|encoding|locale|lc-collate|lc-ctype|tablespace|strategy|locale-provider|icu-locale|maintenance-db))$/.test(
+        word,
+      )
+    )
+      n++
+    else if (
+      !/^(-[TOElDS].|--(template|owner|encoding|locale|lc-collate|lc-ctype|tablespace|strategy|locale-provider|icu-locale|maintenance-db)=)/.test(
+        word,
+      )
+    )
+      own.push(word)
+  }
+  return [...words.slice(0, at), 'dropdb', ...own]
+}
+
 function databaseOf(
   client: Client,
   family: 'postgres' | 'mysql' | 'sqlite',
   texts: readonly string[],
   folder: string,
   project: () => string | null,
+  /** Which one it is connected to does not matter, like where it makes another. */
+  anyName = false,
 ): Pick<Taken, 'at' | 'none'> {
   // As another user of this computer, whose sockets and passwords are not the engine's.
   const { start } = withoutWrappers(client.call.words)
@@ -112,7 +195,8 @@ function databaseOf(
   if (!server) return UNSURE
   // Its tables by the name of another database, like shop.orders of MySQL.
   const name = dropped ?? said.name
-  if (family === 'mysql' && (name === null || named.qualified.some((other) => other !== name))) return UNSURE
+  if (family === 'mysql' && name === null && !anyName) return UNSURE
+  if (family === 'mysql' && named.qualified.some((other) => other !== name)) return UNSURE
   return { at: { engine: family, server, name, user: said.user } }
 }
 
@@ -234,9 +318,18 @@ function execUser(client: Client): string | null {
 }
 
 /** Where the server of a client is. `null`: Vecdo cannot tell, or cannot reach it itself. */
-function serverOf(client: Client, target: Target, project: () => string | null): ServerAt | null {
+function serverOf(
+  client: Client,
+  target: Target,
+  project: () => string | null,
+  /** The port of a server of another kind, which has no socket that Vecdo knows. */
+  other?: number,
+): ServerAt | null {
   const { container } = client
   const engine = FAMILY[client.name] === 'mysql' ? 'mysql' : 'postgres'
+  if (!container && other !== undefined) {
+    return { kind: 'port', port: (target.kind === 'tcp' || target.kind === 'default' ? target.port : null) ?? other }
+  }
   if (!container) return hostServer(target, engine)
   // Its own server, in the container itself: a name, like db, is of another container.
   const own =

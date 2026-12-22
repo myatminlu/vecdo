@@ -978,6 +978,63 @@ export const Backup = z.object({
 })
 export type Backup = z.infer<typeof Backup>
 
+/** For how many days nobody has to use a database that a task made before Vecdo Bot removes it. */
+export const LOCAL_IDLE_DAYS = 7
+
+/** A task as the list of the local setup names it. Its name stays when the task is deleted. */
+export const LocalTask = z.object({ workspaceId: Id, name: z.string() })
+export type LocalTask = z.infer<typeof LocalTask>
+
+/**
+ * A thing that a project has on this computer for its work, as the engine saw it itself, never as an agent said it. The
+ * password of a database or of an account is never in it, only where it is written.
+ */
+export const LocalThing = z.object({
+  id: Id,
+  projectId: Id,
+  /**
+   * `database`; `container`, one without a database that is listed, like of Redis; `port`, where a program of the
+   * project listened; `env`, a file with settings; `account`, a test account, by its email.
+   */
+  kind: z.enum(['database', 'container', 'port', 'env', 'account']),
+  /** Like "shop_dev", "shop-redis-1", "3000", ".env.local" or "admin@shop.test". */
+  name: z.string(),
+  /** What it is, like "PostgreSQL 18", the image of a container or the program on a port. */
+  what: z.string(),
+  /** Where it is: like "localhost:5432", the folder of the program, or the file that has the account. */
+  where: z.string(),
+  /** The container that it is in, with the task that made that one. */
+  container: z.object({ name: z.string(), madeBy: LocalTask.nullable(), madeAt: z.int().nullable() }).nullable(),
+  bytes: z.int().nullable(),
+  /** `unknown`: Vecdo cannot look into it, like a server that asks for a password. */
+  status: z.enum(['there', 'stopped', 'unknown', 'removed']),
+  /** The task that made it, as the engine saw it. `null`: it was there before, or made in another way. */
+  madeBy: LocalTask.nullable(),
+  madeAt: z.int().nullable(),
+  /** Why a task made another one, in its words. */
+  reason: z.string().nullable(),
+  /** The database that it is a copy of, for a task that changes the schema. It goes when that task is archived. */
+  copyOf: z.string().nullable(),
+  seenAt: z.int(),
+  usedAt: z.int().nullable(),
+  /** The tasks that used it since the day began, on the computer of the engine. */
+  usedToday: z.array(LocalTask),
+  /** Whether its task is finished or archived, for one that a task made. */
+  taskEnded: z.boolean(),
+  /** Used within the last days, named by an env file of the project, or made by a task that is not finished. */
+  inUse: z.boolean(),
+  /** The user can remove it, after Vecdo has kept it. Else `why` says why not, where there is something to say. */
+  removable: z.boolean(),
+  why: z.string().nullable(),
+  /** What was kept when it was removed, which `backup.undo` puts back, and who removed it. */
+  removed: z.object({ backupId: Id, by: z.enum(['user', 'bot', 'task']), at: z.int() }).nullable(),
+})
+export type LocalThing = z.infer<typeof LocalThing>
+
+/** The local setup of a project, with how it makes its data again, like "pnpm db:migrate, then pnpm db:seed". */
+export const LocalSetup = z.object({ things: z.array(LocalThing), remake: z.string().nullable() })
+export type LocalSetup = z.infer<typeof LocalSetup>
+
 /**
  * The answer of what was picked with a note of the user after it, like "Try again — only the login test": the pick comes
  * first and in its own words, so that whoever asked still reads which choice it is. `noteOn` reads it again.
@@ -3230,6 +3287,8 @@ export const Change = z.discriminatedUnion('kind', [
   /** Only for a connection that proved a device: everything of the terminal that waits for a yes in an app. */
   z.object({ kind: z.literal('confirmations'), confirmations: z.array(Confirmation) }),
   z.object({ kind: z.literal('backup'), backup: Backup }),
+  /** Something of the local setup of a project is new, was used or went (`local.list`). */
+  z.object({ kind: z.literal('local'), projectId: Id }),
   /** Vecdo Bot or its board, at most once in a moment, however much changes. */
   z.object({ kind: z.literal('bot'), bot: VecdoBot }),
 ])
@@ -4161,6 +4220,13 @@ export const methods = {
   'backup.undo': { params: z.object({ id: Id }), result: Backup },
   /** Removes a backup for good, or all of them without an `id`. Returns how many bytes it freed. */
   'backup.remove': { params: z.object({ id: Id.optional() }), result: z.object({ freed: z.int() }) },
+  /** What a project has on this computer for its work. `look`: looked at again first, which takes a moment. */
+  'local.list': { params: z.object({ projectId: Id, look: z.boolean().optional() }), result: LocalSetup },
+  /**
+   * Removes a database of the local setup, once the engine has kept it and proved the copy. What cannot be kept stays,
+   * and the error says why. Only a client can: no agent has a tool for it.
+   */
+  'local.remove': { params: z.object({ id: Id }), result: LocalThing },
   /** What agents look at again later, the first due first: what waits or could not start, and the newest that ran. */
   'followup.list': { params: z.object({}), result: z.array(FollowUp) },
   /** Changes one that waits or could not start, which then waits for its time, or cancels it. */

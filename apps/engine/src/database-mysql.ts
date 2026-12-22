@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import {
+  type Activity,
   type Container,
   containerOf,
   type DatabaseServer,
@@ -292,6 +293,48 @@ class Mysql implements DatabaseServer {
 
   repair(scratch: string): Promise<void> {
     return this.drop(scratch)
+  }
+
+  get container(): { id: string; name: string } {
+    return { id: this.#container.id, name: this.#container.name }
+  }
+
+  activity(): Promise<Activity> {
+    return own(async () => {
+      const connected = `SELECT COUNT(*) FROM information_schema.processlist WHERE db = ${text(this.name)}`
+      return { connected: Number((await this.#ask([connected]))[0]), sessions: null, birth: null, newest: null }
+    })
+  }
+
+  remove(_old: string, was: string): Promise<void> {
+    return own(async () => {
+      const alone = async () => {
+        if ((await this.activity()).connected !== 0) throw new NotKept('something is connected to it now')
+      }
+      await alone()
+      if (digestOfState(await this.#state(this.name)) !== was) throw new NotKept('something wrote into it meanwhile')
+      await alone()
+      await this.#ask([`DROP DATABASE ${name(this.name)}`])
+    })
+  }
+
+  /** It had its name all the time. */
+  async putBack(): Promise<void> {}
+
+  copyAs(file: string, _scratch: string, database: string, about: string): Promise<DatabaseState> {
+    return own(async () => {
+      if (!NAME.test(database) || SERVERS_OWN.test(database)) throw new Error('Not a name of a database')
+      const there = `SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = ${text(database)}`
+      if ((await this.#ask([there]))[0] !== '0') throw new NotKept('there is one of that name')
+      try {
+        await this.#fill(file, database, about)
+        return await this.#state(database)
+      } catch (error) {
+        // Half of one is no copy, and it was made just now.
+        await this.#ask([`DROP DATABASE IF EXISTS ${name(database)}`]).catch(() => {})
+        throw error
+      }
+    })
   }
 }
 
