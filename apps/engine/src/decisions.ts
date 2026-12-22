@@ -533,8 +533,8 @@ export class Decisions {
     const open: Concern[] = []
     for (const concern of concerns) {
       if (concern.told || !this.#asks(concern) || (run === 'code' && concern.own)) continue
-      const { category, title, rule = detail } = concern
-      const found = this.#given(turn, { category, title, detail }, rule, before)
+      const { category, title, own, rule = detail } = concern
+      const found = this.#given(turn, { category, title, detail, own }, rule, before)
       if (found) given.push({ concern, given: found })
       else open.push(concern)
     }
@@ -808,7 +808,7 @@ export class Decisions {
    */
   #given(
     turn: Turn,
-    { category, title, detail }: Pick<Decision, 'category' | 'title' | 'detail'>,
+    { category, title, detail, own }: Pick<Decision, 'category' | 'title' | 'detail'> & Pick<Concern, 'own'>,
     rule: string | null,
     before: readonly Decision[],
     alsoFull = false,
@@ -825,10 +825,11 @@ export class Decisions {
     const proven = (earlier: Decision) =>
       earlier.answer !== null && this.#store.isGranted(answerSubject(earlier.id, earlier.answer))
     const permissions = before.filter(isPermission)
-    const forTask = (earlier: Decision) =>
-      earlier.answer === PERMISSION.forTask && asksAbout(earlier, category, title) && proven(earlier)
-    if (permissions.some(forTask)) return { by: 'task' }
     const projectId = this.#store.projectOf(turn.chatId)
+    const exact = allowedSubject(projectId, { category, title, detail: rule })
+    const forTask = (earlier: Decision) =>
+      earlier.answer === PERMISSION.forTask && allowsSame(earlier, { category, title, own }, exact) && proven(earlier)
+    if (permissions.some(forTask)) return { by: 'task' }
     // Showing a password, a key or a token is never let through by Full access or a bypass of all permissions, as the
     // review of #167 asked: only by an answer about it, for this task or always in this project.
     const secret = category === 'secret'
@@ -882,17 +883,10 @@ export class Decisions {
       // Not what was answered from a terminal, which is never the user's for what Vecdo learns.
       .filter((d) => !d.fromTerminal && (d.answer === PERMISSION.once || d.answer === PERMISSION.forTask))
       .filter((d) => this.#store.projectOf(d.chatId) === projectId)
-    // What nothing takes back is the same only by its rule: a deploy to staging is none to production, though both have
-    // the same title. Of the rest the title says enough, like of a push of the task's own branch.
-    const exactly = (category: Decision['category']) =>
-      EXACTLY.has(category) && parts.some((part) => part.category === category && !part.own)
-    const allows = (earlier: Decision, category: Decision['category'], title: string, rule: Subject | undefined) =>
-      exactly(category)
-        ? (earlier.lasting?.[PERMISSION.always] ?? []).some(({ what }) => what === rule?.what)
-        : asksAbout(earlier, category, title)
     const times = Math.min(
       ...asked.map(({ category, title }, n) => {
-        return allowedBefore.filter((earlier) => allows(earlier, category, title, rules[n])).length
+        const own = parts.every((part) => part.category !== category || part.own)
+        return allowedBefore.filter((earlier) => allowsSame(earlier, { category, title, own }, rules[n])).length
       }),
     )
     // Nor what the user took back from Vecdo Bot, or said that they want to be asked about: that is their last word.
@@ -1111,6 +1105,21 @@ function onceFrom(decision: Decision, said: string): string {
 const asksAbout = (earlier: Decision, category: Decision['category'], title: string) =>
   (earlier.category === category && earlier.title === title) ||
   (earlier.also ?? []).some((each) => each.category === category && each.title === title)
+
+/**
+ * Whether an earlier answer allowed the same, for "Allow for this task" and for how often it was allowed. What nothing
+ * takes back is the same only by its `rule`, as "Always" would keep it: a deploy to staging is none to production, though
+ * both have the same title. A decision of an older version without one allowed only itself. Of the rest the title says
+ * enough, like of a tool or of a push of the task's `own` branch.
+ */
+const allowsSame = (
+  earlier: Decision,
+  { category, title, own = false }: Pick<Decision, 'category' | 'title'> & { own?: boolean | undefined },
+  rule: Subject | undefined,
+) =>
+  EXACTLY.has(category) && !own
+    ? (earlier.lasting?.[PERMISSION.always] ?? []).some(({ what }) => what === rule?.what)
+    : asksAbout(earlier, category, title)
 
 /** The most severe first, and in the order of the line where they are the same. */
 const bySeverity = <T extends { category: Decision['category'] }>(items: readonly T[]): T[] =>

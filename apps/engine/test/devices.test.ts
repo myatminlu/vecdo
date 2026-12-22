@@ -559,6 +559,22 @@ test('a row that grants something without the signature of a device grants nothi
   expect(kinds).toEqual(expect.arrayContaining(['access', 'allowed', 'setting']))
 })
 
+test('an answer for the task that an older version kept without its rule is asked once more, and then counts', async () => {
+  const first = await start()
+  const { dataDir } = first
+  let app = await connect(first.engine)
+  const accountId = await addAccount(app, 'echo')
+  const { chat } = await newChat(app)
+  await push(app, app, PERMISSION.forTask, chat.id, accountId)
+  expect(await push(app, app, PERMISSION.once, chat.id, accountId)).toBeNull()
+  await first.close()
+  writeDatabase(dataDir, (db) => db.prepare("update decision set lasting = '{}'").run())
+  const second = await start(dataDir)
+  app = await connect(second.engine)
+  expect((await push(app, app, PERMISSION.forTask, chat.id, accountId))?.title).toBe('Push to the server?')
+  expect(await push(app, app, PERMISSION.once, chat.id, accountId)).toBeNull()
+})
+
 test('Vecdo Bot is turned on, let go on and given tasks only from an app, its stop works from a terminal, and a row grants nothing', async () => {
   const first = await start()
   const { dataDir } = first
