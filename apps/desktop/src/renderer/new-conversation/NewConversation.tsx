@@ -61,6 +61,9 @@ interface Ids {
   turnId: string
 }
 
+/** How long the name of a folder may be to fit beside its branch in the menu. */
+const ONE_LINE_NAME = 28
+
 /**
  * Screen "6 New conversation": what to do, with which account and model, in which folder and from which branch. Send
  * makes the task, starts its agent and opens it. `inTab`: only the composer and the branch, for a new conversation in a
@@ -377,10 +380,12 @@ export const NewConversation = memo(function NewConversation({
     key: p.id,
     icon: projectIcon(p),
     name: p.name,
-    // Two folders with the same name, like "backend", say where they are.
-    under: folders.some((other) => other.id !== p.id && other.name.toLowerCase() === p.name.toLowerCase())
-      ? shortPath(p.path, home)
-      : undefined,
+    // Two folders with the same name, like "backend", say where they are, and a long name is there as a whole.
+    under:
+      p.name.length > ONE_LINE_NAME ||
+      folders.some((other) => other.id !== p.id && other.name.toLowerCase() === p.name.toLowerCase())
+        ? shortPath(p.path, home)
+        : undefined,
     title: p.path,
     detail: p.git ? (p.branch ?? undefined) : 'No git',
     selected: p.id === project?.id,

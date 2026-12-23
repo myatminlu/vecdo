@@ -175,6 +175,10 @@
 .boxCount {
   composes: ui quiet from "../type.module.css";
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .open {

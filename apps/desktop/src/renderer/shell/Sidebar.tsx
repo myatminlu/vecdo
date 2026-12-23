@@ -320,9 +320,12 @@ export const Sidebar = memo(function Sidebar({
         <div className={styles.boxHeader}>
           <Icon src={iconInbox} size={14} />
           <span className={styles.boxTitle}>Decision Box</span>
-          <span className={styles.boxCount}>
+          <span
+            className={styles.boxCount}
+            title={leftCount > 0 ? `${leftCount} left to you by finished tasks` : undefined}
+          >
             {waiting.length - leftCount}
-            {leftCount > 0 && ` · ${leftCount} left to you`}
+            {leftCount > 0 && ` · ${leftCount} left`}
           </span>
           <button
             type="button"
