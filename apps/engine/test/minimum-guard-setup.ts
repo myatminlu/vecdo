@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -44,6 +45,8 @@ export interface World {
   elsewhere: string
   /** The folders that only the agent of the task reads, like the one of its secrets. */
   readable?: string[]
+  /** The git folder of the project of the task, and in it its own branches, which the runner opens too. */
+  git?: string[]
 }
 
 /**
@@ -109,7 +112,7 @@ export function run(
   more: Record<string, string> = {},
 ): { ok: boolean; said: string } {
   const command = ['/bin/bash', '-c', script]
-  const own = [at.workspace, at.account]
+  const own = [at.workspace, ...(at.git ?? []), at.account]
   const [file = '', ...args] = guarded
     ? minimumGuard(command, own, [], [at.ownLogin], undefined, null, at.readable)
     : command
@@ -140,6 +143,14 @@ export function tryEach(at: World, tried: [script: string, works: boolean][]): v
   // Every line said how it ended: a guard that did not start has tried nothing.
   expect(worked.join(' ')).toMatch(new RegExp(`^\\d+( \\d+){${tried.length - 1}}$`))
   expect(tried.map(([script], n) => [script, worked[n] === '0'])).toEqual(tried)
+}
+
+/** Whether a line is refused in the minimum guard, which started. */
+export function refused(at: World, script: string, more: Record<string, string> = {}): boolean {
+  rmSync(join(at.out, 'started'), { force: true })
+  const { ok } = run(at, `echo started > "$O/started"; ${script}`, true, more)
+  expect(existsSync(join(at.out, 'started')), script).toBe(true)
+  return !ok
 }
 
 /** Whether what the fake files hold arrived where the command wrote. */

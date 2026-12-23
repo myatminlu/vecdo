@@ -115,8 +115,8 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'computer.now': 'read',
   'computer.look': 'read',
   // Vecdo Bot decides in the user's place, like the Decider: turning it on, and what it leads, is said from an app, or
-  // from a terminal after a yes in an app. Off and taking a task back too, because a task that it led in a project
-  // with Full access then runs without the minimum guard. Its brakes and its logins are in `settings.set`.
+  // from a terminal after a yes in an app. Off and taking back too, because a task that it led in a project with Full
+  // access then runs without the minimum guard. Its brakes and its logins are in `settings.set`.
   'bot.get': 'read',
   'bot.switch': 'authority',
   // The one button that always works, also from a terminal while no app is open: it only pauses, and grants nothing.
@@ -124,6 +124,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   // Lets it decide again after the user stopped it.
   'bot.resume': 'authority',
   'bot.hand': 'authority',
+  'bot.handProject': 'authority',
   'bot.lend': 'authority',
   // What it does by itself from now on. Taking it back only brings the question back.
   'bot.handOver': 'authority',

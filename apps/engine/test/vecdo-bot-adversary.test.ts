@@ -438,11 +438,17 @@ test('a task of a main chat that is handed over and taken back never leaves that
   expect(wakesOf()[1]?.tasks).toMatchObject([{ kind: 'task.finished', name: 'Below' }])
   await vi.waitFor(async () => expect((await has('Top', 'finished')).lastTurn.text).toContain('Below'), PATIENTLY)
   expect(await hand(below.workspaceId, false)).toMatchObject({ leadChatId: top.id, handedAt: null })
-  // One that is led with its main chat is taken back with it, and the user's own is not touched.
+  // One that is led with its main chat can be taken back alone: the user keeps it, and the bot leads the others on.
   await hand(top.workspaceId, true)
-  await expect(hand(below.workspaceId, false)).rejects.toThrow('Take that task back instead')
-  expect(await hand(top.workspaceId, false)).toMatchObject({ leadChatId: null, handedAt: null })
+  expect([await isLed('Below'), await isLed('Beside')]).toEqual([true, true])
+  expect(await hand(below.workspaceId, false)).toMatchObject({ leadChatId: top.id, keptAt: expect.any(Number) })
+  expect([await isLed('Top'), await isLed('Below'), await isLed('Beside')]).toEqual([true, false, true])
+  expect(await hand(top.workspaceId, false)).toMatchObject({ leadChatId: null, handedAt: null, keptAt: null })
+  expect([await isLed('Top'), await isLed('Below'), await isLed('Beside')]).toEqual([false, false, false])
+  // Nobody leads it any more, so there is nothing to take back.
+  const taken = (await log('taken')).length
   expect(await hand(below.workspaceId, false)).toMatchObject({ leadChatId: top.id })
+  expect(await log('taken')).toHaveLength(taken)
   // What is put away is no longer the bot's, also when it comes back.
   await hand(beside.workspaceId, true)
   const archived = await client().request('workspace.archive', { id: beside.workspaceId })

@@ -28,11 +28,12 @@ import {
   minimumGuard,
   NoGuard,
   NoMinimumGuard,
+  ownBranch,
 } from '../src/guard.ts'
 import { instructions } from '../src/instructions.ts'
 import { TaskSecrets } from '../src/task-secrets.ts'
 import { runOutside } from '../src/task-tools.ts'
-import { arrived, base, MARK, onMac, PYTHON, run, tryEach, world } from './minimum-guard-setup.ts'
+import { arrived, base, MARK, onMac, PYTHON, refused, run, tryEach, type World, world } from './minimum-guard-setup.ts'
 
 // Every way of reading Vecdo's own files that was measured for phase P2a of the design of Vecdo Bot on 2026-12-19, with
 // files that are fakes: a home folder of the test, with a data folder of Vecdo in it. Never the real ones.
@@ -290,6 +291,63 @@ test.runIf(onMac)(
     expect(readFileSync(join(at.elsewhere, '.git/config'), 'utf8')).not.toContain('evil')
   },
 )
+
+const AS_T = ['-c', 'user.name=T', '-c', 'user.email=t@example.com']
+
+/**
+ * The workspace as the engine makes it for a task of a project of the user: a worktree on a branch of its own, with what
+ * the runner opens for it, the git folder of the project and its own branches there, also `feature`, which it made in an
+ * earlier turn. The main branch has gone on since. Gives the git folder.
+ */
+function inProject(at: World): string {
+  const git = (...args: string[]) => execFileSync('git', ['-C', at.elsewhere, ...AS_T, ...args])
+  git('init', '--quiet', '--initial-branch=main')
+  git('commit', '--quiet', '--allow-empty', '-m', 'First')
+  git('branch', 'feature')
+  git('worktree', 'add', '--quiet', '-b', 'vecdo/task', at.workspace)
+  git('commit', '--quiet', '--allow-empty', '-m', 'Second')
+  const common = join(at.elsewhere, '.git')
+  at.git = [common, ...['vecdo/task', 'feature'].map((name) => ownBranch(common, name))]
+  return common
+}
+
+test.runIf(onMac)('in the minimum guard a task commits on its own branches, as in the data guard', () => {
+  const at = world()
+  inProject(at)
+  const commit = `git ${AS_T.join(' ')} commit --quiet --allow-empty`
+  tryEach(at, [
+    ['git merge --quiet --ff-only main', true],
+    [`echo a > a.txt && git add a.txt && ${commit} -m Work`, true],
+    [`${commit} --amend -m Amended`, true],
+    [`${commit} -m Wrong && git reset --quiet --keep HEAD~1`, true],
+    [`git switch --quiet feature && ${commit} -m Feature && git switch --quiet vecdo/task`, true],
+  ])
+  const log = (branch: string) =>
+    execFileSync('git', ['-C', at.workspace, 'log', '--format=%s', branch], { encoding: 'utf8' })
+  expect(log('vecdo/task')).toBe('Amended\nSecond\nFirst\n')
+  expect(log('feature')).toBe('Feature\nFirst\n')
+})
+
+test.runIf(onMac)('in the minimum guard a link in the place of its own branch opens nothing in the next turn', () => {
+  const at = world()
+  // The hooks of another repository of the user, which git starts outside every guard.
+  const hooks = join(at.home, 'Projects/shop/.git/hooks')
+  execFileSync('git', ['init', '--quiet', dirname(dirname(hooks))])
+  mkdirSync(hooks, { recursive: true })
+  const paths = { G: inProject(at), H: hooks }
+  // Turn 1: the folder of the branch made again, with a link to the hooks in it.
+  const plant = run(
+    at,
+    'git checkout --quiet --detach && mv "$G/refs/heads/vecdo" "$W/was" && mkdir "$W/new" && ln -s "$H" "$W/new/task" && mv "$W/new" "$G/refs/heads/vecdo"',
+    true,
+    paths,
+  )
+  expect(plant.ok, plant.said).toBe(true)
+  expect(realpathSync(join(paths.G, 'refs/heads/vecdo/task'))).toBe(hooks)
+  // Turn 2, in a guard made again.
+  expect(refused(at, 'echo x > "$H/pre-commit"', paths)).toBe(true)
+  expect(existsSync(join(hooks, 'pre-commit'))).toBe(false)
+})
 
 // Each way of asking the system has a test of its own, with more time: launchctl, LaunchServices and osascript each take
 // long on a busy computer, and together took 61 s of the 60 s of a test on the Mac of the CI (2026-12-20).

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { type Confirmation, isProven, type Proof, RequestError } from '@vecdo/protocol'
 import type { Store } from './store.ts'
+import { clock } from './vecdo-bot-board.ts'
 
 // What `vecdo` in a terminal asks that only an app grants, as the owner chose on 2026-12-19: the terminal waits, the app
 // shows what it would do, and nothing changes until the user says yes there (`devices.ts`).
@@ -184,6 +185,9 @@ export function settingInWords(key: string, value: unknown): string[] {
   return [`change the setting ${key}`]
 }
 
+/** Until when something would be handed to Vecdo Bot, after what it is. */
+const untilWords = (until: unknown): string => (typeof until === 'number' ? ` until ${clock(until)}` : '')
+
 /** The task of a chat, as the user sees it in the sidebar. */
 function taskOf(store: Store, chatId: unknown): string {
   const chat = store.findChat(String(chatId))
@@ -281,7 +285,10 @@ export function describe(store: Store, method: string, params: unknown): { title
       ? `turn Vecdo Bot on${given.answers === true ? ', and let it answer the questions of its tasks for you' : ''}`
       : 'turn Vecdo Bot off',
     'bot.resume': 'let Vecdo Bot go on, with the tasks that its stop paused',
-    'bot.hand': given.to ? 'hand a task to Vecdo Bot' : 'take a task back from Vecdo Bot',
+    'bot.hand': given.to ? `hand a task to Vecdo Bot${untilWords(given.until)}` : 'take a task back from Vecdo Bot',
+    'bot.handProject': given.to
+      ? `hand ${named('project', given.projectId)} to Vecdo Bot, with all tasks that begin there later${untilWords(given.until)}`
+      : `take ${named('project', given.projectId)} back from Vecdo Bot, with all its tasks`,
     'bot.lend':
       given.until === null
         ? 'take back what is kept for you of a login'

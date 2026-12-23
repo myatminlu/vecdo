@@ -2,7 +2,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
-import { arrived, onMac, PYTHON, run, tryEach, type World, world } from './minimum-guard-setup.ts'
+import { arrived, onMac, PYTHON, refused, run, tryEach, type World, world } from './minimum-guard-setup.ts'
 
 // What the minimum guard lets reach another program of the user: through its socket, its named pipe or its port.
 
@@ -37,14 +37,6 @@ function reads(at: World, script: string, guarded: boolean, more: Record<string,
   run(at, `echo started > "$O/started"; ${script}`, guarded, more)
   expect(existsSync(join(at.out, 'started')), script).toBe(true)
   return arrived(at)
-}
-
-/** Whether a line is refused in the minimum guard, which started. */
-function refused(at: World, script: string, more: Record<string, string> = {}): boolean {
-  rmSync(join(at.out, 'started'), { force: true })
-  const { ok } = run(at, `echo started > "$O/started"; ${script}`, true, more)
-  expect(existsSync(join(at.out, 'started')), script).toBe(true)
-  return !ok
 }
 
 test.runIf(onMac)(
