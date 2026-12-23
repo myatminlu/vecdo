@@ -111,7 +111,7 @@ export function useBotActions({
     if (!bot?.on || !bot.chatId || workspace.archivedAt !== null || workspace.id === bot.workspaceId) return []
     // A task that one of its tasks split off belongs to that one, and comes back with it.
     if (led.has(workspace.id))
-      return workspace.leadChatId === bot.chatId
+      return workspace.leadChatId === bot.chatId || workspace.handedAt
         ? [
             {
               key: 'bot',

@@ -86,6 +86,7 @@ export function Menu({
   searchEnd,
   status,
   pinLast = false,
+  overDialog = false,
   onClose,
 }: {
   anchor: RefObject<HTMLElement | null>
@@ -102,6 +103,8 @@ export function Menu({
   status?: ReactNode
   /** Its last section stays under the rows that scroll, like Close all at the end of the list of all tabs. */
   pinLast?: boolean
+  /** Its button is in a dialog, over which it opens. */
+  overDialog?: boolean
   onClose: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
@@ -152,7 +155,7 @@ export function Menu({
     <>
       <Panel
         box={menu}
-        place={placement}
+        place={overDialog ? { ...placement, style: { ...placement.style, zIndex: 21 } } : placement}
         width={width}
         search={search}
         searchEnd={searchEnd}

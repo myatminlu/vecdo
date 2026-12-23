@@ -81,6 +81,9 @@ function callsInSh(text: string): Call[] {
   return nested(() => readSh(text))
 }
 
+/** The words of sh after which a command begins, so that if, for, case and { are words of its own there too. */
+const BEFORE = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!'])
+
 function readSh(text: string): Call[] {
   const calls: Call[] = []
   let call: Call = { words: [], stdin: '' }
@@ -97,7 +100,12 @@ function readSh(text: string): Call[] {
    * The groups that are open, ( … ) and { …; }, with the pipe into them: every call in a group may read what the pipe
    * gives it, like sh in echo '…' | (cd /tmp && sh), as the re-review of ead0d89 found. `null` for one without a pipe.
    */
-  const groups: { kind: '(' | '{' | 'k'; pipe: { producer?: Call } | null; start: number }[] = []
+  const groups: { kind: '(' | '{' | 'k'; pipe: { producer?: Call } | null; start: number; cases?: boolean }[] = []
+  /**
+   * Where the pattern of a case begins in the words of the call, after its in or after ;;, until its ). It names what is
+   * looked for, like *) or *.ts|*.js), and is no program. `null` anywhere else.
+   */
+  let pattern: number | null = null
   /** The group that the call ends, by its }, fi, done or esac: what goes into it with <, <<< or << goes to each call. */
   let closing: { start: number } | undefined
   /** The group ( … ) or { …; } that the call ends or follows: what it writes with > or >>, or into a pipe, see `group`. */
@@ -120,16 +128,24 @@ function readSh(text: string): Call[] {
         // { as the first word starts a group, and } as the first word ends one; so do if, while, until, for, case and
         // select with fi, done and esac, whose calls all get the pipe into them, as the re-review of 65dbce5 found
         // echo '…' | if true; then sh; fi free (S-11).
-        const first = call.words.length === 0 && redirect === null
+        // Also after the words before a command, like do and then: do if …; fi; done.
+        const begins = redirect === null && call.words.every((each, at) => files[at] !== true && BEFORE.has(each))
+        // Not in the pattern of a case, like if), but for the esac that ends it.
+        const first = begins && (pattern === null || word === 'esac')
         if (first && word === '{') groups.push({ kind: '{', pipe: pipeOf(), start: calls.length })
         // The calls of coproc { …; } or coproc NAME { …; } read what the line writes to the coproc later, like
         // >&"${COPROC[1]}" or print -p, which Vecdo does not follow: as from a pipe that Vecdo cannot read.
         if (word === '{' && redirect === null && atCoproc()) groups.push({ kind: '{', pipe: {}, start: calls.length })
         if (first && word === '}' && groups.at(-1)?.kind === '{') writing = closing = groups.pop()
         if (first && /^(if|while|until|for|case|select)$/.test(word))
-          groups.push({ kind: 'k', pipe: pipeOf(), start: calls.length })
-        if (first && /^(fi|done|esac)$/.test(word) && groups.at(-1)?.kind === 'k') closing = groups.pop()
+          groups.push({ kind: 'k', pipe: pipeOf(), start: calls.length, cases: word === 'case' })
+        if (first && /^(fi|done|esac)$/.test(word) && groups.at(-1)?.kind === 'k') {
+          closing = groups.pop()
+          pattern = null
+        }
         call.words.push(word)
+        if (word === 'in' && redirect === null && groups.at(-1)?.cases && call.words.at(-3) === 'case')
+          pattern = call.words.length
         files.push(redirect === 'in' || redirect === 'out')
       }
       if (redirect === 'in') call.inputs = [...(call.inputs ?? []), word]
@@ -145,10 +161,13 @@ function readSh(text: string): Call[] {
     word = null
     expanding = false
   }
+  /** In the pattern of a case, and not at the esac that ends it, like esac|cat. */
+  const isPattern = () => pattern !== null && word !== 'esac' && call.words.at(pattern) !== 'esac'
   /** The words of the call so far are coproc, or coproc NAME, before what it runs. */
   const atCoproc = () => call.words[0] === 'coproc' && files[0] !== true && call.words.length <= 2
   const endCall = (piped = false) => {
     endWord()
+    pattern = null
     redirect = null
     // What coproc runs reads what the line writes to it later, like echo … >&"${COPROC[1]}", as the re-check of
     // 66e82127 found coproc sh free once >& was read as a file of the call (B4).
@@ -251,7 +270,10 @@ function readSh(text: string): Call[] {
       if (match && match[2] === '') call.expands = true
       i += (match?.[0].length ?? 2) - 1
     } else if (c === '\n') {
+      endWord()
+      const looks = pattern === call.words.length
       endCall()
+      if (looks) pattern = 0
       for (const { end, tabs, call: reader } of heredocs) {
         const lines = text.slice(i + 1).split('\n')
         const last = lines.findIndex((line) => (tabs ? line.trimStart() : line) === end)
@@ -260,6 +282,16 @@ function readSh(text: string): Call[] {
         i += [...body, end].join('\n').length + 1
       }
       heredocs = []
+    } else if (isPattern() && (c === '|' || (c === '(' && word === null && call.words.length === pattern))) {
+      // *.ts|*.js) and (*.ts) of a case.
+    } else if (isPattern() && c === ')') {
+      endWord()
+      call.words.length = files.length = pattern ?? 0
+      endCall()
+    } else if (c === ';' && /^;(;&?|&)/.test(text.slice(i, i + 3)) && groups.at(-1)?.cases) {
+      endCall()
+      i += /^;;&/.test(text.slice(i, i + 3)) ? 2 : 1
+      pattern = 0
     } else if (c === '>' || c === '<') {
       // The number of the stream, like 2 of 2>/dev/null, see `redirected`.
       const stream = word !== null && /^\d+$/.test(word) ? word : ''

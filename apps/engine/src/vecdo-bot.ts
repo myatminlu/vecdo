@@ -34,6 +34,7 @@ import {
   BOT_LIMITS,
   BotNotes,
   boardText,
+  commandText,
   count,
   cutTo,
   dayStart,
@@ -393,20 +394,27 @@ export class VecdoBot implements BotWakes {
     if (!botId || !own) throw new RequestError('invalid', 'Turn on Vecdo Bot in Settings first')
     if (workspaceId === own) throw new RequestError('invalid', 'This is Vecdo Bot itself')
     if (!to) {
-      if (workspace.leadChatId === null) return workspace
+      const started = workspace.leadChatId === botId
+      if (!started && !workspace.handedAt) {
+        const led = this.#store.listChats(workspaceId).some(({ id }) => this.#store.ledByBot(id))
+        if (!led) return workspace
+        throw new RequestError('invalid', 'Vecdo Bot leads it with its main chat. Take that task back instead.')
+      }
       this.#log('taken', `You took back "${inLine(workspace.name, 80)}".`)
-      const taken = this.#store.setLead(workspaceId, null)
+      // One that the user handed over goes back to its own main chat, which it never left.
+      let taken = workspace.handedAt ? this.#store.setHanded(workspaceId, null) : workspace
+      if (started) taken = this.#store.setLead(workspaceId, null)
       // What it looked at there is the user's again, now.
       this.#gate?.tick()
       return taken
     }
     if (!this.#isOn()) throw new RequestError('invalid', 'Vecdo Bot is off. Turn it on in Settings first.')
     if (workspace.archivedAt !== null) throw new RequestError('invalid', `"${workspace.name}" is archived`)
-    if (workspace.leadChatId === botId) return workspace
+    if (workspace.leadChatId === botId || workspace.handedAt) return workspace
     const chat = this.#store.listChats(workspaceId).at(-1)
     this.#log('handed', `You handed over "${inLine(workspace.name, 80)}".`, chat?.id)
-    const handed = this.#store.setLead(workspaceId, botId)
     const now = this.#now()
+    const handed = this.#store.setHanded(workspaceId, now)
     // Somebody who hands over one task often hands over more, so it waits a little and is told of them together.
     if (chat) this.#wake('task.handed', `handed:${workspaceId}:${now}`, chat.id, {}, now + 6 * this.#delays.soonMs)
     return handed
@@ -523,8 +531,8 @@ export class VecdoBot implements BotWakes {
    */
   #askedFurther(chatId: string, turnId: string, decisionId: string): void {
     if (!this.#gate?.isAnswering() || !this.leads(chatId)) return
-    const { leadChatId } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
-    if (leadChatId === this.#store.getBot().chatId) return
+    const { leadChatId, handedAt } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    if (leadChatId === this.#store.getBot().chatId || handedAt) return
     const about = { turnId, decisionId }
     this.#wake('task.asks', `asks:bot:${decisionId}`, chatId, about, this.#now() + this.#delays.soonMs, true)
   }
@@ -920,14 +928,14 @@ export class VecdoBot implements BotWakes {
           answering: this.#gate?.isAnswering() === true && this.leads(decision.chatId),
         }),
       }))
-    const all = [...questions, ...told]
-    const { lines, left } = fitting(
-      all.map(({ text }) => text),
-      BOT_LIMITS.untrusted,
-    )
+    const textOf = ({ text }: { text: string }) => text
+    const asks = fitting(questions.map(textOf), BOT_LIMITS.questions)
+    const says = fitting(told.map(textOf), BOT_LIMITS.untrusted)
+    const left = asks.left + says.left
+    const shown = [...questions.slice(0, asks.lines.length), ...told.slice(0, says.lines.length)]
     return {
-      text: [...lines, ...(left > 0 ? [`… and ${left} more, which read_task shows.`] : [])].join('\n\n'),
-      from: all.slice(0, lines.length).map(({ chatId }) => chatId),
+      text: [...shown.map(textOf), ...(left > 0 ? [`… and ${left} more, which read_task shows.`] : [])].join('\n\n'),
+      from: shown.map(({ chatId }) => chatId),
     }
   }
 
@@ -1081,8 +1089,8 @@ function questionText(decision: Decision, name: string, { answering }: { answeri
       : 'asks the owner a question, for which you can suggest an answer'
   const lines = [
     inLine(title, 400),
-    // The whole of what it would allow, as far as it fits: the engine judges all of it, whatever the bot reads.
-    ...(detail && (!permission || answering) ? [inLine(detail, permission ? 1_500 : 500)] : []),
+    // The whole of what it would allow. One that is too long for that it cannot allow (`Authority.answer`).
+    ...(detail && (!permission || answering) ? [permission ? commandText(detail) : inLine(detail, 500)] : []),
     ...(answering ? decision.also.map((other) => `also: ${inLine(other.title, 200)}`) : []),
     ...(answering && decision.about ? [`what its agent says of it: ${inLine(decision.about, 300)}`] : []),
     ...(permission ? [] : options.map(({ label }) => `- ${inLine(label, 120)}`)),

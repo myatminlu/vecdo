@@ -80,19 +80,20 @@ export const botRoute = (route: Route, bot: VecdoBot | null): Route =>
  */
 export function ledByBot(
   bot: VecdoBot | null,
-  workspaces: readonly Pick<Workspace, 'id' | 'leadChatId'>[],
+  workspaces: readonly Pick<Workspace, 'id' | 'leadChatId' | 'handedAt'>[],
   chats: readonly Pick<Chat, 'id' | 'workspaceId'>[],
 ): ReadonlySet<string> {
   const led = new Set<string>()
   if (!bot?.on || !bot.chatId) return led
   const leadOf = new Map(workspaces.map(({ id, leadChatId }) => [id, leadChatId]))
+  const handed = new Set(workspaces.flatMap(({ id, handedAt }) => (handedAt ? [id] : [])))
   const placeOf = new Map(chats.map(({ id, workspaceId }) => [id, workspaceId]))
   for (const { id } of workspaces) {
     const seen = new Set<string>()
     for (let at: string | undefined = id; at && !seen.has(at); ) {
       seen.add(at)
       const lead: string | null | undefined = leadOf.get(at)
-      if (lead === bot.chatId) {
+      if (lead === bot.chatId || handed.has(at)) {
         led.add(id)
         break
       }

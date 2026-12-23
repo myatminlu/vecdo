@@ -198,8 +198,13 @@
   border-radius: 7px;
 }
 
-/* Segmented: a few choices side by side, the chosen one filled. Real radio buttons, which cannot be seen. */
+/*
+ * Segmented: a few choices side by side, the chosen one filled. Real radio buttons, which cannot be seen. They are placed
+ * in here: placed in the window, they would stay behind when their page scrolls, and the browser would push the whole
+ * window up to show the one that gets the focus.
+ */
 .segmented {
+  position: relative;
   flex: none;
   display: flex;
   gap: 2px;

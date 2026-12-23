@@ -21,7 +21,7 @@ import { readsOutside } from './outside-text.ts'
 import type { Teaches } from './schema.ts'
 import type { LearnedRow, Store } from './store.ts'
 import { BotRefused } from './vecdo-bot.ts'
-import { inLine, shortId } from './vecdo-bot-board.ts'
+import { inLine, isShownWhole, shortId } from './vecdo-bot-board.ts'
 import { botWorker } from './vecdo-bot-rules.ts'
 import { botHalted } from './vecdo-bot-words.ts'
 
@@ -328,6 +328,9 @@ export class Authority {
     if (judged.class === 'C') return this.#prepare(decision, bot, judged, asked)
     // Saying no takes nothing away: the task goes on without it, and the user sees it.
     if (!permission || said === PERMISSION.no) return this.#give(turn, decision, bot, judged)
+    // It says yes only to what it could read to its end, whatever the rest is.
+    if (decision.detail && !isShownWhole(decision.detail))
+      return this.#leave(decision, bot, 'The command is longer than Vecdo Bot reads.')
     return this.#allow(turn, decision, bot, judged)
   }
 
