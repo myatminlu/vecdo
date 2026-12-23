@@ -554,8 +554,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('preference'), id: Id, text: z.string() }),
   /**
    * Vecdo kept what the next command takes away (`Backup`), where it happened. `asked`: the user allowed the command;
-   * else nobody was asked, because it was kept first. `kind`: only for a database, which nobody would have been asked
-   * about without it either. How it stands now is in `backup.list`.
+   * else nobody was asked, because it was kept first. `kind`: only for what nobody would have been asked about without it
+   * either: a database, or an env file, like `.env`, that changed in this turn. How it stands now is in `backup.list`.
    */
   z.object({
     type: z.literal('backup'),
@@ -565,7 +565,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     bytes: z.int(),
     expiresAt: z.int(),
     asked: z.boolean(),
-    kind: z.literal('database').optional(),
+    kind: z.enum(['database', 'env']).optional(),
   }),
   /**
    * In the chat of Vecdo Bot: what it learned from the user's own answers (`LearnedRule`), as the engine counted it.
