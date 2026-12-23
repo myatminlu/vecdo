@@ -211,7 +211,7 @@ test('it starts the task in the project, on the login and with the skill that we
   const chat = await has('Rest', 'finished')
   expect(chat.lastTurn.accountId).toBe(codex)
   const given = inputs.find(({ text }) => text.includes('Skills for this: /decide-well'))
-  expect(given?.text).toContain('decide-well/SKILL.md')
+  expect(given?.text).toContain(join('.agents', 'skills', 'decide-well', 'SKILL.md'))
   expect(given?.text).toContain('Vecdo Bot')
 })
 
