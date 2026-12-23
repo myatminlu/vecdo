@@ -779,6 +779,14 @@ export const TurnEvent = z.discriminatedUnion('type', [
   // A merge that the Decider decided, as the engine verifies and does it: the whole of it again each time it changes,
   // so that a client shows the newest of a run as one card, and a terminal adds a line.
   z.object({ type: z.literal('merge'), runId: Id, merge: DeciderMerge }),
+  // The checks wait until they may run: `turn`, for those of `running` other tasks, or `computer`, which is very busy.
+  // Again when what they wait for changes. It ends with the first check that starts, or with the turn.
+  z.object({
+    type: z.literal('check.waiting'),
+    checks: z.array(z.object({ name: z.string(), command: z.string() })),
+    waitsFor: z.enum(['turn', 'computer']),
+    running: z.int().min(0),
+  }),
   // The engine runs a check of the project itself, after the agent has changed something.
   z.object({ type: z.literal('check.started'), name: z.string(), command: z.string() }),
   z.object({
@@ -791,6 +799,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
   }),
 ])
 export type TurnEvent = z.infer<typeof TurnEvent>
+type TurnEventOf<T extends TurnEvent['type']> = Extract<TurnEvent, { type: T }>
 
 /** A stored event. `seq` starts at 1 in every chat and has no gaps. */
 export const ChatEvent = z.object({
@@ -1396,20 +1405,35 @@ export class WorkClock {
   #worked: Worked | null = null
   /** The decisions of the turn that wait for an answer. */
   readonly #asked = new Set<string>()
+  /** The checks of the turn wait for their turn, which is no work. */
+  #waitsToCheck = false
+  /** The turn that the clock is of. The checks of a merge of an earlier one may wait beside it. */
+  #turnId = ''
   /** When the last event of the turn came. */
   #last = 0
 
-  add({ at, event }: Pick<ChatEvent, 'at' | 'event'>): void {
+  add({ at, turnId, event }: Pick<ChatEvent, 'at' | 'turnId' | 'event'>): void {
     const last = this.#last
     this.#last = at
     if (event.type === 'turn.started') {
       this.#worked = { ms: 0, since: at }
       this.#asked.clear()
+      this.#waitsToCheck = false
+      this.#turnId = turnId
     } else if (event.type === 'decision.asked') {
       this.#stop(at)
       this.#asked.add(event.decisionId)
     } else if (event.type === 'decision.answered') {
       if (this.#worked && this.#asked.delete(event.decisionId) && this.#asked.size === 0) this.#worked.since = at
+    } else if (event.type === 'check.waiting') {
+      // Not of a merge of the Decider, which checks after its turn has ended, maybe beside the next one.
+      if (this.#worked?.since == null || turnId !== this.#turnId) return
+      this.#waitsToCheck = true
+      this.#stop(at)
+    } else if (event.type === 'check.started') {
+      if (!this.#worked || !this.#waitsToCheck || turnId !== this.#turnId) return
+      this.#worked.since = at
+      this.#waitsToCheck = false
     } else if (
       event.type === 'turn.finished' ||
       event.type === 'turn.failed' ||
@@ -1419,6 +1443,7 @@ export class WorkClock {
       // The engine says that it was cut off only when it starts again, which can be hours later.
       this.#stop(event.type === 'turn.stopped' && event.by === 'engine' ? last : at)
       this.#asked.clear()
+      this.#waitsToCheck = false
     }
   }
 
@@ -1435,8 +1460,17 @@ export class WorkClock {
   }
 }
 
+/** What the checks of a turn wait for (`check.waiting`), in words: the same in every client. */
+export function checksWaitFor({
+  waitsFor,
+  running,
+}: Pick<TurnEventOf<'check.waiting'>, 'waitsFor' | 'running'>): string {
+  if (waitsFor === 'computer') return 'this computer is very busy'
+  return running === 1 ? 'another task is being checked' : `${running} other tasks are being checked`
+}
+
 /** How long the last turn of a chat has worked, from its events. `null` when it has none. */
-export function workOf(events: readonly Pick<ChatEvent, 'at' | 'event'>[]): Worked | null {
+export function workOf(events: readonly Pick<ChatEvent, 'at' | 'turnId' | 'event'>[]): Worked | null {
   const clock = new WorkClock()
   const start = events.findLastIndex(({ event }) => event.type === 'turn.started')
   for (const record of start < 0 ? [] : events.slice(start)) clock.add(record)

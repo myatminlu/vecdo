@@ -695,6 +695,12 @@
   background: var(--status-danger);
 }
 
+/* A check that waits for its turn: nothing runs yet. */
+.markWaits {
+  composes: mark;
+  border: 1px solid var(--text-quiet);
+}
+
 /* A review that gave no answer, like at a limit: amber, as nobody knows whether the change is fine. */
 .markSkipped {
   composes: mark;
@@ -922,6 +928,11 @@
     0 0 / 300% 100%;
   background-clip: text;
   animation: shine 2.4s linear infinite;
+}
+
+.workingStands {
+  composes: ui soft cut from "../type.module.css";
+  min-width: 0;
 }
 
 .workingWaiting {

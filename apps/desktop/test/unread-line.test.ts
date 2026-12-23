@@ -25,6 +25,10 @@ test('all of a turn are in one line at its end, before how it ended, and none wh
   expect(kinds()).toEqual(['user', 'text'])
   expect(kinds({ type: 'turn.finished' } as ChatEvent['event']).slice(0, 3)).toEqual(['user', 'text', 'unread'])
   expect(kinds({ type: 'turn.stopped', by: 'user' })).toEqual(['user', 'text', 'unread', 'note'])
+  // Also where its checks still waited for their turn, of which nothing is left.
+  const waits: ChatEvent['event'] = { type: 'check.waiting', checks: [], waitsFor: 'turn', running: 2 }
+  expect(kinds(waits)).toEqual(['user', 'text', 'activity'])
+  expect(kinds(waits, { type: 'turn.stopped', by: 'user' })).toEqual(['user', 'text', 'unread', 'note'])
   const blocks = transcript(
     eventsOf(
       ...(first as ChatEvent['event'][]),
