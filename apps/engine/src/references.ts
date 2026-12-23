@@ -103,8 +103,9 @@ function lineOf(named: Named, short: boolean): string {
   if ('gone' in named)
     return `${words} was ${WHAT[named.kind]} that is not in Vecdo any more. Take nothing else for it: ask the owner.`
   if (named.kind === 'project') {
-    const { id, name } = named.project
-    return `${words} is the project "${inLine(name, 80)}", id ${id}.`
+    const { id, name, handedAt } = named.project
+    const is = `${words} is the project "${inLine(name, 80)}", id ${id}.`
+    return handedAt && !short ? `${is} The owner handed all of it to you.` : is
   }
   if (named.kind === 'login') {
     const { account, left, closed } = named

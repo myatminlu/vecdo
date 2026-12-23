@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
 import type { ChatEvent, DeviceSigner, EngineInfo, Family } from '@vecdo/protocol'
+import Database from 'better-sqlite3'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { appSigner, makeKey } from '../src/device-key.ts'
 import { realPath } from '../src/platform.ts'
@@ -146,5 +147,15 @@ export function isAlive(pid: number): boolean {
       .startsWith('Z')
   } catch {
     return false // it ended in between
+  }
+}
+
+/** Changes the database file directly, like a program that got around the guard, while no engine has it open. */
+export function writeDatabase(dataDir: string, change: (db: Database.Database) => void): void {
+  const db = new Database(join(dataDir, 'data.db'))
+  try {
+    change(db)
+  } finally {
+    db.close()
   }
 }

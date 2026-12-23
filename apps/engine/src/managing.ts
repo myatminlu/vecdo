@@ -21,12 +21,17 @@ export interface Main {
   workspace: Workspace
 }
 
-/** The main chat of a task when Vecdo Bot leads both. `null`: the task has none, or the user leads that chat. */
-export function mainOf(store: Store, { leadChatId }: Pick<Workspace, 'leadChatId'>): Main | null {
-  if (!leadChatId || leadChatId === store.getBot().chatId) return null
+/**
+ * The main chat of a task when Vecdo Bot leads both. `null`: the task has none, or the user leads one of the two, like a
+ * task that they keep for themselves (`Workspace.keptAt`), which its main chat manages as without the bot.
+ */
+export function mainOf(store: Store, { id, leadChatId }: Pick<Workspace, 'id' | 'leadChatId'>): Main | null {
+  if (!leadChatId || leadChatId === store.getBot().chatId || !store.botIsOn()) return null
   const chat = store.findChat(leadChatId)
   const workspace = chat && store.findWorkspace(chat.workspaceId)
-  return chat && workspace && store.ledByBot(chat.id) ? { chat, workspace } : null
+  if (!chat || !workspace) return null
+  const led = store.handedOver()
+  return led.has(id) && led.has(workspace.id) ? { chat, workspace } : null
 }
 
 /** With what a chat works. */
@@ -169,6 +174,7 @@ export function notByMain(store: Store, turn: Pick<Turn, 'id' | 'chatId'>, task:
 export function managedNote(store: Store, chat: Chat, account: With): string {
   const main = { chat, workspace: store.getWorkspace(chat.workspaceId) }
   if (!store.ledByBot(chat.id) || managesOf(store, main, account) !== 'bot') return ''
-  if (membersOf(store, chat.id).length === 0) return ''
+  const led = store.handedOver()
+  if (!membersOf(store, chat.id).some(({ workspace }) => led.has(workspace.id))) return ''
   return '(Written by Vecdo: Vecdo Bot, which leads this chat and its tasks for the user, manages the tasks of this chat now. It is told when one ends and writes to them, and this chat is not woken for them. read_task shows how they go. Tell one of them something only when the user asks you for it here.)\n\n'
 }

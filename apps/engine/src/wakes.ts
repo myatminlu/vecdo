@@ -1,5 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import { type Chat, type ChatEvent, isPaused, leftNow, type Turn, type Woke, type WokeTask } from '@vecdo/protocol'
+import {
+  type Chat,
+  type ChatEvent,
+  isPaused,
+  leftNow,
+  type Turn,
+  type Woke,
+  type WokeTask,
+  type Workspace,
+} from '@vecdo/protocol'
 import { WAKE_TELLS, type WakeNews, wakeText } from './instructions.ts'
 import { familyNote, mainOf, managesOf } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
@@ -166,7 +175,7 @@ export class Wakes {
   /** Puts what happened in a task into the queue of everyone who is told of it. */
   #put(chatId: string, turnId: string, what: Happened): void {
     const about = { chatId, turnId, ...(what.decisionId ? { decisionId: what.decisionId } : {}) }
-    for (const told of this.#toldOf(chatId, what)) {
+    for (const told of this.#toldOf(chatId, turnId, what)) {
       const { lead, kind, id, inMs } = { ...what, ...told }
       if (this.#store.addWake({ id, chatId: lead, kind, about, dueAt: this.#now() + inMs }, what.again)) this.plan(lead)
     }
@@ -260,24 +269,30 @@ export class Wakes {
 
   /**
    * The chats that are told of what happened in a chat's task: the one that it was split off from, which is the one at
-   * the top (`Workspaces`), and Vecdo Bot when the user handed the task to it. None for a chat that nobody leads. Only
+   * the top (`Workspaces`), and Vecdo Bot when it leads the task for the user. None for a chat that nobody leads. Only
    * chats lead: a reviewer, the Decider and a title run in clean sessions that are no chats. Each has rows with ids of
    * its own.
    *
-   * When Vecdo Bot leads the main chat too, only the one is told who manages its tasks. While that is the main chat, the
+   * When Vecdo Bot leads the main chat of a task that it leads too, only the one is told who manages its tasks. While that is the main chat, the
    * bot is still asked first what a task asks, while it answers, and hears of a task that failed or waits when nobody has
    * solved it after a while.
    */
-  #toldOf(chatId: string, { kind, id }: Happened): (Pick<Happened, 'id'> & Partial<Happened> & { lead: string })[] {
+  #toldOf(
+    chatId: string,
+    turnId: string,
+    { kind, id }: Happened,
+  ): (Pick<Happened, 'id'> & Partial<Happened> & { lead: string })[] {
     const chat = this.#store.findChat(chatId)
     if (!chat) return []
     const task = this.#store.getWorkspace(chat.workspaceId)
-    const { leadChatId, handedAt } = task
+    const { leadChatId } = task
     const { chatId: botId } = this.#store.getBot()
     const lead = leadChatId ? [{ lead: leadChatId, id }] : []
-    const bot = botId && leadChatId !== botId ? [{ lead: botId, id: botRow(id) }] : []
+    const isBots = leadChatId !== botId && this.#store.ledByBot(chatId)
+    const isNews = kind !== 'task.finished' || !this.#isRun(task, turnId)
+    const bot = botId && isBots && isNews ? [{ lead: botId, id: botRow(id) }] : []
     const main = mainOf(this.#store, task)
-    let told = [...lead, ...(handedAt ? bot : [])]
+    let told = [...lead, ...bot]
     if (main && managesOf(this.#store, main) === 'bot') told = bot
     else if (main && kind === 'task.asks') told = [...lead, ...(this.#bot?.isAnswering() ? bot : [])]
     else if (main && botId && (kind === 'task.failed' || kind === 'task.waits')) {
@@ -285,6 +300,14 @@ export class Wakes {
       return [...lead, { lead: botId, ...unsolved, inMs: this.#delays.unsolvedMs }]
     } else if (main) told = lead
     return told.filter(({ lead }) => lead !== chatId && this.#isTold(lead))
+  }
+
+  /**
+   * Whether an automation began a turn in a task that Vecdo Bot leads only with its project. That it finished wakes
+   * nobody, as before: it stands on the board, and what it asks and that it failed is told.
+   */
+  #isRun({ handedAt }: Workspace, turnId: string): boolean {
+    return !handedAt && this.#store.startOf(turnId)?.automationId !== undefined
   }
 
   /** Looks at a lead when the first of what waits for it is due, or `inMs` from now. */

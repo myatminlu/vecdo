@@ -482,6 +482,8 @@ export const Woke = z.object({
       wentOn: z.int().min(0),
     })
     .optional(),
+  /** Only for Vecdo Bot: the projects that the user has handed to it as a whole, by their names. */
+  projects: z.array(z.string()).optional(),
   /** Only for Vecdo Bot: nothing happened, it looks at the open work by itself, like every half hour. */
   heartbeat: z.boolean().optional(),
 })
@@ -501,7 +503,7 @@ const WOKE_WORDS: Record<string, [one: string, more: string]> = {
 }
 
 /** A wake-up in a line, as every client says it, like "Vecdo woke this chat: 3 tasks finished, 1 asks". */
-export function wokeLine({ tasks, away, heartbeat }: Woke): string {
+export function wokeLine({ tasks, away, projects = [], heartbeat }: Woke): string {
   const counts = new Map<string, number>()
   for (const { kind } of tasks) counts.set(kind, (counts.get(kind) ?? 0) + 1)
   const known = Object.keys(WOKE_WORDS).filter((kind) => counts.has(kind))
@@ -511,6 +513,9 @@ export function wokeLine({ tasks, away, heartbeat }: Woke): string {
     return `${count} ${WOKE_WORDS[kind]?.[count === 1 ? 0 : 1]}`
   })
   if (others > 0) parts.push(`${others} with news`)
+  if (projects.length > 0) {
+    parts.unshift(`${projects.length} ${projects.length === 1 ? 'project was' : 'projects were'} handed over`)
+  }
   if (away) parts.unshift(away.why === 'slept' ? 'the computer slept' : 'Vecdo did not run')
   const nothing = heartbeat ? 'a look at the open work' : 'its tasks have news'
   return `Vecdo woke this chat: ${parts.join(', ') || nothing}`
@@ -631,6 +636,18 @@ export const TurnEvent = z.discriminatedUnion('type', [
    * shows a card for it. It lends nothing: only `bot.lend` does, with the signature of the app.
    */
   z.object({ type: z.literal('lend.asked'), accountId: Id, text: z.string() }),
+  /**
+   * In the chat of Vecdo Bot, about what the user handed over, as the engine says it. `ended`: its time is over, so it is
+   * theirs again. `week`: what it still leads because it has no end, said every seven days. `text` says all of it, and
+   * how each stands now is in its project and its workspace.
+   */
+  z.object({
+    type: z.literal('handed'),
+    did: z.enum(['ended', 'week']),
+    text: z.string(),
+    projectIds: z.array(Id),
+    workspaceIds: z.array(Id),
+  }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
   z.object({
@@ -2101,6 +2118,13 @@ export const Project = z.object({
    * say it.
    */
   computer: z.boolean().default(false),
+  /**
+   * Since when the user has handed the whole project to Vecdo Bot (`bot.handProject`), which leads its tasks and those
+   * that begin in it later, but not what the user keeps of them (`Workspace.keptAt`). Older engines do not say it.
+   */
+  handedAt: z.int().nullable().optional(),
+  /** Until when, `null`: until the user takes it back. */
+  handedUntil: z.int().nullable().optional(),
 })
 export type Project = z.infer<typeof Project>
 
@@ -2282,6 +2306,14 @@ export const Workspace = z.object({
    * main chat stays. Nothing from an engine that does not know it.
    */
   handedAt: z.int().nullable().optional(),
+  /** Until when, `null`: until the user takes it back. */
+  handedUntil: z.int().nullable().optional(),
+  /**
+   * Since when the user keeps it for themselves, with what it splits off, although Vecdo Bot leads its project or its
+   * main chat: they took back this one alone, or handed it over only until then (`handedUntil`), up to which it is the
+   * bot's. Handing it over without an end ends that, and so does handing over its project anew.
+   */
+  keptAt: z.int().nullable().optional(),
   /**
    * Who was chosen to manage the tasks of this main chat, by whom and when: what the user chose stands, and Vecdo Bot
    * does not change it. `null`: nobody chose, so the main chat does. It counts only while Vecdo Bot leads this chat.
@@ -3423,7 +3455,8 @@ export type VecdoBot = z.infer<typeof VecdoBot>
 export const BotAction = z.object({
   id: Id,
   /**
-   * `wake`, `start`, `tell`, `stop`, `suggest`, `stopped`, `resumed`, `on`, `off`, `handed`, `taken`, and of the questions
+   * `wake`, `start`, `tell`, `stop`, `suggest`, `stopped`, `resumed`, `on`, `off`, `handed`, `taken`, `ended` when the time
+   * of something that was handed over is over, `reminded` of what is still handed over, and of the questions
    * of its tasks: `answer`, `allow`, `deny`, `prepared`, `left`, `refused`, `halted`, `answers`, and of what it learned:
    * `learned`, `offered`, `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
    */
@@ -4082,10 +4115,23 @@ export const methods = {
     result: z.object({ bot: VecdoBot, resumed: Resumed }),
   },
   /**
-   * "Hand to Vecdo Bot": Vecdo Bot leads this task from now on, which the app of the user signs. With `to: false` the user
-   * takes it back, or a task that Vecdo Bot started.
+   * "Hand to Vecdo Bot": Vecdo Bot leads this task from now on, which the app of the user signs. `until`: only until then,
+   * a week at most (`MOST_HANDED_MS`), else until the user takes it back. With `to: false` they take it back, or a task
+   * that Vecdo Bot started. One that it leads with its project or its main chat they then keep (`Workspace.keptAt`).
    */
-  'bot.hand': { params: z.object({ workspaceId: Id, to: z.boolean() }), result: Workspace },
+  'bot.hand': {
+    params: z.object({ workspaceId: Id, to: z.boolean(), until: z.int().nullable().optional() }),
+    result: Workspace,
+  },
+  /**
+   * The same for a whole project: all its tasks, and those that begin in it later, whoever starts them. Asked again with
+   * another `until`, only the time changes. With `to: false` every task of it is the user's again, also those that they
+   * handed over one by one and those that Vecdo Bot started. Never This computer.
+   */
+  'bot.handProject': {
+    params: z.object({ projectId: Id, to: z.boolean(), until: z.int().nullable().optional() }),
+    result: Project,
+  },
   /**
    * Who manages the tasks of a main chat that Vecdo Bot leads. What the user chooses here stands until they choose again
    * or take the main chat back: Vecdo Bot does not change it.
@@ -4530,6 +4576,7 @@ export class RequestError extends Error {
 
 export * from './delivered.ts'
 export * from './devices.ts'
+export * from './leading.ts'
 export * from './left.ts'
 export * from './memory.ts'
 export * from './replies.ts'

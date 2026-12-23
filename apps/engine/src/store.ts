@@ -36,12 +36,14 @@ import {
   type FoundChat,
   findStatus,
   followReset,
+  handedProjectSubject,
   handedSubject,
   type Idea,
   isGoverning,
   isPaused,
   type LimitCheck,
   type LimitWindow,
+  ledTasks,
   lentSubject,
   type NetworkHost,
   type News,
@@ -84,6 +86,7 @@ import {
   isNull,
   like,
   lt,
+  lte,
   max,
   notInArray,
   or,
@@ -204,6 +207,17 @@ export interface BotState {
   /** The logins that the user lent it below what is kept for them, each until when (`lentLogins`). */
   lent: Record<string, number>
 }
+
+/** What says that something is handed to Vecdo Bot, and until when. */
+interface Handed {
+  id: string
+  handedAt?: number | null | undefined
+  handedUntil?: number | null | undefined
+}
+
+/** Whether something is handed over and its time, when it has one, is still to come. */
+const isUnderWay = ({ handedAt, handedUntil }: Omit<Handed, 'id'>, now: number): boolean =>
+  !!handedAt && (handedUntil == null || handedUntil > now)
 
 const NO_BOT: BotState = {
   ...{
@@ -528,34 +542,16 @@ export class Store {
   }
 
   /**
-   * The chats of the tasks that Vecdo Bot leads: those that have its chat as their main chat, those that the user handed
-   * over, and those whose main chat is one of these. Never the chat of the bot itself. None while the bot is off: then
-   * they are the user's, as every other task.
+   * The chats of the tasks that Vecdo Bot leads (`ledTasks`): those that it started, and those that the user handed over,
+   * one by one or with their whole project, until the time that they chose. Never the chat of the bot itself. None while
+   * the bot is off: then they are the user's, as every other task.
    */
-  ledChats(): Set<string> {
-    return this.botIsOn() ? this.chatsUnderBot() : new Set()
-  }
-
-  /** The same, also while the bot is off: what it no longer leads once it is turned off. */
-  chatsUnderBot(): Set<string> {
+  ledChats(now = Date.now()): Set<string> {
     const { chatId: botId } = this.getBot()
-    if (!botId) return new Set()
-    const rows = this.#db
-      .select({ id: chats.id, lead: workspaces.leadChatId, workspaceId: workspaces.id, handedAt: workspaces.handedAt })
-      .from(chats)
-      .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
-      .all()
-    const leads = new Map(rows.map(({ id, lead }) => [id, lead]))
-    const handed = new Set(rows.flatMap((row) => (this.#isHanded(row.workspaceId, row.handedAt) ? [row.id] : [])))
-    const led = (chatId: string) => {
-      const seen = new Set<string>()
-      for (let at: string | null = chatId; at && !seen.has(at); at = leads.get(at) ?? null) {
-        if (at === botId || handed.has(at)) return true
-        seen.add(at)
-      }
-      return false
-    }
-    return new Set(rows.flatMap(({ id }) => (id !== botId && led(id) ? [id] : [])))
+    if (!botId || !this.botIsOn()) return new Set()
+    const places = this.#places()
+    const led = this.#leading(botId, places, now)
+    return new Set([...places].flatMap(([id, workspaceId]) => (id !== botId && led.has(workspaceId) ? [id] : [])))
   }
 
   /** Whether Vecdo Bot leads the task of a chat. */
@@ -563,21 +559,55 @@ export class Store {
     return this.ledChats().has(chatId)
   }
 
+  /** The tasks that are the bot's by what the user said, also while it is off and leads none of them. */
+  handedOver(now = Date.now()): Set<string> {
+    const { chatId: botId } = this.getBot()
+    return botId ? this.#leading(botId, this.#places(), now) : new Set()
+  }
+
+  #leading(botId: string, places: ReadonlyMap<string, string>, now: number): Set<string> {
+    const { id, projectId, leadChatId, handedAt, handedUntil, keptAt } = workspaces
+    const tasks = this.#db
+      .select({ id, projectId, leadChatId, handedAt, handedUntil, keptAt })
+      .from(workspaces)
+      .all()
+      .map((task) => (task.handedAt === null || this.#isHanded(task, now) ? task : { ...task, handedAt: null }))
+    const projects = new Set(this.handedProjects(now).map((project) => project.id))
+    return ledTasks(tasks, { botId, projects, placeOf: (chatId) => places.get(chatId) })
+  }
+
+  /** The task of each chat. */
+  #places(): Map<string, string> {
+    const all = this.#db.select({ id: chats.id, workspaceId: chats.workspaceId }).from(chats).all()
+    return new Map(all.map((chat) => [chat.id, chat.workspaceId]))
+  }
+
   /** Gives a task another main chat, like Vecdo Bot when the user hands it over, or none. */
   setLead(workspaceId: string, leadChatId: string | null): Workspace {
     this.getWorkspace(workspaceId)
-    this.#db.update(workspaces).set({ leadChatId }).where(eq(workspaces.id, workspaceId)).run()
-    const workspace = this.getWorkspace(workspaceId)
-    this.#changed({ kind: 'workspace', workspace })
-    return workspace
+    return this.#changeWorkspace(workspaceId, { leadChatId })
   }
 
-  /** Vecdo Bot leads a task for the user since then, or with `null` no longer. */
-  setHanded(workspaceId: string, handedAt: number | null): Workspace {
+  /**
+   * Vecdo Bot leads a task for the user since then, until a time or until they take it back, or with `null` no longer.
+   * After its time they keep it, also where the bot leads its project. Without an end they keep it no longer.
+   */
+  setHanded(workspaceId: string, handedAt: number | null, until: number | null = null): Workspace {
     this.getWorkspace(workspaceId)
-    this.#db.update(workspaces).set({ handedAt }).where(eq(workspaces.id, workspaceId)).run()
-    if (handedAt === null) this.removeGranted(handedSubject(workspaceId).what)
-    const workspace = this.getWorkspace(workspaceId)
+    if (handedAt !== null) return this.#changeWorkspace(workspaceId, { handedAt, handedUntil: until, keptAt: until })
+    this.removeGranted(handedSubject(workspaceId).what)
+    return this.#changeWorkspace(workspaceId, { handedAt, handedUntil: null })
+  }
+
+  /** The user keeps a task for themselves since then, whoever leads its project or its main chat, or with `null` no longer. */
+  setKept(workspaceId: string, keptAt: number | null): Workspace {
+    this.getWorkspace(workspaceId)
+    return this.#changeWorkspace(workspaceId, { keptAt })
+  }
+
+  #changeWorkspace(id: string, changes: Partial<typeof workspaces.$inferInsert>): Workspace {
+    this.#db.update(workspaces).set(changes).where(eq(workspaces.id, id)).run()
+    const workspace = this.getWorkspace(id)
     this.#changed({ kind: 'workspace', workspace })
     return workspace
   }
@@ -585,15 +615,67 @@ export class Store {
   /** Who manages the tasks of a main chat that Vecdo Bot leads (managing.ts), `null`: as nobody chose. */
   setManager(workspaceId: string, manager: Workspace['manager'] | null): Workspace {
     this.getWorkspace(workspaceId)
-    this.#db.update(workspaces).set({ manager }).where(eq(workspaces.id, workspaceId)).run()
-    const workspace = this.getWorkspace(workspaceId)
-    this.#changed({ kind: 'workspace', workspace })
-    return workspace
+    return this.#changeWorkspace(workspaceId, { manager })
   }
 
-  /** Whether the user handed a task to Vecdo Bot: a row that says so without the signature of their app hands nothing. */
-  #isHanded(workspaceId: string, handedAt: number | null): boolean {
-    return handedAt !== null && this.isGranted(handedSubject(workspaceId))
+  /** The same for a whole project, with the tasks that begin in it later. */
+  setProjectHanded(projectId: string, handedAt: number | null, until: number | null = null): Project {
+    this.getProject(projectId)
+    if (handedAt === null) this.removeGranted(handedProjectSubject(projectId).what)
+    const row = { handedAt, handedUntil: handedAt === null ? null : until }
+    this.#db.update(projects).set(row).where(eq(projects.id, projectId)).run()
+    return this.#projectChanged(projectId)
+  }
+
+  /**
+   * Since when the row of a task or a project says that it is handed over, `null` when it does not or its time is over.
+   * Only for a request that changes the time: its signature stands where that of the time before was, so the row counts
+   * no more, and the request has to know that this is no new hand-over.
+   */
+  handedSince(what: 'task' | 'project', id: string, now = Date.now()): number | null {
+    const table = what === 'task' ? workspaces : projects
+    const { handedAt, handedUntil } = table
+    const row = this.#db.select({ handedAt, handedUntil }).from(table).where(eq(table.id, id)).get()
+    return row && isUnderWay(row, now) ? row.handedAt : null
+  }
+
+  /** The projects that Vecdo Bot leads as a whole by what counts now, never This computer. */
+  handedProjects(now = Date.now()): Project[] {
+    return this.#projects(and(isNotNull(projects.handedAt), eq(projects.computer, false)))
+      .orderBy(asc(projects.handedAt))
+      .all()
+      .map((project) => this.#provenProject(project, now))
+      .filter(({ handedAt }) => handedAt)
+  }
+
+  /**
+   * Whether the user handed a task to Vecdo Bot, and its time is not over: a row that says so without the signature of
+   * their app for exactly that time hands nothing.
+   */
+  #isHanded({ id, handedAt, handedUntil }: Handed, now: number): boolean {
+    return isUnderWay({ handedAt, handedUntil }, now) && this.isGranted(handedSubject(id, handedUntil ?? null))
+  }
+
+  #isProjectHanded({ id, handedAt, handedUntil }: Handed, now: number): boolean {
+    return isUnderWay({ handedAt, handedUntil }, now) && this.isGranted(handedProjectSubject(id, handedUntil ?? null))
+  }
+
+  /**
+   * Clears what was handed over until a time that has come, which counts no more already (`ledChats`), and gives it: only
+   * what the user really had handed over.
+   */
+  endHandOvers(now = Date.now()): { projects: Project[]; tasks: Workspace[] } {
+    const overProjects = this.#projects(lte(projects.handedUntil, now)).all()
+    const overTasks = this.#workspaces(lte(workspaces.handedUntil, now)).all()
+    // Looked at before they are cleared, which takes their signatures away.
+    const wasProject = overProjects.filter((one) => this.isGranted(handedProjectSubject(one.id, one.handedUntil)))
+    const wasTask = overTasks.filter((one) => this.isGranted(handedSubject(one.id, one.handedUntil)))
+    for (const { id } of overProjects) this.setProjectHanded(id, null)
+    for (const { id } of overTasks) this.setHanded(id, null)
+    return {
+      projects: wasProject.map(({ id }) => this.getProject(id)),
+      tasks: wasTask.map(({ id }) => this.getWorkspace(id)),
+    }
   }
 
   /** Lends a login to Vecdo Bot until then, or with `null` takes it back. What is over goes too. */
@@ -1211,7 +1293,9 @@ export class Store {
       .set({ removedAt: null, hiddenAt: null })
       .where(and(eq(projects.path, project.path), or(isNotNull(projects.removedAt), isNotNull(projects.hiddenAt))))
       .run()
-    const added = found('project', project.path, this.#projects(eq(projects.path, project.path)).get())
+    const added = this.#provenProject(
+      found('project', project.path, this.#projects(eq(projects.path, project.path)).get()),
+    )
     this.#changed({ kind: 'project', project: added })
     return added
   }
@@ -1227,10 +1311,19 @@ export class Store {
       .map((project) => this.#provenProject(project))
   }
 
-  /** Full access counts only as a device of the user granted it: else the project is in the guard. */
-  #provenProject<P extends Pick<Project, 'id' | 'access'>>(project: P): P {
-    if (project.access !== 'full' || this.isGranted(accessSubject(project.id))) return project
-    return { ...project, access: 'guarded' }
+  /**
+   * Full access counts only as a device of the user granted it: else the project is in the guard. The same for one that
+   * is handed to Vecdo Bot, until its time is over.
+   */
+  #provenProject(project: Project, now = Date.now()): Project {
+    const isOpen = project.access !== 'full' || this.isGranted(accessSubject(project.id))
+    const isHanded = !project.handedAt || this.#isProjectHanded(project, now)
+    if (isOpen && isHanded) return project
+    return {
+      ...project,
+      ...(isOpen ? {} : { access: 'guarded' as const }),
+      ...(isHanded ? {} : { handedAt: null, handedUntil: null }),
+    }
   }
 
   /** The projects that have Full access in their row, also where no device granted it. */
@@ -1243,8 +1336,12 @@ export class Store {
   /** The projects Vecdo knows, without those it has forgotten. */
   #projects(where?: SQL) {
     const { id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access, computer } = projects
+    const { handedAt, handedUntil } = projects
     return this.#db
-      .select({ id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access, computer })
+      .select({
+        ...{ id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access, computer },
+        ...{ handedAt, handedUntil },
+      })
       .from(projects)
       .where(and(isNull(projects.removedAt), where))
   }
@@ -1273,7 +1370,9 @@ export class Store {
   /** Vecdo forgets a project, whose tasks are deleted already. The row stays for what they cost. */
   removeProject(id: string): void {
     this.getProject(id)
-    this.#db.update(projects).set({ removedAt: Date.now() }).where(eq(projects.id, id)).run()
+    this.removeGranted(handedProjectSubject(id).what)
+    const row = { removedAt: Date.now(), handedAt: null, handedUntil: null }
+    this.#db.update(projects).set(row).where(eq(projects.id, id)).run()
     this.#changed({ kind: 'removed', what: 'project', id })
     // What Vecdo Bot learned there goes too: a project that is added again begins anew.
     this.#db.delete(learned).where(eq(learned.projectId, id)).run()
@@ -1360,14 +1459,22 @@ export class Store {
   addWorkspace(
     workspace: Omit<
       Workspace,
-      'createdAt' | 'repositories' | 'leadChatId' | 'handedAt' | 'manager' | 'automationId' | 'archivedAt'
+      | 'createdAt'
+      | 'repositories'
+      | 'leadChatId'
+      | 'handedAt'
+      | 'handedUntil'
+      | 'keptAt'
+      | 'manager'
+      | 'automationId'
+      | 'archivedAt'
     > & {
       leadChatId?: string | null
     },
   ): Workspace {
     const row = {
       ...{ ...workspace, repositories: [], leadChatId: workspace.leadChatId ?? null, automationId: null },
-      ...{ handedAt: null, manager: null, createdAt: Date.now(), archivedAt: null },
+      ...{ handedAt: null, handedUntil: null, keptAt: null, manager: null, createdAt: Date.now(), archivedAt: null },
     }
     this.#db.insert(workspaces).values(row).run()
     this.#changed({ kind: 'workspace', workspace: row })
@@ -1449,8 +1556,8 @@ export class Store {
       .map((row) => this.#asGranted(row))
   }
 
-  #asGranted(row: Workspace & { handedAt: number | null }): Workspace {
-    return row.handedAt === null || this.#isHanded(row.id, row.handedAt) ? row : { ...row, handedAt: null }
+  #asGranted(row: Workspace): Workspace {
+    return !row.handedAt || this.#isHanded(row, Date.now()) ? row : { ...row, handedAt: null, handedUntil: null }
   }
 
   /** The tasks that are not deleted. */
@@ -3100,6 +3207,11 @@ export class Store {
    * user's. From the first event of the turn, which stays when the queue has forgotten it. `null` for every other turn.
    */
   wokeOf(turnId: string): Woke | null {
+    return this.startOf(turnId)?.woke ?? null
+  }
+
+  /** How a turn began, like by whom. */
+  startOf(turnId: string): Extract<TurnEvent, { type: 'turn.started' }> | null {
     const first = this.#db
       .select({ event: events.event })
       .from(events)
@@ -3107,7 +3219,7 @@ export class Store {
       .orderBy(asc(events.seq))
       .limit(1)
       .get()
-    return first?.event.type === 'turn.started' ? (first.event.woke ?? null) : null
+    return first?.event.type === 'turn.started' ? first.event : null
   }
 
   /** Forgets what was sent or dropped before a time. */
@@ -3408,6 +3520,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'learned':
     case 'lead.asked':
     case 'lend.asked':
+    case 'handed':
     case 'review.finished':
     case 'secret.saved':
     case 'merge':

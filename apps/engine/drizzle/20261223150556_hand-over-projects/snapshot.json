@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "0c6e81fe-4636-481c-90b2-12b42d20f3e8",
+  "id": "661ad687-9796-4fce-8dbb-1e207a3fa291",
   "prevIds": [
     "5f4e769f-35d2-4eb4-a809-724e42540a44"
   ],
@@ -2984,6 +2984,26 @@
     },
     {
       "table": "project",
+      "name": "handed_at",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "project",
+      "name": "handed_until",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "project",
       "name": "removed_at",
       "type": "integer",
       "notNull": false,
@@ -3514,8 +3534,18 @@
     },
     {
       "table": "workspace",
-      "name": "manager",
-      "type": "text",
+      "name": "handed_until",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "workspace",
+      "name": "kept_at",
+      "type": "integer",
       "notNull": false,
       "autoincrement": false,
       "default": null,

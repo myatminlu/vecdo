@@ -13,10 +13,13 @@ import {
   isPaused,
   leftNow,
   type Manages,
+  MOST_HANDED_MS,
   type Params,
+  type Project,
   RequestError,
   type Result,
   type Turn,
+  type TurnEvent,
   type VecdoBot as VecdoBotState,
   type Woke,
   type Workspace,
@@ -24,7 +27,7 @@ import {
 } from '@vecdo/protocol'
 import { type Authority, triedBefore } from './authority.ts'
 import { ownerRepliedTo } from './instructions.ts'
-import { isUnderWay, type Main, mainOf, managesOf, membersOf, notWoken } from './managing.ts'
+import { isUnderWay, type Main, type Member, mainOf, managesOf, membersOf, notWoken } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
 import { loginName, type Named, namedIn, namedShort, namedText } from './references.ts'
@@ -62,6 +65,7 @@ import {
   answeringText,
   BOT_WAKE_STATUS,
   botInstructions,
+  handedText,
   NOBODY_WRITES,
   STOPPED_NOTE,
   stateText,
@@ -303,7 +307,7 @@ export class VecdoBot implements BotWakes {
       this.#log('on', 'You turned it on.')
       if (answers !== undefined) this.answersSwitched(answers)
       // What still waits for a main chat whose tasks it manages again goes to it.
-      for (const main of this.#managed()) this.#handsOver(main, null)
+      this.#settle()
       // The questions of its tasks that wait now, which it was not told: what waited in its queue was dropped when it was
       // turned off, and while it was off nobody was told of them. One that it was told of is not told twice.
       const led = new Set(this.#led())
@@ -402,40 +406,109 @@ export class VecdoBot implements BotWakes {
     return { bot: this.get(), resumed }
   }
 
-  /** "Hand to Vecdo Bot", and back. */
-  hand({ workspaceId, to }: Params<'bot.hand'>): Workspace {
+  /**
+   * "Hand to Vecdo Bot", until a time or until the user takes it back. Asked again with another time, only that changes.
+   * After a time it is theirs, also in a project that the bot leads, unless they handed that over after it.
+   */
+  hand({ workspaceId, to, until = null }: Params<'bot.hand'>): Workspace {
     const workspace = this.#store.getWorkspace(workspaceId)
-    const { chatId: botId, workspaceId: own } = this.#store.getBot()
-    if (!botId || !own) throw new RequestError('invalid', 'Turn on Vecdo Bot in Settings first')
+    const { workspaceId: own } = this.#store.getBot()
+    const botId = this.#known()
     if (workspaceId === own) throw new RequestError('invalid', 'This is Vecdo Bot itself')
-    if (!to) {
-      const started = workspace.leadChatId === botId
-      if (!started && !workspace.handedAt) {
-        const led = this.#store.listChats(workspaceId).some(({ id }) => this.#store.ledByBot(id))
-        if (!led) return workspace
-        throw new RequestError('invalid', 'Vecdo Bot leads it with its main chat. Take that task back instead.')
-      }
-      this.#log('taken', `You took back "${inLine(workspace.name, 80)}".`)
-      const main = this.#managed().find((one) => one.workspace.id === workspaceId)
-      // One that the user handed over goes back to its own main chat, which it never left.
-      let taken = workspace.handedAt ? this.#store.setHanded(workspaceId, null) : workspace
-      if (started) taken = this.#store.setLead(workspaceId, null)
-      if (workspace.manager) taken = this.#store.setManager(workspaceId, null)
-      if (main) this.#handsOver(main)
-      // What it looked at there is the user's again, now.
-      this.#gate?.tick()
-      return taken
-    }
-    if (!this.#isOn()) throw new RequestError('invalid', 'Vecdo Bot is off. Turn it on in Settings first.')
+    if (!to) return this.#takeBack(workspace, botId)
+    this.#mayBeHanded(until)
     if (workspace.archivedAt !== null) throw new RequestError('invalid', `"${workspace.name}" is archived`)
-    if (workspace.leadChatId === botId || workspace.handedAt) return workspace
+    // One that the bot started is its own already, without an end.
+    if (workspace.leadChatId === botId) return workspace
+    const { handedAt, handedUntil = null, keptAt = null } = workspace
+    if (handedAt && handedUntil === until && keptAt === until) return workspace
     const chat = this.#store.listChats(workspaceId).at(-1)
-    this.#log('handed', `You handed over "${inLine(workspace.name, 80)}".`, chat?.id)
+    this.#log('handed', `You handed over "${inLine(workspace.name, 80)}"${untilWords(until)}.`, chat?.id)
     const now = this.#now()
-    const handed = this.#store.setHanded(workspaceId, now)
+    const since = this.#store.handedSince('task', workspaceId, now)
+    const handed = this.#store.setHanded(workspaceId, since ?? now, until)
+    if (since !== null) return handed
+    this.#settle()
     // Somebody who hands over one task often hands over more, so it waits a little and is told of them together.
     if (chat) this.#wake('task.handed', `handed:${workspaceId}:${now}`, chat.id, {}, now + 6 * this.#delays.soonMs)
     return handed
+  }
+
+  /** "Take back from Vecdo Bot": the task is the user's again, now, whatever made it the bot's. */
+  #takeBack(workspace: Workspace, botId: string): Workspace {
+    if (!this.#store.handedOver(this.#now()).has(workspace.id)) return workspace
+    this.#log('taken', `You took back "${inLine(workspace.name, 80)}".`)
+    this.#release([workspace], botId)
+    return this.#store.getWorkspace(workspace.id)
+  }
+
+  /**
+   * Ends all that makes tasks the bot's. One that was handed over goes back to its own main chat, which it never left.
+   * One that the bot would still lead, with its project or with its main chat, the user keeps from now on.
+   */
+  #release(tasks: Workspace[], botId: string): void {
+    for (const { id, handedAt, leadChatId } of tasks) {
+      if (handedAt) this.#store.setHanded(id, null)
+      if (leadChatId === botId) this.#store.setLead(id, null)
+    }
+    const now = this.#now()
+    const still = this.#store.handedOver(now)
+    // The oldest first: what it split off is the user's with it, and needs no word of its own.
+    for (const { id } of tasks) if (still.has(id) && this.#store.handedOver(now).has(id)) this.#store.setKept(id, now)
+    this.#settle()
+    // What it looked at there is the user's again, now.
+    this.#gate?.tick()
+  }
+
+  /**
+   * The same for a whole project, with the tasks that begin in it later. Handed over anew, it is all of them, also those
+   * that the user had kept there. Taken back, it is none, also of those that the bot started or that came one by one.
+   */
+  handProject({ projectId, to, until = null }: Params<'bot.handProject'>): Project {
+    const project = this.#store.getProject(projectId)
+    const botId = this.#known()
+    if (project.computer) {
+      throw new RequestError('invalid', `${project.name} is handed over task by task, not as a whole`)
+    }
+    const name = inLine(project.name, 80)
+    const now = this.#now()
+    const tasks = this.#store.listWorkspaces(projectId)
+    if (!to) {
+      const led = this.#store.handedOver(now)
+      const its = tasks.filter(({ id }) => led.has(id))
+      if (!project.handedAt && its.length === 0) return project
+      this.#log('taken', `You took back the project "${name}", with all its tasks.`)
+      const taken = project.handedAt ? this.#store.setProjectHanded(projectId, null) : project
+      this.#release(its, botId)
+      return taken
+    }
+    this.#mayBeHanded(until)
+    if (project.handedAt && (project.handedUntil ?? null) === until) return project
+    this.#log('handed', `You handed over the project "${name}"${untilWords(until)}.`)
+    const since = this.#store.handedSince('project', projectId, now)
+    const handed = this.#store.setProjectHanded(projectId, since ?? now, until)
+    if (since !== null) return handed
+    for (const { id, keptAt } of tasks) if (keptAt) this.#store.setKept(id, null)
+    this.#settle()
+    this.#wake('bot.project', `project:${projectId}:${now}`, botId, { projectId }, now + 6 * this.#delays.soonMs)
+    return handed
+  }
+
+  /** The chat of the bot, once the user has turned it on. */
+  #known(): string {
+    const { chatId, workspaceId } = this.#store.getBot()
+    if (!chatId || !workspaceId) throw new RequestError('invalid', 'Turn on Vecdo Bot in Settings first')
+    return chatId
+  }
+
+  /** Throws when nothing can be handed over now, or not until then. */
+  #mayBeHanded(until: number | null): void {
+    if (!this.#isOn()) throw new RequestError('invalid', 'Vecdo Bot is off. Turn it on in Settings first.')
+    if (until === null) return
+    const now = this.#now()
+    if (until <= now) throw new RequestError('invalid', 'That time is over already. Choose a later one.')
+    if (until - now > MOST_HANDED_MS + DRIFT_MS)
+      throw new RequestError('invalid', 'At most seven days, or until you take it back.')
   }
 
   /** "Use it until 08:00", and "Take back": one login also below what is kept for the user, until its limit resets. */
@@ -454,7 +527,7 @@ export class VecdoBot implements BotWakes {
     const offer = lendable(account, taskModelOf(this.#store, account), botRules(this.#store, now), now)
     if ('why' in offer)
       throw new RequestError('invalid', `${loginName(account)} ${offer.why}, so there is nothing to lend`)
-    if (until <= now || Math.abs(until - offer.until) > RESET_DRIFT_MS) {
+    if (until <= now || Math.abs(until - offer.until) > DRIFT_MS) {
       throw new RequestError('invalid', 'Its limit resets at another time by now. Look at the card again.')
     }
     this.#store.setLent(accountId, until, now)
@@ -546,12 +619,33 @@ export class VecdoBot implements BotWakes {
    * the word of the user that turns it off counts before anything is passed on.
    */
   #managed(): Main[] {
-    const under = this.#store.chatsUnderBot()
+    const led = this.#store.handedOver(this.#now())
     return this.#store.listWorkspaces().flatMap((workspace) => {
-      if (workspace.manager?.who !== 'bot') return []
+      if (workspace.manager?.who !== 'bot' || !led.has(workspace.id)) return []
       const chat = this.#store.listChats(workspace.id).at(-1)
-      return chat && under.has(chat.id) ? [{ chat, workspace }] : []
+      return chat ? [{ chat, workspace }] : []
     })
+  }
+
+  /**
+   * The user handed something over or took it back, its time is over, or the bot is turned on. Where it managed the tasks
+   * of a main chat, what waits about those that it leads goes to it. The main chat hears of those that are the user's,
+   * also what only the bot was told of. Of a main chat that it no longer leads nobody has chosen anything any more.
+   */
+  #settle(): void {
+    const led = this.#store.handedOver(this.#now())
+    for (const workspace of this.#store.listWorkspaces()) {
+      const { id, manager } = workspace
+      if (!manager) continue
+      const chat = this.#store.listChats(id).at(-1)
+      if (!led.has(id)) this.#store.setManager(id, null)
+      if (!chat || manager.who !== 'bot') continue
+      const isBots = ({ workspace: task }: Member) => led.has(id) && led.has(task.id)
+      const members = membersOf(this.#store, chat.id)
+      const chatsOf = (some: Member[]) => some.map((member) => member.chat.id)
+      this.#wakes?.passOn(chatsOf(members.filter(isBots)), null)
+      this.#wakes?.passOn(chatsOf(members.filter((member) => !isBots(member))), manager.at)
+    }
   }
 
   /** A line of Vecdo in a main chat about what the bot did with its tasks. */
@@ -687,6 +781,13 @@ export class VecdoBot implements BotWakes {
       const detail = lent.join(', ')
       return { ready: { kind: wake.kind, name: '', chatId, workspaceId: '', branch: '', detail, said: null } }
     }
+    if (wake.kind === 'bot.project') {
+      const project = this.#store.handedProjects(now).find(({ id }) => id === wake.about.projectId)
+      if (!project) return { gone: 'It was taken back, or its time is over.' }
+      const { name, handedUntil: until } = project
+      const detail = `${count(this.#ledIn(project.id).length, 'task')} now, ${until ? `until ${clock(until)}` : 'until they take it back'}`
+      return { ready: { kind: wake.kind, name, chatId, workspaceId: '', branch: '', detail, said: null } }
+    }
     if (wake.kind.startsWith('bot.')) {
       const detail = away ? `${clock(away.from)} – ${clock(away.to)}` : null
       return { ready: { kind: wake.kind, name: '', chatId, workspaceId: '', branch: '', detail, said: null } }
@@ -743,10 +844,12 @@ export class VecdoBot implements BotWakes {
         return { kind, workspaceId, chatId: id, name, detail }
       })
     const away = ready.find(({ wake }) => wake.kind === 'bot.away')?.wake.about.away
-    const heartbeat = tasks.length === 0 && !away
+    const projects = ready.flatMap(({ news }) => (news.kind === 'bot.project' ? [news.name] : []))
+    const heartbeat = tasks.length === 0 && !away && projects.length === 0
     const woke: Woke = {
       tasks,
       ...(away ? { away: { ...away, ...this.#meanwhile(away) } } : {}),
+      ...(projects.length > 0 ? { projects } : {}),
       ...(heartbeat ? { heartbeat } : {}),
     }
     // Written down before the turn, so that it counts whatever becomes of it.
@@ -888,8 +991,10 @@ export class VecdoBot implements BotWakes {
     const now = this.#now()
     const before = this.#last
     this.#last = now
+    this.#endHandOvers(now)
     const { chatId, seenAt, stopped, lookedAt, saw } = this.#store.getBot()
     if (!chatId || !this.#isOn()) return
+    this.#remind(now)
     this.#gate?.tick()
     if (seenAt === null || Math.abs(now - seenAt) >= SEEN_MS) this.#store.changeBot({ seenAt: now })
     if (now - before > this.#delays.sleptMs) {
@@ -917,6 +1022,53 @@ export class VecdoBot implements BotWakes {
     if (this.#fingerprint(!working) === saw) return
     this.#store.changeBot({ lookedAt: now })
     this.#wake('bot.heartbeat', `beat:${now}`, chatId, {}, now)
+  }
+
+  /** What was handed over until a time that has come is the user's again, also while the bot is off, and its chat says so. */
+  #endHandOvers(now: number): void {
+    const { projects, tasks } = this.#store.endHandOvers(now)
+    if (projects.length + tasks.length === 0) return
+    this.#settle()
+    // Without those that it still leads, with a project that the user handed over after them.
+    const still = this.#store.handedOver(now)
+    const theirs = tasks.filter(({ id, archivedAt }) => archivedAt === null && !still.has(id))
+    const names = [
+      ...projects.map(({ name }) => `the project “${inLine(name, 80)}”`),
+      ...theirs.map(({ name }) => `“${inLine(name, 80)}”`),
+    ]
+    if (names.length === 0) return
+    const more = names.length > NAMED ? ` and ${names.length - NAMED} more` : ''
+    const what = `${names.slice(0, NAMED).join(', ')}${more}`
+    // Those that it started, or that came one by one with a later end or with none.
+    const left = projects.reduce((sum, { id }) => sum + this.#ledIn(id).length, 0)
+    const rest = left > 0 ? ` It still leads ${count(left, 'task')} there that it started or that came one by one.` : ''
+    const text = `The time is over for which you handed ${what} to Vecdo Bot. ${names.length === 1 ? 'It is' : 'They are'} yours again.${rest}`
+    this.#log('ended', text)
+    const about = { projectIds: projects.map(({ id }) => id), workspaceIds: theirs.map(({ id }) => id) }
+    this.#say({ type: 'handed', did: 'ended', text, ...about })
+  }
+
+  /** Every seven days its chat says which projects are handed over without an end, so that none is forgotten. */
+  #remind(now: number): void {
+    const open = this.#store.handedProjects(now).filter(({ handedUntil }) => !handedUntil)
+    const since = Math.max(open[0]?.handedAt ?? now, this.#store.lastBotLog(['reminded']) ?? 0)
+    if (now - since < MOST_HANDED_MS) return
+    const each = open.map(({ id, name, handedAt }) => {
+      const tasks = count(this.#ledIn(id).length, 'task')
+      return `“${inLine(name, 80)}” since ${clock(handedAt ?? now)}, with ${tasks} now`
+    })
+    const text = `Vecdo Bot still leads for you, until you take ${each.length === 1 ? 'it' : 'them'} back: ${each.join('; ')}.`
+    const about = { projectIds: open.map(({ id }) => id), workspaceIds: [] }
+    if (this.#say({ type: 'handed', did: 'week', text, ...about })) this.#log('reminded', text)
+  }
+
+  /** Says something in its chat as Vecdo, beside its last turn. Whether there is a place for it: none before its first. */
+  #say(event: TurnEvent): boolean {
+    const { chatId } = this.#store.getBot()
+    const turn = chatId && this.#isOn() ? this.#store.findChat(chatId)?.lastTurn : null
+    if (!turn) return false
+    this.#store.append(turn, event)
+    return true
   }
 
   /**
@@ -976,7 +1128,13 @@ export class VecdoBot implements BotWakes {
     const state = stateText({
       at: clock(board.at),
       news: stopped?.by === 'user' ? `${STOPPED_NOTE}\n${happened}`.trim() : happened,
-      authority: `${authorityText(board, `${account.label} (${FAMILY_NAMES[account.family]})`)}\n${answeringText(bot)}`,
+      authority: [
+        authorityText(board, `${account.label} (${FAMILY_NAMES[account.family]})`),
+        answeringText(bot),
+        handedText(this.#handed()),
+      ]
+        .filter(Boolean)
+        .join('\n'),
       board: boardText(board, boardTokens),
       memory: cutTo(this.notes.memory, memory),
       todo: cutTo(todoText(this.notes.todo, all), todo),
@@ -985,6 +1143,24 @@ export class VecdoBot implements BotWakes {
       untrusted: said,
     })
     return `${state}\n\n${ends}`
+  }
+
+  /** What the user handed to it as a whole or only for a time. The other tasks that it leads stand on the board. */
+  #handed(): Parameters<typeof handedText>[0] {
+    const now = this.#now()
+    const tasks = this.#store
+      .listWorkspaces()
+      .filter(({ handedAt, handedUntil, archivedAt }) => handedAt && handedUntil && archivedAt === null)
+    const ends = (until: number | null | undefined) => (until ? clock(until) : null)
+    return [
+      ...this.#store.handedProjects(now).map(({ name, handedUntil }) => {
+        return { what: `the whole project "${inLine(name, 70)}"`, until: ends(handedUntil) }
+      }),
+      ...tasks.map(({ id, name, handedUntil }) => {
+        const chat = this.#store.listChats(id).at(-1)
+        return { what: `${chat ? `${shortId(chat.id)} ` : ''}"${inLine(name, 70)}"`, until: ends(handedUntil) }
+      }),
+    ]
   }
 
   /** The last words of the owner and of the bot, word for word, the oldest first, as many as fit. */
@@ -1113,6 +1289,13 @@ export class VecdoBot implements BotWakes {
       .flatMap(({ id, workspaceId }) => (led.has(id) && places.has(workspaceId) ? [id] : []))
   }
 
+  /** The tasks of a project that it leads now, without those that were put away. */
+  #ledIn(projectId: string): Workspace[] {
+    const led = this.#store.ledChats()
+    const places = new Set(this.#store.listChats().flatMap((chat) => (led.has(chat.id) ? [chat.workspaceId] : [])))
+    return this.#store.listWorkspaces(projectId).filter(({ id, archivedAt }) => archivedAt === null && places.has(id))
+  }
+
   /** Those of its tasks whose agent has a turn now, also while it waits for the user. */
   #working(): string[] {
     return workingForBot(this.#store)
@@ -1170,10 +1353,16 @@ export class VecdoBot implements BotWakes {
   }
 }
 
+/** So many of what ended together are named in its chat, and the others counted. */
+const NAMED = 5
+
 const end = (text: string, most: number) => (text.length > most ? `…${text.slice(-most)}` : text)
 
-/** How far the time of a reset may be from the one on the card: a CLI says it a little differently each time. */
-const RESET_DRIFT_MS = 10 * 60_000
+/** How far a time may be from the one that the engine counts with: that of a reset, or of another clock. */
+const DRIFT_MS = 10 * 60_000
+
+/** Until when something is handed over, after what it is. */
+const untilWords = (until: number | null) => (until === null ? '' : ` until ${clock(until)}`)
 
 /** What only the bot itself is woken for, besides its tasks and the time when nothing ran. */
 const OWN_REASONS: Record<string, string> = {
@@ -1185,7 +1374,7 @@ const OWN_REASONS: Record<string, string> = {
 /** What a wake-up was for, in a line for the log, with the same words as in its chat. */
 function wakeWords(ready: Ready[], woke: Woke): string {
   const own = ready.flatMap(({ news }) => OWN_REASONS[news.kind] ?? [])
-  const only = own.length > 0 && woke.tasks.length === 0 && !woke.away
+  const only = own.length > 0 && woke.tasks.length === 0 && !woke.away && !woke.projects
   const rest = only ? [] : [wokeLine(woke).replace(/^[^:]*: /, '')]
   return `Vecdo woke it: ${[...own, ...rest].join(', ')}.`
 }
@@ -1244,6 +1433,8 @@ export function newsText(ready: Ready[], meanwhile?: { limits: string[]; wentOn:
       return `- The owner had stopped you and your tasks (${detail}), and pressed Resume now. Go on where things stand.`
     if (kind === 'bot.lent')
       return `- The owner lent you what is kept for them: ${detail}. Until then you and your tasks may use all that is left there, and only there. Go on with what waited for it.`
+    if (kind === 'bot.project')
+      return `- The owner handed you the whole project "${inLine(name, 70)}", with ${detail}. You lead all its tasks from now on, also those that begin there later, but none that they keep for themselves. Look at those that wait, failed or stand still, and go on with what can go on. One that has finished needs nothing from you.`
     if (kind === 'bot.cut')
       return '- Your last turn was cut off before its end. Look at what it was doing, in the last words and on the board, and do what is left of it.'
     if (kind === 'bot.heartbeat')

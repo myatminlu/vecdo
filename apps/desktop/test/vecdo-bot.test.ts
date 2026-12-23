@@ -128,18 +128,18 @@ test('its chat is no task: the lists of the app leave it out, and a way to it op
 
 test('it leads what it started and what that split off, not the tasks of the user, and nothing while it is off', () => {
   const { started, split, mine, data, main } = world()
-  const led = ledByBot(main, data.workspaces, data.chats)
+  const led = ledByBot(data)
   expect([...led].toSorted()).toEqual([started.workspace.id, split.workspace.id].toSorted())
   expect(led.has(mine.workspace.id)).toBe(false)
-  expect(ledByBot({ ...main, on: false }, data.workspaces, data.chats).size).toBe(0)
-  expect(ledByBot(null, data.workspaces, data.chats).size).toBe(0)
+  expect(ledByBot({ ...data, bot: { ...main, on: false } }).size).toBe(0)
+  expect(ledByBot({ ...data, bot: null }).size).toBe(0)
 
   // One that the user handed over, with what it split off, also where another chat is its main chat.
   const of = task(data.projects[1] as Project, 'Of mine', mine.chat.id)
   const all = (one: string) =>
     [...data.workspaces, of.workspace].map((each) => (each.id === one ? { ...each, handedAt: 1 } : each))
   const chats = [...data.chats, of.chat]
-  const ledWith = (one: string) => ledByBot(main, all(one), chats)
+  const ledWith = (one: string) => ledByBot({ ...data, workspaces: all(one), chats })
   expect([...ledWith(mine.workspace.id)]).toEqual(expect.arrayContaining([mine.workspace.id, of.workspace.id]))
   expect(ledWith(of.workspace.id).has(of.workspace.id)).toBe(true)
   expect(ledWith(of.workspace.id).has(mine.workspace.id)).toBe(false)
@@ -148,7 +148,21 @@ test('it leads what it started and what that split off, not the tasks of the use
   const [a, b] = [task(data.projects[1] as Project, 'A'), task(data.projects[1] as Project, 'B')]
   a.workspace.leadChatId = b.chat.id
   b.workspace.leadChatId = a.chat.id
-  expect(ledByBot(main, [a.workspace, b.workspace], [a.chat, b.chat]).size).toBe(0)
+  expect(ledByBot({ ...data, workspaces: [a.workspace, b.workspace], chats: [a.chat, b.chat] }).size).toBe(0)
+})
+
+test('it leads all tasks of a project that the user handed over, but not what they keep there', () => {
+  const { shop, started, split, mine, computer, data } = world()
+  const projects = data.projects.map((each) => (each.id === shop.id ? { ...each, handedAt: 1 } : each))
+  const own = task(computer, 'Of this computer')
+  const more = { projects, workspaces: [...data.workspaces, own.workspace], chats: [...data.chats, own.chat] }
+  const of = (...tasks: { workspace: Workspace }[]) => new Set(tasks.map(({ workspace }) => workspace.id))
+  expect(ledByBot({ ...data, ...more })).toEqual(of(started, split, mine))
+  const workspaces = more.workspaces.map((each) => (each.id === mine.workspace.id ? { ...each, keptAt: 2 } : each))
+  expect(ledByBot({ ...data, ...more, workspaces })).toEqual(of(started, split))
+  // The end of one of its tasks is no news either.
+  expect(lookedAfter({ ...data, ...more }).has(mine.chat.id)).toBe(true)
+  expect(lookedAfter({ ...data, ...more, workspaces }).has(mine.chat.id)).toBe(false)
 })
 
 test('that it or a task of it is done is no news, unless the user asked it themselves or leads the task', () => {
@@ -189,9 +203,9 @@ test('on its own settings page the problem says what to tick there, not on which
 })
 
 test('the questions of its tasks come together, the first asked first, without those of the own tasks of the user', () => {
-  const { started, split, mine, data, main } = world()
+  const { started, split, mine, data } = world()
   const [late, early, own] = [question(started.chat, 30), question(split.chat, 10), question(mine.chat, 1)]
-  const led = ledByBot(main, data.workspaces, data.chats)
+  const led = ledByBot(data)
   expect(botQuestions(led, [late, own, early], data.chats)).toEqual([early, late])
 })
 
@@ -201,7 +215,7 @@ const said = (did: BotAnswer['did'], more: Partial<BotAnswer> = {}): BotAnswer =
 })
 
 test('what the bot looks at first calls nobody: its task works on in the lists, and the question comes when it is the user’s', () => {
-  const { started, split, data, main } = world()
+  const { started, split, data } = world()
   const asks = (chat: Chat, decision: Decision): Chat => ({
     ...{ ...chat, status: 'waiting' as const },
     waitingFor: { decisionId: decision.id, title: decision.title, category: decision.category },
@@ -222,7 +236,7 @@ test('what the bot looks at first calls nobody: its task works on in the lists, 
   const usual = { chats, waiting: [mine] }
   expect(whileBotLooks(usual)).toBe(usual)
 
-  const led = ledByBot(main, data.workspaces, data.chats)
+  const led = ledByBot(data)
   expect(botQuestions(led, [looked, mine], data.chats)).toEqual([mine])
 })
 
@@ -371,12 +385,12 @@ test('while it is stopped, the banner says by whom, when, and what is held', () 
 })
 
 test('what the stop of the bot holds is not told or resumed with "Resume all"', () => {
-  const { started, mine, data, main } = world()
+  const { started, mine, data } = world()
   const paused = [started, mine].map(({ workspace, chat }) => ({
     workspace,
     chat: { ...chat, status: 'paused' as const },
   }))
-  const led = ledByBot(main, data.workspaces, data.chats)
+  const led = ledByBot(data)
   expect(pauseView(paused, NO_PAUSE, led).paused.map(({ chat }) => chat.id)).toEqual([mine.chat.id])
   expect(pauseView(paused, NO_PAUSE).paused).toHaveLength(2)
 })
