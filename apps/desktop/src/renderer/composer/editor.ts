@@ -1,4 +1,4 @@
-import { type Chip, chipOf, nameOf, type Part, partsOf, SECRET_SAYS } from './chips.ts'
+import { type Chip, chipOf, nameOf, type Part, partsOf, REF_SAYS, SECRET_SAYS } from './chips.ts'
 
 // The words of a composer with its chips, in a box that the user edits in place (`contenteditable`). Chromium keeps the
 // words in text nodes, with line breaks as "\n" because the box keeps its white space, and a chip is an element that
@@ -10,6 +10,8 @@ export interface ChipLook {
   file: string
   folder: string
   secret: string
+  /** Something that was picked from a list; `data-ref` says what, for its icon. */
+  ref: string
   icon: string
   picture: string
   name: string
@@ -29,6 +31,7 @@ export interface ChipShown {
 /** What a chip is said to be, for its title and for screen readers. */
 function titleOf(chip: Chip, detail: string | null): string {
   if (chip.k === 'secret') return `${chip.name}\n${SECRET_SAYS}`
+  if (chip.k === 'ref') return `${chip.name}\n${detail ?? REF_SAYS[chip.ref.kind]}`
   const what = chip.k === 'file' ? chip.name : chip.path
   return detail ? `${what}\n${detail}` : what
 }
@@ -67,6 +70,7 @@ export function chipElement(chip: Chip, look: ChipLook, shown: ChipShown): HTMLE
   element.contentEditable = 'false'
   element.draggable = true
   element.dataset.chip = JSON.stringify(chip)
+  if (chip.k === 'ref') element.dataset.ref = chip.ref.kind
   // A picture says its name with its large picture (`ChipPeek`), and a tooltip would lie over that.
   if (shown.picture) {
     element.classList.add(look.pictured)

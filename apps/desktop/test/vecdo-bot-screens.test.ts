@@ -359,7 +359,8 @@ test('a task in the Decision Box has its menu there, where it is handed over, an
 const pageOf = (data: EngineData, client: EngineClient, more: Record<string, unknown> = {}) =>
   createElement(app.BotPage, {
     ...{ state: new EngineState(client), data, bot: data.bot as VecdoBot, board: true, room: true, busy: false },
-    ...{ onRoom: () => {}, onResume: () => {}, onOpenTask: () => {}, onOpenSkill: () => {}, onSettings: () => {} },
+    ...{ onRoom: () => {}, onResume: () => {}, onOpenTask: () => {}, onOpenSkill: () => {}, onOpenProject: () => {} },
+    onSettings: () => {},
     ...more,
   })
 
@@ -420,9 +421,9 @@ test('while it is stopped or off, its page says so and what goes on, and an off 
   expect(stuck.textContent).toContain(problem)
   await click(button('Settings › Vecdo Bot', stuck))
   expect(onSettings).toHaveBeenCalledOnce()
-  // It can open no files, so only pictures are offered.
-  expect(stuck.querySelector('button[aria-label="Add pictures"]')).not.toBeNull()
-  expect(stuck.querySelector('input[type="file"]')?.getAttribute('accept')).toBe('image/*')
+  // Files of every kind, like in a conversation: it hands on to its tasks what it cannot open itself.
+  expect(stuck.querySelector('button[aria-label="Add files or a folder"]')).not.toBeNull()
+  expect(stuck.querySelector('input[type="file"]')?.getAttribute('accept')).toBeNull()
 })
 
 test('the board opens its lines to the tasks, says a brake that holds, and can show the same goal twice', async () => {
@@ -439,7 +440,7 @@ test('the board opens its lines to the tasks, says a brake that holds, and can s
   }
   const holder = await draw(
     createElement(app.Board, {
-      ...{ bot: { ...bot, board }, keep: 20, onOpenLink: () => {} },
+      ...{ bot: { ...bot, board }, own: BOT_DEFAULTS, picker: null, notes: [], onOpenLink: () => {} },
       onOpenTask: (id: string) => opened.push(id),
     }),
   )

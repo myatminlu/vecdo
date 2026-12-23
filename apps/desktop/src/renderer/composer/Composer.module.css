@@ -335,14 +335,34 @@
   text-align: left;
 }
 
-.suggestionOn {
-  background: var(--bg-control);
+.suggestionGroup {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  padding: 4px 10px;
+}
+
+.suggestion + .suggestionGroup {
+  margin-top: 6px;
 }
 
 .suggestionName {
   composes: ui main cut from "../type.module.css";
   flex: none;
   max-width: 60%;
+}
+
+.own {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+/* A login that nothing new starts on now: it can still be named, and its detail says why. */
+.suggestionClosed .suggestionName {
+  color: var(--text-quiet);
+}
+
+.suggestionOn {
+  background: var(--bg-control);
 }
 
 .suggestionDetail {

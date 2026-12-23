@@ -121,8 +121,9 @@ export interface AgentRun {
   /**
    * Gives the agent a message of the user while it works, which it takes in at its next step. `events` reports
    * `message.read` then, and does not end before. `false` when it cannot take one now: the engine gives it after the run.
+   * `attachments`: its files, for an agent that can open none itself and sees only the pictures among them.
    */
-  say?(message: { id: string; text: string }): boolean
+  say?(message: { id: string; text: string; attachments?: TurnInput['attachments'] }): boolean
   /**
    * The CLI connects again to a server in `direct`, like after the login has signed in to it while the agent works, so
    * that its tools are there in this same run. Whether they are now.

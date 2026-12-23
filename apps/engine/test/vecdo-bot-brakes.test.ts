@@ -79,8 +79,8 @@ test('it uses only ticked logins that have more than the user keeps, never a pau
     key: { secret: 'sk-test-1234567890', budget: 5 },
   })
   const uses = (label: string) => tell('Go', newTask(project, 'New', { login: label }))
-  expect(await uses('Spare')).toContain('Spare is not ticked in Settings › Vecdo Bot. You may use: ')
-  expect(await uses('Key')).toContain('Key is an API key, which Vecdo Bot never uses')
+  expect(await uses('Spare')).toContain('Spare (Claude) is not ticked in Settings › Vecdo Bot. You may use: ')
+  expect(await uses('Key')).toContain('Key (Claude) is an API key, which Vecdo Bot never uses')
   await expect(client().request('settings.set', { vecdoBot: { logins: [key] } })).rejects.toThrow('is an API key')
   const left = async (label: string, used: number | null) => {
     plan.used.set(label, used)
@@ -91,13 +91,13 @@ test('it uses only ticked logins that have more than the user keeps, never a pau
   expect(await uses('YEC')).toMatch(/^Started "New"/)
   await has('New', 'finished')
   await left('YEC', 81)
-  expect(await uses('YEC')).toContain('YEC has 19% left, and 20% are kept for the owner')
+  expect(await uses('YEC')).toContain('YEC (Claude) has 19% left, and 20% are kept for the owner')
   // One whose CLI has never said how much is left may have nothing left.
   plan.used.set('Quiet', null)
   await client().request('settings.set', {
     vecdoBot: { logins: [idOf('Saya'), idOf('YEC'), await login('Quiet')] },
   })
-  expect(await uses('Quiet')).toContain('Quiet has not said yet how much is left')
+  expect(await uses('Quiet')).toContain('Quiet (Claude) has not said yet how much is left')
   await client().request('settings.set', { vecdoBot: { logins: [idOf('Saya'), idOf('YEC')] } })
   await client().request('account.pause', { id: idOf('Saya'), pause: { from: Date.now() - 1, until: null } })
   // No login is left: it cannot work at all, and says why where the user looks, and the user hears it at once.

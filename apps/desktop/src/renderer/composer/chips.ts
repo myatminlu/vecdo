@@ -1,4 +1,4 @@
-import type { SharedFolder, TextChip } from '@vecdo/protocol'
+import { Reference, type SharedFolder, type TextChip } from '@vecdo/protocol'
 import { type Draft, FILES_ONLY, FOLDERS_ONLY } from './attachments.ts'
 
 // Files and folders in the words of a message, as chips, like in Conductor, as the owner asked on 2026-12-10: added
@@ -8,12 +8,13 @@ import { type Draft, FILES_ONLY, FOLDERS_ONLY } from './attachments.ts'
 /**
  * A chip: a file of the message (`file`, its bytes kept by `keepFile`), a folder that its agent reads where it is, or a
  * secret of its task (`secret`), whose value its agent reads from the file at `path`: the chip has its name, never its
- * value.
+ * value; or something of Vecdo that was picked from a list in a message to Vecdo Bot (`ref`), with its name then.
  */
 export type Chip =
   | { k: 'file'; id: string; name: string }
   | { k: 'folder'; path: string }
   | { k: 'secret'; chatId: string; name: string; path: string }
+  | { k: 'ref'; ref: Reference; name: string }
 
 /** A part of the words of a message: words, or a chip. */
 export type Part = string | Chip
@@ -31,6 +32,9 @@ export const CLIP_TYPE = 'application/vnd.vecdo.message+json'
 /** The text of a composer for a chip. */
 export const tokenOf = (chip: Chip): string => `${OPEN}${JSON.stringify(chip)}${CLOSE}`
 
+/** A name on one line, because its words stand in a line of the message. */
+const oneLine = (name: string) => name.replace(/\s+/g, ' ').trim()
+
 /** A chip as written in a token or on the clipboard, `null` for anything else. */
 export function chipOf(value: unknown): Chip | null {
   if (typeof value !== 'object' || value === null) return null
@@ -41,6 +45,10 @@ export function chipOf(value: unknown): Chip | null {
   if (chip.k === 'folder' && text('path')) return { k: 'folder', path: text('path') ?? '' }
   if (chip.k === 'secret' && text('chatId') && text('name') && text('path'))
     return { k: 'secret', chatId: text('chatId') ?? '', name: text('name') ?? '', path: text('path') ?? '' }
+  if (chip.k === 'ref' && text('name')) {
+    const ref = Reference.safeParse(chip.ref)
+    return ref.success ? { k: 'ref', ref: ref.data, name: oneLine(text('name') ?? '') } : null
+  }
   return null
 }
 
@@ -134,13 +142,15 @@ export function chipsIn(text: string): Chip[] {
   })
 }
 
-/** What tells two chips apart: a file by its id, a folder by its path, a secret by its task and name. */
+/** What tells two chips apart: a file by its id, a folder by its path, a secret by its task and name, the rest by its id. */
 export const keyOf = (chip: Chip) =>
   chip.k === 'file'
     ? `file:${chip.id}`
     : chip.k === 'folder'
       ? `folder:${chip.path}`
-      : `secret:${chip.chatId}:${chip.name}`
+      : chip.k === 'ref'
+        ? `ref:${chip.ref.kind}:${chip.ref.id}:${chip.ref.projectId ?? ''}`
+        : `secret:${chip.chatId}:${chip.name}`
 
 /**
  * What the app says of a secret wherever it shows one, and no more than holds, from the review of PR #201: its value is
@@ -154,9 +164,17 @@ export const SECRET_SAYS =
 /** The same in a few words, for one line, like the heading of a menu. */
 export const SECRET_SAYS_SHORT = 'kept out of the chat'
 
-/** What a chip shows: the name of a file or a secret, the last folder of a path. */
+/** What something that was picked is said to be. */
+export const REF_SAYS: Record<Reference['kind'], string> = {
+  project: 'Project',
+  login: 'Account for the tasks of Vecdo Bot',
+  task: 'Task',
+  skill: 'Skill',
+}
+
+/** What a chip shows: the last folder of a path, the name of everything else. */
 export function nameOf(chip: Chip): string {
-  if (chip.k === 'file' || chip.k === 'secret') return chip.name
+  if (chip.k !== 'folder') return chip.name
   return chip.path.split(/[\\/]/).filter(Boolean).at(-1) ?? chip.path
 }
 
@@ -171,7 +189,9 @@ export const wordOf = (chip: Chip): string =>
     ? chip.name
     : chip.k === 'folder'
       ? chip.path
-      : `the secret "${chip.name}" (in ${chip.path}: use it only inside a command, straight from this file, and never print or write its value)`
+      : chip.k === 'ref'
+        ? `${chip.ref.kind === 'skill' ? '/' : '@'}${chip.name}`
+        : `the secret "${chip.name}" (in ${chip.path}: use it only inside a command, straight from this file, and never print or write its value)`
 
 /** The words of `wordOf` for a secret, with its name and where its file is. */
 const SECRET_WORDS =
@@ -201,10 +221,21 @@ export function shownOf(text: string, chips: TextChip[]): string {
   return shown + text.slice(at)
 }
 
-/** A secret of another task, like one pasted into its composer: its agent could not read it, so only its name goes. */
-export const forChat = (parts: Part[], chatId: string | null): Part[] =>
+/**
+ * Parts as another composer takes them. A secret of another task is only its name, because its agent could not read it.
+ * What was picked for Vecdo Bot is looked up again with `find`, and only words where there is no such thing.
+ */
+export const forChat = (
+  parts: Part[],
+  chatId: string | null,
+  find: ((ref: Reference) => Chip | null) | undefined = undefined,
+): Part[] =>
   joined(
-    parts.map((part) => (typeof part !== 'string' && part.k === 'secret' && part.chatId !== chatId ? part.name : part)),
+    parts.map((part) => {
+      if (typeof part === 'string') return part
+      if (part.k === 'ref') return find?.(part.ref) ?? wordOf(part)
+      return part.k === 'secret' && part.chatId !== chatId ? part.name : part
+    }),
   )
 
 /** The names of the secrets in the text of a composer that are not of this chat, whose agent could not read them. */
@@ -230,12 +261,12 @@ export interface Outgoing {
 /**
  * What a message sends of its words and chips, as the owner chose on 2026-12-10: each chip as `wordOf` says, in its
  * place, with where it is, for the chat to draw it there. A file whose bytes Vecdo no longer has is only its name.
- * Words of chips alone say what comes with them, like before, and the chat shows the files above them then. A secret
- * among them has no other place than its words, so those stay.
+ * Words of chips alone say what comes with them, like before, and the chat shows the files above them then. A secret or
+ * something that was picked has no other place than its words, so those stay.
  */
 export function outgoing(text: string): Outgoing {
   const { words, chips, files, folders } = keptWords(text)
-  if (!ownWordsOf(text).trim() && !chips.some(({ secret }) => secret)) {
+  if (!ownWordsOf(text).trim() && !chips.some(({ secret, ref }) => secret || ref)) {
     const only = files.length > 0 ? FILES_ONLY : folders.length > 0 ? FOLDERS_ONLY : ''
     return { words: only, chips: [], files, folders }
   }
@@ -263,6 +294,10 @@ export function keptWords(text: string): Outgoing {
     }
     if (part.k === 'secret') {
       chips.push({ ...at, secret: part.name })
+      continue
+    }
+    if (part.k === 'ref') {
+      chips.push({ ...at, ref: part.ref })
       continue
     }
     const kept = keptFile(part.id)
@@ -302,6 +337,7 @@ export function plainOf(parts: Part[], fromOf: (id: string) => string | null, ho
       if (part.k === 'folder') return short(part.path)
       // Never its value, nor where its file is: its name.
       if (part.k === 'secret') return `🔑 ${part.name}`
+      if (part.k === 'ref') return wordOf(part)
       const from = fromOf(part.id)
       return from ? short(from) : part.name
     })

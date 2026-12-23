@@ -482,7 +482,7 @@ export async function startEngine(
   }
   // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
   const vecdoBot = new VecdoBot({
-    ...{ store, workspaces, runner, pauses, released, notes: join(dataDir, 'context') },
+    ...{ store, workspaces, runner, pauses, released, skills, notes: join(dataDir, 'context') },
     rules: () => context.rulesForAll(),
     pulls: (ended) => new BotPulls({ store, github, ended, origin: (id) => workspaces.origin(id) }),
     ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
@@ -526,7 +526,7 @@ export async function startEngine(
   hub.useBot({
     is: (chatId) => vecdoBot.is(chatId),
     tools: new BotTools({
-      ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools },
+      ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools, attachments, skills },
       now: options.vecdoBot?.now,
     }),
   })

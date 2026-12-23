@@ -13,13 +13,17 @@ import {
   type TurnEvent,
   type Workspace,
 } from '@vecdo/protocol'
+import type { Attachments } from './attachments.ts'
 import type { Authority } from './authority.ts'
 import { withoutSecrets } from './masking.ts'
+import { loginName } from './references.ts'
 import type { Runner } from './runner.ts'
+import type { Skills } from './skills.ts'
 import type { Found, Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { inLine, shortId } from './vecdo-bot-board.ts'
+import { handedOn } from './vecdo-bot-files.ts'
 import { BOT_FAMILY, botSettings, closedFor, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
 import { ANSWER_TOOL, BOT_TOOLS, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -75,6 +79,8 @@ export class BotTools {
   readonly #workspaces: Workspaces
   readonly #runner: Runner
   readonly #tasks: TaskTools
+  readonly #attachments: Pick<Attachments, 'read'>
+  readonly #skills: Pick<Skills, 'list'>
   readonly #now: () => number
 
   constructor(parts: {
@@ -84,6 +90,8 @@ export class BotTools {
     workspaces: Workspaces
     runner: Runner
     tasks: TaskTools
+    attachments: Pick<Attachments, 'read'>
+    skills: Pick<Skills, 'list'>
     now?: (() => number) | undefined
   }) {
     this.#bot = parts.bot
@@ -92,6 +100,8 @@ export class BotTools {
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
     this.#tasks = parts.tasks
+    this.#attachments = parts.attachments
+    this.#skills = parts.skills
     this.#now = parts.now ?? Date.now
   }
 
@@ -111,6 +121,7 @@ export class BotTools {
 
   async #call(caller: Caller, name: string, args: Record<string, unknown>): Promise<string> {
     const text = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '')
+    const gives = { skills: listed(args.skills), files: listed(args.files) }
     switch (name) {
       case 'list_projects':
         return this.#read(caller, name, {})
@@ -129,11 +140,12 @@ export class BotTools {
         return this.#newTask({
           ...{ project: text('project'), name: text('name'), task: text('task'), login: text('login') },
           ...{ model: text('model'), effort: text('effort'), from: text('from') },
+          ...gives,
         })
       case 'ask_to_lead':
         return this.#askToLead(caller.turn, args.tasks)
       case 'message_task':
-        return this.#message(this.#own(text('task')), text('message'))
+        return this.#message(this.#own(text('task')), text('message'), gives)
       case 'stop_task':
         return this.#stop(this.#own(text('task')), text('why'))
       case ANSWER_TOOL:
@@ -194,11 +206,15 @@ export class BotTools {
     model: string
     effort: string
     from: string
+    skills: string[]
+    files: string[]
   }): Promise<string> {
     if (!asked.task) throw new BotRefused('Say what the new task should do.')
     hasNoKeys(asked.task, asked.name)
     if (asked.task.length > MESSAGE_LETTERS) throw new BotRefused(`At most ${MESSAGE_LETTERS} letters.`)
     const project = this.#project(asked.project)
+    const task = this.#withSkills(asked.task, asked.skills, project.path)
+    const given = this.#handsOn(asked.files)
     // Taken before anything waits, so that several calls at the same moment never pass the same brake together.
     const free = this.#bot.reserve(1, 1)
     try {
@@ -222,18 +238,40 @@ export class BotTools {
           chat.id,
         )
         this.#tells(chat.id)
-        const params = { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: asked.task }
-        this.#runner.start(params, 'bot')
+        const params = { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: task }
+        this.#runner.start({ ...params, ...given }, 'bot')
       } catch (error) {
         // Nothing has worked in it, so nothing is lost with it.
         await this.#workspaces.delete(workspace.id).catch(() => {})
         throw error
       }
       const known = account.info?.models.find(({ id }) => id === model)?.name ?? model
-      return `Started "${name}" (${shortId(chat.id)}) in ${project.name}, on the branch ${workspace.branch}, with ${account.label} and ${known}. You are woken when it finishes, asks or fails.`
+      return `Started "${name}" (${shortId(chat.id)}) in ${project.name}, on the branch ${workspace.branch}, with ${loginName(account)} and ${known}. You are woken when it finishes, asks or fails.`
     } finally {
       free()
     }
+  }
+
+  /**
+   * The words for a task with the skills that it has to follow, by their names with "/", where the runner says the agent
+   * where each one is, as in a message of the user (`mentionsIn`). `folder`: whose own skills count too.
+   */
+  #withSkills(text: string, names: string[], folder: string): string {
+    if (names.length === 0) return text
+    const { skillsOff } = this.#store.getSettings()
+    const known = this.#skills.list(folder).map(({ name }) => name)
+    const skills = [...new Set(names.map((name) => name.trim().replace(/^\//, '')))]
+    for (const name of skills) {
+      if (!known.includes(name) || !/^[\w.:-]*[\w-]$/.test(name))
+        throw new BotRefused(`This project has no skill "${inLine(name, 80)}".`)
+      if (skillsOff.includes(name)) throw new BotRefused(`The owner has turned off the skill "${name}".`)
+    }
+    return `${text}\n\nSkills for this: ${skills.map((name) => `/${name}`).join(' ')}`
+  }
+
+  /** The files and folders that the owner added here, for a task. */
+  #handsOn(files: string[]): ReturnType<typeof handedOn> {
+    return handedOn(files, this.#store, this.#attachments, (why) => new BotRefused(why))
   }
 
   /**
@@ -272,13 +310,23 @@ export class BotTools {
     const rules = botSettings(this.#store.getSettings())
     const usable = (account: Account) => wanted || taskModelOf(this.#store, account)
     const open = openLogins(this.#store, usable)
-    const others = () => open.map(({ label }) => label).join(', ') || 'none now, so put it into the todo list'
+    const others = () => open.map(loginName).join(', ') || 'none now, so put it into the todo list'
     if (which) {
-      const same = (text: string) => text.toLowerCase() === which.toLowerCase()
-      const account = this.#store.listAccounts().find(({ id, label }) => same(label) || id === which)
+      const same = (text: string) => alike(text) === alike(which)
+      const all = this.#store.listAccounts().filter(({ id, removedAt }) => removedAt === null || id === which)
+      const named = all.filter((account) => same(account.label) || same(loginName(account)))
+      const found = all.filter(({ id }) => id === which)
+      const [account, ...more] = found.length > 0 ? found : named
+      // Never the first of them: the owner may have meant the other one.
+      if (more.length > 0) {
+        const which = named.map((one) => `${loginName(one)}, id ${one.id}`).join('; ')
+        throw new BotRefused(
+          `Several logins have this name: ${which}. Use the id. When you cannot tell, ask the owner.`,
+        )
+      }
       if (!account) throw new BotRefused(`There is no login "${which}". You may use: ${others()}.`)
       const closed = closedFor(account, usable(account), rules)
-      if (closed) throw new BotRefused(`${account.label} ${closed}. You may use: ${others()}.`)
+      if (closed) throw new BotRefused(`${loginName(account)} ${closed}. You may use: ${others()}.`)
       return { account, model: this.#modelOf(account, wanted) }
     }
     const fit = open.filter(({ info }) => !wanted || info?.models.some(({ id }) => id === wanted))
@@ -337,7 +385,8 @@ export class BotTools {
     return set && efforts.includes(set) ? set : null
   }
 
-  async #message({ workspace, chat }: Task, message: string): Promise<string> {
+  async #message({ workspace, chat }: Task, words: string, { skills, files }: Gives): Promise<string> {
+    const message = words && this.#withSkills(words, skills, workspace.path)
     if (!message) throw new BotRefused('Say what to tell the task.')
     hasNoKeys(message)
     if (message.length > MESSAGE_LETTERS) throw new BotRefused(`At most ${MESSAGE_LETTERS} letters.`)
@@ -352,7 +401,8 @@ export class BotTools {
           : `"${workspace.name}" waits for an answer of the owner, which you cannot give. Use suggest_answer for a question.`,
       )
     const last = chat.lastTurn
-    const said = `"${inLine(message, 100)}"`
+    const said = `"${inLine(words, 100)}"`
+    const given = this.#handsOn(files)
     this.#bot.mayTell(chat.id, workspace.name, last?.status !== 'running')
     if (last?.status === 'running') {
       // It was handed over while it worked: until that turn ends its agent has no guard, and takes nothing from the bot.
@@ -364,7 +414,10 @@ export class BotTools {
       this.#bot.noteAction('tell', `Wrote to "${inLine(workspace.name, 80)}": ${said}`, chat.id)
       this.#tells(chat.id)
       const { accountId, model, effort } = last
-      this.#runner.start({ id: randomUUID(), chatId: chat.id, accountId, model, effort, text: message }, 'bot')
+      this.#runner.start(
+        { id: randomUUID(), chatId: chat.id, accountId, model, effort, text: message, ...given },
+        'bot',
+      )
       return `Sent. "${workspace.name}" works now and takes it in at its next step.`
     }
     const free = this.#bot.reserve(1, 0)
@@ -375,7 +428,7 @@ export class BotTools {
       this.#bot.noteAction('again', `Went on with "${inLine(workspace.name, 80)}": ${said}`, chat.id)
       this.#tells(chat.id)
       this.#runner.start(
-        { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: message },
+        { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: message, ...given },
         'bot',
       )
       return `Sent. "${workspace.name}" works on it now, with ${account.label}.`
@@ -435,22 +488,27 @@ export class BotTools {
 
   #project(which: string): Project {
     const projects = this.#store.listProjects()
-    const same = (text: string) => text.toLowerCase() === which.toLowerCase()
-    const found = projects.find(({ id, name }) => id === which || same(name))
+    const byId = projects.filter(({ id }) => id === which)
+    const named = projects.filter(({ name }) => alike(name) === alike(which))
+    const [found, ...more] = byId.length > 0 ? byId : named
+    if (more.length > 0) {
+      const all = named.map(({ id, path }) => `${path}, id ${id}`).join('; ')
+      throw new BotRefused(`Several projects are called "${which}": ${all}. Use the id.`)
+    }
     if (!found) throw new BotRefused(`There is no project "${which}". list_projects shows them.`)
     return found
   }
 
   /** By the start of its id, as on the board, or its name. Never the chat of the bot itself. */
   #task(which: string): Task {
-    const wanted = which.trim().toLowerCase()
+    const wanted = alike(which)
     if (!wanted) throw new BotRefused('Say which task: its id as on the board, or its name.')
     const all = this.#store.listChats().flatMap((chat): Task[] => {
       const workspace = this.#store.findWorkspace(chat.workspaceId)
       return workspace && !this.#bot.is(chat.id) ? [{ workspace, chat }] : []
     })
     const byId = /^[0-9a-f-]{8,}$/.test(wanted) ? all.filter(({ chat }) => chat.id.startsWith(wanted)) : []
-    const named = all.filter(({ workspace }) => workspace.name.trim().toLowerCase() === wanted)
+    const named = all.filter(({ workspace }) => alike(workspace.name) === wanted)
     const found = byId.length > 0 ? byId : named
     if (found.length === 1 && found[0]) return found[0]
     if (found.length === 0) throw new BotRefused(`There is no task "${which}". The board and list_tasks show them.`)
@@ -470,6 +528,18 @@ export class BotTools {
     return task
   }
 }
+
+interface Gives {
+  skills: string[]
+  files: string[]
+}
+
+/** A list of names as a tool got it, at most as many as a message can have. */
+const listed = (given: unknown): string[] =>
+  (Array.isArray(given) ? given : []).filter((one): one is string => typeof one === 'string').slice(0, 10)
+
+/** A name to compare: letters like those of Burmese can be written in more than one way. */
+const alike = (name: string) => name.normalize('NFC').trim().toLowerCase()
 
 /** What tasks, pages and the history say, marked as content. */
 const asContent = (text: string) =>
