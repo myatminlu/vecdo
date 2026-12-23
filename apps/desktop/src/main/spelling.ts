@@ -7,14 +7,10 @@ import { englishOf, writingMenu } from './writing-menu.ts'
 
 /**
  * Says that the words are English. macOS would guess the language of each text, and so finds nothing in a short line or in
- * English between Burmese words, as tried on 2026-12-23. This counts for Vecdo alone and only while it runs, and it comes
- * too late once the checker was used. What the user chose in the settings of macOS goes before it.
+ * English between Burmese words, as tried on 2026-12-23. This counts for Vecdo alone and only while it runs. What the user
+ * chose in the settings of macOS goes before it.
  */
-function checkEnglish(window: BrowserWindow): void {
-  if (process.platform !== 'darwin') {
-    window.webContents.session.setSpellCheckerLanguages(['en-US'])
-    return
-  }
+function checkEnglish(): void {
   systemPreferences.registerDefaults({
     NSSpellCheckerAutomaticallyIdentifiesLanguages: false,
     NSPreferredSpellServerLanguage: englishOf(app.getPreferredSystemLanguages()),
@@ -23,8 +19,8 @@ function checkEnglish(window: BrowserWindow): void {
 
 /** Checks the words that the user writes in a window, and gives its boxes the menu of the right button. */
 export function offerSpelling(window: BrowserWindow): void {
-  checkEnglish(window)
   const { webContents } = window
+  if (process.platform !== 'darwin') webContents.session.setSpellCheckerLanguages(['en-US'])
   webContents.on('context-menu', (_, clicked) => {
     const items = writingMenu(clicked, {
       replace: (word) => webContents.replaceMisspelling(word),
@@ -34,8 +30,12 @@ export function offerSpelling(window: BrowserWindow): void {
   })
 }
 
-/** Whether words are underlined. The window keeps the choice and sends it each time it starts, so nothing is stored here. */
+/**
+ * Whether words are underlined. The window keeps the choice and sends it each time it starts, so nothing is stored here.
+ * To call before the first window is made: with it the checker of macOS begins, and takes no other language after that.
+ */
 export function serveSpelling(): void {
+  if (process.platform === 'darwin') checkEnglish()
   ipcMain.on('vecdo:spelling', (event, on: unknown) => {
     if (typeof on === 'boolean') event.sender.session.setSpellCheckerEnabled(on)
   })

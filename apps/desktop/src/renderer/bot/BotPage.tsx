@@ -11,6 +11,7 @@ import { bridge } from '../engine.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { type EngineData, type EngineState, useChatEvents } from '../state/engine-state.ts'
+import { useStaysAtEnd } from '../task/at-end.ts'
 import { Conversation, type NameOf } from '../task/Conversation.tsx'
 import { DecisionCard } from '../task/DecisionCard.tsx'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from '../task/fold.ts'
@@ -140,6 +141,7 @@ function BotChat({
   const turnId = useRef<string | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
+  const end = useStaysAtEnd(scroller, following)
   const [away, setAway] = useState(false)
   const seen = useRef(0)
 
@@ -310,10 +312,11 @@ function BotChat({
         </div>
       ) : (
         <div
-          ref={scroller}
+          ref={end.box}
           className={styles.scroll}
           onScroll={(event) => {
             const box = event.currentTarget
+            if (!end.byUser(box)) return
             const below = box.scrollHeight - box.scrollTop - box.clientHeight
             following.current = below < FOLLOW_PX
             if (below > LATEST_PX === away) return

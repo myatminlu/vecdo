@@ -5,7 +5,7 @@ import type { VoiceKey } from '../../shared/voice.ts'
 
 /** Where the user makes a key, and what Google does with what comes with one. */
 export const KEY_PAGE = 'https://aistudio.google.com/apikey'
-export const KEY_TERMS = 'https://ai.google.dev/gemini-api/terms#data-use-unpaid'
+export const KEY_TERMS = 'https://aistudio.google.com/docs/terms#data-use-unpaid'
 
 const KEEPS: Record<string, string> = {
   darwin: 'macOS keeps it for this app alone.',

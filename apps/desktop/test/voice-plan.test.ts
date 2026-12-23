@@ -1,3 +1,4 @@
+import type { VoiceAction } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
   KEY_PAGE,
@@ -7,7 +8,18 @@ import {
   TALK_WAITS,
   todayLabel,
 } from '../src/renderer/settings/voice.ts'
-import { clockOf, heightOf, problemOf, spaced, type Trouble } from '../src/renderer/voice/plan.ts'
+import {
+  aboutOf,
+  clockOf,
+  heightOf,
+  pressOf,
+  problemOf,
+  resultOf,
+  secondsLeft,
+  spaced,
+  type Trouble,
+  talkProblemOf,
+} from '../src/renderer/voice/plan.ts'
 
 // What the voice says and shows, without a window.
 
@@ -34,11 +46,12 @@ test('the time and the bars of the microphone', () => {
   expect(loud).toBeGreaterThan(voice)
 })
 
+const troubles: Trouble[] = [
+  ...(['no key', 'stranger', 'microphone', 'missing', 'stuck', 'nothing', 'busy', 'engine'] as const),
+  ...(['quiet', 'long', 'spent', 'key', 'quota', 'region', 'network', 'other'] as const),
+]
+
 test('every trouble has words, and one that kept what was said tells where that is', () => {
-  const troubles: Trouble[] = [
-    ...(['no key', 'stranger', 'microphone', 'missing', 'stuck', 'nothing', 'busy', 'engine'] as const),
-    ...(['quiet', 'long', 'spent', 'key', 'quota', 'region', 'network', 'other'] as const),
-  ]
   for (const trouble of troubles) expect(problemOf(trouble, false).text).toMatch(/\.$/)
   for (const trouble of ['long', 'spent', 'key', 'quota', 'network', 'engine', 'other'] as const) {
     expect(problemOf(trouble, true).text).toMatch(/ What you said is in the box\.$/)
@@ -49,6 +62,60 @@ test('every trouble has words, and one that kept what was said tells where that 
   })
   // With the words in the box there is nothing to say again.
   expect(problemOf('quiet', true).help).toBeNull()
+})
+
+test('Talk says why it ended, and never that something is in the box', () => {
+  for (const trouble of troubles) {
+    for (const ran of [false, true]) {
+      const { text } = talkProblemOf(trouble, ran)
+      expect(text).toMatch(/\.$/)
+      expect(text).not.toContain('in the box')
+    }
+  }
+  // Nobody had more to say: that is no problem, and goes away by itself.
+  const passing = troubles.filter((trouble) => talkProblemOf(trouble, true).passes)
+  expect(passing).toEqual(['quiet'])
+  expect(talkProblemOf('network', false).text).toBe('Google cannot be reached.')
+  expect(talkProblemOf('network', true).text).toBe('The connection to Google was lost.')
+})
+
+const action = (more: Partial<VoiceAction> = {}): VoiceAction => ({
+  ...{ id: 'a', what: 'message', task: 'Login page', workspaceId: 'w', project: 'shop', question: null },
+  ...{ words: 'Also on a phone', state: 'asks', wait: null, why: null },
+  ...more,
+})
+
+test('what Talk wants to do is named with its task and its project', () => {
+  expect(aboutOf(action())).toBe('Message to “Login page” · shop')
+  expect(aboutOf(action({ what: 'answer' }))).toBe('Answer to “Login page” · shop')
+  expect(aboutOf(action({ what: 'new' }))).toBe('New task “Login page” · shop')
+  expect(aboutOf(action({ what: 'stop', project: null }))).toBe('Stop “Login page”')
+  // "now" only where it is done without a click too.
+  expect(pressOf(action())).toBe('Send now')
+  expect(pressOf(action({ what: 'new' }))).toBe('Start now')
+  expect(pressOf(action({ what: 'answer', why: 'What an agent asks you, only you answer.' }))).toBe('Answer')
+})
+
+test('what came of it, also of what waited behind it', () => {
+  expect(resultOf(action({ state: 'doing' }), 0)).toBe('Sending…')
+  expect(resultOf(action({ state: 'done' }), 0)).toBe('Sent to “Login page”')
+  expect(resultOf(action({ state: 'done', what: 'new' }), 0)).toBe('Started “Login page”')
+  expect(resultOf(action({ state: 'cancelled', what: 'stop' }), 0)).toBe('Not stopped')
+  expect(resultOf(action({ state: 'cancelled' }), 1)).toBe('Not sent. 1 more was not done.')
+  expect(resultOf(action({ state: 'failed', why: 'The login "Work" is paused.' }), 0)).toBe(
+    'Not sent: The login "Work" is paused.',
+  )
+  expect(resultOf(action({ state: 'failed', why: 'The login "Work" is paused.' }), 2)).toBe(
+    'Not sent: The login "Work" is paused. 2 more were not done.',
+  )
+})
+
+test('the seconds go down to nothing, and never beyond what was asked for', () => {
+  expect([0, 1, 999, 1_000, 4_999, 5_000, 9_000].map((ms) => secondsLeft(5, 1_000, 1_000 + ms))).toEqual([
+    ...[5, 5, 5, 4, 1, 0, 0],
+  ])
+  // A clock that was set back.
+  expect(secondsLeft(5, 1_000, 0)).toBe(5)
 })
 
 test('the line of the key says where it is kept, and why one does not work', () => {

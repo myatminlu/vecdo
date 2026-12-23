@@ -65,7 +65,7 @@ export function VoicePage({ state, voice }: { state: EngineState; voice: VoiceSe
           <KeyRow />
           <SettingsRow
             name="A free or a paid key"
-            detail="With a free key, Google may use what you say to improve its products, and people may read it. Not with a key that has billing."
+            detail="With a free key, Google may use what it gets to improve its products, and people may read it: what you say, and in Talk also what it reads of your tasks. Not with a key that has billing."
             wrap
             control={
               <Button look="secondary" onClick={() => void bridge?.open(KEY_TERMS)}>
@@ -99,7 +99,7 @@ export function VoicePage({ state, voice }: { state: EngineState; voice: VoiceSe
         <SettingsList>
           <SettingsRow
             name="Talk about my tasks"
-            detail="Ask how they go, start a new one, tell one more, or stop it. Permissions, deleting, money and passwords are never answered by voice."
+            detail="Ask how they go, start a new one, tell one more, or stop it. What it reads of them to answer you goes to Google too. Permissions, deleting, money and passwords are never answered by voice."
             wrap
             control={<Toggle on={voice.talk} label="Talk about my tasks" onChange={(talk) => change({ talk })} />}
           />
