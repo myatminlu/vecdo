@@ -130,8 +130,11 @@ test.skipIf(process.platform === 'win32')(
     clock.mockRestore()
 
     await stopEngine()
-    const started = performance.now()
-    await expect(openEngine({ node: nodeAfter('exit 3') })).rejects.toThrow('The engine did not start. See ')
-    expect(performance.now() - started).toBeLessThan(30_000)
+    // Also one that a signal ends, like when it crashes or the memory is full, which leaves no exit code.
+    for (const end of ['exit 3', 'kill -9 $$']) {
+      const started = performance.now()
+      await expect(openEngine({ node: nodeAfter(end) }), end).rejects.toThrow('The engine did not start. See ')
+      expect(performance.now() - started, end).toBeLessThan(30_000)
+    }
   },
 )

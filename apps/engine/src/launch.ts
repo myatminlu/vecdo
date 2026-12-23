@@ -113,8 +113,10 @@ export async function openEngine({
   engine.on('error', (error) => {
     failed = new Error(`The engine could not be started with ${node}: ${error.message}`)
   })
+  // One that a signal ended, like after a crash or without memory, has no exit code.
+  const lives = () => engine.exitCode === null && engine.signalCode === null
   const end = Date.now() + START_TIMEOUT_MS
-  for (; Date.now() < end && engine.exitCode === null && !failed; ) {
+  for (; Date.now() < end && lives() && !failed; ) {
     await sleep(100)
     const client = readInfo()?.pid === engine.pid ? await connect(device) : null
     if (client) return client
