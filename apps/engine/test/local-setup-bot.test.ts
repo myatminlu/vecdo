@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { LocalThing, Workspace } from '@vecdo/protocol'
+import type { Change, LocalThing, Workspace } from '@vecdo/protocol'
 import { beforeEach, expect, vi } from 'vitest'
 import { notOnWindowsYet, temporaryRepository } from './helpers.ts'
 import { everyPortIsPostgres, Pretend } from './pretend-databases.ts'
@@ -84,6 +84,25 @@ notOnWindowsYet('what a finished task made and nobody used for 7 days goes, kept
 notOnWindowsYet('it stays when one thing is not so, whatever else is', async () => {
   const world = await withOld()
   const { server, clock, goes, client, project, plan, runs, report, task, has, turnOn, eventsOf } = world
+  const changes: Change[] = []
+  await client().watchEngine((change) => changes.push(change))
+  /**
+   * The engine makes and proves a copy, and then takes it away again, because the database stays after all. Waits for
+   * that end itself: how long it takes depends on the computer, and until then the copy is in the list.
+   */
+  const keepsAfterAll = async () => {
+    const [dumps, from] = [server.dumps, changes.length]
+    expect(await goes()).toBe(false)
+    const since = () => changes.slice(from)
+    await vi.waitFor(() => {
+      const kept = since().flatMap((one) => (one.kind === 'backup' ? [one.backup.id] : []))
+      expect(kept).toHaveLength(1)
+      expect(since()).toContainEqual({ kind: 'removed', what: 'backup', id: kept[0] })
+    }, PATIENTLY)
+    expect(server.dumps).toBe(dumps + 1)
+    expect(server.databases.has('shop_test')).toBe(true)
+    expect(await client().request('backup.list', {})).toEqual([])
+  }
   clock.ahead += 8 * DAY
   // Vecdo Bot is off: then only the user removes it.
   const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }
@@ -140,7 +159,7 @@ notOnWindowsYet('it stays when one thing is not so, whatever else is', async () 
     server.meanwhile = () => {}
     await stop()
   }
-  expect(await goes()).toBe(false)
+  await keepsAfterAll()
   await resume()
   clock.ahead += 1.1 * DAY
   // The user paused all.
@@ -165,13 +184,8 @@ notOnWindowsYet('it stays when one thing is not so, whatever else is', async () 
     await settled()
   }
   clock.ahead += 1.1 * DAY
-  const before = server.dumps
-  await goes()
-  await vi.waitFor(() => expect(server.dumps).toBe(before + 1), PATIENTLY)
+  await keepsAfterAll()
   await has('Reader', 'finished')
-  await settled()
-  expect(server.databases.has('shop_test')).toBe(true)
-  expect(await client().request('backup.list', {})).toEqual([])
   clock.ahead += 6 * DAY
   expect(await goes()).toBe(false)
   // A command that reaches it was let run while the copy is made, and has not ended when the database is about to go.
@@ -193,11 +207,7 @@ notOnWindowsYet('it stays when one thing is not so, whatever else is', async () 
       expect((await eventsOf(id)).some(({ event }) => event.type === 'text.delta')).toBe(true)
     }, PATIENTLY)
   }
-  const tried = server.dumps
-  await goes()
-  await vi.waitFor(() => expect(server.dumps).toBe(tried + 1), PATIENTLY)
-  await settled()
-  expect(server.databases.has('shop_test')).toBe(true)
+  await keepsAfterAll()
   gate.resolve()
   await has('Holder', 'finished')
   await settled()
