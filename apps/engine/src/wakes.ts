@@ -175,7 +175,8 @@ export class Wakes {
   /**
    * Who manages the tasks of a main chat has changed (managing.ts), or Vecdo Bot does not lead it any more: what still
    * waits for the one before is told to the one who does now. `since`: Vecdo Bot managed them until now, from then on, so
-   * the main chat is told how each stands that ended meanwhile, of which it has heard nothing.
+   * the main chat is told how each stands that ended meanwhile, and what each asks that still waits, of which it has heard
+   * nothing. What it was told already has the same id, and is not told twice.
    */
   passOn(tasks: readonly string[], since: number | null): void {
     const own = new Set(tasks)
@@ -189,6 +190,9 @@ export class Wakes {
       this.#put(chatId, turnId, { kind: wake.kind, id, inMs, again: true, ...(decisionId ? { decisionId } : {}) })
     }
     if (since === null) return
+    for (const { id: decisionId, chatId, turnId } of this.#store.listDecisions({ status: 'waiting' })) {
+      if (own.has(chatId)) this.#put(chatId, turnId, this.#asks(decisionId))
+    }
     for (const chatId of own) {
       const last = this.#store.findChat(chatId)?.lastTurn
       if (!last?.endedAt || last.endedAt < since) continue
@@ -226,6 +230,11 @@ export class Wakes {
     return this.#store.getAccount(accountId).kind === 'key' ? WAKE_TELLS.key : WAKE_TELLS.here
   }
 
+  /** A task asks something. */
+  #asks(decisionId: string): Happened {
+    return { kind: 'task.asks', id: `asks:${decisionId}`, inMs: this.#delays.soonMs, decisionId, again: true }
+  }
+
   /** What an event means for the lead of its chat, when it means something. */
   #happened(turnId: string, event: ChatEvent['event']): Happened | null {
     const { soonMs, finishedMs } = this.#delays
@@ -238,10 +247,7 @@ export class Wakes {
     }
     // Asked again when its task goes on after a pause, with the same id: one that was told is not told twice, and one
     // that was dropped while it was kept, because nobody could answer it then, is told now.
-    if (event.type === 'decision.asked') {
-      const { decisionId } = event
-      return { kind: 'task.asks', id: `asks:${decisionId}`, inMs: soonMs, decisionId, again: true }
-    }
+    if (event.type === 'decision.asked') return this.#asks(event.decisionId)
     // Vecdo said that a task waits for the user, after it could not go on with it by itself: at a limit or after a
     // shutdown, also long after the turn has ended.
     if (event.type === 'notice' && event.needsYou) {

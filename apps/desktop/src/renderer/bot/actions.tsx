@@ -5,7 +5,7 @@ import iconBot from '../assets/icon-bot.svg'
 import { Confirm } from '../parts/Confirm.tsx'
 import type { MenuRow } from '../parts/Menu.tsx'
 import type { Task } from '../shell/plan.ts'
-import { MANAGERS } from './plan.ts'
+import { familyOf, MANAGERS } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -120,7 +120,7 @@ export function useBotActions({
     // A task that one of its tasks split off belongs to that one, and comes back with it.
     if (led.has(workspace.id)) {
       if (workspace.leadChatId !== bot.chatId && !workspace.handedAt) return []
-      const family = bot.board.families?.find(({ main }) => main.workspaceId === workspace.id)
+      const family = familyOf(bot, workspace.id)
       const other = family && MANAGERS.find(({ who }) => who !== family.manages)
       return [
         {

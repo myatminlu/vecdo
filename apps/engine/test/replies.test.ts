@@ -174,13 +174,24 @@ test('a password in the message is not said again', async () => {
 })
 
 test('between a main chat and its tasks, and what one of them read outside comes along', async () => {
-  const { id, events, reply, task, eventsOf, store } = await answered('Split.')
+  const { client, id, idOf, events, reply, task, eventsOf, store } = await answered('Split.')
   const below = await task('Below', 'Look at it', { leadChatId: id })
   const own = await eventsOf(below.id)
   await ended(own)
   store.markOutside(below.id, 'the web')
   expect(store.outsideOf(id)).toBeNull()
-  await reply('Do it like task 1 says', { seq: own.find(isEnd)?.seq ?? 0, chatId: below.id })
+  // A message that is refused brings nothing along, whatever it is refused for.
+  const seq = own.find(isEnd)?.seq ?? 0
+  const refused = (more: Partial<Params<'turn.start'>>) =>
+    client().request('turn.start', {
+      ...{ id: randomUUID(), chatId: id, accountId: idOf('Saya'), model: 'sonnet', text: 'Do it like task 1 says' },
+      ...{ replyTo: { seq, chatId: below.id }, ...more },
+    })
+  await expect(refused({ folders: ['/no/such/folder'] })).rejects.toThrow()
+  await expect(refused({ accountId: randomUUID() })).rejects.toThrow()
+  expect(store.outsideOf(id)).toBeNull()
+  expect(events.filter(({ event }) => event.type === 'turn.started')).toHaveLength(1)
+  await reply('Do it like task 1 says', { seq, chatId: below.id })
   await ended(events, 2)
   expect(quotes(events)[0]).toMatchObject({ chatId: below.id, who: 'agent', task: 'Below' })
   expect(store.outsideOf(id)?.what).toMatch(/^through the task /)

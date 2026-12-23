@@ -578,6 +578,32 @@ test('a main chat says who manages the tasks that it split off, and whose words 
   expect(ofBot.textContent).toContain('Split into a task, managed by Vecdo Bot')
 })
 
+test('who manages the tasks of a main chat is what the engine says on the board, else what was chosen', async () => {
+  const { managesTasksOf } = await import('../src/renderer/bot/plan.ts')
+  const { bot, started } = world()
+  const on = (manages: BotFamily['manages']) => ({
+    board: {
+      ...BOARD,
+      families: [{ main: botTask(started, true), tasks: [], of: 1, done: 0, manages, chosen: false }],
+    },
+  })
+  const chosen = (who: BotFamily['manages'] | null) => ({
+    id: started.workspace.id,
+    manager: who && { who, by: 'user' as const, at: AT },
+  })
+  // Vecdo cannot wake the main chat, so the bot does, although nobody chose it, or the main chat was chosen before.
+  expect(managesTasksOf(on('bot'), chosen(null))).toBe(true)
+  expect(managesTasksOf(on('bot'), chosen('main'))).toBe(true)
+  expect(managesTasksOf(on('main'), chosen(null))).toBe(false)
+  // One that is quiet for long is not on the board.
+  const quiet = { board: { ...BOARD, families: [] } }
+  expect(managesTasksOf(quiet, chosen('bot'))).toBe(true)
+  expect(managesTasksOf(quiet, chosen('main'))).toBe(false)
+  expect(managesTasksOf(quiet, chosen(null))).toBe(false)
+  expect(managesTasksOf({ ...bot, ...on('main') }, { ...chosen('bot'), id: 'other' })).toBe(true)
+  expect(managesTasksOf(null, chosen(null))).toBe(false)
+})
+
 type Actions = ReturnType<typeof app.useBotActions>
 /** The actions of the bot, as the window has them, with what they ask first. */
 function ActionsWindow({ of, hand }: { of: Parameters<typeof app.useBotActions>[0]; hand: (now: Actions) => void }) {

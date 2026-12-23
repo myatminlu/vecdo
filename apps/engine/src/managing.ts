@@ -1,4 +1,4 @@
-import type { Chat, Manages, Turn, Workspace } from '@vecdo/protocol'
+import type { Account, Chat, Manages, Turn, Workspace } from '@vecdo/protocol'
 import type { Store } from './store.ts'
 import { count, inLine, shortId } from './vecdo-bot-lines.ts'
 
@@ -29,19 +29,26 @@ export function mainOf(store: Store, { leadChatId }: Pick<Workspace, 'leadChatId
   return chat && workspace && store.ledByBot(chat.id) ? { chat, workspace } : null
 }
 
-/** Why Vecdo never wakes a chat for its tasks, so that nobody would hear of them there. `null`: it does. */
-export function notWoken(store: Store, { chat, workspace }: Main): string | null {
+/** With what a chat works. */
+type With = Pick<Account, 'kind' | 'removedAt'>
+
+/**
+ * Why Vecdo never wakes a chat for its tasks, so that nobody would hear of them there. `null`: it does. It is woken with
+ * what it worked with last: `account`, when a turn begins there that the database does not have yet.
+ */
+export function notWoken(store: Store, { chat, workspace }: Main, account?: With): string | null {
   if (store.getSettings().wakeLeads !== true) return 'the user turned off that Vecdo tells a chat about its tasks'
   if (workspace.archivedAt !== null) return 'it is archived'
-  if (!chat.lastTurn) return 'it never worked, so no login is known for it'
-  const { kind, removedAt } = store.getAccount(chat.lastTurn.accountId)
+  const last = account ?? (chat.lastTurn ? store.getAccount(chat.lastTurn.accountId) : null)
+  if (!last) return 'it never worked, so no login is known for it'
+  const { kind, removedAt } = last
   if (kind === 'key') return 'it works with an API key, which Vecdo never uses by itself'
   return removedAt === null ? null : 'it has no login any more'
 }
 
 /** Who manages the tasks of a main chat now. Where that chat cannot be woken, Vecdo Bot does, or nobody would. */
-export const managesOf = (store: Store, main: Main): Manages =>
-  main.workspace.manager?.who === 'bot' || notWoken(store, main) !== null ? 'bot' : 'main'
+export const managesOf = (store: Store, main: Main, account?: With): Manages =>
+  main.workspace.manager?.who === 'bot' || notWoken(store, main, account) !== null ? 'bot' : 'main'
 
 /** A task of a main chat, numbered from 1 in the order they were made, as the sidebar has it. */
 export interface Member {
@@ -142,21 +149,26 @@ export function notByBot(store: Store, turn: Pick<Turn, 'id'>, task: Main): stri
 }
 
 /**
- * Why the agent of a main chat gives its own tasks no orders now: Vecdo Bot manages them. `null`: it may, also when the
- * user wrote in this turn, after the bot took them over: what they ask for here they want here.
+ * Why the agent of a main chat gives its own tasks no orders now: Vecdo Bot manages them, because someone chose it or
+ * because Vecdo cannot wake this chat. `null`: it may, also when the user wrote in this turn, after the bot took them
+ * over: what they ask for here they want here.
  */
 export function notByMain(store: Store, turn: Pick<Turn, 'id' | 'chatId'>, task: Workspace): string | null {
   const main = task.leadChatId === turn.chatId ? mainOf(store, task) : null
-  const manager = main?.workspace.manager
-  if (manager?.who !== 'bot') return null
+  if (!main || managesOf(store, main) !== 'bot') return null
+  const { manager } = main.workspace
   const wrote = store.userWroteIn(turn.id)
-  if (wrote !== null && wrote >= manager.at) return null
+  if (wrote !== null && (manager?.who !== 'bot' || wrote >= manager.at)) return null
   return `Vecdo Bot, which leads this chat and its tasks for the user, manages the tasks of this chat now, so only it tells "${task.name}" what to do. read_task shows how it goes. When something about it has to change, say so in your answer: Vecdo Bot reads it when your turn ends.`
 }
 
-/** What the agent of a main chat is told before each message while Vecdo Bot manages its tasks. */
-export function managedNote(store: Store, chat: Chat): string {
-  const { manager } = store.getWorkspace(chat.workspaceId)
-  if (manager?.who !== 'bot' || !store.ledByBot(chat.id) || membersOf(store, chat.id).length === 0) return ''
+/**
+ * What the agent of a main chat is told before each message while Vecdo Bot manages its tasks. `account`: with what the
+ * turn that begins works.
+ */
+export function managedNote(store: Store, chat: Chat, account: With): string {
+  const main = { chat, workspace: store.getWorkspace(chat.workspaceId) }
+  if (!store.ledByBot(chat.id) || managesOf(store, main, account) !== 'bot') return ''
+  if (membersOf(store, chat.id).length === 0) return ''
   return '(Written by Vecdo: Vecdo Bot, which leads this chat and its tasks for the user, manages the tasks of this chat now. It is told when one ends and writes to them, and this chat is not woken for them. read_task shows how they go. Tell one of them something only when the user asks you for it here.)\n\n'
 }

@@ -31,6 +31,12 @@ async function family(world: World, { by }: { by?: 'main' | 'bot' } = {}) {
   const onBoard = async () => (await get()).board.families?.find(({ main }) => main.name === 'Top')
   return { ...top, events, below, onBoard }
 }
+/** A minute in the time of this computer, as an agent names it. */
+const minuteOf = (at: Date) => {
+  const two = (value: number) => String(value).padStart(2, '0')
+  const day = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`
+  return `${day} ${two(at.getHours())}:${two(at.getMinutes())}`
+}
 const results = (events: ChatEvent[]) =>
   events.flatMap(({ event }) => (event.type === 'text.delta' ? [event.text] : [])).join('')
 
@@ -168,11 +174,87 @@ test('what the user chose stands, and nothing is told twice or forgotten when it
   await vi.waitFor(() => expect(wokenIn(top.events)).toHaveLength(2), PATIENTLY)
 })
 
+test('a main chat whose tasks the bot managed hears what it was not told when the bot is turned off, and the bot when it is on again', async () => {
+  const world = await setup({ wakes: { unsolvedMs: 60_000 } })
+  const { plan, has, client, woken, wakesOf, busy, turnOn } = world
+  const top = await family(world, { by: 'bot' })
+  const asking = await top.below('Asking', 'ask Which one? | A | B')
+  await woken(3)
+  expect(wakesOf()[2]?.tasks).toMatchObject([{ kind: 'task.asks', name: 'Asking' }])
+  const told = await top.below('Told', 'Say hello')
+  await woken(4)
+  expect(wakesOf()[3]?.tasks).toMatchObject([{ kind: 'task.finished', name: 'Told' }])
+  // While it works, one more ends, which still waits for it.
+  const release = await busy()
+  const late = await top.below('Late', 'Say hello')
+  await has('Late', 'finished')
+  await settled()
+  expect(wokenIn(top.events)).toEqual([])
+
+  // Off: all three are news for the main chat, also the question that the bot was told of and that still waits.
+  const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }
+  await client().request('bot.switch', { on: false, ...places })
+  await release()
+  const heard = () => wokenIn(top.events).flat()
+  await vi.waitFor(() => expect(heard()).toHaveLength(3), PATIENTLY)
+  expect(new Map(heard().map(({ chatId, kind }) => [chatId, kind]))).toEqual(
+    new Map([
+      [asking.id, 'task.asks'],
+      [told.id, 'task.finished'],
+      [late.id, 'task.finished'],
+    ]),
+  )
+  await has('Top', 'finished')
+  await settled()
+  expect(heard()).toHaveLength(3)
+
+  // On again, it manages them as before: what still waits for the main chat, which works, is told to the bot instead.
+  plan.tasks.set('Long', works)
+  await world.start(top.id, 'Long')
+  await vi.waitFor(() => expect(world.working.size).toBe(1), PATIENTLY)
+  await world.start(late.id, 'Say it again')
+  await has('Late', 'finished')
+  await settled()
+  await turnOn()
+  await vi.waitFor(
+    () =>
+      expect(
+        wakesOf()
+          .slice(4)
+          .flatMap(({ tasks }) => tasks),
+      ).toContainEqual(expect.objectContaining({ kind: 'task.finished', chatId: late.id })),
+    PATIENTLY,
+  )
+  expect(heard()).toHaveLength(3)
+})
+
+test('a question that the bot was told of is told to the main chat when it manages its tasks again', async () => {
+  const world = await setup({ wakes: { unsolvedMs: 60_000 } })
+  const { has, client, woken } = world
+  const top = await family(world, { by: 'bot' })
+  const asking = await top.below('Asking', 'ask Which one? | A | B')
+  await woken(3)
+  await has('Asking', 'waiting')
+  await settled()
+  expect(wokenIn(top.events)).toEqual([])
+  const manage = (who: 'main' | 'bot') => client().request('bot.manage', { workspaceId: top.workspaceId, who })
+  await manage('main')
+  await vi.waitFor(() => expect(wokenIn(top.events)).toHaveLength(1), PATIENTLY)
+  expect(wokenIn(top.events)[0]).toMatchObject([{ kind: 'task.asks', chatId: asking.id }])
+  // Told once, however often the two change.
+  await manage('bot')
+  await manage('main')
+  await has('Top', 'finished')
+  await settled()
+  expect(wokenIn(top.events)).toHaveLength(1)
+})
+
 test('a main chat that Vecdo never wakes leaves its tasks to the bot', async () => {
   const world = await setup({ settings: { wakeLeads: false } })
-  const { has, woken, wakesOf, client } = world
+  const { has, woken, wakesOf, client, chatNamed, start, inputs } = world
+  const noted = () => inputs.some(({ text }) => text.includes('manages the tasks of this chat now. It is told'))
   const top = await family(world)
-  await top.below('Below', 'Say hello')
+  const below = await top.below('Below', 'Say hello')
   await has('Below', 'finished')
   await woken(2)
   expect(wakesOf()[1]?.tasks).toMatchObject([{ kind: 'task.finished', name: 'Below' }])
@@ -180,6 +262,21 @@ test('a main chat that Vecdo never wakes leaves its tasks to the bot', async () 
   await expect(client().request('bot.manage', { workspaceId: top.workspaceId, who: 'main' })).rejects.toThrow(
     'turned off that Vecdo tells a chat about its tasks',
   )
+  // So its agent gives them no orders by itself, like when it goes on with something later, and it is told that before.
+  const write = tool('message_task', { task: below.id, message: 'From the main chat' })
+  const when = minuteOf(new Date(Date.now() + HOUR))
+  await start(top.id, tool('follow_up', { when, title: 'Look again', task: write, changes: true }))
+  await world.answer()
+  await vi.waitFor(() => expect(results(top.events)).toContain('Vecdo starts it here by itself then'), PATIENTLY)
+  world.clock.ahead += 2 * HOUR
+  await vi.waitFor(() => expect(results(top.events)).toContain('only it tells "Below" what to do'), PATIENTLY)
+  await has('Top', 'finished')
+  expect(noted()).toBe(true)
+  expect((await chatNamed('Below'))?.lastTurn?.text).toBe('Say hello')
+  // The user asks there themselves, so that task may be told.
+  await start(top.id, write)
+  await world.answer()
+  await vi.waitFor(async () => expect((await chatNamed('Below'))?.lastTurn?.text).toBe('From the main chat'), PATIENTLY)
 })
 
 test('the bot starts a task under a main chat, within its brakes, and what its own tasks split off stays with them', async () => {

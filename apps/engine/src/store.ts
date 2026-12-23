@@ -509,8 +509,13 @@ export class Store {
    * they are the user's, as every other task.
    */
   ledChats(): Set<string> {
+    return this.botIsOn() ? this.chatsUnderBot() : new Set()
+  }
+
+  /** The same, also while the bot is off: what it no longer leads once it is turned off. */
+  chatsUnderBot(): Set<string> {
     const { chatId: botId } = this.getBot()
-    if (!botId || !this.botIsOn()) return new Set()
+    if (!botId) return new Set()
     const rows = this.#db
       .select({ id: chats.id, lead: workspaces.leadChatId, workspaceId: workspaces.id, handedAt: workspaces.handedAt })
       .from(chats)

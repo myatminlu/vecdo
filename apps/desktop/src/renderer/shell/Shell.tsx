@@ -23,7 +23,16 @@ import { BotPage } from '../bot/BotPage.tsx'
 import { HandOvers } from '../bot/hand-overs.ts'
 import { LearnedRules } from '../bot/learned.ts'
 import { Lending } from '../bot/lending.ts'
-import { BOT_NAME, botRoute, headWords, ledByBot, sideOf, whileBotLooks, withoutBot } from '../bot/plan.ts'
+import {
+  BOT_NAME,
+  botRoute,
+  headWords,
+  ledByBot,
+  managesTasksOf,
+  sideOf,
+  whileBotLooks,
+  withoutBot,
+} from '../bot/plan.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { withoutSigns } from '../composer/chips.ts'
 import { pickedOf } from '../composer/choice.ts'
@@ -1392,6 +1401,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
                     onResume={pausing.resumeTask}
                     onOpenBot={led.has(task.workspace.id) ? () => go({ kind: 'bot' }) : undefined}
+                    tasksOfBot={led.has(task.workspace.id) && managesTasksOf(bot, task.workspace)}
                     handOver={(one) => bots.taskRows(one)[0]}
                   />
                 )}

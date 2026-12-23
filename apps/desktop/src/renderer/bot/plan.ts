@@ -366,6 +366,19 @@ export const numbersOf = ({
     ),
   )
 
+/** A main chat with all of its tasks, as the board of the bot has it. One that is quiet for long is not on it. */
+export const familyOf = (bot: Pick<VecdoBot, 'board'> | null, workspaceId: string): BotFamily | undefined =>
+  bot?.board.families?.find(({ main }) => main.workspaceId === workspaceId)
+
+/**
+ * Whether Vecdo Bot manages the tasks of a main chat that it leads: as the engine says it on the board, because it also
+ * does where Vecdo cannot wake that chat, else as someone chose.
+ */
+export const managesTasksOf = (
+  bot: Pick<VecdoBot, 'board'> | null,
+  { id, manager }: Pick<Workspace, 'id' | 'manager'>,
+): boolean => (familyOf(bot, id)?.manages ?? manager?.who) === 'bot'
+
 /** The two who can manage the tasks of a main chat, and what each means (managing.ts of the engine). */
 export const MANAGERS: { who: Manages; name: string; title: string }[] = [
   {

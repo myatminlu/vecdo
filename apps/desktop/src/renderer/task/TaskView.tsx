@@ -141,6 +141,7 @@ export function TaskView({
   onOpenSkill,
   onResume,
   onOpenBot,
+  tasksOfBot = false,
   handOver,
 }: {
   state: EngineState
@@ -171,6 +172,8 @@ export function TaskView({
   onResume?: (chatId: string) => void
   /** Vecdo Bot leads this task: opens its chat. */
   onOpenBot?: (() => void) | undefined
+  /** It manages the tasks of this main chat too, not the chat. */
+  tasksOfBot?: boolean
   /** "Hand to Vecdo Bot" of a task, or "Take back from Vecdo Bot": none while the bot is off. */
   handOver?: ((task: Task) => MenuRow | undefined) | undefined
 }) {
@@ -847,7 +850,7 @@ export function TaskView({
                   onArtifact={openBeside}
                   beside={panelOpen ? (pageBeside?.name ?? null) : null}
                   onOpenTask={onOpenTask}
-                  tasksOfBot={onOpenBot !== undefined && task.workspace.manager?.who === 'bot'}
+                  tasksOfBot={tasksOfBot}
                   onQuestion={(order) => {
                     // The user goes to answer it: a folded card opens.
                     setShown(order)

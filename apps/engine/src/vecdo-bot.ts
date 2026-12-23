@@ -302,6 +302,8 @@ export class VecdoBot implements BotWakes {
       this.#store.switchBot(true, answers)
       this.#log('on', 'You turned it on.')
       if (answers !== undefined) this.answersSwitched(answers)
+      // What still waits for a main chat whose tasks it manages again goes to it.
+      for (const main of this.#managed()) this.#handsOver(main, null)
       // The questions of its tasks that wait now, which it was not told: what waited in its queue was dropped when it was
       // turned off, and while it was off nobody was told of them. One that it was told of is not told twice.
       const led = new Set(this.#led())
@@ -324,7 +326,6 @@ export class VecdoBot implements BotWakes {
     // By its row: the word of the device that turns it off counts before this runs (`devices.ts`), so it no longer
     // counts as on here, and a row that says on without such a word is put right too.
     if (!this.#store.botRowIsOn()) return this.get()
-    const managed = this.#managed()
     this.#store.switchBot(false)
     // What the user lent it is theirs again, also when they turn it on later.
     for (const id of this.#store.lentLogins().keys()) this.#store.setLent(id, null)
@@ -332,14 +333,15 @@ export class VecdoBot implements BotWakes {
     this.#gate?.release()
     const { chatId } = this.#store.getBot()
     if (chatId) {
+      // The main chats hear again of their tasks: of what still waits for the bot, before that is dropped, and of what
+      // only the bot was told of.
+      for (const main of this.#managed()) this.#handsOver(main)
       const waiting = this.#store.listWakes({ chatId, status: ['waiting'] })
       const dropped = { status: 'dropped' as const, reason: 'Vecdo Bot was turned off.', endedAt: this.#now() }
       this.#store.changeWakes(
         waiting.map(({ id }) => id),
         dropped,
       )
-      // The main chats hear again of their tasks, and of what they were not told.
-      for (const main of managed) this.#handsOver(main)
       const last = this.#store.findChat(chatId)?.lastTurn
       if (last?.status === 'running') await this.#runner.stop(last.id, 'user')
     }
@@ -539,12 +541,16 @@ export class VecdoBot implements BotWakes {
     this.#wakes?.passOn(tasks, since)
   }
 
-  /** The main chats whose tasks it manages itself, because someone chose it. */
+  /**
+   * The main chats whose tasks it manages itself, because someone chose it. Also while it is off, when it leads nothing:
+   * the word of the user that turns it off counts before anything is passed on.
+   */
   #managed(): Main[] {
+    const under = this.#store.chatsUnderBot()
     return this.#store.listWorkspaces().flatMap((workspace) => {
       if (workspace.manager?.who !== 'bot') return []
       const chat = this.#store.listChats(workspace.id).at(-1)
-      return chat && this.leads(chat.id) ? [{ chat, workspace }] : []
+      return chat && under.has(chat.id) ? [{ chat, workspace }] : []
     })
   }
 

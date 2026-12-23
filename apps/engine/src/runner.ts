@@ -701,10 +701,13 @@ export class Runner {
     // A turn that runs in the store but nowhere in the engine was left behind by an error of Vecdo: it ends, so that the
     // chat goes on with this message instead of refusing it.
     if (lastTurn?.status === 'running' && !working) this.#endLeftBehind(lastTurn)
-    // Which message the user replies to, found before anything is kept. Words of another task that they quote carry what
-    // that one read from outside.
+    // Which message the user replies to, found before anything is kept.
     const quote = by === 'user' && params.replyTo ? quoteFor(this.#store, params.chatId, params.replyTo) : null
-    if (quote && quote.chatId !== params.chatId) this.#authority?.spreads(quote.chatId, params.chatId)
+    // Words of another task that they quote carry what that one read from outside, once the message is taken and before
+    // an agent does anything with it: one that is refused brings nothing here.
+    const carries = () => {
+      if (quote && quote.chatId !== params.chatId) this.#authority?.spreads(quote.chatId, params.chatId)
+    }
     // The folders are looked at and the files kept before the message is stored.
     const shared = (params.folders ?? []).map((path) => this.describeFolder(path))
     const files = this.#attachments.keep(params.attachments ?? [])
@@ -725,7 +728,10 @@ export class Runner {
       bot && by === 'user',
     )
     const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips, by, note, quote) : null
-    if (added) return added
+    if (added) {
+      carries()
+      return added
+    }
     const account = this.#mayWork(params, byHand)
     const { workspaceId } = this.#store.getChat(params.chatId)
     const { path: cwd, branch } = this.#store.getWorkspace(workspaceId)
@@ -780,7 +786,7 @@ export class Runner {
     const words = bot
       ? note + this.#toBot(params, files, shared, by, quote)
       : (by === 'automation' || typeof by === 'object' ? note : '') +
-        managedNote(this.#store, this.#store.getChat(params.chatId)) +
+        managedNote(this.#store, this.#store.getChat(params.chatId), account) +
         (by === 'bot' ? BOT_WRITES : '') +
         (quote ? repliesTo(quote) : '') +
         askedAbout({ text: params.text, about: params.about ?? null }) +
@@ -790,6 +796,7 @@ export class Runner {
     const text = before(session) + words
 
     const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke, quote)
+    carries()
     if (goesOn) this.#store.changeFollowUp(goesOn.id, { turnId: turn.id })
     this.#warnOfSecrets(turn, params.text)
     // The words to go on after a pause are Vecdo's, not an answer of the user to what the Decider said.
