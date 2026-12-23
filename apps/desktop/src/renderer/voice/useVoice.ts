@@ -25,6 +25,11 @@ export function useVoice(
   )
   useEffect(() => control?.use(client), [control, client])
   useEffect(() => bridge?.voice.onAway(() => control?.away()), [control])
+  useEffect(() => {
+    const close = () => control?.close()
+    window.addEventListener('pagehide', close)
+    return () => window.removeEventListener('pagehide', close)
+  }, [control])
   // Before any key or click, so that "this task" is the one that the user sees.
   const { workspaceId, projectId, start } = here
   const [accountId, model, effort] = [start?.accountId, start?.model, start?.effort ?? null]

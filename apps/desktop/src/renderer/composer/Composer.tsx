@@ -31,6 +31,7 @@ import { REVEAL_LABEL } from '../task/places.tsx'
 import { useDictate } from '../voice/Dictate.tsx'
 import { spaced } from '../voice/plan.ts'
 import { showSaid, writesElsewhere } from '../voice/said.ts'
+import { onScreen } from '../voice/seen.ts'
 import { useTalk } from '../voice/Talk.tsx'
 import { draftsOf, folderSummary, sizeOf } from './attachments.ts'
 import chipStyles from './Chip.module.css'
@@ -419,11 +420,13 @@ export function Composer({
 
   /**
    * What the user said, where the cursor is, as one step of Undo. While they write somewhere else, like in the terminal,
-   * it goes to the end, and the keys stay there.
+   * it goes to the end, and the keys stay there. So it does under a panel, where nothing takes a cursor.
    */
   const putSaid = (said: string) => {
     const plain = oneLineBreak(withoutSigns(said))
-    if (writesElsewhere(section.current)) return onText(words.current + spaced(words.current, plain, ''))
+    if (writesElsewhere(section.current) || !onScreen({ element: () => section.current })) {
+      return onText(words.current + spaced(words.current, plain, ''))
+    }
     const now = flatOf(words.current)
     const at = editor.current?.selection() ?? { from: now.length, to: now.length }
     const added = spaced(now.slice(0, at.from), plain, now.slice(at.to))

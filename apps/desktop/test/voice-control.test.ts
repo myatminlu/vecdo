@@ -261,6 +261,71 @@ test('the keys of the app speak into the box with the cursor, else into the newe
   expect(control.state().dictating?.box).toBe(left.box)
 })
 
+test('while the last words still come, the next press begins the next thing', async () => {
+  for (const again of ['toggle', 'toggleHere'] as const) {
+    const { control, engine, one } = await listening()
+    engine.says({ kind: 'hearing', text: 'the first' })
+    control.finish()
+    expect(control.state().dictating?.phase).toBe('finishing')
+    control[again](one.box)
+    await settle()
+    expect(one.words).toEqual(['the first'])
+    expect(control.state().dictating).toMatchObject({ phase: 'listening', heard: '' })
+    expect(engine.of('voice.start')).toHaveLength(2)
+    engine.says({ kind: 'words', text: 'the second' })
+    expect(one.words).toEqual(['the first', 'the second'])
+    control.cancel()
+    document.body.replaceChildren()
+  }
+})
+
+test('nobody speaks to a box that a panel went over: what was said until then goes in', async () => {
+  const { control, engine, mic, one } = await listening()
+  engine.says({ kind: 'hearing', text: 'before the panel' })
+  control.look()
+  expect(control.state().dictating?.phase).toBe('listening')
+  one.element.checkVisibility = () => false
+  control.look()
+  expect(control.state().dictating?.phase).toBe('finishing')
+  await vi.advanceTimersByTimeAsync(300)
+  expect(mic.close).toHaveBeenCalled()
+  engine.says({ kind: 'words', text: 'before the panel' })
+  engine.says({ kind: 'ended', why: 'done' })
+  expect(one.words).toEqual(['before the panel'])
+})
+
+test('what was heard is in the draft when the window ends, and when the engine ends it without the last words', async () => {
+  const quit = await listening()
+  quit.engine.says({ kind: 'hearing', text: 'before I quit' })
+  quit.control.close()
+  expect(quit.one.draft).toEqual(['before I quit'])
+  expect(quit.one.words).toEqual([])
+  expect(quit.mic.close).toHaveBeenCalled()
+
+  // The user turned it off in the settings, or took the key away.
+  const off = await listening()
+  off.engine.says({ kind: 'hearing', text: 'still mine' })
+  off.engine.says({ kind: 'ended', why: 'cancelled' })
+  expect(off.one.words).toEqual(['still mine'])
+  expect(off.control.state()).toEqual({ dictating: null, problem: null })
+})
+
+test('to keep what is written while the user speaks into it only finishes, and only there', async () => {
+  const { control, engine } = await listening()
+  const [part, other] = [document.body, document.body.appendChild(document.createElement('aside'))]
+  expect(control.finishIn(other)).toBe(false)
+  expect(control.finishIn(null)).toBe(false)
+  expect(control.state().dictating?.phase).toBe('listening')
+  expect(control.finishIn(part)).toBe(true)
+  expect(control.state().dictating?.phase).toBe('finishing')
+  // The words are not there yet.
+  expect(control.finishIn(part)).toBe(true)
+  await vi.advanceTimersByTimeAsync(300)
+  engine.says({ kind: 'words', text: 'all of it' })
+  engine.says({ kind: 'ended', why: 'done' })
+  expect(control.finishIn(part)).toBe(false)
+})
+
 test('letting go before the microphone is open says nothing, and closes it as soon as it is', async () => {
   let opened = () => {}
   const mic = microphone(new Promise((resolve) => (opened = resolve)))

@@ -59,7 +59,8 @@ export function Trouble({
     else voice.onSystemSettings()
   }
   return (
-    <div className={styles.problem} role="status">
+    // The cursor stays in the words of the message.
+    <div className={styles.problem} role="status" onMouseDown={(event) => event.preventDefault()}>
       <Icon src={iconMicOff} colour="currentColor" />
       <span className={styles.problemText}>{text}</span>
       {help && (

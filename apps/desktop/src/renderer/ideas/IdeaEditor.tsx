@@ -1,11 +1,12 @@
 import type { Idea } from '@vecdo/protocol'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconIdea from '../assets/icon-idea.svg'
 import { Composer } from '../composer/Composer.tsx'
 import { Menu } from '../parts/Menu.tsx'
 import { Button, Icon, projectIcon } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { VoiceContext } from '../voice/context.ts'
 import styles from './Ideas.module.css'
 import { hasIdea, NEW_IDEA, savedIdea } from './plan.ts'
 
@@ -36,6 +37,7 @@ export function IdeaEditor({
   onCancel?: () => void
 }) {
   const { client } = state
+  const voice = useContext(VoiceContext)
   const box = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const [projectId, setProjectId] = useState(idea ? idea.projectId : first)
@@ -57,6 +59,7 @@ export function IdeaEditor({
   }, [focus])
 
   const keep = async () => {
+    if (voice?.control.finishIn(box.current)) return
     const params = savedIdea(id.current, text, projectId)
     if (!params || busy) return
     setBusy(true)

@@ -135,16 +135,21 @@ export class VoiceControl {
     }
   }
 
+  /** Whether the user speaks into this box now. Not once they finished: the next press begins the next thing. */
+  #speaks(box?: Box): boolean {
+    const { dictating } = this.#state
+    return dictating !== null && dictating.phase !== 'finishing' && (!box || dictating.box === box)
+  }
+
   /** The button of a box: begins to write down what the user says, or finishes. */
   toggle(box: Box): void {
-    if (this.#state.dictating?.box === box) this.finish()
+    if (this.#speaks(box)) this.finish()
     else this.dictate(box)
   }
 
   /** The keys of the app: into the box that has the cursor, else into the one that came to the screen last. */
   toggleHere(): void {
-    const { dictating } = this.#state
-    if (dictating) {
+    if (this.#speaks()) {
       this.finish()
       return
     }
@@ -179,9 +184,35 @@ export class VoiceControl {
     if (this.#dictation) this.#finish(this.#dictation)
   }
 
+  /**
+   * The user wants to keep what is written in this part of the screen while they still speak into it. Then this only
+   * finishes, as Send does: they see the words before they keep them.
+   */
+  finishIn(part: HTMLElement | null): boolean {
+    const element = this.#state.dictating?.box.element()
+    if (!element || !part?.contains(element)) return false
+    this.finish()
+    return true
+  }
+
   /** The user went away from the computer: the microphone closes. What they said until then still counts. */
   away(): void {
     this.finish()
+    this.talk.end()
+  }
+
+  /** Looks again what is on the screen, like after a panel went over the chat: nobody speaks to a box they do not see. */
+  look(): void {
+    this.talk.look()
+    const { dictating } = this.#state
+    if (dictating && !onScreen(dictating.box)) this.finish()
+  }
+
+  /** The window ends now, so that nothing comes any more: what was heard goes in, where the next window finds it. */
+  close(): void {
+    const { dictating } = this.#state
+    if (this.#dictation && dictating?.box.keep) this.#dictation.put = dictating.box.keep
+    this.#leave()
     this.talk.end()
   }
 
@@ -206,6 +237,8 @@ export class VoiceControl {
     } else if (event.kind === 'words') this.#put(dictation, event.text)
     else if (event.kind === 'ended') {
       const { why } = event
+      // Ended without its last words, like when the user turned it off or took the key away: only Cancel throws them away.
+      this.#put(dictation, dictation.heard)
       if (why === 'done') this.#end(dictation, dictation.said ? null : 'nothing')
       else this.#end(dictation, why === 'cancelled' ? null : why)
     }

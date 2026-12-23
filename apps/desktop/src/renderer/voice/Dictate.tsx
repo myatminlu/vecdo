@@ -80,7 +80,10 @@ export function useDictate({
         onClose={() => voice.control.dismiss()}
       />
     ) : null,
-    button: <DictateButton control={voice.control} box={box} live={dictating !== null} />,
+    // Once the user finished, the next press begins the next thing, also while the last words still come.
+    button: (
+      <DictateButton control={voice.control} box={box} live={dictating !== null && dictating.phase !== 'finishing'} />
+    ),
   }
 }
 
