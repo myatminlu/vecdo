@@ -1,11 +1,11 @@
+// @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Chat, Workspace } from '@vecdo/protocol'
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { expect, test } from 'vitest'
 import type { Task } from '../src/renderer/shell/plan.ts'
-import { Sidebar } from '../src/renderer/shell/Sidebar.tsx'
 import { NO_DATA } from '../src/renderer/state/engine-state.ts'
 
 // The Decision Box shows three questions and the half of a fourth, and the rest scrolls inside it, as the owner asked on
@@ -41,7 +41,11 @@ test('the Decision Box is as high as three questions and a half, whatever a ques
   expect(list).toContain('scroll-padding-block: var(--fade-size);')
 })
 
-test('all questions are in the part that scrolls, the newest first, and the heading that counts them stays above it', () => {
+test('all questions are in the part that scrolls, the newest first, and the heading that counts them stays above it', async () => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  window.matchMedia = (query: string) =>
+    ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
+  const { Sidebar } = await import('../src/renderer/shell/Sidebar.tsx')
   const tasks = Array.from({ length: 10 }, (_, at): Task => {
     const workspace: Workspace = {
       ...{ id: `w-${at}`, projectId: 'shop', name: `Task ${at}`, branch: 'b', path: '/t', base: null, copy: false },
@@ -55,17 +59,21 @@ test('all questions are in the part that scrolls, the newest first, and the head
     return { workspace, chat }
   })
   const nothing = () => {}
-  const html = renderToStaticMarkup(
-    createElement(Sidebar, {
-      data: { ...NO_DATA, chats: tasks.map(({ chat }) => chat), bot: null },
-      ...{ tasks, route: { kind: 'new', projectId: null }, macOS: true },
-      ...{ onRoute: nothing, onAddProject: nothing, onSearch: nothing, onKeepIdea: nothing, onHide: nothing },
-      ...{ taskActions: () => [], projectActions: () => [], onShowProject: nothing },
-    }),
+  const holder = document.createElement('div')
+  const root = createRoot(holder)
+  act(() =>
+    root.render(
+      createElement(Sidebar, {
+        data: { ...NO_DATA, chats: tasks.map(({ chat }) => chat), bot: null },
+        ...{ tasks, route: { kind: 'new', projectId: null }, macOS: true },
+        ...{ onRoute: nothing, onAddProject: nothing, onSearch: nothing, onKeepIdea: nothing, onHide: nothing },
+        ...{ taskActions: () => [], projectActions: () => [], onShowProject: nothing },
+      }),
+    ),
   )
-  const box = html.slice(html.indexOf('aria-label="Decision Box"')).split('</section>')[0] ?? ''
-  const [heading = '', list = '', ...more] = box.split(/<div class="[^"]*boxList[^"]*">/)
-  expect(more).toEqual([])
-  expect(heading.replace(/<[^>]*>/g, ' ')).toMatch(/Decision Box\s+10\s+Open/)
-  expect([...list.matchAll(/Task (\d)/g)].map(([, at]) => Number(at))).toEqual([9, 8, 7, 6, 5, 4, 3, 2, 1, 0])
+  const list = holder.querySelector('[aria-label="Decision Box"] > [class*="boxList"]')
+  const titles = [...(list?.children ?? [])].map(({ textContent }) => /Task \d/.exec(textContent ?? '')?.[0])
+  expect(titles).toEqual([9, 8, 7, 6, 5, 4, 3, 2, 1, 0].map((at) => `Task ${at}`))
+  expect(list?.previousElementSibling?.textContent).toBe('Decision Box10Open')
+  act(() => root.unmount())
 })

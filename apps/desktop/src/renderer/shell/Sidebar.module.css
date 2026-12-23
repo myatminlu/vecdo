@@ -149,7 +149,10 @@
   background: var(--bg-raised);
 }
 
-/* In a low window more than three questions give way before the tasks below them do, down to one and a half. */
+/*
+ * In a low window more than three questions give way before the tasks below them do, down to one and a half: 44 is the
+ * heading, the space around it and the gaps.
+ */
 .decisionBox:has(.boxList > :nth-child(4)) {
   flex-shrink: 1000;
   min-height: calc(44px + 1.5 * var(--question));
