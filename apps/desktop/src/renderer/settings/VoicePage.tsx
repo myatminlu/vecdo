@@ -127,7 +127,7 @@ export function VoicePage({ state, voice }: { state: EngineState; voice: VoiceSe
           />
           <SettingsRow
             name="At most in a day"
-            detail={`${today === null ? '' : `${todayLabel(today)}. `}The microphone also closes after ${VOICE_QUIET_SECONDS} quiet seconds.`}
+            detail={`${today === null ? '' : `${todayLabel(today)}. `}The microphone also closes after ${VOICE_QUIET_SECONDS} quiet seconds, and when you lock the computer.`}
             wrap
             control={
               <Choice
