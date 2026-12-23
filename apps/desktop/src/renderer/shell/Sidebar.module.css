@@ -138,6 +138,8 @@
 
 /* Decision Box */
 .decisionBox {
+  /* How high a question is: its two lines, of 20 and 18, and 5 px above and below them. */
+  --question: calc(20px + 18px + 2 * 5px);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -147,15 +149,29 @@
   background: var(--bg-raised);
 }
 
-/* Its questions scroll inside it when there are many, so that the projects keep room below it. */
+/*
+ * In a low window more than three questions give way before the tasks below them do, down to one and a half: 44 is the
+ * heading, the space around it and the gaps.
+ */
+.decisionBox:has(.boxList > :nth-child(4)) {
+  flex-shrink: 1000;
+  min-height: calc(44px + 1.5 * var(--question));
+}
+
+/*
+ * Up to three questions are all there. Of more, three show and the half of a fourth under the fade, so that one sees that
+ * the rest scrolls inside it, as the owner asked on 2026-12-23: the projects keep the room below it.
+ */
 .boxList {
   composes: scrollFade from "../fade.module.css";
   --fade-size: 24px;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: min(34vh, 232px);
+  max-height: calc(3.5 * var(--question) + 3 * 2px);
   overflow-y: auto;
+  /* A question that the keyboard goes to comes out of the fade, not only to the edge. */
+  scroll-padding-block: var(--fade-size);
   scrollbar-width: none;
 }
 
@@ -300,11 +316,17 @@
 
 /* Projects: the heading stays, the list under it scrolls. */
 .projects {
-  flex: 1;
+  /* The room that the Decision Box leaves them in a low window: the heading, the name of a group and two tasks. */
+  flex: 1 1 160px;
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-height: 0;
+}
+
+/* Folded away, they need only the heading. */
+.projects:has(.folded) {
+  flex-basis: auto;
 }
 
 .projectsHeader {

@@ -9,7 +9,7 @@ import { projectIcon } from '../parts/parts.tsx'
 import type { Task } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import { HandProject } from './HandProject.tsx'
-import { backNote, morningWord, nextMorning, withLater } from './hand-overs.ts'
+import { backNote, keptIn, morningWord, nextMorning, tasksIn, withLater } from './hand-overs.ts'
 import { untilWord } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -85,10 +85,6 @@ export function useBotActions({
     onProblem(null)
     request().catch((error: unknown) => onProblem(messageOf(error)))
   }
-  /** The tasks of a project that come with it. */
-  const tasksOf = (projectId: string) =>
-    workspaces.filter((workspace) => workspace.projectId === projectId && workspace.archivedAt === null)
-
   const close = () => setAsking((now) => (now === asking ? null : now))
   let dialog: ReactNode = null
   if (asking?.kind === 'offline') {
@@ -129,14 +125,14 @@ export function useBotActions({
   } else if (asking?.kind === 'project') {
     const { projectId } = asking
     const project = projects.find(({ id }) => id === projectId)
-    const tasks = tasksOf(projectId)
+    const tasks = tasksIn(workspaces, projectId)
     if (project) {
       dialog = (
         <HandProject
           key={projectId}
           project={project}
           tasks={tasks.length}
-          kept={tasks.filter(({ keptAt, handedAt }) => keptAt && !handedAt).length}
+          kept={keptIn(tasks)}
           answering={bot?.answering === true}
           onHand={(until) => client.request('bot.handProject', { projectId, to: true, until })}
           onClose={close}
@@ -182,7 +178,7 @@ export function useBotActions({
         ? [
             {
               ...{ key: 'bot-project', icon: projectIcon(project), name: `All tasks of ${project.name}…` },
-              note: `${tasksOf(projectId).length} now, and those that begin later`,
+              note: `${tasksIn(workspaces, projectId).length} now, and those that begin later`,
               onPick: () => setAsking({ kind: 'project', projectId }),
             },
           ]
@@ -197,7 +193,12 @@ export function useBotActions({
     if (!handedAt)
       return [
         {
-          ...{ key: 'bot', icon: iconBot, name: 'Hand to Vecdo Bot…', note: withLater(tasksOf(projectId).length) },
+          ...{
+            key: 'bot',
+            icon: iconBot,
+            name: 'Hand to Vecdo Bot…',
+            note: withLater(tasksIn(workspaces, projectId).length),
+          },
           title: `Vecdo Bot watches them, goes on with them and writes to them, within its brakes. ${does}`,
           onPick: ask,
         },

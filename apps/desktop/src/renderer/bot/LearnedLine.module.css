@@ -85,6 +85,11 @@
   overflow-wrap: anywhere;
 }
 
+/* One of several in a row of a card, like a project that is handed over: each on a line of its own. */
+.thing {
+  display: block;
+}
+
 .foot {
   display: flex;
   flex-wrap: wrap;

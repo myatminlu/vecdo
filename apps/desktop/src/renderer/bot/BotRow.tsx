@@ -4,8 +4,9 @@ import styles from './BotRow.module.css'
 import { BOT_NAME, type BotSide } from './plan.ts'
 
 /**
- * Vecdo Bot at the top of the sidebar, as the owner chose on 2026-12-19: one for all projects, with a dot for how it
- * is. Blue while it or its tasks work, amber with how many questions of its tasks wait, a ring while it is stopped.
+ * Vecdo Bot in the sidebar, below "New conversation", as the owner asked on 2026-12-24: one for all projects, with a dot
+ * for how it is. Blue while it or its tasks work, amber with how many questions of its tasks wait, a ring while it is
+ * stopped.
  */
 export function BotRow({ bot, selected, onOpen }: { bot: BotSide; selected: boolean; onOpen: () => void }) {
   const { look, asks, words, unread } = bot
