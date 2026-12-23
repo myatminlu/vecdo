@@ -21,6 +21,8 @@ function card(tasks: HandedTask[], more: { on?: boolean; fails?: boolean } = {})
   const asked: [string, boolean][] = []
   const value = {
     find: (id: string) => tasks.find((one) => one.id === id) ?? null,
+    project: () => null,
+    handProject: async () => {},
     ...{ on: more.on ?? true, answering: true },
     hand: async (id: string, to: boolean) => {
       asked.push([id, to])

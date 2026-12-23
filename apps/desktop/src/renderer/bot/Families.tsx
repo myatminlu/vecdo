@@ -7,6 +7,9 @@ import { BOT_NAME, familyWord, MANAGERS, taskWord } from './plan.ts'
 /** How many tasks of a main chat show at most. The number at its right counts all of them. */
 const SHOWN = 12
 
+/** Of a task that the user took back alone, while the bot leads its main chat and the others. */
+const KEPT = 'You took it back, so its main chat manages it, whoever manages the others.'
+
 /**
  * The main chats that Vecdo Bot leads, each with its tasks below it, numbered as in the sidebar, and who manages them:
  * the main chat first, or the bot directly, as the owner chose on 2026-12-23. Never both.
@@ -65,13 +68,15 @@ export function Families({
                   key={task.chatId}
                   type="button"
                   className={styles.task}
-                  title={[`${task.project} · ${task.name}`, task.detail].filter(Boolean).join('\n')}
+                  title={[`${task.project} · ${task.name}`, task.detail, task.led ? null : KEPT]
+                    .filter(Boolean)
+                    .join('\n')}
                   onClick={() => onOpen(task.workspaceId)}
                 >
                   <span className={styles.number}>{task.number}</span>
                   <span className={styles.name}>{task.name}</span>
                   <span className={styles.word} data-tone={word.tone ?? undefined}>
-                    {word.text}
+                    {task.led ? word.text : `${word.text} · yours`}
                   </span>
                 </button>
               )

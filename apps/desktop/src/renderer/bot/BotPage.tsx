@@ -10,6 +10,7 @@ import { useDraft, useDraftReply } from '../composer/drafts.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
 import { bridge } from '../engine.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
+import { tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { type EngineData, type EngineState, useChatEvents } from '../state/engine-state.ts'
 import { Conversation, type NameOf } from '../task/Conversation.tsx'
@@ -23,6 +24,7 @@ import { BotCharacter } from './BotMood.tsx'
 import styles from './BotPage.module.css'
 import { botChoice, botPicker, choiceNotes } from './choice.ts'
 import { cursorPoint, type Point } from './gaze.ts'
+import { handedRows } from './hand-overs.ts'
 import { goneIn } from './mentions.ts'
 import { Perch } from './Perch.tsx'
 import { askerName, botQuestions, fromWholeTurn, haltedWords, ledByBot, RECENT_EVENTS, stoppedWords } from './plan.ts'
@@ -69,7 +71,7 @@ interface PageProps {
  * questions of its tasks that are the user's come together here, each with what the bot prepared or would answer.
  */
 export function BotPage(props: PageProps) {
-  const { state, bot, board, room, onRoom, data, onOpenTask, onSettings } = props
+  const { state, bot, board, room, onRoom, data, onOpenTask, onOpenProject, onSettings } = props
   const { client } = state
   const { settings } = data
   /** With what the bot itself works: one setting, for its composer, its board and its settings. */
@@ -85,6 +87,11 @@ export function BotPage(props: PageProps) {
   }
   const picker = settings ? botPicker({ bot, accounts: data.accounts, settings }, choose) : null
   const notes = choiceNotes(bot, data.chats, data.allAccounts)
+  const { projects, workspaces, chats } = data
+  const handed = useMemo(() => {
+    const titles = new Map(tasksOf(workspaces, chats).map(({ workspace, chat }) => [workspace.id, chat.title]))
+    return handedRows(projects, workspaces, (id) => titles.get(id))
+  }, [projects, workspaces, chats])
   const { chatId } = bot
   const page = useRef<HTMLDivElement>(null)
   const told = useRef(onRoom)
@@ -139,11 +146,13 @@ export function BotPage(props: PageProps) {
         <div className={room ? styles.side : styles.over}>
           <Board
             bot={bot}
+            handed={handed}
             own={settings?.vecdoBot ?? BOT_DEFAULTS}
             picker={picker}
             notes={notes}
             onOpenTask={onOpenTask}
             onManage={props.onManage}
+            onOpenProject={onOpenProject}
             onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
           />
         </div>
@@ -416,7 +425,7 @@ function BotChat({
           <h1 className={styles.emptyTitle}>What should get done?</h1>
           <p className={styles.emptyText}>
             Tell it a goal for any project. It starts tasks, watches them, and is woken when one finishes, asks or
-            fails. A task you already have comes under it with “Hand to Vecdo Bot” in its menu.
+            fails. A task you already have, or a whole project, comes under it with “Hand to Vecdo Bot” in its menu.
           </p>
         </div>
       ) : (
