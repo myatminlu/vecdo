@@ -314,10 +314,13 @@ export async function setup({
 
   const chats = () => client.request('chat.list', {})
   const chatNamed = async (title: string) => (await chats()).find((one) => one.title === title)
-  /** Waits until a task is there and is so. */
+  /** Waits until a task is there and is so, and gives it as it was then: asked again, it may work on already. */
   const has = async (title: string, status: string) => {
-    await vi.waitFor(async () => expect((await chatNamed(title))?.status).toBe(status), PATIENTLY)
-    const found = await chatNamed(title)
+    const found = await vi.waitFor(async () => {
+      const now = await chatNamed(title)
+      expect(now?.status).toBe(status)
+      return now
+    }, PATIENTLY)
     if (!found?.lastTurn) throw new Error(`No ${title}`)
     return { ...found, lastTurn: found.lastTurn as Turn }
   }
