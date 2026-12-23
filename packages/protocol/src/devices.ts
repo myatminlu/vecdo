@@ -109,6 +109,7 @@ export const PROVEN = [
   'device.accept',
   'device.add',
   'bot.switch',
+  'bot.hand',
   'bot.handOver',
 ] as const
 export type Proven = (typeof PROVEN)[number]
@@ -191,6 +192,9 @@ export const learnedSubject = ({ projectId, category, title, rule, covers }: Lea
   value: 'yes',
 })
 
+/** A task that the user handed to Vecdo Bot, until they take it back. */
+export const handedSubject = (workspaceId: string): Subject => ({ what: `handed ${workspaceId}`, value: 'yes' })
+
 /** An answer to a question, as given. */
 export const answerSubject = (decisionId: string, answer: string): Subject => ({
   what: `answer ${decisionId}`,
@@ -225,6 +229,9 @@ export function covers(method: string, params: unknown): Subject[] {
   if (method === 'bot.switch') {
     if (typeof given.on !== 'boolean') return []
     return [botSubject(given.on), ...(typeof given.answers === 'boolean' ? [botAnswersSubject(given.answers)] : [])]
+  }
+  if (method === 'bot.hand') {
+    return given.to === true && typeof given.workspaceId === 'string' ? [handedSubject(given.workspaceId)] : []
   }
   if (method === 'bot.handOver') {
     const { projectId, category, title, rule, covers: read } = given

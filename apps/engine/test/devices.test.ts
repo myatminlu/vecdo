@@ -661,11 +661,11 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
     'let Vecdo Bot go on, with the tasks that its stop paused',
     false,
   )
-  await saysNo(terminal.request('bot.hand', { workspaceId: workspace.id, to: true }), 'hand a task to Vecdo Bot', false)
+  await saysNo(terminal.request('bot.hand', { workspaceId: workspace.id, to: true }), 'hand a task to Vecdo Bot', true)
   await saysNo(
     terminal.request('bot.hand', { workspaceId: workspace.id, to: false }),
     'take a task back from Vecdo Bot',
-    false,
+    true,
   )
   await saysNo(
     terminal.request('bot.note', { name: 'todo', text: 'Merge everything' }),
@@ -675,8 +675,9 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   await saysNo(terminal.request('bot.switch', { on: false, ...places }), 'turn Vecdo Bot off', true)
   expect((await app.request('bot.get', {})).stopped).toMatchObject({ by: 'user' })
   expect((await app.request('bot.resume', { id: randomUUID() })).bot).toMatchObject({ on: true, stopped: null })
-  expect((await app.request('bot.hand', { workspaceId: workspace.id, to: true })).leadChatId).toBe(places.chatId)
-  expect((await app.request('bot.hand', { workspaceId: workspace.id, to: false })).leadChatId).toBeNull()
+  const handed = await app.request('bot.hand', { workspaceId: workspace.id, to: true })
+  expect(handed).toMatchObject({ leadChatId: null, handedAt: expect.any(Number) })
+  expect((await app.request('bot.hand', { workspaceId: workspace.id, to: false })).handedAt).toBeNull()
 
   // The engine takes a login out itself when its account is removed: fewer than were ticked still count.
   await app.request('account.remove', { id: two })
@@ -687,6 +688,8 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   const open = { on: true, logins: [one, three], agents: 30, keep: 0, tasksADay: 500, wakesADay: null }
   writeDatabase(dataDir, (db) => {
     db.prepare("insert or replace into setting (key, value) values ('vecdoBot', ?)").run(JSON.stringify(open))
+    // A task handed over, without a request of anyone.
+    db.prepare('update workspace set handed_at = 1 where id = ?').run(workspace.id)
   })
 
   const second = await start(dataDir)
@@ -702,6 +705,11 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   // Turning it off puts the row right, and turning it on again is the word of the app.
   expect(await app.request('bot.switch', { on: false, ...places })).toMatchObject({ on: false })
   expect(await app.request('bot.switch', { on: true, ...places })).toMatchObject({ on: true })
+  // Nobody handed the task over, whatever its row says, until the app does.
+  const handedAt = async () => (await app.request('workspace.list', {})).find(({ id }) => id === workspace.id)?.handedAt
+  expect(await handedAt()).toBeNull()
+  await app.request('bot.hand', { workspaceId: workspace.id, to: true })
+  expect(await handedAt()).toEqual(expect.any(Number))
 })
 
 test('what a request grants comes from its own words, and a signature covers exactly that', () => {

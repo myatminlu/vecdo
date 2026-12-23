@@ -136,6 +136,16 @@ test('it leads what it started and what that split off, not the tasks of the use
   expect(ledByBot({ ...main, on: false }, data.workspaces, data.chats).size).toBe(0)
   expect(ledByBot(null, data.workspaces, data.chats).size).toBe(0)
 
+  // One that the user handed over, with what it split off, also where another chat is its main chat.
+  const of = task(data.projects[1] as Project, 'Of mine', mine.chat.id)
+  const all = (one: string) =>
+    [...data.workspaces, of.workspace].map((each) => (each.id === one ? { ...each, handedAt: 1 } : each))
+  const chats = [...data.chats, of.chat]
+  const ledWith = (one: string) => ledByBot(main, all(one), chats)
+  expect([...ledWith(mine.workspace.id)]).toEqual(expect.arrayContaining([mine.workspace.id, of.workspace.id]))
+  expect(ledWith(of.workspace.id).has(of.workspace.id)).toBe(true)
+  expect(ledWith(of.workspace.id).has(mine.workspace.id)).toBe(false)
+
   // Two tasks that name each other as their main chat, as a broken store could say it, do not hang the window.
   const [a, b] = [task(data.projects[1] as Project, 'A'), task(data.projects[1] as Project, 'B')]
   a.workspace.leadChatId = b.chat.id
