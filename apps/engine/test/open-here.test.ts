@@ -226,11 +226,31 @@ test('a page that a command would open in the user’s own browser opens in the 
   expect(commands.at(-1)).toMatchObject({ command: { action: 'open', url: 'https://shop.example.com/cart?item=1' } })
 })
 
+/** The echo agent, which runs the commands of a message, one on each line, in one turn, as a CLI does while it works. */
+function busyAgent(): AgentAdapter {
+  const echo = echoAdapter({ delayMs: 0 })
+  return {
+    ...echo,
+    run(input) {
+      const events = (async function* (): AsyncGenerator<AgentEvent> {
+        for (const text of input.text.split('\n').filter((line) => line.startsWith('run '))) {
+          for await (const event of echo.run({ ...input, text }).events) {
+            if (event.type !== 'turn.finished') yield event
+          }
+          yield { type: 'text.delta', text: '\n' }
+        }
+        yield { type: 'turn.finished' }
+      })()
+      return { events, stop: () => {} }
+    },
+  }
+}
+
 notOnWindows(
   'what Vecdo does not show runs as the agent wrote it: another app by name, a folder, a program, another kind of address',
   { timeout: 60_000 },
   async () => {
-    const { client, workspace, commands, say, asWritten, shown, kept } = await setup()
+    const { client, workspace, commands, say, asWritten, shown, kept } = await setup({ adapter: busyAgent() })
     writeFileSync(join(workspace.path, 'report.pdf'), 'a report')
     mkdirSync(join(workspace.path, 'docs'))
     const large = join(workspace.path, 'demo.mov')
@@ -267,9 +287,12 @@ notOnWindows(
       // A program of the project with the same name.
       './open report.pdf',
     ]
-    for (const command of written) expect(await say(`run ${command}`)).toBe(asWritten(command))
     // Nothing there, where the CLI says that the command runs: `open` says so itself.
-    expect(await say(`run open gone.pdf${inFolder(workspace.path)}`)).toBe(asWritten('open gone.pdf'))
+    const gone = 'open gone.pdf'
+    // All in one turn: each turn starts about thirty programs, most of them git, and with a turn for each command a busy
+    // computer did not get through them in the time of this test.
+    const lines = [...written, `${gone}${inFolder(workspace.path)}`].map((command) => `run ${command}`)
+    expect((await say(lines.join('\n'))).trimEnd().split('\n')).toEqual([...written, gone].map(asWritten))
     expect(shown()).toEqual([])
     expect(kept()).toEqual([])
     expect(commands).toEqual([])
