@@ -25,6 +25,7 @@ import {
   type ChatEvent,
   type ChatStatus,
   CONTINUE,
+  checksWaitFor,
   type Decision,
   EFFORT_NAMES,
   Effort,
@@ -633,6 +634,7 @@ class App {
     }
     if (event.type === 'tool.started' && event.kind === 'command')
       this.#doing = `Running ${event.title.split('\n')[0]?.slice(0, 60)}`
+    if (event.type === 'check.waiting') this.#doing = `Waiting to check · ${checksWaitFor(event)}`
     if (event.type === 'check.started') this.#doing = `Checking ${event.name}`
     const ended =
       event.type === 'turn.finished' ||

@@ -97,6 +97,7 @@ import {
   activityLine,
   answerWords,
   type Block,
+  checksIn,
   currentThought,
   doingLine,
   elapsed,
@@ -800,16 +801,20 @@ function Working({
   const label = turn.waiting
     ? (turn.waitsFor ?? 'Waiting for you')
     : turn.label || trying || doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
+  // Nothing works while the checks wait for their turn, and the user has nothing to do: no light runs, no word shines.
+  const stands = !turn.waiting && last?.type === 'activity' && last.waits !== undefined
   const running = jobs?.jobs.length ?? 0
   const thought = turn.waiting ? null : currentThought(blocks)
   return (
     <div className={styles.workingBlock} data-copy="skip">
       <div className={styles.working} aria-live="polite">
-        <PixelV colour={turn.colour} waiting={turn.waiting} />
+        {stands ? <StillV size={14} /> : <PixelV colour={turn.colour} waiting={turn.waiting} />}
         <span ref={clock} className={styles.clock}>
           {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
         </span>
-        <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
+        <span className={turn.waiting ? styles.workingWaiting : stands ? styles.workingStands : styles.workingText}>
+          {label}
+        </span>
         {running > 0 && <span className={styles.inBackground}>· {running} in the background</span>}
       </div>
       {thought && (
@@ -1541,17 +1546,17 @@ function Steps({
           </div>
         ),
       )}
-      {block.checks.map((check, index) => (
+      {checksIn(block).map((check, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a check can run more than once
         <div key={`${check.name}-${index}`} className={styles.check}>
           <div className={styles.checkRow}>
-            <span className={markOf(check.ok)} />
+            <span className={check.waits ? styles.markWaits : markOf(check.ok)} />
             <span className={styles.stepVerb}>Check</span>
             <code className={styles.stepText}>
               {check.command ? `${check.name} · ${withoutFolder(check.command, folder)}` : check.name}
             </code>
             <span className={check.ok === false ? styles.statusFailed : styles.status}>
-              {check.ok === null ? 'running' : check.ok ? 'passed' : 'failed'}
+              {check.ok === null ? (check.waits ? 'waits' : 'running') : check.ok ? 'passed' : 'failed'}
             </span>
           </div>
           {check.ok === false && check.output && <pre className={styles.output}>{check.output}</pre>}

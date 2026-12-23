@@ -7,6 +7,7 @@ import { AntigravityAdapter } from './adapters/antigravity.ts'
 import { ClaudeAdapter, claudeCheckDir, claudeTmpDir } from './adapters/claude.ts'
 import { CodexAdapter } from './adapters/codex.ts'
 import { echoAdapter } from './adapters/echo.ts'
+import { computerIsCrowded } from './check-queue.ts'
 import { dataDir } from './data-dir.ts'
 import { openInBrowser, startEngine } from './engine.ts'
 import { hostGuard, windowsGuard, windowsHasGuard, windowsSshAgentInGuard } from './guard.ts'
@@ -71,6 +72,7 @@ const engine = await startEngine(dataDir, adapters, {
   ...(network ? { network } : {}),
   defaultLogins: true,
   titles: true,
+  checkQueue: { crowded: computerIsCrowded() },
   importTools: true,
   watchLimits: true,
   local: localEyes,

@@ -103,6 +103,7 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
         break
       // The checks and the review of Vecdo come after an answer: until 2026-12-10 they wiped it, so that a task of a
       // project with checks never showed in its main chat what it had said.
+      case 'check.waiting':
       case 'check.started':
       case 'review.started':
         answered()

@@ -1,6 +1,7 @@
 import { Container, Markdown, Spacer, Text } from '@earendil-works/pi-tui'
 import {
   type ChatEvent,
+  checksWaitFor,
   EFFORT_NAMES,
   type Effort,
   findStatus,
@@ -249,6 +250,9 @@ export class Transcript extends Container {
         }
         break
       }
+      case 'check.waiting':
+        this.#tool(`  ${quiet(`The checks wait: ${checksWaitFor(event)}`)}`)
+        break
       case 'check.started':
         this.#lastTool = `check ${event.name}`
         this.#tool(`  ${blue('◆')} ${quiet(`Check ${event.name}: ${event.command}`)}`)

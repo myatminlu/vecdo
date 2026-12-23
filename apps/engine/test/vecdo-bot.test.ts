@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
@@ -272,6 +272,31 @@ test('a task that stands still wakes it once', async () => {
   expect(wakesOf()[0]?.tasks).toMatchObject([{ kind: 'task.stuck', name: 'Wait' }])
   await settled()
   expect(wakesOf()).toHaveLength(1)
+})
+
+test('a task whose checks wait for their turn does not stand still', async () => {
+  let busy = true
+  const { client, tell, project, has, woken, wakesOf, plan, eventsOf, clock } = await setup({
+    delays: { stuckMs: 6 * MINUTE, heartbeatMs: 24 * HOUR, sleptMs: 24 * HOUR },
+    checkQueue: { crowded: () => busy, lookMs: 20 },
+  })
+  await client().request('checks.set', { projectId: project.id, checks: [{ name: 'test', command: 'exit 0' }] })
+  plan.tasks.set('Write', async function* ({ cwd }) {
+    writeFileSync(join(cwd, 'new.txt'), 'new')
+    yield { type: 'text.delta', text: 'Written.' }
+    yield { type: 'turn.finished' }
+  })
+  await tell('Go', tool('new_task', { project: project.name, name: 'Write', task: 'Write it here' }))
+  const { id } = await has('Write', 'running')
+  const events = await eventsOf(id)
+  await vi.waitFor(() => expect(events.at(-1)?.event.type).toBe('check.waiting'), PATIENTLY)
+  // Much longer than a standstill, and the bot has looked at the clock since: it could do nothing about it.
+  clock.ahead += 30 * MINUTE
+  await settled()
+  expect(wakesOf()).toEqual([])
+  busy = false
+  await woken(1)
+  expect(wakesOf()[0]?.tasks).toMatchObject([{ kind: 'task.finished', name: 'Write' }])
 })
 
 /**

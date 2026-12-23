@@ -3,6 +3,7 @@ import {
   type ArtifactKind,
   type Attachment,
   type ChatEvent,
+  checksWaitFor,
   type DeciderMerge,
   type Effort,
   type FailureReason,
@@ -21,6 +22,7 @@ import {
   type SharedFolder,
   type TextChip,
   type ToolKind,
+  type TurnEvent,
   TurnReviews,
   type Woke,
   WorkClock,
@@ -56,7 +58,12 @@ export interface CheckStep {
   ok: boolean | null
   /** The end of what it printed, when it failed. */
   output: string
+  /** It has not started: it waits for its turn, see `ChecksWait`. */
+  waits?: boolean
 }
+
+/** The checks of the turn wait until they may run, and for what. */
+export type ChecksWait = Omit<Extract<TurnEvent, { type: 'check.waiting' }>, 'type'>
 
 export interface ReviewStep {
   accountId: string
@@ -127,6 +134,8 @@ export type Block =
       key: string
       tools: ToolStep[]
       checks: CheckStep[]
+      /** Its checks wait for their turn now. */
+      waits?: ChecksWait
       review: ReviewStep | null
       /** What it thought between its steps. */
       thoughts?: Thought[]
@@ -296,7 +305,19 @@ export function transcript(events: ChatEvent[]): Block[] {
     if (step) step.unfinished = true
     reviewing[which] = null
   }
+  /** Where the checks wait for their turn now. */
+  let checksWait: Extract<Block, { type: 'activity' }> | null = null
+  /** They no longer wait: they go on in `next`, or the turn has ended. Where nothing else happened, nothing is left. */
+  const noLongerWait = (next: Block | null) => {
+    const block = checksWait
+    checksWait = null
+    if (!block) return
+    delete block.waits
+    const empty = !block.tools.length && !block.checks.length && !block.review && !block.thoughts?.length
+    if (empty && block !== next) blocks.splice(blocks.indexOf(block), 1)
+  }
   const ended = () => {
+    noLongerWait(null)
     for (const added of waiting) added.state = 'unread'
     waiting = []
     // A use of a skill that never said whether it worked, like when the turn was stopped, counts as done.
@@ -425,9 +446,17 @@ export function transcript(events: ChatEvent[]): Block[] {
         }
         break
       }
-      case 'check.started':
-        activity(key).checks.push({ name: event.name, command: event.command, ok: null, output: '' })
+      case 'check.waiting': {
+        checksWait ??= activity(key)
+        checksWait.waits = { checks: event.checks, waitsFor: event.waitsFor, running: event.running }
         break
+      }
+      case 'check.started': {
+        const block = activity(key)
+        noLongerWait(block)
+        block.checks.push({ name: event.name, command: event.command, ok: null, output: '' })
+        break
+      }
       case 'check.finished': {
         const block = activity(key)
         const check = block.checks.findLast((c) => c.name === event.name && c.ok === null)
@@ -500,6 +529,8 @@ export function transcript(events: ChatEvent[]): Block[] {
         const review = event.merge.steps.find((step) => step.kind === 'review')
         if (event.merge.state !== 'checking' || (review && !['waiting', 'running'].includes(review.state)))
           unanswered('merge')
+        // Nor do its checks wait any more, when it was stopped before their turn came.
+        if (event.merge.state !== 'checking') noLongerWait(null)
         // One card for each merge, where it began, which shows how it is now.
         const card = blocks.find((block) => block.type === 'merge' && block.runId === event.runId)
         if (card?.type === 'merge') card.merge = event.merge
@@ -764,7 +795,7 @@ export function list(parts: string[]): string {
  * of the account that reviews.
  */
 export function activityLine(
-  { tools, checks, review, thoughts = [] }: Extract<Block, { type: 'activity' }>,
+  { tools, checks, waits, review, thoughts = [] }: Extract<Block, { type: 'activity' }>,
   name: (accountId: string) => string,
 ): string {
   const parts = ORDER.flatMap((kind) => {
@@ -788,6 +819,7 @@ export function activityLine(
           : `${names} ${checks.length === 1 ? 'passes' : 'pass'}`,
     )
   }
+  if (waits) sentences.push(`waits to check ${list(waits.checks.map((check) => check.name))}`)
   if (review?.fixes) {
     const who = name(review.accountId)
     // What it was not shown nobody looked at again.
@@ -820,6 +852,7 @@ export function activityLine(
  * check or the review that runs, else what it did so far.
  */
 export function doingLine(block: Extract<Block, { type: 'activity' }>, name: (accountId: string) => string): string {
+  if (block.waits) return `Waiting to check · ${checksWaitFor(block.waits)}`
   const tool = block.tools.findLast((step) => step.ok === null)
   if (tool) {
     const verb = {
@@ -972,8 +1005,14 @@ export function sentAt(at: number, now = Date.now()): string {
 /** The checks of the last turn, for the tool panel: those after the last message of the user. */
 export function lastChecks(blocks: Block[]): CheckStep[] {
   const start = blocks.findLastIndex((block) => block.type === 'user')
-  return blocks.slice(start + 1).flatMap((block) => (block.type === 'activity' ? block.checks : []))
+  return blocks.slice(start + 1).flatMap((block) => (block.type === 'activity' ? checksIn(block) : []))
 }
+
+/** The checks of an activity: those that ran or run, and those that wait for their turn. */
+export const checksIn = ({ checks, waits }: Extract<Block, { type: 'activity' }>): CheckStep[] => [
+  ...checks,
+  ...(waits?.checks ?? []).map((check) => ({ ...check, ok: null, output: '', waits: true })),
+]
 
 /** Events after which the files of a task may be different: a tool has done something, or a turn has ended or is undone. */
 const MAY_CHANGE_FILES = new Set<ChatEvent['event']['type']>([

@@ -18,6 +18,7 @@ import { Authority } from './authority.ts'
 import { Automations } from './automations.ts'
 import { Backups, type Keeping } from './backups.ts'
 import { Browser, BrowserTools } from './browser.ts'
+import type { Crowded } from './check-queue.ts'
 import { Checker } from './checker.ts'
 import { codeOf } from './code.ts'
 import { Confirmations } from './confirmations.ts'
@@ -143,6 +144,11 @@ interface Options {
    * for the server of a project. Shorter in tests.
    */
   finished?: { afterMs?: number; everyMs?: number; fetchMs?: number }
+  /**
+   * When the checks of a task wait for their turn: `crowded` says whether the computer is very busy, which tests pretend,
+   * and otherwise it never is. The times are shorter in tests.
+   */
+  checkQueue?: { crowded?: Crowded; patienceMs?: number; lookMs?: number }
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
   /** What `engine.quit` does: the program of the engine ends. Only the engine closes in tests. */

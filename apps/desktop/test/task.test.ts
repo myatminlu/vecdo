@@ -23,6 +23,7 @@ import {
   doingLine,
   elapsed,
   jobsOf,
+  lastChecks,
   list,
   sentAt,
   skillLine,
@@ -88,6 +89,50 @@ test('a chat shows the message, what the agent said and did, the notes of Vecdo 
   ])
   expect(activityLine(tools, nameOf)).toBe('Read 2 files and ran 1 command (1 failed)')
   expect(activityLine(checks, nameOf)).toBe('Test passes, then Codex Work reviewed the changes')
+})
+
+test('checks that wait for their turn say so, and never look as if they ran', () => {
+  const waits = (waitsFor: 'turn' | 'computer', running: number): TurnEvent => ({
+    ...{ type: 'check.waiting', waitsFor, running },
+    checks: [
+      { name: 'lint', command: 'pnpm lint' },
+      { name: 'test', command: 'pnpm test' },
+    ],
+  })
+  const said: TurnEvent = { type: 'text.delta', text: 'Done.' }
+  const lint: TurnEvent = { type: 'check.started', name: 'lint', command: 'pnpm lint' }
+  const blocksOf = (...more: TurnEvent[]) => transcript(events(said, ...more))
+  const activityOf = (blocks: Block[]) => {
+    const block = blocks.at(-1)
+    if (block?.type !== 'activity') throw new Error('An activity expected')
+    return block
+  }
+  const waiting = blocksOf(waits('turn', 2))
+  expect(activityLine(activityOf(waiting), nameOf)).toBe('Waits to check lint and test')
+  expect(doingLine(activityOf(waiting), nameOf)).toBe('Waiting to check · 2 other tasks are being checked')
+  expect(lastChecks(waiting).map(({ name, ok, waits }) => [name, ok, waits])).toEqual([
+    ['lint', null, true],
+    ['test', null, true],
+  ])
+  // What they wait for has changed: one line still, with the newest.
+  const busy = blocksOf(waits('turn', 2), waits('computer', 1))
+  expect(busy).toHaveLength(2)
+  expect(doingLine(activityOf(busy), nameOf)).toBe('Waiting to check · this computer is very busy')
+
+  const runs = blocksOf(waits('turn', 2), lint)
+  expect(doingLine(activityOf(runs), nameOf)).toBe('Checking lint')
+  expect(lastChecks(runs)).toEqual([{ name: 'lint', command: 'pnpm lint', ok: null, output: '' }])
+
+  // After a stop, a pause or the end of the engine nothing waits any more, and no empty line is left.
+  for (const end of [
+    { type: 'turn.stopped', by: 'user' },
+    { type: 'turn.stopped', by: 'engine' },
+    { type: 'turn.paused', by: 'user', kept: 0 },
+  ] satisfies TurnEvent[]) {
+    const blocks = blocksOf(waits('turn', 2), end)
+    expect(blocks.map((block) => block.type)).toEqual(['text', 'note'])
+    expect(lastChecks(blocks)).toEqual([])
+  }
 })
 
 test('the line of an activity says what is still going on, and what failed', () => {

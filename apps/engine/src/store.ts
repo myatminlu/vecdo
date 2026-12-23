@@ -616,6 +616,18 @@ export class Store {
     return row?.at ?? null
   }
 
+  /** Whether the checks of a turn wait for their turn now, see `CheckQueue`. */
+  waitsToCheck(turnId: string): boolean {
+    const [last] = this.#db
+      .select({ event: events.event })
+      .from(events)
+      .where(eq(events.turnId, turnId))
+      .orderBy(desc(events.seq))
+      .limit(1)
+      .all()
+    return last?.event.type === 'check.waiting'
+  }
+
   /** The stored settings without what no device of the user granted. What is as Vecdo starts needs nobody. */
   #provenSettings(stored: Record<string, unknown>, defaults: Record<string, unknown>): Record<string, unknown> {
     const kept: Record<string, unknown> = {}
@@ -1026,17 +1038,26 @@ export class Store {
       .from(events)
       .innerJoin(turns, eq(events.turnId, turns.id))
       .where(
-        and(
-          started,
-          or(sql`${events.event} like '{"type":"review.%'`, sql`${events.event} like '{"type":"check.finished"%'`),
-        ),
+        and(started, or(sql`${events.event} like '{"type":"review.%'`, sql`${events.event} like '{"type":"check.%'`)),
       )
       .orderBy(asc(events.turnId), asc(events.seq))
       .all()
+    const waitsToCheck = new Map<string, UsageTurn['waits'][number]>()
     for (const { turnId, at, event } of ran) {
       const turn = byTurn.get(turnId)
       if (!turn) continue
       if (event.type === 'check.finished') turn.checks += Math.max(0, event.seconds) * 1000
+      // The time that the checks waited for their turn is no work either. It ends with the first that starts.
+      if (event.type === 'check.waiting' && !waitsToCheck.has(turnId)) {
+        const wait: UsageTurn['waits'][number] = { from: at, to: null }
+        waitsToCheck.set(turnId, wait)
+        turn.waits.push(wait)
+      }
+      if (event.type === 'check.started') {
+        const wait = waitsToCheck.get(turnId)
+        if (wait) wait.to = at
+        waitsToCheck.delete(turnId)
+      }
       if (event.type === 'review.started') {
         turn.reviews.push({ accountId: event.accountId, model: event.model, from: at, to: null })
       }
@@ -3367,6 +3388,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'review.finished':
     case 'secret.saved':
     case 'merge':
+    case 'check.waiting':
     case 'check.started':
     case 'check.finished':
       return eachText(event, hide)
