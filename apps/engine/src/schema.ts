@@ -135,6 +135,8 @@ export const workspaces = sqliteTable(
     repositories: text({ mode: 'json' }).$type<TaskRepository[]>().notNull().default([]),
     /** The main chat that split this task off and manages it, `null` for a task of its own. */
     leadChatId: text('lead_chat_id'),
+    /** Since when Vecdo Bot leads it for the user, which counts only with the signature of their app (`handedSubject`). */
+    handedAt: integer('handed_at'),
     /** The automation that started this task as one of its runs. */
     automationId: text('automation_id'),
     createdAt: integer('created_at').notNull(),
