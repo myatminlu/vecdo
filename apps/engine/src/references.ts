@@ -14,7 +14,7 @@ import { textChips } from './attachments.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
 import { inLine, shortId } from './vecdo-bot-board.ts'
-import { botSettings, closedFor, taskModelOf } from './vecdo-bot-rules.ts'
+import { botRules, closedFor, taskModelOf } from './vecdo-bot-rules.ts'
 
 // What the user chose from the lists of "@" and "/" in a message to Vecdo Bot, as the owner asked on 2026-12-23. A
 // reference comes only with a message of the user themselves (`Runner.start`), beside its words and never from them: the
@@ -63,7 +63,7 @@ function refer(ref: Reference, store: Store, skills: Pick<Skills, 'list'>): Refe
     const account = store.listAccounts().find((one) => one.id === id)
     if (!account || account.removedAt !== null) return { kind, gone: true }
     const model = taskModelOf(store, account)
-    const closed = closedFor(account, model, botSettings(store.getSettings()))
+    const closed = closedFor(account, model, botRules(store))
     return { kind, account, left: account.kind === 'key' ? null : leftNow(account, model).left, closed }
   }
   if (kind === 'task') {

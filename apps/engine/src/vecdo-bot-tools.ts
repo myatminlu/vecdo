@@ -22,9 +22,9 @@ import type { Skills } from './skills.ts'
 import type { Found, Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
-import { inLine, shortId } from './vecdo-bot-board.ts'
+import { clock, inLine, shortId } from './vecdo-bot-board.ts'
 import { handedOn } from './vecdo-bot-files.ts'
-import { BOT_FAMILY, botSettings, closedFor, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
+import { BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
 import { ANSWER_TOOL, BOT_TOOLS, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -144,6 +144,8 @@ export class BotTools {
         })
       case 'ask_to_lead':
         return this.#askToLead(caller.turn, args.tasks)
+      case 'ask_to_borrow':
+        return this.#askToBorrow(caller.turn, text('login'))
       case 'message_task':
         return this.#message(this.#own(text('task')), text('message'), gives)
       case 'stop_task':
@@ -281,12 +283,7 @@ export class BotTools {
    */
   #askToLead(turn: Turn, asked: unknown): string {
     this.#bot.mayAct()
-    const events = this.#store.readTurn(turn.id)
-    if (!events.some(isOwners)) {
-      throw new BotRefused('The owner wrote nothing in this turn, so there is nothing to ask them for. Tell them why.')
-    }
-    if (events.some(({ type }) => type === 'lead.asked'))
-      throw new BotRefused('You showed them a card in this turn already. Wait for what they do with it.')
+    this.#afterOwner(turn, 'lead.asked')
     const names = Array.isArray(asked) ? asked.filter((one): one is string => typeof one === 'string') : []
     if (names.length === 0) throw new BotRefused('Say which tasks.')
     if (names.length > LEAD_AT_ONCE) throw new BotRefused(`At most ${LEAD_AT_ONCE} tasks on one card.`)
@@ -305,25 +302,70 @@ export class BotTools {
     return `The owner sees a card for ${said}. You do not lead them yet: you are woken when they hand them over. Say in a sentence that the card is there.`
   }
 
+  /**
+   * The card with which the user lends a login that they named, below what is kept for them there, as the owner chose on
+   * 2026-12-23. Like `#askToLead` it lends nothing, says nothing of the bot's and comes only after words of the user.
+   */
+  async #askToBorrow(turn: Turn, which: string): Promise<string> {
+    this.#bot.mayAct()
+    this.#afterOwner(turn, 'lend.asked')
+    // What is left is asked again first, because the card says it.
+    await this.#bot.freshen()
+    const rules = botRules(this.#store)
+    const account = this.#login(which)
+    if (!account || !rules.logins.includes(account.id)) {
+      const ticked = this.#store.listAccounts().filter(({ id }) => rules.logins.includes(id))
+      const names = ticked.map(loginName).join(', ') || 'none'
+      throw new BotRefused(
+        `No login "${inLine(which, 60)}" is ticked for you in Settings › Vecdo Bot. Ticked: ${names}.`,
+      )
+    }
+    const offer = lendable(account, taskModelOf(this.#store, account), rules)
+    const name = loginName(account)
+    if ('why' in offer) throw new BotRefused(`${name} ${offer.why}, so there is nothing to lend.`)
+    // Looking took a while: the turn may be over, or it was asked twice at once.
+    this.#bot.mayAct()
+    this.#afterOwner(turn, 'lend.asked')
+    this.#store.append(turn, {
+      type: 'lend.asked',
+      accountId: account.id,
+      text: `Let Vecdo Bot use what is kept for you on ${name} until ${clock(offer.until)}? Nothing is lent until you press the button in the app.`,
+    })
+    return `The owner sees a card for ${name}. You may not use it yet: you are woken when they lend it. Say in a sentence that the card is there.`
+  }
+
+  /** Throws without words of the user in this turn, or when it has its card of this kind already. */
+  #afterOwner(turn: Turn, card: 'lead.asked' | 'lend.asked'): void {
+    const events = this.#store.readTurn(turn.id)
+    if (!events.some(isOwners)) {
+      throw new BotRefused('The owner wrote nothing in this turn, so there is nothing to ask them for. Tell them why.')
+    }
+    if (events.some(({ type }) => type === card))
+      throw new BotRefused('You showed them a card in this turn already. Wait for what they do with it.')
+  }
+
+  /** The login that the bot names, by its id or its name. Never the first of several: the owner may have meant another. */
+  #login(which: string): Account | undefined {
+    const same = (text: string) => alike(text) === alike(which)
+    const all = this.#store.listAccounts().filter(({ id, removedAt }) => removedAt === null || id === which)
+    const named = all.filter((account) => same(account.label) || same(loginName(account)))
+    const found = all.filter(({ id }) => id === which)
+    const [account, ...more] = found.length > 0 ? found : named
+    if (more.length > 0) {
+      const each = named.map((one) => `${loginName(one)}, id ${one.id}`).join('; ')
+      throw new BotRefused(`Several logins have this name: ${each}. Use the id. When you cannot tell, ask the owner.`)
+    }
+    return account
+  }
+
   /** The login and model of a new task: the one it names when that may be used, else the one with the most left. */
   #loginFor(which: string, wanted: string): { account: Account; model: string } {
-    const rules = botSettings(this.#store.getSettings())
+    const rules = botRules(this.#store)
     const usable = (account: Account) => wanted || taskModelOf(this.#store, account)
     const open = openLogins(this.#store, usable)
     const others = () => open.map(loginName).join(', ') || 'none now, so put it into the todo list'
     if (which) {
-      const same = (text: string) => alike(text) === alike(which)
-      const all = this.#store.listAccounts().filter(({ id, removedAt }) => removedAt === null || id === which)
-      const named = all.filter((account) => same(account.label) || same(loginName(account)))
-      const found = all.filter(({ id }) => id === which)
-      const [account, ...more] = found.length > 0 ? found : named
-      // Never the first of them: the owner may have meant the other one.
-      if (more.length > 0) {
-        const which = named.map((one) => `${loginName(one)}, id ${one.id}`).join('; ')
-        throw new BotRefused(
-          `Several logins have this name: ${which}. Use the id. When you cannot tell, ask the owner.`,
-        )
-      }
+      const account = this.#login(which)
       if (!account) throw new BotRefused(`There is no login "${which}". You may use: ${others()}.`)
       const closed = closedFor(account, usable(account), rules)
       if (closed) throw new BotRefused(`${loginName(account)} ${closed}. You may use: ${others()}.`)
@@ -440,7 +482,7 @@ export class BotTools {
   /** Who goes on with a task that has ended: its own login while the bot may use it, else another one by the same rule. */
   #goesOnWith(last: Turn | null): { account: Account; model: string; effort: Effort | null } {
     if (!last) return { ...this.#loginFor('', ''), effort: null }
-    const rules = botSettings(this.#store.getSettings())
+    const rules = botRules(this.#store)
     const own = this.#store.getAccount(last.accountId)
     const { model, effort } = last
     if (closedFor(own, model, rules) === null) return { account: own, model, effort }

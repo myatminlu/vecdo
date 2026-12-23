@@ -70,6 +70,11 @@ export function VecdoBotPage({
       .catch((error: unknown) => setProblem(messageOf(error)))
       .finally(() => setSwitching(false))
   }
+  /** Ends what the user lent it of a login, before its limit resets. */
+  const takeBack = (accountId: string) => {
+    setProblem(null)
+    client.request('bot.lend', { accountId, until: null }).catch((error: unknown) => setProblem(messageOf(error)))
+  }
   const picker = botPicker({ bot, accounts: data.accounts, settings }, (worksOn) => void change({ worksOn }))
   const logins = botLogins(data.accounts, ticks)
   const ticked = logins.filter(({ id }) => ticks.includes(id)).length
@@ -172,6 +177,11 @@ export function VecdoBotPage({
                     {FAMILY_NAMES[account.family]} · {loginDetail(account, bot, own.keep)}
                   </span>
                 </span>
+                {bot.board.logins.find(({ accountId }) => accountId === account.id)?.lentUntil && (
+                  <Button look="ghost" onClick={() => takeBack(account.id)}>
+                    Take back
+                  </Button>
+                )}
                 <CheckBox
                   id={`bot-${account.id}`}
                   checked={on}
