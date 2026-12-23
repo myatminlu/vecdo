@@ -69,6 +69,7 @@ const LOOK: ComputerLook = {
   apps: [
     { name: 'Google Chrome', ...use({ 'Google Chrome Helper': 60, 'Google Chrome': 1 }, 0.4, 9.2) },
     { name: 'WindowServer', ...use({ WindowServer: 1 }, 0.5, 0.1) },
+    { name: 'node', ...use({ node: 23 }, 0.1, 2.2, [4000]) },
   ],
   left: [{ ...task('Old', use({ adb: 1 }, 0, 0.01, [5037])), since: NOW.at - 4 * 24 * 60 * 60_000 }],
   simulators: [
@@ -239,6 +240,7 @@ test('a click opens its tab beside the chat, with what uses it by task and by ap
   // Still by memory. What is only itself has no second line, and an app is nothing to open.
   expect(rows(uses)).toEqual([
     'Google ChromeGoogle Chrome Helper ×60, Google Chrome0.4 cores9.2 GB',
+    'node23 programs · port 40000.1 cores2.2 GB',
     'WindowServer0.5 cores102 MB',
   ])
   expect(holder.querySelector(`section[aria-label="${uses}"] button[title^="WindowServer"]`)).toBeNull()

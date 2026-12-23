@@ -108,11 +108,14 @@ export const taskRows = ({ tasks }: ComputerLook): UseRow[] | null =>
     ...{ cores: task.cores, memory: task.memory },
   })) ?? null
 
-/** The apps of the user and the parts of the system. What is only itself needs no second line. */
+/** The apps of the user and the parts of the system. What runs in an app is told unless it is only the app itself. */
 export const appRows = ({ apps }: ComputerLook): UseRow[] | null =>
   apps?.map((app) => {
-    const alone = app.count === 1 && app.programs[0]?.name === app.name
-    const about = alone ? (portsText(app.ports) ?? '') : aboutOf(app)
+    const [first, second] = app.programs
+    const itself = first?.name === app.name && !second
+    const about = itself
+      ? joined([app.count > 1 && `${app.count} programs`, portsText(app.ports)], ' · ')
+      : aboutOf(app)
     return { key: app.name, name: app.name, about, cores: app.cores, memory: app.memory }
   }) ?? null
 

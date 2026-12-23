@@ -11,6 +11,16 @@
   overflow-y: auto;
 }
 
+/* Like that of the pages: thin, without a track. */
+.board::-webkit-scrollbar {
+  width: 8px;
+}
+
+.board::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: var(--line-card);
+}
+
 .part {
   display: flex;
   flex-direction: column;
