@@ -492,7 +492,11 @@ export async function startEngine(
   // looked at again where everything is released.
   const wakes = new Wakes({
     store,
-    start: (params, woke) => void runner.start(params, 'vecdo', '', [], woke),
+    start: (params, woke) => {
+      // What it is told has words of its tasks, also of one that read text from outside.
+      for (const { chatId } of woke.tasks) authority.spreads(chatId, params.chatId)
+      runner.start(params, 'vecdo', '', [], woke)
+    },
     goesOn: (chatId) => goingOn.goesOn(chatId),
     held: (chatId) => store.held(chatId) || options.wakes?.held?.(chatId) === true,
     ...{ delays: options.wakes, now: options.wakes?.now, bot: vecdoBot },
@@ -557,7 +561,7 @@ export async function startEngine(
   decisions.useHiding((turn, text, place) => runner.hidden(turn, text, place))
   options.keepGate?.((decisionId) => decisions.keepFor(decisionId))
   const automations = new Automations({
-    ...{ store, workspaces, runner, github, githubCommand: options.githubCommand, servers: mcp },
+    ...{ store, workspaces, runner, gate: authority, github, githubCommand: options.githubCommand, servers: mcp },
     ...options.automations,
   })
   const browser = new Browser()
