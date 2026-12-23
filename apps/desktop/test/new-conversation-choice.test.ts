@@ -323,9 +323,11 @@ test('steering a running turn falls back from an unavailable saved pick while fi
         if (method === 'workspace.listFiles') return Promise.resolve({ files: [] })
         if (method === 'workspace.changes') return Promise.resolve({ files: [], from: null, to: null })
         if (method === 'workspace.behind') return Promise.resolve(null)
+        if (method === 'decision.list') return Promise.resolve([])
         return Promise.resolve({})
       },
     },
+    onDecision: () => () => {},
     browsed: { subscribe: () => () => {}, tabs: () => emptyTabs },
     subscribeEvents: () => () => {},
     events: () => emptyEvents,

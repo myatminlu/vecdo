@@ -346,8 +346,9 @@ export function MessageEditor({
       onDrop={(event) => {
         const element = box.current
         if (!element) return
+        // It goes on to what is around it, like the composer and the page of Ideas, which show where something can be
+        // dropped until they hear of the drop. That it is taken already says `defaultPrevented`.
         event.preventDefault()
-        event.stopPropagation()
         let at = placeAtPoint(element, event.clientX, event.clientY)
         const from = dragged.current
         dragged.current = null

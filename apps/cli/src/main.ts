@@ -19,7 +19,9 @@ import {
   newTaskModel,
   PERMISSION,
   SecretName,
+  todoOf,
   type Workspace,
+  waitsForUser,
 } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
 import { editText } from './edit.ts'
@@ -900,14 +902,24 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       client.request('chat.list', {}),
       client.request('workspace.list', {}),
     ])
-    if (waiting.length === 0) return console.log('Nobody waits for you.')
+    // Agents that have ended their answer and watch for something that the user does outside Vecdo: nothing to answer.
+    const todos = chats.flatMap((chat) => {
+      const todo = todoOf(chat)
+      return todo ? [{ chat, todo }] : []
+    })
+    if (waiting.length + todos.length === 0) return console.log('Nobody waits for you.')
     for (const decision of waiting) {
       const chat = chats.find((c) => c.id === decision.chatId)
       const workspace = workspaces.find((w) => w.id === chat?.workspaceId)
       console.log(`\n${dim(workspace ? taskName(workspace) : 'unknown task')}\n${bold(decision.title)}`)
       printDecision(decision)
     }
-    console.log(dim('\nAnswer with: vecdo answer <task> <number or your own words>'))
+    for (const { chat, todo } of todos) {
+      const workspace = workspaces.find((w) => w.id === chat.workspaceId)
+      console.log(`\n${dim(workspace ? taskName(workspace) : 'unknown task')}\n${bold(todo.text)}`)
+      console.log(dim(todo.count > 1 ? `For you to do, and ${todo.count - 1} more` : 'For you to do'))
+    }
+    if (waiting.length > 0) console.log(dim('\nAnswer with: vecdo answer <task> <number or your own words>'))
   },
 
   async answer(client, [name, ...words]) {
@@ -1002,7 +1014,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       for (const workspace of inProject) {
         const chat = chats.findLast((c) => c.workspaceId === workspace.id)
         const turn = chat?.lastTurn
-        const status = chat?.status ?? 'new'
+        const status = chat && waitsForUser(chat) ? 'waiting' : (chat?.status ?? 'new')
         const account = accounts.find((a) => a.id === turn?.accountId)
         const who = account ? `${account.family} ${account.label}` : ''
         console.log(`  ${taskName(workspace).padEnd(width)}  ${status.padEnd(11)}  ${dim(who)}`)

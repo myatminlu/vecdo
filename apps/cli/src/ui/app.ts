@@ -36,7 +36,9 @@ import {
   modelKey,
   type Project,
   type Turn,
+  todoOf,
   type Workspace,
+  waitsForUser,
 } from '@vecdo/protocol'
 import { parseAnswer } from '../answer.ts'
 import { editText } from '../edit.ts'
@@ -888,7 +890,7 @@ class App {
     const projectOf = ({ projectId }: Workspace) => projects.find((p) => p.id === projectId)?.name ?? ''
     const newest = tasks.toSorted((a, b) => (b.chat.lastTurn?.createdAt ?? 0) - (a.chat.lastTurn?.createdAt ?? 0))
     return newest.map(({ chat, workspace }) => {
-      const status = chat.status === 'waiting' ? 'waiting for you' : chat.status
+      const status = waitsForUser(chat) ? 'waiting for you' : chat.status
       const who = chat.lastTurn ? this.#nameOf(chat.lastTurn.accountId) : ''
       return {
         value: chat.id,
@@ -922,12 +924,17 @@ class App {
   }
 
   async #pickDecision(): Promise<void> {
-    if (this.#waiting.length === 0) return this.#transcript.say('Nobody waits for you.')
     const tasks = await listTasks(this.#client)
     const items = this.#waiting.map(({ chatId, title }) => {
       const task = tasks.find(({ chat }) => chat.id === chatId)
       return { value: chatId, label: task ? taskName(task.workspace) : 'unknown', description: title }
     })
+    // What the user has to do outside Vecdo, for which an agent only watches.
+    for (const { chat, workspace } of tasks) {
+      const todo = todoOf(chat)
+      if (todo) items.push({ value: chat.id, label: taskName(workspace), description: todo.text })
+    }
+    if (items.length === 0) return this.#transcript.say('Nobody waits for you.')
     const id = await this.#pick('Waiting for you', items)
     const task = tasks.find(({ chat }) => chat.id === id)
     if (task && task.chat.id !== this.#task?.chat.id) await this.#open(task)

@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
   appendFileSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -364,8 +363,8 @@ const base = fileURLToPath(new URL('../node_modules', import.meta.url))
 function lastingRepository(): string {
   const folder = realpathSync(mkdtempSync(join(base, '.databases-test-')))
   onTestFinished(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }))
-  cpSync(temporaryRepository(), folder, { recursive: true })
-  return folder
+  // Made there, not copied: git goes on in the background after a commit, and its lock may go while it is copied.
+  return temporaryRepository(folder)
 }
 
 /** Runs statements in a file of SQLite. */
