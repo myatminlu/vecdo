@@ -72,7 +72,7 @@ test('the clock alone changes its mood when it was glad long enough and when it 
 
 let Character: typeof import('../src/renderer/bot/Character.tsx')['Character']
 let mood: typeof import('../src/renderer/bot/BotMood.tsx')
-let BotIcon: typeof import('../src/renderer/bot/BotMark.tsx')['BotIcon']
+let BotIcon: typeof import('../src/renderer/bot/BotIcon.tsx')['BotIcon']
 /** The parts that were moved, in order. */
 const moved: (string | undefined)[] = []
 
@@ -86,7 +86,7 @@ beforeAll(async () => {
   }
   ;({ Character } = await import('../src/renderer/bot/Character.tsx'))
   mood = await import('../src/renderer/bot/BotMood.tsx')
-  ;({ BotIcon } = await import('../src/renderer/bot/BotMark.tsx'))
+  ;({ BotIcon } = await import('../src/renderer/bot/BotIcon.tsx'))
 }, 60_000)
 
 beforeEach(() => void vi.useFakeTimers())

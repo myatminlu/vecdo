@@ -11,7 +11,7 @@ import {
 } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { afterEach, beforeAll, expect, test } from 'vitest'
 import { botAccounts, botPicker, choiceNotes, choiceWords } from '../src/renderer/bot/choice.ts'
 import { botRows, chipOfRef, firstProject, goneIn } from '../src/renderer/bot/mentions.ts'
 import { type Chip, forChat, outgoing, partsOf, textOf } from '../src/renderer/composer/chips.ts'
@@ -419,5 +419,7 @@ test('in the empty chat its character looks at the box while the user writes, an
     box?.dispatchEvent(new Event('input', { bubbles: true }))
   })
   expect(listens()).toBe(true)
-  await vi.waitFor(() => expect(listens()).toBe(false), { timeout: 10_000 })
+  // Its timer began before this one.
+  await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 1_600))))
+  expect(listens()).toBe(false)
 })
