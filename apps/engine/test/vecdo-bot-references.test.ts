@@ -231,6 +231,32 @@ test('a login that was picked goes around no brake', async () => {
   expect(await chatNamed('Rest')).toBeUndefined()
 })
 
+test('a login that the owner lent is open when it is picked, and the card for one goes by its id, never by a name of two', async () => {
+  const world = await setup({ bot: { keep: 20 } })
+  const { client, idOf, login, plan, chat, woken } = world
+  plan.used.set('Myat', 91)
+  const codex = await login('Myat', 'codex')
+  const claude = await login('Myat', 'claude')
+  await client().request('settings.set', { vecdoBot: { logins: [idOf('Saya'), codex, claude] } })
+  const cards = () => chat.events.flatMap(({ event }) => (event.type === 'lend.asked' ? [event] : []))
+  const useUp = message('Use up ', ['@Myat (Claude)', { kind: 'login', id: claude }])
+  // The owner may have meant the other one of this name, so there is no card for the first of them.
+  const both = await send(world, useUp, tool('ask_to_borrow', { login: 'Myat' }))
+  expect(picked(both.text)).toContain('Nothing of yours may start on it now: it has 9% left')
+  expect(both.said).toContain('Several logins have this name')
+  expect(cards()).toEqual([])
+  await send(world, useUp, tool('ask_to_borrow', { login: claude }))
+  // And the card says which of them it is.
+  expect(cards()).toMatchObject([{ accountId: claude, text: expect.stringContaining('on Myat (Claude) until') }])
+
+  await client().request('bot.lend', { accountId: claude, until: plan.resetsAt })
+  await woken(1)
+  expect(picked((await send(world, useUp)).text)).toContain(`id ${claude}, 9% left. Your tasks may start on it now.`)
+  // Only that one: what is kept of the other stays kept.
+  const other = await send(world, message('Use ', ['@Myat (Codex)', { kind: 'login', id: codex }]))
+  expect(picked(other.text)).toContain('Nothing of yours may start on it now: it has 9% left')
+})
+
 test('files and folders reach the bot as content and go on to a task, but only what was added here', async () => {
   const world = await setup()
   const { project, inputs, has } = world

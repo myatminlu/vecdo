@@ -583,6 +583,11 @@ export const TurnEvent = z.discriminatedUnion('type', [
    * `text` says it for clients without buttons, and how each task stands now is in its workspace.
    */
   z.object({ type: z.literal('lead.asked'), workspaceIds: z.array(Id).min(1).max(20), text: z.string() }),
+  /**
+   * In the chat of Vecdo Bot: the user asked it to use one login also below what is kept for them there, so the engine
+   * shows a card for it. It lends nothing: only `bot.lend` does, with the signature of the app.
+   */
+  z.object({ type: z.literal('lend.asked'), accountId: Id, text: z.string() }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
   z.object({
@@ -1373,6 +1378,18 @@ export function percentLeft(limits: LimitWindow[], model: string | null, now = D
     .filter((w) => w.resetsAt === null || w.resetsAt > now)
     .map((w) => w.usedPercent)
   return Math.max(0, 100 - Math.max(0, ...used))
+}
+
+/**
+ * The limit that decides what is left for a model now, as in `percentLeft`: the fullest that has not reset yet, and of
+ * two as full as each other the one that resets first. `null` when nothing is used or known.
+ */
+export function tightestLimit(limits: LimitWindow[], model: string | null, now = Date.now()): LimitWindow | null {
+  const resets = ({ resetsAt }: LimitWindow) => resetsAt ?? Number.MAX_SAFE_INTEGER
+  const [first] = limitsFor(limits, model)
+    .filter((w) => w.usedPercent > 0 && resets(w) > now)
+    .toSorted((a, b) => b.usedPercent - a.usedPercent || resets(a) - resets(b))
+  return first ?? null
 }
 
 /** Older than this, what an account has left may be something else by now, because agents and other apps use it. */
@@ -3235,6 +3252,13 @@ export const BotLogin = z.object({
   left: z.number().nullable(),
   /** Why nothing new starts on it now, like that less than what is kept is left. `null`: it may be used. */
   closed: z.string().nullable(),
+  /**
+   * What the user could let it use of what is kept for them there (`bot.lend`): all that is left, until the limit resets.
+   * `null`: nothing is kept there now, or nobody knows when that is. Older engines do not say it.
+   */
+  lend: z.object({ until: z.int() }).nullable().optional(),
+  /** Until when the user lent it, also below what is kept for them. Older engines do not say it. */
+  lentUntil: z.int().nullable().optional(),
 })
 export type BotLogin = z.infer<typeof BotLogin>
 
@@ -3985,6 +4009,11 @@ export const methods = {
    * takes it back, or a task that Vecdo Bot started.
    */
   'bot.hand': { params: z.object({ workspaceId: Id, to: z.boolean() }), result: Workspace },
+  /**
+   * "Use it until 08:00": Vecdo Bot and its tasks may use this login also below what is kept for the user, until its
+   * limit resets at `until`, which the app of the user signs. `null`: the user takes it back.
+   */
+  'bot.lend': { params: z.object({ accountId: Id, until: z.int().nullable() }), result: VecdoBot },
   /**
    * "Hand over": Vecdo Bot does this by itself from now on. The request says all of the rule, so that the signature of the
    * user's app covers exactly that, and it is refused when the engine has it otherwise by now.
