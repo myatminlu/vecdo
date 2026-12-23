@@ -469,6 +469,8 @@ test('a task is handed to the bot and taken back in its menu, and what a task of
     [],
     [],
   ])
+  const handed = { ...split, workspace: { ...split.workspace, handedAt: 1 } }
+  expect(names(handed)).toEqual(['Take back from Vecdo Bot'])
   const archived = { ...mine, workspace: { ...mine.workspace, archivedAt: 1 } }
   expect(names(archived)).toEqual([])
   await act(async () => now().taskRows(mine)[0]?.onPick?.())

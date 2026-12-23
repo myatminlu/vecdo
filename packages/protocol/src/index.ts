@@ -2177,6 +2177,11 @@ export const Workspace = z.object({
    * `null` for a task of its own. A task that such a task starts belongs to the same main chat.
    */
   leadChatId: Id.nullable(),
+  /**
+   * Since when the user has handed it to Vecdo Bot (`bot.hand`), which leads it and the tasks that it split off. Its own
+   * main chat stays. Nothing from an engine that does not know it.
+   */
+  handedAt: z.int().nullable().optional(),
   /** The automation that started this task as one of its runs, `null` for a task of the user. */
   automationId: Id.nullable(),
   createdAt: z.int(),
@@ -3907,7 +3912,10 @@ export const methods = {
     params: z.object({ id: Id, keys: z.boolean().optional(), offline: z.boolean().optional() }),
     result: z.object({ bot: VecdoBot, resumed: Resumed }),
   },
-  /** "Hand to Vecdo Bot": Vecdo Bot leads this task from now on. With `to: false` the user takes it back. */
+  /**
+   * "Hand to Vecdo Bot": Vecdo Bot leads this task from now on, which the app of the user signs. With `to: false` the user
+   * takes it back, or a task that Vecdo Bot started.
+   */
   'bot.hand': { params: z.object({ workspaceId: Id, to: z.boolean() }), result: Workspace },
   /**
    * "Hand over": Vecdo Bot does this by itself from now on. The request says all of the rule, so that the signature of the
