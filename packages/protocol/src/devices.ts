@@ -137,11 +137,13 @@ export const GOVERNING = [
   'splitDefaults',
   'decider',
   'vecdoBot',
+  // How long Talk shows what it will do before it does it, and what Google gets.
+  'voice',
 ] as const
 export const isGoverning = (key: string): boolean => (GOVERNING as readonly string[]).includes(key)
 
 /** The settings of which each switch is granted by itself, since one request can change only some of them. */
-const IN_PARTS = new Set(['askBefore', 'decider', 'vecdoBot'])
+const IN_PARTS = new Set(['askBefore', 'decider', 'vecdoBot', 'voice'])
 
 /** What a value of a governing setting grants: one subject, or one for each of its switches. */
 export function settingSubjects(key: string, value: unknown): Subject[] {

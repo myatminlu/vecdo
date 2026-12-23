@@ -92,9 +92,11 @@
   font-size: var(--chat-size);
   line-height: var(--chat-line);
   width: 100%;
-  min-height: var(--chat-line);
+  /* Burmese letters reach below the line, which a box that scrolls cuts at its edge: the edge is a little further out. */
+  min-height: calc(var(--chat-line) + 6px);
   max-height: 40vh;
-  padding: 0;
+  margin-block: -3px;
+  padding: 3px 0;
   overflow-y: auto;
   border: none;
   outline: none;

@@ -255,8 +255,8 @@ export function pointAt(box: Node, place: number): { node: Node; offset: number 
   return visit(box)
 }
 
-/** Selects a range of the flat text of the box, or puts the cursor at one place of it. */
-export function select(box: HTMLElement, from: number, to = from): void {
+/** A range of the flat text of the box. */
+export function rangeOf(box: HTMLElement, from: number, to: number): Range {
   const range = document.createRange()
   const set = (place: number, end: boolean) => {
     const point = pointAt(box, place)
@@ -271,7 +271,13 @@ export function select(box: HTMLElement, from: number, to = from): void {
   }
   set(from, false)
   set(to, true)
+  return range
+}
+
+/** Selects a range of the flat text of the box, or puts the cursor at one place of it. */
+export function select(box: HTMLElement, from: number, to = from): void {
   const selection = getSelection()
+  const range = rangeOf(box, from, to)
   selection?.removeAllRanges()
   selection?.addRange(range)
 }

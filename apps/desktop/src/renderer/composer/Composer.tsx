@@ -25,6 +25,9 @@ import { Icon, PauseMark, Tile } from '../parts/parts.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
 import { OpenPreview } from '../task/file-preview.ts'
 import { REVEAL_LABEL } from '../task/places.tsx'
+import { useDictate } from '../voice/Dictate.tsx'
+import { spaced } from '../voice/plan.ts'
+import { showSaid, writesElsewhere } from '../voice/said.ts'
 import { draftsOf, folderSummary, sizeOf } from './attachments.ts'
 import chipStyles from './Chip.module.css'
 import { ChipPeek } from './ChipPeek.tsx'
@@ -41,13 +44,16 @@ import {
   keptFile,
   keptFolder,
   nameOf,
+  oneLineBreak,
   type Part,
   partsOf,
   SECRET_SAYS_SHORT,
   textOf,
   thumbOf,
+  withoutSigns,
 } from './chips.ts'
 import { type Choice, hasSelectableChoice, pickModel, shownModels } from './choice.ts'
+import { readDraft, saveDraft } from './drafts.ts'
 import type { ChipLook, ChipShown } from './editor.ts'
 import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
@@ -168,6 +174,11 @@ export function Ring({ left, low = left <= LOW_LEFT }: { left: number; low?: boo
 export interface ComposerProps {
   text: string
   onText: (text: string) => void
+  /**
+   * What the words are kept under until they are sent (`drafts.ts`), so that what was said to this composer arrives there
+   * when it shows another chat meanwhile. Without it, they go with the composer.
+   */
+  draftKey?: string
   placeholder: string
   /** The account of the next message, `null` while none can be chosen. */
   account: Account | null
@@ -242,6 +253,7 @@ export interface ComposerProps {
 export function Composer({
   text,
   onText,
+  draftKey,
   placeholder,
   account,
   onOpenAccounts,
@@ -265,6 +277,7 @@ export function Composer({
   instead,
 }: ComposerProps) {
   const editor = useRef<EditorHandle>(null)
+  const section = useRef<HTMLElement>(null)
   const filePicker = useRef<HTMLInputElement>(null)
   const openPreview = useContext(OpenPreview)
   /** The chip whose menu is open, and the file of the message that the viewer shows. */
@@ -382,6 +395,36 @@ export function Composer({
     ]
     editor.current?.insert(spaced, at)
   }
+
+  /**
+   * What the user said, where the cursor is, as one step of Undo. While they write somewhere else, like in the terminal,
+   * it goes to the end, and the keys stay there.
+   */
+  const putSaid = (said: string) => {
+    const plain = oneLineBreak(withoutSigns(said))
+    if (writesElsewhere(section.current)) return onText(words.current + spaced(words.current, plain, ''))
+    const now = flatOf(words.current)
+    const at = editor.current?.selection() ?? { from: now.length, to: now.length }
+    const added = spaced(now.slice(0, at.from), plain, now.slice(at.to))
+    editor.current?.insert([added], at)
+    showSaid(section.current?.querySelector<HTMLElement>('[data-composer]') ?? null, at.from, at.from + added.length)
+  }
+  const dictate = useDictate({
+    draft: draftKey ?? null,
+    put: putSaid,
+    keep: draftKey
+      ? (said) => {
+          const before = readDraft(draftKey)
+          saveDraft(draftKey, before + spaced(before, oneLineBreak(withoutSigns(said)), ''))
+        }
+      : null,
+    focus: () => {
+      if (!section.current?.contains(document.activeElement)) editor.current?.focus(true)
+    },
+    element: () => section.current,
+  })
+  /** Send, but while the user speaks it only finishes that: what was heard is never sent before they saw it. */
+  const send = () => (dictate?.on ? dictate.finish() : onSend())
 
   const pathOfFile = (file: File) => {
     try {
@@ -608,6 +651,12 @@ export function Composer({
 
   // While the agent works, a message goes to it, and it takes it in at its next step.
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
+    // The user has said all, as Esc ends the dictation of macOS too: the words come in, and only Cancel throws them away.
+    if (dictate?.on && event.key === 'Escape' && !composing(event)) {
+      event.preventDefault()
+      dictate.finish()
+      return
+    }
     // ⌥⌘V: what was copied becomes a secret of the task, as the owner chose on 2026-12-10 (2a).
     if (secrets && SECRET_KEYS && event.altKey && event.metaKey && event.code === 'KeyV') {
       event.preventDefault()
@@ -643,7 +692,7 @@ export function Composer({
     if (event.key !== 'Enter' || event.shiftKey || composing(event)) return
     event.preventDefault()
     if (sending) return
-    onSend()
+    send()
   }
 
   const viewed = viewing ? keptFile(viewing) : null
@@ -651,6 +700,7 @@ export function Composer({
 
   return (
     <section
+      ref={section}
       className={dropping ? `${styles.composer} ${styles.dropping}` : styles.composer}
       aria-label="Message"
       onDragOver={(event) => {
@@ -872,6 +922,7 @@ export function Composer({
           onClose={() => setViewing(null)}
         />
       )}
+      {dictate?.strip}
       <div className={styles.controls}>
         <button
           ref={addButton}
@@ -993,6 +1044,7 @@ export function Composer({
           />
         )}
         <span className={styles.space} />
+        {dictate?.button}
         {instead}
         {left !== null && (
           <button
@@ -1049,7 +1101,7 @@ export function Composer({
             title={
               sending ? 'Starting…' : running ? 'Send. It takes this in at its next step, without stopping.' : 'Send'
             }
-            onClick={onSend}
+            onClick={send}
           >
             <Icon src={iconArrowUp} colour="var(--on-ember)" />
           </button>

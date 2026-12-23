@@ -1155,6 +1155,9 @@ function unmadeByStartup(home: string, own: string[]): string {
  * begins like theirs, also of a simulator that runs: `simctl` and a test on a simulator then say that the service of
  * CoreSimulator is not there, and `shortcuts` that it cannot reach its helper. Building for macOS and for a simulator,
  * the tests of a Mac, `swift build`, `swiftc` and `clang` need none of them (measured there too).
+ *
+ * Nor the microphone and the camera. macOS asks the user once for each app, and counts every program that an app started
+ * as that app: once Vecdo may listen, for the voice of the user (voice.ts), so could each command of an agent.
  */
 const SERVICES_OUTSIDE = ['CoreSimulator\\.', 'shortcuts', 'WorkflowKit', 'siri\\.VoiceShortcuts']
 
@@ -1162,6 +1165,7 @@ const ASKED_OUTSIDE = [
   '(deny lsopen)',
   '(deny appleevent-send)',
   '(deny job-creation)',
+  '(deny device-microphone device-camera)',
   `(deny mach-lookup ${[
     'com.apple.xpc.smd',
     'com.apple.backgroundtaskmanagement',

@@ -49,7 +49,8 @@ print(json.dumps({
 }))
 `
 
-const REFUSED = ['lsopen', 'appleevent-send', 'job-creation']
+/** Also the microphone and the camera, which macOS opens for a command of an agent once Vecdo itself may use them. */
+const REFUSED = ['lsopen', 'appleevent-send', 'job-creation', 'device-microphone', 'device-camera']
 const LOGIN_ITEMS = [
   'com.apple.xpc.smd',
   'com.apple.backgroundtaskmanagement',
@@ -89,7 +90,7 @@ const guards = (folder: string) =>
   [macGuard, minimumGuard].flatMap((guard) => [[folder], []].map((writable) => ({ guard, writable })))
 
 test.runIf(python())(
-  'the kernel refuses what would run outside the guard: an app, an event to one, a job, a login item, cron and at, the Simulator and Shortcuts',
+  'the kernel refuses what would run outside the guard: an app, an event to one, a job, a login item, cron and at, the Simulator and Shortcuts, and the microphone',
   () => {
     const folder = realpathSync(mkdtempSync(join(base, '.guard-outside-')))
     onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
@@ -193,7 +194,8 @@ test.runIf(ON_MAC)('the rules are in the profile of every guard, after the line 
   for (const { guard, writable } of guards(base)) {
     const rules = (guard(['/usr/bin/true'], writable)[2] ?? '').split('\n')
     const allowed = rules.indexOf('(allow default)')
-    for (const rule of ['(deny lsopen)', '(deny appleevent-send)', '(deny job-creation)']) {
+    const devices = '(deny device-microphone device-camera)'
+    for (const rule of ['(deny lsopen)', '(deny appleevent-send)', '(deny job-creation)', devices]) {
       expect(rules.indexOf(rule), rule).toBeGreaterThan(allowed)
     }
     const lookups = rules.find((rule) => rule.startsWith('(deny mach-lookup ')) ?? ''

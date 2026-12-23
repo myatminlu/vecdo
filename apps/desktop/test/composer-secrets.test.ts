@@ -7,11 +7,11 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Composer } from '../src/renderer/composer/Composer.tsx'
 import { type Chip, partsOf, SECRET_SAYS } from '../src/renderer/composer/chips.ts'
 import dialogStyles from '../src/renderer/composer/SecretDialog.module.css'
+import { edit } from './editing.ts'
 
 // The composer as the app draws it, with a paste that looks like a password or a key, from the review of PR #201 (B4):
-// after "Make it a secret" the message never has the value. jsdom has no editing of its own, so what the window does
-// with the words that the composer puts in is done here, as Chromium does it: a <div> for each line after the first.
-// The values are made of parts, so that no key of a known format is in the repository as it is.
+// after "Make it a secret" the message never has the value. The values are made of parts, so that no key of a known format
+// is in the repository as it is.
 
 const CHAT = '11111111-1111-4111-8111-111111111111'
 const PEM = ['-----BEGIN OPENSSH PRIVATE KEY-----', 'b3BlbnNzaC1rZXk', 'AAAA', '-----END OPENSSH PRIVATE KEY-----']
@@ -19,43 +19,6 @@ const PASSWORD = ['Pa55', 'w0rd', '2026'].join('-')
 const TOKEN = ['Ab12', 'cd34', 'ef56'].join('-')
 const pathOf = (name: string) => `/data/secrets/${CHAT}/${name}`
 const chip = (name: string): Chip => ({ k: 'secret', chatId: CHAT, name, path: pathOf(name) })
-
-/** The editing of the window, as much of it as the composer uses: words and HTML go in where the selection is. */
-function edit(command: string, _ui?: boolean, value = ''): boolean {
-  const selection = getSelection()
-  if (!selection || selection.rangeCount === 0) return false
-  const range = selection.getRangeAt(0)
-  range.deleteContents()
-  if (command === 'delete') return true
-  const nodes: Node[] = []
-  if (command === 'insertText') {
-    const [first = '', ...rest] = value.split('\n')
-    nodes.push(document.createTextNode(first))
-    for (const line of rest) {
-      const block = document.createElement('div')
-      block.append(line === '' ? document.createElement('br') : document.createTextNode(line))
-      nodes.push(block)
-    }
-  } else if (command === 'insertHTML') {
-    const holder = document.createElement('div')
-    holder.innerHTML = value
-    nodes.push(...holder.childNodes)
-  } else return false
-  const last = nodes.at(-1)
-  const piece = document.createDocumentFragment()
-  piece.append(...nodes)
-  range.insertNode(piece)
-  if (last) {
-    const after = document.createRange()
-    if (last.nodeType === Node.TEXT_NODE || (last as Element).tagName === 'DIV') {
-      after.selectNodeContents(last)
-      after.collapse(false)
-    } else after.setStartAfter(last)
-    selection.removeAllRanges()
-    selection.addRange(after)
-  }
-  return true
-}
 
 const flags = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 let done: (() => Promise<void>) | null = null

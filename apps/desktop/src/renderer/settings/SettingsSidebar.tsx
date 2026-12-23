@@ -11,6 +11,7 @@ import iconChat from '../assets/icon-chat.svg'
 import iconDecider from '../assets/icon-decider.svg'
 import iconKey from '../assets/icon-key-18.svg'
 import iconKeyboard from '../assets/icon-keyboard.svg'
+import iconMic from '../assets/icon-mic.svg'
 import iconModels from '../assets/icon-models.svg'
 import iconPanelLeft from '../assets/icon-panel-left.svg'
 import iconSearch from '../assets/icon-search-14.svg'
@@ -42,6 +43,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
       { key: 'appearance', name: 'Appearance', icon: iconAppearance, page: 'appearance' },
       { key: 'keys', name: 'Keyboard shortcuts', icon: iconKeyboard, page: 'shortcuts' },
       { key: 'notifications', name: 'Notifications', icon: iconBell, page: 'notifications' },
+      { key: 'voice', name: 'Voice and spelling', icon: iconMic, page: 'voice' },
       { key: 'storage', name: 'Storage', icon: iconStorage, page: 'storage' },
       { key: 'usage', name: 'Usage', icon: iconChart, page: 'usage' },
     ],

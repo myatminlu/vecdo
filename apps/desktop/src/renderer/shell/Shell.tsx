@@ -72,12 +72,15 @@ import { SkillsPage } from '../settings/SkillsPage.tsx'
 import { StoragePage } from '../settings/StoragePage.tsx'
 import { UsagePage } from '../settings/UsagePage.tsx'
 import { VecdoBotPage } from '../settings/VecdoBotPage.tsx'
+import { VoicePage } from '../settings/VoicePage.tsx'
 import { type EngineData, EngineState, useBrowsed, useEngineData } from '../state/engine-state.ts'
 import { useLists, useStable } from '../state/same.ts'
 import { FollowUps } from '../task/follow-ups.ts'
 import { NewTab } from '../task/NewTab.tsx'
 import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
 import { TaskView } from '../task/TaskView.tsx'
+import { VoiceContext } from '../voice/context.ts'
+import { useVoice } from '../voice/useVoice.ts'
 import { BranchMenu } from './BranchMenu.tsx'
 import { CleanUpTasks } from './CleanUpTasks.tsx'
 import { CloneDialog } from './CloneDialog.tsx'
@@ -176,6 +179,7 @@ const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string
   general: 'General',
   appearance: 'Appearance',
   notifications: 'Notifications',
+  voice: 'Voice and spelling',
   storage: 'Storage',
   usage: 'Usage',
   shortcuts: 'Keyboard shortcuts',
@@ -884,20 +888,27 @@ export function Shell({ client }: { client: EngineClient }) {
   }
 
   useNotifications(state, everything, go)
+  const voice = useVoice(client, data.settings?.voice, {
+    onSettings: () => go({ kind: 'settings', page: 'voice' }),
+  })
 
   /** What the composer does itself: "/mcp" shows the MCP servers, which agents tell people to see that way. */
   const command = (_: Command) => go({ kind: 'settings', page: 'skills' })
 
   // The keys of the app, from anywhere. Writing a message, stopping and going to the latest message belong to the task,
   // which handles them.
-  const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole })
-  latest.current = { go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole }
+  const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole, voice })
+  latest.current = { go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole, voice }
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       const shortcut = shortcutOf(event, mac)
       if (!shortcut || shortcut === 'focus' || shortcut === 'stop' || shortcut === 'latest') return
       // ⇧⌘↩ elsewhere stays with what has the keys, like a new line in the composer of a new conversation.
       if (shortcut === 'whole' && !latest.current.canWhole) return
+      // Nor do the keys of the voice, where that is off.
+      const speaks = latest.current.voice
+      if (shortcut === 'dictate' && !speaks?.settings.dictate) return
+      if (shortcut === 'talk' && !speaks?.settings.talk) return
       event.preventDefault()
       event.stopPropagation()
       const {
@@ -929,6 +940,10 @@ export function Shell({ client }: { client: EngineClient }) {
       // Held down, it does it once, instead of flipping the panel back and forth.
       else if (shortcut === 'whole') {
         if (!event.repeat) toggleWhole()
+      } else if (shortcut === 'dictate') {
+        if (!event.repeat) speaks?.control.toggleHere()
+      } else if (shortcut === 'talk') {
+        // Comes with Talk.
       } else if (shortcut === 'previousTab') tab(at - 1)
       else if (shortcut === 'nextTab') tab(at + 1)
       else if (opened[shortcut.tab - 1]) tab(shortcut.tab - 1)
@@ -1268,6 +1283,9 @@ export function Shell({ client }: { client: EngineClient }) {
                 )}
                 {route.kind === 'settings' && route.page === 'appearance' && <AppearancePage />}
                 {route.kind === 'settings' && route.page === 'notifications' && <NotificationsPage />}
+                {route.kind === 'settings' && data.settings?.voice && route.page === 'voice' && (
+                  <VoicePage state={state} voice={data.settings.voice} />
+                )}
                 {route.kind === 'settings' && route.page === 'shortcuts' && <ShortcutsPage />}
                 {route.kind === 'settings' &&
                   route.page.startsWith('project:') &&
@@ -1460,7 +1478,9 @@ export function Shell({ client }: { client: EngineClient }) {
   // What Vecdo kept before commands took it away, for the lines of the chats and for Storage.
   return (
     <KeptBackups value={kept}>
-      <LearnedRules value={learned}>{screen}</LearnedRules>
+      <LearnedRules value={learned}>
+        <VoiceContext.Provider value={voice}>{screen}</VoiceContext.Provider>
+      </LearnedRules>
     </KeptBackups>
   )
 }

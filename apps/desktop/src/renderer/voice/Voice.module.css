@@ -1,0 +1,162 @@
+/* The microphone and Talk in the controls of a composer, as the owner chose on 2026-12-23 (A1). */
+.button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 14px;
+  background: transparent;
+  touch-action: none;
+}
+
+.button:hover {
+  background: var(--bg-control);
+}
+
+/* While it listens: Ember is the signal that the microphone is on. */
+.live,
+.live:hover {
+  background: color-mix(in srgb, var(--brand-ember) 20%, transparent);
+}
+
+/* What is heard, over the controls: one line, whose end shows. */
+.strip {
+  container-type: inline-size;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 34px;
+  margin: 0;
+  padding: 3px 4px 3px 10px;
+  border: none;
+  border-radius: 9px;
+  background: var(--bg-control);
+}
+
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
+.heard {
+  composes: ui soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  padding-block: 4px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.waits {
+  color: var(--text-quiet);
+}
+
+.time {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.act {
+  composes: meta main from "../type.module.css";
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--line-card);
+  border-radius: 7px;
+  background: var(--bg-raised);
+  font-weight: 500;
+}
+
+.act:hover {
+  background: var(--line-card);
+}
+
+/* Five bars that move with the sound, so that the user sees that they are heard. */
+.bars {
+  --level: 0;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+}
+
+.bars span {
+  width: 2.5px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--brand-ember);
+  transform: scaleY(max(0.18, calc(var(--level) * var(--part))));
+  transition: transform 0.1s linear;
+}
+
+.bars span:nth-child(1) {
+  --part: 0.5;
+}
+
+.bars span:nth-child(2) {
+  --part: 0.85;
+}
+
+.bars span:nth-child(3) {
+  --part: 1;
+}
+
+.bars span:nth-child(4) {
+  --part: 0.75;
+}
+
+.bars span:nth-child(5) {
+  --part: 0.45;
+}
+
+/* What went wrong, and what helps. */
+.problem {
+  composes: strip;
+  color: var(--status-waiting);
+}
+
+.problemText {
+  composes: ui from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
+.close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.close:hover {
+  background: var(--line-card);
+}
+
+.button:focus-visible,
+.act:focus-visible,
+.close:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}
+
+/* A narrow composer keeps the words of the user, and its buttons their icons. */
+@container (max-width: 420px) {
+  .actName {
+    display: none;
+  }
+}
+
+/* The words that just came in, for a moment, so that the user sees what to read. */
+::highlight(vecdo-said) {
+  background-color: color-mix(in srgb, var(--brand-ember) 22%, transparent);
+}

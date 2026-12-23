@@ -1,0 +1,359 @@
+// @vitest-environment jsdom
+import type { EngineClient, VoiceMessage } from '@vecdo/client'
+import { RequestError, type VoiceEvent } from '@vecdo/protocol'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { type Box, VoiceControl } from '../src/renderer/voice/control.ts'
+import type { OpenMicrophone } from '../src/renderer/voice/microphone.ts'
+import type { Lent, MicrophoneAccess } from '../src/shared/voice.ts'
+
+// Dictate in the window, without a microphone, an engine or Google: what the user says always arrives in the box that
+// they spoke to, or in its draft, and never twice, whatever ends it.
+
+beforeEach(() => void vi.useFakeTimers())
+afterEach(() => {
+  vi.useRealTimers()
+  document.body.replaceChildren()
+})
+
+/** Lets everything happen that waits for nothing. */
+const settle = () => vi.advanceTimersByTimeAsync(0)
+
+/** An engine that keeps what it was asked. `refuse`: what it answers to a method instead. */
+function engine(refuse: Record<string, Error> = {}) {
+  const asked: { method: string; params: Record<string, unknown> }[] = []
+  const listeners = new Set<(message: VoiceMessage) => void>()
+  let lose = () => {}
+  const closed = new Promise<void>((resolve) => {
+    lose = resolve
+  })
+  const client = {
+    closed,
+    request: async (method: string, params: Record<string, unknown>) => {
+      asked.push({ method, params })
+      if (refuse[method]) throw refuse[method]
+      return {}
+    },
+    onVoice: (listener: (message: VoiceMessage) => void) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  } as unknown as EngineClient
+  const of = (method: string) => asked.filter((one) => one.method === method).map(({ params }) => params)
+  return {
+    ...{ client, lose, of },
+    methods: () => asked.map(({ method }) => method),
+    /** What the engine says of what was opened last. */
+    says: (event: VoiceEvent, id = of('voice.start').at(-1)?.id as string) => {
+      for (const listener of listeners) listener({ type: 'voice', id, event })
+    },
+  }
+}
+
+/** A microphone that hears what the test says. `opens`: when it is open. */
+function microphone(opens: Promise<void> = Promise.resolve()) {
+  let parts: Parameters<OpenMicrophone>[0] | null = null
+  const close = vi.fn()
+  const open: OpenMicrophone = async (given) => {
+    await opens
+    parts = given
+    return { close }
+  }
+  return {
+    ...{ open: vi.fn(open), close },
+    hears: (data: string, loud = 0.1) => parts?.heard(data, loud),
+    goes: () => parts?.gone(),
+  }
+}
+
+const app = ({ hint = '1234' as string | null, access = 'granted' as MicrophoneAccess } = {}) => ({
+  key: vi.fn(async () => ({ hint, sealed: true })),
+  setKey: vi.fn(async () => ({ state: 'works' as const, why: null })),
+  lendKey: vi.fn(async (): Promise<Lent> => (hint === null ? 'none' : 'lent')),
+  microphone: vi.fn(async () => access),
+  microphoneSettings: vi.fn(),
+  spelling: vi.fn(),
+})
+
+/** A box, and the draft that its words are kept in once it is gone. */
+function box({ kept = true } = {}) {
+  const words: string[] = []
+  const draft: string[] = []
+  const element = document.createElement('div')
+  element.append(document.createElement('textarea'))
+  document.body.append(element)
+  const made: Box = {
+    put: (said) => void words.push(said),
+    keep: kept ? (said) => void draft.push(said) : null,
+    focus: () => element.querySelector('textarea')?.focus(),
+    element: () => element,
+  }
+  return { ...{ box: made, words, draft, element } }
+}
+
+/** A window that listens to a box already. */
+async function listening(options: { kept?: boolean; refuse?: Record<string, Error> } = {}) {
+  const [here, mic, one] = [engine(options.refuse), microphone(), box(options)]
+  const control = new VoiceControl(app(), mic.open)
+  const stop = control.use(here.client)
+  const leave = control.enter(one.box)
+  control.toggle(one.box)
+  await settle()
+  return { control, engine: here, mic, one, leave, stop }
+}
+
+test('what is said shows while it is heard, and goes into the box once the user finished', async () => {
+  const { control, engine, mic, one } = await listening()
+  expect(control.state().dictating).toMatchObject({ box: one.box, phase: 'listening', heard: '' })
+  expect(document.activeElement?.tagName).toBe('TEXTAREA')
+  expect(engine.of('voice.start')).toMatchObject([
+    { kind: 'dictate', here: { workspaceId: null, projectId: null, start: null } },
+  ])
+  const louds: number[] = []
+  const quiet = control.onLevel((loud) => louds.push(loud))
+  mic.hears('AAAA', 0.2)
+  engine.says({ kind: 'ready' })
+  engine.says({ kind: 'hearing', text: 'login page ကို' })
+  expect(control.state().dictating?.heard).toBe('login page ကို')
+  expect(one.words).toEqual([])
+  control.toggle(one.box)
+  expect(control.state().dictating?.phase).toBe('finishing')
+  // The last word is still said while the button is pressed.
+  mic.hears('BBBB', 0.3)
+  expect(mic.close).not.toHaveBeenCalled()
+  expect(engine.methods()).not.toContain('voice.done')
+  await vi.advanceTimersByTimeAsync(250)
+  expect(mic.close).toHaveBeenCalled()
+  expect(engine.of('voice.sound').map(({ data }) => data)).toEqual(['AAAA', 'BBBB'])
+  expect(engine.methods().at(-1)).toBe('voice.done')
+  engine.says({ kind: 'words', text: ' login page ကို ပြင်ပေး ' })
+  engine.says({ kind: 'ended', why: 'done' })
+  expect(one.words).toEqual(['login page ကို ပြင်ပေး'])
+  expect(control.state()).toEqual({ dictating: null, problem: null })
+  expect(louds).toEqual([0.2, 0.3])
+  quiet()
+  // What comes after the end is nothing any more.
+  engine.says({ kind: 'words', text: 'again' })
+  expect(one.words).toHaveLength(1)
+})
+
+test('the first word is heard although the engine does not know of it yet, and nothing is lost of a quick one', async () => {
+  const [here, mic, one] = [engine(), microphone(), box()]
+  const bridge = app()
+  let lend = (_: Lent) => {}
+  bridge.lendKey.mockImplementation(() => new Promise((resolve) => (lend = resolve)))
+  const control = new VoiceControl(bridge, mic.open)
+  control.use(here.client)
+  control.enter(one.box)
+  control.toggle(one.box)
+  await settle()
+  mic.hears('AAAA')
+  mic.hears('BBBB')
+  control.finish()
+  await vi.advanceTimersByTimeAsync(300)
+  // The microphone is closed, and the engine still did not hear of anything.
+  expect(mic.close).toHaveBeenCalled()
+  expect(here.methods()).toEqual([])
+  lend('lent')
+  await settle()
+  expect(here.methods()).toEqual(['voice.start', 'voice.sound', 'voice.sound', 'voice.done'])
+  here.says({ kind: 'words', text: 'yes' })
+  here.says({ kind: 'ended', why: 'done' })
+  expect(one.words).toEqual(['yes'])
+})
+
+test('only Cancel throws away what was said', async () => {
+  const { control, engine, mic, one } = await listening()
+  engine.says({ kind: 'hearing', text: 'delete everything' })
+  control.cancel()
+  expect(mic.close).toHaveBeenCalled()
+  expect(engine.methods().at(-1)).toBe('voice.stop')
+  expect(control.state()).toEqual({ dictating: null, problem: null })
+  engine.says({ kind: 'words', text: 'delete everything' })
+  expect([...one.words, ...one.draft]).toEqual([])
+})
+
+test('without a key nobody is asked for the microphone, and a refused microphone says where to allow it', async () => {
+  const [here, mic, one] = [engine(), microphone(), box()]
+  const bridge = app({ hint: null })
+  const control = new VoiceControl(bridge, mic.open)
+  control.use(here.client)
+  control.enter(one.box)
+  control.toggle(one.box)
+  await settle()
+  expect(control.state().problem).toMatchObject({ box: one.box, help: { do: 'settings', label: 'Open Settings' } })
+  expect(bridge.microphone).not.toHaveBeenCalled()
+  control.dismiss()
+  expect(control.state().problem).toBeNull()
+
+  const refused = new VoiceControl(app({ access: 'denied' }), mic.open)
+  refused.use(here.client)
+  refused.enter(one.box)
+  refused.toggle(one.box)
+  await settle()
+  expect(refused.state().problem).toMatchObject({ help: { do: 'system' } })
+  expect(mic.open).not.toHaveBeenCalled()
+  expect(here.methods()).toEqual([])
+})
+
+test('a mistake keeps what was heard until then, and says why', async () => {
+  // Google ends it.
+  const google = await listening()
+  google.engine.says({ kind: 'words', text: 'half of it' })
+  google.engine.says({ kind: 'ended', why: 'network' })
+  expect(google.one.words).toEqual(['half of it'])
+  expect(google.control.state().problem?.text).toBe('The connection was lost. What you said is in the box.')
+  // The connection to the engine itself is gone, which then says nothing any more.
+  const gone = await listening()
+  gone.engine.says({ kind: 'hearing', text: 'still here' })
+  gone.engine.lose()
+  await settle()
+  expect(gone.one.words).toEqual(['still here'])
+  expect(gone.mic.close).toHaveBeenCalled()
+  expect(gone.control.state().problem?.text).toContain('What you said is in the box.')
+  // Nothing was heard at all.
+  const nothing = await listening()
+  nothing.control.finish()
+  await vi.advanceTimersByTimeAsync(300)
+  nothing.engine.says({ kind: 'ended', why: 'done' })
+  expect(nothing.control.state().problem?.text).toBe('Nothing was heard.')
+  // The engine or the browser refuses.
+  const busy = await listening({ refuse: { 'voice.start': new RequestError('busy', 'Another window') } })
+  expect(busy.control.state().problem?.text).toBe('Another window of Vecdo is listening now.')
+  expect(busy.mic.close).toHaveBeenCalled()
+  const [here, one] = [engine(), box()]
+  const none = new VoiceControl(app(), async () => {
+    throw new DOMException('Requested device not found', 'NotFoundError')
+  })
+  none.use(here.client)
+  none.enter(one.box)
+  none.toggle(one.box)
+  await settle()
+  expect(none.state().problem?.text).toBe('No microphone was found.')
+  expect(here.methods().at(-1)).toBe('voice.stop')
+})
+
+test("an app that the engine does not know as the user's yet, and one that cannot reach it, say so", async () => {
+  const [here, mic, one] = [engine(), microphone(), box()]
+  const bridge = app()
+  const control = new VoiceControl(bridge, mic.open)
+  control.use(here.client)
+  control.enter(one.box)
+  bridge.lendKey.mockResolvedValueOnce('stranger')
+  control.toggle(one.box)
+  await settle()
+  expect(control.state().problem?.text).toContain('not accepted as yours yet')
+  expect(mic.close).toHaveBeenCalledTimes(1)
+  bridge.lendKey.mockRejectedValueOnce(new Error('The engine could not be started'))
+  control.toggle(one.box)
+  await settle()
+  expect(control.state().problem?.text).toBe('The connection to the engine was lost.')
+  expect(mic.close).toHaveBeenCalledTimes(2)
+  expect(here.of('voice.start')).toEqual([])
+})
+
+test('what was said to a chat goes to its draft when the user went to another one meanwhile', async () => {
+  const { control, engine, mic, one, leave } = await listening()
+  engine.says({ kind: 'hearing', text: 'for the first chat' })
+  leave()
+  const second = box()
+  control.enter(second.box)
+  // The microphone is off for the user, and what they said is still written down.
+  expect(control.state().dictating).toBeNull()
+  await vi.advanceTimersByTimeAsync(300)
+  expect(mic.close).toHaveBeenCalled()
+  engine.says({ kind: 'words', text: 'for the first chat.' })
+  engine.says({ kind: 'ended', why: 'done' })
+  expect(one.words).toEqual([])
+  expect(one.draft).toEqual(['for the first chat.'])
+  expect(second.words).toEqual([])
+  // A box that keeps nothing takes its words with it.
+  const loose = await listening({ kept: false })
+  loose.leave()
+  expect(loose.engine.methods().at(-1)).toBe('voice.stop')
+})
+
+test('speaking to another box finishes with the first one, whose words go in as they were heard', async () => {
+  const { control, engine, one } = await listening()
+  engine.says({ kind: 'hearing', text: 'the first' })
+  const second = box()
+  control.enter(second.box)
+  control.toggle(second.box)
+  await settle()
+  expect(one.words).toEqual(['the first'])
+  expect(engine.methods().filter((method) => method !== 'voice.sound')).toEqual([
+    ...['voice.start', 'voice.stop', 'voice.start'],
+  ])
+  const [first, last] = engine.of('voice.start')
+  // The end of the first one says nothing about the second.
+  engine.says({ kind: 'words', text: 'the first' }, first?.id as string)
+  engine.says({ kind: 'ended', why: 'cancelled' }, first?.id as string)
+  expect(control.state().dictating?.box).toBe(second.box)
+  engine.says({ kind: 'words', text: 'the second' }, last?.id as string)
+  expect(second.words).toEqual(['the second'])
+  expect(one.words).toEqual(['the first'])
+})
+
+test('the keys of the app speak into the box with the cursor, else into the newest, and finish', async () => {
+  const [here, mic] = [engine(), microphone()]
+  const control = new VoiceControl(app(), mic.open)
+  control.use(here.client)
+  control.toggleHere()
+  await settle()
+  expect(here.methods()).toEqual([]) // nowhere to put words
+  const [left, right] = [box(), box()]
+  control.enter(left.box)
+  const leaveRight = control.enter(right.box)
+  control.toggleHere()
+  expect(control.state().dictating?.box).toBe(right.box)
+  await settle()
+  control.toggleHere()
+  expect(control.state().dictating?.phase).toBe('finishing')
+  control.cancel()
+  left.element.querySelector('textarea')?.focus()
+  control.toggleHere()
+  expect(control.state().dictating?.box).toBe(left.box)
+  control.cancel()
+  leaveRight()
+  ;(document.activeElement as HTMLElement).blur()
+  control.toggleHere()
+  expect(control.state().dictating?.box).toBe(left.box)
+})
+
+test('letting go before the microphone is open says nothing, and closes it as soon as it is', async () => {
+  let opened = () => {}
+  const mic = microphone(new Promise((resolve) => (opened = resolve)))
+  const [here, one] = [engine(), box()]
+  const control = new VoiceControl(app(), mic.open)
+  control.use(here.client)
+  control.enter(one.box)
+  control.toggle(one.box)
+  await settle()
+  expect(control.state().dictating?.phase).toBe('opening')
+  control.finish()
+  expect(control.state()).toEqual({ dictating: null, problem: null })
+  expect(here.methods().at(-1)).toBe('voice.stop')
+  opened()
+  await settle()
+  expect(mic.close).toHaveBeenCalledTimes(1)
+  // A headset that is taken away finishes like the button.
+  const taken = await listening()
+  taken.mic.goes()
+  await vi.advanceTimersByTimeAsync(300)
+  expect(taken.engine.methods().at(-1)).toBe('voice.done')
+})
+
+test('a new connection to the engine hears what comes next, and the old one nothing', async () => {
+  const { control, engine: old, one, stop } = await listening()
+  old.says({ kind: 'hearing', text: 'before' })
+  stop()
+  expect(one.words).toEqual(['before'])
+  const next = engine()
+  control.use(next.client)
+  control.toggle(one.box)
+  await settle()
+  expect(next.of('voice.start')).toHaveLength(1)
+  const id = next.of('voice.start')[0]?.id as string
+  old.says({ kind: 'words', text: 'from the old one' }, id)
+  next.says({ kind: 'words', text: 'from the new one' }, id)
+  expect(one.words).toEqual(['before', 'from the new one'])
+})

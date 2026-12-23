@@ -926,6 +926,7 @@ export function TaskView({
                     <Composer
                       text={text}
                       onText={setText}
+                      draftKey={draftKey}
                       placeholder={running ? 'Tell it more while it works' : 'Add a follow-up'}
                       account={next?.account ?? null}
                       model={next ? modelName(next.account, next.model) : null}

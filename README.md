@@ -278,6 +278,14 @@ Open a file in a chat or in Files to preview it beside the chat. HTML runs in an
 only. Markdown, CSV, TSV and JSON have a formatted view and a Code button. The panel also shows images, PDF, audio
 and video. Workspace previews are limited to 20 MB. Changes still opens the diff.
 
+## Voice and spelling
+
+The microphone in a message box writes down what you say, in Burmese, English and 86 other languages, also mixed. Press it, speak, and press it again, or hold it while you speak; **⇧⌘M** does the same. The words go where the cursor is, and you send them yourself. Esc and Return also finish, and only Cancel throws away what you said.
+
+It needs your own key of [Google AI Studio](https://aistudio.google.com/apikey), in **Settings › Voice and spelling**. The app keeps the key sealed for itself, and only the engine talks to Google, while the microphone is on. With a free key Google may use what you say to improve its products, and people may read it; not with a key that has billing. The microphone closes after 30 quiet seconds, and you say how long it may be open in a day.
+
+English words that are not right are underlined while you write. Click one with the right button and pick the right word. The checker of your computer does this, without AI, and nothing is sent.
+
 ## The browser
 
 The panel of a task has a browser (⇧⌘B) for its app or any page of the web. Use + inside Browser to open more tabs. The first tab stays with the agent. Extra tabs stay open when you switch tasks and close with the Browser tool. All tabs share one store of sign-ins, apart from your own browsers and kept when Vecdo quits. **Clear browsing data** in its ··· menu forgets them.

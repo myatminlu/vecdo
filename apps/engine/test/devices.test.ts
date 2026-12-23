@@ -440,7 +440,7 @@ test('a second app waits until an accepted app says it is the user own, and what
 
   // Nothing it grants counts, and it cannot accept itself.
   const { id, publicKey } = second.device as NonNullable<typeof second.device>
-  await expect(second.request('device.accept', { id, publicKey })).rejects.toThrow('Only the Vecdo app does this')
+  await expect(second.request('device.accept', { id, publicKey })).rejects.toThrow('not accepted as yours yet')
   // What only an app grants is refused at once: only the terminal waits for a yes in the app.
   await expect(second.request('settings.set', { review: false })).rejects.toThrow('not accepted as yours yet')
   expect(await app.request('confirmation.list', {})).toEqual([])

@@ -83,6 +83,8 @@ import type { Trash } from './trash.ts'
 import { type BotDelays, VecdoBot } from './vecdo-bot.ts'
 import { BotPulls } from './vecdo-bot-pulls.ts'
 import { BotTools } from './vecdo-bot-tools.ts'
+import { Voice, type VoiceTimes } from './voice.ts'
+import type { Google } from './voice-google.ts'
 import { type WakeDelays, Wakes } from './wakes.ts'
 import { sealClosed, sealPrivate } from './windows-helper.ts'
 import { isMadeAgain, Workspaces } from './workspaces.ts'
@@ -199,6 +201,10 @@ interface Options {
     sampled?: () => boolean
     minimum?: () => boolean
   }
+  /**
+   * Another Google, and other times, for the voice in tests. Never from the environment: the key of the user goes there.
+   */
+  voice?: { google?: Google; times?: Partial<VoiceTimes>; now?: () => number }
 }
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
@@ -867,6 +873,7 @@ export async function startEngine(
     })
   }
   const terminals = new Terminals(store, options.terminals)
+  const voice = new Voice({ store, ...options.voice })
   // The shells of a task end before its folders go, and so do its containers that see them. A deleted task takes its
   // notes and the files of its chats along, once its folders have gone.
   workspaces.useLeaving(
@@ -921,6 +928,7 @@ export async function startEngine(
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     ...{ install: manageCli, cancelUpdate, agents },
     service: options.service ?? noService,
+    voice,
     github,
     finder: new FileFinder(store, workspaces),
     // Not before the engine is there, which a client cannot ask before it has started anyway.
@@ -1060,6 +1068,7 @@ export async function startEngine(
       stopInstalls.abort()
       rmSync(file, { force: true })
       const shells = terminals.closeAll()
+      voice.close()
       accountPauses.close()
       automations.close()
       followUps.close()

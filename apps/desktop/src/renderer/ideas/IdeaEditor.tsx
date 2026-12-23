@@ -7,7 +7,7 @@ import { Menu } from '../parts/Menu.tsx'
 import { Button, Icon, projectIcon } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './Ideas.module.css'
-import { hasIdea, savedIdea } from './plan.ts'
+import { hasIdea, NEW_IDEA, savedIdea } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -80,6 +80,7 @@ export function IdeaEditor({
       <Composer
         text={text}
         onText={onText}
+        draftKey={idea ? undefined : NEW_IDEA}
         placeholder="An idea, feedback for later, a picture…"
         account={null}
         model={null}

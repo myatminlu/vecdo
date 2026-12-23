@@ -512,6 +512,7 @@ export const NewConversation = memo(function NewConversation({
     <Composer
       text={text}
       onText={setText}
+      draftKey={storageKey}
       placeholder={project?.computer ? 'Ask anything, also about this computer' : 'Describe a task'}
       mentions={mentions}
       account={account}

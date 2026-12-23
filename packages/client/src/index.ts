@@ -26,6 +26,9 @@ export type TerminalMessage = Extract<ServerMessage, { type: 'terminal.output' |
 /** What an agent does in the browser of a task, for the client that hosts the browser. */
 export type BrowserMessage = Extract<ServerMessage, { type: 'browser.command' }>
 
+/** What comes of the microphone that this client opened. */
+export type VoiceMessage = Extract<ServerMessage, { type: 'voice' }>
+
 /** One connection to an engine. Uses only web APIs, so it also runs in a browser window and on a phone. */
 export class EngineClient {
   /** Resolves when the connection ends, for any reason. */
@@ -39,6 +42,7 @@ export class EngineClient {
   readonly #changeListeners = new Set<(change: Change) => void>()
   readonly #terminalListeners = new Set<(message: TerminalMessage) => void>()
   readonly #browserListeners = new Set<(message: BrowserMessage) => void>()
+  readonly #voiceListeners = new Set<(message: VoiceMessage) => void>()
   readonly #confirmingListeners = new Set<(method: string) => void>()
   /** What the answers of the questions that wait grant beyond this once, by the id of the question. */
   readonly #lasting = new Map<string, Record<string, Subject[]>>()
@@ -229,6 +233,12 @@ export class EngineClient {
     return () => this.#browserListeners.delete(listener)
   }
 
+  /** Calls `listener` with what is heard and said after `voice.start`. Gives what stops listening. */
+  onVoice(listener: (message: VoiceMessage) => void): () => void {
+    this.#voiceListeners.add(listener)
+    return () => this.#voiceListeners.delete(listener)
+  }
+
   /**
    * Calls `listener` when a request of this terminal waits until the user says yes in an app, with its method. Its
    * result comes after that.
@@ -262,6 +272,10 @@ export class EngineClient {
     }
     if (message.type === 'browser.command') {
       for (const listener of this.#browserListeners) listener(message)
+      return
+    }
+    if (message.type === 'voice') {
+      for (const listener of this.#voiceListeners) listener(message)
       return
     }
     if (message.type === 'confirming') {

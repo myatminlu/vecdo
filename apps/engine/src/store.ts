@@ -61,6 +61,7 @@ import {
   type TurnEvent,
   type Usage,
   type VecdoBot,
+  VOICE_DEFAULTS,
   type Woke,
   type Workspace,
   weekResetsAt,
@@ -172,6 +173,8 @@ const SKILL_ORIGINS = 'skillOrigins'
 const PAUSE = 'pause'
 /** The key of what the engine keeps of Vecdo Bot, beside the settings, which clients see. */
 const BOT = 'vecdoBotState'
+/** The key of how long the microphone was open on the last day that it was, beside the settings. */
+const VOICE_DAY = 'voiceDay'
 
 /**
  * What is paused, as the engine keeps it: since when everything is held (`all`), and the chats that are pausing, whose
@@ -378,6 +381,7 @@ export class Store {
       splitDefaults: {},
       decider: DECIDER_DEFAULTS,
       vecdoBot: BOT_DEFAULTS,
+      voice: VOICE_DEFAULTS,
     }
     const all = Object.fromEntries(changed.map((row) => [row.key, row.value]))
     // What says what agents may do counts only as a device of the user granted it: else it is as Vecdo starts.
@@ -386,7 +390,22 @@ export class Store {
     const askBefore = { ...ASK_BEFORE, ...(stored.askBefore as object | undefined) }
     const decider = { ...DECIDER_DEFAULTS, ...(stored.decider as object | undefined) }
     const vecdoBot = { ...BOT_DEFAULTS, ...(stored.vecdoBot as object | undefined) }
-    return Settings.parse({ ...defaults, ...stored, askBefore, decider, vecdoBot })
+    const voice = { ...VOICE_DEFAULTS, ...(stored.voice as object | undefined) }
+    return Settings.parse({ ...defaults, ...stored, askBefore, decider, vecdoBot, voice })
+  }
+
+  /** For how many seconds the microphone was open, on the last day that it was. */
+  getVoiceDay(): { day: string; seconds: number } {
+    const value = this.#db.select().from(settings).where(eq(settings.key, VOICE_DAY)).get()?.value
+    return { day: '', seconds: 0, ...(value as { day: string; seconds: number } | undefined) }
+  }
+
+  setVoiceDay(value: { day: string; seconds: number }): void {
+    this.#db
+      .insert(settings)
+      .values({ key: VOICE_DAY, value })
+      .onConflictDoUpdate({ target: settings.key, set: { value } })
+      .run()
   }
 
   /** What the engine keeps of Vecdo Bot. */
@@ -705,7 +724,7 @@ export class Store {
   }
 
   changeSettings(changes: Params<'settings.set'>): Settings {
-    const { reviewer, decider, vecdoBot, cliPaths = {} } = changes
+    const { reviewer, decider, vecdoBot, voice, cliPaths = {} } = changes
     // A key would be charged for every review and every decision, which the user did not choose to pay for, and for
     // everything that Vecdo Bot does.
     const ticked = (vecdoBot?.logins ?? []).map((accountId) => ({ accountId }))
@@ -730,6 +749,7 @@ export class Store {
       ...(vecdoBot
         ? { vecdoBot: { ...BOT_DEFAULTS, ...set.vecdoBot, ...vecdoBot, on: set.vecdoBot?.on ?? false } }
         : {}),
+      ...(voice ? { voice: { ...VOICE_DEFAULTS, ...set.voice, ...voice } } : {}),
       // A client that does not know a question of "When to ask" leaves it as the user set it.
       ...(changes.askBefore ? { askBefore: { ...set.askBefore, ...changes.askBefore } } : {}),
     }

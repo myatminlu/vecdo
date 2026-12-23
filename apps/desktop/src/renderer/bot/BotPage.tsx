@@ -387,6 +387,7 @@ function BotChat({
             <Composer
               text={text}
               onText={setText}
+              draftKey={`chat:${chatId}`}
               placeholder={running ? 'Tell it more while it works' : 'Tell Vecdo Bot anything…'}
               account={null}
               model={null}
