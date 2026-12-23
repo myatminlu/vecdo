@@ -244,7 +244,6 @@ export const Sidebar = memo(function Sidebar({
       </div>
 
       <div className={styles.mainMenu}>
-        {data.bot && <BotRow bot={data.bot} selected={route.kind === 'bot'} onOpen={() => onRoute({ kind: 'bot' })} />}
         <button
           type="button"
           className={styles.search}
@@ -264,6 +263,7 @@ export const Sidebar = memo(function Sidebar({
           <Icon src={iconPlus} />
           <span className={styles.menuName}>New conversation</span>
         </button>
+        {data.bot && <BotRow bot={data.bot} selected={route.kind === 'bot'} onOpen={() => onRoute({ kind: 'bot' })} />}
         <button
           type="button"
           className={`${styles.menuRow} ${route.kind === 'accounts' ? styles.selected : ''}`}
