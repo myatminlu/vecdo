@@ -313,6 +313,37 @@ test('a question that waits already is answered by the bot once its task is hand
   expect(await decided('Which?', ({ byBot }) => byBot === true)).toMatchObject({ answer: 'Red' })
 })
 
+test('the bot asks to lead only what the owner asked for in that turn, and leads nothing before their press', async () => {
+  const { plan, tell, task, client, chat, woken, project } = await setup()
+  const mine = await task('Mine', null)
+  const cards = () => chat.events.flatMap(({ event }) => (event.type === 'lead.asked' ? [event] : []))
+  const isLed = async (id: string) =>
+    (await client().request('workspace.list', { projectId: project.id })).some((one) => one.id === id && one.handedAt)
+  const card = does(tool('ask_to_lead', { tasks: ['Mine', 'mine'] }))
+  // Twice in one turn, and the second shows none.
+  await tell('Lead the task Mine.', async function* (input, stopped) {
+    for await (const event of card(input, stopped)) if (event.type !== 'turn.finished') yield event
+    yield* card(input, stopped)
+  })
+  expect(cards()).toMatchObject([{ workspaceIds: [mine.workspaceId], text: expect.stringContaining('"Mine"') }])
+  expect(await isLed(mine.workspaceId)).toBe(false)
+  await tell('And that one.', tool('ask_to_lead', { tasks: ['Nowhere'] }))
+  await tell('All.', tool('ask_to_lead', { tasks: [] }))
+  expect(cards()).toHaveLength(1)
+  // Woken by Vecdo it may not, whatever the news say.
+  const other = await task('Other', null)
+  plan.bot.push(tool('ask_to_lead', { tasks: ['Other'] }))
+  await client().request('bot.hand', { workspaceId: mine.workspaceId, to: true })
+  await woken(1)
+  await vi.waitFor(() => expect(plan.bot).toEqual([]), PATIENTLY)
+  await settled()
+  expect(cards()).toHaveLength(1)
+  expect([await isLed(mine.workspaceId), await isLed(other.workspaceId)]).toEqual([true, false])
+  // What it leads already needs no card.
+  await tell('Lead Mine.', tool('ask_to_lead', { tasks: ['Mine'] }))
+  expect(cards()).toHaveLength(1)
+})
+
 test('a task of a main chat that is handed over and taken back never leaves that chat', async () => {
   const { task, start, client, log, has, wakesOf, woken, get } = await setup()
   await client().request('settings.set', { wakeLeads: true })

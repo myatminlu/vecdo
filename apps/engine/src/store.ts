@@ -3277,6 +3277,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'followup':
     case 'backup':
     case 'learned':
+    case 'lead.asked':
     case 'review.finished':
     case 'secret.saved':
     case 'merge':
