@@ -301,6 +301,18 @@ test('a task of a task that was handed over wakes it too, and it answers there',
   expect(await decided('Which?', ({ byBot }) => byBot === true)).toMatchObject({ answer: 'Red' })
 })
 
+test('a question that waits already is answered by the bot once its task is handed over, and never before', async () => {
+  const { plan, task, start, client, decided, wakesOf } = await setup({ answers: true })
+  const mine = await task('Mine', null)
+  await start(mine.id, 'ask Which? | Red | Blue')
+  // While the task is the user's own, the question is only theirs.
+  expect(await decided('Which?', ({ status }) => status === 'waiting')).toMatchObject({ bot: null })
+  expect(wakesOf()).toEqual([])
+  plan.answers.push([{ answer: 'Red', why: 'Fine.' }])
+  await client().request('bot.hand', { workspaceId: mine.workspaceId, to: true })
+  expect(await decided('Which?', ({ byBot }) => byBot === true)).toMatchObject({ answer: 'Red' })
+})
+
 test('a task of a main chat that is handed over and taken back never leaves that chat', async () => {
   const { task, start, client, log, has, wakesOf, woken, get } = await setup()
   await client().request('settings.set', { wakeLeads: true })
