@@ -34,6 +34,7 @@ import {
   type Family,
   type FollowUp,
   type FoundChat,
+  findStatus,
   followReset,
   handedSubject,
   type Idea,
@@ -51,6 +52,7 @@ import {
   type Project,
   type ProjectAccess,
   RequestError,
+  type Rests,
   Settings,
   type SharedFolder,
   type Subject,
@@ -227,6 +229,26 @@ const CHANGES_CHAT = new Set<TurnEvent['type']>([
   'turn.paused',
 ])
 
+/** Events after which a turn no longer only waits for the commands of its agent (`Rests`), besides those that end it. */
+const ENDS_REST = new Set<TurnEvent['type']>([
+  ...(['jobs', 'message.added', 'text.delta', 'tool.started', 'retry', 'account.switched'] as const),
+])
+
+/**
+ * What the status of an answer leaves to the user (`decide`): its first point in one line, and how many there are. `null`
+ * when it leaves nothing, or has no status.
+ */
+export function todoIn(answer: string | null): { text: string; count: number } | null {
+  const points = answer === null ? undefined : findStatus(answer)?.status?.find(({ kind }) => kind === 'decide')
+  const [first] = points?.items ?? []
+  if (!points || first === undefined) return null
+  const line = first.replace(/\s+/g, ' ').trim()
+  return { text: line.length > TODO_CHARS ? `${line.slice(0, TODO_CHARS - 1)}…` : line, count: points.items.length }
+}
+
+/** How long the point of `todoIn` is at most: it is for one line of a list, and goes with every change of its chat. */
+const TODO_CHARS = 300
+
 /** The status of a turn after this event, when the event ends it. */
 function endStatus(event: TurnEvent): Turn['status'] | undefined {
   if (event.type === 'turn.finished') return 'finished'
@@ -268,6 +290,8 @@ export class Store {
   readonly #listeners = new Set<(event: ChatEvent) => void>()
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
   readonly #changeListeners = new Set<(change: Change) => void>()
+  /** The running turns whose agent has ended an answer and waits for its commands, or did, with what it asked last. */
+  readonly #resting = new Map<string, { turnId: string; rests: Rests | null; asked: Rests['todo'] }>()
   /** When old checks of limits were last removed. */
   #prunedChecks = 0
   /**
@@ -1575,6 +1599,44 @@ export class Store {
     return this.#chatChanged(id)
   }
 
+  /** Whether the running turn of a chat only waits for the commands of its agent, and since when. */
+  #restsOf(chatId: string, turnId: string | undefined): Rests | null {
+    const known = this.#resting.get(chatId)
+    return known && known.turnId === turnId ? known.rests : null
+  }
+
+  /**
+   * What an event says about whether a turn only waits for commands of its agent in the background (`Rests`), which began
+   * with `seq`. The agent goes on when one ends or the user writes, and a turn that ends rests no more. Kept in memory: a
+   * turn never outlives the engine. Returns whether the chat looks different now.
+   */
+  #restsAfter({ id: turnId, chatId }: Pick<Turn, 'id' | 'chatId'>, event: TurnEvent, seq: number): boolean {
+    const known = this.#resting.get(chatId)
+    const before = known?.turnId === turnId ? known : undefined
+    if (event.type === 'jobs' && event.waiting && event.jobs.length > 0) {
+      const jobs = event.jobs.length
+      // Another of its commands ended, and the agent has said nothing new.
+      if (before?.rests) {
+        if (before.rests.jobs === jobs) return false
+        this.#resting.set(chatId, { ...before, rests: { ...before.rests, jobs } })
+        return true
+      }
+      const now = Date.now()
+      const left = todoIn(lastWords(this.readTurn(turnId)))
+      const todo = left && { ...left, at: before?.asked?.text === left.text ? before.asked.at : now }
+      this.#resting.set(chatId, { turnId, rests: { since: now, seq, jobs, todo }, asked: todo })
+      return true
+    }
+    const ended = endStatus(event) !== undefined
+    if (!before || (!ended && !ENDS_REST.has(event.type))) return false
+    // What it asked stays known while its turn runs, so that the same is not news again.
+    if (ended) this.#resting.delete(chatId)
+    // Someone has answered it: asked again after that, it is a new question.
+    else
+      this.#resting.set(chatId, { ...before, rests: null, ...(event.type === 'message.added' ? { asked: null } : {}) })
+    return before.rests !== null
+  }
+
   /** By the user, or by its agent after the first answer. Either way the agent does not write another one. */
   renameChat(id: string, title: string): Chat {
     this.getChat(id)
@@ -1595,13 +1657,14 @@ export class Store {
   }
 
   /**
-   * Marks a chat as unread again by moving `readSeq` just behind `lastSeq`. An empty chat (`lastSeq === 0`) or one
-   * that is already unread changes nothing and notifies nobody.
+   * Marks a chat as unread again by moving `readSeq` just behind `lastSeq`, or behind the answer after which its turn
+   * only waits (`Rests`). An empty chat (`lastSeq === 0`) or one that is already unread changes nothing and notifies
+   * nobody.
    */
   unreadChat(id: string): Chat {
     const chat = this.getChat(id)
     if (chat.lastSeq === 0) return chat
-    const target = chat.lastSeq - 1
+    const target = Math.min(chat.lastSeq, chat.rests?.seq ?? chat.lastSeq) - 1
     if ((chat.readSeq ?? 0) <= target) return chat
     this.#db.update(chats).set({ readSeq: target }).where(eq(chats.id, id)).run()
     return this.#chatChanged(id)
@@ -1700,6 +1763,7 @@ export class Store {
     const byUser = isBot ? { byUser: this.#userWroteLast(eq(events.turnId, lastTurn.id)) !== null } : {}
     return {
       ...{ ...chat, ...byUser, context, lastTurn, lastSeq: last?.seq ?? 0, status, waitingFor: waiting ?? null },
+      rests: status === 'running' ? this.#restsOf(chat.id, lastTurn?.id) : null,
       ...{ updatedAt: Math.max(...times.map((time) => time ?? 0)), continues: about },
     }
   }
@@ -1881,7 +1945,9 @@ export class Store {
       return this.#insertEvent(tx, { id: turnId, chatId: turn.chatId }, added)
     })
     if (!record) return null
+    const rests = this.#restsAfter({ id: turnId, chatId: record.chatId }, record.event, record.seq)
     this.#publish(record)
+    if (rests) this.#chatChanged(record.chatId)
     return this.findTurn(turnId) ?? null
   }
 
@@ -1967,10 +2033,11 @@ export class Store {
       }
       return this.#insertEvent(tx, turn, event)
     })
+    const rests = !afterEnd && this.#restsAfter(turn, event, record.seq)
     this.#publish(record)
     for (const id of dropped) this.#publishDecision(id)
     if (charged) this.#accountChanged(charged)
-    if (CHANGES_CHAT.has(event.type) || afterEnd) this.#chatChanged(turn.chatId)
+    if (CHANGES_CHAT.has(event.type) || afterEnd || rests) this.#chatChanged(turn.chatId)
     if (event.type === 'turn.paused' || dropped.length > 0) this.pauseChanged()
   }
 
@@ -2079,7 +2146,11 @@ export class Store {
    * `deleted`: also those of deleted tasks, which are gone for everyone, but whose answers the notes of the project keep
    * (`listProjectDecisions`).
    */
-  listDecisions(filter: { status?: Decision['status'] | undefined; chatId?: string; deleted?: boolean }): Decision[] {
+  listDecisions(filter: {
+    status?: Decision['status'] | undefined
+    chatId?: string | undefined
+    deleted?: boolean
+  }): Decision[] {
     return this.#db
       .select()
       .from(decisions)
