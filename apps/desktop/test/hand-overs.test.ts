@@ -184,8 +184,11 @@ test('chats of This computer, and a task of a project that the bot leads already
 
 test('taking one task back says what stays with the bot, or until when it would have had it', async () => {
   const [led, own] = [project({ handedAt: 1 }), project()]
-  expect(backNote(place('a', { handedAt: 1, handedUntil: MORNING }), led, 'bot', EVENING)).toBe(
-    'Handed over until Dec 24, 8:00 am',
+  const until = { handedAt: 1, handedUntil: MORNING, keptAt: MORNING }
+  expect(backNote(place('a', until), led, 'bot', EVENING)).toBe('Handed over until Dec 24, 8:00 am')
+  // Its project was handed over after it, so it stays the bot's when its own time is over.
+  expect(backNote(place('a', { ...until, keptAt: null }), led, 'bot', EVENING)).toBe(
+    'Only this one. Shop stays with it',
   )
   expect(backNote(place('a'), led, 'bot')).toBe('Only this one. Shop stays with it')
   expect(backNote(place('a', { handedAt: 1 }), own, 'bot')).toBe('It works on as your own task')
@@ -280,10 +283,13 @@ test('the board lists what is handed over: whole projects first, then tasks one 
   const tasks = [
     ...[place('a', { handedAt: 1 }), place('b', { handedAt: 9, handedUntil: MORNING }), place('c')],
     place('gone', { handedAt: 3, archivedAt: 4 }),
+    // Before its project, with which it goes on when its own time is over.
+    place('d', { projectId: 'web', handedAt: 4, handedUntil: MORNING - HOUR }),
   ]
   expect(handedRows(projects, tasks, (id) => (id === 'a' ? 'The title of a' : undefined))).toEqual([
     { kind: 'project', id: 'web', name: 'Web', until: MORNING },
     { kind: 'task', id: 'b', name: 'Task b', until: MORNING },
+    { kind: 'task', id: 'd', name: 'Task d', until: MORNING },
     { kind: 'task', id: 'a', name: 'The title of a', until: null },
   ])
 })

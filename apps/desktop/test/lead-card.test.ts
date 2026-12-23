@@ -229,8 +229,10 @@ test('a card reads how a task and a project stand now, and says no time that it 
     workspaces: [
       ...[place('a'), place('own', { handedAt: 5 }), place('kept', { keptAt: 5 }), place('old', { archivedAt: 5 })],
       ...[place('below', { leadChatId: 'chat-a' }), place('its', { leadChatId: 'bot', projectId: 'web' })],
+      ...[place('before', { handedAt: 5, handedUntil: MORNING })],
+      ...[place('after', { handedAt: 5, handedUntil: MORNING, keptAt: MORNING })],
     ],
-    led: new Set(['a', 'own', 'below', 'its']),
+    led: new Set(['a', 'own', 'below', 'its', 'before', 'after']),
     botId: 'bot',
     titleOf: (id) => (id === 'a' ? 'The title' : undefined),
   })
@@ -238,9 +240,11 @@ test('a card reads how a task and a project stand now, and says no time that it 
   expect(taskOf('own')).toMatchObject({ name: 'branch-own', led: true, until: null })
   expect(taskOf('its')).toMatchObject({ project: 'Web', full: false, led: true, until: null })
   expect(taskOf('below')).not.toHaveProperty('until')
+  // Both by themselves until the morning: one before its project, with which it goes on, and one after it.
+  expect([taskOf('before')?.until, taskOf('after')?.until]).toEqual([NOON, MORNING])
   expect(taskOf('kept')).toMatchObject({ led: false })
   expect([taskOf('old'), taskOf('nowhere'), projectOf('nowhere')]).toEqual([null, null, null])
-  expect(projectOf('shop')).toEqual({ id: 'shop', name: 'Shop', full: true, led: true, tasks: 4, kept: 1, until: NOON })
+  expect(projectOf('shop')).toEqual({ id: 'shop', name: 'Shop', full: true, led: true, tasks: 6, kept: 1, until: NOON })
   expect(projectOf('web')).toEqual({ id: 'web', name: 'Web', full: false, led: false, tasks: 1, kept: 0 })
   expect([howMany(1, 0), howMany(0, 2), howMany(2, 1)]).toEqual(['1 project', '2 tasks', '2 projects and 1 task'])
 })

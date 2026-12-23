@@ -61,10 +61,10 @@ export function handables({
   titleOf: (workspaceId: string) => string | undefined
 }): Handables {
   const projectOf = (id: string) => projects.find((one) => one.id === id)
-  const untilOfTask = ({ handedAt, handedUntil = null, leadChatId, projectId }: Workspace) => {
-    if (handedAt) return handedUntil
-    if (leadChatId !== null) return leadChatId === botId ? null : undefined
-    const project = projectOf(projectId)
+  const untilOfTask = (workspace: Workspace) => {
+    const project = projectOf(workspace.projectId)
+    if (workspace.handedAt) return ownEnd(workspace, project)
+    if (workspace.leadChatId !== null) return workspace.leadChatId === botId ? null : undefined
     return project?.handedAt ? (project.handedUntil ?? null) : undefined
   }
   return {
@@ -90,6 +90,17 @@ export function handables({
       }
     },
   }
+}
+
+/** Whether a task stays the bot's when its own time is over: the user handed over its project after it. */
+const goesOn = ({ keptAt }: Pick<Workspace, 'keptAt'>, project: Pick<Project, 'handedAt'> | null | undefined) =>
+  !keptAt && !!project?.handedAt
+
+/** Until when the bot leads a task that the user handed over by itself, `null` until they take it back. */
+function ownEnd(task: Workspace, project: Project | undefined): number | null {
+  const { handedUntil = null } = task
+  if (handedUntil === null || !goesOn(task, project)) return handedUntil
+  return project?.handedUntil ? Math.max(handedUntil, project.handedUntil) : null
 }
 
 /** The tasks that come with a project, not the archived ones. */
@@ -174,12 +185,13 @@ export const howMany = (projects: number, tasks: number): string =>
  * with the bot, because the task came with its project or with its main chat.
  */
 export function backNote(
-  { handedAt, handedUntil, leadChatId }: Pick<Workspace, 'handedAt' | 'handedUntil' | 'leadChatId'>,
+  task: Pick<Workspace, 'handedAt' | 'handedUntil' | 'keptAt' | 'leadChatId'>,
   project: Pick<Project, 'name' | 'handedAt'> | null,
   botId: string,
   now = Date.now(),
 ): string {
-  if (handedAt && handedUntil) return `Handed over until ${untilWord(handedUntil, now)}`
+  const { handedAt, handedUntil, leadChatId } = task
+  if (handedAt && handedUntil && !goesOn(task, project)) return `Handed over until ${untilWord(handedUntil, now)}`
   if (project?.handedAt) return `Only this one. ${project.name} stays with it`
   if (handedAt || leadChatId === botId) return 'It works on as your own task'
   return 'Only this one. Its main chat stays with it'
@@ -209,9 +221,12 @@ export function handedRows(
     ...workspaces
       .filter(({ handedAt, archivedAt }) => handedAt && archivedAt === null)
       .toSorted(newest)
-      .map(({ id, name, handedUntil = null }) => ({
-        ...{ kind: 'task' as const, id, until: handedUntil },
-        name: titleOf(id) ?? name,
-      })),
+      .map((task) => {
+        const project = projects.find(({ id }) => id === task.projectId)
+        return {
+          ...{ kind: 'task' as const, id: task.id, until: ownEnd(task, project) },
+          name: titleOf(task.id) ?? task.name,
+        }
+      }),
   ]
 }
