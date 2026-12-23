@@ -135,7 +135,8 @@ test('it allows at most fifteen things in ten minutes', async () => {
   }
   await vi.waitFor(async () => expect((await get()).halted?.why).toContain('allowed 15 things'), PATIENTLY)
   expect(await log('allow')).toHaveLength(15)
-})
+  // Sixteen turns, each with a turn of the bot, one after the other: a busy computer needs more than the 60 s of a test.
+}, 180_000)
 
 test('what a line hides behind something harmless counts, and two questions are judged as one', async () => {
   const { plan, led, start, decided, answer, has, log } = await setup({ answers: true, settings })

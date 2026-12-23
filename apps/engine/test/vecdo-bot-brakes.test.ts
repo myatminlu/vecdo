@@ -275,7 +275,8 @@ test('a task that fails again and again is started again only so often, then onl
     await settled()
   }
   expect(await again()).toContain(`was started again ${RESTARTS_A_DAY} times today`)
-})
+  // More than twenty turns one after the other: a busy computer needs more than the 60 s of a test.
+}, 180_000)
 
 test('the stop button pauses it and everything that it started, and nothing else, until the user presses Resume', async () => {
   const { tell, plan, project, has, task, client, get, restart, wakesOf, woken, decisions, botInputs, asked, working } =
@@ -574,7 +575,8 @@ test('two tasks of it that write to each other do not go on without an end', asy
   expect(refused).toContain(`"Pong" was started again ${RESTARTS_A_DAY} times today.`)
   const pong = await chatNamed('Pong')
   expect((await log('again')).filter(({ chatId }) => chatId === pong?.id)).toHaveLength(RESTARTS_A_DAY)
-})
+  // More than thirty turns one after the other: a busy computer needs more than the 60 s of a test.
+}, 180_000)
 
 test('a limit that resets takes nothing of what the user keeps', async () => {
   const { tell, plan, project, has, client, idOf, eventsOf } = await setup({

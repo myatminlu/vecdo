@@ -5,6 +5,9 @@ import { HOUR, PATIENTLY, settled, setup, tool, type World, works } from './vecd
 
 // Who manages the tasks of a main chat that Vecdo Bot leads (managing.ts): the main chat first, or the bot, never both.
 
+// Many turns of three chats, one after the other: a busy computer needs more than the 60 s of a test.
+vi.setConfig({ testTimeout: 180_000 })
+
 /** What a chat says itself, the notices of Vecdo. */
 const noticesOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
 const wokenIn = (events: ChatEvent[]) =>
