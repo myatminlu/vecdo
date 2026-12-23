@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { type ChatEvent, type Decision, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
-import { does, MINUTE, PATIENTLY, type Script, says, settled, setup, tool, works } from './vecdo-bot-setup.ts'
+import { does, MINUTE, PATIENTLY, type Script, says, settled, setup, together, tool, works } from './vecdo-bot-setup.ts'
 
 // What could go wrong when Vecdo Bot answers for the user, looked at from the other side: a task or a page that wants a
 // yes of it, a command that hides what it does, and what happens at the same moment. When anything is not sure, the
@@ -125,17 +125,10 @@ test('a task that asks and asks stops its answering', async () => {
 test('it allows at most fifteen things in ten minutes', async () => {
   // Told of its questions alone, so that how often it may be woken in an hour is not what stops it here.
   const { plan, led, get, has, log } = await setup({ answers: true, settings, wakes: { finishedMs: 600_000 } })
-  // Four things of each of four tasks, one after the other in one turn. Every turn starts about twenty programs, most of
-  // them git: with a turn for each thing, a busy computer did not get through them in the time of a test.
-  plan.tasks.set('Push four times', async function* (input, stopped) {
-    for (let n = 0; n < 4; n++) {
-      for await (const event of does(OWN_PUSH)(input, stopped)) if (event.type !== 'turn.finished') yield event
-    }
-    yield { type: 'turn.finished' }
-  })
+  // Four things of each of four tasks.
   for (const name of ['One', 'Two', 'Three', 'Four']) {
     for (let n = 0; n < 4; n++) plan.answers.push([{ ...yes, to: `"${name}"` }])
-    await led(name, 'Push four times')
+    await led(name, together(OWN_PUSH, OWN_PUSH, OWN_PUSH, OWN_PUSH))
     if (name !== 'Four') await has(name, 'finished')
   }
   await vi.waitFor(async () => expect((await get()).halted?.why).toContain('allowed 15 things'), PATIENTLY)
