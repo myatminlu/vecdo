@@ -38,6 +38,8 @@ import type { Workspaces } from './workspaces.ts'
 const MESSAGE_LETTERS = 20_000
 const ANSWER_LETTERS = 500
 const WHY_LETTERS = 600
+/** How many skills a task gets at once. */
+const MOST_SKILLS = 10
 /** How much of what a tool reads the bot gets at once. */
 const READ_LETTERS = 12_000
 const FOUND = 8
@@ -263,6 +265,7 @@ export class BotTools {
     const { skillsOff } = this.#store.getSettings()
     const known = this.#skills.list(folder).map(({ name }) => name)
     const skills = [...new Set(names.map((name) => name.trim().replace(/^\//, '')))]
+    if (skills.length > MOST_SKILLS) throw new BotRefused(`At most ${MOST_SKILLS} skills for one task.`)
     for (const name of skills) {
       if (!known.includes(name) || !/^[\w.:-]*[\w-]$/.test(name))
         throw new BotRefused(`This project has no skill "${inLine(name, 80)}".`)
@@ -576,9 +579,9 @@ interface Gives {
   files: string[]
 }
 
-/** A list of names as a tool got it, at most as many as a message can have. */
+/** A list of names as a tool got it, all of it: what is too much is refused where it is used, never left out. */
 const listed = (given: unknown): string[] =>
-  (Array.isArray(given) ? given : []).filter((one): one is string => typeof one === 'string').slice(0, 10)
+  (Array.isArray(given) ? given : []).filter((one): one is string => typeof one === 'string')
 
 /** A name to compare: letters like those of Burmese can be written in more than one way. */
 const alike = (name: string) => name.normalize('NFC').trim().toLowerCase()

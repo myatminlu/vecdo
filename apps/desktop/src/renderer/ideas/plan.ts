@@ -1,5 +1,5 @@
 import type { EngineClient } from '@vecdo/client'
-import type { Idea, Params, SharedFolder } from '@vecdo/protocol'
+import { type Idea, MESSAGE_FILES, MESSAGE_FOLDERS, type Params, type SharedFolder } from '@vecdo/protocol'
 import { draftsOf, uploadsOf } from '../composer/attachments.ts'
 import {
   CLIP_TYPE,
@@ -130,20 +130,33 @@ export function droppedOf(transfer: DataTransfer, pathOf: ((file: File) => strin
   return { parts: clip ? partsOfClip(clip) : null, files, folders, words: transfer.getData('text/plain') }
 }
 
-/** The text of a composer for what was dropped, and what went wrong, like with a file larger than 10 MB. */
+/**
+ * The text of a composer for what was dropped, and what went wrong, like with a file larger than 10 MB. `has`: the text
+ * that it comes to, whose files and folders count too. What has no room is said, never left out without a word.
+ */
 export async function textOfDropped(
   { parts, files, folders, words }: Dropped,
   reads: Reads,
+  has = '',
 ): Promise<{ text: string; problem: string | null }> {
+  const there = keptWords(has)
+  const room = { files: MESSAGE_FILES - there.files.length, folders: MESSAGE_FOLDERS - there.folders.length }
+  const full = (kind: 'files' | 'folders') =>
+    `At most ${kind === 'files' ? MESSAGE_FILES : MESSAGE_FOLDERS} ${kind} go with an idea`
   if (files.length === 0 && folders.length === 0) {
     if (!parts) return { text: textOf([words]), problem: null }
     const out: Part[] = []
+    let problem: string | null = null
     for (const part of forChat(parts, null)) {
       const chip = typeof part === 'string' ? null : chipOf(part)
       if (!chip || chip.k === 'secret' || chip.k === 'ref') out.push(part)
-      else if (chip.k === 'folder') {
+      else if (room[chip.k === 'folder' ? 'folders' : 'files'] <= 0) {
+        problem ??= full(chip.k === 'folder' ? 'folders' : 'files')
+        out.push(chip.k === 'folder' ? chip.path : chip.name)
+      } else if (chip.k === 'folder') {
         const folder = keptFolder(chip.path) ?? (await reads.describe(chip.path).catch(() => null))
         if (folder) keepFolder(folder)
+        if (folder) room.folders--
         out.push(folder ? chip : chip.path)
       } else {
         // A copy of its own, so that deleting the idea never takes the file of a message.
@@ -151,17 +164,22 @@ export async function textOfDropped(
         const kept = keptFile(chip.id)
         const file = kept ? { ...kept, id } : await fileOfEngine(reads.readSent, chip.id, id)
         if (file) keepFile(file)
+        if (file) room.files--
         out.push(file ? { ...chip, id } : chip.name)
       }
     }
-    return { text: textOf(out), problem: null }
+    return { text: textOf(out), problem }
   }
-  const { drafts, problem } = await draftsOf(files.slice(0, 10), [])
+  const { drafts, problem: wrong } = await draftsOf(files.slice(0, Math.max(0, room.files)), there.files)
+  const problem =
+    wrong ??
+    (files.length > room.files ? full('files') : null) ??
+    (folders.length > room.folders ? full('folders') : null)
   const chips: Part[] = drafts.map((draft) => {
     keepFile({ ...draft, from: null, thumb: thumbOf(draft) })
     return { k: 'file' as const, id: draft.id, name: draft.name }
   })
-  for (const path of folders) {
+  for (const path of folders.slice(0, Math.max(0, room.folders))) {
     const folder = await reads.describe(path).catch(() => null)
     if (!folder) continue
     keepFolder(folder)

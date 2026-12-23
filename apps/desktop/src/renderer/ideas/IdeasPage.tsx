@@ -141,7 +141,7 @@ export function IdeasPage({
         event.preventDefault()
         const dropped = droppedOf(event.dataTransfer, bridge?.pathOf ?? null)
         void act(
-          textOfDropped(dropped, reads).then(({ text: words, problem: wrong }) => {
+          textOfDropped(dropped, reads, readDraft(NEW_IDEA)).then(({ text: words, problem: wrong }) => {
             if (words) saveDraft(NEW_IDEA, after(readDraft(NEW_IDEA), words))
             if (wrong) throw new Error(wrong)
           }),
