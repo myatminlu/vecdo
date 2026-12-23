@@ -122,6 +122,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   // Lets it decide again after the user stopped it.
   'bot.resume': 'authority',
   'bot.hand': 'authority',
+  'bot.lend': 'authority',
   // What it does by itself from now on. Taking it back only brings the question back.
   'bot.handOver': 'authority',
   'bot.takeBack': 'work',

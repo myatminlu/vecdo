@@ -286,6 +286,10 @@ export function describe(store: Store, method: string, params: unknown): { title
       : 'turn Vecdo Bot off',
     'bot.resume': 'let Vecdo Bot go on, with the tasks that its stop paused',
     'bot.hand': given.to ? 'hand a task to Vecdo Bot' : 'take a task back from Vecdo Bot',
+    'bot.lend':
+      given.until === null
+        ? 'take back what is kept for you of a login'
+        : 'let Vecdo Bot use what is kept for you of a login until its limit resets',
     'bot.handOver': `let Vecdo Bot do this by itself from now on: ${String(given.rule || given.title || '')}`,
     'bot.note': given.text ? `change the note ${String(given.name ?? '')} of Vecdo Bot` : 'delete a note of Vecdo Bot',
   }
