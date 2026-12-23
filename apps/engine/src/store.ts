@@ -239,6 +239,7 @@ export type AnsweredBy = 'user' | 'vecdo' | 'decider' | 'bot'
 /** Who writes a message: see `start` of the runner. */
 export type TurnBy =
   | 'user'
+  | 'voice'
   | 'task'
   | 'bot'
   | 'correction'
@@ -1812,9 +1813,11 @@ export class Store {
           : {}),
         // Only Vecdo wakes a chat: never marked on what anybody else wrote.
         ...(by === 'vecdo' && woke ? { woke } : {}),
-        // What Vecdo Bot writes is marked like what another task writes: nothing takes it for words of the user.
-        ...(by === 'task' || by === 'bot' ? { byTask: true } : {}),
+        // What Vecdo Bot writes, and what the user only said, is marked like what another task writes: nothing takes it
+        // for words that the user wrote.
+        ...(by === 'task' || by === 'bot' || by === 'voice' ? { byTask: true } : {}),
         ...(by === 'bot' ? { byBot: true } : {}),
+        ...(by === 'voice' ? { byVoice: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
         ...(by === 'automation' && automationId ? { automationId } : {}),
         ...(typeof by === 'object' ? { followUp: { id: by.id, title: by.title } } : {}),
@@ -1862,8 +1865,9 @@ export class Store {
       if (turn?.status !== 'running') return null
       const added = {
         ...{ type: 'message.added' as const, id, text },
-        ...(by === 'task' || by === 'bot' ? { byTask: true } : {}),
+        ...(by === 'task' || by === 'bot' || by === 'voice' ? { byTask: true } : {}),
         ...(by === 'bot' ? { byBot: true } : {}),
+        ...(by === 'voice' ? { byVoice: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
         ...(about ? { about } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
@@ -3055,18 +3059,19 @@ export class Store {
     return row?.at ?? null
   }
 
-  /** The events that are words of the user themselves. */
+  /** The events that are words of the user themselves, also those that they only said. */
   #byUser(): SQL | undefined {
     const type = sql`json_extract(${events.event}, '$.type')`
     const flag = (name: string) => sql`json_extract(${events.event}, ${`$.${name}`})`
+    const notOfTask = sql`(${flag('byTask')} is not 1 or ${flag('byVoice')} is 1)`
     return or(
-      and(sql`${type} = 'message.added'`, sql`${flag('byTask')} is not 1`),
+      and(sql`${type} = 'message.added'`, notOfTask),
       and(
         sql`${type} = 'turn.started'`,
         sql`${flag('byDecider')} is not 1`,
         sql`${flag('byVecdo')} is not 1`,
         sql`${flag('resumed')} is not 1`,
-        sql`${flag('byTask')} is not 1`,
+        notOfTask,
         sql`${flag('automationId')} is null`,
         sql`${flag('followUp')} is null`,
       ),

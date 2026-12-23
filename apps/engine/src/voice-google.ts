@@ -37,7 +37,9 @@ const CHECK_MS = 10_000
 export interface Tool {
   name: string
   description: string
-  parameters?: { type: 'object'; properties: Record<string, object>; required?: string[] }
+  parameters: { type: 'object'; properties: Record<string, object>; required?: string[] }
+  /** Google says nothing until it has the answer, which comes at once. Else it talks and listens on meanwhile. */
+  waits?: boolean
 }
 
 export interface ToolCall {
@@ -68,8 +70,6 @@ export interface Ear {
   open(): void
   said(said: Said): void
   calls?(calls: ToolCall[]): void
-  /** The user spoke before these were done, so Google does not wait for them any more. */
-  dropped?(ids: string[]): void
   /** With this a new line goes on where this one is now. */
   mark?(handle: string): void
   /** Google closes this line soon. */
@@ -86,7 +86,11 @@ export interface Line {
   sound(data: string): void
   /** Words instead of a voice, like what happened meanwhile. */
   text(words: string): void
-  answer(answers: { call: ToolCall; result: string; quiet?: boolean }[]): void
+  /**
+   * What came of a call. `quiet`: Google knows it, and says nothing about it. `more`: this is not all, another answer to
+   * the same call comes, which only one that does not wait (`Tool.waits`) can have.
+   */
+  answer(answers: { call: ToolCall; result: string; quiet?: boolean; more?: boolean }[]): void
   close(): void
 }
 
@@ -123,7 +127,14 @@ export const talking = ({
   model: TALKS,
   generationConfig: { responseModalities: ['AUDIO'] },
   systemInstruction: { parts: [{ text: instructions }] },
-  tools: [{ functionDeclarations: tools }],
+  tools: [
+    {
+      functionDeclarations: tools.map(({ waits = false, ...tool }) => ({
+        ...tool,
+        behavior: waits ? 'BLOCKING' : 'NON_BLOCKING',
+      })),
+    },
+  ],
   inputAudioTranscription: names.length > 0 ? { customVocabulary: names } : {},
   outputAudioTranscription: {},
   // Without it a conversation ends after 15 minutes.
@@ -246,9 +257,6 @@ export function dialer(key: string, google: Google, openMs: number): Dial {
       }
       if (isObject(message.serverContent)) ear.said(readSaid(message.serverContent))
       if (isObject(message.toolCall)) ear.calls?.(readCalls(message.toolCall))
-      if (isObject(message.toolCallCancellation) && Array.isArray(message.toolCallCancellation.ids)) {
-        ear.dropped?.(message.toolCallCancellation.ids.filter((id) => typeof id === 'string'))
-      }
       const mark = message.sessionResumptionUpdate
       if (isObject(mark) && mark.resumable === true && typeof mark.newHandle === 'string') ear.mark?.(mark.newHandle)
       if (isObject(message.goAway)) ear.leaving?.()
@@ -261,8 +269,9 @@ export function dialer(key: string, google: Google, openMs: number): Dial {
       answer: (answers) =>
         send({
           toolResponse: {
-            functionResponses: answers.map(({ call: { id, name }, result, quiet }) => ({
+            functionResponses: answers.map(({ call: { id, name }, result, quiet, more }) => ({
               ...{ id, name, response: { result } },
+              ...(more ? { willContinue: true } : {}),
               ...(quiet ? { scheduling: 'SILENT' } : {}),
             })),
           },

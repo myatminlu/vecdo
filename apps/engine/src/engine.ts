@@ -85,6 +85,8 @@ import { BotPulls } from './vecdo-bot-pulls.ts'
 import { BotTools } from './vecdo-bot-tools.ts'
 import { Voice, type VoiceTimes } from './voice.ts'
 import type { Google } from './voice-google.ts'
+import { Talk } from './voice-talk.ts'
+import { VoiceTools } from './voice-tools.ts'
 import { type WakeDelays, Wakes } from './wakes.ts'
 import { sealClosed, sealPrivate } from './windows-helper.ts'
 import { isMadeAgain, Workspaces } from './workspaces.ts'
@@ -873,7 +875,13 @@ export async function startEngine(
     })
   }
   const terminals = new Terminals(store, options.terminals)
-  const voice = new Voice({ store, ...options.voice })
+  const voiceTools = new VoiceTools({ store, workspaces, runner, decisions, gate: authority })
+  const voice = new Voice({
+    store,
+    // The voice answers how the user wants every agent to, like in Burmese.
+    talk: (parts) => new Talk({ ...parts, tools: voiceTools, style: context.style() }),
+    ...options.voice,
+  })
   // The shells of a task end before its folders go, and so do its containers that see them. A deleted task takes its
   // notes and the files of its chats along, once its folders have gone.
   workspaces.useLeaving(

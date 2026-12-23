@@ -11,6 +11,7 @@ import { withoutSecrets } from './masking.ts'
 import type { Store } from './store.ts'
 import { DICTATE_TIMES, type DictateTimes, Dictation, type Listening } from './voice-dictate.ts'
 import { checkKey, type Dial, dialer, GOOGLE, type Google } from './voice-google.ts'
+import { TALK_TIMES, type Talking, type TalkTimes } from './voice-talk.ts'
 
 // The microphone of the user, as the owner decided on 2026-12-23: the one thing that Vecdo itself sends to a provider
 // (AGENTS.md). It is open only from one press of a button to the next, for one window at a time, and not longer than the
@@ -22,19 +23,16 @@ export interface Speaker {
   voice(id: string, event: VoiceEvent): void
 }
 
-/** Talk, which is made in voice-talk.ts: what it needs of the rest of the engine is not needed here. */
+/** Begins to talk (voice-talk.ts): what that needs of the rest of the engine is not needed here. */
 export type StartTalk = (parts: {
   dial: Dial
   here: VoiceHere
   names: string[]
+  wait: number | null
   tell: (event: VoiceEvent) => void
   over: (why: VoiceEnd) => void
+  times: TalkTimes
 }) => Talking
-
-export interface Talking extends Listening {
-  here(here: VoiceHere): void
-  answer(actionId: string, say: Params<'voice.answer'>['say']): void
-}
 
 export interface VoiceTimes {
   /** A key that was not used for this long is forgotten: the app says it again before each use. */
@@ -46,10 +44,12 @@ export interface VoiceTimes {
   /** After which waits a key that Google does not know yet is asked about again. */
   againMs: number[]
   dictate: DictateTimes
+  talk: TalkTimes
 }
 
 const TIMES: VoiceTimes = {
-  ...{ forgetMs: 10 * 60_000, countMs: 15_000, openMs: 12_000, againMs: [4_000, 8_000], dictate: DICTATE_TIMES },
+  ...{ forgetMs: 10 * 60_000, countMs: 15_000, openMs: 12_000, againMs: [4_000, 8_000] },
+  ...{ dictate: DICTATE_TIMES, talk: TALK_TIMES },
 }
 
 /** Visible letters without a space. Google does not say how its keys look, and changed it once already. */
@@ -143,7 +143,10 @@ export class Voice {
       ...{ dial: dialer(key, this.#google, this.#times.openMs), tell, names: voice.names ? this.#names() : WORDS },
       over: (why: VoiceEnd) => this.#closed(id, why),
     }
-    const talking = kind === 'talk' && this.#startTalk ? this.#startTalk({ ...parts, here }) : null
+    const talking =
+      kind === 'talk' && this.#startTalk
+        ? this.#startTalk({ ...parts, here, wait: voice.wait, times: this.#times.talk })
+        : null
     if (kind === 'talk' && !talking) return void tell({ kind: 'ended', why: 'other' })
     const listening = talking ?? new Dictation({ ...parts, tidy: voice.tidy, times: this.#times.dictate })
     this.#open = {

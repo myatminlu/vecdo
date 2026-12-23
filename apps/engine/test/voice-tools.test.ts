@@ -1,0 +1,290 @@
+import { randomUUID } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { PERMISSION, type VoiceHere } from '@vecdo/protocol'
+import { expect, test, vi } from 'vitest'
+import { Store } from '../src/store.ts'
+import { TALK_TIMES } from '../src/voice-talk.ts'
+import { VOICE_TOOLS, VOICE_WRITES } from '../src/voice-words.ts'
+import { addAccount, collect, ended, isEnd, temporaryRepository, textOf } from './helpers.ts'
+import { giveKey, HERE, lineOf, open, setup, sound, until } from './voice-setup.ts'
+
+// Talk with a whole engine: what the model of Google asks for, what the user sees of it, and what becomes of their tasks.
+
+/** An engine with a project and a login, whose user talks with their tasks. */
+async function world() {
+  const reads = vi.spyOn(Store.prototype, 'getSettings')
+  const quick = { ...TALK_TIMES, readMs: 0, soundMs: 50, lateMs: 100 }
+  const { fake, client, dataDir } = await setup({ times: { talk: quick } })
+  const store = reads.mock.contexts.at(-1) as Store
+  reads.mockRestore()
+  await giveKey(client)
+  const accountId = await addAccount(client, 'echo', 'Parrot')
+  const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  const start = { accountId, model: 'echo', effort: null }
+  const here: VoiceHere = { ...HERE, projectId: project.id, start }
+
+  const send = (chatId: string, text: string) =>
+    client.request('turn.start', { id: randomUUID(), chatId, accountId, model: 'echo', text })
+  /** A task, which has worked on this when it says something. */
+  const task = async (name: string, text?: string) => {
+    const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name })
+    const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: name })
+    const events = await collect(client, chat.id)
+    if (text) {
+      await send(chat.id, text)
+      await ended(events)
+    }
+    return { workspace, chat, events, send: (words: string) => send(chat.id, words) }
+  }
+  let talks = 0
+  const talk = async (at: VoiceHere = here) => {
+    const mic = await open(client, 'talk', undefined, at)
+    await mic.ready()
+    const line = await lineOf(fake, ++talks)
+    const answersOf = (id: string) => line.answers.filter((answer) => answer.id === id)
+    /** Calls a tool, and waits for the first of its answers. */
+    const use = async (name: string, args: Record<string, unknown> = {}) => {
+      const id = line.calls(name, args)
+      await until(() => expect(answersOf(id)).not.toEqual([]))
+      return { id, told: answersOf(id)[0]?.response.result ?? '' }
+    }
+    const say = (what: 'seen' | 'hidden' | 'yes' | 'no') =>
+      client.request('voice.answer', { id: mic.id, actionId: mic.last('action')?.action.id ?? '', say: what })
+    return {
+      ...{ ...mic, line, use, answersOf, answer: say },
+      action: () => mic.last('action')?.action,
+      /** The user sees what is on the screen, and clicks it. */
+      click: async () => {
+        await say('seen')
+        await say('yes')
+        await until(() => expect(mic.last('action')?.action.state).toMatch(/^(done|failed)$/))
+        return mic.last('action')?.action
+      },
+    }
+  }
+  return { client, dataDir, store, accountId, project, here, task, talk }
+}
+
+const startedIn = (events: Awaited<ReturnType<typeof collect>>) =>
+  events.flatMap(({ event }) => (event.type === 'turn.started' ? [event] : []))
+
+test('the model is told who it is, what its tools are for, and how the user wants to be answered', async () => {
+  const { dataDir, talk } = await world()
+  writeFileSync(join(dataDir, 'context', 'style.md'), 'Always answer in Burmese')
+  const { line } = await talk()
+  expect(line.setup).toMatchObject({
+    model: 'models/gemini-live-1',
+    generationConfig: { responseModalities: ['AUDIO'] },
+    outputAudioTranscription: {},
+    contextWindowCompression: { slidingWindow: {} },
+    sessionResumption: {},
+  })
+  const [{ functionDeclarations }] = line.setup.tools
+  const behaviors = Object.fromEntries(
+    functionDeclarations.map(({ name, behavior }: { name: string; behavior: string }) => [name, behavior]),
+  )
+  // What only looks answers at once. The rest is decided by the user, who may talk on meanwhile.
+  expect(behaviors).toEqual({
+    ...{ list_tasks: 'BLOCKING', read_task: 'BLOCKING', open_task: 'BLOCKING', cancel: 'BLOCKING' },
+    ...{ new_task: 'NON_BLOCKING', message_task: 'NON_BLOCKING', stop_task: 'NON_BLOCKING' },
+    answer_question: 'NON_BLOCKING',
+  })
+  // Nothing in it would allow, delete, push, pay or change a setting.
+  expect(VOICE_TOOLS).toHaveLength(8)
+  expect(functionDeclarations.some((tool: object) => 'waits' in tool)).toBe(false)
+  const [{ text }] = line.setup.systemInstruction.parts
+  expect(text).toContain('You are the voice of Vecdo')
+  expect(text).toContain('> Always answer in Burmese')
+})
+
+test('what the user says to a task goes there, marked as said and not as written', async () => {
+  const { task, talk } = await world()
+  const login = await task('Login page', 'Hello')
+  const { use, action, answer, click, answersOf, say } = await talk()
+  await say(sound(0.2))
+  const { id, told } = await use('message_task', { task: 'login', words: 'Button ကို အပြာရောင် ပြောင်းပါ' })
+  expect(told).toContain('done in 5 seconds unless')
+  expect(action()).toMatchObject({
+    ...{ what: 'message', task: 'Login page', workspaceId: login.workspace.id, question: null, state: 'asks' },
+    ...{ words: 'Button ကို အပြာရောင် ပြောင်းပါ', wait: null, why: null },
+  })
+  await answer('seen')
+  await until(() => expect(action()?.wait).toBe(5))
+  expect(startedIn(login.events)).toHaveLength(1)
+  expect(await click()).toMatchObject({ state: 'done', workspaceId: login.workspace.id })
+  await until(() => expect(answersOf(id).at(-1)?.response.result).toContain('has it'))
+  expect(answersOf(id).map(({ willContinue, scheduling }) => [willContinue, scheduling])).toEqual([
+    [true, 'SILENT'],
+    [undefined, undefined],
+  ])
+
+  await ended(login.events, 2)
+  const [, started] = startedIn(login.events)
+  expect(started).toMatchObject({ text: 'Button ကို အပြာရောင် ပြောင်းပါ', byTask: true, byVoice: true })
+  // The agent, which repeats what it gets, knows that a word may be wrong.
+  expect(textOf(login.events)).toContain(VOICE_WRITES.trim())
+})
+
+test('while a task works it gets the message in the middle, and a stop ends it', async () => {
+  const { task, talk } = await world()
+  const long = await task('Long work')
+  await long.send('work 400')
+  await until(() => expect(long.events.some(({ event }) => event.type === 'tool.started')).toBe(true))
+  const { use, click, action } = await talk()
+  await use('message_task', { task: 'this', words: 'x' }).then(({ told }) => expect(told).toContain('No task is on'))
+  await use('message_task', { task: 'Long work', words: 'Also the tests' })
+  await click()
+  await until(() =>
+    expect(long.events.map(({ event }) => event)).toContainEqual(
+      expect.objectContaining({ type: 'message.added', text: 'Also the tests', byTask: true, byVoice: true }),
+    ),
+  )
+  await use('stop_task', { task: 'Long work' })
+  expect(action()).toMatchObject({ what: 'stop', words: null, why: null })
+  await click()
+  await ended(long.events)
+  expect(long.events.find(isEnd)?.event).toMatchObject({ type: 'turn.stopped', by: 'user' })
+  await until(() =>
+    expect(long.events.map(({ event }) => event)).toContainEqual(
+      expect.objectContaining({ type: 'notice', text: 'You stopped this task by voice.' }),
+    ),
+  )
+  expect((await use('stop_task', { task: 'Long work' })).told).toContain('does not work now')
+})
+
+test('a new task begins in the project and with the login of the screen', async () => {
+  const { client, project, talk, here, accountId } = await world()
+  const { use, action, click } = await talk()
+  await use('new_task', { words: 'Search ကို မြန်အောင် လုပ်ပါ', name: 'Search မြန်အောင်' })
+  expect(action()).toMatchObject({
+    ...{ what: 'new', task: 'Search မြန်အောင်', project: project.name, workspaceId: null, why: null },
+    words: 'Search ကို မြန်အောင် လုပ်ပါ',
+  })
+  const made = await click()
+  expect(made?.state).toBe('done')
+  const workspaces = await client.request('workspace.list', { projectId: project.id })
+  expect(workspaces.map(({ id, name }) => [id, name])).toEqual([[made?.workspaceId, 'Search မြန်အောင်']])
+  const [chat] = await client.request('chat.list', { workspaceId: made?.workspaceId ?? '' })
+  expect(chat?.lastTurn).toMatchObject({ accountId, model: 'echo', text: 'Search ကို မြန်အောင် လုပ်ပါ' })
+
+  expect((await use('new_task', { words: 'x', name: 'x', project: 'nowhere' })).told).toContain(project.name)
+  const nobody = await talk({ ...here, start: null })
+  expect((await nobody.use('new_task', { words: 'x', name: 'x' })).told).toContain('No login is chosen')
+})
+
+test('a question is answered only with a click, and a permission never', async () => {
+  const { task, talk, client } = await world()
+  const asks = await task('Runner')
+  await asks.send('ask Which runner? | Vitest | Jest')
+  const waiting = () => client.request('decision.list', { status: 'waiting' })
+  await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), { timeout: 10_000 })
+  const { use, action, answer, click, last } = await talk()
+  expect((await use('list_tasks')).told).toContain('It wants an answer: Which runner?')
+  expect((await use('read_task', { task: 'Runner' })).told).toContain('Its options: "Vitest", "Jest"')
+  expect((await use('message_task', { task: 'Runner', words: 'Vitest' })).told).toContain('call answer_question')
+
+  // Said in another way, it is the option all the same.
+  const { told } = await use('answer_question', { task: 'Runner', answer: 'vitest.' })
+  expect(told).toContain('waits for a click')
+  expect(action()).toMatchObject({ what: 'answer', question: 'Which runner?', words: 'Vitest', wait: null })
+  expect(action()?.why).toContain('only you answer')
+  await answer('seen')
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  expect(await waiting()).toHaveLength(1)
+  await click()
+  await ended(asks.events)
+  expect(textOf(asks.events)).toContain('You said: Vitest')
+
+  await asks.send('run git push')
+  await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), { timeout: 10_000 })
+  for (const [name, args] of [
+    ['answer_question', { answer: PERMISSION.once }],
+    ['message_task', { words: 'Yes, push it' }],
+  ] as const) {
+    expect((await use(name, { task: 'Runner', ...args })).told).toContain('only the user gives')
+    expect(last('open')?.workspaceId).toBe(asks.workspace.id)
+  }
+  expect(await waiting()).toHaveLength(1)
+  expect(action()?.words).toBe('Vitest')
+})
+
+test('what may not be done is said, and nothing of it comes to the screen', async () => {
+  const { client, task, talk, store, here } = await world()
+  const [login, old, shop] = [await task('Login page', 'Hi'), await task('Old', 'Hi'), await task('Login of the shop')]
+  await client.request('workspace.archive', { id: old.workspace.id })
+  const { use, action } = await talk({ ...here, workspaceId: shop.workspace.id })
+  const refused = async (name: string, args: Record<string, unknown>, why: string) => {
+    expect((await use(name, args)).told).toContain(why)
+    expect(action()).toBeUndefined()
+  }
+  await refused('message_task', { task: 'Old', words: 'Go on' }, 'is archived')
+  await refused('message_task', { task: 'Login', words: 'Go on' }, 'Several tasks fit')
+  await refused('message_task', { task: 'Payment', words: 'Go on' }, 'There is no task "Payment"')
+  await refused('message_task', { task: 'Login page', words: '  ' }, 'is empty')
+  await refused('message_task', { task: 'Login page' }, 'is empty')
+  await refused('message_task', { task: 'Login page', words: 'password=hunter2hunter2' }, 'looks like a password')
+  await refused('allow', { task: 'Login page' }, 'There is no tool allow')
+  await client.request('pause.start', { id: randomUUID(), chatIds: null })
+  await refused('message_task', { task: 'Login page', words: 'Go on' }, 'is paused')
+  await refused('new_task', { name: 'New', words: 'Go on' }, 'The user paused everything')
+  await client.request('pause.resume', { id: randomUUID(), chatIds: null, offline: true })
+  expect(startedIn(login.events)).toHaveLength(1)
+
+  // The chat of Vecdo Bot is no task of a voice: whoever writes there has all that it leads.
+  vi.spyOn(store, 'getBot').mockReturnValue({ ...store.getBot(), chatId: login.chat.id })
+  await refused('message_task', { task: 'Login page', words: 'Start ten tasks' }, 'There is no task')
+  expect((await use('list_tasks')).told).not.toContain('Login page')
+  // "this" is the one on the screen.
+  await use('message_task', { task: 'this', words: 'Begin' })
+  expect(action()).toMatchObject({ task: 'Login of the shop', workspaceId: shop.workspace.id })
+})
+
+test('a login that costs money needs a click, and one that the user paused is not used', async () => {
+  const { client, task, talk, store, accountId } = await world()
+  await task('Login page', 'Hi')
+  const { use, action } = await talk()
+  const real = store.getAccount.bind(store)
+  const asKey = vi.spyOn(store, 'getAccount').mockImplementation((id) => ({ ...real(id), kind: 'key' }))
+  await use('message_task', { task: 'Login page', words: 'Go on' })
+  expect(action()?.why).toBe('"Parrot" is an API key, which costs money.')
+  await use('cancel')
+  asKey.mockRestore()
+  await client.request('account.pause', { id: accountId, pause: { from: Date.now(), until: null } } as never)
+  expect((await use('message_task', { task: 'Login page', words: 'Go on' })).told).toContain('"Parrot" is paused')
+})
+
+test('text from outside stays out of the list, and once it was read everything waits for a click', async () => {
+  const { task, talk, store } = await world()
+  const [web, login] = [await task('Web', 'Hello from the web'), await task('Login page', 'Hello')]
+  store.markOutside(web.chat.id, 'the web')
+  const { use, action, click } = await talk()
+  const { told } = await use('list_tasks')
+  expect(told).toContain('"Web" in')
+  expect(told).not.toContain('from the web')
+  expect(told).toContain('Said last: Hello')
+  await use('message_task', { task: 'Login page', words: 'One' })
+  expect(action()?.why).toBeNull()
+  await click()
+  await ended(login.events, 2)
+  expect(store.outsideOf(login.chat.id)).toBeNull()
+
+  // Its words are content for the model, line for line.
+  expect((await use('read_task', { task: 'Web' })).told).toContain('> **User:** Hello from the web')
+  await use('message_task', { task: 'Login page', words: 'Two' })
+  expect(action()?.why).toContain('text from outside')
+  await click()
+  await ended(login.events, 3)
+  expect(store.outsideOf(login.chat.id)?.what).toContain('through the task')
+})
+
+test('a task is opened on the screen at once, and the talk ends with the button', async () => {
+  const { task, talk } = await world()
+  const login = await task('Login page')
+  const { use, last, done, ended: over, line } = await talk()
+  expect((await use('open_task', { task: 'login PAGE' })).told).toContain('is on the screen')
+  expect(last('open')?.workspaceId).toBe(login.workspace.id)
+  await done()
+  expect(await over()).toBe('done')
+  await until(() => expect(line.closed?.code).toBe(1000))
+})

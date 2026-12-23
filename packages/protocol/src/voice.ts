@@ -72,23 +72,29 @@ export type VoiceHere = z.infer<typeof VoiceHere>
 
 /**
  * Something that Talk wants to do. The user sees it first, with the exact words, and it is done only after that: by
- * itself after some seconds, or with a click. Never an answer of the user, whatever it is about.
+ * itself after some seconds, or with a click. Never an answer of the user, but for `answer`, which only their click sends.
  */
 export const VoiceAction = z.object({
   id: Id,
-  what: z.enum(['new', 'message', 'stop']),
+  /** A new task, a message to one, stopping what one does, or the answer to what an agent asks. */
+  what: z.enum(['new', 'message', 'stop', 'answer']),
   /** The task that it is about, by its name, or the name of the new one. */
   task: z.string(),
   /** Where the task is, `null` for a new one that is not made yet. */
   workspaceId: Id.nullable(),
-  /** The project of a new task. */
+  /** The project of the task. */
   project: z.string().nullable(),
+  /** What the agent asks, for an answer to it. */
+  question: z.string().nullable(),
   /** Exactly what the agent gets. `null` for a stop. */
   words: z.string().nullable(),
   state: z.enum(['asks', 'doing', 'done', 'cancelled', 'failed']),
-  /** The seconds until it is done by itself, from when the user saw it. `null`: only with a click. */
+  /**
+   * The seconds until it is done by itself, which count from this message on. `null`: they do not count now, because it
+   * is not in front of the user, or because somebody speaks. All of them count again after that.
+   */
   wait: z.int().nullable(),
-  /** Why it needs a click, or why it failed. */
+  /** Why only a click does it, or why it failed. */
   why: z.string().nullable(),
 })
 export type VoiceAction = z.infer<typeof VoiceAction>

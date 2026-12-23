@@ -34,11 +34,11 @@ export const DICTATE_TIMES: DictateTimes = {
 }
 
 /** Sound that comes before Google listens is sent then: at most this much of it, which is about half a minute. */
-const MOST_KEPT = 1_500_000
+export const MOST_KEPT = 1_500_000
 /** From this many letters on, words that Google tidied to less than this part of what it heard have lost some. */
 const LOST = { letters: 400, part: 0.35 }
 /** Louder than this somebody speaks, also while Google has not written anything down yet: -42 dB. */
-const SPEAKS = 0.008
+export const SPEAKS = 0.008
 
 /** How loud a piece of sound is, from 0 to 1. */
 export function loudness(data: string): number {

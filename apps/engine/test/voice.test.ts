@@ -1,78 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { EngineClient } from '@vecdo/client'
-import type { VoiceEnd, VoiceEvent, VoiceKind } from '@vecdo/protocol'
+import type { VoiceEnd, VoiceEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { echoAdapter } from '../src/adapters/echo.ts'
 import { terminalSigner } from '../src/device-key.ts'
-import { startEngine } from '../src/engine.ts'
 import { needOf } from '../src/levels.ts'
-import type { VoiceTimes } from '../src/voice.ts'
 import { DICTATE_TIMES, Dictation, joined, loudness } from '../src/voice-dictate.ts'
 import { type Ear, type Said, whyClosed } from '../src/voice-google.ts'
-import { type FakeGoogle, fakeGoogle } from './fakes/google-live.ts'
-import { connect, memorySecrets, temporaryFolder, temporaryRepository } from './helpers.ts'
-
-const KEY = 'pretended-key-of-ai-studio-1234'
-const HERE = { workspaceId: null, projectId: null, start: null }
-
-/** 100 ms of sound, as loud as this from 0 to 1. */
-function sound(loud = 0): string {
-  const samples = Int16Array.from({ length: 1_600 }, (_, at) => Math.round(Math.sin(at / 4) * loud * 32_767))
-  return Buffer.from(samples.buffer).toString('base64')
-}
-
-const until = (check: () => void) => vi.waitFor(check, { timeout: 10_000, interval: 5 })
-
-async function setup({ times = {}, now }: { times?: Partial<VoiceTimes>; now?: () => number } = {}) {
-  const fake = await fakeGoogle()
-  onTestFinished(() => fake.close())
-  const echo = echoAdapter({ delayMs: 0 })
-  const dataDir = join(temporaryFolder(), 'data')
-  const quick = { ...DICTATE_TIMES, moreMs: 30, lateMs: 60 }
-  const engine = await startEngine(
-    dataDir,
-    { echo, claude: echo, codex: echo, antigravity: echo },
-    {
-      ...{ secrets: memorySecrets(), guard: (command) => command },
-      voice: { google: fake.google, times: { againMs: [10, 10], dictate: quick, ...times }, ...(now ? { now } : {}) },
-    },
-  )
-  onTestFinished(() => engine.close())
-  const client = await connect(engine)
-  return { fake, engine, client, dataDir }
-}
-
-/** Opens the microphone of a client, and collects what comes of it. */
-async function open(client: EngineClient, kind: VoiceKind = 'dictate', id: string = randomUUID()) {
-  const events: VoiceEvent[] = []
-  const stop = client.onVoice((message) => {
-    if (message.id === id) events.push(message.event)
-  })
-  onTestFinished(stop)
-  await client.request('voice.start', { id, kind, here: HERE })
-  const kinds = () => events.map((event) => event.kind)
-  const last = <K extends VoiceEvent['kind']>(kind: K) =>
-    events.filter((event): event is Extract<VoiceEvent, { kind: K }> => event.kind === kind).at(-1)
-  return {
-    ...{ id, events, kinds, last },
-    ready: () => until(() => expect(kinds()).toContain('ready')),
-    ended: async () => {
-      await until(() => expect(kinds()).toContain('ended'))
-      return last('ended')?.why
-    },
-    say: (data = sound()) => client.request('voice.sound', { id, data }),
-    done: () => client.request('voice.done', { id }),
-  }
-}
-
-const giveKey = (client: EngineClient) => client.request('voice.key', { key: KEY, check: false })
-
-const lineOf = async (fake: FakeGoogle, count = 1) => {
-  await until(() => expect(fake.lines.filter(({ setup }) => setup)).toHaveLength(count))
-  return fake.line()
-}
+import { connect, temporaryRepository } from './helpers.ts'
+import { giveKey, HERE, KEY, lineOf, open, setup, sound, until } from './voice-setup.ts'
 
 test('what the user dictates becomes text, and the sound before Google listens is not lost', async () => {
   const { fake, client } = await setup()

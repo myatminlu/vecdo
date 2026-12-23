@@ -518,14 +518,14 @@ const isEnd = ({ type }: ChatEvent['event']) =>
   type === 'turn.finished' || type === 'turn.failed' || type === 'turn.stopped'
 
 /**
- * Whether the user wrote this themselves: not Vecdo, the Decider, an automation, a follow-up or another task, and not
- * the words with which Vecdo goes on when the user resumes what they paused (`resumed`), like at "Resume all".
+ * Whether the user wrote or said this themselves: not Vecdo, the Decider, an automation, a follow-up or another task, and
+ * not the words with which Vecdo goes on when the user resumes what they paused (`resumed`), like at "Resume all".
  */
 function isOfUser(event: ChatEvent['event']): boolean {
-  if (event.type === 'message.added') return !event.byTask
-  if (event.type !== 'turn.started') return false
-  const instead = event.byVecdo || event.byDecider || event.byTask || event.automationId || event.followUp
-  return !(instead || event.resumed)
+  if (event.type !== 'message.added' && event.type !== 'turn.started') return false
+  if (event.byTask && !event.byVoice) return false
+  if (event.type === 'message.added') return true
+  return !(event.byVecdo || event.byDecider || event.automationId || event.followUp || event.resumed)
 }
 
 /** The end of what the agent of a chat said last, without the secrets it may have shown. */

@@ -516,6 +516,11 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byTask: z.boolean().optional(),
     /** Written by Vecdo Bot, which leads this task. `byTask` is set then too: these are not the words of the user. */
     byBot: z.boolean().optional(),
+    /**
+     * What the user said to Talk (`voice.start`), as Google heard it. `byTask` is set then too, because a word of it may be
+     * wrong: nothing takes it for words that the user wrote.
+     */
+    byVoice: z.boolean().optional(),
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
     byCorrection: z.boolean().optional(),
     /** The words of this automation of the user, which Vecdo sent at one of its times or at "Run now". */
@@ -575,6 +580,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byTask: z.boolean().optional(),
     /** Written by Vecdo Bot, which leads this task, see `turn.started`. */
     byBot: z.boolean().optional(),
+    /** What the user said to Talk, see `turn.started`. */
+    byVoice: z.boolean().optional(),
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
     byCorrection: z.boolean().optional(),
     about: About.nullable().optional(),
@@ -3771,10 +3778,10 @@ export const methods = {
   'voice.here': { params: z.object({ id: Id, here: VoiceHere }), result: z.object({}) },
   /**
    * What the user does with something that Talk wants to do. `seen`: it is on the screen in front of them, from when its
-   * seconds count. `yes`: now. `no`: never.
+   * seconds count. `hidden`: it is not any more, like when the window is put away, so they stop. `yes`: now. `no`: never.
    */
   'voice.answer': {
-    params: z.object({ id: Id, actionId: Id, say: z.enum(['seen', 'yes', 'no']) }),
+    params: z.object({ id: Id, actionId: Id, say: z.enum(['seen', 'hidden', 'yes', 'no']) }),
     result: z.object({}),
   },
   /** How long the microphone was open today, in seconds. */

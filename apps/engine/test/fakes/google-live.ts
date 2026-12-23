@@ -17,12 +17,16 @@ export interface FakeLine {
   got: unknown[]
   /** The pieces of sound that came, in base64. */
   sounds: string[]
+  /** What came of its calls, in the order in which it came. */
+  answers: { id: string; name: string; response: { result: string }; willContinue?: true; scheduling?: string }[]
   closed: { code: number } | null
   say(message: object): void
   /** What it hears now, and what it heard for good. */
   hears(text: string): void
   heard(text: string): void
   over(): void
+  /** Calls a tool. Gives the id of the call. */
+  calls(name: string, args?: Record<string, unknown>): string
   close(code: number, reason?: string): void
   /** Is gone without a word, like when the network is. */
   drop(): void
@@ -89,12 +93,18 @@ export async function fakeGoogle(): Promise<FakeGoogle> {
 function lineOf(ws: WebSocket, key: string | undefined, address: string | undefined, fake: FakeGoogle): FakeLine {
   // As Google does, in frames of bytes and not of text.
   const say = (message: object) => ws.send(Buffer.from(JSON.stringify(message)))
+  let calls = 0
   const line: FakeLine = {
-    ...{ key, address, setup: null, got: [], sounds: [], closed: null, say },
+    ...{ key, address, setup: null, got: [], sounds: [], answers: [], closed: null, say },
     hears: (text) => say({ serverContent: { interimInputTranscription: { text } } }),
     // One without letters comes without its text.
     heard: (text) => say({ serverContent: { inputTranscription: text ? { text } : {} } }),
     over: () => say({ serverContent: { generationComplete: true } }),
+    calls: (name, args = {}) => {
+      const id = `call-${++calls}`
+      say({ toolCall: { functionCalls: [{ id, name, args }] } })
+      return id
+    },
     close: (code, reason = '') => ws.close(code, reason),
     drop: () => ws.terminate(),
   }
@@ -110,6 +120,7 @@ function lineOf(ws: WebSocket, key: string | undefined, address: string | undefi
     }
     const input = message.realtimeInput
     if (input?.audio) line.sounds.push(input.audio.data)
+    if (message.toolResponse) line.answers.push(...message.toolResponse.functionResponses)
     line.got.push(input?.activityStart ? 'start' : input?.activityEnd ? 'end' : (input?.audio?.data ?? message))
   })
   return line
