@@ -35,6 +35,7 @@ import {
   type FollowUp,
   type FoundChat,
   followReset,
+  handedSubject,
   type Idea,
   isGoverning,
   isPaused,
@@ -185,8 +186,8 @@ export interface BotState {
   chatId: string | null
   workspaceId: string | null
   /**
-   * Since when it is stopped, by the user with its button or by Vecdo, which had woken it too often. `chatIds`: the
-   * tasks that the button paused, which go on when it does. Only the user's stop holds its tasks.
+   * Since when it is stopped, by the user with its button. `chatIds`: the tasks that the button paused, which go on when
+   * it does. `vecdo`: only in what an engine before 2026-12-23 left, which ends when this one starts.
    */
   stopped: { at: number; by: 'user' | 'vecdo'; chatIds: string[] } | null
   /** When the engine last looked at the clock, so that it knows for how long nothing ran. */
@@ -385,7 +386,8 @@ export class Store {
     // A switch that came later is missing in what was stored before.
     const askBefore = { ...ASK_BEFORE, ...(stored.askBefore as object | undefined) }
     const decider = { ...DECIDER_DEFAULTS, ...(stored.decider as object | undefined) }
-    const vecdoBot = { ...BOT_DEFAULTS, ...(stored.vecdoBot as object | undefined) }
+    // A limit of wake-ups that was saved before 2026-12-23 counts no more, nor one that an older window sends.
+    const vecdoBot = { ...BOT_DEFAULTS, ...(stored.vecdoBot as object | undefined), wakesADay: null }
     return Settings.parse({ ...defaults, ...stored, askBefore, decider, vecdoBot })
   }
 
@@ -489,23 +491,24 @@ export class Store {
   }
 
   /**
-   * The chats of the tasks that Vecdo Bot leads: those that have its chat as their main chat, or a main chat that
-   * has, like a task that the user handed over with the tasks of its own. Never the chat of the bot itself. None while
-   * the bot is off: then they are the user's, as every other task.
+   * The chats of the tasks that Vecdo Bot leads: those that have its chat as their main chat, those that the user handed
+   * over, and those whose main chat is one of these. Never the chat of the bot itself. None while the bot is off: then
+   * they are the user's, as every other task.
    */
   ledChats(): Set<string> {
     const { chatId: botId } = this.getBot()
     if (!botId || !this.botIsOn()) return new Set()
     const rows = this.#db
-      .select({ id: chats.id, lead: workspaces.leadChatId })
+      .select({ id: chats.id, lead: workspaces.leadChatId, workspaceId: workspaces.id, handedAt: workspaces.handedAt })
       .from(chats)
       .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
       .all()
     const leads = new Map(rows.map(({ id, lead }) => [id, lead]))
+    const handed = new Set(rows.flatMap((row) => (this.#isHanded(row.workspaceId, row.handedAt) ? [row.id] : [])))
     const led = (chatId: string) => {
-      const seen = new Set([chatId])
-      for (let at = leads.get(chatId) ?? null; at && !seen.has(at); at = leads.get(at) ?? null) {
-        if (at === botId) return true
+      const seen = new Set<string>()
+      for (let at: string | null = chatId; at && !seen.has(at); at = leads.get(at) ?? null) {
+        if (at === botId || handed.has(at)) return true
         seen.add(at)
       }
       return false
@@ -525,6 +528,21 @@ export class Store {
     const workspace = this.getWorkspace(workspaceId)
     this.#changed({ kind: 'workspace', workspace })
     return workspace
+  }
+
+  /** Vecdo Bot leads a task for the user since then, or with `null` no longer. */
+  setHanded(workspaceId: string, handedAt: number | null): Workspace {
+    this.getWorkspace(workspaceId)
+    this.#db.update(workspaces).set({ handedAt }).where(eq(workspaces.id, workspaceId)).run()
+    if (handedAt === null) this.removeGranted(handedSubject(workspaceId).what)
+    const workspace = this.getWorkspace(workspaceId)
+    this.#changed({ kind: 'workspace', workspace })
+    return workspace
+  }
+
+  /** Whether the user handed a task to Vecdo Bot: a row that says so without the signature of their app hands nothing. */
+  #isHanded(workspaceId: string, handedAt: number | null): boolean {
+    return handedAt !== null && this.isGranted(handedSubject(workspaceId))
   }
 
   /** What Vecdo Bot would answer to a question that waits. Whether it still waits. */
@@ -709,6 +727,7 @@ export class Store {
     // A key would be charged for every review and every decision, which the user did not choose to pay for, and for
     // everything that Vecdo Bot does.
     const ticked = (vecdoBot?.logins ?? []).map((accountId) => ({ accountId }))
+    if (vecdoBot?.worksOn) ticked.push(vecdoBot.worksOn)
     for (const agent of [reviewer, decider?.thinker, decider?.second, ...ticked]) {
       if (!agent) continue
       const account = this.usableAccount(agent.accountId)
@@ -1274,13 +1293,16 @@ export class Store {
   }
 
   addWorkspace(
-    workspace: Omit<Workspace, 'createdAt' | 'repositories' | 'leadChatId' | 'automationId' | 'archivedAt'> & {
+    workspace: Omit<
+      Workspace,
+      'createdAt' | 'repositories' | 'leadChatId' | 'handedAt' | 'automationId' | 'archivedAt'
+    > & {
       leadChatId?: string | null
     },
   ): Workspace {
     const row = {
       ...{ ...workspace, repositories: [], leadChatId: workspace.leadChatId ?? null, automationId: null },
-      ...{ createdAt: Date.now(), archivedAt: null },
+      ...{ handedAt: null, createdAt: Date.now(), archivedAt: null },
     }
     this.#db.insert(workspaces).values(row).run()
     this.#changed({ kind: 'workspace', workspace: row })
@@ -1393,7 +1415,8 @@ export class Store {
   }
 
   findWorkspace(id: string): Workspace | undefined {
-    return this.#workspaces(eq(workspaces.id, id)).get()
+    const row = this.#workspaces(eq(workspaces.id, id)).get()
+    return row && this.#asGranted(row)
   }
 
   getWorkspace(id: string): Workspace {
@@ -1404,6 +1427,11 @@ export class Store {
     return this.#workspaces(projectId ? eq(workspaces.projectId, projectId) : undefined)
       .orderBy(asc(workspaces.createdAt))
       .all()
+      .map((row) => this.#asGranted(row))
+  }
+
+  #asGranted(row: Workspace & { handedAt: number | null }): Workspace {
+    return row.handedAt === null || this.#isHanded(row.id, row.handedAt) ? row : { ...row, handedAt: null }
   }
 
   /** The tasks that are not deleted. */
@@ -1488,9 +1516,9 @@ export class Store {
     return [...new Set(paths)]
   }
 
-  /** Archives a task, or brings it back with `null`. */
+  /** Archives a task, or brings it back with `null`. One that is put away is no longer handed to Vecdo Bot. */
   archiveWorkspace(id: string, at: number | null): Workspace {
-    this.getWorkspace(id)
+    if (this.getWorkspace(id).handedAt && at !== null) this.setHanded(id, null)
     this.#db.update(workspaces).set({ archivedAt: at }).where(eq(workspaces.id, id)).run()
     const workspace = this.getWorkspace(id)
     this.#changed({ kind: 'workspace', workspace })
@@ -1541,6 +1569,7 @@ export class Store {
    */
   deleteWorkspace(id: string): void {
     this.getWorkspace(id)
+    this.removeGranted(handedSubject(id).what)
     const ofTask = this.#db.select({ id: chats.id }).from(chats).where(eq(chats.workspaceId, id))
     this.#db.transaction((tx) => {
       tx.update(workspaces).set({ deletedAt: Date.now() }).where(eq(workspaces.id, id)).run()
@@ -2923,9 +2952,11 @@ export class Store {
     return backup
   }
 
+  /** Clients hear of it only when they knew it: not of one that was still made. */
   dropKept(id: string): void {
+    const known = this.findKept(id)?.status !== 'making'
     const { changes } = this.#db.delete(keptBackups).where(eq(keptBackups.id, id)).run()
-    if (changes > 0) this.#changed({ kind: 'removed', what: 'backup', id })
+    if (changes > 0 && known) this.#changed({ kind: 'removed', what: 'backup', id })
   }
 
   /** What a project has on this computer for its work, the first seen first (`local-setup.ts`). */
@@ -3024,27 +3055,11 @@ export class Store {
     return this.#db.select({ id: wakes.id }).from(wakes).where(told).all().length
   }
 
-  /** How often a chat was woken since a time: the turns that told it something. */
-  wokenSince(chatId: string, since: number): number {
-    const sent = and(
-      eq(wakes.chatId, chatId),
-      eq(wakes.status, 'sent'),
-      gt(wakes.endedAt, since),
-      isNotNull(wakes.turnId),
-    )
-    return this.#db.selectDistinct({ turnId: wakes.turnId }).from(wakes).where(sent).all().length
-  }
-
   /**
-   * When the user last wrote in a chat themselves, in a message or while it worked. Not what Vecdo, the Decider, an
+   * When the user last wrote themselves within some events, like those of one turn. Not what Vecdo, the Decider, an
    * automation, a follow-up or the agent of another task wrote, nor the words with which Vecdo goes on when the user
    * resumes what they paused. `null`: never.
    */
-  userWroteAt(chatId: string): number | null {
-    return this.#userWroteLast(eq(events.chatId, chatId))
-  }
-
-  /** The same within some events, like those of one turn. */
   #userWroteLast(within: SQL): number | null {
     const row = this.#db
       .select({ at: max(events.at) })
@@ -3297,6 +3312,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'backup':
     case 'learned':
     case 'unread.ran':
+    case 'lead.asked':
     case 'review.finished':
     case 'secret.saved':
     case 'merge':

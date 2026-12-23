@@ -42,7 +42,7 @@ import {
   showTool,
   type Tool,
 } from '../panel/tools.ts'
-import { Menu } from '../parts/Menu.tsx'
+import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { useSteady } from '../parts/steady.ts'
@@ -143,6 +143,7 @@ export function TaskView({
   onOpenSkill,
   onResume,
   onOpenBot,
+  handOver,
 }: {
   state: EngineState
   data: EngineData
@@ -172,6 +173,8 @@ export function TaskView({
   onResume?: (chatId: string) => void
   /** Vecdo Bot leads this task: opens its chat. */
   onOpenBot?: (() => void) | undefined
+  /** "Hand to Vecdo Bot" of a task, or "Take back from Vecdo Bot": none while the bot is off. */
+  handOver?: ((task: Task) => MenuRow | undefined) | undefined
 }) {
   const { client } = state
   const { chat } = task
@@ -894,6 +897,7 @@ export function TaskView({
                     }}
                     read={readAttachment}
                     locator={locatorOf(askedWhere)}
+                    handOver={handOver?.(askerOf(decision.id)?.task ?? task) ?? null}
                   />
                 )}
                 {task.workspace.archivedAt !== null ? (

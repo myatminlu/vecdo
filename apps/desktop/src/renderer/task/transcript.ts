@@ -168,7 +168,7 @@ export type Block =
       bytes: number
       expiresAt: number
       asked: boolean
-      kind?: 'database' | undefined
+      kind?: 'database' | 'env' | undefined
     }
   /** In the chat of Vecdo Bot: what it learned from the user's own answers. How a rule stands now is in `LearnedRules`. */
   | ({ type: 'learned'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'learned' }>, 'type'>)
@@ -179,6 +179,8 @@ export type Block =
     >)
   /** At the end of a turn: the commands of it that Vecdo could not read first and that ran without a question. */
   | { type: 'unread'; key: string; ran: { command: string; guarded: boolean }[] }
+  /** In the chat of Vecdo Bot: the card for the tasks that the user asked it to lead. */
+  | { type: 'lead.asked'; key: string; workspaceIds: string[]; text: string }
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
   | { type: 'secret'; key: string; name: string; note: string; by: 'agent' | 'user' }
@@ -503,6 +505,7 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'followup':
       case 'backup':
       case 'learned':
+      case 'lead.asked':
         blocks.push({ ...event, key })
         break
       case 'unread.ran':

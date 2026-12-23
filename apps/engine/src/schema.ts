@@ -135,6 +135,8 @@ export const workspaces = sqliteTable(
     repositories: text({ mode: 'json' }).$type<TaskRepository[]>().notNull().default([]),
     /** The main chat that split this task off and manages it, `null` for a task of its own. */
     leadChatId: text('lead_chat_id'),
+    /** Since when Vecdo Bot leads it for the user, which counts only with the signature of their app (`handedSubject`). */
+    handedAt: integer('handed_at'),
     /** The automation that started this task as one of its runs. */
     automationId: text('automation_id'),
     createdAt: integer('created_at').notNull(),
@@ -844,9 +846,9 @@ export interface WakeAbout {
  * failed. A row is stored before anything is sent, so nothing is lost when the engine ends, and the chat is woken once
  * for all that wait (`wakes.ts`). `id`: what happened, the same each time it is heard, so that it is stored once. `kind`
  * is open text and `about` what it is about, so that more kinds can be told without another table: what is said of each
- * is read from the database again when the chat is woken. `held`: the chat was woken too often in an hour, so it waits
- * until the user writes there. `turnId`: the turn that told it, made before the turn, so that an end of the engine in
- * between does not tell it twice.
+ * is read from the database again when the chat is woken. `held`: only from an engine before 2026-12-23,
+ * which held it back when a chat was woken often; it waits again when this one starts. `turnId`: the turn that told it,
+ * made before the turn, so that an end of the engine in between does not tell it twice.
  */
 export const wakes = sqliteTable(
   'wake',

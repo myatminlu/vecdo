@@ -140,7 +140,7 @@ export async function textOfDropped(
     const out: Part[] = []
     for (const part of forChat(parts, null)) {
       const chip = typeof part === 'string' ? null : chipOf(part)
-      if (!chip || chip.k === 'secret') out.push(part)
+      if (!chip || chip.k === 'secret' || chip.k === 'ref') out.push(part)
       else if (chip.k === 'folder') {
         const folder = keptFolder(chip.path) ?? (await reads.describe(chip.path).catch(() => null))
         if (folder) keepFolder(folder)

@@ -16,6 +16,7 @@ import iconChevronUp from '../assets/icon-chevron-up-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import iconShield from '../assets/icon-shield.svg'
+import { BotMark } from '../bot/BotMark.tsx'
 import { BotSays } from '../bot/BotSays.tsx'
 import { BotSuggestion, BotTag } from '../bot/BotSuggestion.tsx'
 import { BOT_LOOKS, botLooks } from '../bot/plan.ts'
@@ -23,6 +24,7 @@ import { composing } from '../composer/MessageEditor.tsx'
 import { DeciderAdvice } from '../decider/DeciderAnswer.tsx'
 import { adviceOfRun, type DeciderAdviceInfo } from '../decider/plan.ts'
 import { bridge } from '../engine.ts'
+import type { MenuRow } from '../parts/Menu.tsx'
 import { Button, CheckBox, Icon } from '../parts/parts.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
 import { shortPath } from '../settings/plan.ts'
@@ -82,6 +84,7 @@ export function DecisionCard({
   read,
   locator = null,
   onOpenTask = null,
+  handOver = null,
 }: {
   decision: Decision
   /** What the Decider thinks of it, when it is turned on: that it thinks, or its advice. */
@@ -115,6 +118,8 @@ export function DecisionCard({
   locator?: Locator | null
   /** Opens the task that asks, where the card shows questions of several. */
   onOpenTask?: (() => void) | null
+  /** "Hand to Vecdo Bot" of the task that asks, or "Take back from Vecdo Bot", as in its menu. */
+  handOver?: MenuRow | null
 }) {
   const look = lookOf(decision)
   const permission = look === 'scoped' || look === 'once'
@@ -355,10 +360,20 @@ export function DecisionCard({
         />
       )}
 
-      {(permission || look === 'spend' || note) && (
+      {(permission || look === 'spend' || note || handOver) && (
         <Footer
           note={note}
           status={picks}
+          bot={
+            handOver && (
+              <Button look="ghost" title={handOver.title} onClick={() => handOver.onPick?.()}>
+                <span className={styles.hand}>
+                  <BotMark />
+                  {handOver.name}
+                </span>
+              </Button>
+            )
+          }
           lead={
             look === 'scoped' && (
               <label className={styles.scope}>
@@ -852,6 +867,7 @@ function Footer({
   note,
   status = false,
   lead,
+  bot,
   children,
 }: {
   note: ReactNode
@@ -859,6 +875,8 @@ function Footer({
   status?: boolean
   /** Before the note, like the pill of how long it lasts. */
   lead?: ReactNode
+  /** At the left, to hand the task over. */
+  bot?: ReactNode
   /** The buttons, which stay at the right. */
   children: ReactNode
 }) {
@@ -878,6 +896,7 @@ function Footer({
   }, [measure])
   return (
     <div ref={footer} className={styles.footer} data-note={ownLine ? 'line' : undefined} data-copy="skip">
+      {bot}
       {lead}
       <p ref={words} className={styles.note} role={status ? 'status' : undefined}>
         {note}

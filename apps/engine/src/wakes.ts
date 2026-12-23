@@ -1,15 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import {
-  type Chat,
-  type ChatEvent,
-  isPaused,
-  leftNow,
-  type Turn,
-  WAKES_AN_HOUR,
-  type Woke,
-  type WokeTask,
-} from '@vecdo/protocol'
-import { WAKE_TELLS, type WakeNews, wakeBrake, wakeText } from './instructions.ts'
+import { type Chat, type ChatEvent, isPaused, leftNow, type Turn, type Woke, type WokeTask } from '@vecdo/protocol'
+import { WAKE_TELLS, type WakeNews, wakeText } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Store, Wake } from './store.ts'
 
@@ -26,8 +17,11 @@ import type { Store, Wake } from './store.ts'
 // Never woken: a chat that does not rest after a finished turn, so not one that works, that the user stopped or paused,
 // that failed or waits at a limit, which keep their own rules; a chat that is gone or put away; and a reviewer, the
 // Decider or a title, which are no chats and start no tasks. A task of a task tells the chat at the top only, which no
-// task leads, so two chats never wake each other in a circle. A lead that is woken too often in an hour is no longer
-// woken until the user writes there.
+// task leads, so two chats never wake each other in a circle.
+//
+// Nothing counts how often a chat is woken, as the owner decided on 2026-12-23: a lead of many tasks is woken often for
+// good reasons. What keeps useless wake-ups away is that each thing is told once, that all that comes while the chat
+// works is told together when it rests, and that a wake-up that failed is tried again only after a while.
 //
 // The queue is also what tells the Main chat later (P1): a new kind is a new `kind` of a row and a case in `#look`.
 
@@ -52,7 +46,6 @@ export interface WakeDelays {
   finishedMs: number
   againMs: number
   laterMs: number
-  hourMs: number
 }
 
 /** Whether Vecdo goes on with a chat by itself, like when its limit resets: it does, it still finds out, or it does not. */
@@ -112,7 +105,7 @@ export class Wakes {
     this.#goesOn = parts.goesOn
     this.#held = parts.held ?? (() => false)
     this.#delays = {
-      ...{ soonMs: SOON_MS, finishedMs: FINISHED_MS, againMs: AGAIN_MS, laterMs: LATER_MS, hourMs: HOUR_MS },
+      ...{ soonMs: SOON_MS, finishedMs: FINISHED_MS, againMs: AGAIN_MS, laterMs: LATER_MS },
       ...parts.delays,
     }
     this.#now = parts.now ?? Date.now
@@ -122,6 +115,9 @@ export class Wakes {
   begin(): void {
     if (this.#closed) return
     this.#store.forgetWakes(this.#now() - KEPT_MS)
+    // What an engine before 2026-12-23 held back because a chat was woken often is told now.
+    const held = this.#store.listWakes({ status: ['held'] })
+    this.#store.changeWakes(ids(held), { status: 'waiting', reason: null })
     const waiting = this.#store.listWakes({ status: ['waiting'] })
     // The engine ended between the start of a turn and the note that it told them.
     const told = waiting.filter(({ turnId }) => turnId !== null && this.#store.findTurn(turnId))
@@ -134,11 +130,11 @@ export class Wakes {
     // does not go on with it by itself.
     for (const { id, lastTurn } of this.#store.listChats()) {
       if (lastTurn?.status !== 'interrupted' || this.#now() - (lastTurn.endedAt ?? 0) > JUST_NOW_MS) continue
-      const lead = this.#leadOf(id)
       const about = { chatId: id, turnId: lastTurn.id }
       const dueAt = this.#now() + this.#delays.soonMs
-      if (!lead || !this.#isTold(lead)) continue
-      this.#store.addWake({ id: `waits:${lastTurn.id}`, chatId: lead, kind: 'task.waits', about, dueAt })
+      for (const { lead, before } of this.#toldOf(id)) {
+        this.#store.addWake({ id: `${before}waits:${lastTurn.id}`, chatId: lead, kind: 'task.waits', about, dueAt })
+      }
     }
     for (const chatId of new Set(this.#store.listWakes({ status: ['waiting'] }).map((wake) => wake.chatId))) {
       this.plan(chatId)
@@ -154,18 +150,17 @@ export class Wakes {
   /** Every event the engine has stored. What a lead is to be told is in the queue before this returns. */
   heard({ chatId, turnId, event }: ChatEvent): void {
     if (this.#closed) return
-    // The user wrote in a chat that Vecdo had stopped waking: they go on with it, so it is woken again.
-    if (isOfUser(event)) this.#release(chatId)
     // A wake-up that failed or that the user paused before its agent read it has told nobody.
     if (event.type === 'turn.failed' || event.type === 'turn.paused') this.#unread(turnId)
     // A chat that is told may rest now.
     if (isEnd(event)) this.plan(chatId)
     const what = this.#happened(turnId, event)
-    const lead = what && this.#leadOf(chatId)
-    if (!what || !lead || !this.#isTold(lead)) return
+    if (!what) return
     const about = { chatId, turnId, ...(what.decisionId ? { decisionId: what.decisionId } : {}) }
-    const wake = { id: what.id, chatId: lead, kind: what.kind, about, dueAt: this.#now() + what.inMs }
-    if (this.#store.addWake(wake, what.again)) this.plan(lead)
+    for (const { lead, before } of this.#toldOf(chatId)) {
+      const wake = { id: `${before}${what.id}`, chatId: lead, kind: what.kind, about, dueAt: this.#now() + what.inMs }
+      if (this.#store.addWake(wake, what.again)) this.plan(lead)
+    }
   }
 
   /** Whether a chat is told of its tasks: Vecdo Bot while it is on, every other one while the user wants it. */
@@ -214,14 +209,19 @@ export class Wakes {
   }
 
   /**
-   * The chat that a chat's task was split off from, which is the one at the top (`Workspaces`): `null` for a chat that
-   * nobody leads. Only chats lead: a reviewer, the Decider and a title run in clean sessions that are no chats.
+   * The chats that are told of a chat's task: the one that it was split off from, which is the one at the top
+   * (`Workspaces`), and Vecdo Bot when the user handed the task to it. None for a chat that nobody leads. Only chats lead:
+   * a reviewer, the Decider and a title run in clean sessions that are no chats. `before`: what the ids of its rows begin
+   * with, so that each has its own.
    */
-  #leadOf(chatId: string): string | null {
+  #toldOf(chatId: string): { lead: string; before: string }[] {
     const chat = this.#store.findChat(chatId)
-    if (!chat) return null
-    const { leadChatId } = this.#store.getWorkspace(chat.workspaceId)
-    return leadChatId && leadChatId !== chatId ? leadChatId : null
+    if (!chat) return []
+    const { leadChatId, handedAt } = this.#store.getWorkspace(chat.workspaceId)
+    const { chatId: botId } = this.#store.getBot()
+    const told = leadChatId ? [{ lead: leadChatId, before: '' }] : []
+    if (handedAt && botId && leadChatId !== botId) told.push({ lead: botId, before: 'bot:' })
+    return told.filter(({ lead }) => lead !== chatId && this.#isTold(lead))
   }
 
   /** Looks at a lead when the first of what waits for it is due, or `inMs` from now. */
@@ -261,21 +261,16 @@ export class Wakes {
   /**
    * The turn of a wake-up failed, was cut off, like at a limit, or was paused by the user before its agent said or did
    * anything: it may never have read it, and what goes on there later says only "Continue". So what it told waits
-   * again, and is told after the next turn that finishes there, and it does not count as a time the chat was woken.
+   * again, and is told after the next turn that finishes there. Vecdo Bot is woken however its last turn ended, so there
+   * it waits a while first, or a login that fails at once would wake it again and again without a pause.
    * One whose agent worked has read it, and is not told twice.
    */
   #unread(turnId: string): void {
     const told = this.#store.listWakes({ turnId, status: ['sent'] })
     if (told.length === 0 || this.#store.readTurn(turnId).some(isOfAgent)) return
-    this.#store.changeWakes(ids(told), { status: 'waiting', turnId: null, endedAt: null, dueAt: this.#now() })
-  }
-
-  /** The user wrote in the chat: what was held back because it was woken too often waits again. */
-  #release(leadId: string): void {
-    const held = this.#store.listWakes({ chatId: leadId, status: ['held'] })
-    if (held.length === 0) return
-    this.#store.changeWakes(ids(held), { status: 'waiting', reason: null, dueAt: this.#now() + this.#delays.soonMs })
-    this.plan(leadId)
+    const inMs = this.#bot?.is(this.#store.findTurn(turnId)?.chatId ?? '') ? this.#delays.laterMs : 0
+    const dueAt = this.#now() + inMs
+    this.#store.changeWakes(ids(told), { status: 'waiting', turnId: null, endedAt: null, dueAt })
   }
 
   /**
@@ -358,18 +353,6 @@ export class Wakes {
     const rows = ready.map(({ wake }) => wake)
     // Nothing of it is due yet, like after the question that was due was answered: the rest waits for its own time.
     if (rows.every(({ dueAt }) => dueAt > now)) return true
-
-    // The brake. It stays on until the user writes in the chat, also when the hour has passed.
-    const since = Math.max(now - this.#delays.hourMs, this.#store.userWroteAt(leadId) ?? 0)
-    const braked = this.#store.listWakes({ chatId: leadId, status: ['held'] }).length > 0
-    if (braked || this.#store.wokenSince(leadId, since) >= WAKES_AN_HOUR) {
-      this.#store.changeWakes(ids(rows), { status: 'held', reason: 'Woken too often in an hour.' })
-      if (!braked) {
-        const tasks = new Set(ready.map(({ news }) => news.chatId)).size
-        this.#store.append(last, { type: 'notice', text: wakeBrake(WAKES_AN_HOUR, tasks), needsYou: true })
-      }
-      return true
-    }
 
     // With who worked there last, and nobody else: never a key, which costs money, and never another account or model.
     const account = this.#store.getAccount(last.accountId)

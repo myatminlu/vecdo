@@ -125,6 +125,7 @@ import type { Store, TurnBy } from './store.ts'
 import type { TaskSecrets } from './task-secrets.ts'
 import { Thoughts } from './thoughts.ts'
 import { afterTurn, type GitAtStart, gitAtStart, toldAfterTurn } from './turn-git.ts'
+import { filesText } from './vecdo-bot-files.ts'
 import { accessOf, fullGuardOf, goesOnWith, maySwitch, toldAccess } from './vecdo-bot-rules.ts'
 import { BOT_WRITES, OWNER_WRITES } from './vecdo-bot-words.ts'
 import { askedIn } from './wakes.ts'
@@ -201,7 +202,13 @@ type Stopped = 'user' | 'engine' | 'pause'
 type Titling = { chatId: string; family: Family; run: AgentRun | null; done: Promise<void> }
 
 /** A message of the user while a turn runs. `given`: to the agent that works now, which has not taken it in yet. */
-type Message = { id: string; text: string; given: boolean; read: boolean }
+type Message = {
+  id: string
+  text: string
+  attachments: TurnInput['attachments']
+  given: boolean
+  read: boolean
+}
 
 type Session = NonNullable<TurnInput['session']> & { turnId: string }
 
@@ -703,8 +710,10 @@ export class Runner {
             .list(params.chatId)
             .map(({ name }) => ({ name, path: this.#taskSecrets.pathOf(params.chatId, name) }))
         : [],
+      // What was chosen from a list counts only in what the user themselves writes to Vecdo Bot (references.ts).
+      bot && by === 'user',
     )
-    const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips, by) : null
+    const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips, by, note) : null
     if (added) return added
     const account = this.#mayWork(params, byHand)
     const { workspaceId } = this.#store.getChat(params.chatId)
@@ -757,13 +766,14 @@ export class Runner {
         this.#store.continued(params.chatId, account.family) ??
         null)
     const before = this.#before(params.chatId)
-    const words =
-      (bot || by === 'automation' || typeof by === 'object' ? note : '') +
-      (by === 'bot' ? BOT_WRITES : '') +
-      askedAbout({ text: params.text, about: params.about ?? null }) +
-      this.#mentions(params.text, cwd) +
-      attachedFiles(files) +
-      sharedFolders(shared)
+    const words = bot
+      ? note + this.#toBot(params, files, shared, by)
+      : (by === 'automation' || typeof by === 'object' ? note : '') +
+        (by === 'bot' ? BOT_WRITES : '') +
+        askedAbout({ text: params.text, about: params.about ?? null }) +
+        this.#mentions(params.text, cwd, by) +
+        attachedFiles(files) +
+        sharedFolders(shared)
     const text = before(session) + words
 
     const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke)
@@ -874,32 +884,54 @@ export class Runner {
     }
   }
 
-  /** What the agent is told about the skills and MCP servers that a message names with "/" and "@". */
-  #mentions(text: string, cwd: string): string {
+  /**
+   * A message as Vecdo Bot reads it: what came with it as facts of Vecdo, and the words of its user last, so that no line
+   * that they pasted can stand where Vecdo says what they chose. The signs in the words name nothing by themselves.
+   */
+  #toBot({ text, about = null }: Params<'turn.start'>, files: Kept[], folders: SharedFolder[], by: TurnBy): string {
+    const words = askedAbout({ text, about })
+    if (by !== 'user') return words
+    return filesText(files, folders, (id) => this.#attachments.read(id)) + OWNER_WRITES + words
+  }
+
+  /**
+   * What the agent is told about the skills and MCP servers that a message names with "/" and "@", and who names them:
+   * the user, or Vecdo Bot in what it writes to a task.
+   */
+  #mentions(text: string, cwd: string, by: TurnBy): string {
     if (!/(^|\s)[/@]\w/.test(text)) return ''
     const servers = this.#store.listMcpServers().map(({ name }) => name)
-    return mentionsIn(text, this.#skills.list(cwd), servers)
+    return mentionsIn(text, this.#skills.list(cwd), servers, by === 'bot' ? 'Vecdo Bot' : 'The user')
   }
 
   /** Adds a message to a turn that runs. The event is stored first, then the agent gets it. */
   #add(
     turnId: string,
-    { id, text, about = null }: Params<'turn.start'>,
+    params: Params<'turn.start'>,
     files: Kept[],
     folders: SharedFolder[],
     chips: TextChip[],
     by: TurnBy,
+    note: string,
   ): Turn | null {
+    const { id, text, about = null } = params
     const running = this.#running.get(turnId)
     const message = { id, text, about, attachments: files.map(meta), folders, chips, by }
     const turn = running && this.#store.addMessage(turnId, message)
     if (!running || !turn) return null
     this.#warnOfSecrets(turn, text)
     const { path: cwd } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
-    const who = by === 'bot' ? BOT_WRITES : this.#isBot(turn.chatId) ? OWNER_WRITES : ''
-    const said =
-      who + askedAbout({ text, about }) + this.#mentions(text, cwd) + attachedFiles(files) + sharedFolders(folders)
-    running.messages.push({ id, text: said, given: false, read: false })
+    const bot = this.#isBot(turn.chatId)
+    const said = bot
+      ? note + this.#toBot(params, files, folders, by)
+      : (by === 'bot' ? BOT_WRITES : '') +
+        askedAbout({ text, about }) +
+        this.#mentions(text, cwd, by) +
+        attachedFiles(files) +
+        sharedFolders(folders)
+    // An agent that opens no files sees the pictures only when they come with the message.
+    const attachments = bot ? files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size })) : []
+    running.messages.push({ id, text: said, attachments, given: false, read: false })
     this.#give(running)
     return turn
   }
@@ -930,7 +962,8 @@ export class Runner {
     const { worker } = running
     if (!worker?.say) return
     for (const message of running.messages) {
-      if (!message.given && !message.read) message.given = worker.say({ id: message.id, text: message.text })
+      if (!message.given && !message.read)
+        message.given = worker.say({ id: message.id, text: message.text, attachments: message.attachments })
     }
   }
 
@@ -1449,6 +1482,7 @@ export class Runner {
     // first: the checks and reviews that the pause stopped run again, and what the agent did before it is not left out.
     const trees = (await this.#sincePause(turn, running, workspaceId)) ?? own
     const ready = await this.#withKept(turn, running, prepared)
+    if (!input.readOnly && !this.#isBot(turn.chatId)) await this.#decisions.keepEnv(turn, this.#envFolders(turn, input))
     let end: End = running.stoppedBy ?? (await this.#agents(turn, running, ready))
     // A new project often gets its tests in this turn. Otherwise those of the start count, which the agent cannot weaken.
     const folders = this.#checksIn(workspaceId).map((now) => {
@@ -1481,11 +1515,21 @@ export class Runner {
     this.#baseHeads.delete(turn.id)
     this.#learn(turn, workspaceId)
     if (running.pausing?.timer) clearTimeout(running.pausing.timer)
+    await this.#decisions.settleEnv(turn)
     if (end === 'pause') this.#store.pauseTurn(turn, running.pausing?.by ?? 'user', running.pausing?.cut ?? false)
     else this.#store.append(turn, typeof end === 'string' ? { type: 'turn.stopped', by: end } : end)
     await this.#context.refresh(workspaceId).catch((error) => {
       console.error(`The notes of ${workspaceId} could not be brought up to date`, error)
     })
+  }
+
+  /** Where an agent may write over an env file: the folders of the task, and without a guard also the project's own. */
+  #envFolders(turn: Turn, input: TurnInput): string[] {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const own = this.#workspaces.folders(workspaceId).map(({ path }) => path)
+    if (!input.unguarded) return own
+    const { path, repositories } = this.#store.getProject(this.#store.projectOf(turn.chatId))
+    return [...own, path, ...repositories]
   }
 
   /** The commit that the changes of a turn count from, when it is not its own: of a task that goes on after a pause. */

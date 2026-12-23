@@ -48,7 +48,6 @@ import {
   shownSoFar,
   type TurnEvent,
   triggerWords,
-  WAKES_AN_HOUR,
   type Workspace,
   waitingFor,
   wokeLine,
@@ -399,7 +398,7 @@ export function describeTakenOut({ written, removed }: { written: string[]; remo
 export function keptWords(event: Omit<Extract<TurnEvent, { type: 'backup' }>, 'type' | 'id' | 'bytes'>): string {
   const until = new Date(event.expiresAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
   const why = event.asked ? 'Kept before it went' : 'Not asked, because Vecdo kept it first'
-  const before = event.kind === 'database' ? 'Kept first' : why
+  const before = event.kind === 'database' ? 'Kept first' : event.kind === 'env' ? 'Changed, and kept as it was' : why
   return `${before}: ${event.what}${event.detail ? ` · ${event.detail}` : ''} · until ${until}. Undo is in the app, in Settings › Storage.`
 }
 
@@ -508,7 +507,7 @@ export function describeNonstop(
       ? 'A task that a shutdown cut off goes on when Vecdo runs again.'
       : 'A task that a shutdown cut off waits for you: vecdo continue',
     (wakeLeads ?? true)
-      ? `A chat is woken when a task it split off finishes, asks or fails, with the same login, at most ${WAKES_AN_HOUR} times an hour.`
+      ? 'A chat is woken when a task it split off finishes, asks or fails, with the same login.'
       : 'A chat is not told about the tasks it split off.',
     keepAwake
       ? 'The computer stays awake while agents work or wait for a limit, unless its lid is closed.'
@@ -736,6 +735,9 @@ export class Transcript {
         break
       case 'unread.ran':
         this.#line(dim(`  ${unreadWords(event)}\n`))
+        break
+      case 'lead.asked':
+        this.#line(dim(`${event.text}\n`))
         break
       case 'followup':
         this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))

@@ -324,17 +324,43 @@ test('the sidebar has the bot on top and its mark on its tasks, and hides This c
       .some((one) => one.querySelector('[aria-label="Led by Vecdo Bot"]'))
   expect([marked('Checkout'), marked('ကိုယ်ပိုင် အလုပ်')]).toEqual([true, false])
   expect(holder.textContent).not.toContain('This computer')
-
   // An engine from before it: no row, and nothing is hidden.
   const older = await draw(sidebar({ ...data, bot: null }))
   expect(older.querySelector('button[aria-label^="Vecdo Bot."]')).toBeNull()
   expect(older.textContent).toContain('This computer')
 })
 
+test('a task in the Decision Box has its menu there, where it is handed over, and does not open by that', async () => {
+  const { sideOf, withoutBot } = await import('../src/renderer/bot/plan.ts')
+  const { listsOf } = await import('../src/renderer/state/same.ts')
+  const { data, mine } = world()
+  const waits = { ...mine, chat: { ...mine.chat, status: 'waiting' as const } }
+  const done: string[] = []
+  const holder = await draw(
+    createElement(app.Sidebar, {
+      data: listsOf(undefined, withoutBot(data), [waits], sideOf(data, false)).sidebar,
+      ...{ tasks: [waits], route: { kind: 'new', projectId: null }, macOS: true, seeingChatId: null },
+      onRoute: () => done.push('opened'),
+      ...{ onMarkAllRead: () => {}, onAddProject: () => {}, onSearch: () => {}, onKeepIdea: () => {} },
+      ...{ onHide: () => {}, projectActions: () => [], onShowProject: () => {} },
+      taskActions: ({ workspace }: Task) => [
+        { key: 'bot', name: 'Hand to Vecdo Bot', onPick: () => done.push(workspace.id) },
+      ],
+    } as Parameters<typeof app.Sidebar>[0]),
+  )
+  const box = holder.querySelector('[aria-label="Decision Box"]')
+  const row = [...(box?.querySelectorAll('button') ?? [])].find((one) => one.textContent?.includes(mine.chat.title))
+  await act(async () => void row?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+  const hand = [...document.querySelectorAll('button')].find((one) => one.textContent?.includes('Hand to Vecdo Bot'))
+  if (hand) await click(hand)
+  expect(done).toEqual([mine.workspace.id])
+})
+
 const pageOf = (data: EngineData, client: EngineClient, more: Record<string, unknown> = {}) =>
   createElement(app.BotPage, {
     ...{ state: new EngineState(client), data, bot: data.bot as VecdoBot, board: true, room: true, busy: false },
-    ...{ onRoom: () => {}, onResume: () => {}, onOpenTask: () => {}, onOpenSkill: () => {}, onSettings: () => {} },
+    ...{ onRoom: () => {}, onResume: () => {}, onOpenTask: () => {}, onOpenSkill: () => {}, onOpenProject: () => {} },
+    onSettings: () => {},
     ...more,
   })
 
@@ -395,9 +421,9 @@ test('while it is stopped or off, its page says so and what goes on, and an off 
   expect(stuck.textContent).toContain(problem)
   await click(button('Settings › Vecdo Bot', stuck))
   expect(onSettings).toHaveBeenCalledOnce()
-  // It can open no files, so only pictures are offered.
-  expect(stuck.querySelector('button[aria-label="Add pictures"]')).not.toBeNull()
-  expect(stuck.querySelector('input[type="file"]')?.getAttribute('accept')).toBe('image/*')
+  // Files of every kind, like in a conversation: it hands on to its tasks what it cannot open itself.
+  expect(stuck.querySelector('button[aria-label="Add files or a folder"]')).not.toBeNull()
+  expect(stuck.querySelector('input[type="file"]')?.getAttribute('accept')).toBeNull()
 })
 
 test('the board opens its lines to the tasks, says a brake that holds, and can show the same goal twice', async () => {
@@ -414,7 +440,7 @@ test('the board opens its lines to the tasks, says a brake that holds, and can s
   }
   const holder = await draw(
     createElement(app.Board, {
-      ...{ bot: { ...bot, board }, keep: 20, onOpenLink: () => {} },
+      ...{ bot: { ...bot, board }, own: BOT_DEFAULTS, picker: null, notes: [], onOpenLink: () => {} },
       onOpenTask: (id: string) => opened.push(id),
     }),
   )
@@ -431,7 +457,7 @@ test('the board opens its lines to the tasks, says a brake that holds, and can s
   // What is left of a login is kept for the user, in words to them.
   expect(holder.querySelector('[title*="kept for you"]')?.textContent).toContain('12% left')
   expect(holder.querySelector('[title="This brake holds it now"]')?.textContent).toBe('Tasks started40 / 40')
-  expect(holder.textContent).toContain('Wake-ups31 · no limit')
+  expect(holder.textContent).toContain('Tasks started40 / 40Wake-ups31TODO')
   const goals = [...holder.querySelectorAll<HTMLButtonElement>('button[title="SIM"]')]
   expect(goals.map((goal) => goal.textContent)).toEqual(['SIM1/1', 'SIM'])
 })
@@ -469,6 +495,8 @@ test('a task is handed to the bot and taken back in its menu, and what a task of
     [],
     [],
   ])
+  const handed = { ...split, workspace: { ...split.workspace, handedAt: 1 } }
+  expect(names(handed)).toEqual(['Take back from Vecdo Bot'])
   const archived = { ...mine, workspace: { ...mine.workspace, archivedAt: 1 } }
   expect(names(archived)).toEqual([])
   await act(async () => now().taskRows(mine)[0]?.onPick?.())
@@ -593,8 +621,8 @@ test('its settings tick only logins, send only what changed, and turn it on with
   expect(holder.textContent).not.toContain('Its notes')
 
   await click(holder.querySelector<HTMLElement>(`[id="bot-${saya.id}"]`) as HTMLElement)
-  const unlimited = [...holder.querySelectorAll('label')].find((one) => one.textContent === 'Unlimited')
-  await click(unlimited?.querySelector('input') as HTMLElement)
+  // Nothing limits how often it is woken, so there is nothing to set.
+  expect(holder.textContent).not.toContain('Wake-ups')
   const keep = holder.querySelector<HTMLInputElement>('input[aria-label="Percent kept for you"]') as HTMLInputElement
   const type = (words: string) =>
     act(async () => {
@@ -608,11 +636,7 @@ test('its settings tick only logins, send only what changed, and turn it on with
   // Letters are no number: it stays as it was.
   await type('many')
   await act(async () => keep.blur())
-  expect(of('settings.set')).toEqual([
-    { vecdoBot: { logins: [saya.id] } },
-    { vecdoBot: { wakesADay: null } },
-    { vecdoBot: { keep: 90 } },
-  ])
+  expect(of('settings.set')).toEqual([{ vecdoBot: { logins: [saya.id] } }, { vecdoBot: { keep: 90 } }])
 
   const toggle = holder.querySelector<HTMLElement>('[role="switch"]') as HTMLElement
   await click(toggle)

@@ -1,17 +1,9 @@
-import { BOT_DEFAULTS, BOT_WAKES_A_DAY, type BotSettings, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
+import { BOT_DEFAULTS, type BotSettings, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
 import { useRef, useState } from 'react'
-import {
-  botLogins,
-  haltedWords,
-  loginDetail,
-  MAY_DO,
-  problemHere,
-  typedNumber,
-  type WakeChoice,
-  wakeChoiceOf,
-  worksOnWords,
-} from '../bot/plan.ts'
-import { Button, CheckBox, Segmented, Tile, Toggle } from '../parts/parts.tsx'
+import { botPicker, choiceNotes } from '../bot/choice.ts'
+import { botLogins, haltedWords, loginDetail, MAY_DO, problemHere, typedNumber } from '../bot/plan.ts'
+import { WorksOn } from '../bot/WorksOn.tsx'
+import { Button, CheckBox, Tile, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { BotLearned } from './BotLearned.tsx'
 import { BotNotes } from './BotNotes.tsx'
@@ -21,12 +13,6 @@ import { useTicks } from './useTicks.ts'
 import styles from './VecdoBotPage.module.css'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
-const WAKES: { value: WakeChoice; label: string }[] = [
-  { value: 'usual', label: `Default · ${BOT_WAKES_A_DAY}` },
-  { value: 'none', label: 'Unlimited' },
-  { value: 'own', label: 'Custom' },
-]
 
 /**
  * Settings / Vecdo Bot, as the owner chose on 2026-12-19: whether it is on and answers for the user, what it may do, the
@@ -63,8 +49,6 @@ export function VecdoBotPage({
   }
   /** The ids of its chat, made here, so that the same click sent again makes no second one. */
   const ids = useRef({ projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID() })
-  /** "Custom" was chosen, also while the number is still the usual one. */
-  const [custom, setCustom] = useState(false)
   const { ids: ticks, tick } = useTicks(own.logins, (logins) => change({ logins }))
 
   if (!bot)
@@ -86,10 +70,10 @@ export function VecdoBotPage({
       .catch((error: unknown) => setProblem(messageOf(error)))
       .finally(() => setSwitching(false))
   }
+  const picker = botPicker({ bot, accounts: data.accounts, settings }, (worksOn) => void change({ worksOn }))
   const logins = botLogins(data.accounts, ticks)
   const ticked = logins.filter(({ id }) => ticks.includes(id)).length
   const hindered = problemHere(bot, data.accounts, ticks)
-  const choice = custom ? 'own' : wakeChoiceOf(own.wakesADay, BOT_WAKES_A_DAY)
   const { brakes } = bot.board
   /** Whether it answers, or would once it is on. */
   const answers = own.answers ?? !bot.on
@@ -139,8 +123,11 @@ export function VecdoBotPage({
           <SettingsRow
             name="Works on"
             wrap
-            detail="Never an API key. Among the Claude logins you tick, the one with the most left."
-            control={<FixedValue>{worksOnWords(bot, data.allAccounts)}</FixedValue>}
+            detail={
+              choiceNotes(bot, data.chats, data.allAccounts).join(' ') ||
+              'The default account, model and effort of the bot itself, not of its tasks: an Opus of a Claude login that you tick, never an API key. Change it any time, here, on its board or in its message box. It counts from its next turn. Left to Vecdo, it is the login with the most left.'
+            }
+            control={<WorksOn own={own} picker={picker} />}
           />
         </SettingsList>
         {hindered && <p className={styles.hindered}>{hindered}</p>}
@@ -228,34 +215,6 @@ export function VecdoBotPage({
                 most={90}
                 onSet={(keep) => change({ keep })}
               />
-            }
-          />
-          <SettingsRow
-            name="Wake-ups a day"
-            wrap
-            detail={`Today ${brakes.wakes.used}. One costs about as much as a short message. Your messages and questions of its tasks always wake it.`}
-            control={
-              <span className={page.rowActions}>
-                {choice === 'own' && (
-                  <NumberField
-                    label="Wake-ups a day"
-                    value={own.wakesADay ?? BOT_WAKES_A_DAY}
-                    least={10}
-                    most={5_000}
-                    onSet={(wakesADay) => change({ wakesADay })}
-                  />
-                )}
-                <Segmented<WakeChoice>
-                  choices={WAKES}
-                  value={choice}
-                  label="Wake-ups a day"
-                  onChange={(next) => {
-                    setCustom(next === 'own')
-                    if (next !== 'own') change({ wakesADay: next === 'none' ? null : BOT_WAKES_A_DAY })
-                    else if (own.wakesADay === null) change({ wakesADay: BOT_WAKES_A_DAY })
-                  }}
-                />
-              </span>
             }
           />
           <SettingsRow

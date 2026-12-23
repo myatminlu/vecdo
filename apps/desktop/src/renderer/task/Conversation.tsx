@@ -8,6 +8,7 @@ import {
   type Job,
   type News,
   problemsIn,
+  type Reference,
   retriesOf,
   type SharedFolder,
   type TextChip,
@@ -37,6 +38,7 @@ import iconProblem from '../assets/icon-problem-12.svg'
 import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
 import { BotAnswered } from '../bot/BotSays.tsx'
+import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
 import { BY_THE_BOT } from '../bot/plan.ts'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
@@ -150,6 +152,7 @@ export function Conversation({
   secrets = null,
   skills = [],
   onOpenSkill,
+  onRef,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -212,6 +215,8 @@ export function Conversation({
   skills?: { name: string; description: string }[]
   /** Opens a skill that the agent used in Settings › MCP and skills. */
   onOpenSkill?: (name: string) => void
+  /** Opens what the user picked with "@" or "/" in a message to Vecdo Bot. */
+  onRef?: (ref: Reference) => void
 }) {
   const [opened, setOpened] = useState<Set<string>>(new Set())
   const toggle = (key: string) => {
@@ -294,6 +299,7 @@ export function Conversation({
                     chips={block.chips}
                     readAttachment={readAttachment}
                     secrets={secrets}
+                    onRef={onRef}
                     byDecider={block.byDecider ?? false}
                     byBot={block.byBot ?? false}
                     byVecdo={block.byVecdo ?? false}
@@ -404,6 +410,8 @@ export function Conversation({
               const { key, type: _, ...kept } = block
               return <BackupLine key={key} {...kept} />
             }
+            case 'lead.asked':
+              return <LeadCard key={block.key} workspaceIds={block.workspaceIds} text={block.text} />
             case 'learned':
               return (
                 <LearnedLine
@@ -892,6 +900,7 @@ const UserMessage = memo(function UserMessage({
   chips = [],
   readAttachment,
   secrets = null,
+  onRef,
   byDecider = false,
   byBot = false,
   byVecdo = false,
@@ -912,6 +921,7 @@ const UserMessage = memo(function UserMessage({
   readAttachment?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
   /** For a secret of the task in its words, which shows or copies for a moment. */
   secrets?: SecretActions | null
+  onRef?: ((ref: Reference) => void) | undefined
   /** Written by the Decider in the place of the user. */
   byDecider?: boolean
   /** Written by Vecdo Bot, which leads this task. */
@@ -977,6 +987,7 @@ const UserMessage = memo(function UserMessage({
                 attachments={attachments}
                 folders={folders}
                 secrets={secrets}
+                onRef={onRef}
                 read={readAttachment}
                 onView={(id) => readAttachment && setViewing(attachments.findIndex((file) => file.id === id))}
               />

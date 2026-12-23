@@ -1,0 +1,1 @@
+ALTER TABLE `workspace` ADD `handed_at` integer;
