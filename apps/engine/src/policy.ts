@@ -3874,7 +3874,9 @@ function namedByVariableOf(call: Call, line: string): string | null | undefined 
     word.replace(/\$(\w+)|\$\{(\w+)\}|\$\{[^}]*\}|\$\(|`/g, (whole, bare?: string, braced?: string) => {
       const name = bare ?? braced
       if (name === 'HOME' && home) return all ? homedir() : whole
-      const given = name === undefined || setsOtherwise(name, line) ? undefined : valuesOf(name, line).at(-1)
+      const set = name === undefined || setsOtherwise(name, line) ? undefined : valuesOf(name, line).at(-1)
+      // With the home folder in it, like A="$HOME/Library/Android/sdk/platform-tools/adb" before "$A" shell ….
+      const given = home ? set?.replace(/\$HOME(?=\/|$)|\$\{HOME\}/g, homedir()) : set
       if (given === undefined || variable.test(given) || splits === null) {
         if (all) unknown = true
         return whole
@@ -7199,7 +7201,9 @@ function writeOf(
     const option = args.findIndex((arg) => /^(-t|--target-directory|-destination|--output-dir)$/i.test(arg))
     const joined = args.find((arg) => /^--(target-directory|output-dir)=/.test(arg))
     const positional = args.filter((arg) => !/^-/.test(arg) && !(at.dialect !== 'sh' && /^\/[a-z?]/i.test(arg)))
-    const target = option >= 0 ? args[option + 1] : joined ? joined.slice(joined.indexOf('=') + 1) : positional.at(-1)
+    // The last word of curl is an address, never where it writes: that is its -o, which counts below by its name.
+    const last = program === 'curl' ? undefined : positional.at(-1)
+    const target = option >= 0 ? args[option + 1] : joined ? joined.slice(joined.indexOf('=') + 1) : last
     // Also one whose name Vecdo cannot read, like "$d" after read d, or a link there to the folder of the script.
     if (target !== undefined && mayName(target, path, at, true)) return { text: null, append: false }
     if (target !== undefined && !unknown.test(target)) {
@@ -7251,7 +7255,9 @@ function writeOf(
     if (typeof takes === 'object' && takes !== null && 'file' in takes)
       skipped.add(first + 1 + args.indexOf(takes.file))
   }
-  const words = own.filter((_, index) => !skipped.has(index))
+  // The file of curl also without a space after its option, like -opackage.json or -sLopackage.json.
+  const joinedTo = program === 'curl' ? args.flatMap((arg) => /^-[^-o]*o(.+)$/s.exec(arg)?.[1] ?? []) : []
+  const words = [...own.filter((_, index) => !skipped.has(index)), ...joinedTo]
   // By a name that Vecdo cannot read, like *.sh of sed -i, "$f" after read f or --out="$n.sh", as the re-review of
   // ad28958 found (R6-4), or by a link to it that is there already.
   const parts = (word: string) => (/^-[^=]*=/.test(word) ? [word, word.slice(word.indexOf('=') + 1)] : [word])
