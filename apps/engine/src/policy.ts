@@ -3875,8 +3875,9 @@ function namedByVariableOf(call: Call, line: string): string | null | undefined 
       const name = bare ?? braced
       if (name === 'HOME' && home) return all ? homedir() : whole
       const set = name === undefined || setsOtherwise(name, line) ? undefined : valuesOf(name, line).at(-1)
-      // With the home folder in it, like A="$HOME/Library/Android/sdk/platform-tools/adb" before "$A" shell ….
-      const given = home ? set?.replace(/\$HOME(?=\/|$)|\$\{HOME\}/g, homedir()) : set
+      // The program with the home folder in it, like A="$HOME/Library/Android/sdk/platform-tools/adb" before "$A" shell
+      // …. Not in other words: what sets up a shell, like export PATH="$PYENV_ROOT/bin:$PATH", is known as it is written.
+      const given = all && home ? set?.replace(/\$HOME(?=\/|$)|\$\{HOME\}/g, homedir()) : set
       if (given === undefined || variable.test(given) || splits === null) {
         if (all) unknown = true
         return whole
