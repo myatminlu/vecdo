@@ -158,6 +158,7 @@ export class Wakes {
     if (!what) return
     const about = { chatId, turnId, ...(what.decisionId ? { decisionId: what.decisionId } : {}) }
     for (const { lead, before } of this.#toldOf(chatId)) {
+      if (before && what.kind === 'task.finished' && this.#isRun(chatId, turnId)) continue
       const wake = { id: `${before}${what.id}`, chatId: lead, kind: what.kind, about, dueAt: this.#now() + what.inMs }
       if (this.#store.addWake(wake, what.again)) this.plan(lead)
     }
@@ -210,18 +211,41 @@ export class Wakes {
 
   /**
    * The chats that are told of a chat's task: the one that it was split off from, which is the one at the top
-   * (`Workspaces`), and Vecdo Bot when the user handed the task to it. None for a chat that nobody leads. Only chats lead:
-   * a reviewer, the Decider and a title run in clean sessions that are no chats. `before`: what the ids of its rows begin
-   * with, so that each has its own.
+   * (`Workspaces`), and Vecdo Bot when it leads the task for the user (`tellsBot`). None for a chat that nobody leads.
+   * Only chats lead: a reviewer, the Decider and a title run in clean sessions that are no chats. `before`: what the ids
+   * of its rows begin with, so that each has its own.
    */
   #toldOf(chatId: string): { lead: string; before: string }[] {
     const chat = this.#store.findChat(chatId)
     if (!chat) return []
-    const { leadChatId, handedAt } = this.#store.getWorkspace(chat.workspaceId)
+    const { leadChatId } = this.#store.getWorkspace(chat.workspaceId)
     const { chatId: botId } = this.#store.getBot()
     const told = leadChatId ? [{ lead: leadChatId, before: '' }] : []
-    if (handedAt && botId && leadChatId !== botId) told.push({ lead: botId, before: 'bot:' })
+    if (botId && this.tellsBot(chatId)) told.push({ lead: botId, before: 'bot:' })
     return told.filter(({ lead }) => lead !== chatId && this.#isTold(lead))
+  }
+
+  /**
+   * Whether Vecdo Bot hears of a task that it leads and that is not split off from its own chat: one that the user handed
+   * to it by itself, and every other one unless it leads the main chat too and that one is told. Then the main chat
+   * hears what its task did, as always, and the bot what the main chat makes of it.
+   */
+  tellsBot(chatId: string): boolean {
+    const { chatId: botId } = this.#store.getBot()
+    const led = this.#store.ledChats()
+    if (!led.has(chatId)) return false
+    const { leadChatId, handedAt } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    if (leadChatId === botId) return false
+    return !!handedAt || !leadChatId || !led.has(leadChatId) || !this.#isTold(leadChatId)
+  }
+
+  /**
+   * Whether an automation began a turn in a task that Vecdo Bot leads only with its project. That it finished wakes
+   * nobody, as before: it stands on the board, and what it asks and that it failed is told.
+   */
+  #isRun(chatId: string, turnId: string): boolean {
+    const { handedAt } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    return !handedAt && this.#store.startOf(turnId)?.automationId !== undefined
   }
 
   /** Looks at a lead when the first of what waits for it is due, or `inMs` from now. */

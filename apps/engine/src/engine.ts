@@ -513,7 +513,7 @@ export async function startEngine(
     ...{ checkMs: options.vecdoBot?.checkMs, now: options.vecdoBot?.now },
   })
   const authority = new Authority({
-    ...{ store, decisions, checker, bot: vecdoBot },
+    ...{ store, decisions, checker, bot: vecdoBot, unguarded: (turnId) => runner.isUnguarded(turnId) },
     ...{ now: options.vecdoBot?.now, sampled: options.vecdoBot?.sampled, minimum: options.vecdoBot?.minimum },
   })
   decisions.useGate(authority)

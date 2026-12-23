@@ -553,8 +553,8 @@ export function Shell({ client }: { client: EngineClient }) {
   })
   /** The tasks that Vecdo Bot leads. */
   const led = useMemo(
-    () => ledByBot(bot, everything.workspaces, everything.chats),
-    [bot, everything.workspaces, everything.chats],
+    () => ledByBot({ bot, projects: everything.projects, workspaces: everything.workspaces, chats: everything.chats }),
+    [bot, everything.projects, everything.workspaces, everything.chats],
   )
   /** How it is, for the sidebar and for its character. */
   const side = sideOf(whileBotLooks(everything), botChat !== undefined && front)

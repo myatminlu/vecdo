@@ -11,9 +11,9 @@ import {
   type Decision,
   type DeviceSigner,
   PERMISSION,
+  type Project,
   requestText,
 } from '@vecdo/protocol'
-import Database from 'better-sqlite3'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { makeKey, signText, TERMINAL_KEY, terminalSigner } from '../src/device-key.ts'
@@ -29,6 +29,7 @@ import {
   newChat,
   temporaryFolder,
   withServer,
+  writeDatabase,
 } from './helpers.ts'
 
 // What proves that an answer comes from the user, as the owner decided on 2026-12-19 (`devices.ts`).
@@ -55,16 +56,6 @@ async function start(dataDir = join(temporaryFolder(), 'data'), confirmMs?: numb
 const asTerminal = (engine: Engine) => connect(engine, terminalSigner(engine.dataDir))
 /** With the key of the engine alone. */
 const asReader = (engine: Engine) => connect(engine, null)
-
-/** Changes the database file directly, like a program that got around the guard, while no engine has it open. */
-function writeDatabase(dataDir: string, change: (db: Database.Database) => void): void {
-  const db = new Database(join(dataDir, 'data.db'))
-  try {
-    change(db)
-  } finally {
-    db.close()
-  }
-}
 
 /** A task that asks before a push, which `answer` answers. Gives what was asked, as it was answered. */
 async function push(client: EngineClient, by: EngineClient, answer: string, chatId: string, accountId: string) {
@@ -612,6 +603,8 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   await expect(reader.request('bot.resume', { id })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('bot.lend', { accountId: randomUUID(), until: 1 })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('bot.hand', { workspaceId: workspace.id, to: true })).rejects.toMatchObject(REFUSED)
+  const { projectId } = workspace
+  await expect(reader.request('bot.handProject', { projectId, to: true })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('bot.note', { name: 'todo', text: 'x' })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('settings.set', { vecdoBot: { keep: 0 } })).rejects.toMatchObject(REFUSED)
 
@@ -666,6 +659,26 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   await saysNo(
     terminal.request('bot.hand', { workspaceId: workspace.id, to: false }),
     'take a task back from Vecdo Bot',
+    true,
+  )
+  // A time and a whole project stand in what the user is asked.
+  const until = new Date(2026, 11, 24, 8, 0).getTime()
+  const { name } = await app
+    .request('project.list', {})
+    .then((all) => all.find(({ id }) => id === projectId) as Project)
+  await saysNo(
+    terminal.request('bot.hand', { workspaceId: workspace.id, to: true, until }),
+    'hand a task to Vecdo Bot until 2026-12-24 08:00',
+    true,
+  )
+  await saysNo(
+    terminal.request('bot.handProject', { projectId, to: true, until }),
+    `hand ${name} to Vecdo Bot, with all tasks that begin there later until 2026-12-24 08:00`,
+    true,
+  )
+  await saysNo(
+    terminal.request('bot.handProject', { projectId, to: false }),
+    `take ${name} back from Vecdo Bot, with all its tasks`,
     true,
   )
   await saysNo(
@@ -744,6 +757,24 @@ test('what a request grants comes from its own words, and a signature covers exa
   ])
   expect(covers('bot.lend', { accountId: id, until: 5 })).toEqual([{ what: `lent ${id}`, value: '5' }])
   expect(covers('bot.lend', { accountId: id, until: null })).toEqual([])
+  // A task and a project that are handed over, until exactly then or until they are taken back, which grants nothing.
+  expect(covers('bot.hand', { workspaceId: id, to: true })).toEqual([{ what: `handed ${id}`, value: 'yes' }])
+  expect(covers('bot.hand', { workspaceId: id, to: true, until: null })).toEqual([
+    { what: `handed ${id}`, value: 'yes' },
+  ])
+  expect(covers('bot.hand', { workspaceId: id, to: true, until: 5 })).toEqual([{ what: `handed ${id}`, value: '5' }])
+  expect(covers('bot.hand', { workspaceId: id, to: false, until: 5 })).toEqual([])
+  const handed = { what: `handed project ${id}`, value: 'yes' }
+  expect(covers('bot.handProject', { projectId: id, to: true })).toEqual([handed])
+  expect(covers('bot.handProject', { projectId: id, to: true, until: 5 })).toEqual([{ ...handed, value: '5' }])
+  expect(covers('bot.handProject', { projectId: id, to: false })).toEqual([])
+  for (const odd of ['5', 5.5, {}, Number.NaN]) {
+    expect(covers('bot.handProject', { projectId: id, to: true, until: odd })).toEqual([])
+    expect(covers('bot.hand', { workspaceId: id, to: true, until: odd })).toEqual([])
+  }
+  // A project is never named where a task is, nor the other way round.
+  expect(covers('bot.hand', { projectId: id, to: true })).toEqual([])
+  expect(covers('bot.handProject', { workspaceId: id, to: true })).toEqual([])
   const grants = [{ what: 'allowed x', value: 'yes' }]
   expect(covers('decision.answer', { id, answer: ' Always allow in this project ', grants })).toEqual([
     { what: `answer ${id}`, value: 'Always allow in this project' },

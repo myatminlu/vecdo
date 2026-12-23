@@ -110,6 +110,7 @@ export const PROVEN = [
   'device.add',
   'bot.switch',
   'bot.hand',
+  'bot.handProject',
   'bot.lend',
   'bot.handOver',
 ] as const
@@ -193,8 +194,20 @@ export const learnedSubject = ({ projectId, category, title, rule, covers }: Lea
   value: 'yes',
 })
 
-/** A task that the user handed to Vecdo Bot, until they take it back. */
-export const handedSubject = (workspaceId: string): Subject => ({ what: `handed ${workspaceId}`, value: 'yes' })
+/** Until when something is handed over, as its value: exactly that time, or `yes` until the user takes it back. */
+const untilValue = (until: number | null): string => (until === null ? 'yes' : String(until))
+
+/** A task that the user handed to Vecdo Bot, until then or until they take it back. */
+export const handedSubject = (workspaceId: string, until: number | null = null): Subject => ({
+  what: `handed ${workspaceId}`,
+  value: untilValue(until),
+})
+
+/** A whole project that they handed over, with the tasks that begin in it later. */
+export const handedProjectSubject = (projectId: string, until: number | null = null): Subject => ({
+  what: `handed project ${projectId}`,
+  value: untilValue(until),
+})
 
 /** A login that the user lent to Vecdo Bot below what is kept for them, until exactly then. */
 export const lentSubject = (accountId: string, until: number): Subject => ({
@@ -237,8 +250,12 @@ export function covers(method: string, params: unknown): Subject[] {
     if (typeof given.on !== 'boolean') return []
     return [botSubject(given.on), ...(typeof given.answers === 'boolean' ? [botAnswersSubject(given.answers)] : [])]
   }
-  if (method === 'bot.hand') {
-    return given.to === true && typeof given.workspaceId === 'string' ? [handedSubject(given.workspaceId)] : []
+  if (method === 'bot.hand' || method === 'bot.handProject') {
+    const { to, until = null, workspaceId, projectId } = given
+    const id = method === 'bot.hand' ? workspaceId : projectId
+    // A time that is none hands nothing over, rather than without an end.
+    if (to !== true || typeof id !== 'string' || (until !== null && !Number.isSafeInteger(until))) return []
+    return [(method === 'bot.hand' ? handedSubject : handedProjectSubject)(id, until as number | null)]
   }
   if (method === 'bot.lend') {
     const { accountId, until } = given

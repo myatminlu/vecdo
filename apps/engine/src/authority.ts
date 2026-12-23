@@ -223,6 +223,7 @@ export class Authority {
   readonly #now: () => number
   readonly #sampled: () => boolean
   readonly #minimum: () => boolean
+  readonly #unguarded: (turnId: string) => boolean
   /** The questions that it answers now, each once, with what stops that. */
   readonly #busy = new Map<string, AbortController>()
   /** Chats that are marked already, so that no step of an agent is written twice. */
@@ -239,6 +240,8 @@ export class Authority {
     /** Whether a permission of class A is checked too, as a sample. */
     sampled?: (() => boolean) | undefined
     minimum?: (() => boolean) | undefined
+    /** Whether the agent of a turn runs without any guard, as in a project with Full access. */
+    unguarded: (turnId: string) => boolean
   }) {
     this.#store = parts.store
     this.#decisions = parts.decisions
@@ -248,6 +251,7 @@ export class Authority {
     this.learned = new Learned({ store: parts.store, bot: parts.bot, now: parts.now })
     this.#sampled = parts.sampled ?? (() => Math.random() < 1 / SAMPLE)
     this.#minimum = parts.minimum ?? hasMinimumGuard
+    this.#unguarded = parts.unguarded
   }
 
   // ---- When something is asked ----
@@ -267,6 +271,8 @@ export class Authority {
     if (!this.isAnswering() || !this.#store.ledByBot(chatId)) return null
     const at = this.#now()
     if (judged.class === 'N') return { ...blank('left', at), left: judged.why }
+    if (this.#unguarded(this.#store.findChat(chatId)?.lastTurn?.id ?? ''))
+      return { ...blank('left', at), left: NO_GUARD }
     if ('problem' in botWorker(this.#store, { now: at })) {
       return { ...blank('left', at), left: 'Vecdo Bot has no login to work on now.' }
     }
@@ -313,8 +319,12 @@ export class Authority {
     this.#mayAnswer()
     const decision = this.#find(asked.decision)
     const { chatId } = decision
-    if (this.#bot.is(chatId) || !this.#store.ledByBot(chatId))
-      this.#refuse(decision, 'You do not lead the task that asks this, so only the owner answers it.')
+    if (this.#bot.is(chatId) || !this.#store.ledByBot(chatId)) {
+      const why = 'You do not lead the task that asks this, so only the owner answers it.'
+      // Taken back while it worked, or its time ended: it could not know that, so this is no trip wire.
+      if ((this.#store.lastBotLog(['taken', 'ended']) ?? 0) >= turn.createdAt) throw new BotRefused(why)
+      this.#refuse(decision, why)
+    }
     if (decision.status !== 'waiting') throw new BotRefused(GONE)
     // Once is enough: what a check or a backup did not let through is not tried until one of them does.
     if (triedBefore(decision)) throw new BotRefused('This is the owner’s already, and they see it. Leave it to them.')
@@ -325,6 +335,8 @@ export class Authority {
     const judged = this.#judgedNow(decision)
     if (judged.class === 'N') this.#refuse(decision, `This is only the owner's. ${judged.why}`)
     const bot = { ...blank('answered', this.#now()), answer: said, why }
+    // Neither a yes nor words of the bot reach an agent without a guard, as with a message (`message_task`).
+    if (this.#unguarded(decision.turnId)) return this.#leave(decision, bot, NO_GUARD)
     if (judged.class === 'C') return this.#prepare(decision, bot, judged, asked)
     // Saying no takes nothing away: the task goes on without it, and the user sees it.
     if (!permission || said === PERMISSION.no) return this.#give(turn, decision, bot, judged)
@@ -699,6 +711,10 @@ export const triedBefore = ({ bot }: Pick<Decision, 'bot'>) =>
   bot?.did === 'prepared' || (bot?.did === 'left' && bot.answer !== null)
 
 const GONE = 'It was answered or dropped meanwhile, so there is nothing to answer any more.'
+
+/** Why a question is the user's in a turn that began with Full access as their own. */
+const NO_GUARD =
+  'Its agent still works without a guard, with your Full access, because it began before Vecdo Bot led it.'
 
 const haltedNow = (why: string) =>
   `You answer nothing any more: ${why} The owner was told, and lets you again when they want.`
