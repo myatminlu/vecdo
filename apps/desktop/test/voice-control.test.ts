@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
-import type { EngineClient, VoiceMessage } from '@vecdo/client'
-import { RequestError, type VoiceEvent } from '@vecdo/protocol'
+import { RequestError } from '@vecdo/protocol'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { type Box, VoiceControl } from '../src/renderer/voice/control.ts'
-import type { OpenMicrophone } from '../src/renderer/voice/microphone.ts'
-import type { Lent, MicrophoneAccess } from '../src/shared/voice.ts'
+import type { Lent } from '../src/shared/voice.ts'
+import { app, box, engine, microphone, voice } from './voice-setup.ts'
 
 // Dictate in the window, without a microphone, an engine or Google: what the user says always arrives in the box that
 // they spoke to, or in its draft, and never twice, whatever ends it.
@@ -18,82 +16,10 @@ afterEach(() => {
 /** Lets everything happen that waits for nothing. */
 const settle = () => vi.advanceTimersByTimeAsync(0)
 
-/** An engine that keeps what it was asked. `refuse`: what it answers to a method instead. */
-function engine(refuse: Record<string, Error> = {}) {
-  const asked: { method: string; params: Record<string, unknown> }[] = []
-  const listeners = new Set<(message: VoiceMessage) => void>()
-  let lose = () => {}
-  const closed = new Promise<void>((resolve) => {
-    lose = resolve
-  })
-  const client = {
-    closed,
-    request: async (method: string, params: Record<string, unknown>) => {
-      asked.push({ method, params })
-      if (refuse[method]) throw refuse[method]
-      return {}
-    },
-    onVoice: (listener: (message: VoiceMessage) => void) => {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    },
-  } as unknown as EngineClient
-  const of = (method: string) => asked.filter((one) => one.method === method).map(({ params }) => params)
-  return {
-    ...{ client, lose, of },
-    methods: () => asked.map(({ method }) => method),
-    /** What the engine says of what was opened last. */
-    says: (event: VoiceEvent, id = of('voice.start').at(-1)?.id as string) => {
-      for (const listener of listeners) listener({ type: 'voice', id, event })
-    },
-  }
-}
-
-/** A microphone that hears what the test says. `opens`: when it is open. */
-function microphone(opens: Promise<void> = Promise.resolve()) {
-  let parts: Parameters<OpenMicrophone>[0] | null = null
-  const close = vi.fn()
-  const open: OpenMicrophone = async (given) => {
-    await opens
-    parts = given
-    return { close }
-  }
-  return {
-    ...{ open: vi.fn(open), close },
-    hears: (data: string, loud = 0.1) => parts?.heard(data, loud),
-    goes: () => parts?.gone(),
-  }
-}
-
-const app = ({ hint = '1234' as string | null, access = 'granted' as MicrophoneAccess } = {}) => ({
-  key: vi.fn(async () => ({ hint, sealed: true })),
-  setKey: vi.fn(async () => ({ state: 'works' as const, why: null })),
-  lendKey: vi.fn(async (): Promise<Lent> => (hint === null ? 'none' : 'lent')),
-  microphone: vi.fn(async () => access),
-  microphoneSettings: vi.fn(),
-  spelling: vi.fn(),
-})
-
-/** A box, and the draft that its words are kept in once it is gone. */
-function box({ kept = true } = {}) {
-  const words: string[] = []
-  const draft: string[] = []
-  const element = document.createElement('div')
-  element.append(document.createElement('textarea'))
-  document.body.append(element)
-  const made: Box = {
-    put: (said) => void words.push(said),
-    keep: kept ? (said) => void draft.push(said) : null,
-    focus: () => element.querySelector('textarea')?.focus(),
-    element: () => element,
-  }
-  return { ...{ box: made, words, draft, element } }
-}
-
 /** A window that listens to a box already. */
 async function listening(options: { kept?: boolean; refuse?: Record<string, Error> } = {}) {
   const [here, mic, one] = [engine(options.refuse), microphone(), box(options)]
-  const control = new VoiceControl(app(), mic.open)
+  const control = voice(app(), mic.open)
   const stop = control.use(here.client)
   const leave = control.enter(one.box)
   control.toggle(one.box)
@@ -141,7 +67,7 @@ test('the first word is heard although the engine does not know of it yet, and n
   const bridge = app()
   let lend = (_: Lent) => {}
   bridge.lendKey.mockImplementation(() => new Promise((resolve) => (lend = resolve)))
-  const control = new VoiceControl(bridge, mic.open)
+  const control = voice(bridge, mic.open)
   control.use(here.client)
   control.enter(one.box)
   control.toggle(one.box)
@@ -175,7 +101,7 @@ test('only Cancel throws away what was said', async () => {
 test('without a key nobody is asked for the microphone, and a refused microphone says where to allow it', async () => {
   const [here, mic, one] = [engine(), microphone(), box()]
   const bridge = app({ hint: null })
-  const control = new VoiceControl(bridge, mic.open)
+  const control = voice(bridge, mic.open)
   control.use(here.client)
   control.enter(one.box)
   control.toggle(one.box)
@@ -185,7 +111,7 @@ test('without a key nobody is asked for the microphone, and a refused microphone
   control.dismiss()
   expect(control.state().problem).toBeNull()
 
-  const refused = new VoiceControl(app({ access: 'denied' }), mic.open)
+  const refused = voice(app({ access: 'denied' }), mic.open)
   refused.use(here.client)
   refused.enter(one.box)
   refused.toggle(one.box)
@@ -221,7 +147,7 @@ test('a mistake keeps what was heard until then, and says why', async () => {
   expect(busy.control.state().problem?.text).toBe('Another window of Vecdo is listening now.')
   expect(busy.mic.close).toHaveBeenCalled()
   const [here, one] = [engine(), box()]
-  const none = new VoiceControl(app(), async () => {
+  const none = voice(app(), async () => {
     throw new DOMException('Requested device not found', 'NotFoundError')
   })
   none.use(here.client)
@@ -235,7 +161,7 @@ test('a mistake keeps what was heard until then, and says why', async () => {
 test("an app that the engine does not know as the user's yet, and one that cannot reach it, say so", async () => {
   const [here, mic, one] = [engine(), microphone(), box()]
   const bridge = app()
-  const control = new VoiceControl(bridge, mic.open)
+  const control = voice(bridge, mic.open)
   control.use(here.client)
   control.enter(one.box)
   bridge.lendKey.mockResolvedValueOnce('stranger')
@@ -295,7 +221,7 @@ test('speaking to another box finishes with the first one, whose words go in as 
 
 test('the keys of the app speak into the box with the cursor, else into the newest, and finish', async () => {
   const [here, mic] = [engine(), microphone()]
-  const control = new VoiceControl(app(), mic.open)
+  const control = voice(app(), mic.open)
   control.use(here.client)
   control.toggleHere()
   await settle()
@@ -323,7 +249,7 @@ test('letting go before the microphone is open says nothing, and closes it as so
   let opened = () => {}
   const mic = microphone(new Promise((resolve) => (opened = resolve)))
   const [here, one] = [engine(), box()]
-  const control = new VoiceControl(app(), mic.open)
+  const control = voice(app(), mic.open)
   control.use(here.client)
   control.enter(one.box)
   control.toggle(one.box)

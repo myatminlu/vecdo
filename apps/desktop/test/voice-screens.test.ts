@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import type { EngineClient, VoiceMessage } from '@vecdo/client'
-import { VOICE_DEFAULTS, type VoiceEvent, type VoiceKeyState, type VoiceSettings } from '@vecdo/protocol'
-import { act, createElement, type ReactNode, useState } from 'react'
+import {
+  type ChatEvent,
+  VOICE_DEFAULTS,
+  type VoiceAction,
+  type VoiceEvent,
+  type VoiceKeyState,
+  type VoiceSettings,
+} from '@vecdo/protocol'
+import { act, type ComponentProps, createElement, type ReactNode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import type { EngineState } from '../src/renderer/state/engine-state.ts'
@@ -9,8 +16,8 @@ import type { Voice } from '../src/renderer/voice/context.ts'
 import type { VoiceBridge } from '../src/shared/voice.ts'
 import { edit } from './editing.ts'
 
-// The microphone in a message box and Settings › Voice and spelling, as the user sees them. Without a microphone, an
-// engine or Google: those are made up here.
+// The microphone in a message box, Talk over it and Settings › Voice and spelling, as the user sees them. Without a
+// microphone, an engine or Google: those are made up here, and so is what the browser says of what the user can see.
 
 const flags = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 
@@ -30,13 +37,39 @@ const voiceBridge = {
 } satisfies VoiceBridge
 const opened = vi.fn()
 
+/** What the browser watches for the voice. */
+const sights = new Set<Sight>()
+class Sight {
+  readonly #tell: (entries: object[]) => void
+  constructor(tell: (entries: object[]) => void) {
+    this.#tell = tell
+  }
+  observe() {
+    sights.add(this)
+  }
+  disconnect() {
+    sights.delete(this)
+  }
+  /** How much of it is on the screen, and whether anything lies over it. */
+  sees(intersectionRatio: number, isVisible = true) {
+    this.#tell([{ intersectionRatio, isVisible }])
+  }
+}
+const sees = (ratio: number, clear = true) =>
+  act(async () => {
+    for (const sight of sights) sight.sees(ratio, clear)
+  })
+
 const load = async () => ({
   ...(await import('../src/renderer/composer/chips.ts')),
   ...(await import('../src/renderer/composer/Composer.tsx')),
   ...(await import('../src/renderer/composer/drafts.ts')),
   ...(await import('../src/renderer/settings/VoicePage.tsx')),
+  ...(await import('../src/renderer/task/Conversation.tsx')),
+  ...(await import('../src/renderer/task/transcript.ts')),
   ...(await import('../src/renderer/voice/context.ts')),
   ...(await import('../src/renderer/voice/control.ts')),
+  ...(await import('../src/renderer/voice/Talk.tsx')),
 })
 let window_: Awaited<ReturnType<typeof load>>
 
@@ -47,6 +80,7 @@ beforeAll(async () => {
     unobserve() {}
     disconnect() {}
   } as unknown as typeof ResizeObserver
+  globalThis.IntersectionObserver = Sight as unknown as typeof IntersectionObserver
   Element.prototype.scrollIntoView = () => {}
   window_ = await load()
 }, 60_000)
@@ -135,24 +169,30 @@ function Screen({ now, voice, sent }: { now: Now; voice: Voice; sent: (text: str
 async function composer(settings: Partial<VoiceSettings> = {}) {
   const { VoiceControl } = window_
   const own = engine()
-  const control = new VoiceControl(voiceBridge, async () => ({ close: () => {} }))
+  const openTask = vi.fn()
+  const control = new VoiceControl({
+    ...{ bridge: voiceBridge, openTask, openMicrophone: async () => ({ mute: () => {}, close: () => {} }) },
+    openPlayer: () => ({ play: () => {}, hush: () => {}, close: () => {} }),
+  })
   unmounts.push(control.use(own.client))
   const now: Now = { text: '', set: () => {}, chat: () => {} }
   const sent = vi.fn()
   const onSettings = vi.fn()
   const voice: Voice = {
     ...{ control, settings: { ...VOICE_DEFAULTS, ...settings }, onSettings, onSystemSettings: () => {} },
+    onOpenTask: openTask,
   }
   const holder = await draw(createElement(Screen, { now, voice, sent }))
   const box = holder.querySelector('[data-composer]') as HTMLElement
   return {
-    ...{ engine: own, control, sent, onSettings, box },
+    ...{ engine: own, control, voice, sent, onSettings, openTask, box },
     text: () => now.text,
     set: (text: string) => act(async () => now.set(text)),
     /** The same composer shows another chat, as the screen of a task does. */
     chat: (key: string) => act(async () => now.chat(key)),
     strip: () => holder.querySelector('[aria-label="Dictating"]')?.textContent ?? null,
     problem: () => holder.querySelector('[role="status"]')?.textContent ?? null,
+    talk: () => holder.querySelector<HTMLElement>('[aria-label="Talk"]:not(button)'),
     key: (key: string) =>
       act(async () => {
         box.focus()
@@ -270,6 +310,180 @@ test('there is no microphone where the user turned it off, or in a window withou
   )
   expect(button('Dictate')).toBeNull()
   expect(button('Send')).not.toBeNull()
+})
+
+const wants = (changes: Partial<VoiceAction> = {}): VoiceEvent => ({
+  kind: 'action',
+  action: {
+    ...{ id: 'one', what: 'message', task: 'Login page', workspaceId: 'the-task', project: 'shop', question: null },
+    ...{ words: 'ခလုတ်ကို ညှိပေး', state: 'asks', wait: null, why: null, ...changes },
+  },
+})
+
+test('Talk shows over the message box, which stays as the user left it', async () => {
+  const screen = await composer()
+  await screen.set('half a message')
+  await act(async () => screen.box.focus())
+  await screen.press('Talk')
+  expect(screen.talk()?.textContent).toContain('What it reads of them goes to Google too.')
+  expect(screen.talk()?.nextElementSibling?.getAttribute('aria-label')).toBe('Message')
+  expect(document.querySelector('[data-composer]')).toBe(screen.box)
+  expect(document.activeElement).toBe(screen.box)
+  expect(button('End the talk')?.getAttribute('aria-pressed')).toBe('true')
+  await screen.engine.says({ kind: 'ready' })
+  await screen.engine.says({ kind: 'said', n: 0, who: 'user', text: 'Login page ဘယ်ရောက်ပြီလဲ' })
+  await screen.engine.says({ kind: 'said', n: 1, who: 'voice', text: 'ပြီးပါပြီ။' })
+  expect(screen.talk()?.textContent).toMatch(/Talking.*YouLogin page ဘယ်ရောက်ပြီလဲGeminiပြီးပါပြီ။/)
+  await click('Mute')
+  expect(screen.talk()?.textContent).toContain('Muted')
+  await click('Unmute')
+  await click('End')
+  expect(screen.talk()).toBeNull()
+  expect(document.querySelector('[data-composer]')).toBe(screen.box)
+  expect(screen.text()).toBe('half a message')
+})
+
+test('the exact words are before the user for their seconds, which count only while they see them', async () => {
+  const screen = await composer()
+  await screen.press('Talk')
+  await screen.engine.says({ kind: 'ready' })
+  await screen.engine.says(wants())
+  expect(screen.talk()?.textContent).toContain('Message to “Login page” · shop')
+  expect(screen.talk()?.textContent).toContain('ခလုတ်ကို ညှိပေး')
+  const said = () => screen.engine.of('voice.answer').map(({ say }) => say)
+  // Not while a part of it is outside the window, or under a menu.
+  await sees(0.5)
+  await sees(1, false)
+  expect(said()).toEqual([])
+  expect(document.querySelector('[role="timer"]')).toBeNull()
+  await sees(1)
+  expect(said()).toEqual(['seen'])
+  await screen.engine.says(wants({ wait: 5 }))
+  expect(document.querySelector('[role="timer"]')?.textContent).toBe('5')
+  // The window is put away, and comes back.
+  const away = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  document.dispatchEvent(new Event('visibilitychange'))
+  away.mockRestore()
+  document.dispatchEvent(new Event('visibilitychange'))
+  expect(said()).toEqual(['seen', 'hidden', 'seen'])
+  await screen.engine.says(wants({ state: 'doing' }))
+  expect(screen.talk()?.textContent).toContain('Sending…')
+  await screen.engine.says(wants({ state: 'done' }))
+  expect(screen.talk()?.textContent).toContain('Sent to “Login page”')
+  expect(button('Send now')).toBeNull()
+})
+
+test('a click sends it now once there was time to read it, and Cancel is heard at once', async () => {
+  const screen = await composer()
+  await screen.press('Talk')
+  await screen.engine.says({ kind: 'ready' })
+  await screen.engine.says(wants())
+  const clicked = () =>
+    screen.engine
+      .of('voice.answer')
+      .flatMap(({ say, actionId }) => (/yes|no/.test(String(say)) ? [[actionId, say]] : []))
+  await click('Send now')
+  await sees(1)
+  await click('Send now')
+  expect(clicked()).toEqual([])
+  await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 420))))
+  await click('Send now')
+  expect(clicked()).toEqual([['one', 'yes']])
+  // What comes next is in the same place, and was not read yet.
+  await screen.engine.says(wants({ id: 'two', what: 'stop', words: null }))
+  await sees(1)
+  expect(screen.talk()?.textContent).toContain('What it did stays.')
+  await click('Stop now')
+  await click('Cancel')
+  expect(clicked()).toEqual([
+    ['one', 'yes'],
+    ['two', 'no'],
+  ])
+  await screen.engine.says(wants({ id: 'two', what: 'stop', state: 'cancelled' }))
+  expect(screen.talk()?.textContent).toContain('Not stopped')
+})
+
+test('what only a click does says why, and counts no seconds', async () => {
+  const screen = await composer()
+  await screen.press('Talk')
+  await screen.engine.says({ kind: 'ready' })
+  const why = 'What an agent asks you, only you answer.'
+  await screen.engine.says(wants({ what: 'answer', question: 'Which colour?', words: 'Blue', why }))
+  expect(screen.talk()?.textContent).toContain('Answer to “Login page” · shopWhich colour?Blue')
+  expect(screen.talk()?.textContent).toContain(why)
+  expect(screen.talk()?.querySelector('svg')).toBeNull()
+  expect(button('Answer')).not.toBeNull()
+  // A new task can be opened from where it was started, also after the talk.
+  await screen.engine.says(wants({ id: 'two', what: 'new', task: 'Tests', workspaceId: 'the-new-one', state: 'doing' }))
+  await click('End')
+  await screen.engine.says(wants({ id: 'two', what: 'new', task: 'Tests', workspaceId: 'the-new-one', state: 'done' }))
+  expect(screen.talk()?.textContent).toContain('Started “Tests”')
+  await click('Open')
+  expect(screen.openTask).toHaveBeenCalledWith('the-new-one')
+  expect(screen.talk()).toBeNull()
+})
+
+test('where no message box is on the screen Talk shows at the end of the window, and nowhere twice', async () => {
+  const { TalkAtEnd } = window_
+  const screen = await composer()
+  const end = await draw(createElement(TalkAtEnd, { voice: screen.voice, covered: false }))
+  await screen.press('Talk')
+  expect(screen.talk()).not.toBeNull()
+  expect(end.textContent).toBe('')
+  // The panel goes over the whole window, and the chat is under it.
+  const message = document.querySelector('[aria-label="Message"]') as HTMLElement
+  message.checkVisibility = () => false
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  unmounts.push(() => act(() => root.unmount()))
+  act(() => root.render(createElement(TalkAtEnd, { voice: screen.voice, covered: true })))
+  expect(screen.talk()).toBeNull()
+  expect(end.textContent).toContain('End')
+})
+
+test('without a key Talk says so in its card, and there is none where the user turned it off or sends nothing', async () => {
+  app.hint = null
+  const screen = await composer()
+  await screen.press('Talk')
+  expect(screen.talk()?.textContent).toContain('Voice needs your key of Google AI Studio.')
+  await click('Open Settings')
+  expect(screen.onSettings).toHaveBeenCalled()
+  expect(screen.talk()).toBeNull()
+  document.body.replaceChildren()
+
+  const off = await composer({ talk: false })
+  expect(button('Talk')).toBeNull()
+  expect(button('Dictate')).not.toBeNull()
+  document.body.replaceChildren()
+  // The words of an automation or an idea are kept, not sent.
+  const { Composer, VoiceContext } = window_
+  const kept = createElement(Composer, {
+    ...{ text: '', onText: () => {}, placeholder: 'Message', account: null, model: null, left: null },
+    ...{ onSend: () => {}, sendless: true },
+  })
+  const voice = { ...off.voice, settings: VOICE_DEFAULTS }
+  await draw(createElement(VoiceContext.Provider, { value: voice }, kept))
+  expect(button('Dictate')).not.toBeNull()
+  expect(button('Talk')).toBeNull()
+})
+
+test('a message that the user only said has its mark in the chat, because a word of it may be wrong', async () => {
+  const { Conversation, transcript } = window_
+  const [chatId, turnId, accountId] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+  const words = [
+    { type: 'turn.started', accountId, model: 'm', text: 'Typed' },
+    { type: 'message.added', id: crypto.randomUUID(), text: 'Said while it works', byTask: true, byVoice: true },
+    { type: 'turn.finished', status: 'finished' },
+    { type: 'turn.started', accountId, model: 'm', text: 'Said', byTask: true, byVoice: true },
+  ]
+  const events = words.map((event, at) => ({ chatId, turnId, seq: at + 1, at: 1_000 + at, event }))
+  const props = {
+    ...{ blocks: transcript(events as unknown as ChatEvent[]), nameOf: () => ({ name: 'Work', colour: '' }) },
+    ...{ turn: null, folder: null, onContinue: null },
+  } as unknown as ComponentProps<typeof Conversation>
+  const chat = await draw(createElement(Conversation, props))
+  const marked = [...chat.querySelectorAll('[title^="You said this to Talk"]')]
+  expect(marked.map((mark) => mark.textContent)).toEqual(['by voice', 'by voice'])
+  expect(chat.textContent).toMatch(/Typed(?!.*by voice.*Said while).*Said while it works.*by voice.*Said.*by voice/)
 })
 
 /** Settings › Voice and spelling with these settings. */

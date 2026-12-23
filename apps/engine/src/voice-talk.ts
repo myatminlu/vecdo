@@ -55,6 +55,8 @@ export const TALK_TIMES: TalkTimes = {
 /** So many things can wait to be shown, and so many are done in one talk. */
 const MOST_WAITING = 5
 const MOST_ACTIONS = 30
+/** What is longer than this nobody reads in the seconds that it is on the screen. */
+const LONG_LETTERS = 500
 /** How often in a row a lost line is opened again, without a word between. */
 const TRIES = 2
 /** The bytes of a second of the voice. */
@@ -326,7 +328,7 @@ export class Talk implements Talking {
       told = this.#use(call)
     } catch (error) {
       if (error instanceof VoiceRefused && error.open) this.#tell({ kind: 'open', workspaceId: error.open })
-      told = whyOf(error)
+      told = `${whyOf(error)}${hintOf(error)}`
     }
     if (told !== null) this.#line.answer([{ call, result: told }])
   }
@@ -349,7 +351,8 @@ export class Talk implements Talking {
     const why =
       plan.click ??
       (this.#outside !== null ? 'This talk has read text from outside, like of a web page.' : null) ??
-      (this.#wait === null ? 'You set Talk to wait for your click.' : null)
+      (this.#wait === null ? 'You set Talk to wait for your click.' : null) ??
+      ((plan.shown.words?.length ?? 0) > LONG_LETTERS ? 'It is long, so read it first.' : null)
     const action: VoiceAction = { id: randomUUID(), ...plan.shown, state: 'asks', wait: null, why }
     const pending = { action, plan, call, line: this.#line }
     this.#waiting.push(pending)
@@ -439,7 +442,7 @@ export class Talk implements Talking {
     } catch (error) {
       const why = whyOf(error)
       this.#show(pending, { state: 'failed', why })
-      this.#reply(pending, `It did not work, and nothing was done: ${why}`)
+      this.#reply(pending, `It did not work, and nothing was done: ${why}${hintOf(error)}`)
     }
     this.#doing = false
     this.#aliveAt = Date.now()
@@ -492,6 +495,9 @@ function whyOf(error: unknown): string {
   console.error('Talk could not do something', error)
   return 'Vecdo could not do it.'
 }
+
+/** What only the model has to know of it. */
+const hintOf = (error: unknown): string => (error instanceof VoiceRefused && error.hint ? ` ${error.hint}` : '')
 
 /** Two pieces of what somebody says, which bring their own spaces, but not always after a sentence. */
 export function glued(before: string, piece: string): string {

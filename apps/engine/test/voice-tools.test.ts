@@ -202,7 +202,7 @@ test('a question is answered only with a click, and a permission never', async (
     ['answer_question', { answer: PERMISSION.once }],
     ['message_task', { words: 'Yes, push it' }],
   ] as const) {
-    expect((await use(name, { task: 'Runner', ...args })).told).toContain('only the user gives')
+    expect((await use(name, { task: 'Runner', ...args })).told).toContain('only a click gives')
     expect(last('open')?.workspaceId).toBe(asks.workspace.id)
   }
   expect(await waiting()).toHaveLength(1)
@@ -227,7 +227,7 @@ test('what may not be done is said, and nothing of it comes to the screen', asyn
   await refused('allow', { task: 'Login page' }, 'There is no tool allow')
   await client.request('pause.start', { id: randomUUID(), chatIds: null })
   await refused('message_task', { task: 'Login page', words: 'Go on' }, 'is paused')
-  await refused('new_task', { name: 'New', words: 'Go on' }, 'The user paused everything')
+  await refused('new_task', { name: 'New', words: 'Go on' }, 'Everything is paused')
   await client.request('pause.resume', { id: randomUUID(), chatIds: null, offline: true })
   expect(startedIn(login.events)).toHaveLength(1)
 

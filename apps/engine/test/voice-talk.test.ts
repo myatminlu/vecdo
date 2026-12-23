@@ -55,7 +55,7 @@ function talk({ wait = 5 }: { wait?: number | null } = {}) {
     look: (name: string) => (name === 'read_task' ? looks : null),
     plan: (name: string, { words }: Record<string, unknown>) => {
       if (name === 'message_task') return plan(String(words))
-      throw new VoiceRefused(`There is no tool ${name}.`, name === 'allow' ? 'the-task' : null)
+      throw new VoiceRefused(`There is no tool ${name}.`, name === 'allow' ? { open: 'the-task' } : {})
     },
   } as unknown as VoiceTools
   const it = new Talk({
@@ -294,6 +294,14 @@ test('what only a click does waits for it, however long, with the reason', async
   expect(careful.last()).toMatchObject({ state: 'asks', wait: null })
   expect(careful.last().why).toContain('your click')
   expect(careful.done).toEqual([])
+
+  // What nobody reads in these seconds.
+  const long = talk()
+  long.shows('a'.repeat(501))
+  long.pass(20)
+  await long.settle()
+  expect(long.last()).toMatchObject({ state: 'asks', wait: null, why: 'It is long, so read it first.' })
+  expect(long.done).toEqual([])
 })
 
 test('after text from outside was read, everything waits for a click', async () => {
@@ -355,13 +363,14 @@ test('the model can take back, but has nothing to confirm with', async () => {
 test('what does not work is said to the user and to the model', async () => {
   const { runs, shows, pass, last, settle, answers } = talk()
   runs(async () => {
-    throw new VoiceRefused('"Login" is archived.')
+    throw new VoiceRefused('"Login" is archived.', { hint: 'Tell the user to restore it.' })
   })
   shows()
   pass(5.1)
   await settle()
+  // Only the model hears what it should say about it.
   expect(last()).toMatchObject({ state: 'failed', why: '"Login" is archived.' })
-  expect(answers.at(-1)?.result).toContain('nothing was done: "Login" is archived.')
+  expect(answers.at(-1)?.result).toContain('nothing was done: "Login" is archived. Tell the user to restore it.')
 })
 
 test('a lost line goes on where it was, and nothing is done while nobody hears a "no"', async () => {

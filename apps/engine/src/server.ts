@@ -307,6 +307,7 @@ class Connection implements Viewer, Speaker {
         const answers = params.vecdoBot?.answers
         // At once, also what it looks at or checks now.
         if (answers !== undefined) vecdoBot.answersSwitched(answers)
+        if (params.voice) voice.changed()
         return settings
       },
       'account.add': async (params) => {

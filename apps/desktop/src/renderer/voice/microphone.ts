@@ -6,6 +6,8 @@ import worklet from './microphone-worklet.ts?worker&url'
 // The microphone of this computer, which only the window can open. What it hears goes to the engine and is kept nowhere.
 
 export interface Microphone {
+  /** Hears nothing until it is on again. It stays open. */
+  mute(muted: boolean): void
   close(): void
 }
 
@@ -41,5 +43,8 @@ export const openMicrophone: OpenMicrophone = async ({ heard, gone }) => {
     close()
     throw error
   }
-  return { close }
+  const mute = (muted: boolean) => {
+    for (const track of stream.getTracks()) track.enabled = !muted
+  }
+  return { mute, close }
 }

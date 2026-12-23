@@ -24,7 +24,7 @@ import { LearnedRules } from '../bot/learned.ts'
 import { BOT_NAME, botRoute, headWords, ledByBot, sideOf, whileBotLooks, withoutBot } from '../bot/plan.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { withoutSigns } from '../composer/chips.ts'
-import { pickedOf } from '../composer/choice.ts'
+import { pickedOf, startChoice } from '../composer/choice.ts'
 import type { Command } from '../composer/commands.ts'
 import { readDraft, readPick, saveDraft, savePick } from '../composer/drafts.ts'
 import { EditModels } from '../composer/ModelMenu.tsx'
@@ -80,6 +80,7 @@ import { NewTab } from '../task/NewTab.tsx'
 import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
 import { TaskView } from '../task/TaskView.tsx'
 import { VoiceContext } from '../voice/context.ts'
+import { TalkAtEnd } from '../voice/Talk.tsx'
 import { useVoice } from '../voice/useVoice.ts'
 import { BranchMenu } from './BranchMenu.tsx'
 import { CleanUpTasks } from './CleanUpTasks.tsx'
@@ -888,8 +889,16 @@ export function Shell({ client }: { client: EngineClient }) {
   }
 
   useNotifications(state, everything, go)
+  // With what a new task starts, as "New conversation" shows it first.
+  const starts = useMemo(() => startChoice(data.accounts, data.settings), [data.accounts, data.settings])
   const voice = useVoice(client, data.settings?.voice, {
     onSettings: () => go({ kind: 'settings', page: 'voice' }),
+    onOpenTask: (workspaceId) => go({ kind: 'task', workspaceId }),
+    here: {
+      workspaceId: route.kind === 'task' ? (task?.workspace.id ?? null) : null,
+      projectId: project?.id ?? (route.kind === 'new' || route.kind === 'project' ? route.projectId : null),
+      start: starts && pickedOf(starts),
+    },
   })
 
   /** What the composer does itself: "/mcp" shows the MCP servers, which agents tell people to see that way. */
@@ -943,7 +952,7 @@ export function Shell({ client }: { client: EngineClient }) {
       } else if (shortcut === 'dictate') {
         if (!event.repeat) speaks?.control.toggleHere()
       } else if (shortcut === 'talk') {
-        // Comes with Talk.
+        if (!event.repeat) speaks?.control.talk.toggle()
       } else if (shortcut === 'previousTab') tab(at - 1)
       else if (shortcut === 'nextTab') tab(at + 1)
       else if (opened[shortcut.tab - 1]) tab(shortcut.tab - 1)
@@ -1469,6 +1478,7 @@ export function Shell({ client }: { client: EngineClient }) {
                   />
                 )}
               </main>
+              {voice && <TalkAtEnd voice={voice} covered={wholeNow} />}
             </div>
           </div>
         </Preferences>

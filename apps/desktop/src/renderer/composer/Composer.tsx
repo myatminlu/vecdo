@@ -28,6 +28,7 @@ import { REVEAL_LABEL } from '../task/places.tsx'
 import { useDictate } from '../voice/Dictate.tsx'
 import { spaced } from '../voice/plan.ts'
 import { showSaid, writesElsewhere } from '../voice/said.ts'
+import { useTalk } from '../voice/Talk.tsx'
 import { draftsOf, folderSummary, sizeOf } from './attachments.ts'
 import chipStyles from './Chip.module.css'
 import { ChipPeek } from './ChipPeek.tsx'
@@ -423,6 +424,7 @@ export function Composer({
     },
     element: () => section.current,
   })
+  const talk = useTalk(section, { off: sendless })
   /** Send, but while the user speaks it only finishes that: what was heard is never sent before they saw it. */
   const send = () => (dictate?.on ? dictate.finish() : onSend())
 
@@ -698,7 +700,7 @@ export function Composer({
   const viewed = viewing ? keptFile(viewing) : null
   const canPick = Boolean(picker && (!onOpenAccounts || hasSelectableChoice(picker.accounts)))
 
-  return (
+  const message = (
     <section
       ref={section}
       className={dropping ? `${styles.composer} ${styles.dropping}` : styles.composer}
@@ -1045,6 +1047,7 @@ export function Composer({
         )}
         <span className={styles.space} />
         {dictate?.button}
+        {talk?.button}
         {instead}
         {left !== null && (
           <button
@@ -1108,5 +1111,12 @@ export function Composer({
         )}
       </div>
     </section>
+  )
+  // Talk shows over the box. It comes and goes without a change to the words in it.
+  return (
+    <>
+      {talk?.card}
+      {message}
+    </>
   )
 }

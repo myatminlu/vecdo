@@ -28,11 +28,16 @@ import type { Workspaces } from './workspaces.ts'
 // here for a permission, for deleting, a push or a merge, for money, a password, an account or a setting, so that
 // nothing it hears, reads or makes up brings one about.
 
-/** Why something cannot be done, for the model, which tells the user. `open`: the task that they have to look at. */
+/**
+ * Why something cannot be done, for the user and for the model, which tells them. `hint`: what else only the model has
+ * to know. `open`: the task that the user has to look at.
+ */
 export class VoiceRefused extends Error {
+  readonly hint: string | null
   readonly open: string | null
-  constructor(message: string, open: string | null = null) {
+  constructor(message: string, { hint = null, open = null }: { hint?: string | null; open?: string | null } = {}) {
     super(message)
+    this.hint = hint
     this.open = open
   }
 }
@@ -186,14 +191,12 @@ export class VoiceTools {
       .slice(0, NAME_LETTERS)
       .trim()
     if (this.#store.held()) {
-      throw new VoiceRefused(
-        'The user paused everything. They let it go on with Resume, and nothing new starts before.',
-      )
+      throw new VoiceRefused('Everything is paused. Nothing new starts before a click on Resume.')
     }
     if (!here.start) {
-      throw new VoiceRefused(
-        'No login is chosen for new tasks. Tell the user to choose one where they write a new task, and to say it again then.',
-      )
+      throw new VoiceRefused('No login is chosen for new tasks.', {
+        hint: 'Tell the user to choose one where they write a new task, and to say it again then.',
+      })
     }
     const { account, turn } = this.#turn(here.start, words)
     const create = methods['workspace.create'].params.safeParse({ id: randomUUID(), projectId: project.id, name })
@@ -281,19 +284,22 @@ export class VoiceTools {
     const { workspace, chat } = task
     const name = inLine(workspace.name, LINE)
     if (workspace.archivedAt !== null) {
-      throw new VoiceRefused(`"${name}" is archived. The user can restore it, and it goes on then.`)
+      throw new VoiceRefused(`"${name}" is archived. It goes on once it is restored.`)
     }
     if (chat.status === 'paused' || this.#store.held(chat.id)) {
-      throw new VoiceRefused(`"${name}" is paused, and only the user lets it go on, with Resume.`, workspace.id)
+      throw new VoiceRefused(`"${name}" is paused. Only a click on Resume lets it go on.`, { open: workspace.id })
     }
     if (chat.waitingFor) {
       if (chat.waitingFor.category !== 'question') throw this.#onlyThem(task)
-      throw new VoiceRefused(
-        `"${name}" waits for the answer to a question, and a message is none. When the user has said their answer, call answer_question. Else tell them what it asks.`,
-      )
+      throw new VoiceRefused(`"${name}" waits for the answer to a question, and a message is none.`, {
+        hint: 'When the user has said their answer, call answer_question. Else tell them what it asks.',
+      })
     }
     const last = chat.lastTurn ?? here.start
-    if (!last) throw new VoiceRefused(`"${name}" has no login yet. Tell the user to write to it there.`, workspace.id)
+    if (!last) {
+      const hint = 'Tell the user to write to it there.'
+      throw new VoiceRefused(`"${name}" has no login yet.`, { hint, open: workspace.id })
+    }
     return this.#turn(last, words, chat.lastTurn?.status === 'running')
   }
 
@@ -306,7 +312,8 @@ export class VoiceTools {
     // The voice chooses no login by hand, so none that the user paused starts for it. One that works takes it in.
     if (!works && (account.removedAt !== null || isPaused(account, this.#now()))) {
       const why = account.removedAt === null ? 'is paused' : 'was removed'
-      throw new VoiceRefused(`The login "${account.label}" ${why}. Tell the user to choose another one there.`)
+      const hint = 'Tell the user to choose another one there.'
+      throw new VoiceRefused(`The login "${account.label}" ${why}.`, { hint })
     }
     const turn = methods['turn.start'].params.safeParse({
       ...{ id: randomUUID(), chatId: randomUUID(), accountId, model, effort: effort ?? null, text: words },
@@ -318,10 +325,9 @@ export class VoiceTools {
   /** A permission is the user's alone: they see it now, and press it themselves. */
   #onlyThem({ workspace }: Task): VoiceRefused {
     const name = inLine(workspace.name, LINE)
-    return new VoiceRefused(
-      `"${name}" wants a permission, which only the user gives, with a click and never by voice. It is on their screen now: tell them.`,
-      workspace.id,
-    )
+    return new VoiceRefused(`"${name}" wants a permission, which only a click gives, and never a voice.`, {
+      ...{ hint: 'It is on the screen of the user now: tell them.', open: workspace.id },
+    })
   }
 
   /** The oldest question that a task waits for. Not a permission. */

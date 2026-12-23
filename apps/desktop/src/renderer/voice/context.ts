@@ -8,6 +8,8 @@ export interface Voice {
   settings: VoiceSettings
   /** Opens Settings › Voice and spelling. */
   onSettings: () => void
+  /** Puts a task on the screen, like one that Talk has just started. */
+  onOpenTask: (workspaceId: string) => void
   /** Opens the settings of the system where the user lets Vecdo use the microphone. */
   onSystemSettings: () => void
 }

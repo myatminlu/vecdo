@@ -2,11 +2,10 @@ import { type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useStat
 import iconCheck from '../assets/icon-check-16.svg'
 import iconClose from '../assets/icon-close-12.svg'
 import iconMic from '../assets/icon-mic.svg'
-import iconMicOff from '../assets/icon-mic-off.svg'
 import { Icon } from '../parts/parts.tsx'
-import { type Voice, VoiceContext } from './context.ts'
+import { VoiceContext } from './context.ts'
 import type { Box, Dictating, VoiceControl, VoiceState } from './control.ts'
-import { clockOf, heightOf } from './plan.ts'
+import { Bars, Clock, Trouble } from './parts.tsx'
 import styles from './Voice.module.css'
 
 /** Held longer than this, letting go of the button finishes: hold it and speak, or press it, speak and press again. */
@@ -74,7 +73,12 @@ export function useDictate({
     strip: dictating ? (
       <Strip control={voice.control} dictating={dictating} />
     ) : problem ? (
-      <Trouble voice={voice} box={box} problem={problem} />
+      <Trouble
+        voice={voice}
+        problem={problem}
+        onAgain={() => voice.control.dictate(box)}
+        onClose={() => voice.control.dismiss()}
+      />
     ) : null,
     button: <DictateButton control={voice.control} box={box} live={dictating !== null} />,
   }
@@ -152,59 +156,4 @@ function Strip({ control, dictating }: { control: VoiceControl; dictating: Dicta
       )}
     </fieldset>
   )
-}
-
-function Trouble({ voice, box, problem }: { voice: Voice; box: Box; problem: NonNullable<VoiceState['problem']> }) {
-  const { control } = voice
-  const { text, help } = problem
-  const helps = () => {
-    if (help?.do === 'again') return control.dictate(box)
-    control.dismiss()
-    if (help?.do === 'settings') voice.onSettings()
-    else voice.onSystemSettings()
-  }
-  return (
-    <div className={styles.problem} role="status">
-      <Icon src={iconMicOff} colour="currentColor" />
-      <span className={styles.problemText}>{text}</span>
-      {help && (
-        <button type="button" className={styles.act} onClick={helps}>
-          {help.label}
-        </button>
-      )}
-      <button type="button" className={styles.close} aria-label="Close" onClick={() => control.dismiss()}>
-        <Icon src={iconClose} size={12} />
-      </button>
-    </div>
-  )
-}
-
-/** The bars of the sound, which move without drawing anything again. */
-export function Bars({ control }: { control: VoiceControl }) {
-  const bars = useRef<HTMLSpanElement>(null)
-  useEffect(
-    () => control.onLevel((loud) => bars.current?.style.setProperty('--level', heightOf(loud).toFixed(2))),
-    [control],
-  )
-  return (
-    <span ref={bars} className={styles.bars} aria-hidden>
-      <span />
-      <span />
-      <span />
-      <span />
-      <span />
-    </span>
-  )
-}
-
-/** How long the microphone is open. */
-export function Clock({ since }: { since: number | null }) {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (since === null) return
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 1_000)
-    return () => clearInterval(timer)
-  }, [since])
-  return <span className={styles.time}>{clockOf(since === null ? 0 : now - since)}</span>
 }

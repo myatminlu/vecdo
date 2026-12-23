@@ -176,6 +176,12 @@ export class Voice {
     this.#of(speaker, id)?.talking?.answer(actionId, say)
   }
 
+  /** The settings changed. What the user turned off ends at once. */
+  changed(): void {
+    const { voice = VOICE_DEFAULTS } = this.#store.getSettings()
+    if (this.#open && !voice[this.#open.talking ? 'talk' : 'dictate']) this.#end('cancelled')
+  }
+
   /** How many seconds the microphone was open today. */
   today(): number {
     this.#count()

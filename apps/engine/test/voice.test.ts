@@ -380,10 +380,16 @@ test('what the user turned off stays closed, and Google hears only the names tha
   expect(JSON.stringify(names)).not.toContain('sk-ant')
 
   await client.request('settings.set', { voice: { names: false } })
-  await (await open(client)).ready()
+  const mic = await open(client)
+  await mic.ready()
   expect(JSON.stringify(fake.line().setup)).not.toMatch(/Yati|Fix login/)
 
+  // Turned off, it does not go on until the user has finished either.
+  await client.request('settings.set', { voice: { talk: false } })
+  await mic.say()
+  expect(mic.kinds()).not.toContain('ended')
   await client.request('settings.set', { voice: { dictate: false } })
+  expect(await mic.ended()).toBe('cancelled')
   await expect(open(client)).rejects.toMatchObject({ code: 'invalid' })
   expect(fake.lines).toHaveLength(2)
 })
