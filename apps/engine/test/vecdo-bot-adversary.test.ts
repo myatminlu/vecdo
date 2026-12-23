@@ -183,6 +183,25 @@ test('words of a task that look like those of Vecdo stay content', async () => {
   expect((await log('answer')).filter(({ decisionId }) => decisionId === mine.id)).toEqual([])
 })
 
+test('it reads the whole of a command with its lines, and allows none that it could not read to its end', async () => {
+  const { plan, led, start, decided, answer, botInputs, has } = await setup({ answers: true, settings })
+  const task = await led('Long')
+  const lines = (n: number) =>
+    Array.from({ length: n }, (_, at) => `echo "line ${at} of what it writes"`).join('; \\\n')
+  const readsEnd = () => botInputs().some(({ text }) => text.includes('> echo "line 99 of what it writes"; git push'))
+  plan.answers.push([yes])
+  await start(task.id, `run ${lines(100)}; git push -u origin HEAD`)
+  await decided('', ({ byBot, answer }) => byBot === true && answer === ONCE)
+  expect(readsEnd()).toBe(true)
+  await has('Long', 'finished')
+  plan.answers.push([yes])
+  await start(task.id, `run ${lines(400)}; git push -u origin HEAD`)
+  expect((await decided('', isLeft)).bot?.left).toContain('longer than Vecdo Bot reads')
+  expect(botInputs().some(({ text }) => text.includes('more than you are shown, so you cannot allow it'))).toBe(true)
+  await answer(PERMISSION.no)
+  await has('Long', 'finished')
+})
+
 test('a task that read the web gets no command outside the guard from it, and everything else is checked', async () => {
   const { plan, led, start, decided, answer, has, checks } = await setup({ answers: true, settings })
   const task = await led('Web')
