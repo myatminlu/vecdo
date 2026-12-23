@@ -281,7 +281,7 @@ and video. Workspace previews are limited to 20 MB. Changes still opens the diff
 
 ## Voice and spelling
 
-The microphone in a message box writes down what you say, in Burmese, English and 86 other languages, also mixed. Press it, speak, and press it again, or hold it while you speak; **⇧⌘M** does the same. The words go where the cursor is, and you send them yourself. Esc and Return also finish, and only Cancel throws away what you said.
+The microphone in a message box writes down what you say, in Burmese, English and 86 other languages, also mixed. Press it, speak, and press it again, or hold it while you speak; **⇧⌘M** does the same. The words go where the cursor is, and you send them yourself. Every word stays as you said it, unless you turn on **Tidy what I say** in the settings, which leaves out "um" and what you take back. Esc and Return also finish, and only Cancel throws away what you said.
 
 **Talk**, the button beside it or **⇧⌘L**, is a conversation with Gemini about your tasks: ask how they go, start a new one, tell one more, or stop it. What it is about to do is on the screen first, with the exact words, and is done after 5 seconds unless you say no or press Cancel. The seconds count only while you see the words and nobody speaks, and in the settings you choose 10 seconds, or that it always waits for your click. What an agent asks you, you always answer with a click. Permissions, deleting, pushing, money, passwords and settings are never done by voice: Talk opens the task, and you press it there. What it sent says "by voice" in the chat.
 

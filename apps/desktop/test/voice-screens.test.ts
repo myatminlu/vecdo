@@ -555,7 +555,7 @@ test('each switch and choice of the page changes only itself', async () => {
   await click('1 hour')
   await click('No limit')
   expect(settings.engine.of('settings.set')).toEqual([
-    ...[{ voice: { dictate: false } }, { voice: { tidy: false } }, { voice: { talk: false } }],
+    ...[{ voice: { dictate: false } }, { voice: { tidy: true } }, { voice: { talk: false } }],
     ...[{ voice: { names: false } }, { voice: { wait: null } }, { voice: { minutesADay: null } }],
   ])
   // The checker of words is of this app alone: the engine hears nothing of it, and it stays as chosen.

@@ -90,7 +90,7 @@ export function VoicePage({ state, voice }: { state: EngineState; voice: VoiceSe
           />
           <SettingsRow
             name="Tidy what I say"
-            detail="Leaves out “um” and what you take back while you speak. Off, every word stays as you said it."
+            detail="Leaves out “um” and what you take back while you speak. What you say about the text itself, like “make it shorter”, is then done to it and not written down. Off, every word stays as you said it."
             wrap
             control={<Toggle on={voice.tidy} label="Tidy what I say" onChange={(tidy) => change({ tidy })} />}
           />

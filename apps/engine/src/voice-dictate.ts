@@ -35,7 +35,7 @@ export const DICTATE_TIMES: DictateTimes = {
 
 /** Sound that comes before Google listens is sent then: at most this much of it, which is about half a minute. */
 export const MOST_KEPT = 1_500_000
-/** From this many letters on, words that Google tidied to less than this part of what it heard have lost some. */
+/** From this many letters on, last words that are less than this part of what Google heard before have lost some. */
 const LOST = { letters: 400, part: 0.35 }
 /** Louder than this somebody speaks, also while Google has not written anything down yet: -42 dB. */
 export const SPEAKS = 0.008
@@ -148,14 +148,14 @@ export class Dictation implements Listening {
   #said({ hearing, heard, over }: Said): void {
     if (this.#state === 'over') return
     const before = this.#text()
+    // Tidied it is the whole text again, word for word the next piece.
+    const was = this.#tidy ? before : this.#now
     if (hearing !== null) this.#now = hearing
     // An empty one takes nothing away: whether the user deleted all with their voice or Google heard nothing, they see in
     // the box what was heard, and decide.
     if (heard?.trim()) {
-      // Tidied it is the whole text again, word for word the next piece.
-      if (!this.#tidy) this.#sure = joined(this.#sure, heard)
-      else if (before.length < LOST.letters || heard.length >= before.length * LOST.part) this.#sure = heard
-      else this.#sure = before
+      const words = was.length >= LOST.letters && heard.length < was.length * LOST.part ? was : heard
+      this.#sure = this.#tidy ? words : joined(this.#sure, words)
       this.#now = ''
     }
     const text = this.#text()

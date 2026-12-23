@@ -22,7 +22,11 @@ export const VoiceSettings = z.object({
   dictate: z.boolean(),
   /** The button that talks about the tasks and leads them. */
   talk: z.boolean(),
-  /** Leaves out "um" and what was taken back while speaking. `false`: every word as it was said. */
+  /**
+   * Leaves out "um" and what was taken back while speaking. `false`: every word as it was said. Off at first: Google then
+   * also does to the text what is said about it, and what is dictated here is often just that, for an agent: "make it
+   * shorter" would be done to the words before it, and never reach the agent.
+   */
   tidy: z.boolean(),
   /**
    * How many seconds the exact words are on the screen before Talk does something that can be undone, like sending a
@@ -37,7 +41,7 @@ export const VoiceSettings = z.object({
 export type VoiceSettings = z.infer<typeof VoiceSettings>
 
 export const VOICE_DEFAULTS: VoiceSettings = {
-  ...{ dictate: true, talk: true, tidy: true, wait: 5, names: true, minutesADay: 60 },
+  ...{ dictate: true, talk: true, tidy: false, wait: 5, names: true, minutesADay: 60 },
 }
 
 /** The microphone closes after this long without a word. */

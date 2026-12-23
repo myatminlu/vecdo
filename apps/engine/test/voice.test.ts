@@ -32,9 +32,9 @@ test('what the user dictates becomes text, and the sound before Google listens i
     model: 'models/gemini-transcribe-live-1',
     generationConfig: { responseModalities: ['TEXT'] },
     realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
-    inputAudioTranscription: { mode: 'SMART', languageCodes: [] },
+    // Every word as it was said: what is dictated here is for an agent, and nothing that Google does to the text.
+    inputAudioTranscription: { mode: 'VERBATIM', languageCodes: [] },
   })
-  expect(line.setup.inputAudioTranscription).not.toHaveProperty('sourceText')
 
   line.hears('login page')
   line.hears('login page က အမ် button')
@@ -51,12 +51,10 @@ test('what the user dictates becomes text, and the sound before Google listens i
 
 test('word for word, each piece comes after the one before', async () => {
   const { fake, client } = await setup()
-  await client.request('settings.set', { voice: { tidy: false } })
   await giveKey(client)
   const mic = await open(client)
   await mic.ready()
   const line = fake.line()
-  expect(line.setup.inputAudioTranscription.mode).toBe('VERBATIM')
   line.hears('um fix')
   line.heard('Um, fix the login.')
   line.hears('and then')
@@ -66,6 +64,25 @@ test('word for word, each piece comes after the one before', async () => {
   line.heard('And then, uh, test it.')
   expect(await mic.ended()).toBe('done')
   expect(mic.last('words')?.text).toBe('Um, fix the login. And then, uh, test it.')
+})
+
+test('tidied, the last words are all of the text, and never a change of one that was there', async () => {
+  const { fake, client } = await setup()
+  await client.request('settings.set', { voice: { tidy: true } })
+  await giveKey(client)
+  const mic = await open(client)
+  await mic.ready()
+  const line = fake.line()
+  expect(line.setup.inputAudioTranscription.mode).toBe('SMART')
+  expect(line.setup.inputAudioTranscription).not.toHaveProperty('sourceText')
+  line.hears('um fix the login')
+  line.heard('Fix the login.')
+  line.hears('no the logout and test it')
+  await mic.done()
+  await until(() => expect(line.got.at(-1)).toBe('end'))
+  line.heard('Fix the logout and test it.')
+  expect(await mic.ended()).toBe('done')
+  expect(mic.last('words')?.text).toBe('Fix the logout and test it.')
 })
 
 test('nothing that was heard is lost: not without the internet, nor with an empty or a lost end', async () => {
@@ -101,16 +118,20 @@ test('nothing that was heard is lost: not without the internet, nor with an empt
   expect(await without.ended()).toBe('done')
   expect(without.last('words')?.text).toBe('and the tests')
 
-  // A long text that came back with a few words of it.
-  const long = await open(client)
-  await long.ready()
+  // A long text that came back with a few words of it, word for word and tidied.
   const all = 'fix the login page and run the tests '.repeat(20).trim()
-  fake.line().hears(all)
-  await until(() => expect(long.last('hearing')?.text).toBe(all))
-  await long.done()
-  fake.line().heard('Fix the login page.')
-  expect(await long.ended()).toBe('done')
-  expect(long.last('words')?.text).toBe(all)
+  for (const tidy of [false, true]) {
+    await client.request('settings.set', { voice: { tidy } })
+    const long = await open(client)
+    await long.ready()
+    fake.line().heard('First this.')
+    fake.line().hears(all)
+    await until(() => expect(long.last('hearing')?.text).toBe(`First this. ${all}`))
+    await long.done()
+    fake.line().heard('Fix the login page.')
+    expect(await long.ended()).toBe('done')
+    expect(long.last('words')?.text).toBe(`First this. ${all}`)
+  }
 })
 
 test('a user who is done before Google listens gets their words all the same', async () => {
@@ -415,7 +436,7 @@ test('what the user turned off stays closed, and Google hears only the names tha
 test('the settings of the voice keep what a request does not say', async () => {
   const { client } = await setup()
   const { voice } = await client.request('settings.set', { voice: { wait: null } })
-  expect(voice).toEqual({ dictate: true, talk: true, tidy: true, wait: null, names: true, minutesADay: 60 })
+  expect(voice).toEqual({ dictate: true, talk: true, tidy: false, wait: null, names: true, minutesADay: 60 })
   expect((await client.request('settings.set', { voice: { minutesADay: 30 } })).voice).toEqual({
     ...voice,
     minutesADay: 30,

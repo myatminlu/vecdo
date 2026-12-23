@@ -98,8 +98,9 @@ export interface Line {
 export type Dial = (setup: object, ear: Ear) => Line
 
 /**
- * One turn that begins and ends with the button. `tidy`: Google also leaves out "um" and what was taken back, which is
- * then all of the text and not a piece of it. Never with a text to change (`sourceText`): only what is said is written.
+ * One turn that begins and ends with the button. `tidy`: Google also leaves out "um" and what was taken back, and does to
+ * the text what is said about it, which is then all of the text and not a piece of it. Never with a text to change
+ * (`sourceText`): what is in the message box already stays as it is.
  */
 export const transcribing = ({ tidy, names }: { tidy: boolean; names: string[] }): object => ({
   model: TRANSCRIBES,
