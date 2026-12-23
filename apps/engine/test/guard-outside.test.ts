@@ -148,10 +148,14 @@ test.runIf(ON_MAC)('nothing in the guard asks the system to open something with 
 
 /**
  * What a command says in a guard, and how it ended: the shell writes the exit code itself, so a guard that did not start
- * is never taken for a command that was refused. What the command writes is thrown away and never looked at.
+ * is never taken for a command that was refused. What the command writes is thrown away and never looked at. `counted`:
+ * only how much it was is said too.
  */
-function endsIn(guard: typeof macGuard, writable: string[], folder: string, command: string): string {
-  const [file = '', ...args] = guard(['/bin/sh', '-c', `${command} > /dev/null 2>&1; echo "ended $?"`], writable)
+function endsIn(guard: typeof macGuard, writable: string[], folder: string, command: string, counted = false): string {
+  const line = counted
+    ? `set -o pipefail; wrote=$(${command} 2> /dev/null | /usr/bin/wc -c); echo "ended $?, wrote $((wrote))"`
+    : `${command} > /dev/null 2>&1; echo "ended $?"`
+  const [file = '', ...args] = guard(['/bin/sh', '-c', line], writable)
   return spawnSync(file, args, { cwd: folder, encoding: 'utf8', timeout: 40_000 }).stdout
 }
 
@@ -165,9 +169,16 @@ test.runIf(ON_MAC)('the shortcuts of the user are not reached from a guard: not 
   if (free.status !== 0) return context.skip()
 
   for (const { guard, writable } of guards(folder)) {
-    expect(endsIn(guard, writable, folder, '/usr/bin/shortcuts list')).toBe('ended 1\n')
-    // The control: another command of the system ends well in the same guard.
-    expect(endsIn(guard, writable, folder, '/usr/bin/sw_vers')).toBe('ended 0\n')
+    // Without its helper it says so and ends with 1. On a busy Mac it sometimes says nothing and ends with 0, and has
+    // listed nothing then either: 3 times of 576, measured on 2026-12-23. So it is asked again, and lists nothing ever.
+    const ends: string[] = []
+    while (ends.length < 5 && !ends.includes('ended 1, wrote 0\n')) {
+      ends.push(endsIn(guard, writable, folder, '/usr/bin/shortcuts list', true))
+    }
+    expect(ends.filter((end) => !end.endsWith(', wrote 0\n'))).toEqual([])
+    expect(ends).toContain('ended 1, wrote 0\n')
+    // The control: another command of the system ends well in the same guard, and what it writes is counted.
+    expect(endsIn(guard, writable, folder, '/usr/bin/sw_vers', true)).toMatch(/^ended 0, wrote [1-9]\d*\n$/)
   }
 })
 
