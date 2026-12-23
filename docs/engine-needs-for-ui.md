@@ -23,7 +23,7 @@ From `AGENTS.md`, and what the owner decided:
 - Agents start only through `apps/engine/src/guard.ts`. Adapters call `permit` before every command and `ask` for every question. The user can always answer in their own words.
 - Everything specific to one CLI stays in its adapter in `apps/engine/src/adapters`.
 - After a change to `apps/engine/src/schema.ts` run `pnpm --filter @vecdo/engine db:generate --name <what>`. Never edit a migration that is on `main`.
-- Run `pnpm check` before saying something is done, and `pnpm check:all` before a push.
+- Before saying something is done, check it as the beginning of `AGENTS.md` says.
 - Tests never use the real data in `~/vecdo`.
 - Commits and pull requests are by Myat Min Lu. Merging to `main` needs the owner's yes.
 

@@ -5,7 +5,7 @@ import { run } from './decider.ts'
 import { cliMaintenance } from './install.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Store } from './store.ts'
-import { clock } from './vecdo-bot.ts'
+import { clock } from './vecdo-bot-board.ts'
 import { botWorker, toldAccess } from './vecdo-bot-rules.ts'
 import { CHECKER_INSTRUCTIONS, checkText, type RuleTold } from './vecdo-bot-words.ts'
 

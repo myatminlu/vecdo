@@ -41,6 +41,7 @@ import iconZap from '../assets/icon-zap-12.svg'
 import { BotAnswered } from '../bot/BotSays.tsx'
 import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
+import { LendCard } from '../bot/LendCard.tsx'
 import { BY_THE_BOT } from '../bot/plan.ts'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { keptFile, shownOf } from '../composer/chips.ts'
@@ -412,6 +413,8 @@ export function Conversation({
             }
             case 'lead.asked':
               return <LeadCard key={block.key} workspaceIds={block.workspaceIds} text={block.text} />
+            case 'lend.asked':
+              return <LendCard key={block.key} accountId={block.accountId} text={block.text} />
             case 'learned':
               return (
                 <LearnedLine

@@ -41,6 +41,7 @@ import {
   isPaused,
   type LimitCheck,
   type LimitWindow,
+  lentSubject,
   type NetworkHost,
   type News,
   type Params,
@@ -200,10 +201,21 @@ export interface BotState {
   saw: string | null
   /** Since when it answers nothing any more, because a trip wire was touched, until the user lets it again (authority.ts). */
   halted: { at: number; why: string } | null
+  /** The logins that the user lent it below what is kept for them, each until when (`lentLogins`). */
+  lent: Record<string, number>
 }
 
 const NO_BOT: BotState = {
-  ...{ chatId: null, workspaceId: null, stopped: null, seenAt: null, lookedAt: null, saw: null, halted: null },
+  ...{
+    chatId: null,
+    workspaceId: null,
+    stopped: null,
+    seenAt: null,
+    lookedAt: null,
+    saw: null,
+    halted: null,
+    lent: {},
+  },
 }
 
 /** Events after which a chat looks different: another status, decision, account or fullness of the context window. */
@@ -563,6 +575,20 @@ export class Store {
   /** Whether the user handed a task to Vecdo Bot: a row that says so without the signature of their app hands nothing. */
   #isHanded(workspaceId: string, handedAt: number | null): boolean {
     return handedAt !== null && this.isGranted(handedSubject(workspaceId))
+  }
+
+  /** Lends a login to Vecdo Bot until then, or with `null` takes it back. What is over goes too. */
+  setLent(accountId: string, until: number | null, now = Date.now()): void {
+    const { [accountId]: _, ...others } = this.getBot().lent
+    const lent = Object.fromEntries(Object.entries(others).filter(([, end]) => end > now))
+    this.changeBot({ lent: until === null ? lent : { ...lent, [accountId]: until } })
+    if (until === null) this.removeGranted(lentSubject(accountId, 0).what)
+  }
+
+  /** The logins that the user lent to Vecdo Bot and that count now: only with the signature of exactly that time. */
+  lentLogins(now = Date.now()): Map<string, number> {
+    const lent = Object.entries(this.getBot().lent)
+    return new Map(lent.filter(([id, until]) => until > now && this.isGranted(lentSubject(id, until))))
   }
 
   /** What Vecdo Bot would answer to a question that waits. Whether it still waits. */
@@ -3291,6 +3317,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'backup':
     case 'learned':
     case 'lead.asked':
+    case 'lend.asked':
     case 'review.finished':
     case 'secret.saved':
     case 'merge':
