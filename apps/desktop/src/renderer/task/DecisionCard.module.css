@@ -485,43 +485,6 @@
   white-space: nowrap;
 }
 
-/* The page shown for the question, with its Preview beside the chat. */
-.page {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 10px;
-  border: 1px solid var(--line-card);
-  border-radius: 10px;
-  background: var(--bg-window);
-}
-
-.pageIcon {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  background: var(--bg-control);
-}
-
-.pageText {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.pageTitle {
-  composes: uiMedium main from "../type.module.css";
-  overflow-wrap: anywhere;
-}
-
-.pageKind {
-  composes: meta quiet from "../type.module.css";
-}
-
 /*
  * The pill of how long it lasts, the note and the buttons. In one row while the note has room to be read beside them, as
  * the card measures (`Footer`). In a narrow panel the note gets a line of its own over the whole width, and the pill and

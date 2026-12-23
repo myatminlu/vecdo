@@ -2,6 +2,7 @@ import {
   type Account,
   ago,
   type Chat,
+  findStatus,
   type GithubRepo,
   type Project,
   searchWords,
@@ -10,6 +11,7 @@ import {
 import { dayLabel } from '../decisions/plan.ts'
 import { modelName, type Place } from '../new-conversation/plan.ts'
 import { shownAfter } from '../parts/closing.ts'
+import { urlIn, withoutUrl } from '../task/left.ts'
 import { leadOf, type Member, membersByLead } from './lead.ts'
 
 // What the sidebar shows, from the data of the engine. No React here, so that tests can check it.
@@ -69,6 +71,37 @@ export function tasksOf(workspaces: Workspace[], chats: Chat[]): Task[] {
     return chat ? [{ workspace, chat }] : []
   })
 }
+
+/** What an answer left to the user, "Left to you": its first point, how many there are, and since when. */
+export interface Todo {
+  text: string
+  count: number
+  at: number
+}
+
+/** The points of each finished answer, once: a finished answer does not change. By the id of its turn. */
+const todos = new Map<string, Todo | null>()
+
+/**
+ * What the last answer of a chat left to the user in its status, `null` for nothing. Only while nothing came after it:
+ * any turn that starts closes the points, like in the chat, and so does skipping them (`answeredSince`).
+ */
+export function todoOf({ status, lastTurn }: Pick<Chat, 'status' | 'lastTurn'>): Todo | null {
+  if (status !== 'finished' || !lastTurn?.result || lastTurn.endedAt === null) return null
+  const known = todos.get(lastTurn.id)
+  if (known !== undefined) return known
+  const points = findStatus(lastTurn.result)?.status?.find(({ kind }) => kind === 'decide')?.items ?? []
+  const [first] = points
+  const todo = first ? { text: inOneLine(first), count: points.length, at: lastTurn.endedAt } : null
+  // The newest thousand are enough for the chats of a sidebar.
+  if (todos.size >= 1_000) todos.delete(todos.keys().next().value ?? '')
+  todos.set(lastTurn.id, todo)
+  return todo
+}
+
+/** A point as one line of a list: without its address, and without the marks of Markdown. */
+const inOneLine = (text: string) =>
+  withoutUrl(text, urlIn(text)).replace(/[*`]+/g, '').replace(/\s+/g, ' ').trim() || text
 
 /**
  * What the sidebar lists: the projects that are not hidden, and their tasks that are not archived. The hidden projects

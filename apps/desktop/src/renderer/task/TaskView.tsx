@@ -65,7 +65,7 @@ import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
 import type { SecretActions } from './Secret.tsx'
 import { SwitchBar } from './SwitchBar.tsx'
-import { type ShownFor, shownFor } from './shown.ts'
+import { pageOfQuestion, type ShownFor, shownFor } from './shown.ts'
 import type { TaskPlace } from './steps.ts'
 import { TasksTool } from './TasksTool.tsx'
 import styles from './TaskView.module.css'
@@ -519,6 +519,7 @@ export function TaskView({
     () => (decision && askedIn ? shownFor(askedIn, decision) : { files: [], page: null }),
     [decision, askedIn],
   )
+  const askedPage = useMemo(() => (decision && askedIn ? pageOfQuestion(askedIn, decision) : null), [decision, askedIn])
   const askedWhere = decision ? (askerOf(decision.id)?.task.workspace.id ?? task.workspace.id) : task.workspace.id
   const readArtifact = useCallback(
     (name: string) => client.request('artifact.read', { projectId: task.workspace.projectId, name }),
@@ -860,7 +861,7 @@ export function TaskView({
                     // The Stop of the bar under the open card, which the folded line stands in for.
                     onStop={chat.lastTurn?.status === 'running' ? stop : null}
                     shown={showedFor.files}
-                    page={showedFor.page}
+                    page={askedPage}
                     onPage={(page) => {
                       // A page of a task of a main chat is of the project of that task.
                       const asker = askerOf(decision.id)

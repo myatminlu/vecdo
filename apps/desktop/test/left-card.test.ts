@@ -147,6 +147,30 @@ test('under StrictMode, as `pnpm app` runs it, a sign-in that worked answers its
   expect(view.sent).toEqual([])
 })
 
+test('the page that the things are about is in the card, from the turn that left them, and previews in one click', () => {
+  const at = (seq: number, event: TurnEvent): ChatEvent => ({ chatId: 'p', seq, at: seq * 100, turnId: 't1', event })
+  const status = JSON.stringify({ decide: { title: 'Yours', items: [{ text: 'Which one?', options: ['1', '2'] }] } })
+  const blocks = transcript([
+    at(1, { type: 'turn.started', text: 'Draw it', accountId: 'a', model: 'opus', effort: null } as TurnEvent),
+    at(2, { type: 'artifact', name: 'login', title: 'Login — 3 designs', kind: 'html' } as TurnEvent),
+    at(3, { type: 'text.delta', text: `Three.\n\n\`\`\`vecdo-status\n${status}\n\`\`\`` } as TurnEvent),
+    at(4, { type: 'turn.finished' } as TurnEvent),
+  ])
+  const block = blocks.find(({ type }) => type === 'left')
+  if (block?.type !== 'left' || !block.page) throw new Error('no page with what is left')
+  const opened: string[] = []
+  const { container, text } = mount(
+    card({
+      ...{ id: block.id, left: block.left, text: '', open: true, answered: null, source: 'agent', page: block.page },
+      ...{ onAnswers: async () => {}, onPage: ({ name }) => void opened.push(name) },
+    }),
+  )
+  expect(text()).toContain('Login — 3 designs')
+  expect(text()).toContain('Page · shown for this question')
+  click(button(container, 'Preview'))
+  expect(opened).toEqual(['login'])
+})
+
 test('under StrictMode, a sign-in that did not work says why in the card, and can be tried again', async () => {
   const view = signingCard(`strict-problem:${crypto.randomUUID()}`, strict)
   click(button(view.container, 'Sign in to Figma'))

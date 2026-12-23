@@ -3,6 +3,7 @@ import { expect, test } from 'vitest'
 import { decisionBoxOf, familyQuestions, membersOf } from '../src/renderer/shell/lead.ts'
 import { sidebarProjects, type Task } from '../src/renderer/shell/plan.ts'
 import { familyLines, plansOf, splitsOf, withFamily } from '../src/renderer/task/family.ts'
+import { answeredSince } from '../src/renderer/task/left-answers.ts'
 import type { Block } from '../src/renderer/task/transcript.ts'
 
 // A main chat manages the tasks it split off: they sit under it, its Decision Box entry stands for all of them, their
@@ -99,6 +100,53 @@ test('the questions of the tasks wait in the main chat, the first asked first, a
   // One question says itself, with the number of its task.
   const one = decisionBoxOf(tasks, chats, [push, footer])
   expect(one.find(({ task: t }) => t.workspace.id === main.workspace.id)?.need).toBe('3 · Push the branch to GitHub?')
+})
+
+/** The same task, whose last answer ended at `endedAt` with these points for the user. */
+function leaving(of: Task, endedAt: number, items: unknown[]): Task {
+  const status = JSON.stringify({ done: { title: 'Done', items: ['Built'] }, decide: { title: 'Yours', items } })
+  const lastTurn = {
+    ...{ id: crypto.randomUUID(), chatId: of.chat.id, status: 'finished', endedAt },
+    result: `It is built.\n\n\`\`\`vecdo-status\n${status}\n\`\`\``,
+  } as unknown as NonNullable<Chat['lastTurn']>
+  return { ...of, chat: { ...of.chat, status: 'finished', lastTurn } }
+}
+
+test('what a finished task left to the user waits in the Decision Box until it is answered, skipped or old', () => {
+  const now = 100 * 24 * 60 * MINUTE
+  const { main, api, other } = family()
+  const pr = leaving(task('Footer', 'finished', 0), now - MINUTE, [
+    { text: '**PR** သေးသေး ဖွင့်မလား? https://github.com/x/y/pull/3', options: ['Yes', 'No'] },
+    'Sign in to Figma',
+  ])
+  const later = leaving(task('Colours', 'finished', 0), now - 1_000, ['Which green?'])
+  const nothing = leaving(task('Icons', 'finished', 0), now - MINUTE, [])
+  const old = leaving(task('Old', 'finished', 0), now - 15 * 24 * 60 * MINUTE, ['Merge it?'])
+  // Its main chat reads its answer and passes on what the user has to decide.
+  const member = leaving({ ...api, chat: { ...api.chat } }, now - MINUTE, ['Which table?'])
+  const archived = leaving(task('Gone', 'finished', 0), now - MINUTE, ['Merge it?'])
+  archived.workspace.archivedAt = now
+  const again = { ...later, chat: { ...later.chat, id: crypto.randomUUID(), status: 'running' as const } }
+  const tasks = [main, other, pr, later, nothing, old, member, archived, again]
+  const chats = tasks.map(({ chat }) => chat)
+  const box = (dealtWith?: (chat: Chat) => boolean) =>
+    decisionBoxOf(tasks, chats, [question(other, 'Fix the footer: may I?', 0)], dealtWith, now).map(
+      ({ task: t, need, left }) => [t.chat.title, need, left],
+    )
+  // The question that holds an agent up is first, also when it is older.
+  expect(box()).toEqual([
+    ['Fix the footer', 'Fix the footer: may I?', undefined],
+    ['Colours', 'Which green?', 1],
+    ['Footer', 'PR သေးသေး ဖွင့်မလား?', 2],
+  ])
+  expect(box(({ id }) => id === later.chat.id).map(([title]) => title)).toEqual(['Fix the footer', 'Footer'])
+  // Answers that went, or things that were skipped, after the answer ended close it; answers begun do not.
+  const { id } = pr.chat
+  const kept = (sent: boolean, at: number) => ({ [`${id}:12:agent`]: { answers: [], message: null, sent, at } })
+  expect(answeredSince(kept(true, now), id, now - MINUTE)).toBe(true)
+  expect(answeredSince(kept(false, now), id, now - MINUTE)).toBe(false)
+  expect(answeredSince(kept(true, now - 2 * MINUTE), id, now - MINUTE)).toBe(false)
+  expect(answeredSince(kept(true, now), crypto.randomUUID(), now - MINUTE)).toBe(false)
 })
 
 const at = (seq: number, time: number, event: Record<string, unknown>) =>

@@ -1,5 +1,5 @@
 import type { Chat, Decision } from '@vecdo/protocol'
-import type { Task } from './plan.ts'
+import { type Task, todoOf } from './plan.ts'
 
 // A main chat and the tasks it split off, which the user manages from it: they sit under it in the sidebar, numbered in
 // the order they were made, and their questions wait in it. No React here, so that tests can check it.
@@ -68,13 +68,30 @@ export interface BoxEntry {
   need: string
   /** When something of it last changed, for the order of the Decision Box. */
   updatedAt: number
+  /**
+   * The task has ended its answer and left something to the user, how many things: nothing waits for it, so it comes
+   * after the questions that hold an agent up. Missing for those.
+   */
+  left?: number
 }
+
+/** What was left to the user longer ago than this is only in its chat: the Decision Box is for what is still going on. */
+const LEFT_FOR_MS = 14 * 24 * 60 * 60_000
 
 /**
  * The Decision Box: every task that waits for the user, the newest first. A task of a main chat is not there by itself:
  * its main chat stands there once for all of them, so that they are answered there, in the order they were asked.
+ *
+ * After them comes what finished tasks left to the user, as the owner asked on 2026-12-23, until they answer or skip it
+ * (`dealtWith`). Not of a task of a main chat, whose answer its main chat reads and passes on, nor of an archived one.
  */
-export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[]): BoxEntry[] {
+export function decisionBoxOf(
+  tasks: Task[],
+  chats: Chat[],
+  waiting: Decision[],
+  dealtWith: (chat: Chat) => boolean = () => false,
+  now = Date.now(),
+): BoxEntry[] {
   const byLead = new Map<string, Task[]>()
   const alone: Task[] = []
   for (const task of tasks) {
@@ -108,5 +125,14 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
     const updatedAt = Math.max(main.chat.updatedAt, ...waits.map(({ chat }) => chat.updatedAt))
     entries.push({ task: main, need, updatedAt })
   }
-  return entries.toSorted((a, b) => b.updatedAt - a.updatedAt)
+  const asks = new Set(entries.map(({ task }) => task.workspace.id))
+  const left = tasks.flatMap((task): BoxEntry[] => {
+    const { workspace, chat } = task
+    if (asks.has(workspace.id) || workspace.archivedAt !== null) return []
+    const todo = todoOf(chat)
+    if (!todo || now - todo.at > LEFT_FOR_MS || dealtWith(chat) || leadOf(task, chats)) return []
+    return [{ task, need: todo.text, updatedAt: todo.at, left: todo.count }]
+  })
+  const newestFirst = (a: BoxEntry, b: BoxEntry) => b.updatedAt - a.updatedAt
+  return [...entries.toSorted(newestFirst), ...left.toSorted(newestFirst)]
 }

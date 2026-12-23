@@ -497,6 +497,8 @@ export function Conversation({
                   onAnswers={onAnswers}
                   onAnswerQuestion={onAnswerQuestion}
                   onSignIn={onSignIn}
+                  page={block.page ?? null}
+                  onPage={openArtifact}
                 />
               )
             case 'worked':

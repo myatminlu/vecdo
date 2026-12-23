@@ -29,6 +29,7 @@ import type { Member } from '../shell/lead.ts'
 import { type HandedOver, handedOverOf } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
 import { agentLeft, asksAll, type CardLeft, type CardSource, type Carried } from './left.ts'
+import { type PageBeside, PagesShown } from './shown.ts'
 
 // What the chat of a task shows, from its stored events. No React here, so that tests can check it.
 
@@ -202,7 +203,7 @@ export type Block =
    * of a turn and left again at the end of a later one, before the user wrote. `carry`: the cards whose things this one
    * took on, the oldest first, so that answers given in them are not lost. `dropped`: its question is no longer asked,
    * since its turn ended without an answer. `turnId`: the turn it came in. `replyId`: the id of the message after it that
-   * closed it, which is the card's own when its answers went.
+   * closed it, which is the card's own when its answers went. `page`: the page it is about, like mock-ups.
    */
   | {
       type: 'left'
@@ -219,6 +220,7 @@ export type Block =
       carry?: Carried[]
       dropped?: boolean
       replyId?: string
+      page?: PageBeside
     }
   /** Message / Note: a quiet line from Vecdo. */
   | {
@@ -304,6 +306,13 @@ export function transcript(events: ChatEvent[]): Block[] {
   let thinking: { thought: Thought; since: number } | null = null
   let before = 0
 
+  /** The page that what is left to the user is about, which shows in its card too. */
+  const pages = new PagesShown()
+  const beside = () => {
+    const page = pages.now
+    return page ? { page } : {}
+  }
+
   /** Where each turn ended, by its id: a question of it that was not answered by then is no longer asked. */
   const endedAt = new Map<string, number>()
   for (const { chatId, seq, at, turnId, event } of events) {
@@ -317,6 +326,7 @@ export function transcript(events: ChatEvent[]): Block[] {
     const key = String(seq)
     work.add({ at, event })
     reviews.add(event)
+    pages.add({ turnId, event })
     if (event.type !== 'thinking') {
       if (thinking) thinking.thought.ms = Math.max(0, at - thinking.since)
       thinking = null
@@ -369,7 +379,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           said.card = { id, apart: true }
           blocks.push({
             ...{ type: 'left', key: `${key}:agent`, id, turnId, left, text: '' },
-            ...{ open: true, answered: null, source: 'agent' },
+            ...{ open: true, answered: null, source: 'agent', ...beside() },
           })
         }
         break
@@ -473,7 +483,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           const id = `${chatId}:${seq}`
           blocks.push({
             ...{ type: 'left', key, id, turnId, left: event.left ?? null, text: event.text },
-            ...{ open: true, answered: null, source: 'decider' },
+            ...{ open: true, answered: null, source: 'decider', ...beside() },
           })
         } else note(key, { kind: 'notice', text: event.text })
         break
