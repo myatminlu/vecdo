@@ -42,7 +42,6 @@ import {
   wakeChoiceOf,
   whileBotLooks,
   withoutBot,
-  worksOnWords,
 } from '../src/renderer/bot/plan.ts'
 import { NO_PAUSE, pauseView } from '../src/renderer/shell/pause-plan.ts'
 import { applyChange, applyDecision, type EngineData, NO_DATA } from '../src/renderer/state/engine-state.ts'
@@ -429,9 +428,7 @@ test('only logins can be ticked for it, never an API key, and one that is signed
   const { main } = world()
   expect(loginDetail(other, main, 20)).toBe('signed out')
   expect(loginDetail(saya, main, 20)).toBe('not known yet')
-  expect(worksOnWords(main, [saya])).toBe('Claude, most left · Opus')
   const on = { ...main, worksOn: { accountId: saya.id, model: 'opus' } }
-  expect(worksOnWords(on, [saya])).toMatch(/^Saya now · /)
   expect(headWords(on, [saya])).toMatch(/^Saya · .+ · 31 wake-ups today$/)
   expect(headWords({ ...on, on: false }, [saya])).toBe('Off')
 })

@@ -26,7 +26,9 @@ import { type Authority, triedBefore } from './authority.ts'
 import type { Computer } from './computer.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
+import { type Named, namedIn, namedShort, namedText } from './references.ts'
 import type { Runner } from './runner.ts'
+import type { Skills } from './skills.ts'
 import type { Store, Wake } from './store.ts'
 import {
   authorityText,
@@ -46,15 +48,15 @@ import {
   tokensOf,
 } from './vecdo-bot-board.ts'
 import { computerLine } from './vecdo-bot-computer.ts'
+import { addedShort } from './vecdo-bot-files.ts'
 import type { BotPulls } from './vecdo-bot-pulls.ts'
-import { botSettings, botWorker, workingForBot } from './vecdo-bot-rules.ts'
+import { botSettings, botWorker, workerName, workingForBot } from './vecdo-bot-rules.ts'
 import {
   answeringText,
   BOT_WAKE_STATUS,
   botBrake,
   botInstructions,
   NOBODY_WRITES,
-  OWNER_WRITES,
   STOPPED_NOTE,
   stateText,
   untrusted,
@@ -118,6 +120,9 @@ export const FAILS_IN_A_ROW = 3
 /** Something that the bot can do something about, said to it as the result of its tool. */
 export class BotRefused extends Error {}
 
+/** Words of more than one line in what the bot reads again. */
+const indented = (text: string) => text.replace(/\r\n?|\n/g, '\n  ')
+
 export class VecdoBot implements BotWakes {
   readonly notes: BotNotes
   /** New tasks that are being made, which the log does not count yet. */
@@ -126,6 +131,7 @@ export class VecdoBot implements BotWakes {
   readonly #workspaces: Workspaces
   readonly #runner: Runner
   readonly #pauses: Pauses
+  readonly #skills: Pick<Skills, 'list'>
   readonly #rules: () => { all: string; style: string; likes: string[] }
   readonly #pulls: BotPulls
   readonly #computer: Pick<Computer, 'looks' | 'now' | 'recent'>
@@ -155,6 +161,7 @@ export class VecdoBot implements BotWakes {
     workspaces: Workspaces
     runner: Runner
     pauses: Pauses
+    skills: Pick<Skills, 'list'>
     /** The folder of all notes of Vecdo. */
     notes: string
     rules: () => { all: string; style: string; likes: string[] }
@@ -169,6 +176,7 @@ export class VecdoBot implements BotWakes {
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
     this.#pauses = parts.pauses
+    this.#skills = parts.skills
     this.#rules = parts.rules
     this.#pulls = parts.pulls((pull, chatId) => this.#pullEnded(pull, chatId))
     this.#computer = parts.computer
@@ -230,6 +238,7 @@ export class VecdoBot implements BotWakes {
     const now = this.#now()
     const place = workspaceId ? this.#store.findWorkspace(workspaceId) : undefined
     const worker = botWorker(this.#store, { now })
+    const next = botWorker(this.#store, { byUser: true, now })
     const brakes = this.#brakes(vecdoBot, now)
     const spent = brakes.wakes.of !== null && brakes.wakes.used >= brakes.wakes.of
     const problem = !vecdoBot.on
@@ -253,6 +262,8 @@ export class VecdoBot implements BotWakes {
       answering: this.#gate?.isAnswering() ?? false,
       halted,
       worksOn: 'problem' in worker ? null : { accountId: worker.account.id, model: worker.model },
+      next: 'problem' in next ? null : { accountId: next.account.id, model: next.model, effort: next.effort },
+      instead: insteadWords(worker, next),
       problem,
       board: makeBoard(this.#store, { pulls: this.#pulls.list(dayStart(now)), brakes, todo: this.notes.todo }, now),
       ...(this.#gate ? { learned: this.#gate.learned.get() } : {}),
@@ -432,9 +443,10 @@ export class VecdoBot implements BotWakes {
   }
 
   /**
-   * The user writes to Vecdo Bot. It answers at once, on the login that the engine chooses: what the message names is
-   * not looked at, so that a client never makes it work with another model or with a key. What happened meanwhile and
-   * was not told yet comes along.
+   * The user writes to Vecdo Bot. It answers at once, on the login that the engine chooses, by what the user set for it
+   * (`BotSettings.worksOn`): the login and model of the message are not looked at, so that a client never makes it work
+   * with another model or with a key. What happened meanwhile and was not told yet comes along, and so does what the
+   * user chose from the lists of "@" and "/" (references.ts).
    */
   say(params: Params<'turn.start'>): Turn {
     const { chatId } = params
@@ -446,19 +458,22 @@ export class VecdoBot implements BotWakes {
     // Vecdo had stopped waking it, because something went in circles. The user looks at it now, so it goes on.
     if (stopped?.by === 'vecdo') this.#store.changeBot({ stopped: null })
     const last = this.#store.getChat(chatId).lastTurn
-    if (last?.status === 'running') return this.#runner.start(params)
+    const named = namedText(this.#named(params))
+    if (last?.status === 'running') return this.#runner.start(params, 'user', named)
     const worker = botWorker(this.#store, { byUser: true, now: this.#now() })
     if ('problem' in worker) throw new RequestError('invalid', worker.problem)
     // While it is stopped it only answers: what happened is told when it goes on.
     const ready = stopped?.by === 'user' ? [] : (this.#wakes?.ready(chatId) ?? [])
-    const { account, model } = worker
+    const { account, model, effort } = worker
     this.#store.changeBot({ lookedAt: this.#now() })
     const said = this.#untrusted(ready)
     const turn = this.#runner.start(
-      { ...params, accountId: account.id, model, effort: null },
+      { ...params, accountId: account.id, model, effort },
       'user',
-      this.#state(ready, account, OWNER_WRITES, said.text),
+      // The runner puts the files of the message and then its words after it.
+      this.#state(ready, account, named, said.text),
     )
+    this.#tellInstead(turn, last, worker)
     this.#gate?.reads(turn.id, said.from)
     const told = { status: 'sent' as const, turnId: turn.id, endedAt: this.#now() }
     this.#store.changeWakes(
@@ -466,6 +481,28 @@ export class VecdoBot implements BotWakes {
       told,
     )
     return turn
+  }
+
+  /**
+   * Says in the chat that a turn works on something else than the user chose for the bot, and why. Once, where that
+   * begins: not again while the turns after it stay there.
+   */
+  #tellInstead(
+    turn: Turn | undefined,
+    before: Turn | null,
+    worker: Exclude<ReturnType<typeof botWorker>, { problem: string }>,
+  ) {
+    const same = before?.accountId === worker.account.id && before.model === worker.model
+    if (!turn || !worker.instead || same) return
+    this.#store.append(turn, {
+      type: 'notice',
+      text: `${worker.instead} So this works on ${workerName(worker)}. Your choice stays, and counts again when it can.`,
+    })
+  }
+
+  /** What the user chose from the lists in a message of theirs. */
+  #named(message: Parameters<typeof namedIn>[0]): Named[] {
+    return namedIn(message, { store: this.#store, skills: this.#skills })
   }
 
   // ---- What the engine asks ----
@@ -582,7 +619,8 @@ export class VecdoBot implements BotWakes {
       return this.#delays.laterMs
     }
     if (this.#measures()) return this.#delays.measureMs
-    const { account, model } = worker
+    const { account, model, effort } = worker
+    const before = this.#store.getChat(chatId).lastTurn
     const turnId = randomUUID()
     const tasks = ready
       .filter(({ news }) => !news.kind.startsWith('bot.'))
@@ -610,7 +648,7 @@ export class VecdoBot implements BotWakes {
           chatId,
           accountId: account.id,
           model,
-          effort: null,
+          effort,
           text: newsText(ready, this.#meanwhileOf(away)),
         },
         'vecdo',
@@ -624,6 +662,7 @@ export class VecdoBot implements BotWakes {
       this.#store.changeWakes(rows, { turnId: null })
       return this.#delays.laterMs
     }
+    this.#tellInstead(this.#store.findTurn(turnId), before, worker)
     this.#store.changeWakes(rows, { status: 'sent', endedAt: now })
     return null
   }
@@ -822,7 +861,7 @@ export class VecdoBot implements BotWakes {
 
   /**
    * All that the bot reads before its turn, each part within its limit. `ready`: what happened, when its user writes.
-   * `ends`: how it ends, with who writes. `said`: what tasks said (`#untrusted`).
+   * `ends`: how it ends, like with what the user chose in their message. `said`: what tasks said (`#untrusted`).
    */
   #state(ready: Ready[], account: Account, ends: string, said: string): string {
     const bot = this.get()
@@ -864,15 +903,20 @@ export class VecdoBot implements BotWakes {
       const events = this.#store.readTurn(turn.id)
       const [started] = events
       const words = [
-        ...(started?.type === 'turn.started' && !started.byVecdo && !started.byTask ? [turn.text] : []),
-        ...events.flatMap((event) => (event.type === 'message.added' && !event.byTask ? [event.text] : [])),
+        ...(started?.type === 'turn.started' && !started.byVecdo && !started.byTask ? [started] : []),
+        ...events.flatMap((event) => (event.type === 'message.added' && !event.byTask ? [event] : [])),
       ]
       const answer = turn.result?.trim()
       // A wake-up that only ended with a short word is nothing that was said between the two.
       if (words.length === 0 && (!answer || tokensOf(answer) < 12)) continue
       const part = [
-        ...words.map((text) => `OWNER (${clock(turn.createdAt)}): ${text}`),
-        ...(answer ? [`YOU: ${answer}`] : []),
+        ...words.flatMap((message) => [
+          // Later lines stand in, so that none that was pasted begins like a heading of Vecdo.
+          `OWNER (${clock(turn.createdAt)}): ${indented(message.text)}`,
+          ...namedShort(this.#named(message)),
+          ...addedShort(message),
+        ]),
+        ...(answer ? [`YOU: ${indented(answer)}`] : []),
       ].join('\n')
       used += tokensOf(part)
       if (used > tokens) {
@@ -1120,4 +1164,14 @@ export function newsText(ready: Ready[], meanwhile?: { limits: string[]; wentOn:
     return `- ${shortId(chatId)} "${inLine(name, 70)}" ${status}${pull}.`
   })
   return lines.join('\n')
+}
+
+/**
+ * Why the bot does not work with what the user chose for it, and with what instead. What is kept of a login is kept for
+ * the user, so their own messages may still go to it while nothing wakes the bot there.
+ */
+function insteadWords(wakes: ReturnType<typeof botWorker>, own: ReturnType<typeof botWorker>): string | null {
+  if (!('problem' in own) && own.instead) return `${own.instead} Until that changes, it works on ${workerName(own)}.`
+  if ('problem' in wakes || !wakes.instead) return null
+  return `${wakes.instead} It still answers your messages there. When Vecdo wakes it, it works on ${workerName(wakes)}.`
 }

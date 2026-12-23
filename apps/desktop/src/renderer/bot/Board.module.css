@@ -245,3 +245,11 @@ button.line:enabled:hover {
   margin: 0;
   padding: 0 6px;
 }
+
+/* That the bot works on something else than the user chose, or only from its next turn on. */
+.held {
+  composes: meta from "../type.module.css";
+  margin: 4px 0 0;
+  padding: 0 6px;
+  color: var(--status-waiting);
+}

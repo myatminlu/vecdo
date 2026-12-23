@@ -1,8 +1,10 @@
-import type { BotGoal, BotTask, VecdoBot } from '@vecdo/protocol'
+import type { BotGoal, BotSettings, BotTask, VecdoBot } from '@vecdo/protocol'
 import { type ReactNode, useState } from 'react'
+import type { Picker } from '../composer/Composer.tsx'
 import styles from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
 import { boardRows, loginWord, pullWord, type Tone } from './plan.ts'
+import { WorksOn } from './WorksOn.tsx'
 
 /** How many tasks of a line show at most. The number at the right counts all of them. */
 const SHOWN = 12
@@ -13,20 +15,27 @@ const SHOWN = 12
  */
 export function Board({
   bot,
-  keep,
+  own,
+  picker,
+  notes,
   computer = null,
   onOpenTask,
   onOpenLink,
 }: {
   bot: VecdoBot
-  /** Percent of every login that is kept for the user. */
-  keep: number
+  /** Its settings: what is kept of every login, and what the user chose for the bot itself. */
+  own: BotSettings
+  /** Changes with what the bot itself works. `null` before the settings are here. */
+  picker: Picker | null
+  /** What there is to know about that choice now (`choiceNotes`). */
+  notes: string[]
   /** How this computer is, which all tasks share (ComputerPart.tsx). */
   computer?: ReactNode
   onOpenTask: (workspaceId: string) => void
   onOpenLink: (url: string) => void
 }) {
   const { board } = bot
+  const { keep } = own
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
   const toggle = (key: string) =>
     setOpen((now) => {
@@ -57,6 +66,17 @@ export function Board({
       </Part>
 
       {computer}
+
+      {picker && (
+        <Part title="BOT ITSELF · WORKS ON">
+          <WorksOn own={own} picker={picker} wide />
+          {notes.map((note) => (
+            <p key={note} className={styles.held} role="status">
+              {note}
+            </p>
+          ))}
+        </Part>
+      )}
 
       {board.pulls.length > 0 && (
         <Part title="PULL REQUESTS">

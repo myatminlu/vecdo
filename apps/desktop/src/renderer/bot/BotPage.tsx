@@ -1,9 +1,19 @@
-import type { About, VecdoBot } from '@vecdo/protocol'
-import { workOf } from '@vecdo/protocol'
-import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { About, BotSettings, Reference, VecdoBot } from '@vecdo/protocol'
+import { BOT_DEFAULTS, EFFORT_NAMES, leftNow, workOf } from '@vecdo/protocol'
+import {
+  type CSSProperties,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import { isLow } from '../accounts/plan.ts'
 import { lessMotion } from '../appearance/prefs.ts'
 import { uploadsOf } from '../composer/attachments.ts'
-import { Composer } from '../composer/Composer.tsx'
+import { Composer, type Picker } from '../composer/Composer.tsx'
 import { outgoing } from '../composer/chips.ts'
 import { useDraft } from '../composer/drafts.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
@@ -30,8 +40,11 @@ import styles from './BotPage.module.css'
 import { BotPanel, type ChatNews } from './BotPanel.tsx'
 import { ComputerPart } from './ComputerPart.tsx'
 import { ComputerView } from './ComputerView.tsx'
+import { botChoice, botPicker, choiceNotes } from './choice.ts'
+import { goneIn } from './mentions.ts'
 import { type BotPages, type BotTab, COMPUTER, tabOfPage } from './panel.ts'
 import { askerName, botQuestions, fromWholeTurn, haltedWords, ledByBot, RECENT_EVENTS, stoppedWords } from './plan.ts'
+import { useBotMentions } from './useBotMentions.ts'
 import { useComputer } from './useComputer.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -42,8 +55,6 @@ const LATEST_PX = 160
 
 /** How wide the page must be for the board beside the chat. */
 const BOARD_FROM = 760
-
-const ONLY_PICTURES = 'Vecdo Bot reads only words and pictures. Give files and folders to a task of it instead.'
 
 interface PageProps {
   state: EngineState
@@ -67,6 +78,7 @@ interface PageProps {
   onResume: () => void
   onOpenTask: (workspaceId: string) => void
   onOpenSkill: (name: string) => void
+  onOpenProject: (projectId: string) => void
   onSettings: () => void
 }
 
@@ -78,6 +90,21 @@ interface PageProps {
 export function BotPage(props: PageProps) {
   const { state, bot, board, room, onRoom, data, onOpenTask, onSettings } = props
   const { pages = NO_PAGES, onPages, onBoard, whole = false, onWhole = () => {}, news = null } = props
+  const { client } = state
+  const { settings } = data
+  /** With what the bot itself works: one setting, for its composer, its board and its settings. */
+  const [choiceProblem, setChoiceProblem] = useState<string | null>(null)
+  /** The last choice on its way to the settings. */
+  const choosing = useRef<Promise<void> | null>(null)
+  const choose = (worksOn: BotSettings['worksOn']) => {
+    setChoiceProblem(null)
+    choosing.current = client.request('settings.set', { vecdoBot: { worksOn: worksOn ?? null } }).then(
+      () => {},
+      (error: unknown) => setChoiceProblem(messageOf(error)),
+    )
+  }
+  const picker = settings ? botPicker({ bot, accounts: data.accounts, settings }, choose) : null
+  const notes = choiceNotes(bot, data.chats, data.allAccounts)
   const { chatId } = bot
   const page = useRef<HTMLDivElement>(null)
   const view = useRef<HTMLDivElement>(null)
@@ -172,6 +199,11 @@ export function BotPage(props: PageProps) {
             key={chatId}
             {...props}
             chatId={chatId}
+            board={seesBoard}
+            picker={picker}
+            choose={choose}
+            choosing={choosing}
+            choiceProblem={choiceProblem}
             onPreview={(shown, projectId) => open(tabOfPage(shown, projectId))}
           />
         </div>
@@ -208,7 +240,9 @@ export function BotPage(props: PageProps) {
                 board={
                   <Board
                     bot={bot}
-                    keep={data.settings?.vecdoBot?.keep ?? 0}
+                    own={settings?.vecdoBot ?? BOT_DEFAULTS}
+                    picker={picker}
+                    notes={notes}
                     computer={onPages && <ComputerPart seen={computerNow} onOpen={() => open(COMPUTER)} />}
                     onOpenTask={onOpenTask}
                     onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
@@ -233,10 +267,20 @@ function BotChat({
   onResume,
   onOpenTask,
   onOpenSkill,
+  onOpenProject,
   onSettings,
+  board,
+  picker,
+  choose,
+  choosing,
+  choiceProblem,
   onPreview,
 }: PageProps & {
   chatId: string
+  picker: Picker | null
+  choose: (worksOn: BotSettings['worksOn']) => void
+  choosing: RefObject<Promise<void> | null>
+  choiceProblem: string | null
   /** Opens the page that a task of a project showed for its question. */
   onPreview: (page: ShownPage, projectId: string) => void
 }) {
@@ -332,15 +376,17 @@ function BotChat({
   }
 
   /**
-   * Words of the user to the bot. The engine chooses the login and the model itself, so what is named here only says
-   * which ones the window showed.
+   * Words of the user to the bot. The engine takes the login and the model from its settings, where the choice of the
+   * composer is kept, so what is named here only says which ones the window showed.
    */
-  const say = async (id: string, message: Omit<ReturnType<typeof outgoing>, 'folders'>, about: About | null = null) => {
-    const { accountId, model } = bot.worksOn ?? { accountId: last?.accountId ?? '', model: last?.model ?? '' }
+  const say = async (id: string, message: ReturnType<typeof outgoing>, about: About | null = null) => {
+    const { accountId, model } = bot.next ??
+      bot.worksOn ?? { accountId: last?.accountId ?? '', model: last?.model ?? '' }
     if (!accountId || !model) throw new Error(bot.problem ?? 'Vecdo Bot has no login to work on now.')
     await client.request('turn.start', {
       ...{ id, chatId, accountId, model, effort: null, text: message.words, about },
       attachments: uploadsOf(message.files),
+      ...(message.folders.length > 0 ? { folders: message.folders } : {}),
       ...(message.chips.length > 0 ? { chips: message.chips } : {}),
     })
     following.current = true
@@ -348,11 +394,14 @@ function BotChat({
   const send = async () => {
     const message = outgoing(text)
     if (!message.words || sending) return
-    if (message.folders.length > 0) return setProblem(ONLY_PICTURES)
+    const [gone] = goneIn(text, mentions.find)
+    if (gone) return setProblem(`“${gone}” is not in Vecdo any more. Take it out of the message, or pick another one.`)
     setProblem(null)
     setSending(true)
     turnId.current ??= crypto.randomUUID()
     try {
+      // A choice that was just made counts for this message already.
+      await choosing.current
       await say(turnId.current, message)
       turnId.current = null
       setText('')
@@ -392,13 +441,26 @@ function BotChat({
     return () => window.removeEventListener('keydown', press, true)
   }, [])
 
+  const mentions = useBotMentions(client, data, text)
+  // The button says with what it answers the next message, which is not the default while that cannot be used.
+  const next = picker ? botChoice(bot, picker.accounts) : null
+  const notes = choiceNotes(bot, data.chats, data.allAccounts)
+  const nextModel = next?.account.info?.models.find(({ id }) => id === next.model)
+  const opens = useRef((_: Reference) => {})
+  opens.current = ({ kind, id }) => {
+    if (kind === 'project') return onOpenProject(id)
+    if (kind === 'skill') return onOpenSkill(id)
+    if (kind === 'login') return onSettings()
+    const chat = data.chats.find((one) => one.id === id)
+    if (chat) onOpenTask(chat.workspaceId)
+  }
+  const openRef = useCallback((ref: Reference) => opens.current(ref), [])
   const readAttachment = useCallback((id: string) => client.request('attachment.read', { id }), [client])
   const chips = useMemo(
     () => ({
       describe: (path: string) => client.request('folder.describe', { path }),
       readSent: (id: string) => client.request('attachment.read', { id }),
       onProblem: setProblem,
-      onlyPictures: ONLY_PICTURES,
     }),
     [client],
   )
@@ -483,9 +545,10 @@ function BotChat({
             onContinue={null}
             readAttachment={readAttachment}
             onOpenTask={onOpenTask}
-            onAnswers={(reply, id) => say(id, { words: reply, files: [], chips: [] })}
+            onAnswers={(reply, id) => say(id, { words: reply, files: [], folders: [], chips: [] })}
             skills={data.skills ?? []}
             onOpenSkill={onOpenSkill}
+            onRef={openRef}
           />
           {readProblem && <p className={styles.problem}>{readProblem}</p>}
         </div>
@@ -528,17 +591,41 @@ function BotChat({
             <Composer
               text={text}
               onText={setText}
-              placeholder={running ? 'Tell it more while it works' : 'Tell Vecdo Bot anything…'}
-              account={null}
-              model={null}
-              left={null}
+              placeholder={
+                running
+                  ? 'Tell it more while it works'
+                  : 'Tell Vecdo Bot anything. @ names a project, an account or a task, / a skill'
+              }
+              account={next?.account ?? null}
+              model={next ? (nextModel?.name ?? next.model) : null}
+              effort={next?.effort ? EFFORT_NAMES[next.effort] : null}
+              left={next ? leftNow(next.account, next.model).left : null}
+              low={next ? isLow(next.account, next.model) : false}
               running={running}
               sending={sending}
               onSend={() => void send()}
               onStop={stop}
               chips={chips}
-              instead={<span />}
+              mentions={mentions}
+              {...(picker && picker.accounts.length > 0 ? { picker } : { instead: <span /> })}
+              limits={
+                next && picker
+                  ? {
+                      ...{ model: next.model, context: null, accounts: picker.accounts, settings: picker.settings },
+                      onSendWith: (account) => {
+                        choose({ accountId: account.id, model: next.model, effort: next.effort })
+                        void send()
+                      },
+                    }
+                  : undefined
+              }
             />
+            {/* The board says it already, beside the chat, unless a tab is before it. */}
+            {(board ? [] : notes).map((note) => (
+              <p key={note} className={styles.hindered} role="status">
+                {note}
+              </p>
+            ))}
             {bot.problem && !stopped && (
               <p className={styles.hindered}>
                 {bot.problem}
@@ -556,7 +643,7 @@ function BotChat({
             <Button onClick={onSettings}>Settings › Vecdo Bot</Button>
           </div>
         )}
-        {problem && <p className={styles.problem}>{problem}</p>}
+        {(problem ?? choiceProblem) && <p className={styles.problem}>{problem ?? choiceProblem}</p>}
       </div>
     </div>
   )

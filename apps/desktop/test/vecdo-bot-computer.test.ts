@@ -1,6 +1,16 @@
 // @vitest-environment jsdom
 import type { EngineClient } from '@vecdo/client'
-import type { Chat, ComputerLook, ComputerNow, ComputerTask, Project, VecdoBot, Workspace } from '@vecdo/protocol'
+import {
+  BOT_DEFAULTS,
+  type Chat,
+  type ComputerLook,
+  type ComputerNow,
+  type ComputerTask,
+  type Project,
+  type Settings,
+  type VecdoBot,
+  type Workspace,
+} from '@vecdo/protocol'
 import { act, type ComponentProps, createElement, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
@@ -110,11 +120,15 @@ function Window({
   return createElement(BotPage, {
     ...{ ...page, board, room: true, onRoom: () => {}, onBoard: (is: boolean | null) => setBoard(is ?? true) },
     ...{ pages, onPages: setPages, busy: false, onResume: () => {}, onSettings: () => {}, onOpenSkill: () => {} },
+    onOpenProject: () => {},
   })
 }
 
-/** The page of the bot in a window that has room for the board, with what the engine is asked for. */
-async function shown(answers: { now?: ComputerNow | Error; look?: ComputerLook | Error } = {}) {
+/**
+ * The page of the bot in a window that has room for the board, with what the engine is asked for. `held`: why the bot
+ * does not work on what the user chose, which is told with the choice.
+ */
+async function shown(answers: { now?: ComputerNow | Error; look?: ComputerLook | Error; held?: string } = {}) {
   const computer = project('This computer', true)
   const workspace: Workspace = {
     ...{
@@ -133,7 +147,7 @@ async function shown(answers: { now?: ComputerNow | Error; look?: ComputerLook |
   }
   const bot = {
     ...{ on: true, projectId: computer.id, workspaceId: workspace.id, chatId: chat.id, stopped: null },
-    ...{ worksOn: { accountId: 'a', model: 'opus' }, problem: null },
+    ...{ worksOn: { accountId: 'a', model: 'opus' }, problem: null, instead: answers.held ?? null },
     board: {
       ...{ at: 0, tasks: 2, projects: 1, working: [], paused: [], waiting: [], finished: [], failed: [], pulls: [] },
       ...{ logins: [], goals: [] },
@@ -154,6 +168,8 @@ async function shown(answers: { now?: ComputerNow | Error; look?: ComputerLook |
   const data: EngineData = {
     ...NO_DATA,
     ...{ loaded: true, projects: [computer], workspaces: [workspace], chats: [chat], bot },
+    // Before its settings are here the board does not say what the bot itself works on.
+    ...(answers.held ? { settings: { vecdoBot: BOT_DEFAULTS, skillsOff: [] } as unknown as Settings } : {}),
   }
   const state = new EngineState(client)
   const opened: string[] = []
@@ -202,7 +218,7 @@ test('the board says how the computer is, right under its tasks, in the colour o
   const { holder, asked } = await shown()
   const parts = [...holder.querySelectorAll('aside section')].map((part) => part.getAttribute('aria-label'))
   expect(parts.slice(0, 3)).toEqual([
-    ...['BOARD · 2 tasks in 1 projects', 'COMPUTER · 18 cores, 48 GB', 'ACCOUNTS · kept for you 0%'],
+    ...['BOARD · 2 tasks in 1 projects', 'COMPUTER · 18 cores, 48 GB', 'ACCOUNTS · kept for you 20%'],
   ])
   const part = holder.querySelector('section[aria-label^="COMPUTER"]')
   const lines = [...(part?.querySelectorAll('button') ?? [])]
@@ -256,6 +272,22 @@ test('a click opens its tab beside the chat, with what uses it by task and by ap
   })
   await click(button('Old'))
   expect(opened).toEqual([LOOK.left?.[0]?.workspaceId])
+})
+
+test('what the bot itself works on stands under it, and what there is to know of that is never behind a tab', async () => {
+  const { holder, button, click } = await shown({ held: 'Saya is paused.' })
+  const parts = [...holder.querySelectorAll('aside section')].map((part) => part.getAttribute('aria-label'))
+  expect(parts.slice(1, 3)).toEqual(['COMPUTER · 18 cores, 48 GB', 'BOT ITSELF · WORKS ON'])
+  expect(holder.querySelector('aside')?.textContent).toContain('Saya is paused.')
+  const atMessageBox = () =>
+    [...holder.querySelectorAll('[role="status"]')].some(
+      (note) => note.textContent === 'Saya is paused.' && !note.closest('aside'),
+    )
+  expect(atMessageBox()).toBe(false)
+  await click(button('CPU'))
+  expect(atMessageBox()).toBe(true)
+  await click(holder.querySelector('[role="tab"]') as HTMLElement)
+  expect(atMessageBox()).toBe(false)
 })
 
 test('it is measured again only while it is shown, and a look at all programs takes a tenth of the time at most', async () => {
