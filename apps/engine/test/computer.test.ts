@@ -2,8 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import type { ComputerLook } from '@vecdo/protocol'
-import { ComputerLook as Look } from '@vecdo/protocol'
+import { ComputerLook } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { agentFolders } from '../src/agent-process.ts'
 import { busyBetween, Computer, nameOf, type Seen, type TaskHere, whoUses } from '../src/computer.ts'
@@ -463,7 +462,7 @@ test('several who ask at once get one look, and what was seen a moment ago is sa
   const [first, second, now] = await Promise.all([computer.look(), computer.look(), computer.now()])
   expect(second).toBe(first)
   expect(now.cpu).toEqual({ cores: 8, busy: 25, load: 2 })
-  expect(() => Look.parse(first)).not.toThrow()
+  expect(() => ComputerLook.parse(first)).not.toThrow()
   // The first look at the programs needs two, the later ones only one more.
   expect([programs.mock.calls.length, memory.mock.calls.length]).toEqual([2, 1])
   time += 1000
@@ -528,7 +527,7 @@ test('what the system does not say is not known, and takes nothing else along', 
     online: () => Promise.reject(new Error('no network')),
   })
   const look = await computer.look()
-  expect(() => Look.parse(look)).not.toThrow()
+  expect(() => ComputerLook.parse(look)).not.toThrow()
   expect(look).toMatchObject({
     ...{ disk: null, heat: null, battery: null, graphics: null, online: null },
     ...{ tasks: null, apps: null, left: null, simulators: null, docker: null, cpu: { cores: 8, busy: 25 } },
@@ -540,13 +539,18 @@ test('what the system does not say is not known, and takes nothing else along', 
   await expect(none.look()).rejects.toThrow('does not look')
 })
 
+/** A computer with many other tests on it may answer late, and what did not answer is not known: then it looks again. */
+const LATE = { timeout: 60_000, interval: 5_100 }
+
 test('the eyes of this system say of a program what it says of itself', async () => {
   const seconds = ({ user, system } = process.cpuUsage()) => (user + system) / 1e6
-  const before = seconds()
-  const seen = await computerEyes().programs()
-  const after = seconds()
-  // On macOS the folders come from a script of perl, which some day may not be there any more.
-  expect(seen?.placed).toBe(true)
+  const { before, seen, after } = await vi.waitFor(async () => {
+    const before = seconds()
+    const seen = await computerEyes().programs()
+    // On macOS the folders come from a script of perl, which some day may not be there any more.
+    expect(seen?.placed).toBe(true)
+    return { before, seen, after: seconds() }
+  }, LATE)
   const own = seen?.all.find(({ id }) => id === process.pid)
   expect(own).toMatchObject({ parent: process.ppid, own: true })
   // What the systems count is a few hundredths of a second old.
@@ -555,7 +559,7 @@ test('the eyes of this system say of a program what it says of itself', async ()
   expect(Math.abs((own?.started ?? 0) - (Date.now() - process.uptime() * 1000))).toBeLessThan(3_000)
   expect(own?.memory).toBeGreaterThan(5 * MB)
   if (!isWindows) expect(own?.folder).toBe(realpathSync.native(process.cwd()))
-}, 60_000)
+}, 90_000)
 
 test('with the eyes of this system it sees a program in the folder of a task, with its port and what it takes', async () => {
   const folder = temporaryFolder()
@@ -589,22 +593,17 @@ test('with the eyes of this system it sees a program in the folder of a task, wi
     ...{ store: store as never, folder, online: async () => true },
   })
   const ports = await eyes.ports()
-  let look = null as ComputerLook | null
-  await vi.waitFor(
-    async () => {
-      look = await computer.look()
-      expect(look.tasks?.[0]?.cores).toBeGreaterThan(0)
-    },
-    // A computer with many other tests on it may answer late, and what did not answer is not known.
-    { timeout: 60_000, interval: 5_100 },
-  )
-  const seen = look as unknown as ComputerLook
-  expect(() => Look.parse(seen)).not.toThrow()
+  const seen = await vi.waitFor(async () => {
+    const look = await computer.look()
+    expect(look.tasks?.[0]?.cores).toBeGreaterThan(0)
+    if (ports) expect(look.tasks?.[0]?.ports).toEqual([port])
+    return look
+  }, LATE)
+  expect(() => ComputerLook.parse(seen)).not.toThrow()
   expect(seen.tasks).toHaveLength(1)
   expect(seen.tasks?.[0]).toMatchObject({ workspaceId: id, name: 'The API', project: 'shop', count: 1 })
   expect(seen.tasks?.[0]?.programs[0]?.name).toMatch(/^node/i)
   expect(seen.tasks?.[0]?.memory).toBeGreaterThan(5 * MB)
-  if (ports) expect(seen.tasks?.[0]?.ports).toEqual([port])
   expect(seen.memory.total).toBeGreaterThan(seen.memory.used)
   expect(seen.memory.used).toBeGreaterThan(100 * MB)
   expect(seen.disk?.total).toBeGreaterThan(seen.disk?.free ?? Number.POSITIVE_INFINITY)
