@@ -815,6 +815,20 @@ test('"this" is the task that was on the screen when the user spoke', () => {
   it.sound(LOUD)
   heard.calls?.([{ id: '3', name: 'read_task', args: {} }])
   expect(seen).toEqual(['one', 'one', 'two'])
+  // Google writes the words of that sound down late, and then some that were too soft to be a sound.
+  const said = { hearing: null, words: null, sound: [], hush: false, over: false }
+  const later = (workspaceId: string, ms: number) => {
+    it.here({ ...HERE, workspaceId })
+    vi.advanceTimersByTime(ms)
+    heard.said({ ...said, heard: 'Look at this one.' })
+    heard.calls?.([{ id: workspaceId, name: 'read_task', args: {} }])
+  }
+  later('three', 3_000)
+  later('four', 3_000)
+  // A door that was closed has no words.
+  it.sound(LOUD)
+  later('five', 6_000)
+  expect(seen.slice(3)).toEqual(['two', 'four', 'five'])
   it.close()
 })
 

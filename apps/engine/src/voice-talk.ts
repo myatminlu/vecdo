@@ -169,6 +169,8 @@ export class Talk implements Talking {
   #pieceAt = 0
   #loudAt = 0
   #sounds = 0
+  /** Google has written something down since the last loud one. */
+  #written = true
   /** Until when Google may not have written down what was said, and since when somebody speaks without a word of it. */
   #writesUntil = 0
   #speaksFrom = 0
@@ -386,6 +388,10 @@ export class Talk implements Talking {
     this.#userAt = now
     this.#speaksFrom = now
     this.#spoke = true
+    // Said too softly for a loud sound, unless these are the words of the last one, which may come late.
+    const { hearMs, lostMs } = this.#times
+    if (now - this.#loudAt >= (this.#written ? hearMs : lostMs)) this.#hereSaid = this.#here
+    this.#written = true
     this.#tries = 0
     if (this.#answered) this.#next()
     this.#user = { sure: glued(this.#user.sure, heard), now: hearing }
@@ -560,6 +566,7 @@ export class Talk implements Talking {
     const speaks = now - this.#loudAt < NEAR_MS
     this.#loudAt = now
     this.#hereSaid = this.#here
+    this.#written = false
     this.#sounds++
     if (!speaks) return
     this.#spoke = true
