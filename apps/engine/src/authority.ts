@@ -21,7 +21,7 @@ import { readsOutside } from './outside-text.ts'
 import type { Teaches } from './schema.ts'
 import type { LearnedRow, Store } from './store.ts'
 import { BotRefused } from './vecdo-bot.ts'
-import { inLine, shortId } from './vecdo-bot-board.ts'
+import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { botWorker } from './vecdo-bot-rules.ts'
 import { botHalted } from './vecdo-bot-words.ts'
 

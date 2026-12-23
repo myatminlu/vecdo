@@ -1178,6 +1178,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     busy={bots.busy}
                     onResume={bots.resume}
                     onOpenTask={(workspaceId) => go({ kind: 'task', workspaceId })}
+                    onManage={bots.manage}
                     onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
                     onOpenProject={(projectId) => go({ kind: 'project', projectId })}
                     onSettings={() => go({ kind: 'settings', page: 'bot' })}

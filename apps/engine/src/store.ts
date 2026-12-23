@@ -541,6 +541,15 @@ export class Store {
     return workspace
   }
 
+  /** Who manages the tasks of a main chat that Vecdo Bot leads (managing.ts), `null`: as nobody chose. */
+  setManager(workspaceId: string, manager: Workspace['manager'] | null): Workspace {
+    this.getWorkspace(workspaceId)
+    this.#db.update(workspaces).set({ manager }).where(eq(workspaces.id, workspaceId)).run()
+    const workspace = this.getWorkspace(workspaceId)
+    this.#changed({ kind: 'workspace', workspace })
+    return workspace
+  }
+
   /** Whether the user handed a task to Vecdo Bot: a row that says so without the signature of their app hands nothing. */
   #isHanded(workspaceId: string, handedAt: number | null): boolean {
     return handedAt !== null && this.isGranted(handedSubject(workspaceId))
@@ -1296,14 +1305,14 @@ export class Store {
   addWorkspace(
     workspace: Omit<
       Workspace,
-      'createdAt' | 'repositories' | 'leadChatId' | 'handedAt' | 'automationId' | 'archivedAt'
+      'createdAt' | 'repositories' | 'leadChatId' | 'handedAt' | 'manager' | 'automationId' | 'archivedAt'
     > & {
       leadChatId?: string | null
     },
   ): Workspace {
     const row = {
       ...{ ...workspace, repositories: [], leadChatId: workspace.leadChatId ?? null, automationId: null },
-      ...{ handedAt: null, createdAt: Date.now(), archivedAt: null },
+      ...{ handedAt: null, manager: null, createdAt: Date.now(), archivedAt: null },
     }
     this.#db.insert(workspaces).values(row).run()
     this.#changed({ kind: 'workspace', workspace: row })
@@ -1474,7 +1483,8 @@ export class Store {
   /** Archives a task, or brings it back with `null`. One that is put away is no longer handed to Vecdo Bot. */
   archiveWorkspace(id: string, at: number | null): Workspace {
     if (this.getWorkspace(id).handedAt && at !== null) this.setHanded(id, null)
-    this.#db.update(workspaces).set({ archivedAt: at }).where(eq(workspaces.id, id)).run()
+    const changes = { archivedAt: at, ...(at === null ? {} : { manager: null }) }
+    this.#db.update(workspaces).set(changes).where(eq(workspaces.id, id)).run()
     const workspace = this.getWorkspace(id)
     this.#changed({ kind: 'workspace', workspace })
     return workspace
@@ -3025,6 +3035,12 @@ export class Store {
       .where(and(within, this.#byUser()))
       .get()
     return row?.at ?? null
+  }
+
+  /** When the user last wrote themselves in a turn, to begin it or meanwhile. `null`: they did not. */
+  userWroteIn(turnId: string): number | null {
+    const itself = sql`json_extract(${events.event}, '$.byCorrection') is not 1`
+    return this.#userWroteLast(sql`${eq(events.turnId, turnId)} and ${itself}`)
   }
 
   /** The events that are words of the user themselves. */

@@ -40,6 +40,7 @@
 .you {
   display: flex;
   justify-content: flex-end;
+  gap: 10px;
 }
 
 .userMessage {
@@ -1461,11 +1462,15 @@
   outline-offset: 2px;
 }
 
+/* Beside the first line of the bubble, whatever stands below it. */
 .memberTo {
   composes: meta quiet from "../type.module.css";
   display: flex;
   align-items: center;
+  align-self: flex-start;
   gap: 6px;
+  min-width: 0;
+  min-height: 36px;
 }
 
 .memberAsks {

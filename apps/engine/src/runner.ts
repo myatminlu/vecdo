@@ -116,6 +116,7 @@ import {
   writtenMeanwhile,
 } from './instructions.ts'
 import type { LocalSetup } from './local-setup.ts'
+import { managedNote } from './managing.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
@@ -779,6 +780,7 @@ export class Runner {
     const words = bot
       ? note + this.#toBot(params, files, shared, by, quote)
       : (by === 'automation' || typeof by === 'object' ? note : '') +
+        managedNote(this.#store, this.#store.getChat(params.chatId)) +
         (by === 'bot' ? BOT_WRITES : '') +
         (quote ? repliesTo(quote) : '') +
         askedAbout({ text: params.text, about: params.about ?? null }) +

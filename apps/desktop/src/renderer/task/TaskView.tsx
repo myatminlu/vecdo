@@ -847,6 +847,7 @@ export function TaskView({
                   onArtifact={openBeside}
                   beside={panelOpen ? (pageBeside?.name ?? null) : null}
                   onOpenTask={onOpenTask}
+                  tasksOfBot={onOpenBot !== undefined && task.workspace.manager?.who === 'bot'}
                   onQuestion={(order) => {
                     // The user goes to answer it: a folded card opens.
                     setShown(order)

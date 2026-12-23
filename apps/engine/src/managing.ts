@@ -1,0 +1,162 @@
+import type { Chat, Manages, Turn, Workspace } from '@vecdo/protocol'
+import type { Store } from './store.ts'
+import { count, inLine, shortId } from './vecdo-bot-lines.ts'
+
+// Who manages the tasks of a main chat that Vecdo Bot leads, as the owner chose on 2026-12-23: both ways, one at a time.
+//
+// At first the main chat does. It split the work and knows why, hears when each of its tasks ends, and tells them what
+// to do next. Vecdo Bot sees all of it on its board, and is told of a task only when it stays failed or waits for some
+// minutes and nobody solved it, and once when all of the work is done. Or Vecdo Bot manages them directly: then it is
+// told of each at once, and the main chat is not woken. The user chooses with a switch, and what they chose stands. Where
+// they did not, Vecdo Bot takes the tasks over and gives them back with a tool, which the main chat is told.
+//
+// Never both at the same time, so that a task does not get two orders against each other: the engine refuses the one
+// who does not manage. The words of the user go before that: what they asked for in the chat of one of the two in this
+// turn, that one may tell the task. None of this gives the bot anything new: it leads all of these tasks already, its
+// brakes count each of them, and what they ask goes the same way as before.
+
+/** A main chat with tasks of its own, which Vecdo Bot leads. */
+export interface Main {
+  chat: Chat
+  workspace: Workspace
+}
+
+/** The main chat of a task when Vecdo Bot leads both. `null`: the task has none, or the user leads that chat. */
+export function mainOf(store: Store, { leadChatId }: Pick<Workspace, 'leadChatId'>): Main | null {
+  if (!leadChatId || leadChatId === store.getBot().chatId) return null
+  const chat = store.findChat(leadChatId)
+  const workspace = chat && store.findWorkspace(chat.workspaceId)
+  return chat && workspace && store.ledByBot(chat.id) ? { chat, workspace } : null
+}
+
+/** Why Vecdo never wakes a chat for its tasks, so that nobody would hear of them there. `null`: it does. */
+export function notWoken(store: Store, { chat, workspace }: Main): string | null {
+  if (store.getSettings().wakeLeads !== true) return 'the user turned off that Vecdo tells a chat about its tasks'
+  if (workspace.archivedAt !== null) return 'it is archived'
+  if (!chat.lastTurn) return 'it never worked, so no login is known for it'
+  const { kind, removedAt } = store.getAccount(chat.lastTurn.accountId)
+  if (kind === 'key') return 'it works with an API key, which Vecdo never uses by itself'
+  return removedAt === null ? null : 'it has no login any more'
+}
+
+/** Who manages the tasks of a main chat now. Where that chat cannot be woken, Vecdo Bot does, or nobody would. */
+export const managesOf = (store: Store, main: Main): Manages =>
+  main.workspace.manager?.who === 'bot' || notWoken(store, main) !== null ? 'bot' : 'main'
+
+/** A task of a main chat, numbered from 1 in the order they were made, as the sidebar has it. */
+export interface Member {
+  number: number
+  chat: Chat
+  workspace: Workspace
+}
+
+/** The tasks of a main chat that are not archived. */
+export function membersOf(store: Store, mainChatId: string): Member[] {
+  const own = store
+    .listWorkspaces()
+    .filter(({ leadChatId, archivedAt }) => leadChatId === mainChatId && archivedAt === null)
+  const there = own.flatMap((workspace) => {
+    const chat = store.listChats(workspace.id).at(-1)
+    return chat ? [{ chat, workspace }] : []
+  })
+  return there.map((member, index) => ({ ...member, number: index + 1 }))
+}
+
+/** Whether something still goes on in a task: its agent works, or waits for an answer. */
+export const isOpen = ({ status }: Pick<Chat, 'status'>): boolean => status === 'running' || status === 'waiting'
+
+const ENDED: Partial<Record<Chat['status'], string>> = {
+  finished: 'finished',
+  failed: 'failed',
+  interrupted: 'cut off',
+  stopped: 'stopped by the owner',
+  paused: 'paused',
+  running: 'working',
+  waiting: 'waiting for an answer',
+  new: 'never worked',
+}
+
+/** How the tasks of a main chat stand, in words, like "2 finished, 1 failed". */
+export function standing(members: readonly { chat: Pick<Chat, 'status'> }[]): string {
+  const of = (status: string) => members.filter(({ chat }) => chat.status === status).length
+  return Object.entries(ENDED)
+    .filter(([status]) => of(status) > 0)
+    .map(([status, word]) => `${of(status)} ${word}`)
+    .join(', ')
+}
+
+/**
+ * What Vecdo adds to the news of a task from its database, for whoever is told of it: to which main chat it belongs, how
+ * the tasks of a main chat stand, and what Vecdo Bot did there while the main chat was not asked.
+ */
+export function familyNote(
+  store: Store,
+  { chat, workspace }: Main,
+  { ofBot, kind, turnId }: { ofBot: boolean; kind: string; turnId: string },
+): string | null {
+  const main = mainOf(store, workspace)
+  if (main) {
+    const number = membersOf(store, main.chat.id).find((member) => member.chat.id === chat.id)?.number
+    if (ofBot) {
+      const whose = `It is ${number ? `task ${number}` : 'a task'} of the main chat ${shortId(main.chat.id)} "${inLine(main.workspace.name, 70)}"`
+      return `${whose}, ${managesOf(store, main) === 'bot' ? 'whose tasks you manage' : 'which manages it'}.`
+    }
+    const events = store.readTurn(turnId)
+    if (!events.some((event) => (event.type === 'turn.started' || event.type === 'message.added') && event.byBot))
+      return null
+    const [first] = store.listTurns(workspace.id).filter((turn) => turn.chatId === chat.id)
+    return first?.id === turnId
+      ? 'Vecdo Bot, which leads this chat and its tasks for the user, started it here. It is one of the tasks of this chat now.'
+      : 'Vecdo Bot, which leads this chat and its tasks for the user, wrote to it in this turn: read_task shows what.'
+  }
+  if (!ofBot || kind !== 'task.finished') return null
+  const members = membersOf(store, chat.id)
+  return members.length === 0 ? null : `With its ${count(members.length, 'task')}: ${standing(members)}.`
+}
+
+/**
+ * Whether the end of a main chat is no news for Vecdo Bot yet: some of its tasks still go on, or it is about to be woken
+ * for them, and then it ends again. So the bot is told once, when all of the work is done.
+ */
+export function isUnderWay(store: Store, main: Main): boolean {
+  const members = membersOf(store, main.chat.id)
+  if (members.length === 0 || managesOf(store, main) === 'bot') return false
+  return (
+    members.some(({ chat }) => isOpen(chat)) ||
+    store.listWakes({ chatId: main.chat.id, status: ['waiting'] }).length > 0
+  )
+}
+
+/**
+ * Why Vecdo Bot tells a task nothing itself: its main chat manages it. `null`: it may, because it manages the tasks
+ * there, because the owner writes to it in this turn, or because it was told that nobody solved what stopped the task, or
+ * that nothing moves in it. Then the main chat is told that it did.
+ */
+export function notByBot(store: Store, turn: Pick<Turn, 'id'>, task: Main): string | null {
+  const main = mainOf(store, task.workspace)
+  if (!main || managesOf(store, main) === 'bot' || store.userWroteIn(turn.id) !== null) return null
+  const last = task.chat.lastTurn?.id
+  if (last && ['task.unsolved', 'task.stuck'].some((kind) => store.countWakes(kind, last) > 0)) return null
+  const name = `"${inLine(main.workspace.name, 70)}" (${shortId(main.chat.id)})`
+  return `"${inLine(task.workspace.name, 70)}" is a task of the main chat ${name}, which manages its tasks itself. Write to the main chat, or take its tasks over with manage_tasks when it does not get on with them.`
+}
+
+/**
+ * Why the agent of a main chat gives its own tasks no orders now: Vecdo Bot manages them. `null`: it may, also when the
+ * user wrote in this turn, after the bot took them over: what they ask for here they want here.
+ */
+export function notByMain(store: Store, turn: Pick<Turn, 'id' | 'chatId'>, task: Workspace): string | null {
+  const main = task.leadChatId === turn.chatId ? mainOf(store, task) : null
+  const manager = main?.workspace.manager
+  if (manager?.who !== 'bot') return null
+  const wrote = store.userWroteIn(turn.id)
+  if (wrote !== null && wrote >= manager.at) return null
+  return `Vecdo Bot, which leads this chat and its tasks for the user, manages the tasks of this chat now, so only it tells "${task.name}" what to do. read_task shows how it goes. When something about it has to change, say so in your answer: Vecdo Bot reads it when your turn ends.`
+}
+
+/** What the agent of a main chat is told before each message while Vecdo Bot manages its tasks. */
+export function managedNote(store: Store, chat: Chat): string {
+  const { manager } = store.getWorkspace(chat.workspaceId)
+  if (manager?.who !== 'bot' || !store.ledByBot(chat.id) || membersOf(store, chat.id).length === 0) return ''
+  return '(Written by Vecdo: Vecdo Bot, which leads this chat and its tasks for the user, manages the tasks of this chat now. It is told when one ends and writes to them, and this chat is not woken for them. read_task shows how they go. Tell one of them something only when the user asks you for it here.)\n\n'
+}

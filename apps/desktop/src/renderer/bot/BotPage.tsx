@@ -1,4 +1,4 @@
-import type { About, BotSettings, Quote, Reference, VecdoBot } from '@vecdo/protocol'
+import type { About, BotSettings, Manages, Quote, Reference, VecdoBot } from '@vecdo/protocol'
 import { BOT_DEFAULTS, EFFORT_NAMES, leftNow, workOf } from '@vecdo/protocol'
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
@@ -47,6 +47,8 @@ interface PageProps {
   busy: boolean
   onResume: () => void
   onOpenTask: (workspaceId: string) => void
+  /** Who manages the tasks of a main chat that the bot leads. */
+  onManage: (workspaceId: string, who: Manages) => void
   onOpenSkill: (name: string) => void
   onOpenProject: (projectId: string) => void
   onSettings: () => void
@@ -129,6 +131,7 @@ export function BotPage(props: PageProps) {
             picker={picker}
             notes={notes}
             onOpenTask={onOpenTask}
+            onManage={props.onManage}
             onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
           />
         </div>

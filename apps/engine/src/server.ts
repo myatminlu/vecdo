@@ -424,6 +424,7 @@ class Connection implements Viewer {
       'bot.stop': (params) => vecdoBot.stop(params),
       'bot.resume': (params) => vecdoBot.resume(params),
       'bot.hand': (params) => vecdoBot.hand(params),
+      'bot.manage': (params) => vecdoBot.manage(params),
       'bot.log': ({ limit }) => vecdoBot.log(limit),
       'bot.handOver': (params) => vecdoBot.handOver(params),
       'bot.takeBack': (params) => vecdoBot.takeBack(params),

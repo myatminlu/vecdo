@@ -43,7 +43,7 @@ import iconZap from '../assets/icon-zap-12.svg'
 import { BotAnswered } from '../bot/BotSays.tsx'
 import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
-import { BY_THE_BOT } from '../bot/plan.ts'
+import { BOT_NAME, BY_THE_BOT } from '../bot/plan.ts'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { keptFile, shownOf } from '../composer/chips.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
@@ -149,6 +149,7 @@ export function Conversation({
   onArtifact,
   beside = null,
   onOpenTask,
+  tasksOfBot = false,
   onQuestion,
   locatorOf,
   onAnswers,
@@ -209,6 +210,8 @@ export function Conversation({
   beside?: string | null
   /** In a main chat: opens one of its tasks by itself. */
   onOpenTask?: (workspaceId: string) => void
+  /** In a main chat: whether Vecdo Bot manages its tasks now, not the chat. */
+  tasksOfBot?: boolean
   /** In a main chat: shows the question at this place among those that wait, above the composer. */
   onQuestion?: (order: number) => void
   /** In a main chat: where the files of one of its tasks are, by its workspace, for Show in Finder. */
@@ -543,7 +546,7 @@ export function Conversation({
                 />
               )
             case 'split':
-              return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
+              return <SplitCard key={block.key} members={block.members} ofBot={tasksOfBot} onOpen={onOpenTask} />
             case 'secret':
               return <SecretCard key={block.key} name={block.name} note={block.note} by={block.by} actions={secrets} />
             case 'left':
@@ -1864,11 +1867,20 @@ const toneOf = (task: Member['task']): 'waiting' | 'running' | 'failed' | 'done'
 }
 
 /** In a main chat: the tasks it split off at one time, each with how it is now. A click opens one. */
-function SplitCard({ members, onOpen }: { members: Member[]; onOpen?: (workspaceId: string) => void }) {
+function SplitCard({
+  members,
+  ofBot,
+  onOpen,
+}: {
+  members: Member[]
+  ofBot: boolean
+  onOpen?: (workspaceId: string) => void
+}) {
   return (
     <div className={styles.split}>
       <p className={styles.splitHead}>
-        Split into {members.length === 1 ? 'a task' : `${members.length} tasks`}, managed from here
+        Split into {members.length === 1 ? 'a task' : `${members.length} tasks`}, managed{' '}
+        {ofBot ? `by ${BOT_NAME}` : 'from here'}
       </p>
       {members.map((member) => {
         const tone = toneOf(member.task)
@@ -1944,7 +1956,11 @@ function MemberLine({
           <div className={styles.userMessage}>
             <div className={styles.bubble}>
               {line.quote && (
-                <QuoteLine quote={line.quote} onOpen={onQuote && (() => line.quote && onQuote(line.quote))} />
+                <QuoteLine
+                  quote={line.quote}
+                  agent={line.title}
+                  onOpen={onQuote && (() => line.quote && onQuote(line.quote))}
+                />
               )}
               <p className={styles.bubbleText} data-words>
                 <Linked text={line.text} />

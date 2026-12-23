@@ -1,0 +1,236 @@
+import { randomUUID } from 'node:crypto'
+import type { ChatEvent, Workspace } from '@vecdo/protocol'
+import { expect, test, vi } from 'vitest'
+import { HOUR, PATIENTLY, settled, setup, tool, type World, works } from './vecdo-bot-setup.ts'
+
+// Who manages the tasks of a main chat that Vecdo Bot leads (managing.ts): the main chat first, or the bot, never both.
+
+/** What a chat says itself, the notices of Vecdo. */
+const noticesOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+const wokenIn = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (event.type === 'turn.started' && event.woke ? [event.woke.tasks] : []))
+
+/** A main chat that rests, handed to the bot, which was told of that. */
+async function family(world: World, { by }: { by?: 'main' | 'bot' } = {}) {
+  const { task, has, client, woken, eventsOf, get, start } = world
+  const top = await task('Top', 'Lead')
+  await has('Top', 'finished')
+  await client().request('bot.hand', { workspaceId: top.workspaceId, to: true })
+  await woken(1)
+  if (by) await client().request('bot.manage', { workspaceId: top.workspaceId, who: by })
+  if (by === 'bot') await woken(2)
+  const events = await eventsOf(top.id)
+  const below = async (name: string, text: string | null = null) => {
+    const made = await task(name, null, { leadChatId: top.id })
+    if (text !== null) await start(made.id, text)
+    return made
+  }
+  const onBoard = async () => (await get()).board.families?.find(({ main }) => main.name === 'Top')
+  return { ...top, events, below, onBoard }
+}
+const results = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (event.type === 'text.delta' ? [event.text] : [])).join('')
+
+test('the main chat hears of its tasks first, and the bot once, when all of the work is done', async () => {
+  const world = await setup({ wakes: { unsolvedMs: 60_000 } })
+  const { plan, has, wakesOf, woken } = world
+  let end = () => {}
+  const ended = new Promise<void>((resolve) => (end = resolve))
+  plan.tasks.set('Long', async function* () {
+    await ended
+    yield { type: 'turn.finished' }
+  })
+  const top = await family(world)
+  const first = await top.below('First', 'Say hello')
+  await top.below('Second', 'Long')
+  await has('First', 'finished')
+  // The main chat is woken for the first of them and ends again, while the second still works: no news for the bot.
+  await vi.waitFor(() => expect(wokenIn(top.events)).toHaveLength(1), PATIENTLY)
+  expect(wokenIn(top.events)[0]).toMatchObject([{ kind: 'task.finished', chatId: first.id }])
+  await has('Top', 'finished')
+  await settled()
+  expect(wakesOf()).toHaveLength(1)
+  expect(await top.onBoard()).toMatchObject({
+    ...{ manages: 'main', chosen: false, done: 1, of: 2 },
+    tasks: [
+      { name: 'First', number: 1, status: 'finished' },
+      { name: 'Second', number: 2, status: 'running' },
+    ],
+  })
+  // It ends too: the main chat puts everything together, and then the bot is told once, with how all of it stands.
+  end()
+  await vi.waitFor(() => expect(wokenIn(top.events)).toHaveLength(2), PATIENTLY)
+  await woken(2)
+  await settled()
+  expect(wakesOf()).toHaveLength(2)
+  expect(wakesOf()[1]?.tasks).toMatchObject([{ kind: 'task.finished', name: 'Top' }])
+  expect(world.botInputs().at(-1)?.text).toContain('With its 2 tasks: 2 finished.')
+})
+
+test('a task that nobody solves for a while reaches the bot, which may then write to it, and the main chat hears of it', async () => {
+  const world = await setup({ wakes: { unsolvedMs: 300 } })
+  const { plan, has, wakesOf, woken, chatNamed } = world
+  plan.tasks.set('Break', async function* () {
+    yield { type: 'turn.failed', reason: 'invalid', message: 'It broke' }
+  })
+  // The main chat hears of it, and works on and on without an end.
+  const top = await family(world)
+  plan.tasks.set('Think', works)
+  const free = await top.below('Fine', 'Say hello')
+  await has('Fine', 'finished')
+  await vi.waitFor(() => expect(wokenIn(top.events)).toHaveLength(1), PATIENTLY)
+  await woken(2)
+  await world.start(top.id, 'Think')
+  const broken = await top.below('Broken')
+  plan.bot.push(tool('message_task', { task: broken.id.slice(0, 8), message: 'Try it in another way' }))
+  await world.start(broken.id, 'Break')
+  await woken(3)
+  expect(wakesOf()[2]?.tasks).toMatchObject([{ kind: 'task.unsolved', name: 'Broken', detail: 'It broke' }])
+  await has('Broken', 'finished')
+  expect((await chatNamed('Broken'))?.lastTurn?.text).toContain('Try it in another way')
+  expect(noticesOf(top.events).join('\n')).toContain('Vecdo Bot wrote to "Broken", a task of this chat, itself.')
+  plan.bot.push(tool('message_task', { task: free.id.slice(0, 8), message: 'And you' }))
+  await world.client().request('bot.manage', { workspaceId: top.workspaceId, who: 'bot' })
+  await vi.waitFor(async () => expect((await chatNamed('Fine'))?.lastTurn?.text).toContain('And you'), PATIENTLY)
+})
+
+test('only one of the two tells a task what to do, and the words of the user go before that', async () => {
+  const world = await setup({ wakes: { unsolvedMs: 60_000 } })
+  const { plan, has, chat, client, chatNamed, start, tell, log } = world
+  const top = await family(world)
+  const below = await top.below('Below', 'Say hello')
+  await has('Below', 'finished')
+  await vi.waitFor(() => expect(wokenIn(top.events)).toHaveLength(1), PATIENTLY)
+  await world.woken(2)
+  // Woken by Vecdo, the bot may not: the main chat manages it.
+  const write = tool('message_task', { task: 'Below', message: 'From the bot' })
+  const other = await world.task('Other', 'Say hello')
+  await has('Other', 'finished')
+  plan.bot.push(write)
+  await client().request('bot.hand', { workspaceId: other.workspaceId, to: true })
+  await world.woken(3)
+  expect(results(chat.events)).toContain('which manages its tasks itself')
+  expect((await chatNamed('Below'))?.lastTurn?.text).toBe('Say hello')
+  // The owner asks for it, so it may.
+  await tell('Tell Below that.', write)
+  await vi.waitFor(async () => expect((await chatNamed('Below'))?.lastTurn?.text).toBe('From the bot'), PATIENTLY)
+  await has('Below', 'finished')
+  await vi.waitFor(() => expect(wokenIn(top.events)).toHaveLength(2), PATIENTLY)
+  await has('Top', 'finished')
+
+  // The bot takes the tasks over, which the main chat says, and then its agent gives no orders by itself.
+  await tell('Take them.', tool('manage_tasks', { task: 'Below', by: 'you', why: 'It does not get on' }))
+  await vi.waitFor(() => expect(noticesOf(top.events).join('\n')).toContain('It does not get on'), PATIENTLY)
+  expect((await log('manage')).at(0)?.text).toContain('Took over the tasks of "Top"')
+  expect(await top.onBoard()).toMatchObject({ manages: 'bot', chosen: false })
+  // In its next turn it is told. The user asks there themselves, so that task may be told.
+  await start(top.id, tool('message_task', { task: below.id, message: 'From the main chat' }))
+  await world.answer()
+  await vi.waitFor(async () => expect((await chatNamed('Below'))?.lastTurn?.text).toBe('From the main chat'), PATIENTLY)
+  expect(world.inputs.some(({ text }) => text.includes('manages the tasks of this chat now. It is told'))).toBe(true)
+})
+
+test('what the user chose stands, and nothing is told twice or forgotten when it changes', async () => {
+  const world = await setup({ wakes: { unsolvedMs: 60_000 } })
+  const { has, client, tell, woken, wakesOf, chat } = world
+  const top = await family(world, { by: 'bot' })
+  const manage = (who: 'main' | 'bot', workspaceId = top.workspaceId) =>
+    client().request('bot.manage', { workspaceId, who })
+  const below = await top.below('Below', 'Say hello')
+  await has('Below', 'finished')
+  // The bot is told at once of what ends, and the main chat is not woken.
+  await woken(3)
+  expect(wakesOf()[2]?.tasks).toMatchObject([{ kind: 'task.finished', name: 'Below' }])
+  await settled()
+  expect(wokenIn(top.events)).toEqual([])
+  await tell('Give them back.', tool('manage_tasks', { task: 'Top', by: 'main chat', why: 'Done' }))
+  expect(results(chat.events)).toContain('only they change it')
+  expect(await top.onBoard()).toMatchObject({ manages: 'bot', chosen: true })
+  await expect(manage('bot', below.workspaceId)).rejects.toThrow('a task of a main chat')
+
+  // The user gives them back: the main chat is told what ended meanwhile, once.
+  expect(await manage('main')).toMatchObject({ manager: { who: 'main', by: 'user' } })
+  await vi.waitFor(() => expect(wokenIn(top.events)).toHaveLength(1), PATIENTLY)
+  expect(wokenIn(top.events)[0]).toMatchObject([{ kind: 'task.finished', name: 'Below' }])
+  await manage('main')
+  await settled()
+  expect(wokenIn(top.events)).toHaveLength(1)
+
+  // Taken back from the bot, nobody has chosen anything there any more, and the main chat hears of its tasks.
+  await manage('bot')
+  const taken = await client().request('bot.hand', { workspaceId: top.workspaceId, to: false })
+  expect(taken).toMatchObject({ handedAt: null, manager: null })
+  await expect(manage('bot')).rejects.toThrow('does not lead')
+  await world.start(below.id, 'Once more')
+  await vi.waitFor(() => expect(wokenIn(top.events)).toHaveLength(2), PATIENTLY)
+})
+
+test('a main chat that Vecdo never wakes leaves its tasks to the bot', async () => {
+  const world = await setup({ settings: { wakeLeads: false } })
+  const { has, woken, wakesOf, client } = world
+  const top = await family(world)
+  await top.below('Below', 'Say hello')
+  await has('Below', 'finished')
+  await woken(2)
+  expect(wakesOf()[1]?.tasks).toMatchObject([{ kind: 'task.finished', name: 'Below' }])
+  expect(await top.onBoard()).toMatchObject({ manages: 'bot', chosen: false })
+  await expect(client().request('bot.manage', { workspaceId: top.workspaceId, who: 'main' })).rejects.toThrow(
+    'turned off that Vecdo tells a chat about its tasks',
+  )
+})
+
+test('the bot starts a task under a main chat, within its brakes, and what its own tasks split off stays with them', async () => {
+  const world = await setup({ bot: { tasksADay: 2 }, wakes: { unsolvedMs: 60_000 } })
+  const { has, tell, chat, client, project, task } = world
+  const top = await family(world)
+  await top.below('One')
+  const under = (name: string, where: string) =>
+    tool('new_task', { project: project.id, name, task: `Say ${name}`, under: where })
+  // Named by a task of it, it goes under the same main chat.
+  await tell('One more.', under('Two', 'One'))
+  await has('Two', 'finished')
+  expect(results(chat.events)).toContain('It is task 2 of "Top", which hears when it ends.')
+  expect(noticesOf(top.events).join('\n')).toContain('Vecdo Bot started "Two" as task 2 of this chat.')
+  await vi.waitFor(() => expect(wokenIn(top.events).flat()).toMatchObject([{ name: 'Two' }]), PATIENTLY)
+  const workspaces = () => client().request('workspace.list', { projectId: project.id })
+  const named = async (name: string) => (await workspaces()).find((one) => one.name === name) as Workspace
+  expect((await named('Two')).leadChatId).toBe(top.id)
+
+  // The user's own main chats are not the bot's to add to.
+  const mine = await task('Mine')
+  await tell('There.', under('Three', 'Mine'))
+  expect(results(chat.events)).toContain('You do not lead "Mine"')
+  // A task that the bot started keeps what it splits off below itself, not below the bot.
+  await tell('And one.', tool('new_task', { project: project.id, name: 'Own', task: 'Say own' }))
+  const own = await has('Own', 'finished')
+  expect((await named('Own')).leadChatId).toBe(chat.id)
+  const split = await task('Split', null, { leadChatId: own.id })
+  const deeper = await task('Deeper', null, { leadChatId: split.id })
+  expect([(await named('Split')).leadChatId, (await named('Deeper')).leadChatId]).toEqual([own.id, own.id])
+  // The brake counts it like every other task.
+  await tell('And three.', under('Four', 'Top'))
+  expect(results(chat.events)).toContain('the owner allows 2 a day')
+  expect(await named('Four')).toBeUndefined()
+  expect([mine.id, deeper.id].every(Boolean)).toBe(true)
+})
+
+test('what the bot does with who manages the tasks has an end, and a paused main chat stays as it is', async () => {
+  const world = await setup({ wakes: { unsolvedMs: HOUR } })
+  const { tell, chat, client, plan, log } = world
+  const top = await family(world)
+  await tell('Take them.', tool('manage_tasks', { task: 'Top', by: 'you', why: 'So' }))
+  expect(results(chat.events)).toContain('"Top" has no tasks of its own')
+  await top.below('Below')
+  for (const by of ['you', 'main chat', 'you', 'main chat', 'you', 'main chat', 'you'])
+    await tell('Change it.', tool('manage_tasks', { task: 'Top', by, why: 'So' }))
+  expect(await log('manage')).toHaveLength(6)
+  expect(results(chat.events)).toContain('changed 6 times today')
+  world.clock.ahead += 25 * HOUR
+  plan.tasks.set('Long', works)
+  await world.start(top.id, 'Long')
+  await vi.waitFor(() => expect(world.working.size).toBe(1), PATIENTLY)
+  await client().request('pause.start', { id: randomUUID(), chatIds: [top.id] })
+  await world.has('Top', 'paused')
+  await tell('Take them.', tool('manage_tasks', { task: 'Top', by: 'you', why: 'So' }))
+  expect(results(chat.events)).toContain('"Top" is paused by the owner')
+})

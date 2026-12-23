@@ -405,7 +405,13 @@ test('the chat of Vecdo Bot replies the same way, and reads further back for a q
   const holder = await draw(
     createElement(BotPage, {
       ...{ state, data, bot, board: false, room: true, busy: false, onRoom: () => {}, onResume: vi.fn() },
-      ...{ onOpenTask: () => {}, onOpenSkill: () => {}, onOpenProject: () => {}, onSettings: () => {} },
+      ...{
+        onOpenTask: () => {},
+        onManage: () => {},
+        onOpenSkill: () => {},
+        onOpenProject: () => {},
+        onSettings: () => {},
+      },
     }),
   )
   await click(buttons('Reply', holder)[1] as HTMLElement)

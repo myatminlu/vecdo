@@ -493,7 +493,9 @@ const WOKE_WORDS: Record<string, [one: string, more: string]> = {
   'task.failed': ['failed', 'failed'],
   'task.waits': ['waits for you', 'wait for you'],
   'task.stuck': ['task has not moved', 'tasks have not moved'],
+  'task.unsolved': ['task is still not solved', 'tasks are still not solved'],
   'task.handed': ['task was handed over', 'tasks were handed over'],
+  'task.managed': ['main chat to manage directly', 'main chats to manage directly'],
   'pull.red': ['pull request is red', 'pull requests are red'],
   'pull.green': ['pull request is green', 'pull requests are green'],
 }
@@ -520,7 +522,9 @@ const WOKE_WORD: Record<string, string> = {
   'task.failed': 'failed',
   'task.waits': 'waits for you',
   'task.stuck': 'has not moved',
+  'task.unsolved': 'is still not solved',
   'task.handed': 'was handed over',
+  'task.managed': 'its tasks are for Vecdo Bot to manage',
   'pull.red': 'pull request is red',
   'pull.green': 'pull request is green',
 }
@@ -2228,6 +2232,13 @@ export const TaskRepository = z.object({
 })
 export type TaskRepository = z.infer<typeof TaskRepository>
 
+/**
+ * Who manages the tasks that a main chat split off while Vecdo Bot leads all of them: the main chat itself, which hears
+ * of each and is there first, or Vecdo Bot directly. Never both, so that no task gets two orders against each other.
+ */
+export const Manages = z.enum(['main', 'bot'])
+export type Manages = z.infer<typeof Manages>
+
 /** A folder with its own branch of a project, so that tasks do not touch each other's files. */
 export const Workspace = z.object({
   id: Id,
@@ -2254,6 +2265,14 @@ export const Workspace = z.object({
    * main chat stays. Nothing from an engine that does not know it.
    */
   handedAt: z.int().nullable().optional(),
+  /**
+   * Who was chosen to manage the tasks of this main chat, by whom and when: what the user chose stands, and Vecdo Bot
+   * does not change it. `null`: nobody chose, so the main chat does. It counts only while Vecdo Bot leads this chat.
+   */
+  manager: z
+    .object({ who: Manages, by: z.enum(['user', 'bot']), at: z.int() })
+    .nullable()
+    .optional(),
   /** The automation that started this task as one of its runs, `null` for a task of the user. */
   automationId: Id.nullable(),
   createdAt: z.int(),
@@ -3219,6 +3238,20 @@ export const BotTask = z.object({
 })
 export type BotTask = z.infer<typeof BotTask>
 
+/** A main chat that Vecdo Bot leads, with the tasks that belong to it, while something of them is on the board. */
+export const BotFamily = z.object({
+  main: BotTask,
+  /** The first of them, numbered from 1 in the order they were made, as in the sidebar. `of` counts all. */
+  tasks: z.array(BotTask.extend({ number: z.int().min(1) })),
+  of: z.int().min(0),
+  /** How many of them have finished. */
+  done: z.int().min(0),
+  /** Who manages them now, and whether the user chose it, which Vecdo Bot does not change. */
+  manages: Manages,
+  chosen: z.boolean(),
+})
+export type BotFamily = z.infer<typeof BotFamily>
+
 /** A pull request of a task that Vecdo Bot leads, as GitHub said it at the last look. */
 export const BotPull = z.object({
   workspaceId: Id,
@@ -3268,6 +3301,8 @@ export const BotBoard = z.object({
   finished: z.array(BotTask),
   /** Failed, or cut off, and nobody went on with it. */
   failed: z.array(BotTask),
+  /** The main chats that it leads with their tasks, which are in the lists above too. Older engines do not say it. */
+  families: z.array(BotFamily).optional(),
   pulls: z.array(BotPull),
   logins: z.array(BotLogin),
   /** `wakes` is only a count and holds nothing: its `of` is always `null`, for windows that expect it. */
@@ -3995,6 +4030,11 @@ export const methods = {
    * takes it back, or a task that Vecdo Bot started.
    */
   'bot.hand': { params: z.object({ workspaceId: Id, to: z.boolean() }), result: Workspace },
+  /**
+   * Who manages the tasks of a main chat that Vecdo Bot leads. What the user chooses here stands until they choose again
+   * or take the main chat back: Vecdo Bot does not change it.
+   */
+  'bot.manage': { params: z.object({ workspaceId: Id, who: Manages }), result: Workspace },
   /**
    * "Hand over": Vecdo Bot does this by itself from now on. The request says all of the rule, so that the signature of the
    * user's app covers exactly that, and it is refused when the engine has it otherwise by now.

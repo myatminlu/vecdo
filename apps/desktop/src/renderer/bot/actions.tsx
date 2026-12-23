@@ -1,10 +1,11 @@
 import type { EngineClient } from '@vecdo/client'
-import type { Resumed, VecdoBot } from '@vecdo/protocol'
+import type { Manages, Resumed, VecdoBot } from '@vecdo/protocol'
 import { type ReactNode, useRef, useState } from 'react'
 import iconBot from '../assets/icon-bot.svg'
 import { Confirm } from '../parts/Confirm.tsx'
 import type { MenuRow } from '../parts/Menu.tsx'
 import type { Task } from '../shell/plan.ts'
+import { MANAGERS } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -17,6 +18,8 @@ export interface BotActions {
   resume: () => void
   /** "Hand to Vecdo Bot" or "Take back from Vecdo Bot", in the menu of a task. None while the bot is off. */
   taskRows: (task: Task) => MenuRow[]
+  /** Who manages the tasks of a main chat that the bot leads: that chat first, or the bot directly. */
+  manage: (workspaceId: string, who: Manages) => void
   /** While a request is on its way. */
   busy: boolean
   dialog: ReactNode
@@ -68,6 +71,11 @@ export function useBotActions({
     client.request('bot.hand', { workspaceId, to }).catch((error: unknown) => onProblem(messageOf(error)))
   }
 
+  const manage = (workspaceId: string, who: Manages) => {
+    onProblem(null)
+    client.request('bot.manage', { workspaceId, who }).catch((error: unknown) => onProblem(messageOf(error)))
+  }
+
   const close = () => setAsking((now) => (now === asking ? null : now))
   let dialog: ReactNode = null
   if (asking?.kind === 'offline') {
@@ -110,18 +118,31 @@ export function useBotActions({
   const taskRows = ({ workspace }: Task): MenuRow[] => {
     if (!bot?.on || !bot.chatId || workspace.archivedAt !== null || workspace.id === bot.workspaceId) return []
     // A task that one of its tasks split off belongs to that one, and comes back with it.
-    if (led.has(workspace.id))
-      return workspace.leadChatId === bot.chatId || workspace.handedAt
-        ? [
-            {
-              key: 'bot',
-              icon: iconBot,
-              name: 'Take back from Vecdo Bot',
-              title: 'Vecdo Bot does not lead it any more. It works on as your own task.',
-              onPick: () => hand(workspace.id, false),
-            },
-          ]
-        : []
+    if (led.has(workspace.id)) {
+      if (workspace.leadChatId !== bot.chatId && !workspace.handedAt) return []
+      const family = bot.board.families?.find(({ main }) => main.workspaceId === workspace.id)
+      const other = family && MANAGERS.find(({ who }) => who !== family.manages)
+      return [
+        {
+          key: 'bot',
+          icon: iconBot,
+          name: 'Take back from Vecdo Bot',
+          title: 'Vecdo Bot does not lead it any more. It works on as your own task.',
+          onPick: () => hand(workspace.id, false),
+        },
+        ...(other
+          ? [
+              {
+                key: 'manage',
+                icon: iconBot,
+                name: other.who === 'bot' ? 'Let Vecdo Bot manage its tasks' : 'Let it manage its own tasks',
+                title: other.title,
+                onPick: () => manage(workspace.id, other.who),
+              },
+            ]
+          : []),
+      ]
+    }
     return [
       {
         key: 'bot',
@@ -141,6 +162,7 @@ export function useBotActions({
     stop: () => once((id) => client.request('bot.stop', { id })),
     resume: () => once((id) => resume(id)),
     taskRows,
+    manage,
     busy,
     dialog,
   }

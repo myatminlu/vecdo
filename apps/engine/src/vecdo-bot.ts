@@ -12,6 +12,7 @@ import {
   FAMILY_NAMES,
   isPaused,
   leftNow,
+  type Manages,
   type Params,
   RequestError,
   type Result,
@@ -23,6 +24,7 @@ import {
 } from '@vecdo/protocol'
 import { type Authority, triedBefore } from './authority.ts'
 import { ownerRepliedTo } from './instructions.ts'
+import { isUnderWay, type Main, mainOf, managesOf, membersOf, notWoken } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
 import { type Named, namedIn, namedShort, namedText } from './references.ts'
@@ -34,18 +36,16 @@ import {
   BOT_LIMITS,
   BotNotes,
   boardText,
-  count,
   cutTo,
   dayStart,
   fitting,
   hasOpenSteps,
-  inLine,
   makeBoard,
-  shortId,
   todoText,
   tokensOf,
 } from './vecdo-bot-board.ts'
 import { addedShort } from './vecdo-bot-files.ts'
+import { count, inLine, shortId } from './vecdo-bot-lines.ts'
 import type { BotPulls } from './vecdo-bot-pulls.ts'
 import { botSettings, botWorker, workerName, workingForBot } from './vecdo-bot-rules.ts'
 import {
@@ -57,7 +57,7 @@ import {
   stateText,
   untrusted,
 } from './vecdo-bot-words.ts'
-import type { BotWakes, Looked, Ready, Wakes } from './wakes.ts'
+import { type BotWakes, botRow, type Looked, type Ready, type Wakes } from './wakes.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // Vecdo Bot, as the owner decided on 2026-12-19: one chat of This computer that leads tasks in every project and
@@ -107,6 +107,8 @@ const FRESH_MS = 5 * 60_000
 /** How often it may write to one task in a day, and how often that may start the task again. */
 export const TELLS_A_DAY = 30
 export const RESTARTS_A_DAY = 10
+/** How often it may take over the tasks of a main chat and give them back in a day, so that they do not go to and fro. */
+export const MANAGES_A_DAY = 6
 /** After a task failed this often in a row, only the user starts it again. */
 export const FAILS_IN_A_ROW = 3
 
@@ -294,8 +296,10 @@ export class VecdoBot implements BotWakes {
       // turned off, and while it was off nobody was told of them. One that it was told of is not told twice.
       const led = new Set(this.#led())
       for (const { id, chatId: asking, turnId } of this.#store.listDecisions({ status: 'waiting' })) {
-        const about = { turnId, decisionId: id }
-        if (led.has(asking)) this.#wake('task.asks', `asks:${id}`, asking, about, now + this.#delays.soonMs, true)
+        if (!led.has(asking)) continue
+        const { leadChatId } = this.#store.getWorkspace(this.#store.getChat(asking).workspaceId)
+        const row = leadChatId === this.#store.getBot().chatId ? `asks:${id}` : botRow(`asks:${id}`)
+        this.#wake('task.asks', row, asking, { turnId, decisionId: id }, now + this.#delays.soonMs, true)
       }
     } else if (answers !== undefined && answers !== (this.#store.getSettings().vecdoBot?.answers ?? false)) {
       this.#store.switchBot(true, answers)
@@ -310,6 +314,7 @@ export class VecdoBot implements BotWakes {
     // By its row: the word of the device that turns it off counts before this runs (`devices.ts`), so it no longer
     // counts as on here, and a row that says on without such a word is put right too.
     if (!this.#store.botRowIsOn()) return this.get()
+    const managed = this.#managed()
     this.#store.switchBot(false)
     this.#log('off', 'You turned it off.')
     this.#gate?.release()
@@ -321,6 +326,8 @@ export class VecdoBot implements BotWakes {
         waiting.map(({ id }) => id),
         dropped,
       )
+      // The main chats hear again of their tasks, and of what they were not told.
+      for (const main of managed) this.#handsOver(main)
       const last = this.#store.findChat(chatId)?.lastTurn
       if (last?.status === 'running') await this.#runner.stop(last.id, 'user')
     }
@@ -395,9 +402,12 @@ export class VecdoBot implements BotWakes {
         throw new RequestError('invalid', 'Vecdo Bot leads it with its main chat. Take that task back instead.')
       }
       this.#log('taken', `You took back "${inLine(workspace.name, 80)}".`)
+      const main = this.#managed().find((one) => one.workspace.id === workspaceId)
       // One that the user handed over goes back to its own main chat, which it never left.
       let taken = workspace.handedAt ? this.#store.setHanded(workspaceId, null) : workspace
       if (started) taken = this.#store.setLead(workspaceId, null)
+      if (workspace.manager) taken = this.#store.setManager(workspaceId, null)
+      if (main) this.#handsOver(main)
       // What it looked at there is the user's again, now.
       this.#gate?.tick()
       return taken
@@ -412,6 +422,97 @@ export class VecdoBot implements BotWakes {
     // Somebody who hands over one task often hands over more, so it waits a little and is told of them together.
     if (chat) this.#wake('task.handed', `handed:${workspaceId}:${now}`, chat.id, {}, now + 6 * this.#delays.soonMs)
     return handed
+  }
+
+  /** The user says who manages the tasks of a main chat that the bot leads (managing.ts). What they chose stands. */
+  manage({ workspaceId, who }: Params<'bot.manage'>): Workspace {
+    const workspace = this.#store.getWorkspace(workspaceId)
+    const chat = this.#store.listChats(workspaceId).at(-1)
+    if (!chat || !this.leads(chat.id)) throw new RequestError('invalid', 'Vecdo Bot does not lead this task')
+    if (mainOf(this.#store, workspace))
+      throw new RequestError('invalid', 'This is a task of a main chat, where you say who manages its tasks')
+    const main = { chat, workspace }
+    const { manager } = workspace
+    if (manager?.by === 'user' && manager.who === who) return workspace
+    const why = who === 'main' ? notWoken(this.#store, main) : null
+    if (why) throw new RequestError('invalid', `This chat cannot manage its tasks: ${why}`)
+    const name = `"${inLine(workspace.name, 80)}"`
+    const words = who === 'bot' ? `You let it manage the tasks of ${name}.` : `You let ${name} manage its own tasks.`
+    this.#log('manage', words, chat.id)
+    const changed = managesOf(this.#store, main) !== who
+    const now = this.#now()
+    const managed = this.#managedBy(main, { who, by: 'user', at: now })
+    // It looks at them once, also when nothing happens there.
+    if (changed && who === 'bot')
+      this.#wake('task.managed', `managed:${workspaceId}:${now}`, chat.id, {}, now + this.#delays.soonMs)
+    return managed
+  }
+
+  /** The bot takes over the tasks of a main chat, or gives them back, and the main chat is told why. */
+  manageTasks(main: Main, who: Manages, why: string): string {
+    const { chat, workspace } = main
+    const name = `"${inLine(workspace.name, 80)}"`
+    this.mayAct()
+    if (membersOf(this.#store, chat.id).length === 0) throw new BotRefused(`${name} has no tasks of its own.`)
+    if (workspace.archivedAt !== null) throw new BotRefused(`${name} is archived.`)
+    const now = managesOf(this.#store, main)
+    if (now === who) return who === 'bot' ? `You manage the tasks of ${name} already.` : `${name} does that already.`
+    if (workspace.manager?.by === 'user')
+      throw new BotRefused(`The owner chose who manages the tasks of ${name}, and only they change it.`)
+    const cannot = who === 'main' ? notWoken(this.#store, main) : null
+    if (cannot) throw new BotRefused(`${name} cannot manage its tasks: ${cannot}. So you do.`)
+    if (chat.status === 'paused' || this.#store.held(chat.id))
+      throw new BotRefused(`${name} is paused by the owner, and only they let it go on.`)
+    if (this.#store.countBotLog(['manage'], dayStart(this.#now()), chat.id) >= MANAGES_A_DAY)
+      throw new BotRefused(`Who manages the tasks of ${name} changed ${MANAGES_A_DAY} times today. Leave it as it is.`)
+    this.#log(
+      'manage',
+      `${who === 'bot' ? `Took over the tasks of ${name}` : `Gave ${name} its tasks back`}: ${why}`,
+      chat.id,
+    )
+    this.#managedBy(main, { who, by: 'bot', at: this.#now() }, why)
+    return who === 'bot'
+      ? `You manage the tasks of ${name} now: you are told of each at once, and it is not woken for them. Vecdo told it.`
+      : `${name} manages its tasks again, and hears how each stands. Vecdo told it.`
+  }
+
+  /** Writes down who manages the tasks of a main chat, says it there, and passes on what waited for the other one. */
+  #managedBy(main: Main, manager: NonNullable<Workspace['manager']>, why = ''): Workspace {
+    const { workspace } = main
+    const before = managesOf(this.#store, main)
+    const since = workspace.manager?.who === 'bot' ? workspace.manager.at : null
+    const managed = this.#store.setManager(workspace.id, manager)
+    if (before === manager.who) return managed
+    this.tellMain(
+      main,
+      `${
+        manager.who === 'bot'
+          ? 'Vecdo Bot manages the tasks of this chat directly now: it is told of each, and this chat is not woken for them.'
+          : 'This chat manages its own tasks again: it is told of each, and Vecdo Bot only when nobody solves something.'
+      }${manager.by === 'user' ? ' You chose it.' : why && ` Vecdo Bot: ${why}`}`,
+    )
+    this.#handsOver(main, manager.who === 'main' ? since : null)
+    return managed
+  }
+
+  /** What waits about the tasks of a main chat goes to who is told of them now. */
+  #handsOver({ chat, workspace }: Main, since = workspace.manager?.at ?? null): void {
+    const tasks = membersOf(this.#store, chat.id).map((member) => member.chat.id)
+    this.#wakes?.passOn(tasks, since)
+  }
+
+  /** The main chats whose tasks it manages itself, because someone chose it. */
+  #managed(): Main[] {
+    return this.#store.listWorkspaces().flatMap((workspace) => {
+      if (workspace.manager?.who !== 'bot') return []
+      const chat = this.#store.listChats(workspace.id).at(-1)
+      return chat && this.leads(chat.id) ? [{ chat, workspace }] : []
+    })
+  }
+
+  /** A line of Vecdo in a main chat about what the bot did with its tasks. */
+  tellMain({ chat }: Main, text: string): void {
+    if (chat.lastTurn) this.#runner.notice(chat.lastTurn.id, text)
   }
 
   log(limit = 100): BotAction[] {
@@ -493,6 +594,10 @@ export class VecdoBot implements BotWakes {
     return botInstructions({ ...this.#rules(), answers: this.#gate?.isAnswering() ?? false })
   }
 
+  isAnswering(): boolean {
+    return this.#gate?.isAnswering() ?? false
+  }
+
   /** Whether Vecdo may wake it now. */
   isAwake(): boolean {
     return this.#isOn() && this.#store.getBot().stopped === null
@@ -501,10 +606,7 @@ export class VecdoBot implements BotWakes {
   /** Every event the engine has stored, before the wake queue hears it. */
   heard({ chatId, turnId, event }: ChatEvent): void {
     if (this.#closed) return
-    if (!this.is(chatId)) {
-      if (event.type === 'decision.asked') this.#askedFurther(chatId, turnId, event.decisionId)
-      return
-    }
+    if (!this.is(chatId)) return
     if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped') {
       // While nothing works, it looks once at the steps that are open, and then not again at the same ones.
       const looked = this.#store.listWakes({ turnId }).some(({ kind }) => kind === 'bot.heartbeat')
@@ -515,18 +617,6 @@ export class VecdoBot implements BotWakes {
     // get over, it does so only for a limit, because then another login or the reset helps.
     if (event.type === 'turn.paused' || (event.type === 'turn.failed' && event.reason === 'limit'))
       this.#cutOff(turnId, event.type === 'turn.failed' ? this.#delays.laterMs : this.#delays.soonMs)
-  }
-
-  /**
-   * A task of a task that the user handed over asks something: the queue tells its own main chat, and the bot, which
-   * leads both, is told too while it answers, because it is asked first.
-   */
-  #askedFurther(chatId: string, turnId: string, decisionId: string): void {
-    if (!this.#gate?.isAnswering() || !this.leads(chatId)) return
-    const { leadChatId, handedAt } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
-    if (leadChatId === this.#store.getBot().chatId || handedAt) return
-    const about = { turnId, decisionId }
-    this.#wake('task.asks', `asks:bot:${decisionId}`, chatId, about, this.#now() + this.#delays.soonMs, true)
   }
 
   #cutOff(turnId: string, inMs = this.#delays.soonMs): void {
@@ -560,7 +650,14 @@ export class VecdoBot implements BotWakes {
         ...{ detail, said: null },
       },
     })
-    if (wake.kind === 'task.handed') return ready(null)
+    if (wake.kind === 'task.handed' || wake.kind === 'task.managed') return ready(null)
+    // The end of a main chat whose tasks still go on: it is woken for them and ends again. The bot is told once, then.
+    if (
+      wake.kind === 'task.finished' &&
+      chat.lastTurn?.id === turnId &&
+      isUnderWay(this.#store, { chat, workspace: task })
+    )
+      return { later: true, inMs: this.#delays.laterMs }
     if (wake.kind === 'task.stuck') {
       const stands = chat.lastTurn?.id === turnId && chat.status === 'running' && this.#standstill(turnId, now)
       return stands === wake.id ? ready(null) : { gone: 'It moved.' }
@@ -1086,7 +1183,7 @@ function mayAnswer(decision: Decision): string {
 /** What happened, as the engine knows it. What tasks said about it stands apart, see `#untrusted`. */
 export function newsText(ready: Ready[], meanwhile?: { limits: string[]; wentOn: number }): string {
   const lines = ready.map(({ wake, news }) => {
-    const { kind, chatId, name, detail } = news
+    const { kind, chatId, name, detail, note } = news
     if (kind === 'bot.away') {
       const { from, to, why } = wake.about.away ?? { from: 0, to: 0, why: 'off' }
       const hours = Math.floor((to - from) / HOUR_MS)
@@ -1103,7 +1200,7 @@ export function newsText(ready: Ready[], meanwhile?: { limits: string[]; wentOn:
       return '- Nothing happened. This is the look at the open work that you get now and then: see whether something can go on that nobody started, and end your turn when there is nothing.'
     const status = BOT_WAKE_STATUS[kind] ?? 'has news'
     const pull = kind.startsWith('pull.') && detail ? `: ${inLine(detail, 160)}` : ''
-    return `- ${shortId(chatId)} "${inLine(name, 70)}" ${status}${pull}.`
+    return `- ${shortId(chatId)} "${inLine(name, 70)}" ${status}${pull}.${note ? ` ${note}` : ''}`
   })
   return lines.join('\n')
 }

@@ -243,7 +243,14 @@ test.each([
     root.render(
       createElement(BotPage, {
         ...{ state: new EngineState(client), data: { ...all.data, bot }, bot, board: true, room: true, busy: false },
-        ...{ onRoom: nothing, onResume: nothing, onOpenTask: nothing, onOpenSkill: nothing, onOpenProject: nothing },
+        ...{
+          onRoom: nothing,
+          onResume: nothing,
+          onOpenTask: nothing,
+          onManage: nothing,
+          onOpenSkill: nothing,
+          onOpenProject: nothing,
+        },
         onSettings: nothing,
       }),
     ),
@@ -302,7 +309,14 @@ test('on its page a row that is picked is sent as a reference, and the account b
   const nothing = () => {}
   const page = createElement(BotPage, {
     ...{ state: new EngineState(client), data: all.data, bot: all.bot, board: false, room: true, busy: false },
-    ...{ onRoom: nothing, onResume: nothing, onOpenTask: nothing, onOpenSkill: nothing, onOpenProject: nothing },
+    ...{
+      onRoom: nothing,
+      onResume: nothing,
+      onOpenTask: nothing,
+      onManage: nothing,
+      onOpenSkill: nothing,
+      onOpenProject: nothing,
+    },
     onSettings: nothing,
   })
   await act(async () => root.render(page))
@@ -371,7 +385,14 @@ test('a sent message carries the reference, the files stay possible, and what is
       root.render(
         createElement(BotPage, {
           ...{ state: new EngineState(client), data: { ...all.data, bot }, bot, board: false, room: true, busy: false },
-          ...{ onRoom: nothing, onResume: nothing, onOpenTask: nothing, onOpenSkill: nothing, onOpenProject: nothing },
+          ...{
+            onRoom: nothing,
+            onResume: nothing,
+            onOpenTask: nothing,
+            onManage: nothing,
+            onOpenSkill: nothing,
+            onOpenProject: nothing,
+          },
           onSettings: nothing,
         }),
       ),

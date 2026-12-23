@@ -15,6 +15,7 @@ import {
 } from '@vecdo/protocol'
 import type { Attachments } from './attachments.ts'
 import type { Authority } from './authority.ts'
+import { type Main, mainOf, managesOf, membersOf, notByBot } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import { loginName } from './references.ts'
 import type { Runner } from './runner.ts'
@@ -22,8 +23,8 @@ import type { Skills } from './skills.ts'
 import type { Found, Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
-import { inLine, shortId } from './vecdo-bot-board.ts'
 import { handedOn } from './vecdo-bot-files.ts'
+import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { BOT_FAMILY, botSettings, closedFor, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
 import { ANSWER_TOOL, BOT_TOOLS, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -139,15 +140,17 @@ export class BotTools {
       case 'new_task':
         return this.#newTask({
           ...{ project: text('project'), name: text('name'), task: text('task'), login: text('login') },
-          ...{ model: text('model'), effort: text('effort'), from: text('from') },
+          ...{ model: text('model'), effort: text('effort'), from: text('from'), under: text('under') },
           ...gives,
         })
+      case 'manage_tasks':
+        return this.#manage(this.#own(text('task')), text('by'), text('why'))
       case 'ask_to_lead':
         return this.#askToLead(caller.turn, args.tasks)
       case 'message_task':
-        return this.#message(this.#own(text('task')), text('message'), gives)
+        return this.#message(caller.turn, this.#own(text('task')), text('message'), gives)
       case 'stop_task':
-        return this.#stop(this.#own(text('task')), text('why'))
+        return this.#stop(caller.turn, this.#own(text('task')), text('why'))
       case ANSWER_TOOL:
         return this.#gate.answer(caller.turn, {
           ...{ decision: text('decision'), answer: text('answer').slice(0, ANSWER_LETTERS) },
@@ -206,6 +209,8 @@ export class BotTools {
     model: string
     effort: string
     from: string
+    /** The main chat that it belongs to, or a task of it. */
+    under: string
     skills: string[]
     files: string[]
   }): Promise<string> {
@@ -215,6 +220,7 @@ export class BotTools {
     const project = this.#project(asked.project)
     const task = this.#withSkills(asked.task, asked.skills, project.path)
     const given = this.#handsOn(asked.files)
+    const main = asked.under ? this.#mainFor(asked.under) : null
     // Taken before anything waits, so that several calls at the same moment never pass the same brake together.
     const free = this.#bot.reserve(1, 1)
     try {
@@ -224,7 +230,8 @@ export class BotTools {
       const name = (asked.name || asked.task.split('\n')[0] || '').slice(0, 60).trim()
       const { chatId: botId } = this.#store.getBot()
       const create = methods['workspace.create'].params.safeParse({
-        ...{ id: randomUUID(), projectId: project.id, name, from: asked.from || null, leadChatId: botId },
+        ...{ id: randomUUID(), projectId: project.id, name, from: asked.from || null },
+        leadChatId: main?.chat.id ?? botId,
       })
       if (!create.success) throw new BotRefused(`This does not work as a task: ${create.error.issues[0]?.message}`)
       const workspace = await this.#workspaces.create(create.data)
@@ -246,7 +253,10 @@ export class BotTools {
         throw error
       }
       const known = account.info?.models.find(({ id }) => id === model)?.name ?? model
-      return `Started "${name}" (${shortId(chat.id)}) in ${project.name}, on the branch ${workspace.branch}, with ${loginName(account)} and ${known}. You are woken when it finishes, asks or fails.`
+      const started = `Started "${name}" (${shortId(chat.id)}) in ${project.name}, on the branch ${workspace.branch}, with ${loginName(account)} and ${known}.`
+      return main
+        ? `${started} ${this.#isTaskOf(main, chat.id, name)}`
+        : `${started} You are woken when it finishes, asks or fails.`
     } finally {
       free()
     }
@@ -385,7 +395,48 @@ export class BotTools {
     return set && efforts.includes(set) ? set : null
   }
 
-  async #message({ workspace, chat }: Task, words: string, { skills, files }: Gives): Promise<string> {
+  /** The main chat that a new task goes under: the one that is named, or that of the task that is named. */
+  #mainFor(which: string): Main {
+    const task = this.#own(which)
+    const main = mainOf(this.#store, task.workspace) ?? task
+    const name = `"${inLine(main.workspace.name, 80)}"`
+    if (main.workspace.archivedAt !== null) throw new BotRefused(`${name} is archived.`)
+    if (main.chat.status === 'paused' || this.#store.held(main.chat.id))
+      throw new BotRefused(`${name} is paused by the owner, and only they let it go on.`)
+    return main
+  }
+
+  /** Says in a main chat that the bot started a task there, and to the bot who hears of it. */
+  #isTaskOf(main: Main, chatId: string, name: string): string {
+    const { number } = membersOf(this.#store, main.chat.id).find(({ chat }) => chat.id === chatId) ?? {}
+    const which = number ? `task ${number}` : 'a task'
+    const whose = `"${inLine(main.workspace.name, 70)}"`
+    this.#bot.tellMain(main, `Vecdo Bot started "${inLine(name, 80)}" as ${which} of this chat.`)
+    return managesOf(this.#store, main) === 'bot'
+      ? `It is ${which} of ${whose}, whose tasks you manage: you are woken when it finishes, asks or fails.`
+      : `It is ${which} of ${whose}, which hears when it ends. You are woken when nobody solves something there, and when all of its work is done.`
+  }
+
+  /** Takes the tasks of a main chat over, or gives them back. */
+  #manage(task: Task, by: string, why: string): string {
+    if (by !== 'you' && by !== 'main chat') throw new BotRefused('Say in by who manages them: "you" or "main chat".')
+    if (!why) throw new BotRefused('Say why, for the owner and for the main chat.')
+    hasNoKeys(why)
+    const main = mainOf(this.#store, task.workspace) ?? task
+    // The words of the bot stand in the main chat then.
+    this.#tells(main.chat.id)
+    return this.#bot.manageTasks(main, by === 'you' ? 'bot' : 'main', inLine(why, 300))
+  }
+
+  /** Throws when the main chat of a task manages it, see `notByBot`. Else that chat, when it has to hear of it. */
+  #mayDirect(turn: Turn, task: Task): Main | null {
+    const why = notByBot(this.#store, turn, task)
+    if (why) throw new BotRefused(why)
+    const main = mainOf(this.#store, task.workspace)
+    return main && managesOf(this.#store, main) === 'main' ? main : null
+  }
+
+  async #message(turn: Turn, { workspace, chat }: Task, words: string, { skills, files }: Gives): Promise<string> {
     const message = words && this.#withSkills(words, skills, workspace.path)
     if (!message) throw new BotRefused('Say what to tell the task.')
     hasNoKeys(message)
@@ -400,6 +451,11 @@ export class BotTools {
           ? `"${workspace.name}" waits for an answer to what it asks, and no message is one. Use answer_task, as far as Vecdo says that you may answer it.`
           : `"${workspace.name}" waits for an answer of the owner, which you cannot give. Use suggest_answer for a question.`,
       )
+    const main = this.#mayDirect(turn, { workspace, chat })
+    const tellMain = () => {
+      if (main)
+        this.#bot.tellMain(main, `Vecdo Bot wrote to "${inLine(workspace.name, 80)}", a task of this chat, itself.`)
+    }
     const last = chat.lastTurn
     const said = `"${inLine(words, 100)}"`
     const given = this.#handsOn(files)
@@ -418,6 +474,7 @@ export class BotTools {
         { id: randomUUID(), chatId: chat.id, accountId, model, effort, text: message, ...given },
         'bot',
       )
+      tellMain()
       return `Sent. "${workspace.name}" works now and takes it in at its next step.`
     }
     const free = this.#bot.reserve(1, 0)
@@ -431,6 +488,7 @@ export class BotTools {
         { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: message, ...given },
         'bot',
       )
+      tellMain()
       return `Sent. "${workspace.name}" works on it now, with ${account.label}.`
     } finally {
       free()
@@ -451,9 +509,10 @@ export class BotTools {
     return { ...this.#loginFor('', ''), effort: null }
   }
 
-  async #stop({ workspace, chat }: Task, why: string): Promise<string> {
+  async #stop(caller: Turn, { workspace, chat }: Task, why: string): Promise<string> {
     if (!why) throw new BotRefused('Say why, for the owner.')
     this.#bot.mayAct()
+    const main = this.#mayDirect(caller, { workspace, chat })
     const turn = chat.lastTurn
     if (turn?.status !== 'running') return `"${workspace.name}" does not work now (${chat.status}).`
     const reason = inLine(why, 300)
@@ -461,7 +520,9 @@ export class BotTools {
     await this.#runner.stop(turn.id, 'user')
     this.#tells(chat.id)
     this.#runner.notice(turn.id, `Vecdo Bot stopped this task: ${reason}`)
-    return `Stopped "${workspace.name}". What it has done stays.`
+    if (!main) return `Stopped "${workspace.name}". What it has done stays.`
+    this.#bot.tellMain(main, `Vecdo Bot stopped "${inLine(workspace.name, 80)}", a task of this chat.`)
+    return `Stopped "${workspace.name}". What it has done stays. Its main chat "${inLine(main.workspace.name, 70)}" is not woken by that: write to it when it has to go on without this task.`
   }
 
   #suggest({ workspace, chat }: Task, answer: string, why: string): string {

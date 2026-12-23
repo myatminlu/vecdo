@@ -2,6 +2,7 @@ import {
   type Account,
   type Backup,
   type BotCheck,
+  type BotFamily,
   type BotLogin,
   type BotPull,
   type BotTask,
@@ -10,6 +11,7 @@ import {
   type Decision,
   isPaused,
   leftOf,
+  type Manages,
   PERMISSION,
   type VecdoBot,
   type Woke,
@@ -320,6 +322,65 @@ export function boardRows({ board, stopped }: VecdoBot): BoardRow[] {
   return rows.filter(({ key, tasks }) => key !== 'paused' || tasks.length > 0 || stopped?.by === 'user')
 }
 
+/** How a task on the board stands, in a word, and its colour. */
+export function taskWord({ status, asksBot }: Pick<BotTask, 'status' | 'asksBot'>): {
+  text: string
+  tone: Tone | null
+} {
+  // What only the bot is asked waits for nobody yet, as in the lines of the board.
+  if (status === 'running' || asksBot) return { text: 'Working', tone: 'working' }
+  switch (status) {
+    case 'waiting':
+      return { text: 'Waits for you', tone: 'waiting' }
+    case 'failed':
+      return { text: 'Failed', tone: 'failed' }
+    case 'interrupted':
+      return { text: 'Cut off', tone: 'failed' }
+    case 'finished':
+      return { text: 'Done', tone: 'done' }
+    case 'paused':
+      return { text: 'Paused', tone: 'paused' }
+    case 'stopped':
+      return { text: 'Stopped', tone: null }
+    default:
+      return { text: 'New', tone: null }
+  }
+}
+
+/** Which state of a main chat and its tasks shows for all of them: what needs someone first. */
+const FIRST: readonly Tone[] = ['waiting', 'failed', 'working', 'paused', 'done']
+
+/** How a main chat stands with all of its tasks: like "1 / 3 done", in the colour of what needs someone first. */
+export function familyWord({ main, tasks, done, of }: BotFamily): { text: string; tone: Tone | null } {
+  const tones = new Set([main, ...tasks].map((task) => taskWord(task).tone))
+  return { text: `${done} / ${of} done`, tone: FIRST.find((tone) => tones.has(tone)) ?? null }
+}
+
+/** The number and the main chat of each task that belongs to one, by its chat, for the lines of the board. */
+export const numbersOf = ({
+  families = [],
+}: VecdoBot['board']): ReadonlyMap<string, { number: number; main: string }> =>
+  new Map(
+    families.flatMap(({ main, tasks }) =>
+      tasks.map(({ chatId, number }) => [chatId, { number, main: main.name }] as const),
+    ),
+  )
+
+/** The two who can manage the tasks of a main chat, and what each means (managing.ts of the engine). */
+export const MANAGERS: { who: Manages; name: string; title: string }[] = [
+  {
+    who: 'main',
+    name: 'Main chat',
+    title:
+      'The main chat hears of each of its tasks first and tells them what to do. Vecdo Bot steps in when something stays unsolved for 5 minutes, and hears once when all of it is done.',
+  },
+  {
+    who: 'bot',
+    name: BOT_NAME,
+    title: `${BOT_NAME} hears of each task at once and tells it what to do. The main chat is not woken for them.`,
+  },
+]
+
 /** What a pull request of one of its tasks is, in a word, and its colour. */
 export function pullWord({ state }: Pick<BotPull, 'state'>): { text: string; tone: Tone | null } {
   switch (state) {
@@ -448,6 +509,7 @@ const ACTIONS: Record<string, string> = {
   again: 'Went on',
   stop: 'Stopped a task',
   suggest: 'Suggested',
+  manage: 'Who manages',
   stopped: 'Stopped',
   resumed: 'Resumed',
   on: 'On',
