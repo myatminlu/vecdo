@@ -211,6 +211,47 @@ test('a question is answered only with a click, and a permission never', async (
   expect(action()?.words).toBe('Vitest')
 })
 
+test('a task that only watches for what the user does waits for them, first in the list, and takes a message', async () => {
+  const { client, task, talk, store } = await world()
+  const release = await task('Release')
+  await release.send('job 60000 A watcher | Allow the dialog of macOS')
+  const now = async () => (await client.request('chat.list', {})).find(({ id }) => id === release.chat.id)
+  await until(async () => expect((await now())?.rests?.todo?.text).toBe('Allow the dialog of macOS'))
+  // Newer, but nobody waits there.
+  await task('Login page', 'Hello')
+  const { use, action, click } = await talk()
+  const listed = async () => (await use('list_tasks')).told.split('\n').filter((line) => line.startsWith('- '))
+  const wants = 'waits for the user, just now. It wants the user to do something'
+  expect(await listed()).toEqual([
+    expect.stringContaining(`"Release" in`),
+    expect.stringContaining('is done, just now. Said last: Hello'),
+  ])
+  expect((await listed())[0]).toContain(`${wants}: Allow the dialog of macOS`)
+
+  // There is no question to answer, but its agent hears what the user says, and asks nothing any more.
+  expect((await use('answer_question', { task: 'Release', answer: 'Allowed' })).told).toContain('call message_task')
+  expect(action()).toBeUndefined()
+  await use('message_task', { task: 'Release', words: 'I allowed it' })
+  expect((await click())?.state).toBe('done')
+  await until(async () => expect((await now())?.rests).toBeNull())
+  expect((await listed()).at(-1)).toMatch(/"Release" .*: works now/)
+
+  // It asks for more than one thing, and the words are its own: not in the list once it has read text from outside.
+  const turn = (await now())?.lastTurn
+  if (!turn) throw new Error('It does not work')
+  const left = JSON.stringify({ decide: { items: ['Sign in to GitHub', 'Then allow it'] } })
+  store.append(turn, { type: 'text.delta', text: `\n\n\`\`\`vecdo-status\n${left}\n\`\`\`` })
+  store.append(turn, { type: 'jobs', jobs: [{ id: 'more', title: 'Another', since: 1 }], waiting: true })
+  expect((await listed())[0]).toContain('It wants the user to do 2 things: first, Sign in to GitHub')
+  store.markOutside(release.chat.id, 'the web')
+  expect((await listed())[0]).toMatch(/waits for the user, just now\. It wants the user to do 2 things\.$/)
+
+  await use('stop_task', { task: 'Release' })
+  await click()
+  await ended(release.events)
+  expect((await listed()).join('\n')).not.toContain('waits for the user')
+})
+
 test('what may not be done is said, and nothing of it comes to the screen', async () => {
   const { client, task, talk, store, here } = await world()
   const [login, old, shop] = [await task('Login page', 'Hi'), await task('Old', 'Hi'), await task('Login of the shop')]

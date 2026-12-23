@@ -21,7 +21,7 @@ export const VOICE_TOOLS: Tool[] = [
   {
     name: 'list_tasks',
     description:
-      'Gives the projects, and the tasks with what each of them does now, the newest first. Call it before you say anything about what tasks do, what is done or what waits for the user, and when you are not sure which task they mean. It changes nothing.',
+      'Gives the projects, and the tasks with what each of them does now: first those that wait for the user, then the newest. Call it before you say anything about what tasks do, what is done or what waits for the user, and when you are not sure which task they mean. It changes nothing.',
     parameters: takes({ project: words('Only the tasks of this project, by its name. Leave it out for all.') }),
     waits: true,
   },

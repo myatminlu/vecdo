@@ -8,6 +8,7 @@ import {
   methods,
   type Params,
   type Project,
+  todoOf,
   type VoiceAction,
   type VoiceHere,
   type Workspace,
@@ -135,13 +136,16 @@ export class VoiceTools {
     const project = which ? this.#project(which, here) : null
     const all = this.#tasks()
       .filter(({ workspace }) => workspace.archivedAt === null && (!project || workspace.projectId === project.id))
-      .sort((a, b) => b.chat.updatedAt - a.chat.updatedAt)
+      // Those that wait for the user first, so that the list is never too short for them.
+      .sort((a, b) => waits(b.chat) - waits(a.chat) || sinceOf(b.chat) - sinceOf(a.chat))
     const names = this.#projects().map(({ name }) => `"${name}"`)
     const lines = all.slice(0, LISTED).map((task) => this.#line(task))
     const more = all.length - lines.length
     return [
       project ? null : `Projects: ${names.join(', ') || 'none yet'}.`,
-      lines.length > 0 ? `Tasks${project ? ` of "${project.name}"` : ''}, the newest first:` : 'There are no tasks.',
+      lines.length > 0
+        ? `Tasks${project ? ` of "${project.name}"` : ''}, those that wait for the user first, then the newest:`
+        : 'There are no tasks.',
       ...lines,
       more > 0 ? `There are ${more} older ones.${project ? '' : ' With a project, more of its own are here.'}` : null,
     ]
@@ -154,16 +158,17 @@ export class VoiceTools {
    * bring such text into the talk.
    */
   #line({ workspace, chat, project }: Task): string {
-    const { lastTurn, waitingFor, status, updatedAt } = chat
+    const { lastTurn, status } = chat
     const name = this.#called({ workspace, chat })
     const quiet = this.#store.outsideOf(chat.id) !== null
     // Before it is cut: half of a key does not look like one any more.
     const own = (text: string) => inLine(withoutSecrets(this.#store.quoted(chat.id, text)), LINE)
-    const asks = waitingFor?.category === 'question' ? 'an answer' : 'a permission'
+    const wants = wantsOf(chat)
     const said = lastTurn?.result && status !== 'running' ? ` Said last: ${own(lastTurn.result)}` : ''
-    const words = waitingFor ? ` It wants ${asks}: ${own(waitingFor.title)}` : said
-    const kept = waitingFor ? ` It wants ${asks}.` : ''
-    return `- ${name} in "${project.name}" (id ${shortId(chat.id)}): ${NOW[status]}, ${agoOf(updatedAt, this.#now())}.${quiet ? kept : words}`
+    const words = wants ? ` It wants ${wants.what}: ${own(wants.words)}` : said
+    const kept = wants ? ` It wants ${wants.what}.` : ''
+    const now = `${NOW[wants ? 'waiting' : status]}, ${agoOf(sinceOf(chat), this.#now())}`
+    return `- ${name} in "${project.name}" (id ${shortId(chat.id)}): ${now}.${quiet ? kept : words}`
   }
 
   /**
@@ -284,6 +289,11 @@ export class VoiceTools {
     const question = this.#question(task.chat.id)
     if (!question) {
       if (task.chat.waitingFor) throw this.#onlyThem(task)
+      if (todoOf(task.chat)) {
+        throw new VoiceRefused(`${name} has no question now: it waits until the user has done something.`, {
+          hint: 'When they want to tell it something, call message_task.',
+        })
+      }
       throw new VoiceRefused(`${name} asks nothing now: it ${NOW[task.chat.status]}.`)
     }
     // An option goes as it is written, so that the agent knows it again.
@@ -471,6 +481,26 @@ function called<T>(things: T[], nameOf: (thing: T) => string, which: string): T[
   const parts = plain(which).split(' ').filter(Boolean)
   return parts.length === 0 ? [] : things.filter((thing) => parts.every((part) => plain(nameOf(thing)).includes(part)))
 }
+
+/**
+ * What a task waits for the user for, in words of Vecdo, and in its own. Also what its agent left them to do when it
+ * ended its answer: its turn still runs, but it only watches for that.
+ */
+function wantsOf(chat: Chat): { what: string; words: string } | null {
+  const { waitingFor } = chat
+  if (waitingFor) {
+    return { what: waitingFor.category === 'question' ? 'an answer' : 'a permission', words: waitingFor.title }
+  }
+  const todo = todoOf(chat)
+  if (!todo) return null
+  if (todo.count === 1) return { what: 'the user to do something', words: todo.text }
+  return { what: `the user to do ${todo.count} things`, words: `first, ${todo.text}` }
+}
+
+const waits = (chat: Chat): number => (wantsOf(chat) ? 1 : 0)
+
+/** Since when a task is as it is now. */
+const sinceOf = (chat: Chat): number => todoOf(chat)?.at ?? chat.updatedAt
 
 function agoOf(at: number, now: number): string {
   const minutes = Math.floor((now - at) / 60_000)
