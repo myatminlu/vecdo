@@ -282,6 +282,45 @@ test('a task of a task that was handed over wakes it too, and it answers there',
   expect(await decided('Which?', ({ byBot }) => byBot === true)).toMatchObject({ answer: 'Red' })
 })
 
+test('a task of a main chat that is handed over and taken back never leaves that chat', async () => {
+  const { task, start, client, log, has, wakesOf, woken, get } = await setup()
+  await client().request('settings.set', { wakeLeads: true })
+  const top = await task('Top', 'Lead')
+  await has('Top', 'finished')
+  const below = await task('Below', null, { leadChatId: top.id })
+  const beside = await task('Beside', null, { leadChatId: top.id })
+  const hand = (workspaceId: string, to: boolean) => client().request('bot.hand', { workspaceId, to })
+  expect(await hand(below.workspaceId, true)).toMatchObject({ leadChatId: top.id, handedAt: expect.any(Number) })
+  // Asked again, it is handed over once.
+  await hand(below.workspaceId, true)
+  await woken(1)
+  expect((await log('handed')).length).toBe(1)
+  // Only this one, not what its main chat split off besides.
+  const isLed = async (name: string) => {
+    const { working, waiting, finished } = (await get()).board
+    return [...working, ...waiting, ...finished].find((one) => one.name === name)?.led
+  }
+  await start(beside.id, 'Go on')
+  await has('Beside', 'finished')
+  await start(below.id, 'Go on')
+  await has('Below', 'finished')
+  expect([await isLed('Below'), await isLed('Beside')]).toEqual([true, false])
+  // Both hear of it: the bot, and the chat that split it off.
+  await woken(2)
+  expect(wakesOf()[1]?.tasks).toMatchObject([{ kind: 'task.finished', name: 'Below' }])
+  await vi.waitFor(async () => expect((await has('Top', 'finished')).lastTurn.text).toContain('Below'), PATIENTLY)
+  expect(await hand(below.workspaceId, false)).toMatchObject({ leadChatId: top.id, handedAt: null })
+  // One that is led with its main chat is taken back with it, and the user's own is not touched.
+  await hand(top.workspaceId, true)
+  await expect(hand(below.workspaceId, false)).rejects.toThrow('Take that task back instead')
+  expect(await hand(top.workspaceId, false)).toMatchObject({ leadChatId: null, handedAt: null })
+  expect(await hand(below.workspaceId, false)).toMatchObject({ leadChatId: top.id })
+  // What is put away is no longer the bot's, also when it comes back.
+  await hand(beside.workspaceId, true)
+  const archived = await client().request('workspace.archive', { id: beside.workspaceId })
+  expect(archived).toMatchObject({ archivedAt: expect.any(Number), handedAt: null })
+})
+
 test('a task that reaches for files of Vecdo itself stops its answering', async () => {
   const { led, start, data, get, chat, decided, answer, has } = await setup({ answers: true })
   const kept = join(data, 'backups', 'kept')

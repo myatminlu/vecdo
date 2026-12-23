@@ -382,20 +382,27 @@ export class VecdoBot implements BotWakes {
     if (!botId || !own) throw new RequestError('invalid', 'Turn on Vecdo Bot in Settings first')
     if (workspaceId === own) throw new RequestError('invalid', 'This is Vecdo Bot itself')
     if (!to) {
-      if (workspace.leadChatId === null) return workspace
+      const started = workspace.leadChatId === botId
+      if (!started && !workspace.handedAt) {
+        const led = this.#store.listChats(workspaceId).some(({ id }) => this.#store.ledByBot(id))
+        if (!led) return workspace
+        throw new RequestError('invalid', 'Vecdo Bot leads it with its main chat. Take that task back instead.')
+      }
       this.#log('taken', `You took back "${inLine(workspace.name, 80)}".`)
-      const taken = this.#store.setLead(workspaceId, null)
+      // One that the user handed over goes back to its own main chat, which it never left.
+      let taken = workspace.handedAt ? this.#store.setHanded(workspaceId, null) : workspace
+      if (started) taken = this.#store.setLead(workspaceId, null)
       // What it looked at there is the user's again, now.
       this.#gate?.tick()
       return taken
     }
     if (!this.#isOn()) throw new RequestError('invalid', 'Vecdo Bot is off. Turn it on in Settings first.')
     if (workspace.archivedAt !== null) throw new RequestError('invalid', `"${workspace.name}" is archived`)
-    if (workspace.leadChatId === botId) return workspace
+    if (workspace.leadChatId === botId || workspace.handedAt) return workspace
     const chat = this.#store.listChats(workspaceId).at(-1)
     this.#log('handed', `You handed over "${inLine(workspace.name, 80)}".`, chat?.id)
-    const handed = this.#store.setLead(workspaceId, botId)
     const now = this.#now()
+    const handed = this.#store.setHanded(workspaceId, now)
     // Somebody who hands over one task often hands over more, so it waits a little and is told of them together.
     if (chat) this.#wake('task.handed', `handed:${workspaceId}:${now}`, chat.id, {}, now + 6 * this.#delays.soonMs)
     return handed
@@ -486,8 +493,8 @@ export class VecdoBot implements BotWakes {
    */
   #askedFurther(chatId: string, turnId: string, decisionId: string): void {
     if (!this.#gate?.isAnswering() || !this.leads(chatId)) return
-    const { leadChatId } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
-    if (leadChatId === this.#store.getBot().chatId) return
+    const { leadChatId, handedAt } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    if (leadChatId === this.#store.getBot().chatId || handedAt) return
     const about = { turnId, decisionId }
     this.#wake('task.asks', `asks:bot:${decisionId}`, chatId, about, this.#now() + this.#delays.soonMs, true)
   }
