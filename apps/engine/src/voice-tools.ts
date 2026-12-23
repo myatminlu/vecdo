@@ -119,8 +119,8 @@ export class VoiceTools {
     if (name === 'list_tasks') return { told: this.#list(textIn(args, 'project'), here) }
     if (name === 'read_task') return this.#read(this.#task(textIn(args, 'task'), here))
     if (name !== 'open_task') return null
-    const { workspace } = this.#task(textIn(args, 'task'), here)
-    return { told: `"${inLine(workspace.name, LINE)}" is on the screen of the user now.`, open: workspace.id }
+    const task = this.#task(textIn(args, 'task'), here)
+    return { told: `${this.#called(task)} is on the screen of the user now.`, open: task.workspace.id }
   }
 
   plan(name: string, args: Record<string, unknown>, here: VoiceHere): VoicePlan {
@@ -155,6 +155,7 @@ export class VoiceTools {
    */
   #line({ workspace, chat, project }: Task): string {
     const { lastTurn, waitingFor, status, updatedAt } = chat
+    const name = this.#called({ workspace, chat })
     const quiet = this.#store.outsideOf(chat.id) !== null
     // Before it is cut: half of a key does not look like one any more.
     const own = (text: string) => inLine(withoutSecrets(this.#store.quoted(chat.id, text)), LINE)
@@ -162,7 +163,16 @@ export class VoiceTools {
     const said = lastTurn?.result && status !== 'running' ? ` Said last: ${own(lastTurn.result)}` : ''
     const words = waitingFor ? ` It wants ${asks}: ${own(waitingFor.title)}` : said
     const kept = waitingFor ? ` It wants ${asks}.` : ''
-    return `- "${own(workspace.name)}" in "${project.name}" (id ${shortId(chat.id)}): ${NOW[status]}, ${agoOf(updatedAt, this.#now())}.${quiet ? kept : words}`
+    return `- ${name} in "${project.name}" (id ${shortId(chat.id)}): ${NOW[status]}, ${agoOf(updatedAt, this.#now())}.${quiet ? kept : words}`
+  }
+
+  /**
+   * A task as the model hears of it: by its name, but by its id alone when it has text from outside and an agent gave it
+   * its name, because then the name may be such text too.
+   */
+  #called({ workspace, chat }: Pick<Task, 'workspace' | 'chat'>): string {
+    if (workspace.leadChatId !== null && this.#store.outsideOf(chat.id) !== null) return `Task ${shortId(chat.id)}`
+    return `"${inLine(withoutSecrets(this.#store.quoted(chat.id, workspace.name)), LINE)}"`
   }
 
   #read(task: Task): Looked {
@@ -192,24 +202,28 @@ export class VoiceTools {
     const name = clean((textIn(args, 'name') || words).split('\n')[0] ?? '')
       .slice(0, NAME_LETTERS)
       .trim()
-    if (this.#store.held()) {
-      throw new VoiceRefused('Everything is paused. Nothing new starts before a click on Resume.')
-    }
-    if (!here.start) {
+    const begins = () => {
+      if (this.#store.held()) {
+        throw new VoiceRefused('Everything is paused. Nothing new starts before a click on Resume.')
+      }
+      if (here.start) return this.#turn(here.start, words)
       throw new VoiceRefused('No login is chosen for new tasks.', {
         hint: 'Tell the user to choose one where they write a new task, and to say it again then.',
       })
     }
-    const { account, turn } = this.#turn(here.start, words)
+    const { account } = begins()
     const create = methods['workspace.create'].params.safeParse({ id: randomUUID(), projectId: project.id, name })
     if (!create.success) throw new VoiceRefused(`This does not work as a task: ${create.error.issues[0]?.message}`)
     return {
       shown: { what: 'new', task: name, workspaceId: null, project: project.name, question: null, words },
       click: costs(account),
       run: async (outside) => {
+        begins()
         const workspace = await this.#workspaces.create(create.data)
-        const chat = this.#store.createChat({ id: randomUUID(), workspaceId: workspace.id, title: name })
         try {
+          // To make it takes a while, in which the user may have paused everything.
+          const { turn } = begins()
+          const chat = this.#store.createChat({ id: randomUUID(), workspaceId: workspace.id, title: name })
           if (outside) this.#gate.spreads(outside, chat.id)
           this.#runner.start({ ...turn, chatId: chat.id }, 'voice')
         } catch (error) {
@@ -225,25 +239,30 @@ export class VoiceTools {
   #message(args: Record<string, unknown>, here: VoiceHere): VoicePlan {
     const task = this.#task(textIn(args, 'task'), here)
     const words = wordsIn(args, 'words')
-    const { account } = this.#goesOn(task, words, here)
+    const click = costs(this.#goesOn(task, words, here).account)
     return {
       shown: { ...shownOf(task), what: 'message', question: null, words },
-      click: costs(account),
+      click,
       run: async (outside) => {
-        const { turn } = this.#goesOn(this.#again(task), words, here)
+        const { account, turn } = this.#goesOn(this.#again(task), words, here)
+        // It may work with another login by now, which the user did not see when they let this go.
+        const money = costs(account)
+        if (money !== null && money !== click) {
+          throw new VoiceRefused(money, { hint: 'Call message_task again, so that the user sees that first.' })
+        }
         if (outside) this.#gate.spreads(outside, task.chat.id)
         this.#runner.start({ ...turn, chatId: task.chat.id }, 'voice')
-        return { workspaceId: task.workspace.id, told: `Done: "${inLine(task.workspace.name, LINE)}" has it.` }
+        return { workspaceId: task.workspace.id, told: `Done: ${this.#called(task)} has it.` }
       },
     }
   }
 
   #stop(args: Record<string, unknown>, here: VoiceHere): VoicePlan {
     const task = this.#task(textIn(args, 'task'), here)
-    const name = inLine(task.workspace.name, LINE)
+    const name = this.#called(task)
     const working = ({ chat }: Task) => {
       if (chat.lastTurn?.status === 'running') return chat.lastTurn
-      throw new VoiceRefused(`"${name}" does not work now: it ${NOW[chat.status]}.`)
+      throw new VoiceRefused(`${name} does not work now: it ${NOW[chat.status]}.`)
     }
     working(task)
     return {
@@ -253,19 +272,19 @@ export class VoiceTools {
         const turn = working(this.#again(task))
         await this.#runner.stop(turn.id, 'user')
         this.#runner.notice(turn.id, 'You stopped this task by voice.')
-        return { workspaceId: task.workspace.id, told: `Done: "${name}" has stopped. What it did stays.` }
+        return { workspaceId: task.workspace.id, told: `Done: ${name} has stopped. What it did stays.` }
       },
     }
   }
 
   #answer(args: Record<string, unknown>, here: VoiceHere): VoicePlan {
     const task = this.#task(textIn(args, 'task'), here)
-    const name = inLine(task.workspace.name, LINE)
+    const name = this.#called(task)
     const said = wordsIn(args, 'answer')
     const question = this.#question(task.chat.id)
     if (!question) {
       if (task.chat.waitingFor) throw this.#onlyThem(task)
-      throw new VoiceRefused(`"${name}" asks nothing now: it ${NOW[task.chat.status]}.`)
+      throw new VoiceRefused(`${name} asks nothing now: it ${NOW[task.chat.status]}.`)
     }
     // An option goes as it is written, so that the agent knows it again.
     const words = question.options.find(({ label }) => same(label, said))?.label ?? said
@@ -276,7 +295,7 @@ export class VoiceTools {
         if (outside) this.#gate.spreads(outside, task.chat.id)
         // The user read the question and these words, and clicked: it is their answer.
         this.#decisions.answer(question.id, words, 'user')
-        return { workspaceId: task.workspace.id, told: `Done: "${name}" has the answer.` }
+        return { workspaceId: task.workspace.id, told: `Done: ${name} has the answer.` }
       },
     }
   }
@@ -284,23 +303,23 @@ export class VoiceTools {
   /** With which login a message goes on, or why it cannot go now. */
   #goesOn(task: Task, words: string, here: VoiceHere): { account: Account; turn: Params<'turn.start'> } {
     const { workspace, chat } = task
-    const name = inLine(workspace.name, LINE)
+    const name = this.#called(task)
     if (workspace.archivedAt !== null) {
-      throw new VoiceRefused(`"${name}" is archived. It goes on once it is restored.`)
+      throw new VoiceRefused(`${name} is archived. It goes on once it is restored.`)
     }
     if (chat.status === 'paused' || this.#store.held(chat.id)) {
-      throw new VoiceRefused(`"${name}" is paused. Only a click on Resume lets it go on.`, { open: workspace.id })
+      throw new VoiceRefused(`${name} is paused. Only a click on Resume lets it go on.`, { open: workspace.id })
     }
     if (chat.waitingFor) {
       if (chat.waitingFor.category !== 'question') throw this.#onlyThem(task)
-      throw new VoiceRefused(`"${name}" waits for the answer to a question, and a message is none.`, {
+      throw new VoiceRefused(`${name} waits for the answer to a question, and a message is none.`, {
         hint: 'When the user has said their answer, call answer_question. Else tell them what it asks.',
       })
     }
     const last = chat.lastTurn ?? here.start
     if (!last) {
       const hint = 'Tell the user to write to it there.'
-      throw new VoiceRefused(`"${name}" has no login yet.`, { hint, open: workspace.id })
+      throw new VoiceRefused(`${name} has no login yet.`, { hint, open: workspace.id })
     }
     return this.#turn(last, words, chat.lastTurn?.status === 'running')
   }
@@ -325,11 +344,9 @@ export class VoiceTools {
   }
 
   /** A permission is the user's alone: they see it now, and press it themselves. */
-  #onlyThem({ workspace }: Task): VoiceRefused {
-    const name = inLine(workspace.name, LINE)
-    return new VoiceRefused(`"${name}" wants a permission, which only a click gives, and never a voice.`, {
-      ...{ hint: 'It is on the screen of the user now: tell them.', open: workspace.id },
-    })
+  #onlyThem(task: Task): VoiceRefused {
+    const why = `${this.#called(task)} wants a permission, which only a click gives, and never a voice.`
+    return new VoiceRefused(why, { hint: 'Tell the user so.', open: task.workspace.id })
   }
 
   /** The oldest question that a task waits for. Not a permission. */
@@ -395,8 +412,8 @@ export class VoiceTools {
     const found = byId.length > 0 ? byId : named
     if (found.length === 1 && found[0]) return found[0]
     if (found.length === 0) throw new VoiceRefused(`There is no task "${which}". Call list_tasks, or ask the user.`)
-    const fits = found.slice(0, 8).map(({ workspace, chat, project }) => {
-      return `"${inLine(workspace.name, LINE)}" in "${project.name}" (id ${shortId(chat.id)})`
+    const fits = found.slice(0, 8).map((task) => {
+      return `${this.#called(task)} in "${task.project.name}" (id ${shortId(task.chat.id)})`
     })
     throw new VoiceRefused(`Several tasks fit "${which}": ${fits.join(', ')}. Ask the user which one they mean.`)
   }
@@ -407,14 +424,25 @@ const textIn = (args: Record<string, unknown>, key: string) =>
 
 /** What an agent gets. */
 function wordsIn(args: Record<string, unknown>, key: string): string {
-  const words = textIn(args, key)
+  const words = clean(textIn(args, key)).trim()
   if (!words) throw new VoiceRefused(`"${key}" is empty. Ask the user what the agent should get.`)
   if (words.length > MOST_LETTERS) throw new VoiceRefused('This is too long for a talk. The user can write it.')
-  return clean(words)
+  return words
 }
 
-/** Never what looks like a password or a key: it would stand in the chat, and it was heard, so it is hardly right. */
-function clean(text: string): string {
+/**
+ * What nobody sees on the screen, but an agent reads: letters without a shape, and those that turn the others around. Some
+ * scripts and emoji need the joiners between their letters, one or two at a time: more of them only hide something.
+ */
+const UNSEEN =
+  /(?!\n|\t|[\u200b-\u200d]|\ufe0f)[\p{C}\p{Default_Ignorable_Code_Point}\u2028\u2029\u2800]|(?:[\u200b-\u200d]|\ufe0f){3,}/gu
+
+/**
+ * What the user sees is what the agent gets. Never what looks like a password or a key: it would stand in the chat, and it
+ * was heard, so it is hardly right.
+ */
+function clean(said: string): string {
+  const text = said.replace(UNSEEN, '')
   if (withoutSecrets(text) === text) return text
   throw new VoiceRefused(
     'This has what looks like a password, a key or a token. Tell the user to give it to the task in its own chat, and say it without.',
