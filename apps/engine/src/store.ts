@@ -709,6 +709,7 @@ export class Store {
     // A key would be charged for every review and every decision, which the user did not choose to pay for, and for
     // everything that Vecdo Bot does.
     const ticked = (vecdoBot?.logins ?? []).map((accountId) => ({ accountId }))
+    if (vecdoBot?.worksOn) ticked.push(vecdoBot.worksOn)
     for (const agent of [reviewer, decider?.thinker, decider?.second, ...ticked]) {
       if (!agent) continue
       const account = this.usableAccount(agent.accountId)

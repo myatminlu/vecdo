@@ -1,5 +1,5 @@
 import { findStatus, type StatusSection } from '@vecdo/protocol'
-import { type Chip, CLIP_TYPE, chipOf, clipOf, type Part, plainOf } from '../composer/chips.ts'
+import { type Chip, CLIP_TYPE, chipOf, clipOf, type Part, plainOf, wordOf } from '../composer/chips.ts'
 import { decodedUrl, readableUrl } from './markdown.ts'
 
 // What a copy from the chat puts on the clipboard, as the owner asked on 2026-12-10: words that are ready to paste into
@@ -707,7 +707,11 @@ function linesOf(words: Inline[]): Part[][] {
 function flat(words: Inline[]): string {
   return linesOf(words)
     .map((line) =>
-      line.map((part) => (typeof part === 'string' ? part : part.k === 'file' ? part.name : part.path)).join(''),
+      line
+        .map((part) =>
+          typeof part === 'string' ? part : part.k === 'file' ? part.name : part.k === 'ref' ? wordOf(part) : part.path,
+        )
+        .join(''),
     )
     .join(' ')
 }

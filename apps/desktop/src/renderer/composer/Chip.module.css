@@ -67,6 +67,27 @@
   mask-image: url("../assets/icon-key-18.svg");
 }
 
+/* Something of Vecdo that was picked from a list for Vecdo Bot: a project, an account, a task or a skill. */
+.chipRef[data-ref="project"] .chipIcon {
+  -webkit-mask-image: url("../assets/icon-repository.svg");
+  mask-image: url("../assets/icon-repository.svg");
+}
+
+.chipRef[data-ref="login"] .chipIcon {
+  -webkit-mask-image: url("../assets/icon-you.svg");
+  mask-image: url("../assets/icon-you.svg");
+}
+
+.chipRef[data-ref="task"] .chipIcon {
+  -webkit-mask-image: url("../assets/icon-chat.svg");
+  mask-image: url("../assets/icon-chat.svg");
+}
+
+.chipRef[data-ref="skill"] .chipIcon {
+  -webkit-mask-image: url("../assets/icon-skills.svg");
+  mask-image: url("../assets/icon-skills.svg");
+}
+
 /*
  * A picture shows itself, large enough to tell one screenshot from another, as the owner chose on 2026-12-17: such a
  * chip is taller than the words, and its line grows with it. Its large picture comes under the pointer (`ChipPeek`).

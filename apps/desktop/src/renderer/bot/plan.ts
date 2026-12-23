@@ -396,14 +396,6 @@ export function problemHere(bot: VecdoBot, accounts: readonly Account[], ticked:
   return bot.problem.replace(' in Settings › Vecdo Bot', '')
 }
 
-/** On what it works, for its settings: "Saya · Opus 5.5" now, or how the app chooses. */
-export function worksOnWords(bot: VecdoBot, accounts: readonly Account[]): string {
-  const account = accounts.find(({ id }) => id === bot.worksOn?.accountId)
-  return account && bot.worksOn
-    ? `${account.label} now · ${modelName(account, bot.worksOn.model)}`
-    : 'Claude, most left · Opus'
-}
-
 /** How a note of it is called for the user: "Memory", "Todo list", or "Plan: name". */
 export function noteName(name: string): string {
   if (name === 'memory') return 'Memory'

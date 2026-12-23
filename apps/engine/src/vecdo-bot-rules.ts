@@ -2,7 +2,11 @@ import {
   type Account,
   BOT_DEFAULTS,
   type BotSettings,
+  botEfforts,
+  EFFORT_NAMES,
+  type Effort,
   type Family,
+  isBotModel,
   isPaused,
   leftNow,
   loginChanged,
@@ -64,28 +68,67 @@ export function openLogins(store: Store, model: (account: Account) => string | n
  * owner chose Opus, so a login without one is not used with another model.
  */
 export function opusOf({ info }: Account): string | null {
-  const models = (info?.models ?? []).filter(({ id, name }) => /\bopus\b/i.test(`${id} ${name}`))
+  const models = (info?.models ?? []).filter(isBotModel)
   return (models.find(({ older }) => !older) ?? models[0])?.id ?? null
 }
 
-/** The login and model that Vecdo Bot works on now: of the ticked logins of Claude, the one with the most left. */
+/** With what Vecdo Bot works, and why it is not what the user chose. */
+interface Worker {
+  account: Account
+  model: string
+  effort: Effort | null
+  instead: string | null
+}
+
+/** "Saya · Opus 5.6", for the user. */
+export const workerName = ({ account, model }: Pick<Worker, 'account' | 'model'>): string =>
+  `${account.label} · ${account.info?.models.find(({ id }) => id === model)?.name ?? model}`
+
+/**
+ * The login, model and effort that Vecdo Bot works with now: what the user chose for it (`BotSettings.worksOn`) while
+ * that may be used, else of the ticked logins of Claude the one with the most left. The choice goes around nothing: it is
+ * one of the same logins, an Opus, and above what is kept. `instead`: why it is not what the user chose, as far as it is
+ * not, so that nothing changes without a word.
+ */
 export function botWorker(
   store: Store,
   { byUser = false, except = new Set<string>(), now = Date.now() } = {},
-): { account: Account; model: string } | { problem: string } {
+): Worker | { problem: string } {
   const settings = botSettings(store.getSettings())
   const rules = { ...settings, keep: byUser ? 0 : settings.keep }
   const ticked = store.listAccounts().filter((a) => a.family === BOT_FAMILY && settings.logins.includes(a.id))
   if (ticked.length === 0) return { problem: 'No Claude login is ticked in Settings › Vecdo Bot.' }
   const looked = ticked.map((account) => {
-    const model = opusOf(account)
+    const wanted = settings.worksOn?.accountId === account.id ? settings.worksOn : null
+    const listed = account.info?.models.find((one) => one.id === wanted?.model && isBotModel(one))
+    const model = listed?.id ?? opusOf(account)
+    const efforts = listed ? botEfforts(listed) : []
+    const effort = wanted?.effort && efforts.includes(wanted.effort) ? wanted.effort : null
     const closed = closedFor(account, model, rules, now) ?? (model ? null : 'has no Opus')
-    return { account, model, closed, left: leftNow(account, model, now).left ?? 0 }
+    return { account, model, effort, chosen: wanted !== null, closed, left: leftNow(account, model, now).left ?? 0 }
   })
   const [best] = looked
     .filter(({ closed, account }) => closed === null && !except.has(account.id))
-    .toSorted((a, b) => b.left - a.left)
-  if (best?.model) return { account: best.account, model: best.model }
+    .toSorted((a, b) => Number(b.chosen) - Number(a.chosen) || b.left - a.left)
+  if (best?.model) {
+    const { account, model, effort } = best
+    const wanted = settings.worksOn
+    if (!wanted) return { account, model, effort, instead: null }
+    if (!best.chosen) {
+      const chosen = store.listAccounts().find(({ id }) => id === wanted.accountId)
+      const why =
+        chosen && (looked.find((one) => one.account.id === chosen.id)?.closed ?? closedFor(chosen, null, rules))
+      const instead = chosen ? `${chosen.label} ${why ?? 'cannot be used now'}.` : 'The login that you chose is gone.'
+      return { account, model, effort, instead: instead.replace('kept for the owner', 'kept for you') }
+    }
+    const missing =
+      wanted.model !== model
+        ? `the model ${wanted.model}`
+        : wanted.effort !== effort
+          ? `the effort ${wanted.effort && EFFORT_NAMES[wanted.effort]}`
+          : null
+    return { account, model, effort, instead: missing && `${account.label} does not offer ${missing} any more.` }
+  }
   const why = looked.map(({ account, closed }) => `${account.label} ${closed ?? 'was tried already'}`)
   return { problem: `It has no login to work on now: ${why.join('; ')}.` }
 }
