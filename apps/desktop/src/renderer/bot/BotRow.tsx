@@ -1,5 +1,5 @@
 import shell from '../shell/Sidebar.module.css'
-import { BotIcon } from './BotMark.tsx'
+import { BotIcon } from './BotIcon.tsx'
 import styles from './BotRow.module.css'
 import { BOT_NAME, type BotSide } from './plan.ts'
 
