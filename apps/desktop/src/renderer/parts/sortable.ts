@@ -6,7 +6,7 @@ import { landingOf, type Place, placeOf, shiftsOf } from './sorting.ts'
 // lets the others jump.
 
 /** How far the pointer moves before a press is a drag, so that a click stays a click. */
-const START_PX = 4
+export const START_PX = 4
 /** How long the others take to make room, and the dragged one to land. */
 export const GLIDE_MS = 180
 const GLIDE = `transform ${GLIDE_MS}ms cubic-bezier(0.2, 0, 0, 1)`
@@ -20,6 +20,16 @@ interface Drag {
   places: Place[]
   /** It is let go and glides into its place. */
   landing: boolean
+}
+
+/** The click at the end of a drag is no click on what was dragged. */
+export function swallowClick(): void {
+  const swallow = (click: MouseEvent) => {
+    click.stopPropagation()
+    click.preventDefault()
+  }
+  window.addEventListener('click', swallow, { capture: true, once: true })
+  setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0)
 }
 
 /**
@@ -80,13 +90,7 @@ export function useSortable({
       window.removeEventListener('pointercancel', end)
       if (!current) return
       delete document.body.dataset.dragging
-      // The click at the end of a drag is no click on the row.
-      const swallow = (click: MouseEvent) => {
-        click.stopPropagation()
-        click.preventDefault()
-      }
-      window.addEventListener('click', swallow, { capture: true, once: true })
-      setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0)
+      swallowClick()
       const { from: start, to } = ended.type === 'pointercancel' ? { ...current, to: current.from } : current
       setDrag({ ...current, to, landing: true })
       clearTimeout(timer.current)

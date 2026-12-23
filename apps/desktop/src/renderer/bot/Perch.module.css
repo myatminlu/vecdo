@@ -1,0 +1,60 @@
+/* The upper edge of the message box, or of the question over it, where the character sits. */
+.edge {
+  position: absolute;
+  z-index: 2;
+  left: 14px;
+  right: 14px;
+  bottom: calc(100% - 3px);
+  pointer-events: none;
+}
+
+/* The list of "@" and "/" lies over it, and only its foot would show below that. */
+.edge:has(~ * [role="listbox"]) {
+  visibility: hidden;
+}
+
+/*
+ * --place: from 0 at the left to 1 at the right. --leans: back from where it is pulled to, and when it is let go it
+ * springs up. What is under the edge is cut off only while it hides behind the box, or comes out again.
+ */
+.seat {
+  --behind: var(--bg-panel);
+  composes: springs from "./Character.module.css";
+  position: relative;
+  left: calc(var(--place) * 100%);
+  width: max-content;
+  translate: calc(var(--place) * -100%);
+  clip-path: inset(-70px -40px -40px);
+  transition: clip-path 0s 0.7s;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.seat > * {
+  cursor: grab;
+  transform: rotate(var(--leans, 0deg));
+  transform-origin: 50% 100%;
+  transition: transform 0.7s var(--spring);
+}
+
+.seat[data-held] > * {
+  cursor: grabbing;
+  transform: translateY(-4px) rotate(var(--leans, 0deg));
+  transition: transform 0.12s ease-out;
+}
+
+/* Only the top of its hood looks out. */
+.seat[data-hides] {
+  clip-path: inset(-70px -40px 3px);
+  transition: none;
+}
+
+.seat[data-hides] > * {
+  transform: translateY(37px);
+  transition: transform 0.3s var(--ease-out);
+}
+
+:root[data-motion="less"] .seat,
+:root[data-motion="less"] .seat > * {
+  transition: none;
+}
