@@ -294,7 +294,8 @@ const safeName = (name: string) =>
  * The chips of a message that hold, which clients draw in its words: of its own files and folders, inside its words,
  * and none over another, in order. A folder is named by the path it came with, and kept with the path the engine found.
  * A secret holds when its task has it and the words in its place say where its file is, so that 🔑 never stands over
- * other words that the agent got.
+ * other words that the agent got. What the user chose from a list (`refs`) is held only in a message of theirs to Vecdo
+ * Bot, over words that begin with its sign.
  */
 export function textChips(
   text: string,
@@ -302,16 +303,20 @@ export function textChips(
   attachments: string[],
   folders: { given: string; path: string }[],
   secrets: { name: string; path: string }[] = [],
+  refs = false,
 ): TextChip[] {
   const held: TextChip[] = []
   let end = 0
   for (const chip of chips.toSorted((a, b) => a.at - b.at)) {
     if (chip.at < end || chip.at + chip.length > text.length) continue
-    const { at, length, attachment, folder: given, secret } = chip
-    if ([attachment, given, secret].filter((what) => what !== undefined).length !== 1) continue
+    const { at, length, attachment, folder: given, secret, ref } = chip
+    if ([attachment, given, secret, ref].filter((what) => what !== undefined).length !== 1) continue
     if (attachment !== undefined) {
       if (!attachments.includes(attachment)) continue
       held.push({ at, length, attachment })
+    } else if (ref !== undefined) {
+      if (!refs || text.charAt(at) !== (ref.kind === 'skill' ? '/' : '@')) continue
+      held.push({ at, length, ref })
     } else if (secret !== undefined) {
       const path = secrets.find(({ name }) => name === secret)?.path
       if (!path || !text.slice(at, at + length).includes(path)) continue

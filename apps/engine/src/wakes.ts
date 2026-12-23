@@ -130,11 +130,11 @@ export class Wakes {
     // does not go on with it by itself.
     for (const { id, lastTurn } of this.#store.listChats()) {
       if (lastTurn?.status !== 'interrupted' || this.#now() - (lastTurn.endedAt ?? 0) > JUST_NOW_MS) continue
-      const lead = this.#leadOf(id)
       const about = { chatId: id, turnId: lastTurn.id }
       const dueAt = this.#now() + this.#delays.soonMs
-      if (!lead || !this.#isTold(lead)) continue
-      this.#store.addWake({ id: `waits:${lastTurn.id}`, chatId: lead, kind: 'task.waits', about, dueAt })
+      for (const { lead, before } of this.#toldOf(id)) {
+        this.#store.addWake({ id: `${before}waits:${lastTurn.id}`, chatId: lead, kind: 'task.waits', about, dueAt })
+      }
     }
     for (const chatId of new Set(this.#store.listWakes({ status: ['waiting'] }).map((wake) => wake.chatId))) {
       this.plan(chatId)
@@ -155,11 +155,12 @@ export class Wakes {
     // A chat that is told may rest now.
     if (isEnd(event)) this.plan(chatId)
     const what = this.#happened(turnId, event)
-    const lead = what && this.#leadOf(chatId)
-    if (!what || !lead || !this.#isTold(lead)) return
+    if (!what) return
     const about = { chatId, turnId, ...(what.decisionId ? { decisionId: what.decisionId } : {}) }
-    const wake = { id: what.id, chatId: lead, kind: what.kind, about, dueAt: this.#now() + what.inMs }
-    if (this.#store.addWake(wake, what.again)) this.plan(lead)
+    for (const { lead, before } of this.#toldOf(chatId)) {
+      const wake = { id: `${before}${what.id}`, chatId: lead, kind: what.kind, about, dueAt: this.#now() + what.inMs }
+      if (this.#store.addWake(wake, what.again)) this.plan(lead)
+    }
   }
 
   /** Whether a chat is told of its tasks: Vecdo Bot while it is on, every other one while the user wants it. */
@@ -208,14 +209,19 @@ export class Wakes {
   }
 
   /**
-   * The chat that a chat's task was split off from, which is the one at the top (`Workspaces`): `null` for a chat that
-   * nobody leads. Only chats lead: a reviewer, the Decider and a title run in clean sessions that are no chats.
+   * The chats that are told of a chat's task: the one that it was split off from, which is the one at the top
+   * (`Workspaces`), and Vecdo Bot when the user handed the task to it. None for a chat that nobody leads. Only chats lead:
+   * a reviewer, the Decider and a title run in clean sessions that are no chats. `before`: what the ids of its rows begin
+   * with, so that each has its own.
    */
-  #leadOf(chatId: string): string | null {
+  #toldOf(chatId: string): { lead: string; before: string }[] {
     const chat = this.#store.findChat(chatId)
-    if (!chat) return null
-    const { leadChatId } = this.#store.getWorkspace(chat.workspaceId)
-    return leadChatId && leadChatId !== chatId ? leadChatId : null
+    if (!chat) return []
+    const { leadChatId, handedAt } = this.#store.getWorkspace(chat.workspaceId)
+    const { chatId: botId } = this.#store.getBot()
+    const told = leadChatId ? [{ lead: leadChatId, before: '' }] : []
+    if (handedAt && botId && leadChatId !== botId) told.push({ lead: botId, before: 'bot:' })
+    return told.filter(({ lead }) => lead !== chatId && this.#isTold(lead))
   }
 
   /** Looks at a lead when the first of what waits for it is due, or `inMs` from now. */

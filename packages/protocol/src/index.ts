@@ -104,10 +104,24 @@ export const TaskSecret = z.object({
 export type TaskSecret = z.infer<typeof TaskSecret>
 
 /**
+ * Something of Vecdo that the user chose from a list while they wrote, with "@" or "/", as the owner asked on 2026-12-23:
+ * which one it is by its id, so that a name that two have, or that somebody else writes, never means another one.
+ * `project` and `login` (an account) by their ids, `task` by the id of its chat, `skill` by its name.
+ */
+export const Reference = z.object({
+  kind: z.enum(['project', 'login', 'task', 'skill']),
+  id: z.string().min(1).max(200),
+  /** For a skill of a repository: its project. */
+  projectId: Id.optional(),
+})
+export type Reference = z.infer<typeof Reference>
+
+/**
  * A file, a folder or a secret of a message that its words name in their place, which clients draw as a chip, as the
  * owner chose on 2026-12-10: `text.slice(at, at + length)` are its words for the agent, the name of a file, the whole
  * path of a folder or "🔑 name". Exactly one of `attachment`, a file of the message by its id, `folder`, one of its
- * folders by its path, and `secret`, a secret of the task by its name.
+ * folders by its path, `secret`, a secret of the task by its name, and `ref`, what the user chose from a list, which only
+ * a message to Vecdo Bot has: its words are "@name" or "/name".
  */
 export const TextChip = z.object({
   at: z.int().min(0),
@@ -115,6 +129,8 @@ export const TextChip = z.object({
   attachment: z.uuid().optional(),
   folder: z.string().min(1).max(4096).optional(),
   secret: SecretName.optional(),
+  /** One of a kind that this version does not know is no chip, and its words stay words. */
+  ref: Reference.optional().catch(undefined),
 })
 export type TextChip = z.infer<typeof TextChip>
 
@@ -535,8 +551,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('preference'), id: Id, text: z.string() }),
   /**
    * Vecdo kept what the next command takes away (`Backup`), where it happened. `asked`: the user allowed the command;
-   * else nobody was asked, because it was kept first. `kind`: only for a database, which nobody would have been asked
-   * about without it either. How it stands now is in `backup.list`.
+   * else nobody was asked, because it was kept first. `kind`: only for what nobody would have been asked about without it
+   * either: a database, or an env file, like `.env`, that changed in this turn. How it stands now is in `backup.list`.
    */
   z.object({
     type: z.literal('backup'),
@@ -546,7 +562,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     bytes: z.int(),
     expiresAt: z.int(),
     asked: z.boolean(),
-    kind: z.literal('database').optional(),
+    kind: z.enum(['database', 'env']).optional(),
   }),
   /**
    * In the chat of Vecdo Bot: what it learned from the user's own answers (`LearnedRule`), as the engine counted it.
@@ -561,6 +577,12 @@ export const TurnEvent = z.discriminatedUnion('type', [
     text: z.string(),
     rules: z.array(Id),
   }),
+  /**
+   * In the chat of Vecdo Bot: the user asked it to lead these tasks of theirs, so the engine shows a card for them. It
+   * hands nothing over: only `bot.hand` does, with the signature of the app in which the user presses the button.
+   * `text` says it for clients without buttons, and how each task stands now is in its workspace.
+   */
+  z.object({ type: z.literal('lead.asked'), workspaceIds: z.array(Id).min(1).max(20), text: z.string() }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
   z.object({
@@ -1876,8 +1898,25 @@ export const BotSettings = z.object({
    * that was turned on before it could answer does not answer until the user turns this on.
    */
   answers: z.boolean().optional(),
+  /**
+   * With what it works itself, as the user chose it in its composer or its settings: one of the ticked logins of Claude,
+   * an Opus of it, and how much it thinks. `null` or missing: the login with the most left and its newest Opus. It
+   * counts from its next turn on. While nothing may start on it, like below what is kept, it works on the others, and
+   * `VecdoBot.instead` says so.
+   */
+  worksOn: z
+    .object({ accountId: Id, model: z.string().min(1).max(200), effort: Effort.nullable() })
+    .nullable()
+    .optional(),
 })
 export type BotSettings = z.infer<typeof BotSettings>
+
+/** Whether Vecdo Bot itself may work with a model, as the owner decided on 2026-12-19: an Opus of Claude. */
+export const isBotModel = ({ id, name }: Pick<Model, 'id' | 'name'>): boolean => /\bopus\b/i.test(`${id} ${name}`)
+
+/** The efforts that Vecdo Bot can work with: without `ultracode`, whose many agents it cannot have. */
+export const botEfforts = ({ efforts }: Pick<Model, 'efforts'>): Effort[] =>
+  efforts.filter((effort) => effort !== 'ultracode')
 
 export const BOT_DEFAULTS: BotSettings = {
   ...{ on: false, logins: [], agents: 6, keep: 20, tasksADay: 40, wakesADay: null },
@@ -2170,6 +2209,11 @@ export const Workspace = z.object({
    * `null` for a task of its own. A task that such a task starts belongs to the same main chat.
    */
   leadChatId: Id.nullable(),
+  /**
+   * Since when the user has handed it to Vecdo Bot (`bot.hand`), which leads it and the tasks that it split off. Its own
+   * main chat stays. Nothing from an engine that does not know it.
+   */
+  handedAt: z.int().nullable().optional(),
   /** The automation that started this task as one of its runs, `null` for a task of the user. */
   automationId: Id.nullable(),
   createdAt: z.int(),
@@ -3221,6 +3265,16 @@ export const VecdoBot = z.object({
   halted: z.object({ at: z.int(), why: z.string() }).nullable().optional(),
   /** The login and model that it would work on now. */
   worksOn: z.object({ accountId: Id, model: z.string() }).nullable(),
+  /**
+   * With what it answers the user's next message. It may be another login than `worksOn`, because what is kept of a
+   * login is kept for them. `null`: it cannot. Older engines do not say it.
+   */
+  next: z.object({ accountId: Id, model: z.string(), effort: Effort.nullable() }).nullable().optional(),
+  /**
+   * Why it does not work with what the user chose for it (`BotSettings.worksOn`), and with what instead, in words for
+   * them. `null`: it does, or nothing is chosen. Older engines do not say it.
+   */
+  instead: z.string().nullable().optional(),
   /** Why it cannot work now although it is on, like that no login is ticked. */
   problem: z.string().nullable(),
   board: BotBoard,
@@ -3894,7 +3948,10 @@ export const methods = {
     params: z.object({ id: Id, keys: z.boolean().optional(), offline: z.boolean().optional() }),
     result: z.object({ bot: VecdoBot, resumed: Resumed }),
   },
-  /** "Hand to Vecdo Bot": Vecdo Bot leads this task from now on. With `to: false` the user takes it back. */
+  /**
+   * "Hand to Vecdo Bot": Vecdo Bot leads this task from now on, which the app of the user signs. With `to: false` the user
+   * takes it back, or a task that Vecdo Bot started.
+   */
   'bot.hand': { params: z.object({ workspaceId: Id, to: z.boolean() }), result: Workspace },
   /**
    * "Hand over": Vecdo Bot does this by itself from now on. The request says all of the rule, so that the signature of the

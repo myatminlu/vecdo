@@ -966,7 +966,12 @@ export const askedAbout = ({ text, about }: Pick<Turn, 'text' | 'about'>) =>
  * every agent in the same way, since not every CLI knows them by these signs. Files and folders with "@" are paths in
  * the folder of the task, which every agent can read.
  */
-export function mentionsIn(text: string, skills: { name: string; path: string }[], servers: string[]): string {
+export function mentionsIn(
+  text: string,
+  skills: { name: string; path: string }[],
+  servers: string[],
+  who = 'The user',
+): string {
   const said = new Set([...text.matchAll(/(?:^|\s)([/@][\w.:-]+)/g)].map(([, word]) => word?.replace(/[.:]+$/, '')))
   const named = skills.filter(({ name }) => said.has(`/${name}`))
   const tools = servers.filter((name) => said.has(`@${name}`))
@@ -975,7 +980,7 @@ export function mentionsIn(text: string, skills: { name: string; path: string }[
     ...named.map(({ name, path }) => `- The skill "${name}": read ${join(path, 'SKILL.md')} first, and follow it.`),
     ...tools.map((name) => `- The tools of the MCP server "${name}".`),
   ]
-  return `\n\nThe user names these in the message, to be used for it:\n${lines.join('\n')}`
+  return `\n\n${who} names these in the message, to be used for it:\n${lines.join('\n')}`
 }
 
 const numbered = (texts: string[]) =>

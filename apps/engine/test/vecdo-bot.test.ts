@@ -127,7 +127,7 @@ test('it starts a task without a question, on a ticked login, and the agent ther
     tool('new_task', { project: project.name, name: 'The API', task: 'Build the API' }),
   )
   expect(said).toMatch(
-    /^Started "The API" \([0-9a-f]{8}\) in .+, on the branch vecdo\/the-api, with (Saya|YEC) and Sonnet/,
+    /^Started "The API" \([0-9a-f]{8}\) in .+, on the branch vecdo\/the-api, with (Saya|YEC) \(Claude\) and Sonnet/,
   )
   const task = await has('The API', 'finished')
   expect(await client().request('decision.list', {})).toEqual([])

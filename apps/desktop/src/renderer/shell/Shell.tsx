@@ -20,6 +20,7 @@ import { AutomationsPage } from '../automations/AutomationsPage.tsx'
 import { useBotActions } from '../bot/actions.tsx'
 import { BotIcon } from '../bot/BotMark.tsx'
 import { BotPage } from '../bot/BotPage.tsx'
+import { HandOvers } from '../bot/hand-overs.ts'
 import { LearnedRules } from '../bot/learned.ts'
 import { BOT_NAME, botRoute, headWords, ledByBot, sideOf, whileBotLooks, withoutBot } from '../bot/plan.ts'
 import { uploadsOf } from '../composer/attachments.ts'
@@ -1052,6 +1053,22 @@ export function Shell({ client }: { client: EngineClient }) {
       client.request('bot.handOver', { id, projectId, category, title, rule, covers }),
     takeBack: (id: string) => client.request('bot.takeBack', { id }),
   }
+  // The tasks on a card of its chat, as they are now, whatever they were when it was shown.
+  const handOvers = {
+    find: (workspaceId: string) => {
+      const workspace = everything.workspaces.find(({ id }) => id === workspaceId)
+      if (!workspace || workspace.archivedAt !== null) return null
+      const taken = workspace.handedAt || (bot?.chatId && workspace.leadChatId === bot.chatId)
+      return {
+        ...{ id: workspaceId, name: workspace.name },
+        project: everything.projects.find(({ id }) => id === workspace.projectId)?.name ?? 'a project that is gone',
+        led: led.has(workspaceId) ? (taken ? ('taken' as const) : ('with' as const)) : ('no' as const),
+      }
+    },
+    on: bot?.on === true,
+    answering: bot?.answering === true,
+    hand: (workspaceId: string, to: boolean) => client.request('bot.hand', { workspaceId, to }),
+  }
   const editModels = () => go({ kind: 'settings', page: 'models' })
 
   // The sidebar and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay the
@@ -1161,6 +1178,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     onResume={bots.resume}
                     onOpenTask={(workspaceId) => go({ kind: 'task', workspaceId })}
                     onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
+                    onOpenProject={(projectId) => go({ kind: 'project', projectId })}
                     onSettings={() => go({ kind: 'settings', page: 'bot' })}
                   />
                 )}
@@ -1364,6 +1382,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
                     onResume={pausing.resumeTask}
                     onOpenBot={led.has(task.workspace.id) ? () => go({ kind: 'bot' }) : undefined}
+                    handOver={(one) => bots.taskRows(one)[0]}
                   />
                 )}
                 {route.kind === 'task' && !task && !activePending && data.loaded && (
@@ -1460,7 +1479,9 @@ export function Shell({ client }: { client: EngineClient }) {
   // What Vecdo kept before commands took it away, for the lines of the chats and for Storage.
   return (
     <KeptBackups value={kept}>
-      <LearnedRules value={learned}>{screen}</LearnedRules>
+      <LearnedRules value={learned}>
+        <HandOvers value={handOvers}>{screen}</HandOvers>
+      </LearnedRules>
     </KeptBackups>
   )
 }
