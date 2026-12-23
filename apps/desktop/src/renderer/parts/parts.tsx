@@ -1,5 +1,5 @@
 import type { Account, Family, Project } from '@vecdo/protocol'
-import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react'
+import { type ButtonHTMLAttributes, type ReactNode, type Ref, useId } from 'react'
 import iconComputer from '../assets/icon-computer.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconPause from '../assets/icon-pause-12.svg'
@@ -163,23 +163,29 @@ export function Segmented<T extends string>({
   choices,
   value,
   label,
+  wraps = false,
   onChange,
 }: {
   choices: { value: T; label: string }[]
-  value: T
+  /** `null`: nothing is chosen yet. */
+  value: T | null
   /** For screen readers: what is chosen. */
   label: string
+  /** Where there may be less room than the choices need, like on a card beside the board: they go on in another line. */
+  wraps?: boolean
   onChange: (value: T) => void
 }) {
+  // Two that ask for the same, like on two cards of a chat, are two groups for the browser.
+  const group = useId()
   return (
-    <fieldset className={styles.segmented}>
+    <fieldset className={wraps ? styles.segmentedWraps : styles.segmented}>
       <legend className={styles.hidden}>{label}</legend>
       {choices.map((choice) => (
         <label key={choice.value} className={choice.value === value ? styles.segmentOn : styles.segment}>
           <input
             type="radio"
             className={styles.hidden}
-            name={label}
+            name={group}
             checked={choice.value === value}
             onChange={() => onChange(choice.value)}
           />
