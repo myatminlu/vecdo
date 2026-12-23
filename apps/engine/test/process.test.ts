@@ -5,21 +5,20 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type ChatEvent, EngineInfo } from '@vecdo/protocol'
-import { beforeEach, expect, onTestFinished, test, vi } from 'vitest'
-import { addAccount, connect as connectTo, ended, newChat, notOnWindowsYet, temporaryFolder } from './helpers.ts'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import {
+  addAccount,
+  connect as connectTo,
+  ended,
+  newChat,
+  notOnWindowsYet,
+  temporaryFolder,
+  timeLeft,
+} from './helpers.ts'
 
 const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url))
 
-/**
- * When the test that runs ends, less a second. A wait for a started process gets all the time of its test, which is
- * the time of the project for a slow computer (vitest.config.ts), and still says what was not there: a Mac of GitHub
- * started an engine later than 10 s (run 50753826780).
- */
-let ends = 0
-beforeEach(({ task }) => {
-  ends = Date.now() + task.timeout - 1_000
-})
-const left = () => ends - Date.now()
+const left = timeLeft()
 
 /** Starts the engine the way a user does, as its own process. */
 function launch(dataDir: string) {

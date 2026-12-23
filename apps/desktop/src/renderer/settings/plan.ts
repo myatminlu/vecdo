@@ -21,6 +21,7 @@ export type SettingsPage =
   | 'general'
   | 'appearance'
   | 'notifications'
+  | 'voice'
   | 'storage'
   | 'usage'
   | 'shortcuts'

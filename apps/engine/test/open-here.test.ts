@@ -248,7 +248,8 @@ function busyAgent(): AgentAdapter {
 
 notOnWindows(
   'what Vecdo does not show runs as the agent wrote it: another app by name, a folder, a program, another kind of address',
-  { timeout: 60_000 },
+  // 23 commands one after the other, for which a very busy computer may need more than the time of every test.
+  { timeout: 180_000 },
   async () => {
     const { client, workspace, commands, say, asWritten, shown, kept } = await setup({ adapter: busyAgent() })
     writeFileSync(join(workspace.path, 'report.pdf'), 'a report')

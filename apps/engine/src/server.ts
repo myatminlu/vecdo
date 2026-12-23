@@ -23,6 +23,7 @@ import {
   type ServerMessage,
   type Skill,
   searchWords,
+  type VoiceEvent,
 } from '@vecdo/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
 import type { Attachments } from './attachments.ts'
@@ -56,6 +57,7 @@ import type { Store } from './store.ts'
 import { SecretRefused, type TaskSecrets } from './task-secrets.ts'
 import type { Terminals, Viewer } from './terminals.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
+import type { Speaker, Voice } from './voice.ts'
 import type { Workspaces } from './workspaces.ts'
 
 const HELLO_TIMEOUT_MS = 5_000
@@ -101,6 +103,7 @@ interface Parts {
   localSetup: LocalSetup
   taskSecrets: TaskSecrets
   service: Service
+  voice: Voice
   github: GitHub
   finder: FileFinder
   addAccount(params: Params<'account.add'>): Promise<Account>
@@ -159,6 +162,7 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
       connections.delete(connection)
       engine.terminals.leave(connection)
       engine.browser.leave(connection)
+      engine.voice.leave(connection)
       engine.confirmations.left(connection)
     })
   })
@@ -173,7 +177,7 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
   }
 }
 
-class Connection implements Viewer {
+class Connection implements Viewer, Speaker {
   readonly #socket: WebSocket
   readonly #store: Store
   readonly #handlers: Handlers
@@ -223,6 +227,7 @@ class Connection implements Viewer {
       backups,
       localSetup,
       service,
+      voice,
       github,
       finder,
       taskSecrets,
@@ -305,6 +310,7 @@ class Connection implements Viewer {
         const answers = params.vecdoBot?.answers
         // At once, also what it looks at or checks now.
         if (answers !== undefined) vecdoBot.answersSwitched(answers)
+        if (params.voice) voice.changed()
         return settings
       },
       'account.add': async (params) => {
@@ -394,6 +400,36 @@ class Connection implements Viewer {
         browser.answer(id, reply)
         return {}
       },
+      'voice.key': (params) => voice.key(params),
+      'voice.start': (params) => {
+        voice.start(this, params)
+        return {}
+      },
+      'voice.sound': (params) => {
+        voice.sound(this, params)
+        return {}
+      },
+      'voice.done': (params) => {
+        voice.done(this, params)
+        return {}
+      },
+      'voice.stop': (params) => {
+        voice.stop(this, params)
+        return {}
+      },
+      'voice.here': (params) => {
+        voice.here(this, params)
+        return {}
+      },
+      'voice.mute': (params) => {
+        voice.mute(this, params)
+        return {}
+      },
+      'voice.answer': (params) => {
+        voice.answer(this, params)
+        return {}
+      },
+      'voice.today': () => ({ seconds: voice.today() }),
       'chat.create': (params) => store.createChat(params),
       'chat.list': ({ workspaceId }) => store.listChats(workspaceId),
       'chat.rename': ({ id, title }) => store.renameChat(id, title),
@@ -611,6 +647,10 @@ class Connection implements Viewer {
     this.#send({ type: 'browser.command', id, tab, command })
   }
 
+  voice(id: string, event: VoiceEvent): void {
+    this.#send({ type: 'voice', id, event })
+  }
+
   behind(): number {
     return this.#socket.bufferedAmount
   }
@@ -633,16 +673,17 @@ class Connection implements Viewer {
       const level = this.#level()
       const need = needOf(method as Method, parsed.data as never)
       const allowed = may(level, need)
+      // An app that waits to be accepted has the rights of a terminal, and asks nobody for more.
+      if (allowed !== 'yes' && level === 'terminal' && !this.#devices.isTerminal(this.#deviceId)) {
+        throw new RequestError(
+          'unauthorized',
+          'This app is not accepted as yours yet. Say "It is mine" in one that is, in Settings › Devices.',
+        )
+      }
       if (allowed === 'no') throw new RequestError('unauthorized', refusal(level, need))
       if (allowed === 'confirm') {
-        // Only for `vecdo` in a terminal, where the user typed it: an app that waits to be accepted asks nobody.
-        if (!this.#devices.isTerminal(this.#deviceId)) {
-          throw new RequestError(
-            'unauthorized',
-            'This app is not accepted as yours yet. Say "It is mine" in one that is, in Settings › Devices.',
-          )
-        }
-        // The terminal waits, and an app of the user says yes or no. With a yes it is the request of that app.
+        // For `vecdo` in a terminal, where the user typed it. The terminal waits, and an app of the user says yes or no.
+        // With a yes it is the request of that app.
         this.#send({ type: 'confirming', id })
         const said = await this.#confirmations.ask(this, method, isProven(method) ? params : parsed.data)
         const result = await this.#granting(said.by, said.proof, method, params, parsed.data, handler)

@@ -1,16 +1,32 @@
 // @vitest-environment jsdom
 import type { EngineClient } from '@vecdo/client'
-import type { Account, Attachment, Chat, ChatEvent, Decision, Project, VecdoBot, Workspace } from '@vecdo/protocol'
+import {
+  type Account,
+  type Attachment,
+  type Chat,
+  type ChatEvent,
+  type Decision,
+  type Project,
+  type VecdoBot,
+  VOICE_DEFAULTS,
+  type Workspace,
+} from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { BOARD, type BotPages, COMPUTER, closeTabs, tabOfPage } from '../src/renderer/bot/panel.ts'
 import { NO_PAGES, openPage, showPage } from '../src/renderer/panel/pages.ts'
+import type { Voice } from '../src/renderer/voice/context.ts'
+import * as made from './voice-setup.ts'
 
 // What a task showed for its question is looked at on the page of Vecdo Bot like in the chat of the task, as the owner
 // asked on 2026-12-23: the page with Preview, which opens beside the chat as a tab after the board, and the pictures.
 
 let Shell: typeof import('../src/renderer/shell/Shell.tsx').Shell
+
+/** The voice of the window. There is none, as in a browser, until a test makes one up. */
+const heard = vi.hoisted(() => ({ voice: null as Voice | null }))
+vi.mock('../src/renderer/voice/useVoice.ts', () => ({ useVoice: () => heard.voice }))
 
 /** How wide the page of the bot is: jsdom draws nothing, so that every element is as wide as this. */
 let room = 1200
@@ -300,6 +316,49 @@ test('⌘L and ⌘↓ bring the chat back from under the tabs first, and then do
     await flush()
     expect(covered()).toBe(false)
     expect(scrolled).toHaveBeenCalled()
+    for (const unmount of unmounts.splice(0)) unmount()
+    holder.remove()
+  }
+})
+
+test('Talk comes out from under the tabs, so that its Cancel is never behind them', async () => {
+  // jsdom knows no styles: what a screen reader is not told of stands for what nobody sees.
+  const sees = function (this: Element) {
+    return this.closest('[aria-hidden="true"]') === null
+  }
+  const before = Object.getOwnPropertyDescriptor(Element.prototype, 'checkVisibility')
+  Object.defineProperty(Element.prototype, 'checkVisibility', { configurable: true, value: sees })
+  onTestFinished(() => {
+    heard.voice = null
+    if (before) Object.defineProperty(Element.prototype, 'checkVisibility', before)
+    else Reflect.deleteProperty(Element.prototype, 'checkVisibility')
+  })
+  // In a wide window, and in a narrow one, where the tabs lie over the chat without being asked to.
+  for (const width of [1200, 600]) {
+    room = width
+    const control = made.voice(made.app(), made.microphone().open)
+    const stops = control.use(made.engine().client)
+    const nothing = { onSettings: () => {}, onOpenTask: () => {}, onSystemSettings: () => {} }
+    heard.voice = { control, settings: VOICE_DEFAULTS, ...nothing }
+    const { holder, click } = await shown()
+    /** Where the card of Talk is: over the message box of the chat, or at the end of the window. */
+    const place = () => {
+      const cards = [...holder.querySelectorAll('section[aria-label="Talk"]')]
+      return cards.map((card) => (card.closest('main') ? 'chat' : 'end'))
+    }
+    await click('Talk')
+    expect(place()).toEqual(['chat'])
+    await click('Preview')
+    if (width === 1200) {
+      // Beside the chat it covers nothing.
+      expect(place()).toEqual(['chat'])
+      await click('Over the whole window')
+    }
+    expect(place()).toEqual(['end'])
+    await click('Back to the chat')
+    expect(place()).toEqual(['chat'])
+    control.close()
+    stops()
     for (const unmount of unmounts.splice(0)) unmount()
     holder.remove()
   }

@@ -28,7 +28,7 @@ import type { BotPages } from '../bot/panel.ts'
 import { BOT_NAME, botRoute, headWords, ledByBot, sideOf, whileBotLooks, withoutBot } from '../bot/plan.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { withoutSigns } from '../composer/chips.ts'
-import { pickedOf } from '../composer/choice.ts'
+import { pickedOf, startChoice } from '../composer/choice.ts'
 import type { Command } from '../composer/commands.ts'
 import { readDraft, readPick, saveDraft, savePick } from '../composer/drafts.ts'
 import { EditModels } from '../composer/ModelMenu.tsx'
@@ -76,12 +76,17 @@ import { SkillsPage } from '../settings/SkillsPage.tsx'
 import { StoragePage } from '../settings/StoragePage.tsx'
 import { UsagePage } from '../settings/UsagePage.tsx'
 import { VecdoBotPage } from '../settings/VecdoBotPage.tsx'
+import { VoicePage } from '../settings/VoicePage.tsx'
 import { type EngineData, EngineState, useBrowsed, useEngineData } from '../state/engine-state.ts'
 import { useLists, useStable } from '../state/same.ts'
 import { FollowUps } from '../task/follow-ups.ts'
 import { NewTab } from '../task/NewTab.tsx'
 import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
 import { TaskView } from '../task/TaskView.tsx'
+import { VoiceContext } from '../voice/context.ts'
+import { watchFront } from '../voice/seen.ts'
+import { TalkAtEnd } from '../voice/Talk.tsx'
+import { useVoice } from '../voice/useVoice.ts'
 import { BranchMenu } from './BranchMenu.tsx'
 import { CleanUpTasks } from './CleanUpTasks.tsx'
 import { CloneDialog } from './CloneDialog.tsx'
@@ -180,6 +185,7 @@ const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string
   general: 'General',
   appearance: 'Appearance',
   notifications: 'Notifications',
+  voice: 'Voice and spelling',
   storage: 'Storage',
   usage: 'Usage',
   shortcuts: 'Keyboard shortcuts',
@@ -903,20 +909,35 @@ export function Shell({ client }: { client: EngineClient }) {
   }
 
   useNotifications(state, everything, go)
+  // With what a new task starts, as "New conversation" shows it first.
+  const starts = useMemo(() => startChoice(data.accounts, data.settings), [data.accounts, data.settings])
+  const voice = useVoice(client, data.settings?.voice, {
+    onSettings: () => go({ kind: 'settings', page: 'voice' }),
+    onOpenTask: (workspaceId) => go({ kind: 'task', workspaceId }),
+    here: {
+      workspaceId: route.kind === 'task' ? (task?.workspace.id ?? null) : null,
+      projectId: project?.id ?? (route.kind === 'new' || route.kind === 'project' ? route.projectId : null),
+      start: starts && pickedOf(starts),
+    },
+  })
 
   /** What the composer does itself: "/mcp" shows the MCP servers, which agents tell people to see that way. */
   const command = (_: Command) => go({ kind: 'settings', page: 'skills' })
 
   // The keys of the app, from anywhere. Writing a message, stopping and going to the latest message belong to the task,
   // which handles them.
-  const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole })
-  latest.current = { go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole }
+  const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole, voice })
+  latest.current = { go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole, voice }
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       const shortcut = shortcutOf(event, mac)
       if (!shortcut || shortcut === 'focus' || shortcut === 'stop' || shortcut === 'latest') return
       // ⇧⌘↩ elsewhere stays with what has the keys, like a new line in the composer of a new conversation.
       if (shortcut === 'whole' && !latest.current.canWhole) return
+      // Nor do the keys of the voice, where that is off.
+      const speaks = latest.current.voice
+      if (shortcut === 'dictate' && !speaks?.settings.dictate) return
+      if (shortcut === 'talk' && !speaks?.settings.talk) return
       event.preventDefault()
       event.stopPropagation()
       const {
@@ -948,6 +969,10 @@ export function Shell({ client }: { client: EngineClient }) {
       // Held down, it does it once, instead of flipping the panel back and forth.
       else if (shortcut === 'whole') {
         if (!event.repeat) toggleWhole()
+      } else if (shortcut === 'dictate') {
+        if (!event.repeat) speaks?.control.toggleHere()
+      } else if (shortcut === 'talk') {
+        if (!event.repeat) speaks?.control.talk.toggle()
       } else if (shortcut === 'previousTab') tab(at - 1)
       else if (shortcut === 'nextTab') tab(at + 1)
       else if (opened[shortcut.tab - 1]) tab(shortcut.tab - 1)
@@ -1324,6 +1349,9 @@ export function Shell({ client }: { client: EngineClient }) {
                 )}
                 {route.kind === 'settings' && route.page === 'appearance' && <AppearancePage />}
                 {route.kind === 'settings' && route.page === 'notifications' && <NotificationsPage />}
+                {route.kind === 'settings' && data.settings?.voice && route.page === 'voice' && (
+                  <VoicePage state={state} voice={data.settings.voice} />
+                )}
                 {route.kind === 'settings' && route.page === 'shortcuts' && <ShortcutsPage />}
                 {route.kind === 'settings' &&
                   route.page.startsWith('project:') &&
@@ -1509,6 +1537,7 @@ export function Shell({ client }: { client: EngineClient }) {
                   />
                 )}
               </main>
+              {voice && <TalkAtEnd voice={voice} covered={covered} />}
             </div>
           </div>
         </Preferences>
@@ -1522,7 +1551,7 @@ export function Shell({ client }: { client: EngineClient }) {
         <HandOvers value={handOvers}>
           <Lending value={lending}>
             <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-              {screen}
+              <VoiceContext value={voice}>{screen}</VoiceContext>
             </BotMood>
           </Lending>
         </HandOvers>
@@ -1550,21 +1579,9 @@ function useWithoutBot(all: EngineData): EngineData {
   return data
 }
 
-/**
- * Whether the window is in front, now and whenever that changes: the app says so, also while a page of its browser has
- * the keys, and in a browser the page itself.
- */
+/** Whether the window is in front, now and whenever that changes. */
 function useInFront(): boolean {
   const [front, setFront] = useState(() => document.hasFocus())
-  useEffect(() => {
-    if (bridge) return bridge.onFront(setFront)
-    const look = () => setFront(document.hasFocus())
-    window.addEventListener('focus', look)
-    window.addEventListener('blur', look)
-    return () => {
-      window.removeEventListener('focus', look)
-      window.removeEventListener('blur', look)
-    }
-  }, [])
+  useEffect(() => watchFront(setFront), [])
   return front
 }

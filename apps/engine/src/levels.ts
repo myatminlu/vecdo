@@ -92,6 +92,17 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'terminal.resize': 'app',
   'terminal.close': 'app',
   'terminal.running': 'app',
+  // The microphone of the user and their key of Google, for which they pay. Never one that a terminal asks an app to
+  // confirm: that keeps the request as it came, and this one has the key.
+  'voice.key': 'app',
+  'voice.start': 'app',
+  'voice.sound': 'app',
+  'voice.done': 'app',
+  'voice.stop': 'app',
+  'voice.here': 'app',
+  'voice.mute': 'app',
+  'voice.answer': 'app',
+  'voice.today': 'read',
   'workspace.apply': 'work',
   'workspace.unapply': 'work',
   'chat.create': 'work',

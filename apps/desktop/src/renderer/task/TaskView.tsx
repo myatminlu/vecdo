@@ -53,6 +53,7 @@ import { type Task, tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { useAnswered } from '../state/answered.ts'
 import { type EngineData, type EngineState, useChatEvents, useChatsEvents } from '../state/engine-state.ts'
+import { useStaysAtEnd } from './at-end.ts'
 import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
 import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
@@ -206,6 +207,7 @@ export function TaskView({
   const [about, setAbout] = useState<About | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
+  const end = useStaysAtEnd(scroller, following)
   /** Whether the user reads higher up, and how many blocks the chat had then: those after them are new to the user. */
   const [away, setAway] = useState(false)
   const seen = useRef(0)
@@ -775,10 +777,11 @@ export function TaskView({
                 </div>
               )}
               <div
-                ref={scroller}
+                ref={end.box}
                 className={shownFile === null ? styles.scroll : styles.hidden}
                 onScroll={(event) => {
                   const box = event.currentTarget
+                  if (!end.byUser(box)) return
                   const below = box.scrollHeight - box.scrollTop - box.clientHeight
                   following.current = below < FOLLOW_PX
                   if (below > LATEST_PX === away) return
@@ -934,6 +937,7 @@ export function TaskView({
                     <Composer
                       text={text}
                       onText={setText}
+                      draftKey={draftKey}
                       placeholder={running ? 'Tell it more while it works' : 'Add a follow-up'}
                       account={next?.account ?? null}
                       model={next ? modelName(next.account, next.model) : null}

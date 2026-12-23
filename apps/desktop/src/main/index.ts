@@ -37,6 +37,7 @@ import { canImport, importCookies, importedSites, importProfiles, importSites, r
 import { keepKeyboard, startKeepingKeyboard, watchTyping } from './keyboard.ts'
 import { systemNoteId } from './note-ids.ts'
 import { artifactEscapeScript } from './page-scripts.ts'
+import { offerSpelling, serveSpelling } from './spelling.ts'
 import { setTrayWaiting, startTray, waitingDot } from './tray.ts'
 import {
   checkForUpdate,
@@ -47,6 +48,7 @@ import {
   startUpdates,
   updateStatus,
 } from './updates.ts'
+import { closeMicrophone, guardMicrophone, serveVoice } from './voice.ts'
 
 // The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
 
@@ -166,6 +168,8 @@ function createWindow(): void {
     if (!['darwin', 'win32'].includes(process.platform) || quitting) return
     event.preventDefault()
     window.hide()
+    // Nobody speaks to a window that they closed.
+    closeMicrophone(window)
   })
   window.webContents.setWindowOpenHandler(({ url }) => {
     openOutside(url)
@@ -173,6 +177,7 @@ function createWindow(): void {
   })
   window.webContents.on('will-navigate', (event) => event.preventDefault())
   watchTyping(window)
+  offerSpelling(window)
   // Ctrl+Q ends the app on Windows, like ⌘Q of the menu on a Mac.
   if (process.platform === 'win32') {
     window.webContents.on('before-input-event', (event, input) => {
@@ -278,6 +283,8 @@ function capture(window: BrowserWindow, file: string): void {
 
 ipcMain.handle('vecdo:engine', (_, restart: unknown) => engine(restart === true))
 serveDevice()
+serveVoice(NODE, CAPTURE !== undefined)
+serveSpelling()
 ipcMain.handle('vecdo:pick-folder', async (event) => {
   if (CAPTURE && CAPTURE_FOLDER) return CAPTURE_FOLDER
   const window = BrowserWindow.fromWebContents(event.sender)
@@ -663,6 +670,7 @@ if (!SECOND)
       startTray(showWindow)
     }
     setUpBrowserSession(`${app.getName()}/${app.getVersion()}`)
+    guardMicrophone()
     createWindow()
     // Not while a screen is captured, which ends at once.
     if (!CAPTURE) void startUpdates()

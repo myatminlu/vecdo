@@ -22,9 +22,11 @@ import {
   readDeciderCompare,
   readDeciderNext,
 } from '../src/instructions.ts'
-import { addAccount, collect, connect, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
+import { addAccount, collect, connect, memorySecrets, newChat, temporaryFolder, timeLeft } from './helpers.ts'
 
 // What an agent asks or offers at the end of its turn, which the Decider answers the way the user would.
+
+const left = timeLeft()
 
 const ASKS = 'Login API is done, the checks pass.\n1. Merge PR #12 into dev?\n2. Admin panel or mobile first?'
 
@@ -127,15 +129,13 @@ async function setup() {
         expect(last?.kind).toBe(kind)
         expect(last?.status).not.toBe('thinking')
       },
-      { timeout: 10_000 },
+      { timeout: left() },
     )
     return (await runs())[0] as DeciderRun
   }
   const started = () => events.flatMap(({ event }) => (event.type === 'turn.started' ? [event] : []))
   const ends = () => events.filter(({ event }) => event.type === 'turn.finished').length
-  // A turn and a run of the Decider each, which a slow computer, like the Macs of GitHub, needs seconds for.
-  const settled = (count: number) =>
-    vi.waitFor(() => expect(ends()).toBe(count), { timeout: Math.max(10_000, count * 4_000) })
+  const settled = (count: number) => vi.waitFor(() => expect(ends()).toBe(count), { timeout: left() })
   const mode = (to: 'off' | 'learn' | 'on') =>
     client.request('settings.set', { decider: { mode: to, dailyMax: 100, otherAgents: false } })
   return { client, plan, told, events, say, runs, thought, started, settled, mode }
@@ -171,7 +171,7 @@ test('while it learns, it answers the end of a turn for itself, and compares wit
 
   await say('1. ok 2. admin first')
   await settled(2)
-  await vi.waitFor(() => expect(notices(events)).toHaveLength(1), { timeout: 10_000 })
+  await vi.waitFor(() => expect(notices(events)).toHaveLength(1), { timeout: left() })
   expect(notices(events)[0]).toBe(
     'The Decider would have answered:\n- Merge PR #12 into dev: yes (the same as you)\n- Admin or mobile first: admin first (the same as you)',
   )
@@ -195,7 +195,7 @@ test('after "Pause all" the Decider starts no task: what it decided goes on with
   await say('Build the login API')
   await settled(1)
   // It thinks about the end of the turn when the user pauses everything.
-  await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('thinking'), { timeout: 10_000 })
+  await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('thinking'), { timeout: left() })
   const paused = await client.request('pause.start', { id: randomUUID(), chatIds: null })
   expect(paused.all).not.toBeNull()
   decide()
@@ -369,13 +369,13 @@ test('when the user writes while it thinks, it leaves nothing to them under thei
   })
   await mode('on')
   const { id: first } = await say('Protect the main branch')
-  await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('thinking'), { timeout: 10_000 })
+  await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('thinking'), { timeout: left() })
   // The user answers the agent's point themselves while the Decider still thinks about it.
   await say('No, not now')
   think()
   await settled(2)
   await vi.waitFor(async () => expect((await runs()).every(({ status }) => status !== 'thinking')).toBe(true), {
-    timeout: 10_000,
+    timeout: left(),
   })
   expect(events.filter(({ turnId, event }) => turnId === first && event.type === 'notice' && event.left)).toEqual([])
 })
@@ -419,7 +419,7 @@ test('it does not go round in circles: the same answer again, or ten times in a 
   await vi.waitFor(
     () =>
       expect(notices(same.events).at(-1)).toBe('The Decider waits for you, because the agent said the same as before.'),
-    { timeout: 10_000 },
+    { timeout: left() },
   )
   expect(same.started()).toHaveLength(2)
 
@@ -431,7 +431,7 @@ test('it does not go round in circles: the same answer again, or ten times in a 
   await many.settled(11)
   await vi.waitFor(
     () => expect(notices(many.events).at(-1)).toBe('The Decider went on 10 times in a row, so it waits for you now.'),
-    { timeout: 10_000 },
+    { timeout: left() },
   )
   expect(many.started().filter(({ byDecider }) => byDecider)).toHaveLength(10)
 }, 120_000)
