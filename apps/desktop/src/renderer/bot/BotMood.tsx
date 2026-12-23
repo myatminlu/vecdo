@@ -53,11 +53,40 @@ export function BotMood({
 
 export const useBotMood = (): Mood => useContext(Now).mood
 
-/** Its character as it is now. `awake`: it does not sleep, because the user writes to it. */
+/** How long it stays awake after the pointer moved. */
+export const HERE_MS = 60_000
+
+/** Whether the user is at the window: the pointer moved in it not long ago. Looked for only while that `matters`. */
+function useHere(matters: boolean): boolean {
+  const [here, setHere] = useState(false)
+  useEffect(() => {
+    if (!matters) return
+    let timer: ReturnType<typeof setTimeout>
+    const moved = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => setHere(false), HERE_MS)
+      setHere(true)
+    }
+    window.addEventListener('pointermove', moved)
+    return () => {
+      window.removeEventListener('pointermove', moved)
+      clearTimeout(timer)
+      setHere(false)
+    }
+  }, [matters])
+  return here
+}
+
+/**
+ * Its character as it is now. `awake`: it does not sleep, because the user writes to it. `wakes`: nor while the pointer
+ * moves, which it looks at.
+ */
 export function BotCharacter({
   awake = false,
+  wakes = false,
   ...how
-}: Omit<ComponentProps<typeof Character>, keyof Shown> & { awake?: boolean }) {
+}: Omit<ComponentProps<typeof Character>, keyof Shown> & { awake?: boolean; wakes?: boolean }) {
   const { mood, starts } = useContext(Now)
-  return <Character mood={awake && mood === 'asleep' ? 'quiet' : mood} starts={starts} {...how} />
+  const here = useHere(wakes && mood === 'asleep')
+  return <Character mood={(awake || here) && mood === 'asleep' ? 'quiet' : mood} starts={starts} {...how} />
 }

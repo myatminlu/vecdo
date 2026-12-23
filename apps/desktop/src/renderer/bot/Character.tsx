@@ -1,10 +1,13 @@
-import { type CSSProperties, memo, type PointerEvent, useEffect, useId, useRef, useState } from 'react'
+import { type CSSProperties, type MouseEvent, memo, useEffect, useId, useRef, useState } from 'react'
 import { lessMotion } from '../appearance/prefs.ts'
 import styles from './Character.module.css'
-import type { Mood } from './mood.ts'
+import { gazeTo, type Point } from './gaze.ts'
+import { CALMS, type Mood, type Play, playOf } from './mood.ts'
 
 /** Up to this size only what can be told apart is drawn: no mouth, no mark, no gold leaf. */
 const SMALL = 40
+/** How far down its eyes are. */
+const EYES = 0.43
 /** It rocks this long while it works. After that only the light on the mark runs, so that it can stand there all day. */
 const LIVELY_MS = 12_000
 /** The blocks of the mark of Vecdo (docs/brand/logo/svg/vecdo-mark-on-dark.svg), in the order the light runs. */
@@ -26,20 +29,33 @@ const RUN = [0, 1, 2, 3, 4, 3, 2, 1]
 const EGG = 'M50 5C71 5 88 33 88 60 88 83 72 95 50 95S12 83 12 60C12 33 29 5 50 5Z'
 const FRINGE = [13, 9, 11, 7, 9, 6, 8, 6, 9, 7, 11, 9, 13]
 
+/** What it lets off when it is angry, and the mark of anger that comics draw at the head. */
+const STEAM = 'M0 0a4 4 0 0 1 3.4-5.2 5.4 5.4 0 0 1 9.8-1.2A4.6 4.6 0 0 1 14 2.4H2.6A2.6 2.6 0 0 1 0 0z'
+const VEIN = 'M-7-2.6Q-2.6-2.6-2.6-7M2.6-7Q2.6-2.6 7-2.6M7 2.6Q2.6 2.6 2.6 7M-2.6 7Q-2.6 2.6-7 2.6'
+
 const STILL = { transform: 'none' }
 const to = (transform: string, offset?: number): Keyframe =>
   offset === undefined ? { transform } : { transform, offset }
 
 /** What the character does once. Nothing moves for those who asked for less motion. */
 function movesOf(svg: SVGSVGElement) {
-  const running: Animation[] = []
+  const running = new Map<string, Animation[]>()
   const timers: ReturnType<typeof setTimeout>[] = []
   const after = (ms: number, act: () => void) => void timers.push(setTimeout(act, ms))
+  const rest = (part: string) => {
+    for (const one of running.get(part) ?? []) one.cancel()
+    running.delete(part)
+  }
+  /** Only the last one of a part goes on, so that many clicks do not pile up. */
   const move = (part: string, frames: Keyframe[], duration: number, easing = 'ease-in-out') => {
+    rest(part)
     // jsdom, in which the tests draw whole pages, has no animations.
     if (lessMotion() || !svg.animate) return
-    for (const one of svg.querySelectorAll(`[data-part="${part}"]`))
-      running.push(one.animate(frames, { duration, easing }))
+    const parts = [...svg.querySelectorAll(`[data-part="${part}"]`)]
+    running.set(
+      part,
+      parts.map((one) => one.animate(frames, { duration, easing })),
+    )
   }
   /** Rocks and comes to rest, like the toy that always stands up again. */
   const swing = (degrees: number, duration = 2600) => {
@@ -49,6 +65,11 @@ function movesOf(svg: SVGSVGElement) {
       return to(`translateX(${angle * 0.6}px) rotate(${angle}deg)`)
     })
     move('rock', steps, duration, 'linear')
+  }
+  const shake = (px: number, degrees: number, times: number, duration: number) => {
+    const sides = Array.from({ length: times }, (_, at) => (at % 2 ? -1 : 1))
+    const steps = sides.map((side) => to(`translateX(${side * px}px) rotate(${side * degrees}deg)`))
+    move('rock', [STILL, ...steps, STILL], duration, 'linear')
   }
   return {
     after,
@@ -86,11 +107,27 @@ function movesOf(svg: SVGSVGElement) {
         ),
       )
     },
+    /** What a click does. `again`: it did so already. */
+    play: (play: Play, again: boolean) => {
+      if (play === 'laughs') swing(36, 3200)
+      else if (play === 'angry') shake(2.6, 1.8, 13, 760)
+      // It wants to be left alone.
+      else if (again) shake(3, 4, 3, 420)
+      else {
+        rest('rock')
+        move('squash', [STILL, to('scale(1.08, 0.91)', 0.3), to('scale(0.96, 1.05)', 0.65), STILL], 520)
+      }
+    },
     stop: () => {
       for (const timer of timers.splice(0)) clearTimeout(timer)
-      for (const one of running.splice(0)) one.cancel()
+      for (const part of [...running.keys()]) rest(part)
     },
   }
+}
+
+/** It looks straight ahead again. */
+function forward(svg: SVGSVGElement) {
+  for (const what of ['--look-x', '--look-y', '--lean']) svg.style.removeProperty(what)
 }
 
 /**
@@ -102,7 +139,7 @@ export const Character = memo(function Character({
   mood,
   size,
   sign = true,
-  listening = false,
+  looksAt = null,
   starts = 0,
   playful = false,
 }: {
@@ -111,11 +148,11 @@ export const Character = memo(function Character({
   size: number
   /** The sign beside it, like the question mark. Not where a dot says the same already. */
   sign?: boolean
-  /** The user writes to it: it looks down at the box. */
-  listening?: boolean
+  /** Where the user writes to it: it bends and looks there. */
+  looksAt?: Point | null
   /** How many tasks it has started. One more sends a light off. */
   starts?: number
-  /** It looks at the pointer and laughs when it is clicked. */
+  /** It looks at the pointer in the whole window, laughs when it is clicked, and sulks when that is too often. */
   playful?: boolean
 }) {
   const id = useId()
@@ -124,7 +161,9 @@ export const Character = memo(function Character({
   const before = useRef(mood)
   const started = useRef(starts)
   const [calm, setCalm] = useState(false)
-  const [laughs, setLaughs] = useState(false)
+  /** What the clicks did, after how many in a row, and whether it turns its face to the left. */
+  const [played, setPlayed] = useState<{ play: Play; clicks: number; left: boolean } | null>(null)
+  const play = played?.play
   const small = size <= SMALL
 
   // What it does once, when its mood changes.
@@ -141,9 +180,17 @@ export const Character = memo(function Character({
     return () => {
       now.stop()
       setCalm(false)
-      setLaughs(false)
+      setPlayed(null)
     }
   }, [mood])
+
+  // Left alone it calms down step by step. Every click begins that anew.
+  useEffect(() => {
+    if (!played) return
+    const { to: next, ms } = CALMS[played.play]
+    const timer = setTimeout(() => setPlayed(next && { ...played, play: next }), ms)
+    return () => clearTimeout(timer)
+  }, [played])
 
   useEffect(() => {
     if (starts > started.current && mood !== 'serious' && mood !== 'down') moves.current?.send()
@@ -151,8 +198,9 @@ export const Character = memo(function Character({
   }, [starts, mood])
 
   // While it has nothing to show it blinks or looks around, once every 4 to 9 seconds, and is still in between.
+  const plays = play !== undefined
   useEffect(() => {
-    if (!(mood === 'quiet' || (mood === 'working' && calm))) return
+    if (plays || !(mood === 'quiet' || (mood === 'working' && calm))) return
     let timer: ReturnType<typeof setTimeout>
     const next = () => {
       timer = setTimeout(
@@ -171,7 +219,7 @@ export const Character = memo(function Character({
     }
     next()
     return () => clearTimeout(timer)
-  }, [mood, calm, small])
+  }, [mood, calm, small, plays])
 
   // The light on the mark steps by a timer and not by an animation, so that nothing is drawn between two steps.
   useEffect(() => {
@@ -191,25 +239,44 @@ export const Character = memo(function Character({
     }
   }, [mood, calm, small])
 
-  const touch = () => {
-    const now = moves.current
-    if (!now) return
-    // It does not play while it is down, asleep, or while something serious is asked.
-    if (mood === 'serious' || mood === 'down' || mood === 'asleep') return now.blink()
-    now.swing(36, 3200)
-    setLaughs(true)
-    now.after(1300, () => setLaughs(false))
-  }
-  const follow = ({ clientX, clientY, currentTarget }: PointerEvent) => {
-    if (lessMotion() || mood === 'serious') return leave()
+  // It looks where the user is, with open eyes: at the pointer, and at what they write. Not at a permission, over which
+  // nothing of it moves.
+  const looks = playful && (mood === 'quiet' || mood === 'working' || mood === 'asking' || mood === 'done')
+  useEffect(() => {
+    const drawn = svg.current
+    if (!drawn) return
+    // What comes over it, like a permission, ends that at once.
+    if (!looks) return forward(drawn)
+    const look = (at: Point | null) => {
+      if (!at || lessMotion()) return forward(drawn)
+      const box = drawn.getBoundingClientRect()
+      const { x, y } = gazeTo(at.x - box.left - box.width / 2, at.y - box.top - box.height * EYES)
+      drawn.style.setProperty('--look-x', `${x}px`)
+      drawn.style.setProperty('--look-y', `${y}px`)
+      drawn.style.setProperty('--lean', `${x}deg`)
+    }
+    look(looksAt)
+    const follow = ({ clientX, clientY }: PointerEvent) => look({ x: clientX, y: clientY })
+    const leave = () => look(null)
+    const page = document.documentElement
+    window.addEventListener('pointermove', follow)
+    page.addEventListener('pointerleave', leave)
+    return () => {
+      window.removeEventListener('pointermove', follow)
+      page.removeEventListener('pointerleave', leave)
+    }
+  }, [looks, looksAt])
+
+  const touch = ({ clientX, currentTarget }: MouseEvent) => {
+    // It does not play while it is down or while something serious is asked.
+    if (mood === 'serious' || mood === 'down') return moves.current?.blink()
+    const clicks = (played?.clicks ?? 0) + 1
+    const next = playOf(clicks, mood)
+    moves.current?.play(next, played?.play === next)
     const box = currentTarget.getBoundingClientRect()
-    const reach = (at: number) => Math.max(-1, Math.min(1, at * 1.6)) * 3
-    svg.current?.style.setProperty('--look-x', `${reach((clientX - box.left) / box.width - 0.5)}px`)
-    svg.current?.style.setProperty('--look-y', `${reach((clientY - box.top) / box.height - 0.5) * 0.7}px`)
-  }
-  const leave = () => {
-    svg.current?.style.removeProperty('--look-x')
-    svg.current?.style.removeProperty('--look-y')
+    // Away from the pointer, and it stays so while it sulks.
+    const left = played?.play === 'sulks' ? played.left : clientX > box.left + box.width / 2
+    setPlayed({ play: next, clicks, left })
   }
 
   const url = (part: string) => `url(#${id}${part})`
@@ -219,8 +286,9 @@ export const Character = memo(function Character({
       className={styles.doll}
       data-mood={mood}
       data-calm={calm || undefined}
-      data-laughs={laughs || undefined}
-      data-listening={(listening && mood === 'quiet') || undefined}
+      data-play={play}
+      data-turn={played ? (played.left ? 'left' : 'right') : undefined}
+      data-listening={(looksAt && mood === 'quiet') || undefined}
       data-small={small || undefined}
       viewBox="0 0 100 100"
       width={size}
@@ -258,56 +326,87 @@ export const Character = memo(function Character({
               <path className={styles.trim} d="M0 57Q22 77 50 77T100 57" />
               {!small && <path className={styles.shine} d="M19 34Q24 18 37 11.5" />}
             </g>
-            <rect className={styles.gold} x="21" y="15.5" width="58" height="49" rx="24" />
-            <rect className={styles.screen} x="22.5" y="17" width="55" height="46" rx="22.5" />
-            <g className={styles.fringe} clipPath={url('screen')}>
-              {FRINGE.map((length, at) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: The fringe never changes.
-                <rect key={at} x={20.8 + at * 4.5} y="14" width="4" height={length + 3} rx="1" />
-              ))}
-            </g>
-            {!small && (
-              <path className={`${styles.line} ${styles.brow}`} d="M32.5 33Q38 28 44 31.5M56 31.5Q62 28 67.5 33" />
-            )}
-            <g className={styles.look}>
-              <Eye x={38.5} />
-              <Eye x={61.5} />
-            </g>
-            {!small && (
-              <>
-                <path className={`${styles.line} ${styles.flat}`} d="M47 55.5H53" />
-                <path className={`${styles.line} ${styles.smile}`} d="M45.5 54Q50 60 54.5 54" />
-                <circle className={`${styles.line} ${styles.oh}`} cx="50" cy="55.5" r="2.3" />
-                <path className={`${styles.line} ${styles.dots}`} d="M44 55.5h0.1M50 55.5h0.1M56 55.5h0.1" />
-              </>
-            )}
-            <Cheek x={30.5} />
-            <Cheek x={69.5} />
-            {!small &&
-              [19.5, 32, 68, 80.5].map((x) => (
-                <circle key={x} className={styles.bead} cx={x} cy={x > 25 && x < 75 ? 71.5 : 64} r="2.5" />
-              ))}
-            <circle className={styles.plate} cx="50" cy="77.5" r="11.5" />
-            {!small && (
-              <>
-                <circle className={styles.dark} cx="50" cy="77.5" r="9.8" />
-                <svg x="43.6" y="71.1" width="12.8" height="12.8" viewBox="0 0 83 83" aria-hidden>
-                  {UNLIT.map(([x, y]) => (
-                    <rect key={`${x}-${y}`} className={styles.unlit} x={x} y={y} width="23" height="23" rx="4.5" />
+            {/* All that is on its front turns with its face, and ends where the toy does. */}
+            <g clipPath={playful ? url('egg') : undefined}>
+              <g className={styles.front}>
+                <rect className={styles.gold} x="21" y="15.5" width="58" height="49" rx="24" />
+                <rect className={styles.screen} x="22.5" y="17" width="55" height="46" rx="22.5" />
+                <g className={styles.fringe} clipPath={url('screen')}>
+                  {FRINGE.map((length, at) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: The fringe never changes.
+                    <rect key={at} x={20.8 + at * 4.5} y="14" width="4" height={length + 3} rx="1" />
                   ))}
-                  <g className={styles.mark} fill={url('ember')}>
-                    {LIT.map(([x, y]) => (
-                      <rect key={`${x}-${y}`} x={x} y={y} width="23" height="23" rx="4.5" />
-                    ))}
+                </g>
+                <g className={styles.look}>
+                  <Eye x={38.5} />
+                  <Eye x={61.5} />
+                  {!small && (
+                    <path
+                      className={`${styles.line} ${styles.brow}`}
+                      d="M32.5 33Q38 28 44 31.5M56 31.5Q62 28 67.5 33"
+                    />
+                  )}
+                  {(play === 'sulks' || play === 'angry') && (
+                    <path className={`${styles.line} ${styles.scowl}`} d="M30.5 31.5 44.5 37M69.5 31.5 55.5 37" />
+                  )}
+                </g>
+                {!small && (
+                  <g className={styles.mouth}>
+                    <path className={`${styles.line} ${styles.flat}`} d="M47 55.5H53" />
+                    <path className={`${styles.line} ${styles.smile}`} d="M45.5 54Q50 60 54.5 54" />
+                    <circle className={`${styles.line} ${styles.oh}`} cx="50" cy="55.5" r="2.3" />
+                    <path className={`${styles.line} ${styles.dots}`} d="M44 55.5h0.1M50 55.5h0.1M56 55.5h0.1" />
+                    {(play === 'sulks' || play === 'peeks') && (
+                      <path className={styles.line} d="M45.5 58Q50 52.5 54.5 58" />
+                    )}
+                    {play === 'angry' && (
+                      <path
+                        className={`${styles.line} ${styles.grit}`}
+                        d="M42.5 57.6l3.75-3.8 3.75 3.8 3.75-3.8 3.75 3.8"
+                      />
+                    )}
                   </g>
-                </svg>
-              </>
-            )}
+                )}
+                <Cheek x={30.5} />
+                <Cheek x={69.5} />
+                {!small &&
+                  [19.5, 32, 68, 80.5].map((x) => (
+                    <circle key={x} className={styles.bead} cx={x} cy={x > 25 && x < 75 ? 71.5 : 64} r="2.5" />
+                  ))}
+                <circle className={styles.plate} cx="50" cy="77.5" r="11.5" />
+                {!small && (
+                  <>
+                    <circle className={styles.dark} cx="50" cy="77.5" r="9.8" />
+                    <svg x="43.6" y="71.1" width="12.8" height="12.8" viewBox="0 0 83 83" aria-hidden>
+                      {UNLIT.map(([x, y]) => (
+                        <rect key={`${x}-${y}`} className={styles.unlit} x={x} y={y} width="23" height="23" rx="4.5" />
+                      ))}
+                      <g className={styles.mark} fill={url('ember')}>
+                        {LIT.map(([x, y]) => (
+                          <rect key={`${x}-${y}`} x={x} y={y} width="23" height="23" rx="4.5" />
+                        ))}
+                      </g>
+                    </svg>
+                  </>
+                )}
+              </g>
+            </g>
           </g>
         </g>
       </g>
+      {play === 'angry' && (
+        <>
+          <g transform="translate(86 29)">
+            <path className={styles.puff} d={STEAM} />
+          </g>
+          <g transform="translate(14 29) scale(-1 1)">
+            <path className={styles.puff} d={STEAM} />
+          </g>
+          <path className={styles.vein} transform="translate(18 5)" d={VEIN} />
+        </>
+      )}
       <circle className={styles.spark} data-part="spark" cx="50" cy="77" r="5" />
-      {mood === 'asleep' && !small && (
+      {mood === 'asleep' && !small && !play && (
         <g className={styles.sleep}>
           <text x="84" y="22">
             z
@@ -328,9 +427,9 @@ export const Character = memo(function Character({
       className={styles.toy}
       tabIndex={-1}
       aria-hidden
+      // The keys stay in the message.
+      onMouseDown={(event) => event.preventDefault()}
       onClick={touch}
-      onPointerMove={follow}
-      onPointerLeave={leave}
     >
       {picture}
     </button>

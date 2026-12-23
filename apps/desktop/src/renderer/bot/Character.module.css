@@ -11,6 +11,7 @@
   --hood-2: #dc2c1c;
   --hood-3: #a81712;
   --cream: #ffe2b8;
+  --steam: #c9ccd6;
   --spring: linear(
     0,
     0.035 2.1%,
@@ -40,6 +41,7 @@
   --hood-1: #f25a26;
   --hood-2: #cf2418;
   --hood-3: #980f0e;
+  --steam: #9aa0ad;
 }
 
 .toy {
@@ -107,10 +109,12 @@
 
 .screen {
   fill: #101a2e;
+  transition: fill 0.3s;
 }
 
 .fringe {
   fill: #2b4270;
+  transition: fill 0.3s;
 }
 
 .plate {
@@ -149,12 +153,21 @@
   transition: transform 0.7s var(--spring);
 }
 
+/* Its face turns a little after its eyes. */
+.front {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  transform: translate(calc(var(--look-x, 0px) * 0.7), calc(var(--look-y, 0px) * 0.5));
+  transition: transform 0.55s var(--spring);
+}
+
 .look,
 .eye,
 .open,
 .lid,
 .brow,
 .cheek,
+.scowl,
 .spark,
 .sleep text {
   transform-box: fill-box;
@@ -177,6 +190,11 @@
 
 .look {
   transform: translate(var(--look-x, 0), var(--look-y, 0));
+  transition: transform 0.25s ease-out;
+}
+
+.mouth {
+  transform: translate(calc(var(--look-x, 0px) * 0.4), calc(var(--look-y, 0px) * 0.3));
   transition: transform 0.25s ease-out;
 }
 
@@ -235,19 +253,11 @@
   opacity: 1;
 }
 
-.doll:is([data-mood="down"], [data-mood="asleep"], [data-mood="done"], [data-laughs]) .open {
+.doll:is([data-mood="down"], [data-mood="asleep"], [data-mood="done"]) .open {
   opacity: 0;
 }
 
-.doll[data-laughs] :is(.happy, .smile) {
-  opacity: 1;
-}
-
-.doll[data-laughs] :is(.oh, .dots) {
-  opacity: 0;
-}
-
-.doll:is([data-mood="done"], [data-laughs]) .cheek {
+.doll[data-mood="done"] .cheek {
   transform: scale(1.3);
 }
 
@@ -267,7 +277,7 @@
   transform: scale(1, 0.72);
 }
 
-.doll:is([data-mood="down"], [data-mood="asleep"]) .line {
+.doll:is([data-mood="down"], [data-mood="asleep"]:not([data-play])) .line {
   stroke-opacity: 0.6;
 }
 
@@ -305,12 +315,148 @@
   transform: translate(-9px, 5px) rotate(76deg) scale(0.77);
 }
 
+/* It bends to where the user writes. */
 .doll[data-listening] .pose {
-  transform: rotate(4deg);
+  transform: rotate(var(--lean, 0deg));
 }
 
-.doll[data-listening] .look {
-  transform: translate(1.5px, 5px);
+/*
+ * What the clicks do to it, over every mood but a serious one. It laughs. Too often, and it turns its face away from the
+ * pointer and pouts; more of it, and it is red and lets off steam. Then it looks with one eye whether it is left alone.
+ */
+.doll[data-play] :is(.open, .happy, .shut, .smile, .flat, .oh, .dots) {
+  opacity: 0;
+}
+
+.doll[data-play="laughs"] :is(.happy, .smile),
+.doll:is([data-play="sulks"], [data-play="peeks"]) .shut,
+.doll[data-play="angry"] .open {
+  opacity: 1;
+}
+
+.doll[data-play="laughs"] .cheek {
+  transform: scale(1.3);
+}
+
+.doll:is([data-play="sulks"], [data-play="peeks"]) .cheek {
+  transform: translateY(1px) scale(1.55);
+}
+
+.doll:is([data-play="sulks"], [data-play="angry"]) .brow {
+  opacity: 0;
+}
+
+.doll[data-turn="right"] {
+  --turn: 1;
+}
+
+.doll[data-turn="left"] {
+  --turn: -1;
+}
+
+.doll[data-play="sulks"] .pose {
+  transform: rotate(calc(var(--turn) * 6deg));
+}
+
+.doll[data-play="sulks"] .front {
+  transform: translateX(calc(var(--turn) * 17px)) scaleX(0.72);
+}
+
+.doll[data-play="sulks"] :is(.look, .mouth) {
+  transform: none;
+}
+
+.doll[data-play="sulks"] .shut {
+  transform: translateY(2.5px);
+}
+
+.doll[data-play="peeks"] .front {
+  transform: translateX(calc(var(--turn) * 9px)) scaleX(0.88);
+}
+
+.doll[data-play="peeks"] .look {
+  transform: translateX(calc(var(--turn) * -2.5px));
+}
+
+/* The eye that is nearer. */
+.doll[data-play="peeks"][data-turn="right"] .eye:first-child .open,
+.doll[data-play="peeks"][data-turn="left"] .eye:nth-child(2) .open {
+  opacity: 1;
+}
+
+.doll[data-play="peeks"][data-turn="right"] .eye:first-child .shut,
+.doll[data-play="peeks"][data-turn="left"] .eye:nth-child(2) .shut {
+  opacity: 0;
+}
+
+.doll[data-play="angry"] {
+  --hood-1: #ff4a22;
+  --hood-2: #d11a14;
+  --hood-3: #8e0c0e;
+}
+
+.doll[data-play="angry"] .pose {
+  transform: scale(1.05);
+}
+
+.doll[data-play="angry"] .screen {
+  fill: #43101c;
+}
+
+.doll[data-play="angry"] .fringe {
+  fill: #86283a;
+}
+
+.doll[data-mood][data-play="angry"] .eye {
+  transform: translateY(3px) scale(1, 0.66);
+}
+
+.doll[data-play="angry"] .cheek {
+  fill: #ff5a45;
+  transform: translateY(1px) scale(1.4);
+}
+
+.scowl {
+  stroke-width: 3.4;
+}
+
+.doll[data-play="sulks"] .scowl {
+  stroke-width: 2.6;
+  transform: translateY(1px) scale(0.86, 0.8);
+}
+
+.grit {
+  stroke-width: 2.6;
+}
+
+.vein {
+  fill: none;
+  stroke: var(--hood-1);
+  stroke-width: 2.8;
+  stroke-linecap: round;
+}
+
+.puff {
+  fill: var(--steam);
+  animation: puff 0.95s ease-out infinite both;
+}
+
+g + g > .puff {
+  animation-delay: 0.18s;
+}
+
+@keyframes puff {
+  0% {
+    opacity: 0;
+    transform: translate(-9px, 5px) scale(0.4);
+  }
+  35% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(8px, -13px) scale(1.25);
+  }
 }
 
 /* Three times, then it waits. */
@@ -416,7 +562,7 @@
 }
 
 /* For those who asked for less motion, in Settings › Appearance or on their Mac: the poses and the signs stay. */
-:root[data-motion="less"] .doll :is(.rock, .sleep text) {
+:root[data-motion="less"] .doll :is(.rock, .puff, .sleep text) {
   animation: none;
 }
 

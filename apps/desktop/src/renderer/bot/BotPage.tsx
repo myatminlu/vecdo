@@ -21,6 +21,7 @@ import { Board } from './Board.tsx'
 import { BotCharacter } from './BotMood.tsx'
 import styles from './BotPage.module.css'
 import { botChoice, botPicker, choiceNotes } from './choice.ts'
+import { cursorPoint, type Point } from './gaze.ts'
 import { goneIn } from './mentions.ts'
 import { askerName, botQuestions, fromWholeTurn, haltedWords, ledByBot, RECENT_EVENTS, stoppedWords } from './plan.ts'
 import { useBotMentions } from './useBotMentions.ts'
@@ -34,7 +35,7 @@ const LATEST_PX = 160
 /** How wide the page must be for the board beside the chat. */
 const BOARD_FROM = 760
 
-/** How large its character is in the empty chat, and how long it looks at the box after the last key. */
+/** How large its character is in the empty chat, and how long it looks at the last letter after it was written. */
 const CHARACTER_PX = 112
 const LISTENS_MS = 1_500
 
@@ -366,7 +367,7 @@ function BotChat({
       {blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0 ? (
         <div className={styles.empty}>
           <div className={styles.character}>
-            <Listener words={bot.on ? text : ''} />
+            <Listener words={text} on={bot.on} />
           </div>
           <h1 className={styles.emptyTitle}>What should get done?</h1>
           <p className={styles.emptyText}>
@@ -512,16 +513,20 @@ function BotChat({
   )
 }
 
-/** Its character in the empty chat: awake while words for it are in the box, and it looks there while they are typed. */
-function Listener({ words }: { words: string }) {
-  const [typing, setTyping] = useState(false)
+/**
+ * Its character in the empty chat. While the user writes it looks at the last letter, and while they write or move the
+ * pointer it does not sleep, unless it is off.
+ */
+function Listener({ words, on }: { words: string; on: boolean }) {
+  const [letter, setLetter] = useState<Point | null>(null)
   const last = useRef(words)
   useEffect(() => {
     if (last.current === words) return
     last.current = words
-    setTyping(true)
-    const timer = setTimeout(() => setTyping(false), LISTENS_MS)
+    // Without a cursor it looks down, where the box is.
+    setLetter(cursorPoint() ?? { x: window.innerWidth / 2, y: window.innerHeight })
+    const timer = setTimeout(() => setLetter(null), LISTENS_MS)
     return () => clearTimeout(timer)
   }, [words])
-  return <BotCharacter size={CHARACTER_PX} playful awake={words !== ''} listening={typing} />
+  return <BotCharacter size={CHARACTER_PX} playful wakes={on} awake={on && words !== ''} looksAt={on ? letter : null} />
 }

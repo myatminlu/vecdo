@@ -3,6 +3,7 @@ import type { Chat, Decision } from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+import { cursorPoint, gazeTo } from '../src/renderer/bot/gaze.ts'
 import {
   changesAt,
   GLAD_MS,
@@ -148,17 +149,127 @@ test('it hops when a task finishes and stands up again after a stop, but not whe
 test('it laughs when it is clicked, and keeps a straight face at a permission', () => {
   const { svg, show, click } = draw('quiet')
   click()
-  expect(svg.dataset.laughs).toBeDefined()
+  expect(svg.dataset.play).toBe('laughs')
   expect(moved).toEqual(['rock'])
   // A permission that comes in ends the laugh at once.
   show('serious')
-  expect(svg.dataset.laughs).toBeUndefined()
+  expect(svg.dataset.play).toBeUndefined()
   moved.length = 0
   wait(60_000)
   expect(moved).toEqual([])
   click()
-  expect(svg.dataset.laughs).toBeUndefined()
+  expect(svg.dataset.play).toBeUndefined()
   expect(new Set(moved)).toEqual(new Set(['lid']))
+})
+
+/** What it does while nobody clicks it, second by second, because each step begins the clock of the next. */
+function leftAlone(svg: SVGSVGElement) {
+  const does = [svg.dataset.play]
+  for (let seconds = 0; seconds < 12; seconds++) {
+    wait(1000)
+    if (does.at(-1) !== svg.dataset.play) does.push(svg.dataset.play)
+  }
+  return does
+}
+
+test('clicked too often it sulks and then it is angry, and left alone it calms down by itself', () => {
+  const { svg, show, click } = draw('quiet')
+  const clicked = (times: number) => {
+    for (let at = 0; at < times; at++) click()
+    return svg.dataset.play
+  }
+  expect(clicked(4)).toBe('laughs')
+  expect(clicked(1)).toBe('sulks')
+  expect(clicked(3)).toBe('sulks')
+  expect(clicked(1)).toBe('angry')
+  expect(leftAlone(svg)).toEqual(['angry', 'sulks', 'peeks', undefined])
+  // It has forgotten all of it, and clicks with a rest between them never are too many.
+  for (let at = 0; at < 12; at++) {
+    expect(clicked(1)).toBe('laughs')
+    wait(1400)
+  }
+  // Over a permission it is never angry, so that nobody answers one because of that.
+  expect(clicked(9)).toBe('angry')
+  show('serious')
+  expect(svg.dataset.play).toBeUndefined()
+  expect(clicked(12)).toBeUndefined()
+  // Asleep it does not laugh.
+  show('asleep')
+  expect(clicked(1)).toBe('peeks')
+})
+
+test('it turns its face away from the pointer, and not to and fro while it sulks', () => {
+  const { svg } = draw('quiet')
+  // All of it is at 0 here.
+  const clickAt = (clientX: number) =>
+    act(() => void svg.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX })))
+  for (let at = 0; at < 5; at++) clickAt(-9)
+  expect(svg.dataset).toMatchObject({ play: 'sulks', turn: 'right' })
+  clickAt(9)
+  expect(svg.dataset).toMatchObject({ play: 'sulks', turn: 'right' })
+  expect(leftAlone(svg)).toEqual(['sulks', 'peeks', undefined])
+  for (let at = 0; at < 5; at++) clickAt(9)
+  expect(svg.dataset).toMatchObject({ play: 'sulks', turn: 'left' })
+})
+
+const point = (clientX: number) => act(() => void window.dispatchEvent(new MouseEvent('pointermove', { clientX })))
+
+test('it looks at the pointer in the whole window and at the last letter, but not over a permission', () => {
+  const { svg, show } = draw('quiet')
+  const eyes = () => svg.style.getPropertyValue('--look-x')
+  // It stands at 0 here.
+  point(60)
+  expect(eyes()).toBe('3px')
+  show('quiet', { looksAt: { x: -60, y: 0 } })
+  expect(eyes()).toBe('-3px')
+  expect(svg.dataset.listening).toBeDefined()
+  show('quiet')
+  expect(eyes()).toBe('')
+  expect(svg.dataset.listening).toBeUndefined()
+  // The pointer leaves the window.
+  point(60)
+  act(() => void document.documentElement.dispatchEvent(new MouseEvent('pointerleave')))
+  expect(eyes()).toBe('')
+  point(60)
+  show('serious')
+  expect(eyes()).toBe('')
+  point(60)
+  expect(eyes()).toBe('')
+})
+
+test('its eyes go to the side of a point, from afar no further than they can', () => {
+  expect(gazeTo(0, 0)).toEqual({ x: 0, y: 0 })
+  expect(gazeTo(-60, 0)).toEqual({ x: -3, y: 0 })
+  expect(gazeTo(0, 40)).toEqual({ x: 0, y: 2 })
+  expect(gazeTo(90_000, 0)).toEqual({ x: 6, y: 0 })
+})
+
+test('the last letter is where the cursor is, and an empty line has a place too', () => {
+  const box = document.createElement('div')
+  box.tabIndex = 0
+  box.textContent = 'ဆိုင်'
+  document.body.append(box)
+  unmounts.push(() => box.remove())
+  expect(cursorPoint()).toBeNull()
+  box.focus()
+  document.getSelection()?.collapse(box.firstChild, 5)
+  const letters = (...rects: Partial<DOMRect>[]) => {
+    Range.prototype.getClientRects = () => rects as unknown as DOMRectList
+  }
+  unmounts.push(() => Reflect.deleteProperty(Range.prototype, 'getClientRects'))
+  letters({ right: 9, top: 0, bottom: 10 }, { right: 40, top: 10, bottom: 30 })
+  expect(cursorPoint()).toEqual({ x: 40, y: 20 })
+  letters()
+  box.getBoundingClientRect = () => ({ left: 5, bottom: 50 }) as DOMRect
+  expect(cursorPoint()).toEqual({ x: 5, y: 50 })
+})
+
+test('a click on it leaves the keys in the message that the user writes', () => {
+  const { svg } = draw('quiet')
+  // Else the button takes them, and a space or Enter makes it laugh again.
+  const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+  act(() => void svg.dispatchEvent(press))
+  expect(press.defaultPrevented).toBe(true)
 })
 
 test('a task that starts sends a light off, once', () => {
@@ -179,9 +290,11 @@ test('nothing moves for those who asked for less motion', () => {
   wait(20_000)
   show('done')
   click()
+  point(60)
   wait(20_000)
   expect(moved).toEqual([])
   expect(svg.dataset.light).toBeUndefined()
+  expect(svg.style.getPropertyValue('--look-x')).toBe('')
 })
 
 /** What is around its character, and how often that was drawn. */
@@ -244,6 +357,21 @@ test('while the user writes to it it is awake, and a task that it starts sends a
   says('quiet', 'finished', [], 5)
   wait(1000)
   expect(moved).toContain('spark')
+})
+
+test('the pointer wakes it, and when it does not move any more it falls asleep again', () => {
+  const { says, now } = live(createElement(mood.BotCharacter, { size: 112, wakes: true }))
+  says('quiet', 'finished')
+  wait(SLEEPS_MS)
+  expect(now()).toBe('asleep')
+  point(60)
+  expect(now()).toBe('quiet')
+  wait(mood.HERE_MS - 1)
+  point(70)
+  wait(mood.HERE_MS - 1)
+  expect(now()).toBe('quiet')
+  wait(1)
+  expect(now()).toBe('asleep')
 })
 
 test('as an icon it says in words how it is only where nothing beside it does, and there it has its sign', () => {

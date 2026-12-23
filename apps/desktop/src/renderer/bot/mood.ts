@@ -54,3 +54,22 @@ export function justFinished(before: readonly Seen[], after: readonly Seen[], le
   const ran = new Set(before.filter(({ status }) => status === 'running').map(({ id }) => id))
   return after.some(({ id, workspaceId, status }) => status === 'finished' && ran.has(id) && led.has(workspaceId))
 }
+
+/** What it does when it is clicked: it laughs, or it has had enough. */
+export type Play = 'laughs' | 'sulks' | 'angry' | 'peeks'
+
+/** With so many clicks in a row it turns its face away, and with so many it is angry. */
+const SULKS_AT = 5
+const ANGRY_AT = 9
+
+/** What so many clicks in a row do. Asleep it does not laugh but looks with one eye who that is. */
+export const playOf = (clicks: number, mood: Mood): Play =>
+  clicks >= ANGRY_AT ? 'angry' : clicks >= SULKS_AT ? 'sulks' : mood === 'asleep' ? 'peeks' : 'laughs'
+
+/** Left alone it calms down by itself: what comes next, and after how long. Then the clicks count anew. */
+export const CALMS: Record<Play, { to: Play | null; ms: number }> = {
+  laughs: { to: null, ms: 1_300 },
+  angry: { to: 'sulks', ms: 3_800 },
+  sulks: { to: 'peeks', ms: 3_400 },
+  peeks: { to: null, ms: 1_700 },
+}
