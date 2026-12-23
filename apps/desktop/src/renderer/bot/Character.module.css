@@ -1,0 +1,433 @@
+/*
+ * The character of Vecdo Bot, drawn on 100 × 100. Its gold, red and dark screen are its own and the same in both themes
+ * but for a deeper light one. Ember stays the mark on its plate, and a state is only told by the sign and the pose.
+ * --behind: the surface under it, which the sign is cut out of.
+ */
+.doll {
+  --gold-1: #ffe694;
+  --gold-2: #f2ae33;
+  --gold-3: #c4771a;
+  --hood-1: #ff6a2b;
+  --hood-2: #dc2c1c;
+  --hood-3: #a81712;
+  --cream: #ffe2b8;
+  --spring: linear(
+    0,
+    0.035 2.1%,
+    0.281 6.7%,
+    0.723 12.9%,
+    0.938 16.7%,
+    1.077,
+    1.149 24.3%,
+    1.163,
+    1.154 29.9%,
+    1.051 39.6%,
+    0.991,
+    0.974 53.8%,
+    0.997 69.8%,
+    1.004 83.8%,
+    1
+  );
+  flex: none;
+  display: block;
+  overflow: visible;
+}
+
+[data-theme="light"] .doll {
+  --gold-1: #ffe08a;
+  --gold-2: #eaa22a;
+  --gold-3: #b96d14;
+  --hood-1: #f25a26;
+  --hood-2: #cf2418;
+  --hood-3: #980f0e;
+}
+
+.toy {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.gold1 {
+  stop-color: var(--gold-1);
+}
+.gold2 {
+  stop-color: var(--gold-2);
+}
+.gold3 {
+  stop-color: var(--gold-3);
+}
+.hood1 {
+  stop-color: var(--hood-1);
+}
+.hood2 {
+  stop-color: var(--hood-2);
+}
+.hood3 {
+  stop-color: var(--hood-3);
+}
+
+.ground {
+  fill: #000;
+  opacity: 0.45;
+}
+
+[data-theme="light"] .ground {
+  opacity: 0.16;
+}
+
+.leaf {
+  fill: #fff;
+  opacity: 0.38;
+}
+
+.fold {
+  fill: #7a3f04;
+  opacity: 0.22;
+}
+
+.trim {
+  fill: none;
+  stroke: #ffd84a;
+  stroke-width: 2;
+}
+
+.shine {
+  fill: none;
+  stroke: rgb(255 255 255 / 0.45);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.gold {
+  fill: #ffd84a;
+}
+
+.screen {
+  fill: #101a2e;
+}
+
+.fringe {
+  fill: #2b4270;
+}
+
+.plate {
+  fill: #ffd84a;
+  stroke: #8f1410;
+}
+
+.bead {
+  fill: #ffd84a;
+  stroke: #8f1410;
+  stroke-width: 0.8;
+}
+
+.dark {
+  fill: #0c0c0e;
+}
+
+.unlit {
+  fill: #ff6a2b;
+  opacity: 0.13;
+}
+
+/* The parts that move, each around its own point. */
+.pose,
+.rock,
+.squash {
+  transform-box: view-box;
+  transform-origin: 50px 58px;
+}
+
+.squash {
+  transform-origin: 50px 95px;
+}
+
+.pose {
+  transition: transform 0.7s var(--spring);
+}
+
+.look,
+.eye,
+.open,
+.lid,
+.brow,
+.cheek,
+.spark,
+.sleep text {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* The face: lines of light. Each mood shows its eyes and its mouth. */
+.line {
+  fill: none;
+  stroke: var(--cream);
+  stroke-width: 3.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.brow {
+  stroke-width: 1.8;
+  transition: transform 0.3s;
+}
+
+.look {
+  transform: translate(var(--look-x, 0), var(--look-y, 0));
+  transition: transform 0.25s ease-out;
+}
+
+.eye {
+  transition: transform 0.3s;
+}
+
+.glow {
+  fill: rgb(255 157 77 / 0.25);
+}
+
+.light {
+  fill: var(--cream);
+}
+
+.glint {
+  fill: #fff;
+}
+
+.cheek {
+  fill: rgb(255 127 176 / 0.9);
+  transition: transform 0.5s var(--spring);
+}
+
+.open,
+.happy,
+.shut,
+.flat,
+.smile,
+.oh,
+.dots {
+  transition: opacity 0.16s;
+}
+
+.happy,
+.shut,
+.flat,
+.smile,
+.oh,
+.dots,
+.spark {
+  opacity: 0;
+}
+
+.doll:is([data-mood="quiet"], [data-mood="asleep"], [data-mood="done"]) .smile,
+.doll:is([data-mood="down"], [data-mood="asleep"]) .shut,
+.doll[data-mood="done"] .happy,
+.doll[data-mood="serious"] .flat,
+.doll[data-mood="asking"] .oh,
+.doll[data-mood="working"] .dots {
+  opacity: 1;
+}
+
+/* It cannot work, so it does not smile. */
+.doll[data-mood="down"] .flat {
+  opacity: 1;
+}
+
+.doll:is([data-mood="down"], [data-mood="asleep"], [data-mood="done"], [data-laughs]) .open {
+  opacity: 0;
+}
+
+.doll[data-laughs] :is(.happy, .smile) {
+  opacity: 1;
+}
+
+.doll[data-laughs] :is(.oh, .dots) {
+  opacity: 0;
+}
+
+.doll:is([data-mood="done"], [data-laughs]) .cheek {
+  transform: scale(1.3);
+}
+
+.doll[data-small] .eye {
+  transform: scale(1.35);
+}
+
+.doll[data-mood="asking"]:not([data-small]) .eye {
+  transform: translateY(-1.5px) scale(1.12);
+}
+
+.doll[data-mood="asking"] .brow {
+  transform: translateY(-2px);
+}
+
+.doll[data-mood="working"]:not([data-small]) .eye {
+  transform: scale(1, 0.72);
+}
+
+.doll:is([data-mood="down"], [data-mood="asleep"]) .line {
+  stroke-opacity: 0.6;
+}
+
+.doll:is([data-mood="down"], [data-mood="asleep"]) .bead {
+  filter: brightness(0.6) saturate(0.5);
+}
+
+.doll:is([data-mood="down"], [data-mood="asleep"]) .mark {
+  opacity: 0.35;
+}
+
+/* The light that runs over the mark while it works. */
+.doll[data-light] .mark rect {
+  opacity: 0.22;
+}
+
+.doll[data-light="0"] .mark rect:nth-child(1),
+.doll[data-light="1"] .mark rect:nth-child(2),
+.doll[data-light="2"] .mark rect:nth-child(3),
+.doll[data-light="3"] .mark rect:nth-child(4),
+.doll[data-light="4"] .mark rect:nth-child(5) {
+  opacity: 1;
+}
+
+/* The poses. */
+.doll[data-mood="asking"] .pose {
+  transform: translateX(-4px) rotate(-9deg);
+}
+
+.doll[data-mood="asleep"] .pose {
+  transform: translateX(3px) rotate(7deg);
+}
+
+.doll[data-mood="down"] .pose {
+  transform: translate(-9px, 5px) rotate(76deg) scale(0.77);
+}
+
+.doll[data-listening] .pose {
+  transform: rotate(4deg);
+}
+
+.doll[data-listening] .look {
+  transform: translate(1.5px, 5px);
+}
+
+/* Three times, then it waits. */
+.doll[data-mood="asking"] .rock {
+  animation: nod 2.6s ease-in-out 0.5s 3;
+}
+
+.doll[data-mood="working"]:not([data-calm]) .rock {
+  animation: rock 0.85s var(--pace, ease-in-out) infinite alternate;
+}
+
+/* In eight steps where nobody sees more, which costs less. */
+.doll[data-small] {
+  --pace: steps(8);
+}
+
+@keyframes rock {
+  from {
+    transform: translateX(-4px) rotate(-7deg);
+  }
+  to {
+    transform: translateX(4px) rotate(7deg);
+  }
+}
+
+@keyframes nod {
+  0%,
+  60%,
+  100% {
+    transform: none;
+  }
+  15%,
+  45% {
+    transform: rotate(6deg);
+  }
+  30% {
+    transform: rotate(-3deg);
+  }
+}
+
+.spark {
+  fill: #ffd84a;
+  stroke: rgb(255 216 74 / 0.35);
+  stroke-width: 6;
+}
+
+.sleep text {
+  fill: var(--text-quiet);
+  font-size: 13px;
+  font-weight: 700;
+  animation: drift 2.4s ease-out 3;
+}
+
+.sleep text + text {
+  animation-delay: 0.8s;
+}
+
+@keyframes drift {
+  0% {
+    opacity: 0;
+    transform: translate(-4px, 6px) scale(0.6);
+  }
+  40% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(6px, -9px) scale(1.1);
+  }
+}
+
+.sign {
+  transform: translate(95px, 12px);
+}
+
+.doll[data-small] .sign {
+  transform: translate(82px, 82px) scale(1.7);
+}
+
+/* While it rocks or the light runs, that says that it works. */
+.doll[data-mood="working"] .sign {
+  display: none;
+}
+
+.doll[data-small][data-calm] .sign {
+  display: inline;
+}
+
+.behind {
+  fill: var(--behind, var(--bg-window));
+}
+
+.shape {
+  fill: var(--sign);
+}
+
+.words {
+  fill: none;
+  stroke: var(--bg-window);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Nothing moves where it is not seen. */
+.doll[data-away] * {
+  animation-play-state: paused;
+}
+
+/* For those who asked for less motion, in Settings › Appearance or on their Mac: the poses and the signs stay. */
+:root[data-motion="less"] .doll :is(.rock, .sleep text) {
+  animation: none;
+}
+
+:root[data-motion="less"] .doll * {
+  transition: none;
+}
+
+:root[data-motion="less"] .doll[data-mood="working"] .sign {
+  display: inline;
+}

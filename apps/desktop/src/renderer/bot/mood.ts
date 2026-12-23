@@ -1,0 +1,50 @@
+import type { Chat, Decision } from '@vecdo/protocol'
+import type { BotLook } from './plan.ts'
+
+// How the character of Vecdo Bot looks (Character.tsx), from what the engine says and never from what the bot says of
+// itself, so that its face is always true. No React here, so that tests can check it.
+
+/**
+ * `asking`: a question waits for the user. `serious`: a permission does, so the character keeps a straight face and does
+ * not move, because nobody should say yes to deleting something for a friendly face. `down`: it was stopped or cannot
+ * work. `done`: one of its tasks has just finished.
+ */
+export type Mood = 'quiet' | 'asleep' | 'working' | 'asking' | 'serious' | 'done' | 'down'
+
+/** How long it is glad that a task finished. */
+export const GLAD_MS = 6_000
+/** After how long without anything to do it sleeps. */
+export const SLEEPS_MS = 10 * 60_000
+
+/** What asks for no permission. Every other kind is serious, also one that a newer engine brings. */
+const FRIENDLY: ReadonlySet<Decision['category']> = new Set(['question', 'signIn'])
+
+export interface Moment {
+  look: BotLook
+  /** The questions of its tasks that wait for the user (`botQuestions`). */
+  asks: readonly Pick<Decision, 'category'>[]
+  /** When one of its tasks last finished, and since when it has had nothing to do. `null`: not while the app is open. */
+  finishedAt: number | null
+  quietSince: number | null
+  now: number
+}
+
+export function moodOf({ look, asks, finishedAt, quietSince, now }: Moment): Mood {
+  if (look === 'off') return 'asleep'
+  if (look === 'stopped' || look === 'problem') return 'down'
+  if (look === 'asking') return asks.every(({ category }) => FRIENDLY.has(category)) ? 'asking' : 'serious'
+  if (finishedAt !== null && now - finishedAt < GLAD_MS) return 'done'
+  if (look === 'working') return 'working'
+  return quietSince !== null && now - quietSince >= SLEEPS_MS ? 'asleep' : 'quiet'
+}
+
+type Seen = Pick<Chat, 'id' | 'workspaceId' | 'status'>
+
+/**
+ * Whether one of the tasks that it leads finished between two looks at the chats. One that failed or was stopped is
+ * nothing to be glad of, and one that the app sees finished for the first time finished some other day.
+ */
+export function justFinished(before: readonly Seen[], after: readonly Seen[], led: ReadonlySet<string>): boolean {
+  const ran = new Set(before.filter(({ status }) => status === 'running').map(({ id }) => id))
+  return after.some(({ id, workspaceId, status }) => status === 'finished' && ran.has(id) && led.has(workspaceId))
+}
