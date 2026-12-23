@@ -114,6 +114,12 @@ export const projects = sqliteTable('project', {
     .default('guarded'),
   /** This computer, the place for chats about no folder, in a folder of Vecdo's own. At most one. */
   computer: integer({ mode: 'boolean' }).notNull().default(false),
+  /**
+   * Since when Vecdo Bot leads all its tasks for the user, and until when (`null`: until they take it back). Both count
+   * only with the signature of their app (`handedProjectSubject`).
+   */
+  handedAt: integer('handed_at'),
+  handedUntil: integer('handed_until'),
   /** Since when Vecdo has forgotten it, with its tasks. The row stays for what its tasks cost. */
   removedAt: integer('removed_at'),
 })
@@ -135,8 +141,14 @@ export const workspaces = sqliteTable(
     repositories: text({ mode: 'json' }).$type<TaskRepository[]>().notNull().default([]),
     /** The main chat that split this task off and manages it, `null` for a task of its own. */
     leadChatId: text('lead_chat_id'),
-    /** Since when Vecdo Bot leads it for the user, which counts only with the signature of their app (`handedSubject`). */
+    /**
+     * Since when Vecdo Bot leads it for the user, and until when (`null`: until they take it back). Both count only with
+     * the signature of their app (`handedSubject`).
+     */
     handedAt: integer('handed_at'),
+    handedUntil: integer('handed_until'),
+    /** Since when the user keeps it for themselves although Vecdo Bot leads its project or its main chat. */
+    keptAt: integer('kept_at'),
     /** The automation that started this task as one of its runs. */
     automationId: text('automation_id'),
     createdAt: integer('created_at').notNull(),
@@ -839,6 +851,8 @@ export interface WakeAbout {
   away?: { from: number; to: number; why: 'slept' | 'off' }
   /** For Vecdo Bot: the pull request of the task, as GitHub said it. */
   pull?: { number: number; title: string; url: string }
+  /** For Vecdo Bot: the project that the user handed over (`bot.project`). */
+  projectId?: string
 }
 
 /**

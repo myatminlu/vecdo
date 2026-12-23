@@ -206,7 +206,8 @@ function BotChat({
   const colour = worker ? accountColour(worker) : 'var(--status-running)'
 
   // The questions of its tasks, also of those that these split off, the one asked first first.
-  const led = useMemo(() => ledByBot(bot, data.workspaces, data.chats), [bot, data.workspaces, data.chats])
+  const { projects, workspaces, chats } = data
+  const led = useMemo(() => ledByBot({ bot, projects, workspaces, chats }), [bot, projects, workspaces, chats])
   const decisions = botQuestions(led, data.waiting, data.chats)
   const [shown, setShown] = useState(0)
   const at = Math.min(shown, Math.max(0, decisions.length - 1))
