@@ -113,7 +113,11 @@ test.runIf(onMac)(
     })
     onTestFinished(() => void program.kill('SIGKILL'))
     const places = { P: folder }
-    const tells = (script: string, guarded: boolean) => reads(at, `${script}; sleep 1`, guarded, places)
+    // The program is another process, which takes longer on a busy computer. So without the guard the line waits until it
+    // did what it was told, and in the guard a second in which nothing may come.
+    const done = 'for n in {1..300}; do [ -s "$O/got" ] && break; sleep 0.1; done'
+    const tells = (script: string, guarded: boolean) =>
+      reads(at, `${script}; ${guarded ? 'sleep 1' : done}`, guarded, places)
     // By its own name, and by another one in a place of the command's own: each with how the test puts it back.
     const ways: [name: string, script: string, back: string][] = [
       ['the pipe itself', 'echo read > "$P/pipe"', 'true'],

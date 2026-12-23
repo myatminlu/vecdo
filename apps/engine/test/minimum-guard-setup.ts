@@ -46,14 +46,24 @@ export interface World {
   readable?: string[]
 }
 
+/**
+ * The folder of `world`: the same one for all tests of a file, of which each makes it anew. What is named to the guard
+ * stays closed until the process ends. So with a folder of its own for each test, every guard also closed those of all
+ * tests before it: its profile grew to eight times its size, and the last tests took ten times longer than alone.
+ */
+let place: string | null = null
+let worlds = 0
+
 /** A fake home folder with a data folder of Vecdo, named to the guard as the engine names the real ones. */
 export function world(): World {
-  const folder = realpathSync(mkdtempSync(join(base, '.minimum-test-')))
+  place ??= realpathSync(mkdtempSync(join(base, '.minimum-test-')))
+  const folder = place
   onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
   const home = join(folder, 'home')
   const data = join(home, 'vecdo')
   const file = join(data, 'engine.json')
-  const out = join(folder, 'out')
+  // Another one each time, so that a command that goes on after its test writes nothing into the next.
+  const out = join(folder, `out-${++worlds}`)
   const workspace = join(data, 'workspaces/shop/task')
   const account = join(data, 'accounts/own')
   const elsewhere = join(home, 'Projects/blog')

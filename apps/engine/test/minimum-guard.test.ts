@@ -60,7 +60,8 @@ const WAYS: [name: string, script: string, always?: false][] = [
   ['a child of a child', `echo "$F" | /usr/bin/env /bin/sh -c '/usr/bin/xargs cat > "$O/got"'`],
   [
     'a child that goes on after the command',
-    `(nohup /bin/sh -c 'sleep 0.3; cat "$F" > "$O/got"' >/dev/null 2>&1 &); sleep 1`,
+    // It says when it has tried: on a busy computer a second was not always enough, and then nothing was tried.
+    `(nohup /bin/sh -c 'sleep 0.3; cat "$F" > "$O/got"; echo > "$O/tried"' >/dev/null 2>&1 &); until [ -e "$O/tried" ]; do sleep 0.1; done`,
   ],
   ['tar', 'tar -cf - -C "$D" engine.json | tar -xOf - > "$O/got"'],
   ['ditto', 'ditto "$F" "$O/got"'],
