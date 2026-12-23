@@ -1,0 +1,796 @@
+/* The pretended phone, in the look that the owner chose on 2026-12-23 (A2), with the colours of the app. */
+
+body {
+  overflow: auto;
+}
+
+main {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 48px;
+  min-height: 100%;
+  padding: 20px;
+}
+
+h1,
+h2,
+ul,
+ol,
+dl,
+dd,
+pre {
+  margin: 0;
+  padding: 0;
+}
+
+h1,
+h2 {
+  color: var(--text-main);
+  font-weight: 600;
+  font-size: 17px;
+  line-height: 29px;
+  overflow-wrap: anywhere;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.icon {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+/* What stands under a name. */
+.below {
+  display: block;
+  color: var(--text-quiet);
+}
+
+.mark {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  background: var(--brand-ember);
+}
+
+.mark.big {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+}
+
+/* ---- Buttons ---- */
+
+.button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-control);
+  font-weight: 500;
+  font-size: 14px;
+  line-height: 24px;
+}
+
+.button.left {
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.button.main {
+  border-color: transparent;
+  background: var(--action-fill);
+  color: var(--action-text);
+}
+
+.button.danger {
+  border-color: transparent;
+  background: var(--status-danger);
+  color: var(--danger-text);
+}
+
+.button small {
+  font-weight: 400;
+  opacity: 0.7;
+}
+
+.small {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 2px 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 9px;
+  background: var(--bg-raised);
+  color: var(--text-soft);
+  font-weight: 500;
+  font-size: 13px;
+  line-height: 22px;
+  white-space: nowrap;
+}
+
+/* ---- The phone ---- */
+
+.phone {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 390px;
+  height: min(800px, calc(100dvh - 40px));
+  overflow: hidden;
+  border: 1px solid var(--line-card);
+  border-radius: 34px;
+  background: var(--bg-window);
+  box-shadow: 0 18px 50px rgb(0 0 0 / calc(0.45 * var(--shadow)));
+  font-size: 15px;
+  line-height: 26px;
+}
+
+/* A phone shows no bars either. */
+.phone * {
+  scrollbar-width: none;
+}
+
+.phone small {
+  font-size: 12.5px;
+  line-height: 20px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding: 14px 14px 8px 18px;
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.name:disabled {
+  opacity: 1;
+}
+
+.name b {
+  display: block;
+  font-weight: 600;
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.name .icon {
+  margin-left: 3px;
+  vertical-align: -2px;
+}
+
+.tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  flex: none;
+  margin: 2px 14px 8px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--bg-control);
+}
+
+.tabs button {
+  min-height: 36px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--text-soft);
+  font-weight: 500;
+  font-size: 14px;
+}
+
+.tabs button[aria-selected="true"] {
+  background: var(--bg-window);
+  color: var(--text-main);
+}
+
+.badge {
+  display: inline-block;
+  min-width: 20px;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--status-waiting);
+  color: var(--bg-window);
+  font-weight: 600;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.banner {
+  display: flex;
+  gap: 10px;
+  flex: none;
+  margin: 0 14px 8px;
+  padding: 9px 13px;
+  border-radius: 12px;
+  background: var(--bg-control);
+  color: var(--text-soft);
+  font-size: 13px;
+  line-height: 22px;
+}
+
+.banner b {
+  display: block;
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.banner .icon {
+  margin-top: 3px;
+  color: var(--status-waiting);
+}
+
+.list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px 16px 14px;
+}
+
+.list > * {
+  flex: none;
+  max-width: 100%;
+}
+
+.middle {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px 28px;
+  text-align: center;
+}
+
+.middle p {
+  color: var(--text-soft);
+}
+
+.middle > .icon {
+  color: var(--status-done);
+}
+
+/* ---- The chat ---- */
+
+.chat {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.toEnd {
+  position: absolute;
+  right: 14px;
+  bottom: 8px;
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border: 1px solid var(--line-card);
+  border-radius: 18px;
+  background: var(--bg-raised);
+  color: var(--text-soft);
+}
+
+.me {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  align-self: flex-end;
+  gap: 3px;
+  max-width: 88%;
+}
+
+.me > p {
+  max-width: 100%;
+  padding: 7px 14px;
+  border-radius: 18px;
+  background: var(--bg-control);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.me > small {
+  padding-right: 4px;
+  color: var(--text-quiet);
+  text-align: right;
+}
+
+.me.waits > p {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--line-card);
+}
+
+.pair {
+  display: flex;
+  gap: 8px;
+}
+
+.quiet {
+  color: var(--text-quiet);
+  font-size: 12.5px;
+  line-height: 21px;
+}
+
+.elsewhere {
+  display: flex;
+  gap: 10px;
+  color: var(--text-soft);
+  font-size: 13px;
+  line-height: 22px;
+}
+
+.elsewhere .icon {
+  margin-top: 3px;
+}
+
+.list > .elsewhere {
+  padding: 10px 13px;
+  border: 1px solid var(--line-waiting);
+  border-radius: 12px;
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  color: var(--text-quiet);
+  font-size: 13px;
+  line-height: 24px;
+  list-style: none;
+}
+
+.steps li::before {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin: 0 9px 1px 1px;
+  border-radius: 4px;
+  background: var(--text-quiet);
+  content: "";
+}
+
+.steps [data-how="runs"]::before {
+  background: var(--status-running);
+}
+
+.steps [data-how="failed"]::before {
+  background: var(--status-danger);
+}
+
+.dots {
+  display: flex;
+  gap: 4px;
+  padding: 8px 2px;
+}
+
+.dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--text-quiet);
+  animation: dots 1.1s infinite;
+}
+
+.dots i:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.dots i:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+@keyframes dots {
+  50% {
+    opacity: 0.2;
+  }
+}
+
+.words {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.words :is(ul, ol) {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-left: 22px;
+}
+
+.words :is(h1, h2, h3, h4) {
+  font-weight: 600;
+  font-size: 16px;
+  line-height: 28px;
+}
+
+.words blockquote {
+  margin: 0;
+  padding-left: 12px;
+  border-left: 2px solid var(--line-card);
+  color: var(--text-soft);
+}
+
+.words a {
+  color: var(--status-running);
+}
+
+.words code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-control);
+  font: 400 13px / 22px var(--font-code);
+}
+
+.words pre,
+.card pre {
+  overflow: auto;
+  padding: 9px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--bg-panel);
+  font: 400 12.5px / 21px var(--font-code);
+}
+
+.words pre code {
+  padding: 0;
+  background: none;
+  font: inherit;
+}
+
+.wide {
+  overflow-x: auto;
+}
+
+.words table {
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 22px;
+}
+
+.words :is(th, td) {
+  padding: 5px 12px 5px 0;
+  border-bottom: 1px solid var(--line-soft);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex: none;
+  margin: 2px 12px 14px;
+  padding: 5px 5px 5px 16px;
+  border: 1px solid var(--line-card);
+  border-radius: 24px;
+  background: var(--bg-raised);
+}
+
+.composer:focus-within {
+  border-color: var(--line-focus);
+}
+
+.composer textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 164px;
+  padding: 5px 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  /* A smaller one would let an iPhone zoom in. */
+  font-size: 16px;
+  line-height: 26px;
+  field-sizing: content;
+  resize: none;
+}
+
+.composer textarea::placeholder {
+  color: var(--text-quiet);
+}
+
+.send {
+  display: grid;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border: 0;
+  border-radius: 18px;
+  background: var(--brand-ember);
+  color: var(--on-ember);
+}
+
+/* ---- What waits ---- */
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 15px;
+  border: 1px solid var(--line-card);
+  border-radius: 16px;
+  background: var(--bg-raised);
+}
+
+.card.yours {
+  border-color: var(--line-waiting);
+}
+
+.card header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-quiet);
+  font-size: 12.5px;
+  line-height: 20px;
+}
+
+.kind {
+  color: var(--text-soft);
+  font-size: 12.5px;
+  line-height: 20px;
+}
+
+.kind.risky {
+  color: var(--status-waiting);
+}
+
+.card pre {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.card pre span {
+  display: inline-block;
+  max-width: 100%;
+}
+
+.card dl {
+  display: grid;
+  grid-template-columns: 58px 1fr;
+  gap: 6px 10px;
+  font-size: 13.5px;
+  line-height: 23px;
+}
+
+.card dl:empty {
+  display: none;
+}
+
+.card dt {
+  color: var(--text-quiet);
+}
+
+.card dd {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.card ol {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 22px;
+}
+
+.ask {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.under {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 16px 16px;
+  border-top: 1px solid var(--line-soft);
+}
+
+/* ---- What lies over it ---- */
+
+.over {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.veil {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: rgb(0 0 0 / 0.5);
+  animation: vecdo-fade var(--motion-fast) ease-out;
+}
+
+.sheet {
+  position: relative;
+  color: var(--text-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 86%;
+  overflow-y: auto;
+  padding: 18px 18px 20px;
+  border-top: 1px solid var(--line-card);
+  border-radius: 24px 24px 0 0;
+  background: var(--bg-window);
+  animation: vecdo-dialog var(--motion) var(--ease-out);
+}
+
+.sheet > * {
+  flex: none;
+}
+
+.tasks {
+  display: flex;
+  flex-direction: column;
+  list-style: none;
+}
+
+.tasks li {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 2px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.tasks li:first-child {
+  border-top: 0;
+}
+
+.tasks b {
+  display: block;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.tasks [data-status] {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 5px;
+  background: var(--text-quiet);
+}
+
+.tasks [data-status="running"] {
+  background: var(--status-running);
+}
+
+.tasks [data-status="waiting"] {
+  background: var(--status-waiting);
+}
+
+.tasks [data-status="finished"] {
+  background: var(--status-done);
+}
+
+.tasks [data-status="failed"] {
+  background: var(--status-danger);
+}
+
+/* ---- The computer beside it ---- */
+
+aside {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 300px;
+  padding-top: 14px;
+  line-height: 22px;
+}
+
+aside h2 {
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 22px;
+}
+
+aside :is(p, li) {
+  color: var(--text-soft);
+}
+
+p.problem {
+  color: var(--status-danger);
+}
+
+aside ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 18px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+@media (max-width: 760px) {
+  main {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    padding: 0;
+  }
+
+  .phone {
+    width: 100%;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  aside {
+    width: auto;
+    padding: 18px;
+    border-top: 1px solid var(--line-card);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dots i,
+  .veil,
+  .sheet {
+    animation: none;
+  }
+}

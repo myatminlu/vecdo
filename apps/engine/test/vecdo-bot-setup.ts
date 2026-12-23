@@ -17,6 +17,7 @@ import type { FindServer } from '../src/database-servers.ts'
 import { startEngine } from '../src/engine.ts'
 import { NotKept } from '../src/kept-files.ts'
 import type { LocalEyes } from '../src/local-look.ts'
+import type { PhoneDelays } from '../src/phones.ts'
 import type { BotDelays } from '../src/vecdo-bot.ts'
 import { CHECKER_INSTRUCTIONS, OWNER_WRITES } from '../src/vecdo-bot-words.ts'
 import type { WakeDelays } from '../src/wakes.ts'
@@ -127,6 +128,8 @@ export async function setup({
   }) as FindServer,
   /** What the engine sees of the containers and programs of this computer for the local setup. */
   local = undefined as LocalEyes | undefined,
+  /** Opens the door of the user's phones, see `phones.ts`. */
+  phones = undefined as (Partial<PhoneDelays> & { origins?: string[] }) | undefined,
 } = {}) {
   const real = Date.now.bind(Date)
   const clock = { ahead: 0 }
@@ -219,6 +222,7 @@ export async function setup({
         },
         ...(githubCommand ? { githubCommand } : {}),
         ...(local ? { local } : {}),
+        ...(phones ? { phones } : {}),
       },
     )
   let engine = await open()

@@ -63,6 +63,7 @@ import { networkProbe, type Online } from './online.ts'
 import { OpenHere } from './open-here.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
 import { Pauses } from './pauses.ts'
+import { openPhoneDoor, type PhoneDelays, Phones } from './phones.ts'
 import { realPath, systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
 import { byTurns, setupFiles } from './policy.ts'
 import { Preferences } from './preferences.ts'
@@ -94,6 +95,8 @@ import { isMadeAgain, Workspaces } from './workspaces.ts'
 export interface Engine extends EngineInfo {
   /** Where it keeps everything, with the key of the terminal among its own files. */
   dataDir: string
+  /** Where the user's phones call. `null` when it opened no door for them. */
+  phoneUrl: string | null
   close(): Promise<void>
   /**
    * Pauses every task that an account works on, each at a safe point like "Pause all", and gives their turns when all
@@ -203,6 +206,11 @@ interface Options {
     sampled?: () => boolean
     minimum?: () => boolean
   }
+  /**
+   * Opens a door for the user's phones on this computer (`phones.ts`): on which port, for which pages, and how long it
+   * waits for what. Only in tests and for the pretended phone of `pnpm phone:try`. The released engine has none yet.
+   */
+  phones?: { port?: number; origins?: readonly string[] } & Partial<PhoneDelays>
   /**
    * Another Google, and other times, for the voice in tests. Never from the environment: the key of the user goes there.
    */
@@ -980,6 +988,9 @@ export async function startEngine(
   // Tasks that start by themselves at the times the user set. After going on, which may need the same folders.
   automations.begin()
   followUps.begin()
+  // Last, so that a phone is told what everything else has heard already.
+  const phones = options.phones ? new Phones({ store, devices, bot: vecdoBot }, options.phones) : null
+  const phoneDoor = phones && (await openPhoneDoor(phones, options.phones))
 
   // Once a day, each CLI by itself: one that works now waits until it rests, like an update that the user asked for. A
   // failed download can be retried immediately from Accounts.
@@ -1068,6 +1079,7 @@ export async function startEngine(
   engine = {
     ...info,
     dataDir,
+    phoneUrl: phoneDoor?.url ?? null,
     pauseAccount: (accountId) => pauses.pauseAccount(accountId),
     async close() {
       await options.network?.closeAll()
@@ -1079,6 +1091,8 @@ export async function startEngine(
       clearInterval(sweeping)
       stopInstalls.abort()
       rmSync(file, { force: true })
+      phones?.close()
+      await phoneDoor?.close()
       const shells = terminals.closeAll()
       voice.close()
       accountPauses.close()

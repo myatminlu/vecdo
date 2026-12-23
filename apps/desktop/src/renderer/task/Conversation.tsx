@@ -334,6 +334,7 @@ export function Conversation({
                     byBot={block.byBot ?? false}
                     byVoice={block.byVoice ?? false}
                     byVecdo={block.byVecdo ?? false}
+                    fromPhone={block.fromPhone ?? null}
                     followUp={block.followUp ?? null}
                     byAutomation={block.byAutomation ?? false}
                     news={block.news}
@@ -988,6 +989,7 @@ const UserMessage = memo(function UserMessage({
   byVoice = false,
   byVecdo = false,
   fromTerminal = false,
+  fromPhone = null,
   followUp = null,
   byAutomation = false,
   news = [],
@@ -1015,6 +1017,8 @@ const UserMessage = memo(function UserMessage({
   byVecdo?: boolean
   /** An answer given with `vecdo` in a terminal. */
   fromTerminal?: boolean
+  /** The phone of the user that they wrote it on, by its name. */
+  fromPhone?: string | null
   followUp?: string | null
   /** The words of an automation, which Vecdo sent at one of its times. */
   byAutomation?: boolean
@@ -1096,6 +1100,11 @@ const UserMessage = memo(function UserMessage({
           )}
           {byVecdo && <span className={styles.byDecider}>Vecdo, while you were away</span>}
           {fromTerminal && <span className={styles.fromTerminal}>{FROM_TERMINAL}</span>}
+          {fromPhone && (
+            <span className={styles.fromPhone} title={`You wrote this on ${fromPhone}`}>
+              from your phone
+            </span>
+          )}
           {followUp && <span className={styles.byDecider}>Follow-up · {followUp}</span>}
           {byAutomation && (
             <span

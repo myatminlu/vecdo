@@ -493,11 +493,11 @@ export const deciderRuns = sqliteTable(
 /**
  * The devices of the user that the engine knows (`devices.ts`): never a key, only its public half. An app is here with
  * how it came: `introduction`, the signature of the key of the terminal for one that came with it, or the request of an
- * accepted app that said it is the user's, in `granted`. A row without either is no device.
+ * accepted app that said it is the user's, in `granted`, as for a phone. A row without either is no device.
  */
 export const devices = sqliteTable('device', {
   id: text().primaryKey(),
-  kind: text({ enum: ['app', 'terminal'] }).notNull(),
+  kind: text({ enum: ['app', 'terminal', 'phone'] }).notNull(),
   name: text().notNull(),
   publicKey: text('public_key').notNull(),
   state: text({ enum: ['accepted', 'pending'] }).notNull(),

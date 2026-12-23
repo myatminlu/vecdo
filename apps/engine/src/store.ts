@@ -89,6 +89,7 @@ import {
   lt,
   lte,
   max,
+  min,
   notInArray,
   or,
   type SQL,
@@ -1996,6 +1997,8 @@ export class Store {
     news: News[] = [],
     chips: TextChip[] = [],
     woke: Woke | null = null,
+    /** The phone of the user that it was written on, by its name. */
+    phone: string | null = null,
   ): Turn {
     const byDecider = by === 'decider'
     const { workspaceId, lastTurn: before } = this.getChat(chatId)
@@ -2028,6 +2031,7 @@ export class Store {
         ...(by === 'bot' ? { byBot: true } : {}),
         ...(by === 'voice' ? { byVoice: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
+        ...(by === 'user' && phone ? { fromPhone: phone } : {}),
         ...(by === 'automation' && automationId ? { automationId } : {}),
         ...(typeof by === 'object' ? { followUp: { id: by.id, title: by.title } } : {}),
         ...(news.length > 0 ? { news } : {}),
@@ -2055,6 +2059,7 @@ export class Store {
       folders = [],
       chips = [],
       by = 'user',
+      phone = null,
     }: {
       id: string
       text: string
@@ -2063,6 +2068,7 @@ export class Store {
       folders?: SharedFolder[]
       chips?: TextChip[]
       by?: TurnBy
+      phone?: string | null
     },
   ): Turn | null {
     const record = this.#db.transaction((tx) => {
@@ -2078,6 +2084,7 @@ export class Store {
         ...(by === 'bot' ? { byBot: true } : {}),
         ...(by === 'voice' ? { byVoice: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
+        ...(by === 'user' && phone ? { fromPhone: phone } : {}),
         ...(about ? { about } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(folders.length > 0 ? { folders } : {}),
@@ -2090,6 +2097,25 @@ export class Store {
     this.#publish(record)
     if (rests) this.#chatChanged(record.chatId)
     return this.findTurn(turnId) ?? null
+  }
+
+  /** The number of the event before the newest `most` turns of a chat, 0 when it has no more than these. */
+  beforeTurns(chatId: string, most: number): number {
+    const turn = this.#db
+      .select({ id: turns.id })
+      .from(turns)
+      .where(eq(turns.chatId, chatId))
+      .orderBy(desc(turns.createdAt))
+      .limit(1)
+      .offset(most - 1)
+      .get()
+    if (!turn) return 0
+    const first = this.#db
+      .select({ seq: min(events.seq) })
+      .from(events)
+      .where(eq(events.turnId, turn.id))
+      .get()?.seq
+    return first ? first - 1 : 0
   }
 
   /** The turn that got the message with this id while it ran, for a request that is repeated. */

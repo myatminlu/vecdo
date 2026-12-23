@@ -539,9 +539,9 @@ export class VecdoBot implements BotWakes {
    * The user writes to Vecdo Bot. It answers at once, on the login that the engine chooses, by what the user set for it
    * (`BotSettings.worksOn`): the login and model of the message are not looked at, so that a client never makes it work
    * with another model or with a key. What happened meanwhile and was not told yet comes along, and so does what the
-   * user chose from the lists of "@" and "/" (references.ts).
+   * user chose from the lists of "@" and "/" (references.ts). `phone`: the phone that they wrote it on, by its name.
    */
-  say(params: Params<'turn.start'>): Turn {
+  say(params: Omit<Params<'turn.start'>, 'accountId' | 'model'>, phone: string | null = null): Turn {
     const { chatId } = params
     const known = this.#store.findTurn(params.id) ?? this.#store.findMessage(chatId, params.id)
     if (known) return known
@@ -550,7 +550,10 @@ export class VecdoBot implements BotWakes {
     const { stopped } = this.#store.getBot()
     const last = this.#store.getChat(chatId).lastTurn
     const named = namedText(this.#named(params))
-    if (last?.status === 'running') return this.#runner.start(params, 'user', named)
+    if (last?.status === 'running') {
+      const { accountId, model } = last
+      return this.#runner.start({ ...params, accountId, model }, 'user', named, [], null, true, phone)
+    }
     const worker = botWorker(this.#store, { byUser: true, now: this.#now() })
     if ('problem' in worker) throw new RequestError('invalid', worker.problem)
     // While it is stopped it only answers: what happened is told when it goes on.
@@ -563,6 +566,10 @@ export class VecdoBot implements BotWakes {
       'user',
       // The runner puts the files of the message and then its words after it.
       this.#state(ready, account, named, said.text),
+      [],
+      null,
+      true,
+      phone,
     )
     this.#tellInstead(turn, last, worker)
     this.#gate?.reads(turn.id, said.from)

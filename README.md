@@ -315,8 +315,11 @@ pnpm check      # lint, types, tests
 pnpm check:all  # the same here and in a slow Linux container, like the computers of GitHub, needs Docker
 pnpm dev        # the engine, with its data in .data/
 pnpm app        # the desktop app, which downloads its Electron the first time
+pnpm phone:try  # a pretended phone in your browser, and the computer that it calls
 pnpm dmg        # Vecdo.dmg in apps/desktop/dist, for Apple silicon; VECDO_ARCH=x64 makes Vecdo-Intel.dmg
 ```
+
+`pnpm phone:try` shows what a phone of yours will do, before there is an app for it: a page on http://127.0.0.1:4390 (`PORT` for another port) with a pretended phone, and beside it the computer that it calls. That computer is the engine as it is, in a temporary folder with pretended agents and logins: it knows nothing of your own Vecdo, and nothing runs or costs anything. On the phone you read what waits for you, write to Vecdo Bot and stop it. Beside it you add and remove the phone, let a task ask something and let the computer sleep. Ctrl+C ends it and leaves nothing behind.
 
 The Linux container of `pnpm check:slow` and `pnpm check:linux` is named after its worktree and run, like `vecdo-check-ankara-4242`, with the label `vecdo.check.worktree`, and only the worktree that started it stops it: the script does, when the checks end, also after Ctrl+C or when it is stopped.
 
@@ -337,12 +340,15 @@ The desktop app is a client of the engine, like `vecdo`, and both use the same o
 | `apps/engine` | Runs the agents and stores everything. Plain Node, no Electron. |
 | `apps/cli` | The `vecdo` command and the interactive screen. Starts the engine when it is not running. |
 | `apps/desktop` | The desktop app: Electron and React. Its window talks to the engine only through `packages/client`. |
+| `apps/phone-try` | The pretended phone of `pnpm phone:try`. It draws what `packages/client` knows, as the app on a phone will. |
 | `packages/protocol` | Messages between the engine and its clients, as Zod schemas. |
 | `packages/client` | Connects to an engine. Web APIs only, for desktop and mobile. |
 
 The engine listens on this computer only. It writes its address and a one-time token to `engine.json` in its data folder (`~/vecdo`, or `VECDO_HOME`).
 
 That token alone only reads. What decides, like an answer, Full access, a command that is always allowed or a setting of what agents may do, counts only from a **device** of yours, which proves itself with a key of its own (**Settings › Devices**). The app makes its key at its first start and keeps it for itself, on macOS in the keychain for the signed app alone; a build that is not signed says there that its key is not tied to the app. The engine keeps the signature of the app beside everything it granted, and a row in its database without one grants nothing. `vecdo` in a terminal has a key among Vecdo's own files, which no sandbox lets an agent read: its answers count once and are marked "answered from the terminal", and what it asks beyond that, like `vecdo decider on` or `vecdo ask push off`, waits until you say yes in the app. Where there is no app at all, like on a server, the terminal stands in for it. A second app waits until you say "It is mine" in one that is known, and an app that lost its key starts over, which every other app tells you.
+
+A phone will be a device of yours too, but never an app. An app adds it, and it comes in by a door of its own (`apps/engine/src/phones.ts`) with a protocol of its own (`packages/protocol/src/phone.ts`): it reads the chat of Vecdo Bot, what waits for you and how the tasks stand, writes to the bot and stops it. There is no way from that door to anything else, like a project, a login or a setting, and nothing that a phone signs grants anything. It ends when you remove it, with the app that added it, or after 30 days without use. The engine of a release opens no such door yet: only `pnpm phone:try` and the tests do.
 
 ## What agents may do
 

@@ -67,7 +67,7 @@ function hasNoKeys(...texts: string[]): void {
 const LEAD_AT_ONCE = 20
 
 /** Whether these are words that the user wrote now, not Vecdo, a task, an automation or a follow-up. */
-function isOwners(event: TurnEvent): boolean {
+export function isOwners(event: TurnEvent): boolean {
   if (event.type === 'message.added') return !event.byTask && !event.byBot && !event.byCorrection
   if (event.type !== 'turn.started') return false
   const { byVecdo, byDecider, byTask, byBot, byCorrection, automationId, followUp, woke } = event

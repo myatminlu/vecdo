@@ -100,6 +100,8 @@ export type Block =
       byVoice?: boolean
       /** Written by Vecdo, to go on after a limit or a shutdown while the user was away. */
       byVecdo?: boolean
+      /** The user wrote it on a phone of theirs: its name. */
+      fromPhone?: string
       /** Vecdo woke the chat with it, about the tasks it split off: those it tells of. The user wrote none of it. */
       woke?: Woke
       /** Vecdo sent it, as an agent planned in this chat: the title of the follow-up. */
@@ -344,6 +346,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...(event.byBot ? { byBot: true } : {}),
           ...(event.byVoice ? { byVoice: true } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
+          ...(event.fromPhone ? { fromPhone: event.fromPhone } : {}),
           ...(event.woke ? { woke: event.woke } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
           ...(event.followUp ? { followUp: event.followUp.title } : {}),
@@ -358,6 +361,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...{ type: 'user', key, id: event.id, text: event.text, about: event.about ?? null, at, added },
           ...(event.byBot ? { byBot: true } : {}),
           ...(event.byVoice ? { byVoice: true } : {}),
+          ...(event.fromPhone ? { fromPhone: event.fromPhone } : {}),
           ...filesOf(event),
         })
         break

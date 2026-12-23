@@ -67,9 +67,16 @@ function ownDetail(device: Device, mac: boolean, now: number): string {
     : 'On this system another program of yours could use its key.'
 }
 
+/** What a phone may do, which is less than an app, and whether it is still used: one that was lost says so here. */
+function phoneDetail({ addedAt, seenAt }: Device, now: number): string {
+  const used = seenAt === null ? 'not used yet' : `last used ${whenAdded(seenAt, now)}`
+  return `Writes to Vecdo Bot, reads what waits for you and stops it. Added ${dateOf(addedAt, now)}, ${used}.`
+}
+
 /**
- * The rows of Settings › Devices: this app, the terminal, also when it was removed, the other apps of the user, and those
- * that wait until the user says they are theirs. `ownId`: the device of this app, `null` without one, like in a browser.
+ * The rows of Settings › Devices: this app, the terminal, also when it was removed, the other apps of the user, their
+ * phones, and the apps that wait until the user says they are theirs. `ownId`: the device of this app, `null` without
+ * one, like in a browser.
  */
 export function deviceRows(
   devices: Device[],
@@ -104,12 +111,25 @@ export function deviceRows(
     ],
   })
   const others = devices.filter(({ id, kind }) => kind === 'app' && id !== ownId)
+  const phones = devices.filter(({ kind }) => kind === 'phone')
   for (const device of others.filter(({ state }) => state === 'accepted')) {
+    // The engine knows a phone only by the signature of the app that added it.
+    const its = phones.filter(({ addedBy }) => addedBy === device.id).map(({ name }) => name)
+    const goes = its.length > 0 ? ` Removing it also removes what it added: ${its.join(', ')}.` : ''
     rows.push({
       key: device.id,
       name: device.name,
       chips: [],
-      detail: `Added ${dateOf(device.addedAt, now)}.`,
+      detail: `Added ${dateOf(device.addedAt, now)}.${goes}`,
+      actions: [{ label: 'Remove', look: 'secondary', method: 'device.remove', params: { id: device.id } }],
+    })
+  }
+  for (const device of phones) {
+    rows.push({
+      key: device.id,
+      name: device.name,
+      chips: [{ text: 'phone' }, ...(device.tied ? [] : [{ text: 'not tied to the phone', warn: true }])],
+      detail: phoneDetail(device, now),
       actions: [{ label: 'Remove', look: 'secondary', method: 'device.remove', params: { id: device.id } }],
     })
   }

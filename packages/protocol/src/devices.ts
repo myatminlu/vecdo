@@ -5,9 +5,16 @@ import { z } from 'zod'
 // (`challengeText`) to prove who connects, and every request that grants something (`requestText`), which the engine
 // keeps with what it granted. `vecdo` in a terminal has a key among Vecdo's own files, which proves less.
 
-/** `app`: an app of the user, like the desktop app or later a phone. `terminal`: `vecdo` in a terminal of this computer. */
-export const DeviceKind = z.enum(['app', 'terminal'])
+/**
+ * `app`: an app of the user on a computer. `terminal`: `vecdo` in a terminal of this computer. `phone`: a phone of the
+ * user, which an app added: it has a door and a protocol of its own (`phone.ts`), never comes in as an app, and what it
+ * signs grants nothing.
+ */
+export const DeviceKind = z.enum(['app', 'terminal', 'phone'])
 export type DeviceKind = z.infer<typeof DeviceKind>
+/** The devices that connect as a client of the engine (`device.prove`). */
+export const ClientKind = DeviceKind.exclude(['phone'])
+export type ClientKind = z.infer<typeof ClientKind>
 
 /**
  * What a connection may do. `read`: only read, which is all that the key in `engine.json` gives. `terminal`: also start
@@ -86,7 +93,10 @@ export function canonical(value: unknown): string {
 
 const HEAD = 'vecdo device 1'
 
-/** What a device signs to prove that it is the one that connects: the engine made `challenge` for this connection. */
+/**
+ * What an app or the terminal signs to prove that it is the one that connects: the engine made `challenge` for this
+ * connection. A phone signs other words (`phoneText`).
+ */
 export const challengeText = (deviceId: string, challenge: string) => [HEAD, 'prove', deviceId, challenge].join('\n')
 
 /** What the key of the terminal signs to bring in an app that the engine does not know yet. */
@@ -221,9 +231,18 @@ export const answerSubject = (decisionId: string, answer: string): Subject => ({
   value: answer,
 })
 
-/** A device that an accepted device says is the user's. */
+/** An app that an accepted device says is the user's. */
 export const deviceSubject = (deviceId: string, publicKey: string): Subject => ({
   what: `device ${deviceId}`,
+  value: publicKey,
+})
+
+/**
+ * A phone that an accepted device added. Another name than that of an app, so that nobody makes an app of a phone, or a
+ * phone of an app, by writing another kind into the database: the signature is only for the one.
+ */
+export const phoneSubject = (deviceId: string, publicKey: string): Subject => ({
+  what: `phone ${deviceId}`,
   value: publicKey,
 })
 
@@ -269,9 +288,10 @@ export function covers(method: string, params: unknown): Subject[] {
   }
   if (method === 'grant.adopt') return subjects(given.subjects)
   if (method === 'device.accept' || method === 'device.add') {
-    return typeof given.id === 'string' && typeof given.publicKey === 'string'
-      ? [deviceSubject(given.id, given.publicKey)]
-      : []
+    if (typeof given.id !== 'string' || typeof given.publicKey !== 'string') return []
+    if (method === 'device.accept') return [deviceSubject(given.id, given.publicKey)]
+    // Only a phone is added this way. One that says nothing of its kind, or another one, grants nothing.
+    return given.kind === 'phone' ? [phoneSubject(given.id, given.publicKey)] : []
   }
   return []
 }
@@ -279,7 +299,7 @@ export function covers(method: string, params: unknown): Subject[] {
 /** How a client proves its device and signs. The key itself stays where it is kept: only these reach it. */
 export interface DeviceSigner {
   id: string
-  kind: DeviceKind
+  kind: ClientKind
   name: string
   publicKey: string
   tied: boolean
