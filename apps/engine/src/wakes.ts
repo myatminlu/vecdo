@@ -425,7 +425,8 @@ export class Wakes {
           workspaceId: task.id,
           branch: task.branch,
         },
-        ...{ detail: detail === null ? null : withoutSecrets(detail), said: saidLast(chat), ...more },
+        ...{ detail: detail === null ? null : withoutSecrets(detail), said: saidLast(chat) },
+        ...{ userSaid: this.#userSaid(turnId), ...more },
       }),
     })
     const isLast = (...statuses: Turn['status'][]) => last?.id === turnId && statuses.includes(last.status)
@@ -462,6 +463,14 @@ export class Wakes {
       return tell(said?.type === 'notice' ? said.text : (limit ?? last?.failure?.message ?? 'It was cut off.'))
     }
     return { gone: `This engine does not tell of "${wake.kind}".` }
+  }
+
+  /** What the user wrote in a turn themselves, like when they sent it to a task from the chat that leads it. */
+  #userSaid(turnId: string): string | null {
+    const words = this.#store
+      .readTurn(turnId)
+      .flatMap((event) => (isOfUser(event) && 'text' in event && event.text.trim() ? [event.text.trim()] : []))
+    return words.length > 0 ? withoutSecrets(words.join('\n\n')) : null
   }
 
   /** Whether the Decider still thinks about the end of a turn, after which it may go on in the chat. */

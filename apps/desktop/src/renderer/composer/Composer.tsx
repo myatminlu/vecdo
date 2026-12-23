@@ -11,6 +11,7 @@ import {
 } from '@vecdo/protocol'
 import { type KeyboardEvent, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
+import iconChat from '../assets/icon-chat.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconRemove from '../assets/icon-close-12.svg'
 import iconCopy from '../assets/icon-copy.svg'
@@ -108,6 +109,7 @@ const ROW_ICONS: Record<Suggestion['kind'], string> = {
   tool: iconSkill,
   file: iconFile,
   folder: iconFolder,
+  task: iconChat,
 }
 
 /** What the usage button needs to show what is left, and to offer the other logins at 0%. */
@@ -681,7 +683,7 @@ export function Composer({
           ref={list}
           className={styles.suggestions}
           role="listbox"
-          aria-label={showing.sign === '/' ? 'Commands and skills' : 'Tools, files and folders'}
+          aria-label={showing.sign === '/' ? 'Commands and skills' : 'Tasks, tools, files and folders'}
         >
           {rows.map((row, index) => (
             <button

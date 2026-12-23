@@ -15,11 +15,13 @@ export interface Typed {
 
 /** One row of the menu, and what it puts into the message after the sign. */
 export interface Suggestion {
-  kind: 'command' | 'skill' | 'tool' | 'file' | 'folder'
+  kind: 'command' | 'skill' | 'tool' | 'file' | 'folder' | 'task'
   /** Like "review" or "src/app/page.tsx". */
   name: string
   /** Quiet, after the name, like what a skill is for. */
   detail: string
+  /** What goes into the message after the sign instead of the name, like the number of a task. */
+  word?: string
 }
 
 /** At most this many rows are shown. More words find the others. */
@@ -49,7 +51,7 @@ export function typedAt(text: string, cursor: number): Typed | null {
 
 /** The message with a row in the place of the typed word, and where the cursor goes. A folder goes on with its files. */
 export function inserted(text: string, typed: Typed, row: Suggestion): { text: string; cursor: number } {
-  const word = `${typed.sign}${row.name}${row.kind === 'folder' ? '/' : ''}`
+  const word = `${typed.sign}${row.word ?? row.name}${row.kind === 'folder' ? '/' : ''}`
   const after = text.slice(typed.end)
   const space = row.kind === 'folder' || after.startsWith(' ') ? '' : ' '
   return { text: text.slice(0, typed.start) + word + space + after, cursor: typed.start + word.length + space.length }

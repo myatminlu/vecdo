@@ -52,6 +52,7 @@ import { familyQuestions, leadOf, type Member, membersOf } from '../shell/lead.t
 import { type Task, tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { type EngineData, type EngineState, useChatEvents, useChatsEvents } from '../state/engine-state.ts'
+import { addressedIn, withTasks } from './addressed.ts'
 import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
 import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
@@ -172,7 +173,7 @@ export function TaskView({
 }) {
   const { client } = state
   const { chat } = task
-  const mentions = useMentions(client, task.workspace.projectId, task.workspace.id, data.settings?.skillsOff)
+  const mentioned = useMentions(client, task.workspace.projectId, task.workspace.id, data.settings?.skillsOff)
   const { events, problem: readProblem } = useChatEvents(state, chat.id)
   const blocks = useMemo(() => transcript(events), [events])
   const jobs = useMemo(() => jobsOf(events), [events])
@@ -213,6 +214,10 @@ export function TaskView({
   // A main chat: the tasks it split off, which it manages, their events, and the lines of them among its own blocks.
   const all = useMemo(() => tasksOf(data.workspaces, data.chats), [data.workspaces, data.chats])
   const members = useMemo(() => membersOf(task.workspace.id, all, data.chats), [task.workspace.id, all, data.chats])
+  // "@" offers them too. As they are when it is typed, so that a task that goes on does not ask for the rows again.
+  const membersNow = useRef(members)
+  membersNow.current = members
+  const mentions = useMemo(() => withTasks(mentioned, () => membersNow.current), [mentioned])
   const memberEvents = useChatsEvents(
     state,
     members.map(({ task: member }) => member.chat.id),
@@ -238,6 +243,14 @@ export function TaskView({
   /** To whom the composer sends: a task of this main chat, by its workspace, else the main chat itself. */
   const [target, setTarget] = useState<string | null>(null)
   const targetMember = members.find((member) => member.task.workspace.id === target) ?? null
+  /** To whom the message goes that is typed now: "@2" at its start goes before what is chosen in To. */
+  const toMember = addressedIn(text, members)?.member ?? targetMember
+  /** Chosen in To, which counts now: a "@2" at the start of the words goes. */
+  const chooseTo = (id: string | null) => {
+    const direct = addressedIn(text, members)
+    if (direct) setText(direct.rest)
+    setTarget(id)
+  }
   const toAnchor = useRef<HTMLElement | null>(null)
   const [choosingTo, setChoosingTo] = useState(false)
 
@@ -358,9 +371,9 @@ export function TaskView({
     }
     setProblem(null)
     // "@2 …" in a main chat goes to its task 2, like choosing it in To.
-    const named = /^@(\d+)\s+([\s\S]+)$/.exec(words)
-    const addressed = named ? members.find((member) => String(member.number) === named[1]) : undefined
-    const to = decision ? null : (addressed ?? targetMember)
+    const direct = decision ? null : addressedIn(words, members)
+    const to = decision ? null : (direct?.member ?? targetMember)
+    if (direct && !direct.rest) return setProblem(`Write what task ${direct.member.number} should do.`)
     const [strange] = secretsOfOthers(text, to?.task.chat.id ?? chat.id)
     if (strange) {
       return setProblem(
@@ -372,7 +385,7 @@ export function TaskView({
       if (decision) await client.request('decision.answer', { id: decision.id, answer: words })
       else if (to) {
         // Without "@2 " in front, and its chips where they are then.
-        const rest = addressed && named ? (named[2] ?? words) : words
+        const rest = direct?.rest ?? words
         const cut = words.length - rest.length
         await sendTo(to, { ...message, words: rest, chips: shifted(message.chips, -cut) })
       } else {
@@ -452,7 +465,7 @@ export function TaskView({
     [client, chat.id],
   )
   // A secret is of the task that the message goes to, whose agent alone can read it.
-  const givenTo = targetMember?.task.chat.id ?? chat.id
+  const givenTo = toMember?.task.chat.id ?? chat.id
   const giveSecret = useMemo(
     () => ({
       chatId: givenTo,
@@ -927,7 +940,11 @@ export function TaskView({
                     <Composer
                       text={text}
                       onText={setText}
-                      placeholder={running ? 'Tell it more while it works' : 'Add a follow-up'}
+                      placeholder={
+                        toMember
+                          ? `Tell task ${toMember.number} what to do`
+                          : `${running ? 'Tell it more while it works' : 'Add a follow-up'}${members.length > 0 ? ', or @ and the number of a task' : ''}`
+                      }
                       account={next?.account ?? null}
                       model={next ? modelName(next.account, next.model) : null}
                       effort={next?.effort ? EFFORT_NAMES[next.effort] : null}
@@ -940,8 +957,8 @@ export function TaskView({
                       to={
                         members.length > 0 && !decision
                           ? {
-                              label: targetMember ? targetMember.task.chat.title : 'Main chat',
-                              number: targetMember?.number ?? null,
+                              label: toMember ? toMember.task.chat.title : 'Main chat',
+                              number: toMember?.number ?? null,
                               onChoose: (anchor) => {
                                 toAnchor.current = anchor
                                 setChoosingTo(!choosingTo)
@@ -1006,8 +1023,8 @@ export function TaskView({
                             key: 'main',
                             name: 'Main chat',
                             detail: 'its own agent',
-                            selected: target === null,
-                            onPick: () => setTarget(null),
+                            selected: toMember === null,
+                            onPick: () => chooseTo(null),
                           },
                         ],
                       },
@@ -1019,8 +1036,8 @@ export function TaskView({
                           key: member.task.workspace.id,
                           name: `${member.number} · ${member.task.chat.title}`,
                           detail: member.task.chat.status === 'finished' ? 'Done' : stateOf(member.task).text,
-                          selected: target === member.task.workspace.id,
-                          onPick: () => setTarget(member.task.workspace.id),
+                          selected: toMember === member,
+                          onPick: () => chooseTo(member.task.workspace.id),
                         })),
                       },
                     ]}
