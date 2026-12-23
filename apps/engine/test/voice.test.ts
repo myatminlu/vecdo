@@ -6,7 +6,8 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { terminalSigner } from '../src/device-key.ts'
 import { needOf } from '../src/levels.ts'
 import { DICTATE_TIMES, Dictation, joined, loudness } from '../src/voice-dictate.ts'
-import { type Ear, type Said, whyClosed } from '../src/voice-google.ts'
+import { dialer, type Ear, type Said, whyClosed } from '../src/voice-google.ts'
+import { fakeGoogle } from './fakes/google-live.ts'
 import { connect, temporaryRepository } from './helpers.ts'
 import { giveKey, HERE, KEY, lineOf, open, setup, sound, until } from './voice-setup.ts'
 
@@ -166,7 +167,7 @@ test('the microphone closes when nobody says anything, and stays open for a voic
         line.ear = given
         return {
           ...{ begin: () => sent.push('start'), end: () => sent.push('end'), close: () => sent.push('close') },
-          ...{ sound: () => {}, text: () => {}, answer: () => {} },
+          ...{ sound: () => {}, text: () => {}, answer: () => {}, reached: () => {} },
         }
       },
       ...{ tidy: true, names: [], tell: (event) => events.push(event), over: (why) => (line.ended = why) },
@@ -229,6 +230,44 @@ test('Google that is slow, refuses or hangs up says why, in the words of Vecdo',
   expect(await mic.ended()).toBe('quota')
 })
 
+test('a line says when all that was sent has come to Google, also after it hung', async () => {
+  const fake = await fakeGoogle()
+  onTestFinished(() => fake.close())
+  const said: string[] = []
+  const line = dialer(
+    KEY,
+    fake.google,
+    5_000,
+  )({}, { open: () => said.push('open'), said: () => {}, closed: () => said.push('closed') })
+  onTestFinished(() => line.close())
+  // Before Google listens nothing is sent, so nothing arrives.
+  line.reached(() => said.push('too early'))
+  await until(() => expect(said).toEqual(['open']))
+  line.sound(sound(0.1))
+  line.reached(() => said.push(`${fake.line().sounds.length} there`))
+  await until(() => expect(said).toEqual(['open', '1 there']))
+
+  fake.line().hangs(true)
+  line.sound(sound(0.2))
+  line.reached(() => said.push(`${fake.line().sounds.length} there`))
+  line.sound(sound(0.3))
+  line.reached(() => said.push('and the last one'))
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  expect(said).toHaveLength(2)
+  fake.line().hangs(false)
+  await until(() => expect(said.slice(2)).toEqual([expect.stringMatching(/^[23] there$/), 'and the last one']))
+  expect(fake.line().sounds).toHaveLength(3)
+
+  // Nothing comes of a line that is gone.
+  fake.line().hangs(true)
+  line.reached(() => said.push('never'))
+  line.close()
+  line.reached(() => said.push('never'))
+  fake.line().hangs(false)
+  await until(() => expect(fake.line().closed).not.toBeNull())
+  expect(said).toHaveLength(4)
+})
+
 test('the reasons of Google are read by their words', () => {
   expect(whyClosed(1007, 'API key not valid. Please pass a valid API key.')).toBe('key')
   expect(whyClosed(1008, "Method doesn't allow unregistered callers (callers without established identity).")).toBe(
@@ -283,6 +322,26 @@ test('a key is asked about with a request that costs nothing, and one that Googl
   await (await open(client)).ready()
 })
 
+test('what Google says of a key counts no more once the user took it away or gave another one', async () => {
+  const { fake, client } = await setup({ times: { againMs: [250] } })
+  const give = (key: string | null) => client.request('voice.key', { key, check: key !== null })
+  // Google knows it a moment later, in which the user presses Remove.
+  fake.models = [{ status: 401 }, { status: 200 }]
+  const taken = give(KEY)
+  await until(() => expect(fake.asked).toHaveLength(1))
+  await give(null)
+  expect((await taken).state).toBe('works')
+  expect(await (await open(client)).ended()).toBe('key')
+
+  fake.models = [{ status: 401 }, { status: 200 }]
+  const before = give(KEY)
+  await until(() => expect(fake.asked).toHaveLength(3))
+  await give(`${KEY}-other`)
+  await before
+  await (await open(client)).ready()
+  expect(fake.line().key).toBe(`${KEY}-other`)
+})
+
 test('a key is only in memory, and is forgotten when nobody uses it or the user takes it away', async () => {
   const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
   const { fake, client, dataDir } = await setup({ times: { forgetMs: 100 } })
@@ -297,7 +356,7 @@ test('a key is only in memory, and is forgotten when nobody uses it or the user 
   const taken = await open(client)
   await taken.ready()
   expect(await client.request('voice.key', { key: null, check: false })).toEqual({ state: 'none', why: null })
-  expect(await taken.ended()).toBe('key')
+  expect(await taken.ended()).toBe('cancelled')
   await until(() => expect(fake.line().closed).not.toBeNull())
   expect(await (await open(client)).ended()).toBe('key')
 
@@ -398,7 +457,7 @@ test('only an app of the user opens the microphone or gives a key', async () => 
   await expect(giveKey(terminal)).rejects.toMatchObject({ code: 'unauthorized' })
   await expect(open(terminal)).rejects.toMatchObject({ code: 'unauthorized' })
   expect(fake.asked).toHaveLength(0)
-  for (const method of ['key', 'start', 'sound', 'done', 'stop', 'here', 'answer'] as const) {
+  for (const method of ['key', 'start', 'sound', 'done', 'stop', 'here', 'mute', 'answer'] as const) {
     expect(needOf(`voice.${method}`, {} as never)).toBe('app')
   }
 })

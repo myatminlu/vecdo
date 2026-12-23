@@ -81,6 +81,8 @@ export class Voice {
   readonly #now: () => number
   readonly #startTalk: StartTalk | null
   #key: string | null = null
+  /** Counts how often the user gave a key or took it away: what Google says later of one before is not used. */
+  #given = 0
   #forgetting: NodeJS.Timeout | null = null
   #open: Open | null = null
   readonly #past: string[] = []
@@ -107,8 +109,10 @@ export class Voice {
 
   async key({ key, check }: Params<'voice.key'>): Promise<VoiceKeyState> {
     if (key === null) {
+      this.#given++
       this.#forget()
-      this.#end('key')
+      // Nothing is wrong: the user did it.
+      this.#end('cancelled')
       return { state: 'none', why: null }
     }
     const given = key.trim()
@@ -117,8 +121,9 @@ export class Voice {
       this.#use(given)
       return { state: 'unknown', why: null }
     }
+    const now = ++this.#given
     const known = await checkKey(given, this.#google, this.#times.againMs)
-    if (known.state !== 'refused') this.#use(given)
+    if (known.state !== 'refused' && now === this.#given) this.#use(given)
     return known
   }
 
@@ -169,6 +174,10 @@ export class Voice {
 
   here(speaker: Speaker, { id, here }: Params<'voice.here'>): void {
     this.#of(speaker, id)?.talking?.here(here)
+  }
+
+  mute(speaker: Speaker, { id, muted }: Params<'voice.mute'>): void {
+    this.#of(speaker, id)?.talking?.mutes(muted)
   }
 
   answer(speaker: Speaker, { id, actionId, say }: Params<'voice.answer'>): void {

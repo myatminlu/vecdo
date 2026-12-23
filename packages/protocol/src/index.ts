@@ -3820,12 +3820,15 @@ export const methods = {
   'voice.stop': { params: z.object({ id: Id }), result: z.object({}) },
   /** The user went somewhere else in the app while they talk. */
   'voice.here': { params: z.object({ id: Id, here: VoiceHere }), result: z.object({}) },
+  /** The user turned the microphone off for a while in a talk, or on again. Its sound goes on without a sound then. */
+  'voice.mute': { params: z.object({ id: Id, muted: z.boolean() }), result: z.object({}) },
   /**
-   * What the user does with something that Talk wants to do. `seen`: it is on the screen in front of them, from when its
-   * seconds count. `hidden`: it is not any more, like when the window is put away, so they stop. `yes`: now. `no`: never.
+   * What the user does with something that Talk wants to do. `seen`: all of it is on the screen in front of them, from when
+   * its seconds count. `part`: a part of its words, so that only a click does it. `hidden`: it is not any more, like when
+   * the window is put away, so they stop. `yes`: now. `no`: never.
    */
   'voice.answer': {
-    params: z.object({ id: Id, actionId: Id, say: z.enum(['seen', 'hidden', 'yes', 'no']) }),
+    params: z.object({ id: Id, actionId: Id, say: z.enum(['seen', 'part', 'hidden', 'yes', 'no']) }),
     result: z.object({}),
   },
   /** How long the microphone was open today, in seconds. */

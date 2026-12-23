@@ -100,6 +100,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'voice.done': 'app',
   'voice.stop': 'app',
   'voice.here': 'app',
+  'voice.mute': 'app',
   'voice.answer': 'app',
   'voice.today': 'read',
   'workspace.apply': 'work',

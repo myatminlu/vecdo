@@ -30,6 +30,8 @@ export interface FakeLine {
   close(code: number, reason?: string): void
   /** Is gone without a word, like when the network is. */
   drop(): void
+  /** Nothing comes through any more, or all of it at once: like a network that hangs. */
+  hangs(hangs: boolean): void
 }
 
 export interface FakeGoogle {
@@ -107,6 +109,7 @@ function lineOf(ws: WebSocket, key: string | undefined, address: string | undefi
     },
     close: (code, reason = '') => ws.close(code, reason),
     drop: () => ws.terminate(),
+    hangs: (hangs) => (hangs ? ws.pause() : ws.resume()),
   }
   ws.on('close', (code) => {
     line.closed = { code }

@@ -91,6 +91,8 @@ export interface Line {
    * the same call comes, which only one that does not wait (`Tool.waits`) can have.
    */
   answer(answers: { call: ToolCall; result: string; quiet?: boolean; more?: boolean }[]): void
+  /** Calls `then` once Google has all that was sent before: never when the line is gone, and late when it is slow. */
+  reached(then: () => void): void
   close(): void
 }
 
@@ -217,6 +219,9 @@ export function dialer(key: string, google: Google, openMs: number): Dial {
     })
     let listens = false
     let gone = false
+    /** Who waits for the answer to which ping: Google has got all that was sent before one that it answers. */
+    let pings = 0
+    let waiting: { ping: number; then: () => void }[] = []
     const over = (why: VoiceEnd | null) => {
       if (gone) return
       gone = true
@@ -242,6 +247,13 @@ export function dialer(key: string, google: Google, openMs: number): Dial {
       over(whyRefused(response.statusCode ?? 0))
     })
     socket.on('close', (code, reason) => over(whyClosed(code, String(reason))))
+    socket.on('pong', (data) => {
+      // One answer may be for several.
+      const answered = Number(String(data))
+      const reached = gone ? [] : waiting.filter(({ ping }) => ping <= answered)
+      waiting = waiting.filter(({ ping }) => ping > answered)
+      for (const { then } of reached) then()
+    })
     socket.on('message', (data) => {
       if (gone) return
       let message: unknown
@@ -277,6 +289,11 @@ export function dialer(key: string, google: Google, openMs: number): Dial {
             })),
           },
         }),
+      reached: (then) => {
+        if (gone || !listens) return
+        waiting.push({ ping: ++pings, then })
+        socket.ping(String(pings))
+      },
       close: () => over(null),
     }
   }

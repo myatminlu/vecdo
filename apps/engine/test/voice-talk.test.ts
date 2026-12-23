@@ -17,8 +17,9 @@ function sound(loud: number): string {
 }
 const QUIET = sound(0.001)
 const LOUD = sound(0.2)
-/** A second of the voice that answers. */
-const VOICE = Buffer.alloc(48_000).toString('base64')
+/** A second of the voice that answers, and one in which it says nothing. */
+const VOICE = Buffer.concat(Array.from({ length: 15 }, () => Buffer.from(LOUD, 'base64'))).toString('base64')
+const SILENCE = Buffer.alloc(48_000).toString('base64')
 
 beforeEach(() => void vi.useFakeTimers())
 afterEach(() => void vi.useRealTimers())
@@ -39,6 +40,8 @@ function talk({ wait = 5 }: { wait?: number | null } = {}) {
   const done: { words: string; outside: string | null }[] = []
   const lines: { ear: Ear; setup: { sessionResumption: object }; closed: boolean }[] = []
   let over: VoiceEnd | null = null
+  /** After how long Google gives a sign that all has arrived. `null`: never. */
+  let slow: number | null = 0
   let looks: Looked = { told: 'Nothing works.' }
   let click: string | null = null
   let run: (words: string) => Promise<void> = async () => {}
@@ -68,6 +71,10 @@ function talk({ wait = 5 }: { wait?: number | null } = {}) {
           for (const { call, result, quiet = false, more = false } of given)
             answers.push({ name: call.name, result, quiet, more })
         },
+        reached: (then) => {
+          if (slow === 0) then()
+          else if (slow !== null) setTimeout(then, slow)
+        },
         close: () => {
           line.closed = true
         },
@@ -78,6 +85,7 @@ function talk({ wait = 5 }: { wait?: number | null } = {}) {
   })
   const ear = () => (lines.at(-1) as (typeof lines)[number]).ear
   ear().open()
+  it.sound(QUIET)
   const say = (said: Partial<Said>) =>
     ear().said({ hearing: null, heard: null, words: null, sound: [], hush: false, over: false, ...said })
   const call = (name: string, args: Record<string, unknown> = {}) => {
@@ -109,6 +117,9 @@ function talk({ wait = 5 }: { wait?: number | null } = {}) {
     },
     runs: (how: typeof run) => {
       run = how
+    },
+    google: (ms: number | null) => {
+      slow = ms
     },
     /** What was begun has come to its end. */
     settle: () => vi.advanceTimersByTimeAsync(0),
@@ -158,11 +169,12 @@ test('while the window is put away nothing counts, and the voice says that it wa
   await settle()
   expect(done).toHaveLength(1)
 
+  pass(2)
   const unseen = answers.length
   call('message_task', { words: 'And test it' })
   pass(2)
   expect(answers.slice(unseen).at(-1)).toMatchObject({ quiet: false, more: true })
-  expect(answers.at(-1)?.result).toContain('cannot see Vecdo')
+  expect(answers.at(-1)?.result).toContain('until Vecdo is in front of the user')
 })
 
 test('a "no" is heard in time, in Burmese and in English, also at the last moment', async () => {
@@ -181,6 +193,129 @@ test('a "no" is heard in time, in Burmese and in English, also at the last momen
     await settle()
     expect(done).toEqual([])
   }
+})
+
+test('while somebody speaks nothing counts, and all of the seconds begin after Google had the time to write it down', async () => {
+  const { say, pass, last, done, shows, settle } = talk()
+  shows()
+  pass(2)
+  // One loud sound is a click or a bump.
+  pass(0.1, LOUD)
+  pass(0.5)
+  expect(last().wait).toBe(5)
+  // Google may write down a "no" seconds after it was said.
+  pass(0.5, LOUD)
+  expect(last()).toMatchObject({ state: 'asks', wait: null })
+  pass(TALK_TIMES.hearMs / 1000 - 0.2)
+  expect(last().wait).toBeNull()
+  pass(0.3)
+  expect(last().wait).toBe(5)
+  pass(4.5)
+  expect(done).toEqual([])
+  say({ heard: 'မပို့နဲ့' })
+  expect(last().state).toBe('cancelled')
+  pass(10)
+  await settle()
+  expect(done).toEqual([])
+
+  // Nobody wrote anything down, so it was no word.
+  const noise = talk()
+  noise.shows()
+  noise.pass(2)
+  noise.pass(0.5, LOUD)
+  noise.pass(7.2)
+  expect(noise.done).toEqual([])
+  noise.pass(0.5)
+  await noise.settle()
+  expect(noise.done).toHaveLength(1)
+})
+
+test('while the microphone is off for a while nothing counts, but a click does it', async () => {
+  const { it, pass, last, done, shows, settle } = talk()
+  shows()
+  pass(2)
+  it.mutes(true)
+  expect(last().wait).toBeNull()
+  pass(12)
+  expect(done).toEqual([])
+  it.mutes(false)
+  expect(last().wait).toBe(5)
+  pass(4.8)
+  expect(done).toEqual([])
+  it.mutes(true)
+  pass(1)
+  it.answer(last().id, 'yes')
+  await settle()
+  expect(done).toHaveLength(1)
+
+  // Nor when it gives nothing any more, for whatever reason.
+  const dead = talk()
+  dead.shows()
+  dead.pass(2)
+  vi.advanceTimersByTime(1_200)
+  expect(dead.last()).toMatchObject({ state: 'asks', wait: null })
+  vi.advanceTimersByTime(10_000)
+  await dead.settle()
+  expect(dead.done).toEqual([])
+  dead.pass(0.3)
+  expect(dead.last().wait).toBe(5)
+})
+
+test('nothing is done while Google does not say that all has arrived, and later only with a click', async () => {
+  const { google, pass, last, done, shows, settle, it, answers } = talk()
+  shows()
+  pass(1.5)
+  expect(last().wait).toBe(5)
+  // From now on what is said stays on its way for three seconds.
+  google(3_000)
+  pass(2.2)
+  expect(last().wait).toBeNull()
+  pass(2)
+  // It has arrived now, and is written down some time later.
+  google(0)
+  expect(last().wait).toBeNull()
+  pass(TALK_TIMES.hearMs / 1000 + 0.2)
+  expect(last().wait).toBe(5)
+  expect(done).toEqual([])
+
+  google(null)
+  pass(7)
+  expect(done).toEqual([])
+  expect(last()).toMatchObject({ state: 'asks', wait: null })
+  expect(last().why).toContain('Google does not say whether it hears you')
+  // The model tells the user.
+  expect(answers.at(-1)).toMatchObject({ quiet: false, more: true })
+  google(0)
+  pass(8)
+  await settle()
+  expect(done).toEqual([])
+  it.answer(last().id, 'yes')
+  await settle()
+  expect(done).toHaveLength(1)
+})
+
+test('a "no" that is said too softly for the engine counts as well, and one in a long sentence leaves it to a click', async () => {
+  const soft = talk()
+  soft.shows()
+  soft.pass(3)
+  soft.say({ heard: 'No, cancel that.' })
+  expect(soft.last().state).toBe('cancelled')
+
+  const long = talk()
+  long.shows()
+  long.pass(2)
+  long.pass(1, LOUD)
+  long.say({ hearing: 'Hmm, the button of the login page' })
+  expect(long.last()).toMatchObject({ state: 'asks', why: null })
+  long.say({ heard: 'Hmm, the button of the login page is green now, so please do not send it to them' })
+  expect(long.last()).toMatchObject({ state: 'asks', wait: null })
+  expect(long.last().why).toContain('may mean no')
+  // The model heard the same, so it has nothing new to say.
+  expect(long.answers.at(-1)).toMatchObject({ quiet: true, more: true })
+  long.say({ words: 'I send it.', over: true })
+  long.pass(20)
+  await long.settle()
+  expect(long.done).toEqual([])
 })
 
 test('other words of the user hold it until the voice has answered, and then it counts anew', async () => {
@@ -204,15 +339,18 @@ test('other words of the user hold it until the voice has answered, and then it 
   expect(done).toHaveLength(1)
 })
 
-test('a "yes" hurries nothing, and holds nothing either', async () => {
-  const { say, pass, done, shows, settle } = talk()
+test('a "yes" hurries nothing: the seconds begin again at once', async () => {
+  const { say, pass, last, done, shows, settle } = talk()
   shows()
-  pass(1)
-  pass(0.3, LOUD)
-  say({ heard: 'Okay, send it.' })
   pass(3)
+  pass(0.3, LOUD)
+  expect(last().wait).toBeNull()
+  say({ heard: 'Okay, send it.' })
+  pass(0.1)
+  expect(last().wait).toBe(5)
+  pass(4.8)
   expect(done).toEqual([])
-  pass(1)
+  pass(0.3)
   await settle()
   expect(done).toHaveLength(1)
 })
@@ -229,27 +367,31 @@ test('words that come late are those that asked for it, and take nothing back', 
   expect(done).toHaveLength(1)
 })
 
-test('a noise that goes on keeps it only for a while, and so does the voice that says what it is about', async () => {
-  const { pass, say, done, shows, settle } = talk()
+test('a noise that goes on leaves it to a click, and the voice that says what it is about keeps it for as long', async () => {
+  const { it, pass, say, last, done, shows, settle } = talk()
   shows()
-  pass(5.5, LOUD)
-  expect(done).toEqual([])
-  pass(TALK_TIMES.lateMs / 1000, LOUD)
+  pass(9.5, LOUD)
+  expect(last()).toMatchObject({ state: 'asks', wait: null, why: null })
+  pass(1, LOUD)
+  expect(last().why).toBe('It hears something all the time, so it waits for your click.')
+  pass(8)
   await settle()
-  expect(done).toHaveLength(1)
+  expect(done).toEqual([])
+  it.answer(last().id, 'no')
+  pass(2)
 
   shows('And test it')
   // Seven seconds of the voice, which came at once.
   say({ words: 'I tell Login to test it.', sound: Array.from({ length: 7 }, () => VOICE) })
   pass(6.9)
-  expect(done).toHaveLength(1)
+  expect(done).toEqual([])
   pass(1.5)
   await settle()
-  expect(done).toHaveLength(2)
+  expect(done).toHaveLength(1)
 })
 
 test('a click does it at once or never, but not one that was meant for what was there before', async () => {
-  const { it, pass, last, done, shows, settle, call, answers } = talk()
+  const { it, pass, last, done, settle, call, answers } = talk()
   call('message_task', { words: 'One' })
   it.answer(last().id, 'yes')
   it.answer(last().id, 'seen')
@@ -262,7 +404,14 @@ test('a click does it at once or never, but not one that was meant for what was 
   await settle()
   expect(done.map(({ words }) => words)).toEqual(['One'])
 
-  shows('Two')
+  // What came of it is there for a moment, so that a late click finds nothing new under it.
+  call('message_task', { words: 'Two' })
+  expect(last()).toMatchObject({ words: 'One', state: 'done' })
+  pass(1.4)
+  expect(last().words).toBe('One')
+  pass(0.2)
+  expect(last()).toMatchObject({ words: 'Two', state: 'asks' })
+  it.answer(last().id, 'seen')
   it.answer(last().id, 'no')
   expect(last()).toMatchObject({ words: 'Two', state: 'cancelled' })
   // Nobody said it, so the model is told, and may say a word to it.
@@ -302,6 +451,33 @@ test('what only a click does waits for it, however long, with the reason', async
   await long.settle()
   expect(long.last()).toMatchObject({ state: 'asks', wait: null, why: 'It is long, so read it first.' })
   expect(long.done).toEqual([])
+  // So do a few words with many lines between.
+  const lines = talk()
+  lines.shows(`Fix the colour.${'\n'.repeat(20)}And push it.`)
+  expect(lines.last().why).toBe('It is long, so read it first.')
+  // And what the box of the window does not show as a whole.
+  const part = talk()
+  part.call('message_task', { words: 'Fix the button' })
+  part.it.answer(part.last().id, 'part')
+  expect(part.last()).toMatchObject({ wait: null, why: 'Not all of it fits here, so read it first.' })
+  part.pass(20)
+  await part.settle()
+  expect(part.done).toEqual([])
+  part.it.answer(part.last().id, 'yes')
+  await part.settle()
+  expect(part.done).toHaveLength(1)
+})
+
+test('what takes longer to read is there for longer', async () => {
+  const { shows, last, pass, done, settle, answers } = talk()
+  shows('a'.repeat(250))
+  expect(last().wait).toBe(10)
+  expect(answers.at(-1)?.result).toContain('done in 10 seconds')
+  pass(9.8)
+  expect(done).toEqual([])
+  pass(0.4)
+  await settle()
+  expect(done).toHaveLength(1)
 })
 
 test('what the user sets while they talk counts at once, also for what is on the screen', async () => {
@@ -310,19 +486,20 @@ test('what the user sets while they talk counts at once, also for what is on the
   call('message_task', { task: 'Login', words: 'Two' })
   pass(3)
   it.waits(null)
-  expect(actions().slice(-2)).toMatchObject([
-    { words: 'One', wait: null, why: 'You set Talk to wait for your click.' },
-    { words: 'Two', wait: null, why: 'You set Talk to wait for your click.' },
-  ])
+  // What comes after it is not on the screen yet.
+  expect(actions().map(({ words }) => words)).not.toContain('Two')
+  expect(last()).toMatchObject({ words: 'One', wait: null, why: 'You set Talk to wait for your click.' })
   pass(9)
   expect(done).toEqual([])
   // What waits for a click goes on waiting for it.
   it.waits(5)
   pass(9)
   expect(done).toEqual([])
-  it.answer(actions().find(({ words }) => words === 'One')?.id ?? '', 'yes')
+  it.answer(last().id, 'yes')
   await settle()
   expect(done.map(({ words }) => words)).toEqual(['One'])
+  pass(2)
+  expect(last()).toMatchObject({ words: 'Two', wait: null, why: 'You set Talk to wait for your click.' })
 
   const longer = talk()
   longer.shows()
@@ -334,7 +511,6 @@ test('what the user sets while they talk counts at once, also for what is on the
   longer.pass(1.2)
   await longer.settle()
   expect(longer.done).toHaveLength(1)
-  expect(last().words).toBe('Two')
 })
 
 test('after text from outside was read, everything waits for a click', async () => {
@@ -364,6 +540,8 @@ test('several things are shown one after the other, each for its own seconds', a
   pass(5.1)
   await settle()
   expect(done.map(({ words }) => words)).toEqual(['One'])
+  expect(last()).toMatchObject({ words: 'One', state: 'done' })
+  pass(1.6)
   expect(last()).toMatchObject({ words: 'Two', state: 'asks', wait: null })
   it.answer(last().id, 'seen')
   pass(1)
@@ -388,9 +566,59 @@ test('the model can take back, but has nothing to confirm with', async () => {
   // Where the user has to look at a task themselves, it comes to their screen.
   call('allow')
   expect(events.at(-1)).toEqual({ kind: 'open', workspaceId: 'the-task' })
+  expect(answers.at(-1)?.result).toBe('There is no tool allow. It is on the screen of the user now.')
   pass(10)
   await settle()
   expect(done).toEqual([])
+})
+
+test('a task comes to the screen once for each thing that the user says', () => {
+  const { it, call, looks, events, answers, say, pass } = talk()
+  const opened = () => events.flatMap((event) => (event.kind === 'open' ? [event.workspaceId] : []))
+  looks({ told: 'It is on the screen.', open: 'one' })
+  call('read_task')
+  looks({ told: 'It is on the screen.', open: 'two' })
+  // Its button, like one that allows something, may come to where the user is about to click.
+  call('read_task')
+  call('allow')
+  expect(opened()).toEqual(['one'])
+  expect(answers.map(({ result }) => result)).toEqual([
+    'It is on the screen.',
+    expect.stringContaining('Not opened'),
+    'There is no tool allow.',
+  ])
+  // The one that is there already needs nothing.
+  it.here({ ...HERE, workspaceId: 'two' })
+  call('read_task')
+  expect(answers.at(-1)?.result).toBe('It is on the screen.')
+  expect(opened()).toEqual(['one'])
+  it.here(HERE)
+  say({ heard: 'Show me the shop.' })
+  call('read_task')
+  pass(0.3, LOUD)
+  call('allow')
+  expect(opened()).toEqual(['one', 'two', 'the-task'])
+})
+
+test('a "no" between two things is one for what comes next', async () => {
+  const { it, call, pass, last, done, settle, say } = talk()
+  for (const words of ['One', 'Two', 'Three']) call('message_task', { words })
+  it.answer(last().id, 'seen')
+  pass(5.1)
+  await settle()
+  expect(done).toHaveLength(1)
+  pass(0.5)
+  pass(0.5, LOUD)
+  // Google writes it down when the next one is there already.
+  pass(1)
+  expect(last()).toMatchObject({ words: 'Two', state: 'asks' })
+  it.answer(last().id, 'seen')
+  expect(last().wait).toBeNull()
+  say({ heard: 'No no' })
+  expect(last()).toMatchObject({ words: 'Three', state: 'cancelled' })
+  pass(20)
+  await settle()
+  expect(done).toHaveLength(1)
 })
 
 test('what does not work is said to the user and to the model', async () => {
@@ -404,6 +632,13 @@ test('what does not work is said to the user and to the model', async () => {
   // Only the model hears what it should say about it.
   expect(last()).toMatchObject({ state: 'failed', why: '"Login" is archived.' })
   expect(answers.at(-1)?.result).toContain('nothing was done: "Login" is archived. Tell the user to restore it.')
+  // It is there for longer than what worked, before the next one comes.
+  runs(async () => {})
+  shows('And this')
+  pass(3.8)
+  expect(last().state).toBe('failed')
+  pass(0.4)
+  expect(last()).toMatchObject({ words: 'And this', state: 'asks' })
 })
 
 test('a lost line goes on where it was, and nothing is done while nobody hears a "no"', async () => {
@@ -422,9 +657,12 @@ test('a lost line goes on where it was, and nothing is done while nobody hears a
   ear().open()
   // What was said meanwhile is not lost.
   expect(heard).toHaveLength(60)
-  expect(last().wait).toBe(5)
+  // And it may be a "no", which Google writes down only now.
+  expect(last().wait).toBeNull()
   const before = answers.length
-  pass(7)
+  pass(TALK_TIMES.hearMs / 1000 + 0.1)
+  expect(last().wait).toBe(5)
+  pass(5.1)
   await settle()
   expect(done).toHaveLength(1)
   // The new line does not know the call, so it is told in words of Vecdo.
@@ -484,6 +722,25 @@ test('the microphone closes after a while without a word, and what waited is not
   expect(noisy.over()).toBe('quiet')
 })
 
+test('nothing that Google sends keeps the microphone open for long after the last word of the user', () => {
+  const silent = talk()
+  // A second without a sound, again and again.
+  for (let n = 0; n < 4 && silent.over() === null; n++) {
+    silent.say({ sound: [SILENCE] })
+    silent.pass(9)
+  }
+  expect(silent.over()).toBe('quiet')
+
+  const endless = talk()
+  endless.say({ heard: 'What is new?' })
+  let minutes = 0
+  for (; minutes < 20 && endless.over() === null; minutes++) {
+    endless.say({ words: 'And', sound: Array.from({ length: 60 }, () => VOICE) })
+    endless.pass(60)
+  }
+  expect(minutes).toBe(4)
+})
+
 test('the end takes back what waits, but what is being done still says what came of it', async () => {
   const { it, shows, last, call, runs, actions, settle, over } = talk()
   let finish = () => {}
@@ -541,7 +798,10 @@ test('"this" is the task that was on the screen when the user spoke', () => {
     dial: (_, given) => {
       ear = given
       const nothing = () => {}
-      return { begin: nothing, end: nothing, sound: nothing, text: nothing, answer: nothing, close: nothing }
+      return {
+        ...{ begin: nothing, end: nothing, sound: nothing, text: nothing, answer: nothing, reached: nothing },
+        close: nothing,
+      }
     },
     ...{ here: { ...HERE, workspaceId: 'one' }, names: [], style: '', wait: 5, tools, tell: () => {}, over: () => {} },
   })
@@ -561,32 +821,29 @@ test('"this" is the task that was on the screen when the user spoke', () => {
 test('which words take something back', () => {
   const back = [
     ...['မပို့နဲ့', 'မပို့ပါနဲ့', 'မပို့ နဲ့ ဦး', 'မပို့နဲ့တော့', 'မလုပ်နဲ့', 'မလုပ်တော့ဘူး', 'မခိုင်းနဲ့', 'မစနဲ့', 'မဟုတ်ဘူး', 'အဲ့ဒါ မထည့်နဲ့'],
-    ...['နေဦး', 'နေပါဦး', 'နေအုံး', 'ခဏလေး', 'ဖျက်လိုက်', 'မလိုတော့ဘူး', 'ရပ်လိုက်'],
+    ...['နေဦး', 'နေပါဦး', 'နေအုံး', 'ခဏလေး', 'ဖျက်လိုက်', 'မလိုတော့ဘူး', 'ရပ်လိုက်', 'မပို့ချင်တော့ဘူး', 'ကင်ဆယ်'],
     ...['No.', 'No, not that one', "Don't send it", 'don’t', 'Wait, wait', 'Cancel that please', 'never mind', 'stop'],
+    ...['Nope', 'nah', 'abort', 'undo that', 'forget it', "that's wrong", 'Hold off', 'leave it'],
     'Wait, I want to look at the whole message before you send it to the agent',
   ]
-  for (const words of back) expect(takesBack(words, 'message'), words).toBe(true)
-  const not = [
-    ...[
-      'ပို့လိုက်',
-      'ဟုတ်ကဲ့',
-      'ကောင်းပါပြီ',
-      'yes',
-      'okay',
-      'no problem',
-      'I know',
-      'မနက်ဖြန်နဲ့ ပတ်သက်ပြီး',
-      'မသိဘူး',
-      'and what does the shop do',
-    ],
+  for (const words of back) expect(takesBack(words, 'message'), words).toBe('no')
+  // Where it is not sure, the user decides with a click.
+  const maybe = [
+    ...['မသိဘူး', 'အဲ့ဒါ မှားနေတယ်', 'နောက်မှ', "I didn't say that", 'Hmm, what is wrong there?', 'Actually, make it green'],
+    'Hmm, that is not good at all. Please do not send it to them',
     'Login page က button ကို ပြင်ပြီးရင် database ကို မဖျက်နဲ့လို့ ပြောပေးပါ',
   ]
-  for (const words of not) expect(takesBack(words, 'message'), words).toBe(false)
+  for (const words of maybe) expect(takesBack(words, 'message'), words).toBe('maybe')
+  const not = [
+    ...['ပို့လိုက်', 'ဟုတ်ကဲ့', 'ကောင်းပါပြီ', 'yes', 'okay', 'no problem', 'I know', 'မနက်ဖြန်နဲ့ ပတ်သက်ပြီး'],
+    ...['and what does the shop do', 'မနေ့က task ကို ဖွင့်ပေး', 'Another one for the shop'],
+  ]
+  for (const words of not) expect(takesBack(words, 'message'), words).toBeNull()
   // To stop the task is what the card asks.
-  expect(takesBack('stop it', 'stop')).toBe(false)
-  expect(takesBack('ရပ်လိုက်', 'stop')).toBe(false)
-  expect(takesBack('မရပ်နဲ့', 'stop')).toBe(true)
-  expect(takesBack("don't stop it", 'stop')).toBe(true)
+  expect(takesBack('stop it', 'stop')).toBeNull()
+  expect(takesBack('ရပ်လိုက်', 'stop')).toBeNull()
+  expect(takesBack('မရပ်နဲ့', 'stop')).toBe('no')
+  expect(takesBack("don't stop it", 'stop')).toBe('no')
 })
 
 test('which words only say yes', () => {

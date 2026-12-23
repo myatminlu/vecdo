@@ -418,6 +418,10 @@ class Connection implements Viewer, Speaker {
         voice.here(this, params)
         return {}
       },
+      'voice.mute': (params) => {
+        voice.mute(this, params)
+        return {}
+      },
       'voice.answer': (params) => {
         voice.answer(this, params)
         return {}
