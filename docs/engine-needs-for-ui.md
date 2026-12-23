@@ -45,7 +45,7 @@ From `AGENTS.md`, and what the owner decided:
 | Check again, sign in again | `account.check`, `account.login` |
 | Effort of a model and a message (part 1) | `Model.efforts`, `Model.defaultEffort`, `turn.start` with `effort`, `Turn.effort` |
 | Changes of a task (part 9) | `Workspace.base`, `workspace.changes`, `workspace.diff` |
-| Checks under the changes (part 9) | `check.started`, `check.finished`, `checks.get`, `checks.set` |
+| Checks under the changes (part 9) | `check.waiting`, `check.started`, `check.finished`, `checks.get`, `checks.set` |
 | A review in a clean session | `Settings.review`, `Settings.reviewer`, `review.started`, `review.finished` |
 | API keys with a budget (part 6) | `Account.kind`, `Account.budget`, `Account.spent`, the `cost` event |
 | Skills and tools | `skill.list`, `mcp.list`, `mcp.add`, `mcp.login`, `mcp.remove` |

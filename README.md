@@ -111,6 +111,8 @@ An agent saying that the tests pass is not enough. After a message in which an a
 
 The checks are found in the project: the script `check` of `package.json`, or else `lint`, `typecheck`, `test` and `build`, run with the package manager of its lock file, and `cargo test`, `go vet` and `go test`, or `make check`. Missing packages are installed first. Agents are told the commands, so that they run them themselves before they end.
 
+The checks of two tasks run at once. The others wait for their turn, so that many tasks that end together do not slow each other down until tests fail only by their time limits. They also wait while the computer is very busy: with a load of more than 4 for each core, or on Windows while all cores are busy and no check runs. The chat then says "Waiting to check" and why, and the wait counts neither toward the 20 minutes that a check may take nor as work. When no check has started for five minutes, the first that waits starts anyway, and Stop works at once. What agents run themselves does not wait.
+
 Checks that pass say less when the agent has changed what they check. So when a message has changed tests, snapshots, the settings of test runners, linters, type checkers or CI, or the scripts of `package.json`, the chat says which, and the reviewer is asked whether something was made weaker to pass.
 
 ```bash

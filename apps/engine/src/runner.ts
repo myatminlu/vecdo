@@ -41,6 +41,7 @@ import {
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
+import { CheckQueue } from './check-queue.ts'
 import {
   type CheckResult,
   detectChecks,
@@ -181,7 +182,7 @@ type Running = {
   /** Ends the run for `next` as soon as no step of it runs. */
   makeWay: (() => void) | null
   done: Promise<void>
-  /** Ends the check that runs now. */
+  /** Ends the check that runs now, or the waiting for its turn. */
   check: AbortController | null
   /** The changed tests and settings of checks that the user was told about, so that they are told once. */
   toldChecking: string
@@ -235,6 +236,11 @@ const meta = ({ id, name, mediaType, size }: Kept) => ({ id, name, mediaType, si
 
 /** A folder of the task with the checks that count for it. */
 type Checked = TaskFolder & { checks: Check[] }
+
+/** A check as the chat names it: those of the other repositories say where they run, like "test in backend". */
+const namedIn = (folder: TaskFolder, check: Check): Check =>
+  folder.repository ? { ...check, name: `${check.name} in ${folder.name}` } : check
+const checksOf = (folder: Checked) => folder.checks.map((check) => namedIn(folder, check))
 
 /** Where a turn works, the checks it has to pass, and the files when it started. */
 type Place = {
@@ -415,6 +421,10 @@ export class Runner {
    * runs nothing again. Lost when the engine stops, which only makes it check once more.
    */
   readonly #green = new Map<string, Green>()
+  /** Lets the checks of a few tasks run at once, and the others wait for their turn. */
+  readonly #checkQueue: CheckQueue
+  /** The turns whose checks wait for their turn now, also those of a merge. */
+  readonly #waitToCheck = new Set<string>()
   #closing = false
 
   constructor(parts: {
@@ -448,6 +458,8 @@ export class Runner {
     networkPollMs?: number | undefined
     /** Whether the host that a CLI needs can be reached. Pretended in tests. */
     online?: Online | undefined
+    /** When the checks of a task wait for their turn, see `CheckQueue`. */
+    checkQueue?: ConstructorParameters<typeof CheckQueue>[0]
   }) {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
@@ -470,6 +482,7 @@ export class Runner {
     this.#retryWait = parts.retryWait ?? retryWait
     this.#networkPollMs = parts.networkPollMs ?? NETWORK_POLL_MS
     this.#online = parts.online ?? networkProbe()
+    this.#checkQueue = new CheckQueue(parts.checkQueue)
     // A question that waits now, also one that a tool of the hub asks: the turn does nothing until it is answered, so a
     // pause that waited for its step need not wait any longer.
     this.#store.onDecision(({ turnId, status }) => {
@@ -953,6 +966,11 @@ export class Runner {
   /** Whether the agent of a turn runs without any guard, as the user chose with Full access for a task of theirs. */
   isUnguarded(turnId: string): boolean {
     return this.#unguarded.has(turnId)
+  }
+
+  /** Whether the checks of a turn wait for their turn now, whatever else is stored of it meanwhile, like a message. */
+  waitsToCheck(turnId: string): boolean {
+    return this.#waitToCheck.has(turnId)
   }
 
   /** What tells the agent of Vecdo Bot who it is (vecdo-bot.ts). */
@@ -1728,7 +1746,9 @@ export class Runner {
       // Each folder that the turn has changed, with its own checks.
       const changed = await this.#changed(workspaceId, folders, trees)
       if (!changed.some(({ checks }) => checks.length > 0)) return finished
-      const failed = await this.#check(turn, running, changed, setUp)
+      const leave = await this.#turnToCheck(turn, running, changed.flatMap(checksOf))
+      if (!leave) return running.stoppedBy ?? 'user'
+      const failed = await this.#check(turn, running, changed, setUp).finally(leave)
       if (running.stoppedBy) return running.stoppedBy
       await this.#noteChecks(workspaceId, changed, failed)
       // Checks that the turn has just brought, in a new project, have nothing to compare with.
@@ -2180,8 +2200,21 @@ export class Runner {
     const tree = await this.#workspaces.tree(workspaceId)
     if (green.checked === tree) step({ kind: 'checks', state: 'ok', text: pass })
     else {
-      step({ kind: 'checks', state: 'running', text: `${names} ${own.checks.length === 1 ? 'runs' : 'run'}` })
-      const failed = await this.#check(turn, running, [own], new Set())
+      step({ kind: 'checks', state: 'waiting', text: '' })
+      const leave = await this.#turnToCheck(turn, running, checksOf(own))
+      if (!leave) return stopped
+      let failed: (Check & CheckResult)[] | null
+      try {
+        // What is proven has to be what is merged: files that changed while the checks waited are not those of `tree`.
+        if ((await this.#workspaces.tree(workspaceId)) !== tree) {
+          step({ kind: 'checks', state: 'failed', text: 'the files changed' })
+          return { ok: false, fix: false, why: 'The files of the task changed while its checks waited for their turn.' }
+        }
+        step({ kind: 'checks', state: 'running', text: `${names} ${own.checks.length === 1 ? 'runs' : 'run'}` })
+        failed = await this.#check(turn, running, [own], new Set())
+      } finally {
+        leave()
+      }
       if (signal.aborted) return stopped
       if (failed === null) {
         step({ kind: 'checks', state: 'failed', text: 'cannot run here' })
@@ -2287,7 +2320,7 @@ export class Runner {
     { sha, signal, step }: { sha: string; signal: AbortSignal; step: (step: MergeStep) => void },
   ): Promise<LocalCiResult> {
     const { workspaceId } = this.#store.getChat(turn.chatId)
-    const { projectId, path } = this.#store.getWorkspace(workspaceId)
+    const { projectId } = this.#store.getWorkspace(workspaceId)
     const short = sha.slice(0, 7)
     const [{ head, clean }, tree] = await Promise.all([
       this.#workspaces.committed(workspaceId),
@@ -2310,15 +2343,51 @@ export class Runner {
       step({ kind: 'local', state: 'failed', text: 'Docker does not run' })
       return { ok: false, why: 'Docker does not run, which its CI on this computer needs.' }
     }
+    const running = this.#runningFor(signal)
+    const shown = commands.map(({ name, command }) => ({ name: `${name} (CI here)`, command }))
+    const leave = await this.#turnToCheck(turn, running, shown)
+    if (!leave) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }
+    try {
+      // Exactly the commit that is merged, also after it waited for its turn.
+      const [now, files] = await Promise.all([
+        this.#workspaces.committed(workspaceId),
+        this.#workspaces.tree(workspaceId),
+      ])
+      if (now.head !== sha || !now.clean || files !== tree) {
+        step({ kind: 'local', state: 'failed', text: 'the files changed' })
+        return { ok: false, why: 'the files of the task changed meanwhile.' }
+      }
+      return await this.#runLocalCi(turn, running, { sha, tree, commands, signal, step })
+    } finally {
+      leave()
+    }
+  }
+
+  /** Runs the commands of the CI on this computer, when it is their turn, on the files `tree` of the commit `sha`. */
+  async #runLocalCi(
+    turn: Turn,
+    running: Running,
+    {
+      sha,
+      tree,
+      commands,
+      signal,
+      step,
+    }: { sha: string; tree: string; commands: CiCommand[]; signal: AbortSignal; step: (step: MergeStep) => void },
+  ): Promise<LocalCiResult> {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const { projectId, path } = this.#store.getWorkspace(workspaceId)
+    const short = sha.slice(0, 7)
     const names = andList(commands.map(({ name }) => name))
     step({ kind: 'local', state: 'running', text: `${names} ${commands.length === 1 ? 'runs' : 'run'} on ${short}` })
-    const running = this.#runningFor(signal)
     // With Full access the checks run as the agents do, without the guard, like the tests of Vecdo itself need.
     // Those of a task of Vecdo Bot in the minimum guard, like its agent.
     const guard =
       fullGuardOf(this.#store, projectId, turn.chatId) ??
       withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId)), this.#dockerOf(turn))
     for (const { name, command, container, image } of commands) {
+      // A stop that came while nothing ran: no command starts any more.
+      if (signal.aborted) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }
       const shown = `${name} (CI here)`
       this.#store.append(turn, { type: 'check.started', name: shown, command })
       running.check = new AbortController()
@@ -2524,6 +2593,28 @@ export class Runner {
   }
 
   /**
+   * The turn of a task to run `checks`, while those of a few others run at most, and not on a computer that is very busy
+   * (check-queue.ts). One turn for all of them, so that what they check does not change between two. Gives what ends it,
+   * which has to be called, or `null` when the turn or the merge was stopped first. The time limits of the checks begin
+   * after it.
+   */
+  async #turnToCheck(turn: Turn, running: Running, checks: Check[]): Promise<(() => void) | null> {
+    if (running.stoppedBy) return null
+    const stop = new AbortController()
+    running.check = stop
+    this.#waitToCheck.add(turn.id)
+    try {
+      return await this.#checkQueue.enter(stop.signal, (waitsFor, others) => {
+        const waiting = checks.map(({ name, command }) => ({ name, command }))
+        this.#store.append(turn, { type: 'check.waiting', checks: waiting, waitsFor, running: others })
+      })
+    } finally {
+      running.check = null
+      this.#waitToCheck.delete(turn.id)
+    }
+  }
+
+  /**
    * Runs the checks of each folder one after the other, in a folder the first time after installing what is missing.
    * Those of the other repositories say where they ran, like "test in backend". `null` when they cannot run on this
    * computer.
@@ -2543,7 +2634,7 @@ export class Runner {
       for (const own of setup ? [setup, ...folder.checks] : folder.checks) {
         // A stop that came while nothing ran: no check starts any more.
         if (running.stoppedBy) return failed
-        const check = folder.repository ? { ...own, name: `${own.name} in ${folder.name}` } : own
+        const check = namedIn(folder, own)
         this.#store.append(turn, { type: 'check.started', name: check.name, command: check.command })
         running.check = new AbortController()
         let result: CheckResult
