@@ -8,6 +8,7 @@ import {
   type Job,
   type News,
   problemsIn,
+  type Reference,
   retriesOf,
   type SharedFolder,
   type TextChip,
@@ -148,6 +149,7 @@ export function Conversation({
   secrets = null,
   skills = [],
   onOpenSkill,
+  onRef,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -210,6 +212,8 @@ export function Conversation({
   skills?: { name: string; description: string }[]
   /** Opens a skill that the agent used in Settings › MCP and skills. */
   onOpenSkill?: (name: string) => void
+  /** Opens what the user picked with "@" or "/" in a message to Vecdo Bot. */
+  onRef?: (ref: Reference) => void
 }) {
   const [opened, setOpened] = useState<Set<string>>(new Set())
   const toggle = (key: string) => {
@@ -292,6 +296,7 @@ export function Conversation({
                     chips={block.chips}
                     readAttachment={readAttachment}
                     secrets={secrets}
+                    onRef={onRef}
                     byDecider={block.byDecider ?? false}
                     byBot={block.byBot ?? false}
                     byVecdo={block.byVecdo ?? false}
@@ -882,6 +887,7 @@ const UserMessage = memo(function UserMessage({
   chips = [],
   readAttachment,
   secrets = null,
+  onRef,
   byDecider = false,
   byBot = false,
   byVecdo = false,
@@ -902,6 +908,7 @@ const UserMessage = memo(function UserMessage({
   readAttachment?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
   /** For a secret of the task in its words, which shows or copies for a moment. */
   secrets?: SecretActions | null
+  onRef?: ((ref: Reference) => void) | undefined
   /** Written by the Decider in the place of the user. */
   byDecider?: boolean
   /** Written by Vecdo Bot, which leads this task. */
@@ -967,6 +974,7 @@ const UserMessage = memo(function UserMessage({
                 attachments={attachments}
                 folders={folders}
                 secrets={secrets}
+                onRef={onRef}
                 read={readAttachment}
                 onView={(id) => readAttachment && setViewing(attachments.findIndex((file) => file.id === id))}
               />

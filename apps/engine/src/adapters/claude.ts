@@ -255,13 +255,13 @@ export class ClaudeAdapter implements AgentAdapter {
         process?.send({ type: 'control_request', request_id: randomUUID(), request })
         setTimeout(() => process?.kill(), STOP_GRACE_MS).unref()
       },
-      say({ id, text }) {
+      say({ id, text, attachments = [] }) {
         if (!process || inbox.closed) return false
         // Claude takes it in after the tool that runs now, or answers it in another round after this one. Its own id,
         // because a message that a run before did not take in is given again.
         const uuid = randomUUID()
         inbox.sent(uuid, id)
-        process.send(userMessage(uuid, text))
+        process.send(userMessage(uuid, withPictures(text, attachments)))
         return true
       },
       async reconnect(server) {

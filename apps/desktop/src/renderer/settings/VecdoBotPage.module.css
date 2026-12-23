@@ -57,6 +57,23 @@
   composes: meta quiet cut from "../type.module.css";
 }
 
+/* The login, model and effort of the bot itself, which opens the menu of its composer. */
+.worksOn {
+  composes: uiMedium main from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: var(--bg-control);
+}
+
+.worksOn:hover {
+  background: var(--line-card);
+}
+
 .number {
   flex: none;
   display: flex;

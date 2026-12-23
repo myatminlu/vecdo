@@ -79,7 +79,7 @@ test('it uses only ticked logins that have more than the user keeps, never a pau
     key: { secret: 'sk-test-1234567890', budget: 5 },
   })
   const uses = (label: string) => tell('Go', newTask(project, 'New', { login: label }))
-  expect(await uses('Spare')).toContain('Spare is not ticked in Settings › Vecdo Bot. You may use: ')
+  expect(await uses('Spare')).toContain('Spare (Claude) is not ticked in Settings › Vecdo Bot. You may use: ')
   expect(await uses('Key')).toContain('Key is an API key, which Vecdo Bot never uses')
   await expect(client().request('settings.set', { vecdoBot: { logins: [key] } })).rejects.toThrow('is an API key')
   const left = async (label: string, used: number | null) => {

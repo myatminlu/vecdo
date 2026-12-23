@@ -1,5 +1,7 @@
 import { BOT_DEFAULTS, BOT_WAKES_A_DAY, type BotSettings, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
 import { useRef, useState } from 'react'
+import iconChevronDown from '../assets/icon-chevron-down.svg'
+import { botPicker, choiceHeld } from '../bot/choice.ts'
 import {
   botLogins,
   haltedWords,
@@ -11,7 +13,8 @@ import {
   wakeChoiceOf,
   worksOnWords,
 } from '../bot/plan.ts'
-import { Button, CheckBox, Segmented, Tile, Toggle } from '../parts/parts.tsx'
+import { ModelMenu } from '../composer/ModelMenu.tsx'
+import { Button, CheckBox, Icon, Segmented, Tile, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { BotLearned } from './BotLearned.tsx'
 import { BotNotes } from './BotNotes.tsx'
@@ -65,6 +68,8 @@ export function VecdoBotPage({
   const ids = useRef({ projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID() })
   /** "Custom" was chosen, also while the number is still the usual one. */
   const [custom, setCustom] = useState(false)
+  const chooser = useRef<HTMLButtonElement>(null)
+  const [choosing, setChoosing] = useState(false)
   const { ids: ticks, tick } = useTicks(own.logins, (logins) => change({ logins }))
 
   if (!bot)
@@ -86,6 +91,7 @@ export function VecdoBotPage({
       .catch((error: unknown) => setProblem(messageOf(error)))
       .finally(() => setSwitching(false))
   }
+  const picker = botPicker({ bot, accounts: data.accounts, settings }, (worksOn) => void change({ worksOn }))
   const logins = botLogins(data.accounts, ticks)
   const ticked = logins.filter(({ id }) => ticks.includes(id)).length
   const hindered = problemHere(bot, data.accounts, ticks)
@@ -139,8 +145,32 @@ export function VecdoBotPage({
           <SettingsRow
             name="Works on"
             wrap
-            detail="Never an API key. Among the Claude logins you tick, the one with the most left."
-            control={<FixedValue>{worksOnWords(bot, data.allAccounts)}</FixedValue>}
+            detail={
+              choiceHeld(own, picker.choice, data.accounts) ??
+              'The bot itself, not its tasks: an Opus of a Claude login that you tick, never an API key. Left to Vecdo, it is the one with the most left. The same choice stands in its composer.'
+            }
+            control={
+              picker.accounts.length > 0 ? (
+                <>
+                  <button
+                    ref={chooser}
+                    type="button"
+                    className={styles.worksOn}
+                    aria-label="Works on"
+                    aria-haspopup="menu"
+                    aria-expanded={choosing}
+                    onClick={() => setChoosing(!choosing)}
+                  >
+                    {own.worksOn ? '' : 'Vecdo chooses · '}
+                    {worksOnWords(bot, data.allAccounts)}
+                    <Icon src={iconChevronDown} size={12} />
+                  </button>
+                  {choosing && <ModelMenu anchor={chooser} {...picker} onClose={() => setChoosing(false)} />}
+                </>
+              ) : (
+                <FixedValue>{worksOnWords(bot, data.allAccounts)}</FixedValue>
+              )
+            }
           />
         </SettingsList>
         {hindered && <p className={styles.hindered}>{hindered}</p>}
