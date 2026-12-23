@@ -59,6 +59,16 @@ const HOVER_MS = 120
 /** The menu of accounts, wide enough for what is left of each and when it resets. */
 const ACCOUNTS_WIDTH = 340
 
+/** What a choice is for that is no choice of a chat, like that of Vecdo Bot itself. It is not remembered for chats. */
+export interface OwnChoice {
+  /** Quiet words before the account on the button, like "Bot itself". */
+  label: string
+  /** What the choice is for and what it is not, in the menu. */
+  note: string
+  /** Leaves the choice to Vecdo, and whether it is left to it now. */
+  automatic: { chosen: boolean; detail: string; onPick: () => void }
+}
+
 /**
  * Menu / Models: the models the user chose for the menu, else all of them, in the order the user gave them, with the
  * effort each was last used with and the shortcut of its place. Account, Model and Effort open a menu next to it, also
@@ -73,6 +83,7 @@ export function ModelMenu({
   onChoose,
   onOrder,
   onAddAccount,
+  own,
   onClose,
 }: {
   anchor: RefObject<HTMLElement | null>
@@ -81,8 +92,9 @@ export function ModelMenu({
   choice: Choice | null
   onChoose: (choice: Choice) => void
   /** `chosen`: the order of the models the user chose for the menu, else of all models. */
-  onOrder: (order: string[], chosen: boolean) => void
-  onAddAccount: () => void
+  onOrder?: ((order: string[], chosen: boolean) => void) | undefined
+  onAddAccount?: (() => void) | undefined
+  own?: OwnChoice | undefined
   onClose: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
@@ -92,7 +104,9 @@ export function ModelMenu({
     effort: useRef<HTMLButtonElement>(null),
   }
   const placement = usePlacement(anchor, menu)
-  const editModels = useContext(EditModels)
+  const settingsOfModels = useContext(EditModels)
+  const editModels = own ? null : settingsOfModels
+  const remembered = (key: string) => (own ? undefined : rememberedEffort(key))
   const [words, setWords] = useState('')
   const [highlighted, setHighlighted] = useState(-1)
   const [side, setSide] = useState<SideName | null>(null)
@@ -124,7 +138,7 @@ export function ModelMenu({
     axis: 'y',
     keys: main.map(({ key }) => key),
     onMove: (order) =>
-      onOrder(chosenMenu ? order.filter((key) => settings.menuModels.includes(key)) : order, chosenMenu),
+      onOrder?.(chosenMenu ? order.filter((key) => settings.menuModels.includes(key)) : order, chosenMenu),
   })
   const wanted = words.trim().toLowerCase()
   const foundModels = wanted ? models.filter((m) => findsModel(m, wanted, FAMILY_NAMES[m.family])) : models
@@ -143,7 +157,7 @@ export function ModelMenu({
   }, [anchor, onClose])
 
   const chooseModel = (model: ModelChoice) => {
-    const next = pickModel(choice, accounts, model, rememberedEffort(model.key))
+    const next = pickModel(choice, accounts, model, remembered(model.key))
     if (!next) return setSide('account') // only keys can run it: the user picks one
     onChoose(next)
     onClose()
@@ -151,17 +165,17 @@ export function ModelMenu({
 
   // Any account, also of another agent: its model is the one it was last used with.
   const chooseAccount = (account: Account) => {
-    const next = choiceForAccount(account, models, current, choice, settings, rememberedEffort)
+    const next = choiceForAccount(account, models, current, choice, settings, remembered)
     if (!next) return
     onChoose(next)
     onClose()
   }
   const canChooseAccount = (account: Account) =>
-    choiceForAccount(account, models, current, choice, settings, rememberedEffort) !== null
+    choiceForAccount(account, models, current, choice, settings, remembered) !== null
 
   const pickEffort = (effort: Effort) => {
     if (!current || !choice) return
-    rememberEffort(current.key, effort)
+    if (!own) rememberEffort(current.key, effort)
     onChoose({ ...choice, effort })
     onClose()
   }
@@ -197,7 +211,7 @@ export function ModelMenu({
 
   const modelRow = (model: ModelChoice, index: number, handle: boolean) => {
     const selected = model === current
-    const effort = selected ? choice?.effort : effortFor(model.model, rememberedEffort(model.key))
+    const effort = selected ? choice?.effort : effortFor(model.model, remembered(model.key))
     const shortcut = main.includes(model) ? shortcutOf(main.indexOf(model)) : null
     const dragged = handle && sortable.isDragged(model.key)
     return (
@@ -287,7 +301,9 @@ export function ModelMenu({
               )}
             </>
           ) : (
-            <div className={styles.models}>{ordered.map((model, index) => modelRow(model, index, true))}</div>
+            <div className={styles.models}>
+              {ordered.map((model, index) => modelRow(model, index, onOrder !== undefined))}
+            </div>
           )}
           {!wanted && (
             <>
@@ -328,6 +344,32 @@ export function ModelMenu({
                   </button>
                 )
               })}
+              {own && (
+                <>
+                  <div className={styles.divider}>
+                    <div className={styles.line} />
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={styles.opens}
+                    onMouseEnter={() => {
+                      setHighlighted(-1)
+                      rest(null)
+                    }}
+                    onClick={() => {
+                      own.automatic.onPick()
+                      onClose()
+                    }}
+                  >
+                    <span className={styles.name}>Let Vecdo choose</span>
+                    <span className={styles.space} />
+                    <span className={styles.quiet}>{own.automatic.detail}</span>
+                    {own.automatic.chosen && <Icon src={iconCheck} />}
+                  </button>
+                  <p className={styles.explanation}>{own.note}</p>
+                </>
+              )}
               {editModels && (
                 <>
                   <div className={styles.divider}>
@@ -374,10 +416,13 @@ export function ModelMenu({
               selected={choice?.account.id ?? null}
               canChoose={canChooseAccount}
               onPick={chooseAccount}
-              onAdd={() => {
-                onClose()
-                onAddAccount()
-              }}
+              onAdd={
+                onAddAccount &&
+                (() => {
+                  onClose()
+                  onAddAccount()
+                })
+              }
             />
           </div>
         </Side>
@@ -564,7 +609,7 @@ function AccountList({
   selected: string | null
   canChoose: (account: Account) => boolean
   onPick: (account: Account) => void
-  onAdd: () => void
+  onAdd: (() => void) | undefined
 }) {
   const row = (account: Account) => {
     const left = leftLabel(account, model)
@@ -609,12 +654,16 @@ function AccountList({
           {group.map(row)}
         </div>
       ))}
-      <div className={styles.divider}>
-        <div className={styles.line} />
-      </div>
-      <button type="button" className={styles.choice} onClick={onAdd}>
-        <span className={styles.name}>Add account</span>
-      </button>
+      {onAdd && (
+        <>
+          <div className={styles.divider}>
+            <div className={styles.line} />
+          </div>
+          <button type="button" className={styles.choice} onClick={onAdd}>
+            <span className={styles.name}>Add account</span>
+          </button>
+        </>
+      )}
     </>
   )
 }

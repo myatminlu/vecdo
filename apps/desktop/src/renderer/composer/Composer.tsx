@@ -7,8 +7,9 @@ import {
   type Settings,
   type SharedFolder,
 } from '@vecdo/protocol'
-import { type KeyboardEvent, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
+import { Fragment, type KeyboardEvent, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
+import iconChat from '../assets/icon-chat.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconRemove from '../assets/icon-close-12.svg'
 import iconCopy from '../assets/icon-copy.svg'
@@ -17,8 +18,10 @@ import iconFolder from '../assets/icon-folder-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconKey from '../assets/icon-key-18.svg'
 import iconPlus from '../assets/icon-plus-14.svg'
+import iconProject from '../assets/icon-repository.svg'
 import iconSkill from '../assets/icon-skills.svg'
 import iconCommand from '../assets/icon-terminal-14.svg'
+import iconLogin from '../assets/icon-you.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Icon, PauseMark, Tile } from '../parts/parts.tsx'
@@ -43,17 +46,19 @@ import {
   nameOf,
   type Part,
   partsOf,
+  REF_SAYS,
   SECRET_SAYS_SHORT,
   textOf,
   thumbOf,
+  wordOf,
 } from './chips.ts'
 import { type Choice, hasSelectableChoice, pickModel, shownModels } from './choice.ts'
 import type { ChipLook, ChipShown } from './editor.ts'
 import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
 import { type Added, composing, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
-import { ModelMenu } from './ModelMenu.tsx'
-import { inserted, type Suggestion, typedAt } from './mentions.ts'
+import { ModelMenu, type OwnChoice } from './ModelMenu.tsx'
+import { chipParts, inserted, rowKey, type Suggestion, typedAt } from './mentions.ts'
 import { pastedTextFile, shouldAttachPastedText } from './paste.ts'
 import { chipInPlaceOf, chipsInPlace, inWords, notFound, type PastedSecret, secretsOfPaste } from './pasted-secrets.ts'
 import { SecretDialog } from './SecretDialog.tsx'
@@ -65,6 +70,7 @@ export const CHIP_LOOK: ChipLook = {
   file: chipStyles.chipFile ?? '',
   folder: chipStyles.chipFolder ?? '',
   secret: chipStyles.chipSecret ?? '',
+  ref: chipStyles.chipRef ?? '',
   icon: chipStyles.chipIcon ?? '',
   picture: chipStyles.chipPicture ?? '',
   name: chipStyles.chipName ?? '',
@@ -76,6 +82,7 @@ export const CHIP_LOOK: ChipLook = {
 /** What a chip says besides its name: the size of a file, what is in a folder. */
 function detailOf(chip: Chip): string | null {
   if (chip.k === 'secret') return SECRET_SAYS_SHORT
+  if (chip.k === 'ref') return REF_SAYS[chip.ref.kind]
   if (chip.k === 'file') {
     const kept = keptFile(chip.id)
     return kept ? sizeOf(kept.size) : null
@@ -109,6 +116,9 @@ const ROW_ICONS: Record<Suggestion['kind'], string> = {
   tool: iconSkill,
   file: iconFile,
   folder: iconFolder,
+  project: iconProject,
+  login: iconLogin,
+  task: iconChat,
 }
 
 /** What the usage button needs to show what is left, and to offer the other logins at 0%. */
@@ -133,9 +143,11 @@ export interface Picker {
   onChoose: (choice: Choice) => void
   /** The new order of the models, for the settings. */
   /** `chosen`: the order of the models the user chose for the menu, else of all models. */
-  onOrder: (order: string[], chosen: boolean) => void
+  onOrder?: (order: string[], chosen: boolean) => void
   /** Opens Add an account. */
-  onAddAccount: () => void
+  onAddAccount?: () => void
+  /** For what works by itself, like Vecdo Bot: what the choice is for, and how it is left to Vecdo again. */
+  own?: OwnChoice
 }
 
 /** The radius of the middle of the ring of Limit / Ring, and its width: a circle of 14 with a hole of 9.24. */
@@ -209,11 +221,6 @@ export interface ComposerProps {
     readSent: (id: string) => Promise<{ name: string; mediaType: string; data: string }>
     /** What went wrong, like a file larger than 10 MB, `null` once all went well. */
     onProblem: (problem: string | null) => void
-    /**
-     * Only pictures can be added, for an agent that can open no files, like Vecdo Bot: what is said when something
-     * else is. Long words that are pasted stay words then.
-     */
-    onlyPictures?: string
   }
   /**
    * The passwords and keys of the task, as the owner decided on 2026-12-10: "Add a secret…" in + and ⌥⌘V add one as a
@@ -298,27 +305,38 @@ export function Composer({
   const [menuOpen, setMenuOpen] = useState(false)
   const [usage, setUsage] = useState<'limits' | 'usedUp' | null>(null)
   const [cursor, setCursor] = useState(0)
-  const [rows, setRows] = useState<Suggestion[]>([])
+  const [asked, setAsked] = useState<Suggestion[]>([])
   const [highlighted, setHighlighted] = useState(0)
   /** Where the word starts whose list was closed with Escape, so that it stays closed while it is typed. */
   const [dismissed, setDismissed] = useState<number | null>(null)
   const list = useRef<HTMLDivElement>(null)
   // "/" and "@" are looked for in the words with each chip as one letter, where the cursor counts too.
   const flat = flatOf(text)
-  const typed = mentions ? typedAt(flat, Math.min(cursor, flat.length)) : null
-  const showing = typed && typed.start !== dismissed && rows.length > 0 ? typed : null
+  const typed = mentions ? typedAt(flat, Math.min(cursor, flat.length), mentions.spaces) : null
   const typedKey = typed ? `${typed.sign}${typed.start}:${typed.words}` : ''
+  // What the window knows itself is there with the key, so that Enter never picks a row of the words before.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the word is in its key
+  const known = useMemo(() => (typed && mentions?.now ? mentions.now(typed) : null), [typedKey, mentions])
+  const rows = known ?? asked
+  const showing = typed && typed.start !== dismissed && rows.length > 0 ? typed : null
+
+  // Closed is only the list of the word that was typed then: a new one at the same place, like in the next message, opens it.
+  const typing = typed !== null
+  useEffect(() => {
+    if (!typing) setDismissed(null)
+  }, [typing])
 
   // The rows of what is typed after "/" or "@", a moment later for files, which the engine looks for.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new word asks again, nothing else
   useEffect(() => {
-    if (!mentions || !typed) return setRows([])
+    setHighlighted(0)
+    if (!mentions || !typed || mentions.now) return setAsked([])
     let gone = false
     const timer = setTimeout(
       () =>
         void mentions.rows(typed).then((found) => {
           if (gone) return
-          setRows(found)
+          setAsked(found)
           setHighlighted(0)
         }),
       typed.sign === '@' ? 80 : 0,
@@ -327,7 +345,7 @@ export function Composer({
       gone = true
       clearTimeout(timer)
     }
-  }, [typedKey, mentions])
+  }, [typedKey, mentions === undefined, mentions?.now === undefined, mentions?.rows])
 
   useEffect(() => {
     list.current?.querySelector(`[data-index="${highlighted}"]`)?.scrollIntoView({ block: 'nearest' })
@@ -339,10 +357,12 @@ export function Composer({
     const word = { from: typed.start, to: typed.end }
     if (row.kind === 'command' && row.name === 'model') {
       editor.current?.insert([], word)
-      setRows([])
+      setAsked([])
       if (picker) setMenuOpen(true)
       return
     }
+    const chip = chipParts(flat, typed, row)
+    if (chip) return editor.current?.insert(chip, word)
     const next = inserted(flat, typed, row)
     editor.current?.insert([next.text.slice(typed.start, next.text.length - (flat.length - typed.end))], word)
   }
@@ -394,11 +414,7 @@ export function Composer({
   /** Adds files and folders as chips where they were dropped or pasted, or where the cursor is. */
   const add = async (added: Added, range: Range | null) => {
     if (!chips) return
-    const { onlyPictures } = chips
-    const files = onlyPictures ? added.files.filter(({ type }) => type.startsWith('image/')) : added.files
-    const folders = onlyPictures ? [] : added.folders
-    if (onlyPictures && files.length + folders.length < added.files.length + added.folders.length)
-      chips.onProblem(onlyPictures)
+    const { files, folders } = added
     if (files.length === 0 && folders.length === 0) return
     const parts: Part[] = []
     const room = MOST_FILES - filesNow().length
@@ -444,12 +460,9 @@ export function Composer({
     let folders = foldersNow()
     const out: Part[] = []
     // A secret only into the composer of its own task, whose agent can read it; elsewhere its name.
-    for (const part of forChat(parts, secrets?.chatId ?? null)) {
-      if (typeof part === 'string' || part.k === 'secret') out.push(part)
-      else if (chips.onlyPictures && (part.k === 'folder' || !keptFile(part.id)?.mediaType.startsWith('image/'))) {
-        chips.onProblem(chips.onlyPictures)
-        out.push(part.k === 'folder' ? part.path : part.name)
-      } else if (part.k === 'folder') {
+    for (const part of forChat(parts, secrets?.chatId ?? null, mentions?.find)) {
+      if (typeof part === 'string' || part.k === 'secret' || part.k === 'ref') out.push(part)
+      else if (part.k === 'folder') {
         const folder =
           folders < MOST_FOLDERS ? (keptFolder(part.path) ?? (await chips.describe(part.path).catch(() => null))) : null
         if (folder) keepFolder(folder)
@@ -597,7 +610,8 @@ export function Composer({
     const shortcut = (event: globalThis.KeyboardEvent) => {
       if (!event.ctrlKey || !event.metaKey || !/^[1-9]$/.test(event.key)) return
       const model = shownModels(picker.accounts, picker.settings)[Number(event.key) - 1]
-      const next = model && pickModel(picker.choice, picker.accounts, model, rememberedEffort(model.key))
+      const next =
+        model && pickModel(picker.choice, picker.accounts, model, picker.own ? undefined : rememberedEffort(model.key))
       if (!next) return
       event.preventDefault()
       picker.onChoose(next)
@@ -680,28 +694,45 @@ export function Composer({
           ref={list}
           className={styles.suggestions}
           role="listbox"
-          aria-label={showing.sign === '/' ? 'Commands and skills' : 'Tools, files and folders'}
+          aria-label={
+            showing.sign === '/'
+              ? 'Commands and skills'
+              : mentions?.find
+                ? 'Projects, accounts and tasks'
+                : 'Tools, files and folders'
+          }
         >
           {rows.map((row, index) => (
-            <button
-              key={`${row.kind}:${row.name}`}
-              type="button"
-              role="option"
-              data-index={index}
-              aria-selected={index === highlighted}
-              className={`${styles.suggestion} ${index === highlighted ? styles.suggestionOn : ''}`}
-              // The keys stay in the message.
-              onMouseDown={(event) => event.preventDefault()}
-              onMouseEnter={() => setHighlighted(index)}
-              onClick={() => pick(row)}
-            >
-              <Icon src={ROW_ICONS[row.kind]} size={14} />
-              <span className={styles.suggestionName}>
-                {showing.sign}
-                {row.name}
-              </span>
-              {row.detail && <span className={styles.suggestionDetail}>{row.detail}</span>}
-            </button>
+            <Fragment key={rowKey(row)}>
+              {row.group && row.group !== rows[index - 1]?.group && (
+                <p className={styles.suggestionGroup} role="presentation">
+                  {row.group}
+                </p>
+              )}
+              <button
+                type="button"
+                role="option"
+                data-index={index}
+                aria-selected={index === highlighted}
+                title={row.title}
+                className={`${styles.suggestion} ${index === highlighted ? styles.suggestionOn : ''} ${row.closed ? styles.suggestionClosed : ''}`}
+                // The keys stay in the message.
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseEnter={() => setHighlighted(index)}
+                onClick={() => pick(row)}
+              >
+                {row.family ? (
+                  <Tile name={row.name} family={row.family} />
+                ) : (
+                  <Icon src={ROW_ICONS[row.kind]} size={14} />
+                )}
+                <span className={styles.suggestionName}>
+                  {showing.sign}
+                  {row.name}
+                </span>
+                {row.detail && <span className={styles.suggestionDetail}>{row.detail}</span>}
+              </button>
+            </Fragment>
           ))}
         </div>
       )}
@@ -740,7 +771,7 @@ export function Composer({
           shortcut="⌘L"
           onKeyDown={keys}
           onTextPaste={
-            chips && !chips.onlyPictures
+            chips
               ? (words, range) => {
                   if (!shouldAttachPastedText(words)) return false
                   // One with passwords or keys stays words, which the offer can take them out of: a file would go to
@@ -834,7 +865,9 @@ export function Composer({
                   ? chipMenu.chip.name
                   : chipMenu.chip.k === 'secret'
                     ? `🔑 ${chipMenu.chip.name}`
-                    : homeShort(chipMenu.chip.path),
+                    : chipMenu.chip.k === 'ref'
+                      ? wordOf(chipMenu.chip)
+                      : homeShort(chipMenu.chip.path),
                 detailOf(chipMenu.chip),
               ]
                 .filter(Boolean)
@@ -877,17 +910,13 @@ export function Composer({
           ref={addButton}
           type="button"
           className={styles.add}
-          aria-label={chips?.onlyPictures ? 'Add pictures' : 'Add files or a folder'}
-          aria-haspopup={chips?.onlyPictures ? undefined : 'menu'}
+          aria-label="Add files or a folder"
+          aria-haspopup="menu"
           title={
-            chips?.onlyPictures
-              ? 'Add pictures. You can also drop or paste them.'
-              : chips
-                ? 'Add files or pictures, or a folder. You can also drop or paste them.'
-                : 'Adding files comes later'
+            chips ? 'Add files or pictures, or a folder. You can also drop or paste them.' : 'Adding files comes later'
           }
           disabled={!chips}
-          onClick={() => (chips?.onlyPictures ? filePicker.current?.click() : setAdding(!adding))}
+          onClick={() => setAdding(!adding)}
         >
           <Icon src={iconPlus} size={14} />
         </button>
@@ -946,7 +975,6 @@ export function Composer({
         <input
           ref={filePicker}
           type="file"
-          accept={chips?.onlyPictures ? 'image/*' : undefined}
           multiple
           hidden
           onChange={(event) => {
@@ -961,8 +989,10 @@ export function Composer({
             className={styles.account}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
+            title={picker?.own?.note}
             onClick={() => picker && setMenuOpen(!menuOpen)}
           >
+            {picker?.own && <span className={styles.own}>{picker.own.label}</span>}
             {account && <Tile name={account.label} family={account.family} />}
             <span className={styles.accountName}>{account?.label ?? 'Choose account'}</span>
             {account && isPaused(account) && <PauseMark />}
@@ -986,6 +1016,7 @@ export function Composer({
             onChoose={picker.onChoose}
             onOrder={picker.onOrder}
             onAddAccount={picker.onAddAccount}
+            own={picker.own}
             onClose={() => {
               setMenuOpen(false)
               editor.current?.focus()

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type ChatEvent, type Decision, PERMISSION, WAKES_AN_HOUR, type Woke, wokeLine } from '@vecdo/protocol'
+import { type ChatEvent, type Decision, PERMISSION, type Woke, wokeLine } from '@vecdo/protocol'
+import Database from 'better-sqlite3'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -188,9 +189,14 @@ async function setup({
       expect(wakes(chat)).toHaveLength(times)
       expect(endsOf(chat)).toBe(turnsOf(chat))
     }, PATIENTLY)
-  /** Ends the engine and starts it again on the same data. The chats hear again from there. */
-  const restart = async (more: Partial<WakeDelays> & { now?: () => number } = {}, chats: Chat[] = []) => {
+  /** Ends the engine and starts it again on the same data. The chats hear again from there. `between`: no engine runs. */
+  const restart = async (
+    more: Partial<WakeDelays> & { now?: () => number } = {},
+    chats: Chat[] = [],
+    between = () => {},
+  ) => {
     await now.close()
+    between()
     now = await open(more)
     client = await connect(now)
     for (const chat of chats) chat.events = await collect(client, chat.id)
@@ -471,49 +477,28 @@ test('a task that failed is told, and one at a limit only when Vecdo does not go
   ])
 })
 
-test('a lead is woken at most 20 times an hour, then Vecdo says so once and the user goes on', async () => {
-  const { task, say, wakes, woken, plan, client } = await setup({ delays: { soonMs: 10, finishedMs: 20 } })
+test('nothing limits how often a lead is woken, and what an engine before that held back is told', async () => {
+  const data = join(temporaryFolder(), 'data')
+  const { task, say, wakes, woken, restart } = await setup({ data, delays: { soonMs: 10, finishedMs: 20 } })
   const lead = await task('Lead')
   await say(lead, 'Split the work')
   const child = await task('Child', lead.id)
-  for (let time = 1; time < WAKES_AN_HOUR; time++) {
+  const many = 30
+  for (let time = 1; time <= many; time++) {
     await say(child, `Step ${time}`)
     await woken(lead, time)
   }
-  // The user pauses the lead while it works on the last of them, and resumes it: Vecdo writes the words to go on, so
-  // the user has not written there, and the hour does not start again.
-  plan.woke = { say: 'Reading.', holds: true }
-  await say(child, `Step ${WAKES_AN_HOUR}`)
-  await vi.waitFor(() => expect(textOf(lead.events)).toContain('Reading.'), PATIENTLY)
-  await client().request('pause.start', { id: randomUUID(), chatIds: [lead.id], except: [] })
-  await vi.waitFor(() => expect(lead.events.at(-1)?.event.type).toBe('turn.paused'), PATIENTLY)
-  await client().request('pause.resume', { id: randomUUID(), chatIds: [lead.id] })
-  await vi.waitFor(() => expect(lead.events.at(-1)?.event.type).toBe('turn.finished'), PATIENTLY)
-  expect(lead.events.findLast(({ event }) => event.type === 'turn.started')?.event).toMatchObject({ resumed: true })
-  expect(wakes(lead)).toHaveLength(WAKES_AN_HOUR)
-  const braked = () =>
-    lead.events.flatMap(({ event }) => (event.type === 'notice' && event.needsYou ? [event.text] : []))
-  await say(child, 'One too many')
-  await vi.waitFor(() => expect(braked()).toHaveLength(1), PATIENTLY)
-  expect(braked()[0]).toBe(
-    'Vecdo woke this chat 20 times in the last hour, so it stopped waking it. One of its tasks has news that it was not told. Send a message here to go on.',
-  )
-  const other = await task('Other', lead.id)
-  await say(other, 'More news')
-  await settled()
-  expect(wakes(lead)).toHaveLength(WAKES_AN_HOUR)
-  expect(braked()).toHaveLength(1)
-  // The user writes there: it is woken again, with what was held back.
-  await say(lead, 'Go on')
-  await woken(lead, WAKES_AN_HOUR + 1)
-  expect(
-    wakes(lead)
-      .at(-1)
-      ?.tasks.map(({ name }) => name)
-      .sort(),
-  ).toEqual(['Child', 'Other'])
+  expect(lead.events.filter(({ event }) => event.type === 'notice')).toEqual([])
+  // As the engine before left it: the last news was held back until the user wrote there.
+  await restart({}, [lead], () => {
+    const database = new Database(join(data, 'data.db'))
+    const held = "status = 'held', reason = 'Woken too often in an hour.', turn_id = null, ended_at = null"
+    database.exec(`update wake set ${held} where id = (select id from wake order by created_at desc limit 1)`)
+    database.close()
+  })
+  await woken(lead, many + 1)
+  expect(wakes(lead).at(-1)?.tasks).toMatchObject([{ name: 'Child', kind: 'task.finished' }])
   expect(lead.events.map(({ seq }) => seq)).toEqual(lead.events.map((_, n) => n + 1))
-  // Twenty and more turns of two chats: a runner of CI under load needs more than the 60 s of a test.
 }, 180_000)
 
 test('the words of a wake-up are never counted as words of the user', async () => {

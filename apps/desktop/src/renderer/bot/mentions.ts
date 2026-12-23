@@ -1,0 +1,156 @@
+import {
+  type Account,
+  type BotSettings,
+  type Chat,
+  FAMILY_NAMES,
+  isPaused,
+  type Project,
+  type Reference,
+  type Skill,
+  type VecdoBot,
+} from '@vecdo/protocol'
+import { type Chip, partsOf } from '../composer/chips.ts'
+import { commandRows, fitting, MOST_ROWS, type Suggestion, type Typed } from '../composer/mentions.ts'
+import { type Task, tasksOf } from '../shell/plan.ts'
+import type { EngineData } from '../state/engine-state.ts'
+import { loginDetail } from './plan.ts'
+
+// What "@" and "/" offer in a message to Vecdo Bot, as the owner asked on 2026-12-23: projects, accounts, tasks and
+// skills. What is picked goes along as its id (`Reference`), so two of the same name are never confused, and only what
+// was picked counts: the engine looks it up by the id, and the same letters typed or pasted stay words. A login that
+// nothing new may start on stays in the list with why, because naming it goes around no brake. No React here.
+
+type RefChip = Extract<Chip, { k: 'ref' }>
+
+/** How many of a group show before anything is typed after "@", and with words. */
+const FIRST = { project: 6, login: 8, task: 6 }
+const MOST_FOUND = 20
+
+/** A login as it is told apart from others of the same name, like in the engine (`loginName`). */
+export const loginName = ({ label, family }: Pick<Account, 'label' | 'family'>) => `${label} (${FAMILY_NAMES[family]})`
+
+/** `home`: the home folder of the user, which paths show as ~. */
+type Rows = Pick<EngineData, 'accounts' | 'projects' | 'workspaces' | 'chats' | 'bot'> & { home?: string | null }
+
+/** Why nothing of the bot starts on an account now, and what is left of it. */
+function loginState(account: Account, bot: VecdoBot, { logins, keep }: Pick<BotSettings, 'logins' | 'keep'>) {
+  if (account.kind === 'key') return { detail: 'An API key, which Vecdo Bot never uses', closed: true }
+  if (!logins.includes(account.id))
+    return { detail: 'Not ticked in Settings › Vecdo Bot, so no task starts on it', closed: true }
+  const closed = bot.board.logins.find(({ accountId }) => accountId === account.id)?.closed ?? null
+  return {
+    detail: loginDetail(account, bot, keep),
+    closed: closed !== null || !account.info?.signedIn || isPaused(account),
+  }
+}
+
+const STATUS: Partial<Record<Chat['status'], string>> = {
+  running: 'works now',
+  waiting: 'waits for an answer',
+  failed: 'failed',
+  paused: 'paused',
+}
+
+const projectsOf = ({ projects }: Rows): Project[] =>
+  projects
+    .filter(({ hiddenAt, computer }) => hiddenAt === null && !computer)
+    .toSorted((a, b) => (b.usedAt ?? 0) - (a.usedAt ?? 0))
+
+const openTasks = ({ workspaces, chats, bot }: Rows): Task[] =>
+  tasksOf(workspaces, chats)
+    .filter(({ workspace }) => workspace.archivedAt === null && workspace.id !== bot?.workspaceId)
+    .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt)
+
+const homeShort = (path: string, home: string | null = null) =>
+  home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
+
+/** The rows of "@", by group. */
+export function atBotRows(data: Rows, rules: Pick<BotSettings, 'logins' | 'keep'>, words: string): Suggestion[] {
+  const { bot } = data
+  if (!bot) return []
+  const projects = projectsOf(data).map(
+    (project): Suggestion => ({
+      ...{ kind: 'project', group: 'Projects', name: project.name, detail: homeShort(project.path, data.home) },
+      ref: { kind: 'project', id: project.id },
+    }),
+  )
+  const logins = data.accounts
+    .filter(({ removedAt }) => removedAt === null)
+    .map((account): Suggestion => {
+      const { detail, closed } = loginState(account, bot, rules)
+      const email = account.info?.email
+      return {
+        ...{ kind: 'login', group: 'Accounts for its tasks', name: account.label, family: account.family, closed },
+        detail: `${FAMILY_NAMES[account.family]} · ${detail}`,
+        title: [loginName(account), email, detail].filter(Boolean).join('\n'),
+        chip: loginName(account),
+        ref: { kind: 'login', id: account.id },
+      }
+    })
+    .toSorted((a, b) => Number(a.closed) - Number(b.closed))
+  const tasks = openTasks(data).map(
+    ({ workspace, chat }): Suggestion => ({
+      ...{ kind: 'task', group: 'Tasks', name: workspace.name },
+      detail: [data.projects.find(({ id }) => id === workspace.projectId)?.name, STATUS[chat.status]]
+        .filter(Boolean)
+        .join(' · '),
+      ref: { kind: 'task', id: chat.id },
+    }),
+  )
+  const most = (group: keyof typeof FIRST) => (words.trim() ? MOST_FOUND : FIRST[group])
+  return [
+    ...fitting(projects, words).slice(0, most('project')),
+    ...fitting(logins, words).slice(0, most('login')),
+    ...fitting(tasks, words).slice(0, most('task')),
+  ]
+}
+
+/** The rows of "/": the menu of models, then the skills that are on. `project`: whose own skills are among them. */
+export function slashBotRows(skills: readonly Skill[], off: readonly string[], project: string | null, words: string) {
+  const rows = skills
+    .filter(({ name }) => !off.includes(name))
+    .map(
+      ({ name, description, scope }): Suggestion => ({
+        ...{ kind: 'skill', name, detail: description },
+        ref: { kind: 'skill', id: name, ...(scope === 'project' && project ? { projectId: project } : {}) },
+      }),
+    )
+  return [...commandRows(words, ['model']), ...fitting(rows, words)].slice(0, MOST_ROWS)
+}
+
+export const botRows = (
+  data: Rows,
+  rules: Pick<BotSettings, 'logins' | 'keep'>,
+  skills: { all: readonly Skill[]; off: readonly string[]; project: string | null },
+  { sign, words }: Typed,
+): Suggestion[] =>
+  sign === '@' ? atBotRows(data, rules, words) : slashBotRows(skills.all, skills.off, skills.project, words)
+
+/** The chip of something that was picked, as it is called now. `null`: it is not in Vecdo any more. */
+export function chipOfRef(ref: Reference, data: Rows, skills: readonly Skill[]): RefChip | null {
+  const named = (name: string | undefined): RefChip | null => (name ? { k: 'ref', ref, name } : null)
+  if (ref.kind === 'project') return named(data.projects.find(({ id }) => id === ref.id)?.name)
+  if (ref.kind === 'login') {
+    const account = data.accounts.find(({ id, removedAt }) => id === ref.id && removedAt === null)
+    return named(account && loginName(account))
+  }
+  if (ref.kind === 'task') {
+    const chat = data.chats.find(({ id }) => id === ref.id)
+    if (!chat || chat.id === data.bot?.chatId) return null
+    return named(data.workspaces.find(({ id }) => id === chat.workspaceId)?.name)
+  }
+  // The skills of a repository are known only once they were read, so the engine says when one is gone.
+  return ref.projectId || skills.some(({ name }) => name === ref.id) ? named(ref.id) : null
+}
+
+/** The project that a message names first, whose skills "/" offers too. */
+export function firstProject(text: string): string | null {
+  for (const part of partsOf(text)) {
+    if (typeof part !== 'string' && part.k === 'ref' && part.ref.kind === 'project') return part.ref.id
+  }
+  return null
+}
+
+/** The names of what a message picked and is not in Vecdo any more. */
+export const goneIn = (text: string, find: (ref: Reference) => RefChip | null): string[] =>
+  partsOf(text).flatMap((part) => (typeof part !== 'string' && part.k === 'ref' && !find(part.ref) ? [part.name] : []))
