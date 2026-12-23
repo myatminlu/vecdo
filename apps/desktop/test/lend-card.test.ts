@@ -36,7 +36,7 @@ function card(login: Partial<BotLogin> | null, more: { on?: boolean; fails?: boo
 
 test('it says what is left, what is kept and until when, and lends exactly that', async () => {
   const { holder, asked, press } = card({})
-  expect(holder.textContent).toContain('Let Vecdo Bot use what is kept for you on YEC?')
+  expect(holder.textContent).toContain('Let Vecdo Bot use what is kept for you on YEC (Claude)?')
   expect(holder.textContent).toContain('9% · you keep 20% of every login')
   expect(holder.textContent).toContain('never an API key')
   await press('Use it until')
@@ -46,7 +46,7 @@ test('it says what is left, what is kept and until when, and lends exactly that'
 test('keeping it asks the engine nothing, and the card can be shown again', async () => {
   const { holder, asked, press, named } = card({})
   await press('Keep my 20%')
-  expect(holder.textContent).toContain('20% of YEC stays kept for you.')
+  expect(holder.textContent).toContain('20% of YEC (Claude) stays kept for you.')
   await press('Show it again')
   expect(named('Use it until')).toBeDefined()
   expect(asked).toEqual([])
@@ -54,7 +54,7 @@ test('keeping it asks the engine nothing, and the card can be shown again', asyn
 
 test('one that is lent is taken back, and one with nothing to lend has no button', async () => {
   const lent = card({ lentUntil: UNTIL, lend: null })
-  expect(lent.holder.textContent).toContain('Vecdo Bot may use all of YEC until')
+  expect(lent.holder.textContent).toContain('Vecdo Bot may use all of YEC (Claude) until')
   await lent.press('Take back')
   expect(lent.asked).toEqual([['a', null]])
   expect(card({ lend: null }).holder.querySelector('button')).toBeNull()

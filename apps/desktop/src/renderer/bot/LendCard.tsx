@@ -3,6 +3,7 @@ import { Button } from '../parts/parts.tsx'
 import styles from './LearnedLine.module.css'
 import { useSaying } from './LearnedLine.tsx'
 import { Lending } from './lending.ts'
+import { loginName } from './mentions.ts'
 import { untilWord } from './plan.ts'
 
 /**
@@ -17,7 +18,9 @@ export function LendCard({ accountId, text }: { accountId: string; text: string 
   if (!here) return <p className={styles.line}>{text}</p>
   const login = here.find(accountId)
   if (!login) return <p className={styles.line}>The login of this card is no longer ticked for Vecdo Bot.</p>
-  const { label, left, lentUntil } = login
+  const { left, lentUntil } = login
+  // Two logins may have one name, so the card says which of them it is, as the list of "@" does.
+  const label = loginName(login)
   if (lentUntil) {
     return (
       <section className={styles.card} aria-label={`${label} is lent`}>

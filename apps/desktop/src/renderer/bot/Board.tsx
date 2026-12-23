@@ -1,8 +1,10 @@
-import type { BotGoal, BotTask, VecdoBot } from '@vecdo/protocol'
+import type { BotGoal, BotSettings, BotTask, VecdoBot } from '@vecdo/protocol'
 import { type ReactNode, useState } from 'react'
+import type { Picker } from '../composer/Composer.tsx'
 import styles from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
 import { boardRows, loginWord, pullWord, type Tone } from './plan.ts'
+import { WorksOn } from './WorksOn.tsx'
 
 /** How many tasks of a line show at most. The number at the right counts all of them. */
 const SHOWN = 12
@@ -13,17 +15,24 @@ const SHOWN = 12
  */
 export function Board({
   bot,
-  keep,
+  own,
+  picker,
+  notes,
   onOpenTask,
   onOpenLink,
 }: {
   bot: VecdoBot
-  /** Percent of every login that is kept for the user. */
-  keep: number
+  /** Its settings: what is kept of every login, and what the user chose for the bot itself. */
+  own: BotSettings
+  /** Changes with what the bot itself works. `null` before the settings are here. */
+  picker: Picker | null
+  /** What there is to know about that choice now (`choiceNotes`). */
+  notes: string[]
   onOpenTask: (workspaceId: string) => void
   onOpenLink: (url: string) => void
 }) {
   const { board } = bot
+  const { keep } = own
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
   const toggle = (key: string) =>
     setOpen((now) => {
@@ -52,6 +61,17 @@ export function Board({
           </div>
         ))}
       </Part>
+
+      {picker && (
+        <Part title="BOT ITSELF · WORKS ON">
+          <WorksOn own={own} picker={picker} wide />
+          {notes.map((note) => (
+            <p key={note} className={styles.held} role="status">
+              {note}
+            </p>
+          ))}
+        </Part>
+      )}
 
       {board.pulls.length > 0 && (
         <Part title="PULL REQUESTS">
@@ -106,8 +126,13 @@ export function Board({
 
       <Part title="BRAKES TODAY">
         <Brake name="Agents at once" {...agents} />
-        <Brake name="Wake-ups" {...wakes} />
         <Brake name="Tasks started" {...tasks} />
+        <div className={styles.line} title="Only a count: nothing limits it">
+          <span className={styles.name}>Wake-ups</span>
+          <span className={styles.of}>
+            <b className={styles.word}>{wakes.used}</b>
+          </span>
+        </div>
       </Part>
 
       <Part
@@ -165,8 +190,8 @@ function Tasks({ tasks, onOpen }: { tasks: BotTask[]; onOpen: (workspaceId: stri
   )
 }
 
-function Brake({ name, used, of }: { name: string; used: number; of: number | null }) {
-  const reached = of !== null && used >= of
+function Brake({ name, used, of }: { name: string; used: number; of: number }) {
+  const reached = used >= of
   return (
     <div className={styles.line} title={reached ? 'This brake holds it now' : undefined}>
       <span className={styles.name}>{name}</span>
@@ -174,7 +199,7 @@ function Brake({ name, used, of }: { name: string; used: number; of: number | nu
         <b className={styles.word} data-tone={reached ? 'waiting' : undefined}>
           {used}
         </b>
-        {of === null ? ' · no limit' : ` / ${of}`}
+        {` / ${of}`}
       </span>
     </div>
   )

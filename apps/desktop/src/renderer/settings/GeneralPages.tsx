@@ -1,4 +1,4 @@
-import { type Account, FAMILY_NAMES, type Settings, WAKES_AN_HOUR } from '@vecdo/protocol'
+import { type Account, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
 import { base64Of } from '../composer/attachments.ts'
@@ -172,7 +172,7 @@ export function GeneralPage({
           />
           <SettingsRow
             name="Tell a chat about the tasks it started"
-            detail={`Vecdo wakes it when one finishes, asks or fails, with the same login. Never with an API key, at most ${WAKES_AN_HOUR} times an hour.`}
+            detail="Vecdo wakes it when one finishes, asks or fails, with the same login. Never with an API key."
             control={
               <Toggle
                 on={settings.wakeLeads ?? true}

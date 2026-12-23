@@ -22,6 +22,7 @@ import {
 import { type FindServer, TookTooLong } from './database-servers.ts'
 import { shown } from './databases.ts'
 import { type DatabaseAt, keyOfDatabase } from './databases-taken.ts'
+import { envFilesIn, stampOf } from './env-files.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { copyTree, digestOf, lookAtTree, NotKept, readTree, sameTree, type TreeEntry, tooBig } from './kept-files.ts'
 import { copyOwn, readOwn, removeTree, writeOwn } from './own-files.ts'
@@ -272,7 +273,13 @@ export class Backups {
    * What is kept of what commands take away, one after another, so that the room on the disk is measured for each. A
    * database, which may take minutes, has a line of its own, so that nothing else waits for it.
    */
-  readonly #last: Record<Lane, Promise<unknown>> = { databases: Promise.resolve(), others: Promise.resolve() }
+  readonly #last: Record<Lane, Promise<unknown>> = {
+    databases: Promise.resolve(),
+    others: Promise.resolve(),
+    env: Promise.resolve(),
+  }
+  /** The env files that could not be kept at the start of a turn, by its id, each as it was then and why. */
+  readonly #unkept = new Map<string, { path: string; was: string; why: string }[]>()
 
   constructor(root: string) {
     this.#root = root
@@ -567,6 +574,113 @@ export class Backups {
     return row ? backupOf(row) : null
   }
 
+  /**
+   * Keeps the env files, like `.env`, that are in these folders before a turn may change them: git leaves them out, so
+   * neither the history nor the copy of the files has what they were. By what is on the disk and never by what a
+   * command says, so that also a script, a tool of the agent and `vercel env pull` are covered. Nobody hears of it
+   * until `settleEnv` finds that one changed. Again for the same turn keeps only what is new, like in more folders.
+   */
+  keepEnv(turnId: string, folders: readonly string[], taking: Taking): Promise<void> {
+    return this.#alone(async () => {
+      const keeping = this.#keeping
+      if (!keeping || keeping.foldersOf(taking.projectId).length === 0) return
+      const there = new Set(this.#envRows(turnId).flatMap(({ items }) => (items as FilesItems).tops[0]?.path ?? []))
+      const unkept = this.#unkept.get(turnId) ?? []
+      for (const { path } of unkept) there.add(path)
+      for (const { path, below } of await envFilesIn(folders)) {
+        if (there.has(path)) continue
+        there.add(path)
+        const id = randomUUID()
+        const now = this.#now()
+        const row: KeptRow = {
+          ...{ id, projectId: taking.projectId, workspaceId: taking.workspaceId, chatId: taking.chatId },
+          ...{
+            decisionId: null,
+            kind: 'files',
+            what: `File ${basename(path)}`,
+            detail: below,
+            command: taking.command,
+          },
+          ...{ where: dirname(path), bytes: 0, status: 'making', items: {}, undoOf: null },
+          ...{ createdAt: now, expiresAt: now + this.#limits.ms, undoneAt: null },
+        }
+        keeping.store.saveKept(row)
+        try {
+          const prepared = await this.#files({ kind: 'files', paths: [path] }, taking)
+          if (prepared.bytes > ENV_BYTES) throw new NotKept(`it is bigger than ${bytesInWords(ENV_BYTES)}`)
+          await this.#fits(prepared)
+          const folder = this.#folderOf(id)
+          await mkdir(folder, { recursive: true, mode: 0o700 })
+          const made = await prepared.make(id, realpathSync(folder))
+          if ('same' in made) continue
+          keeping.store.saveKept({ ...row, bytes: made.bytes, items: { ...made.items, turnId } })
+        } catch (error) {
+          await this.#discard(row)
+          keeping.store.dropKept(id)
+          unkept.push({ path, was: stampOf(path), why: whyOf(error) })
+        }
+      }
+      if (unkept.length > 0) this.#unkept.set(turnId, unkept)
+    }, 'env')
+  }
+
+  /**
+   * After a turn: what it changed or removed of the env files stays kept for Undo, and the copies of the others go.
+   * `unkept`: those that changed and of which there is no copy, with why.
+   */
+  settleEnv(turnId: string): Promise<{ changed: Backup[]; unkept: { path: string; why: string }[] }> {
+    return this.#alone(async () => {
+      const changed: Backup[] = []
+      for (const row of this.#keeping ? this.#envRows(turnId) : []) {
+        const backup = await this.#settled(row)
+        if (backup) changed.push(backup)
+      }
+      const unkept = (this.#unkept.get(turnId) ?? []).filter(({ path, was }) => stampOf(path) !== was)
+      this.#unkept.delete(turnId)
+      return { changed, unkept }
+    }, 'env')
+  }
+
+  #envRows(turnId: string): KeptRow[] {
+    return this.#store
+      .keptRows()
+      .filter(({ status, items }) => status === 'making' && (items as Partial<FilesItems>).turnId === turnId)
+  }
+
+  /** The backup of an env file that is not as it was when it was kept, `null` when it is, and then its copy goes. */
+  async #settled(row: KeptRow): Promise<Backup | null> {
+    const { turnId: _, ...items } = row.items as FilesItems
+    const path = items.tops[0]?.path ?? ''
+    // Compared by what is in it: one that was written again with the same is no change.
+    const now = await readTree(path, { bytes: this.#limits.each, entries: 1 }).catch(() => [])
+    const same = digestOf(now.map((entry) => ({ ...entry, path: `0/${entry.path}` }))) === items.digest
+    if (!same && !this.#keptBesides(row, path)) return this.#store.saveKept({ ...row, items, status: 'kept' })
+    await this.#discard(row)
+    this.#store.dropKept(row.id)
+    return null
+  }
+
+  /** Whether another backup has the same file, like that of a command that deleted it or its folder in this turn. */
+  #keptBesides(row: KeptRow, path: string): boolean {
+    const hash = this.#listOf(row, 0)[0]?.hash
+    return this.#store
+      .keptRows()
+      .filter(({ kind, status, createdAt }) => kind === 'files' && status === 'kept' && createdAt >= row.createdAt)
+      .some((other) =>
+        (other.items as FilesItems).tops.some(
+          (top, n) =>
+            isInside(top.path, path) &&
+            this.#listOf(other, n).some((entry) => join(top.path, entry.path) === path && entry.hash === hash),
+        ),
+      )
+  }
+
+  /** What a backup of files holds of one of its `tops`, as it was written down when it was proven. */
+  #listOf(row: KeptRow, n: number): TreeEntry[] {
+    const folder = realpathSync(this.#folderOf(row.id))
+    return JSON.parse(readOwn(join(folder, `files-${n}.json`), folder, 512 * 1024 * 1024) || '[]') as TreeEntry[]
+  }
+
   /** Removes a backup that was made for a command that then did not run, like when its question was refused. */
   async drop(id: string): Promise<void> {
     await this.#alone(async () => {
@@ -687,6 +801,12 @@ export class Backups {
       const projects = new Set(this.#keeping.projects())
       const known = new Set<string>()
       for (const row of this.#store.keptRows()) {
+        // The env files of a turn: it still works, or the engine stopped before it could look what became of them.
+        const { turnId } = row.items as Partial<FilesItems>
+        if (row.status === 'making' && turnId !== undefined && projects.has(row.projectId)) {
+          if (this.#store.findTurn(turnId)?.status === 'running' || (await this.#settled(row))) known.add(row.id)
+          continue
+        }
         const over = row.expiresAt <= now || !projects.has(row.projectId)
         if (row.status !== 'making' && !over) {
           known.add(row.id)
@@ -762,7 +882,7 @@ export class Backups {
   }
 
   #alone<T>(work: () => Promise<T>, lane: Lane | 'all' = 'others'): Promise<T> {
-    const lanes: Lane[] = lane === 'all' ? ['others', 'databases'] : [lane]
+    const lanes: Lane[] = lane === 'all' ? ['others', 'databases', 'env'] : [lane]
     const next = Promise.all(lanes.map((one) => this.#last[one])).then(work)
     for (const one of lanes) this.#last[one] = next.catch(() => {})
     return next
@@ -1006,10 +1126,7 @@ export class Backups {
     const limits = { bytes: this.#limits.each, entries: this.#limits.entries }
     const folder = realpathSync(this.#folderOf(row.id))
     const kept = items.tops.map((top, n) => {
-      const list = JSON.parse(
-        readOwn(join(folder, `files-${n}.json`), folder, 512 * 1024 * 1024) || '[]',
-      ) as TreeEntry[]
-      return { ...top, copy: join(folder, `files-${n}`), list }
+      return { ...top, copy: join(folder, `files-${n}`), list: this.#listOf(row, n) }
     })
     // What was kept is still what was proven, before anything is written over.
     const all = kept.flatMap(({ list }, n) => list.map((entry) => ({ ...entry, path: `${n}/${entry.path}` })))
@@ -1594,9 +1711,12 @@ export interface Keeping {
   servers?: FindServer
 }
 
-/** What waits for what: a database only for databases. */
-type Lane = 'databases' | 'others'
+/** What waits for what: a database only for databases, and the env files of a turn, which are small, for no big copy. */
+type Lane = 'databases' | 'others' | 'env'
 const laneOf = (kind: Backup['kind']): Lane => (kind === 'database' ? 'databases' : 'others')
+
+/** The biggest env file that is kept at the start of a turn. */
+const ENV_BYTES = 1024 * 1024
 
 /** A copy of a database that took this long and was not ready is not tried again for a while, whatever takes it. */
 const SLOW_MS = 60_000
@@ -1661,6 +1781,8 @@ interface FilesItems {
   entries: number
   /** One number for all the lists, so that a list that changed is found. */
   digest: string
+  /** The turn that began when an env file was kept (`keepEnv`), until `settleEnv` knows whether it changed. */
+  turnId?: string
 }
 interface BranchItems {
   kind: 'branches'

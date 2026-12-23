@@ -39,10 +39,8 @@ import {
   sideOf,
   stoppedWords,
   typedNumber,
-  wakeChoiceOf,
   whileBotLooks,
   withoutBot,
-  worksOnWords,
 } from '../src/renderer/bot/plan.ts'
 import { NO_PAUSE, pauseView } from '../src/renderer/shell/pause-plan.ts'
 import { applyChange, applyDecision, type EngineData, NO_DATA } from '../src/renderer/state/engine-state.ts'
@@ -75,7 +73,7 @@ function task(of: Project, title: string, leadChatId: string | null = null, stat
 const board: VecdoBot['board'] = {
   ...{ at: 0, tasks: 0, projects: 0, working: [], paused: [], waiting: [], finished: [], failed: [], pulls: [] },
   ...{ logins: [], goals: [] },
-  brakes: { agents: { used: 0, of: 6 }, tasks: { used: 0, of: 40 }, wakes: { used: 31, of: 200 } },
+  brakes: { agents: { used: 0, of: 6 }, tasks: { used: 0, of: 40 }, wakes: { used: 31, of: null } },
 }
 
 /** This computer with the chat of the bot, and a project with a task that it started, one that this split off, and one of the user. */
@@ -370,12 +368,6 @@ test('while it is stopped, the banner says by whom, when, and what is held', () 
     rest: 'No task of it worked · what happens is still kept for it',
     action: 'Resume the bot',
   })
-  // Vecdo's own stop, when something went in circles, holds no task.
-  expect(by({ by: 'vecdo', tasks: 0, events: 12 })).toMatchObject({
-    strong: 'Vecdo Bot is not woken any more · 2:02 pm',
-    action: 'Wake it again',
-  })
-  expect(by({ by: 'vecdo', events: 12 }).rest).toContain('Its tasks work on · 12 events kept for it')
 })
 
 test('what the stop of the bot holds is not told or resumed with "Resume all"', () => {
@@ -429,9 +421,7 @@ test('only logins can be ticked for it, never an API key, and one that is signed
   const { main } = world()
   expect(loginDetail(other, main, 20)).toBe('signed out')
   expect(loginDetail(saya, main, 20)).toBe('not known yet')
-  expect(worksOnWords(main, [saya])).toBe('Claude, most left · Opus')
   const on = { ...main, worksOn: { accountId: saya.id, model: 'opus' } }
-  expect(worksOnWords(on, [saya])).toMatch(/^Saya now · /)
   expect(headWords(on, [saya])).toMatch(/^Saya · .+ · 31 wake-ups today$/)
   expect(headWords({ ...on, on: false }, [saya])).toBe('Off')
 })
@@ -473,7 +463,6 @@ test('its log has a name for every kind, also for one of a newer engine, and its
     'Todo list',
     'Plan: shop',
   ])
-  expect([wakeChoiceOf(200, 200), wakeChoiceOf(null, 200), wakeChoiceOf(50, 200)]).toEqual(['usual', 'none', 'own'])
   expect([typedNumber(' 12 ', 1, 20), typedNumber('99', 1, 20), typedNumber('0', 1, 20)]).toEqual([12, 20, 1])
   expect([
     typedNumber('', 1, 20),

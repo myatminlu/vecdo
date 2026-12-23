@@ -208,21 +208,13 @@ export function stoppedWords(
   on = true,
 ): { strong: string; rest: string; action: string } {
   const { at, by, tasks, kept, events } = stopped
-  if (by === 'vecdo')
-    return {
-      strong: `${BOT_NAME} is not woken any more · ${timeOfDay(at)}`,
-      rest: `It was woken more often in an hour than makes sense, so something went in circles, and Vecdo, the app, stopped waking it. Its tasks work on${
-        events > 0 ? ` · ${count(events, 'event')} kept for it` : ''
-      }. Write to it, or wake it again.`,
-      action: 'Wake it again',
-    }
   const rest = [
     tasks > 0 ? `${count(tasks, 'task')} paused at a safe point` : 'No task of it worked',
     kept > 0 ? `${count(kept, 'question')} kept` : '',
     events > 0 ? `${count(events, 'event')} kept for it` : 'what happens is still kept for it',
   ]
   return {
-    strong: `${BOT_NAME} stopped by you · ${timeOfDay(at)}`,
+    strong: `${BOT_NAME} ${by === 'user' ? 'stopped by you' : 'is stopped'} · ${timeOfDay(at)}`,
     rest: rest.filter(Boolean).join(' · '),
     action: !on ? '' : tasks > 0 ? 'Resume the bot and its tasks' : 'Resume the bot',
   }
@@ -410,14 +402,6 @@ export function problemHere(bot: VecdoBot, accounts: readonly Account[], ticked:
   return bot.problem.replace(' in Settings › Vecdo Bot', '')
 }
 
-/** On what it works, for its settings: "Saya · Opus 5.5" now, or how the app chooses. */
-export function worksOnWords(bot: VecdoBot, accounts: readonly Account[]): string {
-  const account = accounts.find(({ id }) => id === bot.worksOn?.accountId)
-  return account && bot.worksOn
-    ? `${account.label} now · ${modelName(account, bot.worksOn.model)}`
-    : 'Claude, most left · Opus'
-}
-
 /** How a note of it is called for the user: "Memory", "Todo list", or "Plan: name". */
 export function noteName(name: string): string {
   if (name === 'memory') return 'Memory'
@@ -535,12 +519,6 @@ export function logDetail(decision: Decision | null, backup: Backup | null, now 
   const parts = [bot.learned && LEARNED_FROM_YOU, byBot ? bot.why : bot.left, kept, byBot && checkWords(bot.check), own]
   return parts.filter(Boolean).join(' · ') || null
 }
-
-/** The choices of "Wake-ups a day", as the owner decided: the usual number, no limit, or an own one. */
-export type WakeChoice = 'usual' | 'none' | 'own'
-
-export const wakeChoiceOf = (wakesADay: number | null, usual: number): WakeChoice =>
-  wakesADay === null ? 'none' : wakesADay === usual ? 'usual' : 'own'
 
 /** A number that the user typed, as a whole one within its bounds. `null` while it is none. */
 export function typedNumber(text: string, least: number, most: number): number | null {

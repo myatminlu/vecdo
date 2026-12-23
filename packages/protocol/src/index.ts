@@ -104,10 +104,24 @@ export const TaskSecret = z.object({
 export type TaskSecret = z.infer<typeof TaskSecret>
 
 /**
+ * Something of Vecdo that the user chose from a list while they wrote, with "@" or "/", as the owner asked on 2026-12-23:
+ * which one it is by its id, so that a name that two have, or that somebody else writes, never means another one.
+ * `project` and `login` (an account) by their ids, `task` by the id of its chat, `skill` by its name.
+ */
+export const Reference = z.object({
+  kind: z.enum(['project', 'login', 'task', 'skill']),
+  id: z.string().min(1).max(200),
+  /** For a skill of a repository: its project. */
+  projectId: Id.optional(),
+})
+export type Reference = z.infer<typeof Reference>
+
+/**
  * A file, a folder or a secret of a message that its words name in their place, which clients draw as a chip, as the
  * owner chose on 2026-12-10: `text.slice(at, at + length)` are its words for the agent, the name of a file, the whole
  * path of a folder or "🔑 name". Exactly one of `attachment`, a file of the message by its id, `folder`, one of its
- * folders by its path, and `secret`, a secret of the task by its name.
+ * folders by its path, `secret`, a secret of the task by its name, and `ref`, what the user chose from a list, which only
+ * a message to Vecdo Bot has: its words are "@name" or "/name".
  */
 export const TextChip = z.object({
   at: z.int().min(0),
@@ -115,6 +129,8 @@ export const TextChip = z.object({
   attachment: z.uuid().optional(),
   folder: z.string().min(1).max(4096).optional(),
   secret: SecretName.optional(),
+  /** One of a kind that this version does not know is no chip, and its words stay words. */
+  ref: Reference.optional().catch(undefined),
 })
 export type TextChip = z.infer<typeof TextChip>
 
@@ -434,9 +450,6 @@ export const Woke = z.object({
 })
 export type Woke = z.infer<typeof Woke>
 
-/** How often Vecdo wakes one chat in an hour at most. Above it, it stops and says so, until the user writes there. */
-export const WAKES_AN_HOUR = 20
-
 const WOKE_WORDS: Record<string, [one: string, more: string]> = {
   'task.finished': ['task finished', 'tasks finished'],
   'task.asks': ['asks', 'ask'],
@@ -538,8 +551,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('preference'), id: Id, text: z.string() }),
   /**
    * Vecdo kept what the next command takes away (`Backup`), where it happened. `asked`: the user allowed the command;
-   * else nobody was asked, because it was kept first. `kind`: only for a database, which nobody would have been asked
-   * about without it either. How it stands now is in `backup.list`.
+   * else nobody was asked, because it was kept first. `kind`: only for what nobody would have been asked about without it
+   * either: a database, or an env file, like `.env`, that changed in this turn. How it stands now is in `backup.list`.
    */
   z.object({
     type: z.literal('backup'),
@@ -549,7 +562,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     bytes: z.int(),
     expiresAt: z.int(),
     asked: z.boolean(),
-    kind: z.literal('database').optional(),
+    kind: z.enum(['database', 'env']).optional(),
   }),
   /**
    * In the chat of Vecdo Bot: what it learned from the user's own answers (`LearnedRule`), as the engine counted it.
@@ -1873,9 +1886,6 @@ export const Preference = z.object({
 })
 export type Preference = z.infer<typeof Preference>
 
-/** How often Vecdo Bot is woken in a day at most, unless the user chose another number or no limit. */
-export const BOT_WAKES_A_DAY = 200
-
 /**
  * Settings › Vecdo Bot: whether it is on, and its brakes, as the owner decided on 2026-12-19. Only the user changes
  * them, through a client: Vecdo Bot has no tool for it, nor has any other agent.
@@ -1895,8 +1905,8 @@ export const BotSettings = z.object({
   /** How many tasks it starts in a day at most. */
   tasksADay: z.int().min(1).max(500),
   /**
-   * How often Vecdo wakes it in a day at most, `null`: no limit. Over it, only the user's messages and the questions of
-   * its tasks wake it. More than `WAKES_AN_HOUR` in an hour always stop it, also without a limit.
+   * Nothing limits how often it is woken, as the owner decided on 2026-12-23, so the engine always says `null` and reads
+   * no number that was saved. Still here for windows and engines from before that, which expect it.
    */
   wakesADay: z.int().min(10).max(5_000).nullable(),
   /**
@@ -1905,11 +1915,28 @@ export const BotSettings = z.object({
    * that was turned on before it could answer does not answer until the user turns this on.
    */
   answers: z.boolean().optional(),
+  /**
+   * With what it works itself, as the user chose it in its composer or its settings: one of the ticked logins of Claude,
+   * an Opus of it, and how much it thinks. `null` or missing: the login with the most left and its newest Opus. It
+   * counts from its next turn on. While nothing may start on it, like below what is kept, it works on the others, and
+   * `VecdoBot.instead` says so.
+   */
+  worksOn: z
+    .object({ accountId: Id, model: z.string().min(1).max(200), effort: Effort.nullable() })
+    .nullable()
+    .optional(),
 })
 export type BotSettings = z.infer<typeof BotSettings>
 
+/** Whether Vecdo Bot itself may work with a model, as the owner decided on 2026-12-19: an Opus of Claude. */
+export const isBotModel = ({ id, name }: Pick<Model, 'id' | 'name'>): boolean => /\bopus\b/i.test(`${id} ${name}`)
+
+/** The efforts that Vecdo Bot can work with: without `ultracode`, whose many agents it cannot have. */
+export const botEfforts = ({ efforts }: Pick<Model, 'efforts'>): Effort[] =>
+  efforts.filter((effort) => effort !== 'ultracode')
+
 export const BOT_DEFAULTS: BotSettings = {
-  ...{ on: false, logins: [], agents: 6, keep: 20, tasksADay: 40, wakesADay: BOT_WAKES_A_DAY },
+  ...{ on: false, logins: [], agents: 6, keep: 20, tasksADay: 40, wakesADay: null },
 }
 
 export const Settings = z.object({
@@ -3227,6 +3254,7 @@ export const BotBoard = z.object({
   failed: z.array(BotTask),
   pulls: z.array(BotPull),
   logins: z.array(BotLogin),
+  /** `wakes` is only a count and holds nothing: its `of` is always `null`, for windows that expect it. */
   brakes: z.object({ agents: Used, tasks: Used, wakes: Used.extend({ of: z.int().min(0).nullable() }) }),
   goals: z.array(BotGoal),
 })
@@ -3239,8 +3267,8 @@ export const VecdoBot = z.object({
   workspaceId: Id.nullable(),
   chatId: Id.nullable(),
   /**
-   * It is not woken and what it started is paused, until `bot.resume`. `by`: the user, or Vecdo itself, after it was
-   * woken more than `WAKES_AN_HOUR` times in an hour: then its tasks work on. `tasks`: how many of its tasks are paused
+   * It is not woken and what it started is paused, until `bot.resume`. `by`: the user. Engines before
+   * 2026-12-23 also stopped it themselves (`vecdo`), when it was woken often. `tasks`: how many of its tasks are paused
    * by it. `kept`: how many questions are kept. `events`: how much happened meanwhile that it will be told.
    */
   stopped: z
@@ -3261,6 +3289,16 @@ export const VecdoBot = z.object({
   halted: z.object({ at: z.int(), why: z.string() }).nullable().optional(),
   /** The login and model that it would work on now. */
   worksOn: z.object({ accountId: Id, model: z.string() }).nullable(),
+  /**
+   * With what it answers the user's next message. It may be another login than `worksOn`, because what is kept of a
+   * login is kept for them. `null`: it cannot. Older engines do not say it.
+   */
+  next: z.object({ accountId: Id, model: z.string(), effort: Effort.nullable() }).nullable().optional(),
+  /**
+   * Why it does not work with what the user chose for it (`BotSettings.worksOn`), and with what instead, in words for
+   * them. `null`: it does, or nothing is chosen. Older engines do not say it.
+   */
+  instead: z.string().nullable().optional(),
   /** Why it cannot work now although it is on, like that no login is ticked. */
   problem: z.string().nullable(),
   board: BotBoard,
