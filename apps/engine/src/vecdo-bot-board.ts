@@ -300,7 +300,7 @@ export function authorityText({ brakes, logins }: BotBoard, worksOn: string | nu
   return [
     `- Agents at once: ${agents.used} of ${agents.of}${agents.used >= agents.of ? '. Full: new_task is refused until one ends' : ''}.`,
     `- Tasks started today: ${tasks.used} of ${tasks.of}.`,
-    `- Wake-ups today: ${wakes.used}${wakes.of === null ? '' : ` of ${wakes.of}`}.`,
+    `- Wake-ups today: ${wakes.used}.`,
     `- Logins for your tasks: ${open.map(named).join(', ') || 'none now'}.`,
     ...(closed.length > 0
       ? [`- Not now: ${closed.map((one) => `${one.label} (${FAMILY_NAMES[one.family]}) ${one.closed}`).join('; ')}.`]
