@@ -127,7 +127,10 @@ const RECONNECT_TRIES = 40
 /** How long a question of ours to a running Claude may wait for its answer. */
 const ASK_TIMEOUT_MS = 20_000
 const TOKEN_VARIABLE = 'VECDO_HUB_TOKEN'
-/** A tool of the hub can wait for the user. */
+/**
+ * A tool of the hub can wait for the user. Claude Code gives up a call that says nothing for five minutes, unless its
+ * server has a longer `timeout` (2.1.203 and later), and `MCP_TOOL_TIMEOUT` alone does not change that (2.1.357).
+ */
 const TOOL_TIMEOUT_MS = 24 * 60 * 60_000
 
 export class ClaudeAdapter implements AgentAdapter {
@@ -714,7 +717,12 @@ const THINKING = { showThinkingSummaries: true }
 const mcpConfig = ({ hub, direct }: Pick<TurnInput, 'hub' | 'direct'>) => ({
   mcpServers: {
     ...(hub
-      ? { [HUB_NAME]: { type: 'http', url: hub.url, headers: { Authorization: `Bearer \${${TOKEN_VARIABLE}}` } } }
+      ? {
+          [HUB_NAME]: {
+            ...{ type: 'http', url: hub.url, timeout: TOOL_TIMEOUT_MS },
+            headers: { Authorization: `Bearer \${${TOKEN_VARIABLE}}` },
+          },
+        }
       : {}),
     ...Object.fromEntries(direct.map(({ name, url }) => [name, { type: 'http', url }])),
   },

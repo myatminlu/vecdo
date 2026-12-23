@@ -550,7 +550,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         value.replace(/\$\{(\w+)\}/g, (_, v) => process.env[v] ?? ''),
       ]),
     )
-    text(hub ? await callHub(hub.url, headers, name, JSON.parse(json)) : 'no hub')
+    text(hub ? await callHub(hub.url, headers, name, JSON.parse(json), hub.timeout) : 'no hub')
     end('ok')
   } else if (request.startsWith('hubtools ')) {
     // "hubtools [[name, arguments], …]": calls tools of the hub one after another, like an agent that checks its work in

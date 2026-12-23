@@ -196,7 +196,9 @@ const methods = {
         else {
           const [, url] = /url="([^"]+)"/.exec(hub)
           const [, variable] = /bearer_token_env_var="(\w+)"/.exec(hub)
-          callHub(url, { Authorization: `Bearer ${process.env[variable]}` }, name, JSON.parse(json)).then(answerWith)
+          const seconds = /tool_timeout_sec=(\d+)/.exec(hub)?.[1]
+          const headers = { Authorization: `Bearer ${process.env[variable]}` }
+          callHub(url, headers, name, JSON.parse(json), seconds && Number(seconds) * 1_000).then(answerWith)
         }
       } else if (request === 'hub') {
         const hub = settings.find((setting) => setting.startsWith('mcp_servers.vecdo='))
