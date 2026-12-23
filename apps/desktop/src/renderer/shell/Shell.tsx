@@ -18,7 +18,8 @@ import iconUsers from '../assets/icon-users.svg'
 import { AutomationEditor } from '../automations/AutomationEditor.tsx'
 import { AutomationsPage } from '../automations/AutomationsPage.tsx'
 import { useBotActions } from '../bot/actions.tsx'
-import { BotIcon } from '../bot/BotMark.tsx'
+import { BotIcon } from '../bot/BotIcon.tsx'
+import { BotMood } from '../bot/BotMood.tsx'
 import { BotPage } from '../bot/BotPage.tsx'
 import { HandOvers } from '../bot/hand-overs.ts'
 import { LearnedRules } from '../bot/learned.ts'
@@ -560,6 +561,8 @@ export function Shell({ client }: { client: EngineClient }) {
     () => ledByBot(bot, everything.workspaces, everything.chats),
     [bot, everything.workspaces, everything.chats],
   )
+  /** How it is, for the sidebar and for its character. */
+  const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered)
   const bots = useBotActions({ client, bot, led, onProblem: setProblem })
   // Pause all, Pause selected and Resume all: the row of the sidebar, the banner and what they ask first.
   const withBot = bot?.on && bot.stopped?.by === 'user' ? led : undefined
@@ -654,7 +657,7 @@ export function Shell({ client }: { client: EngineClient }) {
           : route.kind === 'bot'
             ? {
                 kind: 'page',
-                icon: { mark: <BotIcon /> },
+                icon: { mark: <BotIcon words={side?.words} /> },
                 title: BOT_NAME,
                 detail: bot ? headWords(bot, everything.allAccounts) : '',
                 // The one button: it is not woken any more, and all that it started pauses at a safe point.
@@ -1097,7 +1100,7 @@ export function Shell({ client }: { client: EngineClient }) {
   // change that the engine said, several a second while agents work, drew all of them again under the keys.
   // What Vecdo Bot looks at first waits for nobody yet, so it is not in the Decision Box of the sidebar.
   const calm = useMemo(() => whileBotLooks(data), [data])
-  const lists = useLists(calm, tasks, sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered))
+  const lists = useLists(calm, tasks, side)
   // While tasks are selected to pause, a click on a task of the sidebar selects it.
   const onRoute = useStable((to: Route) =>
     pausing.selection && to.kind === 'task' ? pausing.selection.toggle(to.workspaceId) : go(to),
@@ -1508,7 +1511,11 @@ export function Shell({ client }: { client: EngineClient }) {
     <KeptBackups value={kept}>
       <LearnedRules value={learned}>
         <HandOvers value={handOvers}>
-          <Lending value={lending}>{screen}</Lending>
+          <Lending value={lending}>
+            <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
+              {screen}
+            </BotMood>
+          </Lending>
         </HandOvers>
       </LearnedRules>
     </KeptBackups>
