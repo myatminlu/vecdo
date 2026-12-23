@@ -38,6 +38,12 @@ export function moodOf({ look, asks, finishedAt, quietSince, now }: Moment): Moo
   return quietSince !== null && now - quietSince >= SLEEPS_MS ? 'asleep' : 'quiet'
 }
 
+/** When it next looks different by the clock alone, while the engine says nothing new. `null`: not at all. */
+export function changesAt({ finishedAt, quietSince, now }: Pick<Moment, 'finishedAt' | 'quietSince' | 'now'>) {
+  const ends = [finishedAt === null ? 0 : finishedAt + GLAD_MS, quietSince === null ? 0 : quietSince + SLEEPS_MS]
+  return ends.filter((at) => at > now).toSorted((a, b) => a - b)[0] ?? null
+}
+
 type Seen = Pick<Chat, 'id' | 'workspaceId' | 'status'>
 
 /**

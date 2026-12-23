@@ -11,7 +11,7 @@ import {
 } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeAll, expect, test } from 'vitest'
+import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { botAccounts, botPicker, choiceNotes, choiceWords } from '../src/renderer/bot/choice.ts'
 import { botRows, chipOfRef, firstProject, goneIn } from '../src/renderer/bot/mentions.ts'
 import { type Chip, forChat, outgoing, partsOf, textOf } from '../src/renderer/composer/chips.ts'
@@ -389,4 +389,35 @@ test('a sent message carries the reference, the files stay possible, and what is
   const gone = await show('Nobody', 'nobody')
   expect(sent).toHaveLength(1)
   expect(gone.textContent).toContain('“Nobody” is not in Vecdo any more')
+})
+
+test('in the empty chat its character looks at the box while the user writes, and only then', async () => {
+  const all = world()
+  const client = {
+    ...{ onTerminal: () => {}, watch: async () => {}, unwatch: async () => {}, request: async () => null },
+  } as unknown as EngineClient
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  const nothing = () => {}
+  await act(async () =>
+    root.render(
+      createElement(BotPage, {
+        ...{ state: new EngineState(client), data: all.data, bot: all.bot, board: false, room: true, busy: false },
+        ...{ onRoom: nothing, onResume: nothing, onOpenTask: nothing, onOpenSkill: nothing, onOpenProject: nothing },
+        onSettings: nothing,
+      }),
+    ),
+  )
+  const listens = () => holder.querySelector('svg[data-mood]')?.hasAttribute('data-listening')
+  expect(holder.textContent).toContain('What should get done?')
+  expect(listens()).toBe(false)
+  const box = holder.querySelector<HTMLElement>('[contenteditable]')
+  await act(async () => {
+    box?.replaceChildren(document.createTextNode('ဆိုင်'))
+    box?.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(listens()).toBe(true)
+  await vi.waitFor(() => expect(listens()).toBe(false), { timeout: 10_000 })
 })

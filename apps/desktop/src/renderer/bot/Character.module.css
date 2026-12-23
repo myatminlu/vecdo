@@ -44,6 +44,7 @@
 
 .toy {
   flex: none;
+  display: block;
   padding: 0;
   border: 0;
   background: none;
@@ -412,11 +413,6 @@
   stroke-width: 2.6;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-
-/* Nothing moves where it is not seen. */
-.doll[data-away] * {
-  animation-play-state: paused;
 }
 
 /* For those who asked for less motion, in Settings › Appearance or on their Mac: the poses and the signs stay. */

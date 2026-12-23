@@ -1,9 +1,18 @@
 // @vitest-environment jsdom
-import type { Decision } from '@vecdo/protocol'
-import { act, createElement } from 'react'
+import type { Chat, Decision } from '@vecdo/protocol'
+import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
-import { GLAD_MS, justFinished, type Moment, type Mood, moodOf, SLEEPS_MS } from '../src/renderer/bot/mood.ts'
+import {
+  changesAt,
+  GLAD_MS,
+  justFinished,
+  type Moment,
+  type Mood,
+  moodOf,
+  SLEEPS_MS,
+} from '../src/renderer/bot/mood.ts'
+import type { BotLook } from '../src/renderer/bot/plan.ts'
 
 // The character of Vecdo Bot: which mood it shows for what the engine says, and when it moves.
 
@@ -53,8 +62,17 @@ test('only a task of its own that ran and finished is something to be glad of', 
   expect(justFinished(chat('running', 'mine'), chat('finished', 'mine'), led)).toBe(false)
 })
 
+test('the clock alone changes its mood when it was glad long enough and when it falls asleep', () => {
+  const at = (finishedAt: number | null, quietSince: number | null) => changesAt({ finishedAt, quietSince, now: NOW })
+  expect(at(null, null)).toBeNull()
+  expect(at(NOW - 1, NOW - 1)).toBe(NOW - 1 + GLAD_MS)
+  expect(at(NOW - GLAD_MS, NOW - 1)).toBe(NOW - 1 + SLEEPS_MS)
+  expect(at(NOW - GLAD_MS, NOW - SLEEPS_MS)).toBeNull()
+})
+
 let Character: typeof import('../src/renderer/bot/Character.tsx')['Character']
-let shows: (seen: boolean) => void = () => {}
+let mood: typeof import('../src/renderer/bot/BotMood.tsx')
+let BotIcon: typeof import('../src/renderer/bot/BotMark.tsx')['BotIcon']
 /** The parts that were moved, in order. */
 const moved: (string | undefined)[] = []
 
@@ -62,18 +80,13 @@ beforeAll(async () => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   window.matchMedia = (query: string) =>
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
-  globalThis.IntersectionObserver = class {
-    constructor(tell: (entries: { isIntersecting: boolean }[]) => void) {
-      shows = (seen) => act(() => tell([{ isIntersecting: seen }]))
-    }
-    observe() {}
-    disconnect() {}
-  } as unknown as typeof IntersectionObserver
   Element.prototype.animate = function (this: HTMLElement) {
     moved.push(this.dataset.part)
     return { cancel() {} } as Animation
   }
   ;({ Character } = await import('../src/renderer/bot/Character.tsx'))
+  mood = await import('../src/renderer/bot/BotMood.tsx')
+  ;({ BotIcon } = await import('../src/renderer/bot/BotMark.tsx'))
 }, 60_000)
 
 beforeEach(() => void vi.useFakeTimers())
@@ -83,6 +96,7 @@ afterEach(() => {
   vi.useRealTimers()
   moved.length = 0
   delete document.documentElement.dataset.motion
+  Reflect.deleteProperty(document, 'hidden')
 })
 
 function draw(mood: Mood, more: Partial<Parameters<typeof Character>[0]> = {}) {
@@ -92,7 +106,6 @@ function draw(mood: Mood, more: Partial<Parameters<typeof Character>[0]> = {}) {
   const show = (next: Mood, also = {}) =>
     act(() => root.render(createElement(Character, { mood: next, size: 112, playful: true, ...more, ...also })))
   show(mood)
-  shows(true)
   const svg = holder.querySelector('svg') as SVGSVGElement
   return { svg, show, click: () => act(() => holder.querySelector('button')?.click()) }
 }
@@ -105,13 +118,15 @@ test('while it works a light runs over the mark, it calms down, and all of it re
   expect(svg.dataset.calm).toBeUndefined()
   wait(12_000)
   expect(svg.dataset.calm).toBeDefined()
-  shows(false)
-  expect(svg.dataset.away).toBeDefined()
-  expect(svg.dataset.light).toBeUndefined()
+  // The window is behind another one, or minimised.
+  Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+  const { light } = svg.dataset
   moved.length = 0
   wait(60_000)
   expect(moved).toEqual([])
+  expect(svg.dataset.light).toBe(light)
   show('quiet')
+  expect(svg.dataset.light).toBeUndefined()
   expect(svg.dataset.calm).toBeUndefined()
 })
 
@@ -167,4 +182,82 @@ test('nothing moves for those who asked for less motion', () => {
   wait(20_000)
   expect(moved).toEqual([])
   expect(svg.dataset.light).toBeUndefined()
+})
+
+/** What is around its character, and how often that was drawn. */
+function Window({ count, children }: { count: { drawn: number }; children?: ReactNode }) {
+  count.drawn += 1
+  return children
+}
+
+/** Its character where the app shows it, for what the engine says. */
+function live(place: ReactNode) {
+  const holder = document.createElement('div')
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  const count = { drawn: 0 }
+  const says = (look: BotLook, status: Chat['status'], waiting: Partial<Decision>[] = [], used = 0) => {
+    const chats = [{ id: 'chat', workspaceId: 'led', status }] as Chat[]
+    const bot = { board: { brakes: { tasks: { used, of: 40 } } } }
+    const data = { bot, chats, waiting } as unknown as Parameters<typeof mood.BotMood>[0]['data']
+    const props = { look, data, led: new Set(['led']), children: createElement(Window, { count }, place) }
+    act(() => root.render(createElement(mood.BotMood, props)))
+  }
+  return { holder, says, now: () => holder.querySelector('svg')?.dataset.mood, count }
+}
+
+test('it is glad when a task of its own finished, calms down by itself and falls asleep, without drawing the window', () => {
+  const { says, now, count } = live(createElement(mood.BotCharacter, { size: 112 }))
+  says('working', 'running')
+  expect(now()).toBe('working')
+  says('quiet', 'finished')
+  expect(now()).toBe('done')
+  wait(GLAD_MS)
+  expect(now()).toBe('quiet')
+  wait(SLEEPS_MS - GLAD_MS)
+  expect(now()).toBe('asleep')
+  expect(count.drawn).toBe(2)
+  // Something to do wakes it, and from then on it is quiet anew.
+  says('working', 'running')
+  says('quiet', 'stopped')
+  wait(SLEEPS_MS - 1)
+  expect(now()).toBe('quiet')
+})
+
+test('a permission of a task of its own is serious, and what another task asks is not its own', () => {
+  const { says, now } = live(createElement(mood.BotCharacter, { size: 112 }))
+  const asked = (category: string, chatId = 'chat') => ({ id: category, chatId, category, createdAt: 1 }) as Decision
+  says('asking', 'waiting', [asked('question')])
+  expect(now()).toBe('asking')
+  says('asking', 'waiting', [asked('question'), asked('data')])
+  expect(now()).toBe('serious')
+  says('asking', 'waiting', [asked('question'), asked('data', 'of the user')])
+  expect(now()).toBe('asking')
+})
+
+test('while the user writes to it it is awake, and a task that it starts sends a light off', () => {
+  const { says, now } = live(createElement(mood.BotCharacter, { size: 112, awake: true }))
+  says('quiet', 'finished', [], 4)
+  wait(SLEEPS_MS + 1)
+  expect(now()).toBe('quiet')
+  moved.length = 0
+  says('quiet', 'finished', [], 5)
+  wait(1000)
+  expect(moved).toContain('spark')
+})
+
+test('as an icon it says in words how it is only where nothing beside it does, and there it has its sign', () => {
+  const title = live(createElement(BotIcon, { words: 'No Claude login is ticked for it.' }))
+  title.says('problem', 'finished')
+  const named = title.holder.querySelector('[role="img"]')
+  expect(named?.getAttribute('aria-label')).toBe('No Claude login is ticked for it.')
+  title.says('working', 'running')
+  title.says('quiet', 'finished')
+  expect(title.holder.querySelector('[role="img"]')?.getAttribute('title')).toBe('One of its tasks has just finished')
+  title.says('problem', 'finished')
+  const row = live(createElement(BotIcon))
+  row.says('problem', 'finished')
+  expect(row.holder.querySelector('[role="img"]')).toBeNull()
+  const paths = (of: HTMLElement) => of.querySelectorAll('svg path').length
+  expect(paths(title.holder)).toBeGreaterThan(paths(row.holder))
 })

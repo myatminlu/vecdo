@@ -1,4 +1,4 @@
-import { type CSSProperties, type PointerEvent, useEffect, useId, useRef, useState } from 'react'
+import { type CSSProperties, memo, type PointerEvent, useEffect, useId, useRef, useState } from 'react'
 import { lessMotion } from '../appearance/prefs.ts'
 import styles from './Character.module.css'
 import type { Mood } from './mood.ts'
@@ -36,7 +36,8 @@ function movesOf(svg: SVGSVGElement) {
   const timers: ReturnType<typeof setTimeout>[] = []
   const after = (ms: number, act: () => void) => void timers.push(setTimeout(act, ms))
   const move = (part: string, frames: Keyframe[], duration: number, easing = 'ease-in-out') => {
-    if (lessMotion()) return
+    // jsdom, in which the tests draw whole pages, has no animations.
+    if (lessMotion() || !svg.animate) return
     for (const one of svg.querySelectorAll(`[data-part="${part}"]`))
       running.push(one.animate(frames, { duration, easing }))
   }
@@ -97,7 +98,7 @@ function movesOf(svg: SVGSVGElement) {
  * (pyit taing htaung), with a screen for a face and the mark of Vecdo on its plate. It shows what `moodOf` says and is
  * only a picture: what it means is in the words beside it.
  */
-export function Character({
+export const Character = memo(function Character({
   mood,
   size,
   sign = true,
@@ -122,17 +123,9 @@ export function Character({
   const moves = useRef<ReturnType<typeof movesOf>>(null)
   const before = useRef(mood)
   const started = useRef(starts)
-  const [seen, setSeen] = useState(false)
   const [calm, setCalm] = useState(false)
   const [laughs, setLaughs] = useState(false)
   const small = size <= SMALL
-
-  useEffect(() => {
-    if (!svg.current) return
-    const watcher = new IntersectionObserver((entries) => setSeen(entries.at(-1)?.isIntersecting ?? false))
-    watcher.observe(svg.current)
-    return () => watcher.disconnect()
-  }, [])
 
   // What it does once, when its mood changes.
   useEffect(() => {
@@ -159,7 +152,7 @@ export function Character({
 
   // While it has nothing to show it blinks or looks around, once every 4 to 9 seconds, and is still in between.
   useEffect(() => {
-    if (!seen || !(mood === 'quiet' || (mood === 'working' && calm))) return
+    if (!(mood === 'quiet' || (mood === 'working' && calm))) return
     let timer: ReturnType<typeof setTimeout>
     const next = () => {
       timer = setTimeout(
@@ -178,12 +171,12 @@ export function Character({
     }
     next()
     return () => clearTimeout(timer)
-  }, [seen, mood, calm, small])
+  }, [mood, calm, small])
 
   // The light on the mark steps by a timer and not by an animation, so that nothing is drawn between two steps.
   useEffect(() => {
     const drawn = svg.current
-    if (!drawn || !seen || small || mood !== 'working') return
+    if (!drawn || small || mood !== 'working') return
     let step = 0
     const timer = setInterval(
       () => {
@@ -196,7 +189,7 @@ export function Character({
       clearInterval(timer)
       delete drawn.dataset.light
     }
-  }, [seen, mood, calm, small])
+  }, [mood, calm, small])
 
   const touch = () => {
     const now = moves.current
@@ -229,7 +222,6 @@ export function Character({
       data-laughs={laughs || undefined}
       data-listening={(listening && mood === 'quiet') || undefined}
       data-small={small || undefined}
-      data-away={!seen || undefined}
       viewBox="0 0 100 100"
       width={size}
       height={size}
@@ -343,7 +335,7 @@ export function Character({
       {picture}
     </button>
   )
-}
+})
 
 /** From light to dark, in the three shades that the CSS gives its class. */
 function Shade({ id, from, to: end }: { id: string; from: number; to: number }) {

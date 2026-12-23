@@ -9,17 +9,18 @@
   background: var(--brand-ember);
 }
 
-/* As the icon of its row and of its page, as large as the other icons with their room around them. */
+/* As the icon of its row and of its page it has the room of the other icons and stands out of it a little. */
 .icon {
   flex: none;
-  display: grid;
-  place-items: center;
   width: 16px;
   height: 16px;
 }
 
-.icon .mark {
-  width: 11px;
-  height: 11px;
-  border-radius: 3px;
+.icon > svg {
+  margin: -2px;
+}
+
+/* In the title bar, which moves the window, its words show under the pointer. */
+.icon[title] {
+  -webkit-app-region: no-drag;
 }

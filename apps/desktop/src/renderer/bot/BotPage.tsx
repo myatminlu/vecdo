@@ -18,7 +18,7 @@ import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from '../ta
 import { LatestTab } from '../task/LatestTab.tsx'
 import { transcript } from '../task/transcript.ts'
 import { Board } from './Board.tsx'
-import { BotIcon } from './BotMark.tsx'
+import { BotCharacter } from './BotMood.tsx'
 import styles from './BotPage.module.css'
 import { botChoice, botPicker, choiceNotes } from './choice.ts'
 import { goneIn } from './mentions.ts'
@@ -33,6 +33,10 @@ const LATEST_PX = 160
 
 /** How wide the page must be for the board beside the chat. */
 const BOARD_FROM = 760
+
+/** How large its character is in the empty chat, and how long it looks at the box after the last key. */
+const CHARACTER_PX = 112
+const LISTENS_MS = 1_500
 
 interface PageProps {
   state: EngineState
@@ -91,7 +95,9 @@ export function BotPage(props: PageProps) {
     return (
       <div className={styles.page}>
         <div className={styles.empty}>
-          <BotIcon />
+          <div className={styles.character}>
+            <BotCharacter size={CHARACTER_PX} playful />
+          </div>
           <h1 className={styles.emptyTitle}>One chat for all your projects</h1>
           <p className={styles.emptyText}>
             Tell Vecdo Bot a goal. It splits it into tasks, starts them in the right projects, watches them and comes
@@ -359,7 +365,9 @@ function BotChat({
       )}
       {blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0 ? (
         <div className={styles.empty}>
-          <BotIcon />
+          <div className={styles.character}>
+            <Listener words={bot.on ? text : ''} />
+          </div>
           <h1 className={styles.emptyTitle}>What should get done?</h1>
           <p className={styles.emptyText}>
             Tell it a goal for any project. It starts tasks, watches them, and is woken when one finishes, asks or
@@ -502,4 +510,18 @@ function BotChat({
       </div>
     </div>
   )
+}
+
+/** Its character in the empty chat: awake while words for it are in the box, and it looks there while they are typed. */
+function Listener({ words }: { words: string }) {
+  const [typing, setTyping] = useState(false)
+  const last = useRef(words)
+  useEffect(() => {
+    if (last.current === words) return
+    last.current = words
+    setTyping(true)
+    const timer = setTimeout(() => setTyping(false), LISTENS_MS)
+    return () => clearTimeout(timer)
+  }, [words])
+  return <BotCharacter size={CHARACTER_PX} playful awake={words !== ''} listening={typing} />
 }
