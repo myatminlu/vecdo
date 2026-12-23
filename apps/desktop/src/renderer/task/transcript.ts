@@ -96,6 +96,8 @@ export type Block =
       byDecider?: boolean
       /** Written by Vecdo Bot, which leads this task. */
       byBot?: boolean
+      /** The user said it to Talk, and Google wrote it down. */
+      byVoice?: boolean
       /** Written by Vecdo, to go on after a limit or a shutdown while the user was away. */
       byVecdo?: boolean
       /** Vecdo woke the chat with it, about the tasks it split off: those it tells of. The user wrote none of it. */
@@ -340,6 +342,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...{ type: 'user', key, id: turnId, text: event.text, about: event.about ?? null, at },
           ...(event.byDecider ? { byDecider: true } : {}),
           ...(event.byBot ? { byBot: true } : {}),
+          ...(event.byVoice ? { byVoice: true } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
           ...(event.woke ? { woke: event.woke } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
@@ -354,6 +357,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         blocks.push({
           ...{ type: 'user', key, id: event.id, text: event.text, about: event.about ?? null, at, added },
           ...(event.byBot ? { byBot: true } : {}),
+          ...(event.byVoice ? { byVoice: true } : {}),
           ...filesOf(event),
         })
         break

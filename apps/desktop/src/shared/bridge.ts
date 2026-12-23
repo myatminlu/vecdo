@@ -24,6 +24,7 @@ export interface ImportBridge {
 
 import type { Note, NoteResponse } from './notes.ts'
 import type { RestartWhen, UpdateStatus } from './updates.ts'
+import type { VoiceBridge } from './voice.ts'
 
 /**
  * The browser of the panel: a page for each task, which the app shows over the window where the window says. `tab` names
@@ -143,6 +144,8 @@ export interface Bridge {
    */
   keepKeyboard(on: boolean): void
   browser: BrowserBridge
+  /** The microphone, the key of Google AI Studio and the checker of words. */
+  voice: VoiceBridge
   /** The updates of Vecdo itself. */
   updates: {
     /** Where they are. */

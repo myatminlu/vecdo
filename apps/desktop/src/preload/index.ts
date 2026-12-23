@@ -76,6 +76,19 @@ const bridge: Bridge = {
     focusWindow: () => ipcRenderer.send('vecdo:focus-window'),
     pageEscape: (token) => ipcRenderer.send('vecdo:page-escape', token),
   },
+  voice: {
+    key: () => ipcRenderer.invoke('vecdo:voice-key'),
+    setKey: (key) => ipcRenderer.invoke('vecdo:voice-set-key', key),
+    lendKey: () => ipcRenderer.invoke('vecdo:voice-lend-key'),
+    microphone: () => ipcRenderer.invoke('vecdo:voice-microphone'),
+    microphoneSettings: () => ipcRenderer.send('vecdo:voice-microphone-settings'),
+    onAway: (listener) => {
+      const heard = () => listener()
+      ipcRenderer.on('vecdo:voice-away', heard)
+      return () => ipcRenderer.off('vecdo:voice-away', heard)
+    },
+    spelling: (on) => ipcRenderer.send('vecdo:spelling', on),
+  },
   updates: {
     status: () => ipcRenderer.invoke('vecdo:update-status'),
     onStatus: (listener) => {

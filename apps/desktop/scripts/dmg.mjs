@@ -51,7 +51,7 @@ const run = (command, args, cwd) =>
   execFileSync(command, args, { cwd, stdio: 'inherit', env: { ...process.env, CI: '1' } })
 const read = (command, args) => execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 const copy = (part) => cpSync(join(root, part), join(stage, part), { recursive: true })
-/** Only what Electron needs with the hardened runtime: no camera, microphone or the like. */
+/** Only what Electron needs with the hardened runtime, and the microphone for the voice of the user: no camera or the like. */
 const ENTITLEMENTS = join(desktop, 'scripts/entitlements.plist')
 /** What Node.js needs with it: its compiler, and native modules of others, like those of nodejs.org itself. */
 const NODE_ENTITLEMENTS = join(desktop, 'scripts/entitlements.node.plist')
@@ -216,7 +216,13 @@ try {
     icon: join(root, 'docs/brand/app-icon/macos/vecdo.icns'),
     // Under its own name: macOS keeps the icons of apps by the file they name, and notifications went on showing the
     // one of Electron, which the app has in electron.icns until the packager writes ours over it. That one is taken out.
-    extendInfo: { CFBundleIconFile: 'vecdo.icns' },
+    extendInfo: {
+      CFBundleIconFile: 'vecdo.icns',
+      // What macOS shows when it asks the user for the microphone, the first time they press its button. The app of
+      // Electron comes with words of its own for this, which say nothing.
+      NSMicrophoneUsageDescription:
+        'Vecdo listens while the microphone button of a message is on, and sends what you say to Google with your own key.',
+    },
     afterCopyExtraResources: [
       ({ buildPath }) => rmSync(join(buildPath, `${appName}.app`, 'Contents', 'Resources', 'electron.icns')),
       // Before it is signed: the program of the app runs no code but its own. Else whoever starts it as Node.js, with

@@ -466,7 +466,8 @@ test('once its chat has messages its character sits on the box, and hides from w
   // The box over the composer, of 300 pixels in which 900 scroll.
   const scroller = [...sizes.keys()].find((box) => box.previousElementSibling === null && box.nextElementSibling)
   if (!scroller) throw new Error('nothing scrolls')
-  Object.defineProperties(scroller, { scrollHeight: { value: 900 }, clientHeight: { value: 300 } })
+  let high = 300
+  Object.defineProperties(scroller, { scrollHeight: { value: 900 }, clientHeight: { get: () => high } })
   const read = (scrollTop: number) =>
     act(async () => {
       scroller.scrollTop = scrollTop
@@ -482,4 +483,10 @@ test('once its chat has messages its character sits on the box, and hides from w
   await read(200)
   sizes.get(scroller)?.()
   expect(scroller.scrollTop).toBe(200)
+  // It comes out again once the end shows, also when nobody scrolled there: a shorter message leaves the chat more room.
+  await read(580)
+  expect(hides()).toBe(true)
+  high = 340
+  await read(560)
+  expect(hides()).toBe(false)
 })

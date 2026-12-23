@@ -926,6 +926,9 @@ test("only the user's own words close what is left to them: the Decider, Vecdo o
   expect(after(bot)).toEqual([true])
   expect(after(bot, { type: 'message.added', id: crypto.randomUUID(), text: 'And push', byBot: true })).toEqual([true])
   expect(after({ type: 'turn.started', accountId: work, model: 'm1', text: 'Admin first — no' })).toEqual([false])
+  // What the user said to Talk is theirs.
+  const said = { type: 'turn.started', accountId: work, model: 'm1', text: 'Admin first', byTask: true } as const
+  expect(after({ ...said, byVoice: true })).toEqual([false])
 })
 
 test('a question left to the user is no longer asked once its turn ended without an answer', () => {

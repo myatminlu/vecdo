@@ -20,6 +20,10 @@ export type Shortcut =
   | 'shortcuts'
   /** The panel over the whole window, and back beside the chat. */
   | 'whole'
+  /** Writes down what the user says, and finishes. */
+  | 'dictate'
+  /** Talks about the tasks, and ends that. */
+  | 'talk'
   | { tab: number }
 
 /** What a key press does, or `null`. By the place of a key too, for a keyboard that writes another script, like Burmese. */
@@ -32,6 +36,8 @@ export function shortcutOf(event: KeyPress, mac: boolean): Shortcut | null {
     if (event.code === 'BracketLeft' || event.key === '{') return 'previousTab'
     if (event.code === 'BracketRight' || event.key === '}') return 'nextTab'
     if (is('i')) return 'idea'
+    if (is('m')) return 'dictate'
+    if (is('l')) return 'talk'
     return null
   }
   if (is('n')) return 'new'
@@ -78,6 +84,8 @@ export const SHORTCUTS: { name: string; keys: string }[] = [
   { name: 'Write a message', keys: '⌘L' },
   { name: 'Send it', keys: 'Return' },
   { name: 'A new line in it', keys: '⇧Return' },
+  { name: 'Dictate, and finish', keys: '⇧⌘M' },
+  { name: 'Talk about your tasks, and end it', keys: '⇧⌘L' },
   { name: 'Stop the agent', keys: '⌘.' },
   { name: 'Go to the latest message', keys: '⌘↓' },
   { name: 'Changes', keys: '⇧⌘D' },

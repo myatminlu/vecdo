@@ -99,7 +99,7 @@ export function isAppKey(press: PressedKey, mac: boolean): boolean {
   const letter = /^Key([A-Z])$/.exec(press.code)?.[1]?.toLowerCase() ?? press.key.toLowerCase()
   if (press.shift)
     return (
-      ['d', 'f', 'b'].includes(letter) ||
+      ['d', 'f', 'b', 'm', 'l'].includes(letter) ||
       ['BracketLeft', 'BracketRight', 'Enter', 'NumpadEnter'].includes(press.code) ||
       press.key === 'Enter'
     )

@@ -127,6 +127,7 @@ import { afterTurn, type GitAtStart, gitAtStart, toldAfterTurn } from './turn-gi
 import { filesText } from './vecdo-bot-files.ts'
 import { accessOf, fullGuardOf, goesOnWith, maySwitch, toldAccess } from './vecdo-bot-rules.ts'
 import { BOT_WRITES, OWNER_WRITES } from './vecdo-bot-words.ts'
+import { VOICE_WRITES } from './voice-words.ts'
 import { askedIn } from './wakes.ts'
 import { sealPrivate } from './windows-helper.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
@@ -323,8 +324,14 @@ function answerSince(events: readonly TurnEvent[], from: number): string {
   return text.length > 4000 ? `…${text.slice(-4000)}` : text
 }
 
-/** Who writes in a chat and is not the user, nor sends their words on, like a run of an automation that they wrote. */
-const BY_OTHERS: ReadonlySet<TurnBy> = new Set<TurnBy>(['task', 'bot', 'decider', 'vecdo'])
+/**
+ * Who writes in a chat and is not the user, nor sends their words on, like a run of an automation that they wrote. What
+ * the user only said is among them, because Google wrote it down.
+ */
+const BY_OTHERS: ReadonlySet<TurnBy> = new Set<TurnBy>(['task', 'bot', 'voice', 'decider', 'vecdo'])
+
+/** What the agent is told about who writes to it, when it is not the user with their own hands. */
+const whoWrites = (by: TurnBy) => (by === 'bot' ? BOT_WRITES : by === 'voice' ? VOICE_WRITES : '')
 
 /** What a reviewer hears when it would change something: it may only look. */
 const REVIEWER_LOOKS = { allowed: false, message: 'A reviewer may only look.' } as const
@@ -651,6 +658,8 @@ export class Runner {
    * which tells the agent about the run. A follow-up: Vecdo sends what an agent planned for this time, after `note`.
    * `task`: the agent of another task writes, as the user allowed, so it counts like the user but is not their words.
    * `bot`: Vecdo Bot writes to a task that it leads, like `task`, and the agent there is told that it is the bot.
+   * `voice`: what the user said to Talk, after it was on their screen (`voice-talk.ts`). It counts like the user, and the
+   * agent is told that it was heard, not written.
    * `correction`: what the user wants instead of an answer of the Decider, in a message that Vecdo puts together.
    * `resume`: the user resumed the task that they had paused, and Vecdo sends the words to go on: the turn may do what
    * the paused one could, no more, and gets what that one waited for.
@@ -724,6 +733,7 @@ export class Runner {
     const resumes = goesOnPaused && lastTurn?.status === 'paused' ? { from: lastTurn } : null
     const byUser =
       by === 'user' ||
+      by === 'voice' ||
       by === 'task' ||
       by === 'bot' ||
       by === 'correction' ||
@@ -768,7 +778,7 @@ export class Runner {
     const words = bot
       ? note + this.#toBot(params, files, shared, by)
       : (by === 'automation' || typeof by === 'object' ? note : '') +
-        (by === 'bot' ? BOT_WRITES : '') +
+        whoWrites(by) +
         askedAbout({ text: params.text, about: params.about ?? null }) +
         this.#mentions(params.text, cwd, by) +
         attachedFiles(files) +
@@ -923,7 +933,7 @@ export class Runner {
     const bot = this.#isBot(turn.chatId)
     const said = bot
       ? note + this.#toBot(params, files, folders, by)
-      : (by === 'bot' ? BOT_WRITES : '') +
+      : whoWrites(by) +
         askedAbout({ text, about }) +
         this.#mentions(text, cwd, by) +
         attachedFiles(files) +

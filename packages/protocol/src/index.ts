@@ -4,6 +4,7 @@ import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } fro
 import { LeftOption, LeftToYou } from './left.ts'
 import { DAILY_DAY_RE, MemoryDay } from './memory.ts'
 import { TIME_OF_DAY } from './schedule.ts'
+import { VoiceEvent, VoiceHere, VoiceKeyState, VoiceKind, VoiceSettings } from './voice.ts'
 
 export const APP = { name: 'Vecdo', id: 'vecdo' } as const
 
@@ -533,6 +534,11 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byTask: z.boolean().optional(),
     /** Written by Vecdo Bot, which leads this task. `byTask` is set then too: these are not the words of the user. */
     byBot: z.boolean().optional(),
+    /**
+     * What the user said to Talk (`voice.start`), as Google heard it. `byTask` is set then too, because a word of it may be
+     * wrong: nothing takes it for words that the user wrote.
+     */
+    byVoice: z.boolean().optional(),
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
     byCorrection: z.boolean().optional(),
     /** The words of this automation of the user, which Vecdo sent at one of its times or at "Run now". */
@@ -615,6 +621,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byTask: z.boolean().optional(),
     /** Written by Vecdo Bot, which leads this task, see `turn.started`. */
     byBot: z.boolean().optional(),
+    /** What the user said to Talk, see `turn.started`. */
+    byVoice: z.boolean().optional(),
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
     byCorrection: z.boolean().optional(),
     about: About.nullable().optional(),
@@ -2040,6 +2048,8 @@ export const Settings = z.object({
   decider: DeciderSettings,
   /** Vecdo Bot. Older engines have none and do not say it. */
   vecdoBot: BotSettings.optional(),
+  /** Speaking to Vecdo. Older engines cannot listen and do not say it. */
+  voice: VoiceSettings.optional(),
 })
 export type Settings = z.infer<typeof Settings>
 
@@ -3541,6 +3551,7 @@ export const methods = {
     params: Settings.partial().extend({
       decider: DeciderSettings.partial().optional(),
       vecdoBot: BotSettings.omit({ on: true }).partial().optional(),
+      voice: VoiceSettings.partial().optional(),
     }),
     result: Settings,
   },
@@ -3876,6 +3887,41 @@ export const methods = {
    */
   'browser.host': { params: z.object({}), result: z.object({}) },
   'browser.result': { params: z.object({ id: Id, reply: BrowserReply }), result: z.object({}) },
+  /**
+   * The user's key of Google AI Studio, which the app keeps sealed: the engine only has it in memory, forgets it when it
+   * was not used for a while, and never gives it back. `null` forgets it now. `check` asks Google whether it works, with
+   * a request that costs nothing.
+   */
+  'voice.key': {
+    params: z.object({ key: Secret.nullable(), check: z.boolean() }),
+    result: VoiceKeyState,
+  },
+  /**
+   * Opens the microphone's way to Google for this client, one at a time. What comes of it, also why it did not work, comes
+   * as `voice` messages with this `id`. The app sends the sound with `voice.sound` at once, also before Google listens.
+   */
+  'voice.start': { params: z.object({ id: Id, kind: VoiceKind, here: VoiceHere }), result: z.object({}) },
+  /** A piece of what the microphone hears: PCM at `VOICE_RATE`, 16 bits, in base64. For one that has ended it is nothing. */
+  'voice.sound': { params: z.object({ id: Id, data: z.base64().max(128 * 1024) }), result: z.object({}) },
+  /** The user has said all: the last words come, and then the end. */
+  'voice.done': { params: z.object({ id: Id }), result: z.object({}) },
+  /** Closes at once and throws away what was said. */
+  'voice.stop': { params: z.object({ id: Id }), result: z.object({}) },
+  /** The user went somewhere else in the app while they talk. */
+  'voice.here': { params: z.object({ id: Id, here: VoiceHere }), result: z.object({}) },
+  /** The user turned the microphone off for a while in a talk, or on again. Its sound goes on without a sound then. */
+  'voice.mute': { params: z.object({ id: Id, muted: z.boolean() }), result: z.object({}) },
+  /**
+   * What the user does with something that Talk wants to do. `seen`: all of it is on the screen in front of them, from when
+   * its seconds count. `part`: a part of its words, so that only a click does it. `hidden`: it is not any more, like when
+   * the window is put away, so they stop. `yes`: now. `no`: never.
+   */
+  'voice.answer': {
+    params: z.object({ id: Id, actionId: Id, say: z.enum(['seen', 'part', 'hidden', 'yes', 'no']) }),
+    result: z.object({}),
+  },
+  /** How long the microphone was open today, in seconds. */
+  'voice.today': { params: z.object({}), result: z.object({ seconds: z.int().min(0) }) },
   /** What the user types, keys like ctrl+c as their characters. */
   'terminal.write': { params: z.object({ id: Id, data: z.string().min(1).max(100_000) }), result: z.object({}) },
   'terminal.resize': { params: z.object({ id: Id, cols: TerminalSize, rows: TerminalSize }), result: z.object({}) },
@@ -4479,6 +4525,8 @@ export const ServerMessage = z.discriminatedUnion('type', [
   z.object({ type: z.literal('terminal.exited'), id: Id, exitCode: z.int().nullable() }),
   /** For the client that hosts the browser: what an agent does in the page of a task. `tab` is the id of the task. */
   z.object({ type: z.literal('browser.command'), id: Id, tab: Id, command: BrowserCommand }),
+  /** For the client that opened the microphone with this `id`. */
+  z.object({ type: z.literal('voice'), id: Id, event: VoiceEvent }),
 ])
 export type ServerMessage = z.infer<typeof ServerMessage>
 
@@ -4501,3 +4549,4 @@ export * from './review.ts'
 export * from './schedule.ts'
 export * from './secrets.ts'
 export * from './status.ts'
+export * from './voice.ts'
