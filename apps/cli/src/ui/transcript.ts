@@ -199,6 +199,9 @@ export class Transcript extends Container {
       case 'learned':
         this.say(learnedWords(event), quiet)
         break
+      case 'lead.asked':
+        this.say(event.text, quiet)
+        break
       case 'followup':
         this.say(`Looks again ${whenWords(event.dueAt)}: ${event.title}`, quiet)
         break

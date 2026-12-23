@@ -35,7 +35,7 @@ afterEach(() => {
 
 type Here = NonNullable<Parameters<typeof KeptBackups>[0]['value']>
 
-function line(list: Backup[] | null, asked: boolean, more: Partial<Here> = {}, kind?: 'database') {
+function line(list: Backup[] | null, asked: boolean, more: Partial<Here> = {}, kind?: 'database' | 'env') {
   const here: Here = { list, inTheWay: async () => [], undo: async () => {}, open: () => {}, ...more }
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -71,6 +71,9 @@ test('the line says what was kept, how big and until when, and whether anybody w
   )
   expect(asked.buttons()).toEqual(['Undo', 'See all'])
   expect(line([backup()], false).text()).toContain('Not asked, because Vecdo kept it first: Branch feature/login')
+  const env = line([backup({ kind: 'files', what: 'File .env', detail: '' })], false, {}, 'env')
+  expect(env.text()).toContain('Changed, and kept as it was: File .env')
+  expect(env.buttons()).toEqual(['Undo', 'See all'])
 })
 
 test('what was put back, removed or is too old has no Undo', () => {

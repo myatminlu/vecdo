@@ -133,7 +133,7 @@ test('DecisionCard renders DeciderAdvice states, highlights recommended choice, 
 })
 
 /** The card of a question, live, with the answers that went and what each send says back. */
-function liveCard(fields: Partial<Decision> = {}, goes: () => Promise<boolean> = async () => true) {
+function liveCard(fields: Partial<Decision> = {}, goes: () => Promise<boolean> = async () => true, more: object = {}) {
   ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -151,6 +151,7 @@ function liveCard(fields: Partial<Decision> = {}, goes: () => Promise<boolean> =
         },
         page: { name: 'a-21', title: 'Three buttons', kind: 'html' },
         onPage: ({ name }) => pages.push(name),
+        ...more,
       }),
     ),
   )
@@ -170,6 +171,21 @@ function liveCard(fields: Partial<Decision> = {}, goes: () => Promise<boolean> =
     act(async () => void element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...more })))
   return { container, sent, pages, named, click, write, press, field, done: () => act(() => root.unmount()) }
 }
+
+test('a card hands its task to Vecdo Bot, answers nothing by that, and has no such button without one', async () => {
+  const handed: string[] = []
+  const handOver = { key: 'bot', name: 'Hand to Vecdo Bot', title: 'It leads it.', onPick: () => handed.push('it') }
+  for (const fields of [{}, { category: 'push', title: 'Push?', detail: 'git push', options: [] }] as const) {
+    const card = liveCard({ ...fields, options: [...(fields.options ?? DECISION.options)] }, undefined, { handOver })
+    await card.click('Hand to Vecdo Bot')
+    expect(card.sent).toEqual([])
+    card.done()
+    const without = liveCard({ ...fields, options: [...(fields.options ?? DECISION.options)] })
+    expect(without.container.textContent).not.toContain('Vecdo Bot')
+    without.done()
+  }
+  expect(handed).toEqual(['it', 'it'])
+})
 
 test('a click on a choice only picks it; Send sends it, with a note when there is one', async () => {
   const card = liveCard()

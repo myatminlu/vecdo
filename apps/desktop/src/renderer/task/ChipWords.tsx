@@ -1,4 +1,4 @@
-import type { Attachment, SharedFolder, TextChip } from '@vecdo/protocol'
+import type { Attachment, Reference, SharedFolder, TextChip } from '@vecdo/protocol'
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import { startOf } from '../../shared/secrets.ts'
 import iconCopy from '../assets/icon-copy.svg'
@@ -11,6 +11,7 @@ import {
   type Chip,
   pathOfSecret,
   plainOf,
+  REF_SAYS,
   SECRET_SAYS,
   SECRET_SAYS_SHORT,
   chipOf as wholeChip,
@@ -39,6 +40,7 @@ function chipOf(
     const path = pathOfSecret(text.slice(chip.at, chip.at + chip.length), chip.secret) ?? ''
     return { k: 'secret', chatId: secrets?.chatId ?? '', name: chip.secret, path }
   }
+  if (chip.ref) return { k: 'ref', ref: chip.ref, name: text.slice(chip.at + 1, chip.at + chip.length) }
   if (chip.attachment) {
     const file = attachments.find(({ id }) => id === chip.attachment)
     return file ? { k: 'file', id: file.id, name: file.name } : null
@@ -67,6 +69,7 @@ export function ChipWords({
   folders,
   read,
   onView,
+  onRef,
   secrets = null,
 }: {
   text: string
@@ -78,6 +81,8 @@ export function ChipWords({
   read?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
   /** Opens a file of the message in the viewer. */
   onView: (id: string) => void
+  /** Opens what was picked for Vecdo Bot, like a task. */
+  onRef?: ((ref: Reference) => void) | undefined
 }) {
   const [menu, setMenu] = useState<{ path: string; element: HTMLElement } | null>(null)
   const [secretMenu, setSecretMenu] = useState<{ name: string; element: HTMLElement } | null>(null)
@@ -98,6 +103,7 @@ export function ChipWords({
         onClick={(element) => {
           if (found.k === 'file') return onView(found.id)
           anchor.current = element
+          if (found.k === 'ref') return onRef?.(found.ref)
           if (found.k === 'secret') return setSecretMenu({ name: found.name, element })
           setMenu({ path: found.path, element })
         }}
@@ -210,6 +216,13 @@ function SecretMenu({
   )
 }
 
+const STYLES: Record<Chip['k'], string | undefined> = {
+  file: chipStyles.chipFile,
+  folder: chipStyles.chipFolder,
+  secret: chipStyles.chipSecret,
+  ref: chipStyles.chipRef,
+}
+
 /** A chip in the words of a sent message: like one of the composer, without ✕. */
 function ChipOfWords({
   chip,
@@ -225,14 +238,15 @@ function ChipOfWords({
   onClick: (element: HTMLElement) => void
 }) {
   const picture = usePicture(file, read)
-  const name =
-    chip.k === 'file' || chip.k === 'secret' ? chip.name : (chip.path.split('/').filter(Boolean).at(-1) ?? chip.path)
+  const name = chip.k !== 'folder' ? chip.name : (chip.path.split('/').filter(Boolean).at(-1) ?? chip.path)
   const title =
     chip.k === 'file'
       ? chip.name
       : chip.k === 'secret'
         ? `${chip.name}\n${SECRET_SAYS}`
-        : `${chip.path}${detail ? `\n${detail.files} files · read where it is` : ''}`
+        : chip.k === 'ref'
+          ? `${chip.name}\n${REF_SAYS[chip.ref.kind]}`
+          : `${chip.path}${detail ? `\n${detail.files} files · read where it is` : ''}`
   // A copy takes the chip along for Vecdo's composers. One that is not whole, like a secret in a chat that does not know
   // its task, is copied as its words alone, so that it is never left out of what was selected.
   const copied = wholeChip(chip)
@@ -241,8 +255,9 @@ function ChipOfWords({
   return (
     // biome-ignore lint/a11y/useSemanticElements: a chip that sits in the words like one of them, which a button cannot
     <span
-      className={`${chipStyles.chip} ${chipStyles.onBubble} ${chip.k === 'file' ? chipStyles.chipFile : chip.k === 'secret' ? chipStyles.chipSecret : chipStyles.chipFolder} ${picture ? chipStyles.pictured : ''}`}
+      className={`${chipStyles.chip} ${chipStyles.onBubble} ${STYLES[chip.k]} ${picture ? chipStyles.pictured : ''}`}
       {...copied}
+      data-ref={chip.k === 'ref' ? chip.ref.kind : undefined}
       role="button"
       tabIndex={0}
       title={picture ? undefined : title}
