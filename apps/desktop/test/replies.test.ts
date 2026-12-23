@@ -65,7 +65,12 @@ afterEach(() => {
   localStorage.clear()
 })
 
-const flush = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 40))))
+/** Until what was begun shows: also what waits for the next frame, which a busy computer draws later than a timer. */
+const flush = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+  })
 async function draw(what: ReactNode) {
   const holder = document.createElement('div')
   document.body.append(holder)
