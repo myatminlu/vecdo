@@ -13,6 +13,7 @@ import {
 import { expect, onTestFinished, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import type { ComputerEyes } from '../src/computer-look.ts'
 import type { FindServer } from '../src/database-servers.ts'
 import { startEngine } from '../src/engine.ts'
 import { NotKept } from '../src/kept-files.ts'
@@ -127,6 +128,8 @@ export async function setup({
   }) as FindServer,
   /** What the engine sees of the containers and programs of this computer for the local setup. */
   local = undefined as LocalEyes | undefined,
+  /** How the engine sees how this computer is and what uses it. Without them it does not look. */
+  computer = undefined as ComputerEyes | undefined,
 } = {}) {
   const real = Date.now.bind(Date)
   const clock = { ahead: 0 }
@@ -219,6 +222,7 @@ export async function setup({
         },
         ...(githubCommand ? { githubCommand } : {}),
         ...(local ? { local } : {}),
+        ...(computer ? { computer, computerGapMs: 1 } : {}),
       },
     )
   let engine = await open()

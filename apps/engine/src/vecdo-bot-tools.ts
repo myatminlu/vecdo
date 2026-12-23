@@ -13,14 +13,16 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import type { Authority } from './authority.ts'
+import type { Computer } from './computer.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Runner } from './runner.ts'
 import type { Found, Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { inLine, shortId } from './vecdo-bot-board.ts'
+import { computerText } from './vecdo-bot-computer.ts'
 import { BOT_FAMILY, botSettings, closedFor, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
-import { ANSWER_TOOL, BOT_TOOLS, untrusted } from './vecdo-bot-words.ts'
+import { ANSWER_TOOL, BOT_TOOLS, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // The tools of Vecdo Bot, which are all that it has: the hub gives it no other, and refuses every other name. They
@@ -63,6 +65,7 @@ export class BotTools {
   readonly #workspaces: Workspaces
   readonly #runner: Runner
   readonly #tasks: TaskTools
+  readonly #computer: Pick<Computer, 'looks' | 'look'>
   readonly #now: () => number
 
   constructor(parts: {
@@ -72,6 +75,7 @@ export class BotTools {
     workspaces: Workspaces
     runner: Runner
     tasks: TaskTools
+    computer: Pick<Computer, 'looks' | 'look'>
     now?: (() => number) | undefined
   }) {
     this.#bot = parts.bot
@@ -80,12 +84,17 @@ export class BotTools {
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
     this.#tasks = parts.tasks
+    this.#computer = parts.computer
     this.#now = parts.now ?? Date.now
   }
 
-  /** All that it has now: it is shown the tool that answers only while the user lets it answer. */
+  /**
+   * All that it has now: it is shown the tool that answers only while the user lets it answer, and the one that looks at
+   * the computer only where the engine does.
+   */
   get tools(): Tool[] {
-    return this.#gate.isAnswering() ? BOT_TOOLS : BOT_TOOLS.filter(({ name }) => name !== ANSWER_TOOL)
+    const gone = [this.#gate.isAnswering() ? '' : ANSWER_TOOL, this.#computer.looks ? '' : COMPUTER_TOOL]
+    return BOT_TOOLS.filter(({ name }) => !gone.includes(name))
   }
 
   /** What fails says why, so that the bot can do something about it, and the hub gives it as a failure. */
@@ -113,6 +122,8 @@ export class BotTools {
         return asContent(await this.#read(caller, name, { task: this.#task(text('task')).chat.id }))
       case 'search_history':
         return this.#search(caller, text('query'))
+      case COMPUTER_TOOL:
+        return this.#lookAtComputer()
       case 'new_task':
         return this.#newTask({
           ...{ project: text('project'), name: text('name'), task: text('task'), login: text('login') },
@@ -164,6 +175,17 @@ export class BotTools {
     const line = ({ task, at, what, text, chatId }: Found) =>
       `${shortId(chatId)} "${task}", ${day(at)}, ${what}:\n${withoutSecrets(text).slice(0, 1_200)}`
     return asContent(found.map(line).join('\n\n'))
+  }
+
+  /** How the computer is, as the engine measures it now. */
+  async #lookAtComputer(): Promise<string> {
+    const look = await this.#computer.look()
+    const chats = this.#store.listChats()
+    return computerText(look, (workspaceId) => {
+      const own = chats.filter((chat) => chat.workspaceId === workspaceId)
+      const id = own.at(-1)?.id
+      return id ? { id: shortId(id), marked: own.some((chat) => this.#store.outsideOf(chat.id) !== null) } : null
+    })
   }
 
   /** Before its words go to a task: they carry what it read of others in this turn, see `Authority.spreads`. */

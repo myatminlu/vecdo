@@ -137,6 +137,7 @@ async function shown() {
       if (method === 'decision.list') return params.status === 'waiting' ? waiting : []
       if (method === 'artifact.read') return { kind: 'markdown', text: notes[String(params.projectId)] }
       if (method === 'workspace.locate') return []
+      if (method.startsWith('computer.')) throw new Error('This engine does not look at its computer')
       if (method === 'attachment.read') return { mediaType: 'image/png', data: '' }
       return lists[method] ?? (method.endsWith('.list') ? [] : {})
     },

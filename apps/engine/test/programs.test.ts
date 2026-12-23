@@ -85,7 +85,9 @@ const REVIEWED: Record<string, Record<string, string>> = {
     file: "run checks the whole path: winget from foundProgram, the maker's script with a system interpreter, a detected native CLI, or a test fixture",
   },
   'launch.ts': { node: 'process.execPath, or the Node.js of a test' },
-  'local-look.ts': { file: 'docker by the whole path that program found, or lsof by systemProgram' },
+  'local-look.ts': {
+    file: 'docker by the whole path that program found, a program of the system by systemProgram, or Windows PowerShell of inPowerShell',
+  },
   'processes.ts': { program: 'what its caller gives, which this test looks at where that calls it' },
   'secrets.ts': { helper: 'the helper of Windows by its whole path' },
   'task-tools.ts': { shell: 'the shell of inShell or PowerShell of inPowerShell, maybe in a job of the helper' },
@@ -111,7 +113,7 @@ const SHELL_LINES: Record<string, string> = {
 const PROGRAM_NAMES = new Set([
   ...['du', 'ps', 'tail', 'gio', 'launchctl', 'systemctl', 'systemd-inhibit', 'xdg-open', 'osascript', 'caffeinate'],
   ...['chflags', 'taskkill', 'taskkill.exe', 'rundll32', 'rundll32.exe', 'cmd.exe', 'powershell.exe', 'pwsh.exe'],
-  ...['pwsh', 'winget', 'gh'],
+  ...['pwsh', 'winget', 'gh', 'lsof', 'sysctl', 'vm_stat', 'notifyutil', 'pmset', 'ioreg', 'xcrun', 'ss', 'perl'],
 ])
 
 /**

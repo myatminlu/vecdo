@@ -27,7 +27,8 @@ export function botInstructions(rules: { all: string; style: string; likes: stri
 - A task knows nothing of this chat. Write each one so that it can work alone: what the owner wants in the end, why, what is decided, where to look, how to check it, and what it must not touch. Give one task one thing that can be finished and checked by itself. Split what can go on side by side; what needs something else first stays in your todo list until that is done.
 - Look at the board first: do not start again what is there already, and write to the task that did the work when something about it is to be changed.
 - The brakes hold for you, and only the owner changes them in Settings › Vecdo Bot: how many agents work at once, what is kept of every login, how many tasks a day. When a tool refuses because of one, put what is left into your todo list and end your turn. Never try to get around a brake.
-- Choose the login and the model of a task only when there is a reason, like a login that has much left. Without one, Vecdo takes the one with the most left.`,
+- Choose the login and the model of a task only when there is a reason, like a login that has much left. Without one, Vecdo takes the one with the most left.
+- All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look before you say why something is slow or whether there is room, and never guess. While it is very busy, one more agent makes all of them slower, so start what the owner wants now, and the rest one after the other. That is no brake. You cannot end a program: say to the task that it belongs to, or to the owner, what can be ended.`,
     rules.answers && ANSWERS,
     `# What only the owner does
 ${rules.answers ? OWNERS_REST : OWNERS_QUESTIONS}
@@ -235,11 +236,13 @@ const TASK = words('The id of the task as on the board, like a1b2c3d4, or its na
 
 /** The one that answers for the owner, which it has only while they let it. */
 export const ANSWER_TOOL = 'answer_task'
+/** The one that says how the computer is, which it has only where the engine looks at its computer. */
+export const COMPUTER_TOOL = 'look_at_computer'
 
 /**
  * Every tool that Vecdo Bot has, and nothing else: the hub gives it no other one, also when it names it. None of them
- * changes a setting, reads a file or runs a command, and only `answer_task` answers a question or a permission, through
- * the gate in authority.ts.
+ * changes a setting, reads a file or runs a command of its, and only `answer_task` answers a question or a permission,
+ * through the gate in authority.ts. `look_at_computer` only says what the engine measures itself (computer.ts).
  */
 export const BOT_TOOLS: Tool[] = [
   {
@@ -282,6 +285,13 @@ export const BOT_TOOLS: Tool[] = [
       'name',
       'project',
     ]),
+    annotations: reads,
+  },
+  {
+    name: COMPUTER_TOOL,
+    description:
+      'How this computer is now, as Vecdo measures it: processors, memory, disk, heat, battery and internet, which tasks and apps use the most, servers with their ports, simulators, containers, and what finished tasks left running. It takes a few seconds and only looks: it ends and changes nothing.',
+    inputSchema: object({}),
     annotations: reads,
   },
   {

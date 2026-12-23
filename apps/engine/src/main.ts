@@ -7,6 +7,7 @@ import { AntigravityAdapter } from './adapters/antigravity.ts'
 import { ClaudeAdapter, claudeCheckDir, claudeTmpDir } from './adapters/claude.ts'
 import { CodexAdapter } from './adapters/codex.ts'
 import { echoAdapter } from './adapters/echo.ts'
+import { computerEyes } from './computer-look.ts'
 import { dataDir } from './data-dir.ts'
 import { openInBrowser, startEngine } from './engine.ts'
 import { hostGuard, windowsGuard, windowsHasGuard, windowsSshAgentInGuard } from './guard.ts'
@@ -74,6 +75,7 @@ const engine = await startEngine(dataDir, adapters, {
   importTools: true,
   watchLimits: true,
   local: localEyes,
+  computer: computerEyes(),
   maintainClis: true,
   service,
   // engine.quit ends it like SIGTERM, which Windows does not have.

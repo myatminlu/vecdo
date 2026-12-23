@@ -20,6 +20,8 @@ import { Backups, type Keeping } from './backups.ts'
 import { Browser, BrowserTools } from './browser.ts'
 import { Checker } from './checker.ts'
 import { codeOf } from './code.ts'
+import { Computer } from './computer.ts'
+import type { ComputerEyes } from './computer-look.ts'
 import { Confirmations } from './confirmations.ts'
 import { Context } from './context.ts'
 import { findServer } from './database-backups.ts'
@@ -164,6 +166,12 @@ interface Options {
   keeping?: Partial<Pick<Keeping, 'limits' | 'free' | 'now' | 'pullRequests' | 'pullRequestsInto' | 'servers'>>
   /** How the engine sees the containers and programs of this computer for the local setup. Without it there is none. */
   local?: LocalEyes
+  /**
+   * How it sees how this computer is and what uses it (computer.ts), and how far apart it looks twice, which is shorter
+   * in tests. Without it nobody is told.
+   */
+  computer?: ComputerEyes
+  computerGapMs?: number
   /**
    * Gets what says for a waiting question whether the engine kept what its command takes away and proved it
    * (`Decisions.keepFor`), which whoever answers for the user asks first. Tests ask it.
@@ -472,9 +480,20 @@ export async function startEngine(
     void automations.tick()
     void followUps.tick()
   }
+  // How this computer is and what uses it, for whoever asks.
+  const computer = new Computer({
+    ...{ eyes: options.computer ?? null, store, folder: dataDir, gapMs: options.computerGapMs },
+    // The internet is there when one of the hosts can be reached that the agents of the user need.
+    online: async () => {
+      const families = new Set(store.listAccounts().map(({ family }) => family))
+      const hosts = [...families].flatMap((family) => adapters[family].reaches ?? [])
+      const reached = await Promise.all((hosts.length > 0 ? hosts : [null]).map((host) => online(host)))
+      return reached.includes(true)
+    },
+  })
   // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
   const vecdoBot = new VecdoBot({
-    ...{ store, workspaces, runner, pauses, released, notes: join(dataDir, 'context') },
+    ...{ store, workspaces, runner, pauses, computer, released, notes: join(dataDir, 'context') },
     rules: () => context.rulesForAll(),
     pulls: (ended) => new BotPulls({ store, github, ended, origin: (id) => workspaces.origin(id) }),
     ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
@@ -518,7 +537,7 @@ export async function startEngine(
   hub.useBot({
     is: (chatId) => vecdoBot.is(chatId),
     tools: new BotTools({
-      ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools },
+      ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools, computer },
       now: options.vecdoBot?.now,
     }),
   })
@@ -908,6 +927,7 @@ export async function startEngine(
       automations,
       followUps,
       vecdoBot,
+      computer,
       pauses,
       ideas,
       preferences,

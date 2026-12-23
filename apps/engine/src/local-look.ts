@@ -51,10 +51,15 @@ export interface LocalEyes {
 
 const LOOK_MS = 20_000
 
-const said = (file: string, args: string[]): Promise<string> =>
+/** What a program says that only looks. `env`: instead of the environment of the engine. */
+export const said = (
+  file: string,
+  args: string[],
+  { ms = LOOK_MS, env }: { ms?: number; env?: NodeJS.ProcessEnv } = {},
+): Promise<string> =>
   new Promise((done, failed) => {
-    const options = { encoding: 'utf8' as const, timeout: LOOK_MS, maxBuffer: 32 * 1024 * 1024, windowsHide: true }
-    execFile(file, args, options, (error, stdout) => {
+    const options = { encoding: 'utf8' as const, timeout: ms, maxBuffer: 32 * 1024 * 1024, windowsHide: true }
+    execFile(file, args, { ...options, ...(env ? { env } : {}) }, (error, stdout) => {
       // lsof ends with 1 when it could not see everything, and still says what it saw.
       if (error && typeof error.code !== 'number') failed(error)
       else if (error && stdout === '') failed(error)

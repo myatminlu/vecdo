@@ -28,8 +28,11 @@ import { Board } from './Board.tsx'
 import { BotIcon } from './BotMark.tsx'
 import styles from './BotPage.module.css'
 import { BotPanel, type ChatNews } from './BotPanel.tsx'
-import { type BotPages, type BotTab, tabOfPage } from './panel.ts'
+import { ComputerPart } from './ComputerPart.tsx'
+import { ComputerView } from './ComputerView.tsx'
+import { type BotPages, type BotTab, COMPUTER, tabOfPage } from './panel.ts'
 import { askerName, botQuestions, fromWholeTurn, haltedWords, ledByBot, RECENT_EVENTS, stoppedWords } from './plan.ts'
+import { useComputer } from './useComputer.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -115,6 +118,11 @@ export function BotPage(props: PageProps) {
     const tab = attachmentTab(shown)
     if (tab) latest.current(tab)
   }, [])
+  // How this computer is, measured only while the user sees it: its part of the board, or its tab.
+  const tabShown = pages.list.find(({ name }) => name === pages.shown) ?? null
+  const seesBoard = chatId !== null && board && !tabShown
+  const computerNow = useComputer(state.client, 'computer.now', seesBoard)
+  const computerLook = useComputer(state.client, 'computer.look', board && tabShown?.kind === 'computer')
   /** The tabs lie over the chat: over the whole window, or in a narrow one, where nothing of it is left to see. */
   const covered = board && tabs && (whole || !room)
   // The keys stay in reach: from the chat, which goes under the tabs, they go to the button that brings it back.
@@ -201,11 +209,12 @@ export function BotPage(props: PageProps) {
                   <Board
                     bot={bot}
                     keep={data.settings?.vecdoBot?.keep ?? 0}
+                    computer={onPages && <ComputerPart seen={computerNow} onOpen={() => open(COMPUTER)} />}
                     onOpenTask={onOpenTask}
                     onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
                   />
                 }
-                computer={null}
+                computer={<ComputerView now={computerNow.look} seen={computerLook} onOpenTask={onOpenTask} />}
               />
             </div>
           </div>

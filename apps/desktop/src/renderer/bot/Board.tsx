@@ -14,12 +14,15 @@ const SHOWN = 12
 export function Board({
   bot,
   keep,
+  computer = null,
   onOpenTask,
   onOpenLink,
 }: {
   bot: VecdoBot
   /** Percent of every login that is kept for the user. */
   keep: number
+  /** How this computer is, which all tasks share (ComputerPart.tsx). */
+  computer?: ReactNode
   onOpenTask: (workspaceId: string) => void
   onOpenLink: (url: string) => void
 }) {
@@ -52,6 +55,8 @@ export function Board({
           </div>
         ))}
       </Part>
+
+      {computer}
 
       {board.pulls.length > 0 && (
         <Part title="PULL REQUESTS">

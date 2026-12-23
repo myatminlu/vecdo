@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
 import { LeftOption, LeftToYou } from './left.ts'
@@ -3873,6 +3874,13 @@ export const methods = {
     }),
     result: Resumed,
   },
+  /**
+   * How the computer of the engine is now, and all of it with what uses it. Measured when it is asked, only by reading:
+   * the first takes about a second, the second up to a few, and what was measured a moment ago is said again. An engine
+   * from before it answers that it does not know this.
+   */
+  'computer.now': { params: z.object({}), result: ComputerNow },
+  'computer.look': { params: z.object({}), result: ComputerLook },
   /** Vecdo Bot with its board. An engine from before it answers that it does not know this. */
   'bot.get': { params: z.object({}), result: VecdoBot },
   /**
@@ -4329,6 +4337,7 @@ export class RequestError extends Error {
   }
 }
 
+export * from './computer.ts'
 export * from './delivered.ts'
 export * from './devices.ts'
 export * from './left.ts'
