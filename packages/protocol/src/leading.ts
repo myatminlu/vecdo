@@ -12,14 +12,14 @@ export interface Leading {
   leadChatId: string | null
   /** Since when the user has handed it over by itself (`Workspace.handedAt`). */
   handedAt?: number | null | undefined
-  /** Since when they keep it for themselves (`Workspace.keptAt`). */
+  /** Since when they keep it for themselves, unless it is handed over now (`Workspace.keptAt`). */
   keptAt?: number | null | undefined
 }
 
 /**
  * The ids of the tasks that Vecdo Bot leads. The nearest word of the user counts, on the way from a task up through its
- * main chats: one that they keep is theirs, with what it split off, and one that they handed over or that the bot
- * started is the bot's. Where they said nothing on that way, it is the bot's when they handed over a project on it.
+ * main chats: one that they handed over or that the bot started is the bot's, and else one that they keep is theirs,
+ * each with what it split off. Where they said nothing on that way, it is the bot's when they handed over a project on it.
  * `botId`: the chat of Vecdo Bot. `projects`: those that are handed over. `placeOf`: the task of a chat.
  */
 export function ledTasks(tasks: readonly Leading[], { botId, projects, placeOf }: LeadingBy): Set<string> {
@@ -28,8 +28,8 @@ export function ledTasks(tasks: readonly Leading[], { botId, projects, placeOf }
     const seen = new Set<string>()
     let withProject = false
     for (let at: Leading | undefined = task; at && !seen.has(at.id); ) {
-      if (at.keptAt) return false
       if (at.handedAt || at.leadChatId === botId) return true
+      if (at.keptAt) return false
       withProject ||= projects.has(at.projectId)
       seen.add(at.id)
       const lead: string | undefined = at.leadChatId ? placeOf(at.leadChatId) : undefined

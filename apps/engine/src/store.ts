@@ -565,11 +565,11 @@ export class Store {
 
   /**
    * Vecdo Bot leads a task for the user since then, until a time or until they take it back, or with `null` no longer.
-   * What they hand over they no longer keep.
+   * After its time they keep it, also where the bot leads its project. Without an end they keep it no longer.
    */
   setHanded(workspaceId: string, handedAt: number | null, until: number | null = null): Workspace {
     this.getWorkspace(workspaceId)
-    if (handedAt !== null) return this.#changeWorkspace(workspaceId, { handedAt, handedUntil: until, keptAt: null })
+    if (handedAt !== null) return this.#changeWorkspace(workspaceId, { handedAt, handedUntil: until, keptAt: until })
     this.removeGranted(handedSubject(workspaceId).what)
     return this.#changeWorkspace(workspaceId, { handedAt, handedUntil: null })
   }

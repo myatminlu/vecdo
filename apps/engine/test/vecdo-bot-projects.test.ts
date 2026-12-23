@@ -37,7 +37,10 @@ function hands({ client, project, get }: World) {
     /** The project as every client sees it. */
     now: async () => (await client().request('project.list', {})).find(({ id }) => id === project.id),
     task: async (id: string) => (await client().request('workspace.list', {})).find((one) => one.id === id),
-    /** The names of the tasks that it leads, of those that worked today. */
+    /**
+     * The names of the tasks that it leads, of those on its board. What finished is there only on its day, so a test that
+     * moves the clock takes tasks that failed.
+     */
     led: async () => {
       const { working, waiting, finished, failed } = (await get()).board
       return [...working, ...waiting, ...finished, ...failed]
@@ -49,6 +52,9 @@ function hands({ client, project, get }: World) {
 
 const another = ({ client }: World) =>
   client().request('project.add', { id: randomUUID(), path: temporaryRepository() })
+
+/** What a task is told that fails at once. */
+const BROKE = 'fail invalid'
 
 /** What its chat says of what was handed over. */
 const saidOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'handed' ? [event] : []))
@@ -210,9 +216,9 @@ test('when its time is over, what waits for the bot comes to the owner, and its 
   const world = await setup({ answers: true })
   const { task, start, has, clock, busy, decided, chat, log, tell, project } = world
   const { handProject, hand, now, led } = hands(world)
-  await tell('Go', tool('new_task', { project: project.name, name: 'Started', task: 'Hello' }))
-  const own = await task('Own', 'Hello')
-  for (const name of ['Started', 'Own']) await has(name, 'finished')
+  await tell('Go', tool('new_task', { project: project.name, name: 'Started', task: BROKE }))
+  const own = await task('Own', BROKE)
+  for (const name of ['Started', 'Own']) await has(name, 'failed')
   const asks = await task('Asks')
   const until = Date.now() + 5 * MINUTE
   expect(await handProject(true, until)).toMatchObject({ handedAt: expect.any(Number), handedUntil: until })
@@ -243,13 +249,58 @@ test('when its time is over, what waits for the bot comes to the owner, and its 
   expect(await log('ended')).toHaveLength(2)
 })
 
+test('a task that is handed over only until a time is the owner’s after it, also in a project that stays the bot’s', async () => {
+  const world = await setup()
+  const { task, has, clock, chat, tell, log } = world
+  const { handProject, hand, led } = hands(world)
+  await tell('Hello', 'Hi')
+  const [first, second] = [await task('First', BROKE), await task('Second', BROKE)]
+  await task('First of it', BROKE, { leadChatId: first.id })
+  for (const name of ['First', 'Second', 'First of it']) await has(name, 'failed')
+  const all = ['First', 'First of it', 'Second']
+  await handProject(true)
+  await hand(first.workspaceId, false)
+  await hand(second.workspaceId, false)
+  expect(await led()).toEqual([])
+  const until = Date.now() + HOUR
+  await hand(first.workspaceId, true, until)
+  await hand(second.workspaceId, true, until)
+  expect(await led()).toEqual(all)
+
+  clock.ahead += HOUR + MINUTE
+  await vi.waitFor(() => expect(saidOf(chat.events)).toHaveLength(1), PATIENTLY)
+  expect(saidOf(chat.events)[0]).toMatchObject({
+    ...{ did: 'ended', projectIds: [], workspaceIds: [first.workspaceId, second.workspaceId] },
+    text: 'The time is over for which you handed “First”, “Second” to Vecdo Bot. They are yours again.',
+  })
+  expect(await led()).toEqual([])
+
+  // The later word counts: handed over with the whole project after that, one stays the bot's and nothing is said of it,
+  // unless they give it a time once more.
+  const next = Date.now() + HOUR
+  await handProject(false)
+  await hand(first.workspaceId, true, next)
+  await hand(second.workspaceId, true, next)
+  await handProject(true)
+  await hand(first.workspaceId, true, next)
+  const handed = (await log('handed')).length
+  // Asked again, like by a client whose connection broke, it is handed over once.
+  await hand(first.workspaceId, true, next)
+  expect(await log('handed')).toHaveLength(handed)
+  expect(await led()).toEqual(all)
+  clock.ahead += HOUR + MINUTE
+  await vi.waitFor(() => expect(saidOf(chat.events)).toHaveLength(2), PATIENTLY)
+  expect(saidOf(chat.events)[1]).toMatchObject({ did: 'ended', workspaceIds: [first.workspaceId] })
+  expect(await led()).toEqual(['Second'])
+})
+
 test('the time goes on while the bot is off, and taking back works then too', async () => {
   const world = await setup()
   const { task, has, clock, chat, client, get, turnOn, log, tell } = world
   const { handProject, hand, now, led } = hands(world)
   await tell('Hello', 'Hi')
-  const mine = await task('Mine', 'Hello')
-  await has('Mine', 'finished')
+  const mine = await task('Mine', BROKE)
+  await has('Mine', 'failed')
   await handProject(true, Date.now() + HOUR)
   const { projectId, workspaceId, chatId } = await get()
   const places = { projectId: projectId ?? '', workspaceId: workspaceId ?? '', chatId: chatId ?? '' }
@@ -262,8 +313,8 @@ test('the time goes on while the bot is off, and taking back works then too', as
 
   await turnOff()
   clock.ahead += HOUR + MINUTE
-  await vi.waitFor(async () => expect((await now())?.handedAt).toBeNull(), PATIENTLY)
-  expect(await log('ended')).toHaveLength(1)
+  await vi.waitFor(async () => expect(await log('ended')).toHaveLength(1), PATIENTLY)
+  expect(await now()).toMatchObject({ handedAt: null, handedUntil: null })
   await turnOn()
   await task('Later', 'Hello')
   await has('Later', 'finished')

@@ -2259,7 +2259,8 @@ export const Workspace = z.object({
   handedUntil: z.int().nullable().optional(),
   /**
    * Since when the user keeps it for themselves, with what it splits off, although Vecdo Bot leads its project or its
-   * main chat: they took back this one alone. Handing it over again ends that, and so does handing over its project anew.
+   * main chat: they took back this one alone, or handed it over only until then (`handedUntil`), up to which it is the
+   * bot's. Handing it over without an end ends that, and so does handing over its project anew.
    */
   keptAt: z.int().nullable().optional(),
   /** The automation that started this task as one of its runs, `null` for a task of the user. */

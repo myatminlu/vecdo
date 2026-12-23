@@ -57,8 +57,10 @@ test('what the user keeps is theirs with what it splits off, and only a nearer w
   // Kept below something that the bot leads.
   const kept = [task('handed', { handedAt: 1 }), task('mine', { leadChatId: 'chat-handed', keptAt: 2 })]
   expect(led(kept)).toEqual(['handed'])
-  // Both at once, as only a broken store could say it: the user's.
-  expect(led([task('both', { handedAt: 1, keptAt: 1 }), task('own', { leadChatId: BOT, keptAt: 1 })])).toEqual([])
+  // Handed over only until a time, they keep it after that, and what it split off.
+  const until = [task('until', { handedAt: 1, keptAt: 9 }), task('split', { leadChatId: 'chat-until' })]
+  expect(led(until, ['shop'])).toEqual(['split', 'until'])
+  expect(led([{ ...task('until'), keptAt: 9 }, ...until.slice(1)], ['shop'])).toEqual([])
 })
 
 test('tasks that name each other as their main chat have an end', () => {

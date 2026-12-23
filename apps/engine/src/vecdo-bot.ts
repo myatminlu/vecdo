@@ -398,6 +398,7 @@ export class VecdoBot implements BotWakes {
 
   /**
    * "Hand to Vecdo Bot", until a time or until the user takes it back. Asked again with another time, only that changes.
+   * After a time it is theirs, also in a project that the bot leads, unless they handed that over after it.
    */
   hand({ workspaceId, to, until = null }: Params<'bot.hand'>): Workspace {
     const workspace = this.#store.getWorkspace(workspaceId)
@@ -409,7 +410,8 @@ export class VecdoBot implements BotWakes {
     if (workspace.archivedAt !== null) throw new RequestError('invalid', `"${workspace.name}" is archived`)
     // One that the bot started is its own already, without an end.
     if (workspace.leadChatId === botId) return workspace
-    if (workspace.handedAt && (workspace.handedUntil ?? null) === until) return workspace
+    const { handedAt, handedUntil = null, keptAt = null } = workspace
+    if (handedAt && handedUntil === until && keptAt === until) return workspace
     const chat = this.#store.listChats(workspaceId).at(-1)
     this.#log('handed', `You handed over "${inLine(workspace.name, 80)}"${untilWords(until)}.`, chat?.id)
     const now = this.#now()
@@ -900,9 +902,13 @@ export class VecdoBot implements BotWakes {
   /** What was handed over until a time that has come is the user's again, also while the bot is off, and its chat says so. */
   #endHandOvers(now: number): void {
     const { projects, tasks } = this.#store.endHandOvers(now)
+    if (projects.length + tasks.length === 0) return
+    // Without those that it still leads, with a project that the user handed over after them.
+    const still = this.#store.handedOver(now)
+    const theirs = tasks.filter(({ id, archivedAt }) => archivedAt === null && !still.has(id))
     const names = [
       ...projects.map(({ name }) => `the project “${inLine(name, 80)}”`),
-      ...tasks.filter(({ archivedAt }) => archivedAt === null).map(({ name }) => `“${inLine(name, 80)}”`),
+      ...theirs.map(({ name }) => `“${inLine(name, 80)}”`),
     ]
     if (names.length === 0) return
     const more = names.length > NAMED ? ` and ${names.length - NAMED} more` : ''
@@ -912,7 +918,7 @@ export class VecdoBot implements BotWakes {
     const rest = left > 0 ? ` It still leads ${count(left, 'task')} there that it started or that came one by one.` : ''
     const text = `The time is over for which you handed ${what} to Vecdo Bot. ${names.length === 1 ? 'It is' : 'They are'} yours again.${rest}`
     this.#log('ended', text)
-    const about = { projectIds: projects.map(({ id }) => id), workspaceIds: tasks.map(({ id }) => id) }
+    const about = { projectIds: projects.map(({ id }) => id), workspaceIds: theirs.map(({ id }) => id) }
     this.#say({ type: 'handed', did: 'ended', text, ...about })
   }
 
