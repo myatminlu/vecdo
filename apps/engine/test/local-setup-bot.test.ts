@@ -51,16 +51,25 @@ async function withOld(server = new Pretend()) {
     await sweep()
     return !server.databases.has('shop_test')
   }
-  return { ...world, server, runs, list, find, report, goes, start }
+  /**
+   * It goes, and how long that takes depends on the computer, because it is kept and proven first: waits for that end
+   * itself. For what has to stay, `goes` looks after a while.
+   */
+  const isGone = async (name = 'shop_test') => {
+    await sweep()
+    await vi.waitFor(async () => expect((await find(name))?.status).toBe('removed'), PATIENTLY)
+    expect(server.databases.has(name)).toBe(false)
+  }
+  return { ...world, server, runs, list, find, report, goes, isGone, start }
 }
 
 notOnWindowsYet('what a finished task made and nobody used for 7 days goes, kept and proven, with Undo', async () => {
-  const { server, clock, goes, find, client, report, eventsOf, log } = await withOld()
+  const { server, clock, goes, isGone, find, client, report, eventsOf, log } = await withOld()
   expect(await goes()).toBe(false)
   clock.ahead += 6.9 * DAY
   expect(await goes()).toBe(false)
   clock.ahead += 0.2 * DAY
-  expect(await goes()).toBe(true)
+  await isGone()
   // The one that was there before, which no task of Vecdo made, stays.
   expect([...server.databases.keys()]).toEqual(['shop'])
   const gone = await find()
@@ -83,7 +92,7 @@ notOnWindowsYet('what a finished task made and nobody used for 7 days goes, kept
 
 notOnWindowsYet('it stays when one thing is not so, whatever else is', async () => {
   const world = await withOld()
-  const { server, clock, goes, client, project, plan, runs, report, task, has, turnOn, eventsOf } = world
+  const { server, clock, goes, isGone, client, project, plan, runs, report, task, has, turnOn, eventsOf } = world
   const changes: Change[] = []
   await client().watchEngine((change) => changes.push(change))
   /**
@@ -213,7 +222,7 @@ notOnWindowsYet('it stays when one thing is not so, whatever else is', async () 
   await settled()
   // Now all is so.
   clock.ahead += 8 * DAY
-  expect(await goes()).toBe(true)
+  await isGone()
 })
 
 notOnWindowsYet('nothing of a project goes that Vecdo has no more', async () => {
@@ -271,7 +280,7 @@ notOnWindowsYet('it stays when it is made again between the look and the removal
 })
 
 notOnWindowsYet('what the user made, or put back, never goes by itself, whoever makes it again', async () => {
-  const { server, clock, goes, find, client, plan, runs, task, has } = await withOld()
+  const { server, clock, goes, isGone, find, client, plan, runs, task, has } = await withOld()
   const { databases } = server
   const does = async (name: string, ...commands: [string, () => void][]) => {
     plan.tasks.set(`Do ${name}`, async function* (input, signal) {
@@ -325,7 +334,7 @@ notOnWindowsYet('what the user made, or put back, never goes by itself, whoever 
   const tidy = () => goes().then(() => databases.has('shop_third'))
   expect(await tidy()).toBe(true)
   clock.ahead += 8 * DAY
-  expect(await tidy()).toBe(false)
+  await isGone('shop_third')
   const backup = (await client().request('backup.list', {})).find(({ what }) => what === 'Database shop_third')
   await client().request('backup.undo', { id: backup?.id ?? '' })
   expect(await tidy()).toBe(true)

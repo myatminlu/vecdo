@@ -1,4 +1,4 @@
-import { type About, type Account, CONTINUE, EFFORT_NAMES, retriesOf, workOf } from '@vecdo/protocol'
+import { type About, type Account, CONTINUE, EFFORT_NAMES, retriesOf, todoOf, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
   type ReactNode,
@@ -52,6 +52,7 @@ import { stateOf } from '../project/plan.ts'
 import { familyQuestions, leadOf, type Member, membersOf } from '../shell/lead.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
+import { useAnswered } from '../state/answered.ts'
 import { type EngineData, type EngineState, useChatEvents, useChatsEvents } from '../state/engine-state.ts'
 import { addressedIn, withTasks } from './addressed.ts'
 import { Conversation, type NameOf } from './Conversation.tsx'
@@ -227,6 +228,7 @@ export function TaskView({
     state,
     members.map(({ task: member }) => member.chat.id),
   )
+  const answered = useAnswered(state, [task.chat.id, ...members.map(({ task: member }) => member.chat.id)])
   const questions = familyQuestions(task.workspace.id, members, data.waiting, data.chats)
   const questionKey = questions.map(({ decision }) => decision.id).join()
   // biome-ignore lint/correctness/useExhaustiveDependencies: the questions are in their key
@@ -821,6 +823,7 @@ export function TaskView({
                           waiting: ownDecisions.length > 0,
                           ...(ownDecisions.length > 0 && ownDecisions.every(botLooks) ? { waitsFor: BOT_LOOKS } : {}),
                           colour: workingColour,
+                          todo: todoOf(chat) !== null,
                         }
                       : null
                   }
@@ -840,6 +843,7 @@ export function TaskView({
                   decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}
                   fromTerminal={data.fromTerminal}
                   byBot={data.byBot}
+                  answered={answered}
                   onArtifact={openBeside}
                   beside={panelOpen ? (pageBeside?.name ?? null) : null}
                   onOpenTask={onOpenTask}
@@ -864,7 +868,7 @@ export function TaskView({
                   <LatestTab
                     fresh={Math.max(0, shownBlocks.length - seen.current)}
                     working={chat.lastTurn?.status === 'running'}
-                    waiting={ownDecisions.length > 0}
+                    waiting={ownDecisions.length > 0 || todoOf(chat) !== null}
                     colour={workingColour}
                     onClick={toLatest}
                   />
@@ -1137,7 +1141,7 @@ export function TaskView({
 function doingOf(members: Member[], lines: ReturnType<typeof familyLines>): ReadonlyMap<string, string> {
   return new Map(
     members.map(({ task: member, number }) => {
-      if (member.chat.status === 'running') return [member.workspace.id, 'Working on it']
+      if (member.chat.status === 'running') return [member.workspace.id, todoOf(member.chat)?.text ?? 'Working on it']
       const said = lines.findLast((line) => line.member === number && line.kind === 'said')
       const first = said?.kind === 'said' ? said.text.split('\n').find((part) => part.trim()) : undefined
       return [member.workspace.id, first?.replace(/[#*`>_]/g, '').trim() ?? '']

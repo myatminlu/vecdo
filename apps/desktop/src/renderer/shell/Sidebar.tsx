@@ -40,6 +40,7 @@ import {
   isRunning,
   isUnreadChat,
   keptView,
+  markStatus,
   movedTabs,
   orderedProjects,
   type ProjectSort,
@@ -821,7 +822,7 @@ function ProjectRows({
                           <MarkOrCheck
                             workspaceId={member.workspace.id}
                             chat={member.chat}
-                            mark={<TaskMark status={member.chat.status} colour={colourOf(member.chat)} />}
+                            mark={<TaskMark status={markStatus(member.chat)} colour={colourOf(member.chat)} />}
                           />
                           <span className={styles.memberNumber}>{number}</span>
                           <span className={styles.taskTitle}>{member.chat.title}</span>
@@ -896,7 +897,11 @@ function TaskRow({
           onMenu(event.currentTarget.parentElement ?? event.currentTarget)
         }}
       >
-        <MarkOrCheck workspaceId={workspace.id} chat={chat} mark={<TaskMark status={chat.status} colour={colour} />} />
+        <MarkOrCheck
+          workspaceId={workspace.id}
+          chat={chat}
+          mark={<TaskMark status={markStatus(chat)} colour={colour} />}
+        />
         <span className={styles.taskText}>
           <span className={styles.taskTitle}>{chat.title}</span>
           {project && <span className={styles.taskProject}>{project}</span>}

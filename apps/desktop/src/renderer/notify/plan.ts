@@ -6,6 +6,7 @@ import {
   dollars,
   type FollowUp,
   PERMISSION,
+  todoOf,
 } from '@vecdo/protocol'
 import type { Note, NoteResponse } from '../../shared/notes.ts'
 import { botLooks } from '../bot/plan.ts'
@@ -99,6 +100,21 @@ export function decisionNote(decision: Decision, chats: Chat[], prefs: NotePrefs
   }
 }
 
+/** The notification for a task whose agent has ended its answer and waits for what the user has to do. */
+export function todoNote(
+  chat: Chat,
+  { text, count, at }: { text: string; count: number; at: number },
+  prefs: NotePrefs,
+) {
+  return {
+    ...{ id: todoId(chat.id, at), title: `${chat.title} waits for you` },
+    body: short(count > 1 ? `${text} (and ${count - 1} more)` : text),
+    ...{ sound: prefs.sound, actions: [], reply: false, group: chat.id },
+  } satisfies Note
+}
+
+const todoId = (chatId: string, at: number) => `todo:${chatId}:${at}`
+
 /** One notification for several decisions that came together, instead of one each. */
 export function waitingNote(decisions: Decision[], chats: Chat[], prefs: NotePrefs): Note {
   const tasks = [...new Set(decisions.map(({ chatId }) => taskOf(chats, chatId)))]
@@ -127,6 +143,11 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
   const earlier = new Map(before.chats.map((chat) => [chat.id, chat]))
   for (const chat of after.chats) {
     const was = earlier.get(chat.id)
+    const [todo, asked] = [todoOf(chat), was ? todoOf(was) : null]
+    if (asked && asked.at !== todo?.at) close.push(todoId(chat.id, asked.at))
+    // Only when it asks this for the first time: an agent that went on in between and still waits for the same is no news.
+    if (was && todo && todo.at !== asked?.at && todo.at === chat.rests?.since && prefs.kinds.needs)
+      show.push(todoNote(chat, todo, prefs))
     const turn = chat.lastTurn
     if (!was || !turn || was.lastTurn?.id !== turn.id) continue
     const worked = was.status === 'running' || was.status === 'waiting'
@@ -235,7 +256,8 @@ export function together(notes: Note[], waiting: Decision[], chats: Chat[], pref
 }
 
 /** The number on the icon of the app. */
-export const badgeOf = (seen: Seen, prefs: NotePrefs) => (prefs.badge ? seen.waiting.length : 0)
+export const badgeOf = (seen: Seen, prefs: NotePrefs) =>
+  prefs.badge ? seen.waiting.length + seen.chats.filter((chat) => todoOf(chat) !== null).length : 0
 
 /** The answer that a button or a written reply of a notification gives to its decision. `null`: only open it. */
 export function answerOf(

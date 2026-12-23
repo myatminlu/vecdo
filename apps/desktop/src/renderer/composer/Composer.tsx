@@ -677,7 +677,7 @@ export function Composer({
       onDrop={(event) => {
         // Beside the words, like on the buttons: at the end of the words. The words take their own drops.
         setDropping(false)
-        if (!chips || event.dataTransfer.files.length === 0) return
+        if (event.defaultPrevented || !chips || event.dataTransfer.files.length === 0) return
         event.preventDefault()
         const files: File[] = []
         const folders: string[] = []

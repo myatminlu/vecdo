@@ -1,5 +1,5 @@
-import type { Chat, Decision } from '@vecdo/protocol'
-import { type Task, todoOf } from './plan.ts'
+import { type Chat, type Decision, todoOf } from '@vecdo/protocol'
+import { leftToUser, type Task } from './plan.ts'
 
 // A main chat and the tasks it split off, which the user manages from it: they sit under it in the sidebar, numbered in
 // the order they were made, and their questions wait in it. No React here, so that tests can check it.
@@ -80,10 +80,13 @@ const LEFT_FOR_MS = 14 * 24 * 60 * 60_000
 
 /**
  * The Decision Box: every task that waits for the user, the newest first. A task of a main chat is not there by itself:
- * its main chat stands there once for all of them, so that they are answered there, in the order they were asked.
+ * its main chat stands there once for all of them, so that they are answered there, in the order they were asked. What the
+ * user has to do outside the chat (`todoOf`) has no answer that the main chat could take, so such a task stands there by
+ * itself.
  *
- * After them comes what finished tasks left to the user, as the owner asked on 2026-12-23, until they answer or skip it
- * (`dealtWith`). Not of a task of a main chat, whose answer its main chat reads and passes on, nor of an archived one.
+ * After them comes what finished tasks left to the user (`leftToUser`), as the owner asked on 2026-12-23, until they
+ * answer or skip it (`dealtWith`). Not of a task of a main chat, whose answer its main chat reads and passes on, nor of an
+ * archived one.
  */
 export function decisionBoxOf(
   tasks: Task[],
@@ -125,13 +128,19 @@ export function decisionBoxOf(
     const updatedAt = Math.max(main.chat.updatedAt, ...waits.map(({ chat }) => chat.updatedAt))
     entries.push({ task: main, need, updatedAt })
   }
-  const asks = new Set(entries.map(({ task }) => task.workspace.id))
+  const there = new Set(entries.map(({ task }) => task.workspace.id))
+  for (const task of tasks) {
+    const todo = todoOf(task.chat)
+    if (!todo || there.has(task.workspace.id)) continue
+    const need = todo.count > 1 ? `${todo.text} · ${todo.count - 1} more` : todo.text
+    entries.push({ task, need, updatedAt: todo.at })
+  }
   const left = tasks.flatMap((task): BoxEntry[] => {
     const { workspace, chat } = task
-    if (asks.has(workspace.id) || workspace.archivedAt !== null) return []
-    const todo = todoOf(chat)
-    if (!todo || now - todo.at > LEFT_FOR_MS || dealtWith(chat) || leadOf(task, chats)) return []
-    return [{ task, need: todo.text, updatedAt: todo.at, left: todo.count }]
+    if (there.has(workspace.id) || workspace.archivedAt !== null) return []
+    const points = leftToUser(chat)
+    if (!points || now - points.at > LEFT_FOR_MS || dealtWith(chat) || leadOf(task, chats)) return []
+    return [{ task, need: points.text, updatedAt: points.at, left: points.count }]
   })
   const newestFirst = (a: BoxEntry, b: BoxEntry) => b.updatedAt - a.updatedAt
   return [...entries.toSorted(newestFirst), ...left.toSorted(newestFirst)]

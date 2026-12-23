@@ -13,7 +13,12 @@ import { spawn } from './processes.ts'
 // How the clients on this computer, the terminal command and the desktop app, find the engine or start it. Several
 // clients share one engine.
 
-const START_TIMEOUT_MS = 15_000
+/**
+ * How long an engine may take until it answers. One that ends or cannot be started is told at once, so this is only for
+ * one that hangs. On a Mac with far more work than processors a start took 6 to 8 s, and 53 s with the priority of
+ * work in the background: after the 15 s of before, "The engine did not start" was said of one that was still starting.
+ */
+const START_TIMEOUT_MS = 60_000
 /** How long an engine that was told to stop may take for its turns and its database. */
 const STOP_TIMEOUT_MS = 10_000
 
@@ -108,8 +113,10 @@ export async function openEngine({
   engine.on('error', (error) => {
     failed = new Error(`The engine could not be started with ${node}: ${error.message}`)
   })
+  // One that a signal ended, like after a crash or without memory, has no exit code.
+  const lives = () => engine.exitCode === null && engine.signalCode === null
   const end = Date.now() + START_TIMEOUT_MS
-  for (; Date.now() < end && engine.exitCode === null && !failed; ) {
+  for (; Date.now() < end && lives() && !failed; ) {
     await sleep(100)
     const client = readInfo()?.pid === engine.pid ? await connect(device) : null
     if (client) return client
