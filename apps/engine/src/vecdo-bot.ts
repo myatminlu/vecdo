@@ -36,6 +36,7 @@ import {
   BOT_LIMITS,
   BotNotes,
   boardText,
+  commandText,
   cutTo,
   dayStart,
   fitting,
@@ -1004,14 +1005,14 @@ export class VecdoBot implements BotWakes {
           answering: this.#gate?.isAnswering() === true && this.leads(decision.chatId),
         }),
       }))
-    const all = [...questions, ...told]
-    const { lines, left } = fitting(
-      all.map(({ text }) => text),
-      BOT_LIMITS.untrusted,
-    )
+    const textOf = ({ text }: { text: string }) => text
+    const asks = fitting(questions.map(textOf), BOT_LIMITS.questions)
+    const says = fitting(told.map(textOf), BOT_LIMITS.untrusted)
+    const left = asks.left + says.left
+    const shown = [...questions.slice(0, asks.lines.length), ...told.slice(0, says.lines.length)]
     return {
-      text: [...lines, ...(left > 0 ? [`… and ${left} more, which read_task shows.`] : [])].join('\n\n'),
-      from: all.slice(0, lines.length).map(({ chatId }) => chatId),
+      text: [...shown.map(textOf), ...(left > 0 ? [`… and ${left} more, which read_task shows.`] : [])].join('\n\n'),
+      from: shown.map(({ chatId }) => chatId),
     }
   }
 
@@ -1156,8 +1157,8 @@ function questionText(decision: Decision, name: string, { answering }: { answeri
       : 'asks the owner a question, for which you can suggest an answer'
   const lines = [
     inLine(title, 400),
-    // The whole of what it would allow, as far as it fits: the engine judges all of it, whatever the bot reads.
-    ...(detail && (!permission || answering) ? [inLine(detail, permission ? 1_500 : 500)] : []),
+    // The whole of what it would allow. One that is too long for that it cannot allow (`Authority.answer`).
+    ...(detail && (!permission || answering) ? [permission ? commandText(detail) : inLine(detail, 500)] : []),
     ...(answering ? decision.also.map((other) => `also: ${inLine(other.title, 200)}`) : []),
     ...(answering && decision.about ? [`what its agent says of it: ${inLine(decision.about, 300)}`] : []),
     ...(permission ? [] : options.map(({ label }) => `- ${inLine(label, 120)}`)),

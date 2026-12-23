@@ -25,7 +25,17 @@ import { botSettings, closedFor, taskModelOf } from './vecdo-bot-rules.ts'
 // as on its first day. Nothing here asks a model, and nothing of the board comes from what an agent claims.
 
 /** How much of each part the bot reads at a wake-up, in tokens, as in its design. */
-export const BOT_LIMITS = { board: 4_000, memory: 3_000, todo: 2_000, said: 3_000, news: 2_000, untrusted: 2_500 }
+export const BOT_LIMITS = {
+  board: 4_000,
+  memory: 3_000,
+  todo: 2_000,
+  said: 3_000,
+  news: 2_000,
+  questions: 6_000,
+  untrusted: 2_500,
+}
+/** The longest command that the bot is shown, in letters and in tokens. It allows none that it did not read to its end. */
+const COMMAND = { letters: 8_000, tokens: 4_000 }
 /** How long its memory may be, in letters. What is longer is refused, and the bot writes it shorter. */
 export const MEMORY_LETTERS = 12_000
 const TODO_LETTERS = 12_000
@@ -74,6 +84,17 @@ export function cutTo(text: string, tokens: number): string {
     else high = middle - 1
   }
   return `${text.slice(0, low).trimEnd()}\n… (cut here by Vecdo)`
+}
+
+/** Whether the bot is shown the whole of a command, see `commandText`. */
+export const isShownWhole = (command: string): boolean =>
+  command.length <= COMMAND.letters && tokensOf(command) <= COMMAND.tokens
+
+/** A command that a task asks for, with its lines as they are: the whole of it, or its beginning and that it is cut. */
+export function commandText(command: string): string {
+  const text = withoutSecrets(command).trim()
+  if (isShownWhole(command)) return text
+  return `${cutTo(text.slice(0, COMMAND.letters), COMMAND.tokens / 4)}\nIt has ${command.length} letters, more than you are shown, so you cannot allow it.`
 }
 
 /** When the day of a time began, in the time of this computer. */
