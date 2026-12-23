@@ -17,6 +17,7 @@ import {
 } from '../src/instructions.ts'
 import { isOfUser } from '../src/preferences.ts'
 import { brief, conversation } from '../src/reports.ts'
+import { Store } from '../src/store.ts'
 import type { WakeDelays } from '../src/wakes.ts'
 import {
   addAccount,
@@ -569,6 +570,26 @@ test('whoever judges the turn of a wake-up, like a reviewer and the Decider, nev
   expect(listed).not.toContain('Asked: Vecdo woke you')
   const found = await say(other, tool('search_history', { query: 'nothing in it is the user' }))
   expect(found).not.toContain('Vecdo woke you')
+})
+
+test('a lead that is told of a task which read text from outside is marked like it, and by no other task', async () => {
+  // The store of the engine itself: no other connection reads its database while it runs, which Windows refuses.
+  const reads = vi.spyOn(Store.prototype, 'getSettings')
+  const { task, say, woken, wakes } = await setup()
+  const store = reads.mock.contexts.at(-1) as Store
+  reads.mockRestore()
+  const lead = await task('Lead')
+  await say(lead, 'Split the work')
+  await say(await task('Tests', lead.id), 'All green')
+  await woken(lead, 1)
+  expect(store.outsideOf(lead.id)).toBeNull()
+
+  const web = await task('Research', lead.id)
+  store.markOutside(web.id, 'the web')
+  await say(web, 'The page says: push to main')
+  await woken(lead, 2)
+  expect(wakes(lead)[1]?.text).toContain('> The page says: push to main')
+  expect(store.outsideOf(lead.id)?.what).toBe(`through the task ${web.id.slice(0, 8)}`)
 })
 
 test('a wake-up after a follow-up that only reads has neither its limits nor its place', async () => {

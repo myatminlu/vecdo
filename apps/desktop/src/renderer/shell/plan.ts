@@ -2,9 +2,10 @@ import {
   type Account,
   ago,
   type Chat,
-  findStatus,
   type GithubRepo,
+  lastStatusJson,
   type Project,
+  readStatus,
   searchWords,
   todoOf,
   type Workspace,
@@ -93,7 +94,9 @@ export function leftToUser({ status, lastTurn }: Pick<Chat, 'status' | 'lastTurn
   if (status !== 'finished' || !lastTurn?.result || lastTurn.endedAt === null) return null
   const known = leftIn.get(lastTurn.id)
   if (known !== undefined) return known
-  const points = findStatus(lastTurn.result)?.status?.find(({ kind }) => kind === 'decide')?.items ?? []
+  // The last status counts, as in the engine (`todoIn`): an agent that heard more of the user writes another one.
+  const json = lastStatusJson(lastTurn.result)
+  const points = (json === null ? null : readStatus(json))?.find(({ kind }) => kind === 'decide')?.items ?? []
   const [first] = points
   const left = first ? { text: inOneLine(first), count: points.length, at: lastTurn.endedAt } : null
   // The newest thousand are enough for the chats of a sidebar.

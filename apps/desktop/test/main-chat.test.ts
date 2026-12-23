@@ -140,6 +140,12 @@ test('what a finished task left to the user waits in the Decision Box until it i
     ['Footer', 'PR သေးသေး ဖွင့်မလား?', 2],
   ])
   expect(box(({ id }) => id === later.chat.id).map(([title]) => title)).toEqual(['Fix the footer', 'Footer'])
+  // The user wrote while it worked, and it answered again: only what the last answer leaves is left.
+  const twice = leaving(task('Twice', 'finished', 0), now, ['Which blue?'])
+  const last = twice.chat.lastTurn as NonNullable<Chat['lastTurn']>
+  const before = later.chat.lastTurn?.result
+  twice.chat.lastTurn = { ...last, result: `${before}\n\n${last.result}` }
+  expect(decisionBoxOf([twice], [twice.chat], [], undefined, now).map(({ need }) => need)).toEqual(['Which blue?'])
   // Answers that went, or things that were skipped, after the answer ended close it; answers begun do not.
   const { id } = pr.chat
   const kept = (sent: boolean, at: number) => ({ [`${id}:12:agent`]: { answers: [], message: null, sent, at } })

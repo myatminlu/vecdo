@@ -1,14 +1,15 @@
 import type { EngineClient } from '@vecdo/client'
 import type { Idea, Project } from '@vecdo/protocol'
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconIdea from '../assets/icon-idea.svg'
 import { Composer } from '../composer/Composer.tsx'
 import { selectEnd } from '../composer/editor.ts'
 import { Menu } from '../parts/Menu.tsx'
 import { Button, Icon, projectIcon } from '../parts/parts.tsx'
+import { VoiceContext } from '../voice/context.ts'
 import styles from './Ideas.module.css'
-import { hasIdea, savedIdea } from './plan.ts'
+import { hasIdea, NEW_IDEA, savedIdea } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -71,12 +72,21 @@ export function useIdeaDraft(
 export function IdeaFields({
   draft: { client, text, onText, projectId, setProjectId, busy, problem, setProblem },
   projects,
+  draftKey,
+  box,
   onEnter,
   buttons,
   large = false,
 }: {
   draft: IdeaDraft
   projects: Project[]
+  /**
+   * Where what the user says arrives when the box is gone meanwhile. Not for an idea that is kept already: until it is
+   * changed its draft is empty, and with only those words in it they would take the place of the idea.
+   */
+  draftKey?: string | undefined
+  /** All of it, for what asks whether the user still speaks into it. */
+  box?: RefObject<HTMLDivElement | null>
   onEnter: () => void
   buttons: ReactNode
   /** As much room as the box has, for long words. */
@@ -95,10 +105,11 @@ export function IdeaFields({
   const project = projects.find((each) => each.id === projectId)
   const rows = [...projects].sort((a, b) => (b.usedAt ?? 0) - (a.usedAt ?? 0))
   return (
-    <div className={large ? styles.editorLarge : styles.editor}>
+    <div ref={box} className={large ? styles.editorLarge : styles.editor}>
       <Composer
         text={text}
         onText={onText}
+        draftKey={draftKey}
         placeholder="An idea, feedback for later, a picture…"
         account={null}
         model={null}
@@ -177,11 +188,17 @@ export function IdeaEditor({
   onText: (text: string) => void
 }) {
   const draft = useIdeaDraft(client, null, text, onText, null)
+  const voice = useContext(VoiceContext)
+  const box = useRef<HTMLDivElement>(null)
   const keep = async () => {
+    // While the user speaks it only finishes that: they see the words before they are kept.
+    if (voice?.control.finishIn(box.current)) return
     if (await draft.save()) onText('')
   }
   return (
     <IdeaFields
+      box={box}
+      draftKey={NEW_IDEA}
       draft={draft}
       projects={projects}
       onEnter={() => void keep()}

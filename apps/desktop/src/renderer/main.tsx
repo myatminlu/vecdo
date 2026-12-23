@@ -16,6 +16,7 @@ import { keepFadesRight } from './fade.ts'
 import { IdeaWindow } from './ideas/IdeaWindow.tsx'
 import { startIdeaKey } from './ideas/key-choice.ts'
 import { startKeepKeyboard } from './settings/keyboard.ts'
+import { startSpelling } from './settings/spelling.ts'
 
 // Which system the window is on, for what differs there, like the buttons of the window (tokens.css).
 document.documentElement.dataset.platform = bridge?.platform ?? 'darwin'
@@ -27,6 +28,8 @@ if (!box) {
   // Whether Vecdo keeps the keyboard while the user types, and the key of that box, which the app does not keep itself.
   startKeepKeyboard()
   startIdeaKey()
+  // And whether words that are not right are underlined, which counts for that box too.
+  startSpelling()
 }
 // A list that fits again after it was scrolled loses the fade of its top (fade.ts).
 keepFadesRight()

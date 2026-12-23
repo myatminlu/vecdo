@@ -34,6 +34,7 @@ import iconDone from '../assets/icon-done-12.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
+import iconMic from '../assets/icon-mic.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
 import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
@@ -325,6 +326,7 @@ export function Conversation({
                     onRef={onRef}
                     byDecider={block.byDecider ?? false}
                     byBot={block.byBot ?? false}
+                    byVoice={block.byVoice ?? false}
                     byVecdo={block.byVecdo ?? false}
                     followUp={block.followUp ?? null}
                     byAutomation={block.byAutomation ?? false}
@@ -976,6 +978,7 @@ const UserMessage = memo(function UserMessage({
   onRef,
   byDecider = false,
   byBot = false,
+  byVoice = false,
   byVecdo = false,
   fromTerminal = false,
   followUp = null,
@@ -999,6 +1002,8 @@ const UserMessage = memo(function UserMessage({
   byDecider?: boolean
   /** Written by Vecdo Bot, which leads this task. */
   byBot?: boolean
+  /** The user said it to Talk, and Google wrote it down. */
+  byVoice?: boolean
   /** Written by Vecdo, to go on while the user was away. */
   byVecdo?: boolean
   /** An answer given with `vecdo` in a terminal. */
@@ -1074,6 +1079,12 @@ const UserMessage = memo(function UserMessage({
           {byBot && (
             <span className={styles.byDecider} title="Vecdo Bot leads this task and wrote this to it">
               Vecdo Bot
+            </span>
+          )}
+          {byVoice && (
+            <span className={styles.byVoice} title="You said this to Talk. It is written as it was heard.">
+              <Icon src={iconMic} size={11} />
+              by voice
             </span>
           )}
           {byVecdo && <span className={styles.byDecider}>Vecdo, while you were away</span>}

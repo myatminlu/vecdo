@@ -87,7 +87,7 @@ export function conversation(turns: DoneTurn[]): string {
     const text = [`**${wrote}:** ${cut(said(turn), LONG)}`, ...saidIn(events)].join('\n\n')
     const isCut = text.length > space
     if (isCut && space < LONG) break
-    parts.unshift(`${title}\n\n${isCut ? `… ${text.slice(-space)}` : text}`)
+    parts.unshift(`${title}\n\n${isCut ? `… ${withoutSecrets(text).slice(-space)}` : text}`)
     space -= text.length
     if (isCut) break
   }
@@ -109,7 +109,8 @@ export const addedIn = (events: TurnEvent[]) =>
 /** What an agent said and did in a turn so far, for the one that takes it over. When it is long, its beginning is left out. */
 export function soFar(events: TurnEvent[], space = 24_000): string {
   const text = saidIn(events).join('\n\n')
-  return text.length > space ? `…${text.slice(-space)}` : text
+  // Without passwords and keys before it is cut, see `cut`.
+  return text.length > space ? `…${withoutSecrets(text).slice(-space)}` : text
 }
 
 /** The words of the agent, what it did, and what it asked. */
@@ -216,8 +217,12 @@ const list = (title: string, lines: string[]) =>
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
 
-const cut = (text: string, length: number) =>
-  text.length > length ? `${text.slice(0, length)} … (${text.length - length} more characters)` : text
+/** Without passwords and keys before it is cut: a part of one does not look like one any more, and `page` would leave it. */
+function cut(whole: string, length: number): string {
+  if (whole.length <= length) return whole
+  const text = withoutSecrets(whole)
+  return text.length > length ? `${text.slice(0, length)} … (${text.length - length} more characters)` : text
+}
 
 /** Like "2026-12-05 00:12", in the time of this computer. */
 function time(at: number): string {

@@ -228,7 +228,8 @@ test('a page that a command would open in the user’s own browser opens in the 
 
 notOnWindows(
   'what Vecdo does not show runs as the agent wrote it: another app by name, a folder, a program, another kind of address',
-  { timeout: 60_000 },
+  // A turn for each of 23 commands, one after the other, for which a busy computer needs more than the time of every test.
+  { timeout: 180_000 },
   async () => {
     const { client, workspace, commands, say, asWritten, shown, kept } = await setup()
     writeFileSync(join(workspace.path, 'report.pdf'), 'a report')

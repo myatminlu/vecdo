@@ -19,7 +19,8 @@ import { type Keeper, type KeptDevice, loadDevice, noteDevice } from './device-s
  */
 const TIED_MARK = 'device-key-tied'
 
-const keeper: Keeper = {
+/** What seals for this app alone, also the user's key of Google AI Studio (voice.ts). */
+export const keeper: Keeper = {
   available: () => safeStorage.isEncryptionAvailable(),
   seal: (text) => safeStorage.encryptString(text),
   open: (sealed) => safeStorage.decryptString(sealed),

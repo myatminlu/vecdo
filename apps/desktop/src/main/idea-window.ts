@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { BrowserWindow, globalShortcut, ipcMain, screen } from 'electron'
 import { type IdeaKey, ideaBoxOn, isIdeaKey } from '../shared/idea-key.ts'
+import { offerSpelling } from './spelling.ts'
 
 // The box that keeps an idea from any app (shared/idea-key.ts): a small window over the others, also over one that
 // fills the screen, like a video. On a Mac it is a panel, which takes the keys without bringing Vecdo in front, so that
@@ -62,6 +63,7 @@ function create(colour: () => string): BrowserWindow {
     window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
+  offerSpelling(window)
   window.on('closed', () => {
     box = null
   })

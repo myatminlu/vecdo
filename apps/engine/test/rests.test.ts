@@ -91,6 +91,9 @@ test('what the user has to do comes from the status of the answer: its first poi
   })
   // It goes with every change of the chat, so it stays short.
   expect(todoIn(`Look.${status('x'.repeat(2_000))}`)?.text).toHaveLength(300)
+  // The next answer behind it counts, also when that leaves nothing.
+  expect(todoIn(`Look.${status('Sign in')}Thanks.${status('Allow it')}`)?.text).toBe('Allow it')
+  expect(todoIn(`Look.${status('Sign in')}Thanks.${status()}`)).toBeNull()
 })
 
 test('a chat says that its agent only waits, and what the user has to do, until the agent goes on', async () => {
@@ -149,6 +152,12 @@ test('what the user writes answers it, and asked again after that it is new', as
   const after = await now()
   expect(after.rests?.todo?.at).toBeGreaterThan(before.rests?.todo?.at ?? 0)
   expect(after.rests?.todo?.at).toBe(after.rests?.since)
+
+  // What it asks next is what the user sees, although the agent used no tool in between.
+  await send('It really is')
+  await until((chat) => expect(chat.rests).toBeNull())
+  play(says(status('Unlock the phone')), waits('a'))
+  await until((chat) => expect(todoOf(chat)?.text).toBe('Unlock the phone'))
   end()
   await ended(events)
 })

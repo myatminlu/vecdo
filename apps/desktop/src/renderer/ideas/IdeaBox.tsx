@@ -1,10 +1,11 @@
 import { ago, type Idea, type Project } from '@vecdo/protocol'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import iconClose from '../assets/icon-close.svg'
 import { saveDraft, useDraft } from '../composer/drafts.ts'
 import { Button, Icon } from '../parts/parts.tsx'
 import { useSteady } from '../parts/steady.ts'
+import { VoiceContext } from '../voice/context.ts'
 import { type IdeaClient, IdeaFields, useIdeaDraft, useIdeaFocus } from './IdeaEditor.tsx'
 import styles from './Ideas.module.css'
 import { hasIdea, NEW_IDEA } from './plan.ts'
@@ -61,6 +62,9 @@ export function IdeaBox({
   const draft = useIdeaDraft(client, idea, text, write, project)
   const box = useRef<HTMLDivElement>(null)
   useIdeaFocus(box)
+  const voice = useContext(VoiceContext)
+  /** While the user speaks into it, a button only finishes that: they see the words before the box goes with them. */
+  const speaks = () => voice?.control.finishIn(box.current) === true
 
   const changed = idea === null ? hasIdea(text) : text !== first || draft.projectId !== idea.projectId
   /** Keeps what was written, when something was. `null`: it could not be kept, and the box stays and says why. */
@@ -77,9 +81,10 @@ export function IdeaBox({
     return { idea: saved }
   }
   const close = useSteady(async () => {
-    if (!draft.busy && (await kept())) onClose()
+    if (!draft.busy && !speaks() && (await kept())) onClose()
   })
   const then = async (act: (idea: Idea) => void) => {
+    if (speaks()) return
     const now = await kept()
     if (!now?.idea) return
     onClose()
@@ -101,6 +106,7 @@ export function IdeaBox({
         </div>
         <IdeaFields
           large
+          draftKey={idea ? undefined : draftKey}
           draft={draft}
           projects={projects}
           onEnter={() => void close()}
@@ -120,6 +126,7 @@ export function IdeaBox({
                 <Button
                   look="ghost"
                   onClick={() => {
+                    if (speaks()) return
                     saveDraft(draftKey, '')
                     onClose()
                   }}
