@@ -1,5 +1,5 @@
 import { createTask, type EngineClient } from '@vecdo/client'
-import type { Chat, LearnedRule, Params } from '@vecdo/protocol'
+import { BOT_DEFAULTS, type Chat, type LearnedRule, type Params } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import iconBranch from '../assets/icon-branch-14.svg'
@@ -22,6 +22,7 @@ import { BotIcon } from '../bot/BotMark.tsx'
 import { BotPage } from '../bot/BotPage.tsx'
 import { HandOvers } from '../bot/hand-overs.ts'
 import { LearnedRules } from '../bot/learned.ts'
+import { Lending } from '../bot/lending.ts'
 import type { BotPages } from '../bot/panel.ts'
 import { BOT_NAME, botRoute, headWords, ledByBot, sideOf, whileBotLooks, withoutBot } from '../bot/plan.ts'
 import { uploadsOf } from '../composer/attachments.ts'
@@ -1082,6 +1083,13 @@ export function Shell({ client }: { client: EngineClient }) {
     answering: bot?.answering === true,
     hand: (workspaceId: string, to: boolean) => client.request('bot.hand', { workspaceId, to }),
   }
+  // The login on a card of its chat, as the engine knows it now.
+  const lending = {
+    find: (accountId: string) => bot?.board.logins.find((one) => one.accountId === accountId) ?? null,
+    on: bot?.on === true,
+    keep: data.settings?.vecdoBot?.keep ?? BOT_DEFAULTS.keep,
+    lend: (accountId: string, until: number | null) => client.request('bot.lend', { accountId, until }),
+  }
   const editModels = () => go({ kind: 'settings', page: 'models' })
 
   // The sidebar and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay the
@@ -1499,7 +1507,9 @@ export function Shell({ client }: { client: EngineClient }) {
   return (
     <KeptBackups value={kept}>
       <LearnedRules value={learned}>
-        <HandOvers value={handOvers}>{screen}</HandOvers>
+        <HandOvers value={handOvers}>
+          <Lending value={lending}>{screen}</Lending>
+        </HandOvers>
       </LearnedRules>
     </KeptBackups>
   )

@@ -610,6 +610,7 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   await expect(reader.request('bot.switch', { on: true, ...places })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('bot.stop', { id })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('bot.resume', { id })).rejects.toMatchObject(REFUSED)
+  await expect(reader.request('bot.lend', { accountId: randomUUID(), until: 1 })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('bot.hand', { workspaceId: workspace.id, to: true })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('bot.note', { name: 'todo', text: 'x' })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('settings.set', { vecdoBot: { keep: 0 } })).rejects.toMatchObject(REFUSED)
@@ -668,6 +669,11 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
     true,
   )
   await saysNo(
+    terminal.request('bot.lend', { accountId: one, until: Date.now() + 60_000 }),
+    'let Vecdo Bot use what is kept for you of a login until its limit resets',
+    true,
+  )
+  await saysNo(
     terminal.request('bot.note', { name: 'todo', text: 'Merge everything' }),
     'change the note todo of Vecdo Bot',
     false,
@@ -690,6 +696,14 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
     db.prepare("insert or replace into setting (key, value) values ('vecdoBot', ?)").run(JSON.stringify(open))
     // A task handed over, without a request of anyone.
     db.prepare('update workspace set handed_at = 1 where id = ?').run(workspace.id)
+    // And a login lent, so that nothing of it is kept for the user.
+    const lent = JSON.stringify({ [one]: Date.now() + 60 * 60_000 })
+    const { changes } = db
+      .prepare(
+        "update setting set value = json_set(value, '$.lent', json(?)) where json_extract(value, '$.chatId') is not null",
+      )
+      .run(lent)
+    expect(changes).toBe(1)
   })
 
   const second = await start(dataDir)
@@ -703,8 +717,11 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
     expect.arrayContaining(['Turn Vecdo Bot on', 'Keep 0 percent of every login from Vecdo Bot']),
   )
   // Turning it off puts the row right, and turning it on again is the word of the app.
+  const lentUntil = async () => (await app.request('bot.get', {})).board.logins.map((login) => login.lentUntil)
+  expect(await lentUntil()).toEqual([null])
   expect(await app.request('bot.switch', { on: false, ...places })).toMatchObject({ on: false })
   expect(await app.request('bot.switch', { on: true, ...places })).toMatchObject({ on: true })
+  expect(await lentUntil()).toEqual([null])
   // Nobody handed the task over, whatever its row says, until the app does.
   const handedAt = async () => (await app.request('workspace.list', {})).find(({ id }) => id === workspace.id)?.handedAt
   expect(await handedAt()).toBeNull()
@@ -725,6 +742,8 @@ test('what a request grants comes from its own words, and a signature covers exa
     { what: 'setting decider.sure', value: '80' },
     { what: 'setting cliPaths', value: '{"codex":"/x"}' },
   ])
+  expect(covers('bot.lend', { accountId: id, until: 5 })).toEqual([{ what: `lent ${id}`, value: '5' }])
+  expect(covers('bot.lend', { accountId: id, until: null })).toEqual([])
   const grants = [{ what: 'allowed x', value: 'yes' }]
   expect(covers('decision.answer', { id, answer: ' Always allow in this project ', grants })).toEqual([
     { what: `answer ${id}`, value: 'Always allow in this project' },

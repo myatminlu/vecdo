@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type ChatEvent, type Decision, PERMISSION } from '@vecdo/protocol'
@@ -340,6 +341,73 @@ test('the bot asks to lead only what the owner asked for in that turn, and leads
   // What it leads already needs no card.
   await tell('Lead Mine.', tool('ask_to_lead', { tasks: ['Mine'] }))
   expect(cards()).toHaveLength(1)
+})
+
+test('a login is lent below what is kept only by the owner, only that one, and only until its limit resets', async () => {
+  const { tell, project, plan, chat, client, idOf, has, get, log, woken, clock, nameOf, wakesOf } = await setup()
+  const uses = async (label: string, used: number) => {
+    plan.used.set(label, used)
+    await client().request('account.check', { id: idOf(label) })
+  }
+  await uses('Saya', 91)
+  const cards = () => chat.events.flatMap(({ event }) => (event.type === 'lend.asked' ? [event] : []))
+  const saya = async () => (await get()).board.logins.find(({ label }) => label === 'Saya')
+  const on = (name: string, login: string) => tool('new_task', { project: project.name, name, task: 'Hello', login })
+  // Kept: no task starts there, and none of these names shows a card.
+  expect(await tell('Go', on('Early', 'Saya'))).toContain('kept for the owner')
+  expect(await tell('Use it', tool('ask_to_borrow', { login: 'Nobody' }))).toContain('No login "Nobody" is ticked')
+  expect(await tell('Use it', tool('ask_to_borrow', { login: 'YEC' }))).toContain('nothing to lend')
+  expect(cards()).toEqual([])
+  await tell('Use up Saya, it resets soon.', tool('ask_to_borrow', { login: 'saya' }))
+  expect(cards()).toMatchObject([{ accountId: idOf('Saya'), text: expect.stringContaining('Nothing is lent until') }])
+  // The card itself lends nothing.
+  expect(await tell('Go', on('Early', 'Saya'))).toContain('kept for the owner')
+  expect(await saya()).toMatchObject({ lentUntil: null, lend: { until: plan.resetsAt } })
+
+  // Never longer than its limit, never one that keeps nothing back, and never one that is not ticked.
+  const lend = (label: string, until: number | null) => client().request('bot.lend', { accountId: idOf(label), until })
+  await expect(lend('Saya', plan.resetsAt + 60 * 60_000)).rejects.toThrow('resets at another time')
+  await expect(lend('Saya', Date.now() - 1)).rejects.toThrow('resets at another time')
+  await expect(lend('YEC', plan.resetsAt)).rejects.toThrow('nothing to lend')
+  await client().request('settings.set', { vecdoBot: { logins: [idOf('YEC')] } })
+  await expect(lend('Saya', plan.resetsAt)).rejects.toThrow('is not ticked')
+  await client().request('settings.set', { vecdoBot: { logins: [idOf('Saya'), idOf('YEC')] } })
+  expect(await log('lent')).toEqual([])
+
+  await lend('Saya', plan.resetsAt)
+  await lend('Saya', plan.resetsAt) // the same again does nothing
+  expect(await log('lent')).toHaveLength(1)
+  expect(await saya()).toMatchObject({ lentUntil: plan.resetsAt, closed: null })
+  await woken(1)
+  expect(wakesOf()).toHaveLength(1)
+  await uses('YEC', 95) // what is kept of the others stays kept
+  expect(await tell('Go', on('Other', 'YEC'))).toContain('kept for the owner')
+  await tell('Go', on('Late', 'Saya'))
+  expect(nameOf((await has('Late', 'finished')).lastTurn.accountId)).toBe('Saya')
+
+  // Taken back, it is kept again at once.
+  await lend('Saya', null)
+  expect(await saya()).toMatchObject({ lentUntil: null, closed: expect.stringContaining('kept for the owner') })
+  // And when its limit resets, whatever is used of the next week.
+  await lend('Saya', plan.resetsAt)
+  clock.ahead += plan.resetsAt - Date.now() + 60_000
+  plan.resetsAt += 7 * 24 * 60 * 60_000
+  await uses('Saya', 85)
+  expect(await saya()).toMatchObject({ lentUntil: null, closed: expect.stringContaining('kept for the owner') })
+})
+
+test('Vecdo Bot that is turned off and on again has nothing lent any more', async () => {
+  const { plan, client, idOf, get, turnOn } = await setup()
+  plan.used.set('Saya', 91)
+  await client().request('account.check', { id: idOf('Saya') })
+  await client().request('bot.lend', { accountId: idOf('Saya'), until: plan.resetsAt })
+  await client().request('bot.switch', {
+    ...{ on: false, projectId: randomUUID() },
+    workspaceId: randomUUID(),
+    chatId: randomUUID(),
+  })
+  await turnOn()
+  expect((await get()).board.logins.map(({ lentUntil }) => lentUntil)).toEqual([null, null])
 })
 
 test('a task of a main chat that is handed over and taken back never leaves that chat', async () => {

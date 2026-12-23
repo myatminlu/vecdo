@@ -25,7 +25,7 @@ import { type Authority, triedBefore } from './authority.ts'
 import type { Computer } from './computer.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
-import { type Named, namedIn, namedShort, namedText } from './references.ts'
+import { loginName, type Named, namedIn, namedShort, namedText } from './references.ts'
 import type { Runner } from './runner.ts'
 import type { Skills } from './skills.ts'
 import type { Store, Wake } from './store.ts'
@@ -34,6 +34,7 @@ import {
   BOT_LIMITS,
   BotNotes,
   boardText,
+  clock,
   commandText,
   count,
   cutTo,
@@ -49,7 +50,15 @@ import {
 import { computerLine } from './vecdo-bot-computer.ts'
 import { addedShort } from './vecdo-bot-files.ts'
 import type { BotPulls } from './vecdo-bot-pulls.ts'
-import { botSettings, botWorker, workerName, workingForBot } from './vecdo-bot-rules.ts'
+import {
+  botRules,
+  botSettings,
+  botWorker,
+  lendable,
+  taskModelOf,
+  workerName,
+  workingForBot,
+} from './vecdo-bot-rules.ts'
 import {
   answeringText,
   BOT_WAKE_STATUS,
@@ -322,6 +331,8 @@ export class VecdoBot implements BotWakes {
     // counts as on here, and a row that says on without such a word is put right too.
     if (!this.#store.botRowIsOn()) return this.get()
     this.#store.switchBot(false)
+    // What the user lent it is theirs again, also when they turn it on later.
+    for (const id of this.#store.lentLogins().keys()) this.#store.setLent(id, null)
     this.#log('off', 'You turned it off.')
     this.#gate?.release()
     const { chatId } = this.#store.getBot()
@@ -423,6 +434,32 @@ export class VecdoBot implements BotWakes {
     // Somebody who hands over one task often hands over more, so it waits a little and is told of them together.
     if (chat) this.#wake('task.handed', `handed:${workspaceId}:${now}`, chat.id, {}, now + 6 * this.#delays.soonMs)
     return handed
+  }
+
+  /** "Use it until 08:00", and "Take back": one login also below what is kept for the user, until its limit resets. */
+  lend({ accountId, until }: Params<'bot.lend'>): VecdoBotState {
+    const account = this.#store.getAccount(accountId)
+    const now = this.#now()
+    const lent = this.#store.lentLogins(now).get(accountId)
+    if (until === null) {
+      this.#store.setLent(accountId, null, now)
+      if (lent) this.#log('unlent', `You took back what is kept for you on ${loginName(account)}.`)
+      return this.get()
+    }
+    if (lent === until) return this.get()
+    if (!this.#isOn()) throw new RequestError('invalid', 'Vecdo Bot is off. Turn it on in Settings first.')
+    // By what the engine knows now, whatever the card showed: never longer than until the limit resets.
+    const offer = lendable(account, taskModelOf(this.#store, account), botRules(this.#store, now), now)
+    if ('why' in offer)
+      throw new RequestError('invalid', `${loginName(account)} ${offer.why}, so there is nothing to lend`)
+    if (until <= now || Math.abs(until - offer.until) > RESET_DRIFT_MS) {
+      throw new RequestError('invalid', 'Its limit resets at another time by now. Look at the card again.')
+    }
+    this.#store.setLent(accountId, until, now)
+    this.#log('lent', `You lent it all of ${loginName(account)} until ${clock(until)}.`)
+    const { chatId } = this.#store.getBot()
+    if (chatId) this.#wake('bot.lent', `lent:${accountId}:${now}`, chatId, {}, now + this.#delays.soonMs)
+    return this.get()
   }
 
   log(limit = 100): BotAction[] {
@@ -556,6 +593,14 @@ export class VecdoBot implements BotWakes {
     // It read every question that waited when its last turn began, so it may have prepared this one before it was told.
     const asked = wake.kind === 'task.asks' && decisionId ? this.#store.findDecision(decisionId) : undefined
     if (asked && triedBefore(asked)) return { gone: 'Vecdo Bot has left it to the user already.' }
+    if (wake.kind === 'bot.lent') {
+      const lent = [...this.#store.lentLogins(now)].map(
+        ([id, until]) => `${loginName(this.#store.getAccount(id))} until ${clock(until)}`,
+      )
+      if (lent.length === 0) return { gone: 'It was taken back.' }
+      const detail = lent.join(', ')
+      return { ready: { kind: wake.kind, name: '', chatId, workspaceId: '', branch: '', detail, said: null } }
+    }
     if (wake.kind.startsWith('bot.')) {
       const detail = away ? `${clock(away.from)} – ${clock(away.to)}` : null
       return { ready: { kind: wake.kind, name: '', chatId, workspaceId: '', branch: '', detail, said: null } }
@@ -1048,19 +1093,15 @@ export class VecdoBot implements BotWakes {
   }
 }
 
-const pad = (n: number) => String(n).padStart(2, '0')
-
-/** A time as the user's clock shows it. */
-export function clock(at: number): string {
-  const day = new Date(at)
-  return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())} ${pad(day.getHours())}:${pad(day.getMinutes())}`
-}
-
 const end = (text: string, most: number) => (text.length > most ? `…${text.slice(-most)}` : text)
+
+/** How far the time of a reset may be from the one on the card: a CLI says it a little differently each time. */
+const RESET_DRIFT_MS = 10 * 60_000
 
 /** What only the bot itself is woken for, besides its tasks and the time when nothing ran. */
 const OWN_REASONS: Record<string, string> = {
   'bot.resumed': 'you resumed it',
+  'bot.lent': 'you lent it a login',
   'bot.cut': 'its last turn was cut off',
 }
 
@@ -1124,6 +1165,8 @@ export function newsText(ready: Ready[], meanwhile?: { limits: string[]; wentOn:
     }
     if (kind === 'bot.resumed')
       return `- The owner had stopped you and your tasks (${detail}), and pressed Resume now. Go on where things stand.`
+    if (kind === 'bot.lent')
+      return `- The owner lent you what is kept for them: ${detail}. Until then you and your tasks may use all that is left there, and only there. Go on with what waited for it.`
     if (kind === 'bot.cut')
       return '- Your last turn was cut off before its end. Look at what it was doing, in the last words and on the board, and do what is left of it.'
     if (kind === 'bot.heartbeat')
