@@ -582,6 +582,12 @@ export const TurnEvent = z.discriminatedUnion('type', [
     to: z.object({ projectId: Id, name: z.string() }),
     tasks: z.array(Id),
   }),
+  /**
+   * A command ran without a question although Vecdo could not read a script or a program of it first, as the owner
+   * decided on 2026-12-23, so that clients list all of them at the end of the turn. `guarded`: in the data guard, which
+   * held it. Else the user had allowed such commands for this task.
+   */
+  z.object({ type: z.literal('unread.ran'), command: z.string(), guarded: z.boolean() }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
   z.object({
@@ -1960,6 +1966,14 @@ export const Settings = z.object({
      * it as it is.
      */
     backedUp: z.boolean().optional(),
+    /**
+     * Before a script or a program that Vecdo cannot read first, and of which nothing that it can read is asked, as the
+     * owner decided on 2026-12-23: off at first, so that it runs in the data guard without a question and the chat lists
+     * it at the end of the turn (`unread.ran`), and with Full access is asked once for each task. On: asked every time.
+     * Never what comes in from elsewhere to run, like curl … | sh. Older engines do not say it, and a client that does not
+     * say it leaves it as it is.
+     */
+    unread: z.boolean().optional(),
   }),
   /**
    * After how many minutes an unanswered question of an agent is answered with the option it recommends. `null`: never.

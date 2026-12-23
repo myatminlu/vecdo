@@ -475,6 +475,12 @@ test('a decision looks like the kind of the design that fits what it offers', ()
       ),
     ),
   ).toBe('once')
+  // But a script that Vecdo only cannot read first may go for the whole task, and the engine says what that allows.
+  const unread = decision('data', [PERMISSION.once, PERMISSION.forTask, PERMISSION.no])
+  const options = unread.options.map((option) =>
+    option.label === PERMISSION.forTask ? { ...option, description: 'Also whatever else it cannot read.' } : option,
+  )
+  expect(lookOf({ ...unread, options })).toBe('scoped')
   expect(lookOf(decision('question', ['Red', 'Blue']))).toBe('question')
   expect(lookOf(decision('spend', ['Spend up to $5', "Don't spend"]))).toBe('spend')
   // A sign-in in the browser has its own buttons, the first one to sign in.

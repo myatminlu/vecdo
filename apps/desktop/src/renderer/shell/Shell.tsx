@@ -78,6 +78,7 @@ import { FollowUps } from '../task/follow-ups.ts'
 import { NewTab } from '../task/NewTab.tsx'
 import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
 import { TaskView } from '../task/TaskView.tsx'
+import { WhenToAsk } from '../task/UnreadLine.tsx'
 import { BranchMenu } from './BranchMenu.tsx'
 import { CleanUpTasks } from './CleanUpTasks.tsx'
 import { CloneDialog } from './CloneDialog.tsx'
@@ -1046,6 +1047,8 @@ export function Shell({ client }: { client: EngineClient }) {
     undo: (id: string) => client.request('backup.undo', { id }),
     open: () => go({ kind: 'settings', page: 'storage' }),
   }
+  // From what ran without a question in a chat to where the user can want to be asked.
+  const whenToAsk = () => go({ kind: 'settings', page: 'when' })
   // What Vecdo Bot learned from the user's own answers, for its chat, the log and its settings.
   const learned = {
     rules: data.bot?.learned?.rules ?? null,
@@ -1463,7 +1466,9 @@ export function Shell({ client }: { client: EngineClient }) {
   // What Vecdo kept before commands took it away, for the lines of the chats and for Storage.
   return (
     <KeptBackups value={kept}>
-      <LearnedRules value={learned}>{screen}</LearnedRules>
+      <LearnedRules value={learned}>
+        <WhenToAsk value={whenToAsk}>{screen}</WhenToAsk>
+      </LearnedRules>
     </KeptBackups>
   )
 }

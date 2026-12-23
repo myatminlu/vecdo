@@ -177,6 +177,8 @@ export type Block =
       Extract<ChatEvent['event'], { type: 'task.moved' }>,
       'type'
     >)
+  /** At the end of a turn: the commands of it that Vecdo could not read first and that ran without a question. */
+  | { type: 'unread'; key: string; ran: { command: string; guarded: boolean }[] }
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
   | { type: 'secret'; key: string; name: string; note: string; by: 'agent' | 'user' }
@@ -299,7 +301,11 @@ export function transcript(events: ChatEvent[]): Block[] {
     if (step) step.unfinished = true
     reviewing[which] = null
   }
-  const ended = () => {
+  /** What ran unread in the turn that goes on, for one line at its end. */
+  let unread: { command: string; guarded: boolean }[] = []
+  const ended = (key: string) => {
+    if (unread.length > 0) blocks.push({ type: 'unread', key: `${key}:unread`, ran: unread })
+    unread = []
     for (const added of waiting) added.state = 'unread'
     waiting = []
     // A use of a skill that never said whether it worked, like when the turn was stopped, counts as done.
@@ -342,6 +348,7 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'turn.started':
         said = null
         handed = null
+        unread = []
         skills = new Map()
         unanswered('turn')
         if (event.movedFrom) note(`${key}:moved`, { kind: 'moved', from: event.movedFrom, to: event.accountId, at })
@@ -374,7 +381,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       }
       case 'turn.finished': {
-        ended()
+        ended(key)
         const ms = work.worked?.ms
         if (ms !== undefined) blocks.push({ type: 'worked', key, ms, ...reviews.outcome })
         // What the agent left to the user in its status: a card of its own under the answer, mostly optional.
@@ -498,6 +505,9 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'learned':
         blocks.push({ ...event, key })
         break
+      case 'unread.ran':
+        unread.push({ command: event.command, guarded: event.guarded })
+        break
       case 'task.moved': {
         const { type: _, ...moved } = event
         const before = blocks.findLast((block) => block.type === 'moved')
@@ -549,15 +559,15 @@ export function transcript(events: ChatEvent[]): Block[] {
         note(key, { kind: 'notice', text: goesOnAt(event.until) })
         break
       case 'turn.failed':
-        ended()
+        ended(key)
         note(key, { kind: 'failed', reason: event.reason, message: event.message, ...worked() })
         break
       case 'turn.stopped':
-        ended()
+        ended(key)
         note(key, { kind: 'stopped', by: event.by, ...worked() })
         break
       case 'turn.paused':
-        ended()
+        ended(key)
         note(key, { kind: 'paused', by: event.by, at, detail: pausedDetail(event), ...worked() })
         break
       case 'retry':

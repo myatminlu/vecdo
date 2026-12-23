@@ -160,9 +160,7 @@ export function DecisionCard({
             : keptFirst
               ? 'Asked every time.'
               : 'Asked every time, because it can lose data.'
-          : scope === PERMISSION.always
-            ? scopeNote(decision, scope)
-            : null
+          : scopeNote(decision, scope)
 
   // Choices with pictures, which the agent gave with ask_user: each picture on its choice, the rest beside them.
   const withPictures = look === 'question' && decision.options.some(({ picture }) => picture)

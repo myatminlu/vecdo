@@ -109,6 +109,7 @@ import {
   withoutFolder,
   workedFor,
 } from './transcript.ts'
+import { UnreadLine } from './UnreadLine.tsx'
 import { WakeLine } from './WakeLine.tsx'
 
 /** The same list while a chat has no answer from the terminal, so that nothing is made again for it. */
@@ -413,6 +414,8 @@ export function Conversation({
                   last={block.rules.filter((id) => lastOfRule.get(id) === block.key)}
                 />
               )
+            case 'unread':
+              return <UnreadLine key={block.key} ran={block.ran} folder={folder} />
             case 'moved': {
               const { key, type: _, ...moved } = block
               return <MovedLine key={key} {...moved} />

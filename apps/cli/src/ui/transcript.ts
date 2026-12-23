@@ -29,6 +29,7 @@ import {
   movedWords,
   secretWords,
   thoughtLine,
+  unreadWords,
   VERBS,
   whenWords,
 } from '../print.ts'
@@ -202,6 +203,9 @@ export class Transcript extends Container {
         break
       case 'task.moved':
         this.say(movedWords(event), quiet)
+        break
+      case 'unread.ran':
+        this.say(unreadWords(event), quiet)
         break
       case 'followup':
         this.say(`Looks again ${whenWords(event.dueAt)}: ${event.title}`, quiet)

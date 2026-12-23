@@ -469,6 +469,7 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
       'Use Docker and docker compose, on a Mac. A container sees only the folders of the task, and what another task or you made is not stopped, changed or removed. What Vecdo does not know of Docker, it refuses.',
       'Change and reset a database that is surely on this computer: a server here, a container of your Docker or a file of the task. The chat says what went and how to make it again. Behind a tunnel or where Vecdo cannot tell, it is asked.',
       "Push the task's own branch and open its pull request, unless you turn that on below.",
+      'In the data guard, run a script that Vecdo cannot read first, unless you turn that on below. The chat lists all of them when the work is done.',
       "Move a branch forward to the server's commits, like git pull --ff-only, and open pages of this computer in a browser.",
     ],
   },
@@ -480,6 +481,7 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
       'Deleting or changing a database elsewhere, like staging or production.',
       'Pushing to main, other shared branches or another server, and merging, as the switches below say. So is changing to which server git pushes.',
       'Force pushing, rewriting git history and deleting branches on the server, unless Vecdo kept what goes first and the switch below is off.',
+      'Running a script from the internet, like curl … | sh, and with Full access, once for each task, one that Vecdo cannot read first.',
       'In the data guard, changing or deleting your files outside the task, and a container that reaches more than the folders of the task, which then runs outside it.',
       'Showing a password, a key or a token, like gh auth token or a file in ~/.ssh.',
       'Spending money, like with an API key or AI credits, and sites in the browser where you are signed in.',
@@ -521,7 +523,8 @@ function RiskGroups() {
       ))}
       <p className={page.note}>
         A project with Full access has no data guard: like in your own terminal, only deleting data, rewriting git
-        history that Vecdo could not keep first, spending money and showing passwords, keys or tokens are asked.
+        history that Vecdo could not keep first, spending money, showing passwords, keys or tokens, and once for each
+        task a script that Vecdo cannot read first are asked.
       </p>
     </>
   )
@@ -600,6 +603,18 @@ export function WhenToAskPage({ state, settings }: { state: EngineState; setting
                 on={ask.backedUp ?? false}
                 label="Ask before git history that Vecdo kept first goes"
                 onChange={(on) => change({ askBefore: { ...ask, backedUp: on } })}
+              />
+            }
+          />
+          <SettingsRow
+            name="Scripts that Vecdo cannot read first"
+            detail="Like a script that a variable names. Off: in the data guard they run without asking, and the chat lists them when the work is done. With Full access Vecdo asks once for each task. A push or a change of a database elsewhere that such a script hides shows only in that list. Always asked: what the command itself shows, like a push to main, and scripts from the internet, like curl … | sh."
+            wrap
+            control={
+              <Toggle
+                on={ask.unread ?? false}
+                label="Ask before scripts that Vecdo cannot read first"
+                onChange={(on) => change({ askBefore: { ...ask, unread: on } })}
               />
             }
           />

@@ -813,7 +813,7 @@ export class Runner {
         // What the command would open in another app, Vecdo shows itself. Not for a run that only reports.
         const instead = readOnly ? null : await this.#openHere?.instead(turn, command, cwd, folder, shell)
         if (instead) return { allowed: false, message: instead.message }
-        return this.#decisions.permit(turn, command, paths, folder, about, mode, shell)
+        return this.#decisions.permit(turn, command, paths, folder, about, mode, shell, !unguarded)
       },
     }
     const attachments = files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))

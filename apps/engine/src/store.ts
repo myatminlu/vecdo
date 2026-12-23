@@ -162,7 +162,7 @@ type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
 
 /** Agents ask before they push, merge, deploy or publish, until the user turns it off. */
 /** Its own branch can be deleted and a pull request closed, so they are not asked at first. */
-export const ASK_BEFORE = { push: true, publish: true, branch: false, backedUp: false }
+export const ASK_BEFORE = { push: true, publish: true, branch: false, backedUp: false, unread: false }
 
 /** The key of the servers that the user removed, beside the settings, which `Settings` leaves out. */
 const REMOVED_MCP = 'removedMcpServers'
@@ -3296,6 +3296,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'followup':
     case 'backup':
     case 'learned':
+    case 'unread.ran':
     case 'review.finished':
     case 'secret.saved':
     case 'merge':

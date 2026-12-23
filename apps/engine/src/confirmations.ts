@@ -137,6 +137,10 @@ const SWITCHES: Record<string, [on: string, off: string]> = {
     'ask before git history goes that Vecdo kept first',
     'stop asking before git history goes that Vecdo kept first',
   ],
+  'askBefore.unread': [
+    'ask before scripts that Vecdo cannot read first',
+    'stop asking before scripts that Vecdo cannot read first, in the data guard',
+  ],
   'decider.merge': ['let the Decider merge when everything is green', 'stop the Decider from merging'],
 }
 
