@@ -19,6 +19,7 @@ import {
 import { act, type ComponentProps, createElement, type ReactNode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { HandOvers } from '../src/renderer/bot/hand-overs.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
 
@@ -300,7 +301,7 @@ test('after the computer slept, its chat has a card of that time, and links of p
 test('the sidebar has the bot on top and its mark on its tasks, and hides This computer while only the bot is there', async () => {
   const { sideOf, withoutBot } = await import('../src/renderer/bot/plan.ts')
   const { listsOf } = await import('../src/renderer/state/same.ts')
-  const { data, started, split, mine } = world()
+  const { bot, data, started, split, mine } = world()
   const asked = { ...data, waiting: [question(started.chat, 'How?', 1)] }
   const tasks = [started, split, mine]
   const routes: unknown[] = []
@@ -324,6 +325,19 @@ test('the sidebar has the bot on top and its mark on its tasks, and hides This c
       .some((one) => one.querySelector('[aria-label="Led by Vecdo Bot"]'))
   expect([marked('Checkout'), marked('ကိုယ်ပိုင် အလုပ်')]).toEqual([true, false])
   expect(holder.textContent).not.toContain('This computer')
+  // A project that the user handed over has the mark too, with until when, but not while the bot is off.
+  const markOf = async (of: EngineData) => {
+    const header = (await draw(sidebar(of))).querySelector('button[title="The tasks of ဆိုင် by day"]')
+    return header?.querySelector('[role="img"]')?.getAttribute('title') ?? null
+  }
+  const handed = (more: Partial<Project>) => ({
+    ...data,
+    projects: data.projects.map((one) => (one.computer ? one : { ...one, ...more })),
+  })
+  expect(await markOf(data)).toBeNull()
+  expect(await markOf(handed({ handedAt: 1 }))).toBe('Vecdo Bot leads this project')
+  expect(await markOf(handed({ handedAt: 1, handedUntil: AT }))).toMatch(/leads this project until (.+, )?2:02 pm$/)
+  expect(await markOf({ ...handed({ handedAt: 1 }), bot: { ...bot, on: false } })).toBeNull()
   // An engine from before it: no row, and nothing is hidden.
   const older = await draw(sidebar({ ...data, bot: null }))
   expect(older.querySelector('button[aria-label^="Vecdo Bot."]')).toBeNull()
@@ -441,6 +455,7 @@ test('the board opens its lines to the tasks, says a brake that holds, and can s
   const holder = await draw(
     createElement(app.Board, {
       ...{ bot: { ...bot, board }, own: BOT_DEFAULTS, picker: null, notes: [], onOpenLink: () => {} },
+      ...{ handed: [], onOpenProject: () => {} },
       onOpenTask: (id: string) => opened.push(id),
     }),
   )
@@ -462,6 +477,44 @@ test('the board opens its lines to the tasks, says a brake that holds, and can s
   expect(goals.map((goal) => goal.textContent)).toEqual(['SIM1/1', 'SIM'])
 })
 
+test('the board says what is handed over and until when, and takes each back', async () => {
+  const { bot, shop, mine } = world()
+  const [asked, opened]: [unknown[], string[]] = [[], []]
+  const board = (more: Partial<VecdoBot> = {}) =>
+    createElement(
+      HandOvers,
+      {
+        value: {
+          ...{ find: () => null, project: () => null, on: true, answering: true },
+          hand: async (id: string, to: boolean) => asked.push([id, to]),
+          handProject: async (id: string, to: boolean) => asked.push([id, to]),
+        },
+      },
+      createElement(app.Board, {
+        ...{ bot: { ...bot, ...more }, own: BOT_DEFAULTS, picker: null, notes: [], onOpenLink: () => {} },
+        handed: [
+          { kind: 'project', id: shop.id, name: 'ဆိုင်', until: null },
+          { kind: 'task', id: mine.workspace.id, name: 'ကိုယ်ပိုင် အလုပ်', until: AT },
+        ],
+        ...{ onOpenTask: (id: string) => opened.push(id), onOpenProject: (id: string) => opened.push(id) },
+      }),
+    )
+  const part = (await draw(board())).querySelector<HTMLElement>('section[aria-label="HANDED OVER"]')
+  expect(part?.textContent).toContain('All of ဆိုင်until you take it back')
+  expect(part?.textContent).toMatch(/ကိုယ်ပိုင် အလုပ်until (Dec 19, )?2:02 pm/)
+  await click(button('Take back ဆိုင်', part as HTMLElement))
+  await click(button('Take back ကိုယ်ပိုင် အလုပ်', part as HTMLElement))
+  expect(asked).toEqual([
+    [shop.id, false],
+    [mine.workspace.id, false],
+  ])
+  await click(button('All of ဆိုင်', part as HTMLElement))
+  await click(button('2:02 pm', part as HTMLElement))
+  expect(opened).toEqual([shop.id, mine.workspace.id])
+  // While the bot is off they are all the user's own, so nothing stands there as handed over.
+  expect((await draw(board({ on: false }))).querySelector('section[aria-label="HANDED OVER"]')).toBeNull()
+})
+
 type Actions = ReturnType<typeof app.useBotActions>
 /** The actions of the bot, as the window has them, with what they ask first. */
 function ActionsWindow({ of, hand }: { of: Parameters<typeof app.useBotActions>[0]; hand: (now: Actions) => void }) {
@@ -469,10 +522,16 @@ function ActionsWindow({ of, hand }: { of: Parameters<typeof app.useBotActions>[
   hand(now)
   return now.dialog
 }
-async function actions(bot: VecdoBot | null, led: ReadonlySet<string>, client: EngineClient) {
+async function actions(
+  bot: VecdoBot | null,
+  led: ReadonlySet<string>,
+  client: EngineClient,
+  { projects = [], workspaces = [] }: Partial<Pick<EngineData, 'projects' | 'workspaces'>> = {},
+) {
   const held: { now: Actions | null } = { now: null }
   const problems: (string | null)[] = []
-  const of = { client, bot, led, onProblem: (problem: string | null) => void problems.push(problem) }
+  const onProblem = (problem: string | null) => void problems.push(problem)
+  const of = { client, bot, led, projects, workspaces, onProblem }
   const hand = (now: Actions) => {
     held.now = now
   }
@@ -480,7 +539,7 @@ async function actions(bot: VecdoBot | null, led: ReadonlySet<string>, client: E
   return { now: () => held.now as Actions, problems }
 }
 
-test('a task is handed to the bot and taken back in its menu, and what a task of it split off goes with that one', async () => {
+test('a task is handed to the bot and taken back in its menu, and one that a task of it split off by itself too', async () => {
   const { bot, own, started, split, mine } = world()
   const { client, of } = engine()
   const led = new Set([started.workspace.id, split.workspace.id])
@@ -489,10 +548,11 @@ test('a task is handed to the bot and taken back in its menu, and what a task of
     now()
       .taskRows(one)
       .map(({ name }) => name)
-  expect([names(mine), names(started), names(split), names(own)]).toEqual([
-    ['Hand to Vecdo Bot'],
+  // The first row hands over one task: the card of a question has it as its button.
+  expect(names(mine)[0]).toBe('Hand to Vecdo Bot')
+  expect([names(started), names(split), names(own)]).toEqual([
     ['Take back from Vecdo Bot'],
-    [],
+    ['Take back from Vecdo Bot'],
     [],
   ])
   const handed = { ...split, workspace: { ...split.workspace, handedAt: 1 } }

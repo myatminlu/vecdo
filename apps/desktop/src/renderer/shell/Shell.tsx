@@ -1,5 +1,5 @@
 import { createTask, type EngineClient } from '@vecdo/client'
-import { BOT_DEFAULTS, type Chat, type LearnedRule, type Params } from '@vecdo/protocol'
+import { BOT_DEFAULTS, type Chat, type LearnedRule, type Params, type Project } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import iconBranch from '../assets/icon-branch-14.svg'
@@ -563,7 +563,11 @@ export function Shell({ client }: { client: EngineClient }) {
   )
   /** How it is, for the sidebar and for its character. */
   const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered)
-  const bots = useBotActions({ client, bot, led, onProblem: setProblem })
+  const { projects: allProjects, workspaces: allWorkspaces } = everything
+  const bots = useBotActions({
+    ...{ client, bot, led, projects: allProjects, workspaces: allWorkspaces },
+    onProblem: setProblem,
+  })
   // Pause all, Pause selected and Resume all: the row of the sidebar, the banner and what they ask first.
   const withBot = bot?.on && bot.stopped?.by === 'user' ? led : undefined
   const pausing = usePause({ client, tasks, pause: data.pause, withBot, onProblem: setProblem })
@@ -571,6 +575,8 @@ export function Shell({ client }: { client: EngineClient }) {
     pendingIds.has(item.workspace.id)
       ? []
       : [...pausing.taskRows(item), ...bots.taskRows(item), ...manage.taskRows(item)]
+
+  const projectRows = (item: Project, count: number) => [...bots.projectRows(item), ...manage.projectRows(item, count)]
 
   const title: TitleBarProps =
     task && project
@@ -1082,9 +1088,11 @@ export function Shell({ client }: { client: EngineClient }) {
         led: led.has(workspaceId) ? (taken ? ('taken' as const) : ('with' as const)) : ('no' as const),
       }
     },
+    project: (projectId: string) => everything.projects.find(({ id }) => id === projectId) ?? null,
     on: bot?.on === true,
     answering: bot?.answering === true,
     hand: (workspaceId: string, to: boolean) => client.request('bot.hand', { workspaceId, to }),
+    handProject: (projectId: string, to: boolean) => client.request('bot.handProject', { projectId, to }),
   }
   // The login on a card of its chat, as the engine knows it now.
   const lending = {
@@ -1111,7 +1119,7 @@ export function Shell({ client }: { client: EngineClient }) {
   const onKeepIdea = useStable(keepDropped)
   const onHideSidebar = useStable(toggleSidebar)
   const taskActions = useStable(taskRows)
-  const projectActions = useStable(manage.projectRows)
+  const projectActions = useStable(projectRows)
   const onShowProject = useStable((id: string) => {
     void client.request('project.hide', { id, hidden: false }).catch((error: unknown) => setProblem(messageOf(error)))
   })
@@ -1326,7 +1334,7 @@ export function Shell({ client }: { client: EngineClient }) {
                         state={state}
                         project={shown}
                         projects={data.projects}
-                        projectActions={manage.projectRows}
+                        projectActions={projectRows}
                       />
                     ) : null
                   })()}
@@ -1431,7 +1439,8 @@ export function Shell({ client }: { client: EngineClient }) {
                         tasks={tasks.filter(({ workspace }) => workspace.projectId === home.id)}
                         accounts={data.allAccounts}
                         taskActions={taskRows}
-                        projectActions={manage.projectRows}
+                        projectActions={projectRows}
+                        led={bot?.on === true && !!home.handedAt}
                         onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
                         onNew={() => go({ kind: 'new', projectId: home.id })}
                         onSettings={() => go({ kind: 'settings', page: `project:${home.id}` })}

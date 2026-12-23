@@ -1,9 +1,12 @@
 import type { BotGoal, BotSettings, BotTask, VecdoBot } from '@vecdo/protocol'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useContext, useState } from 'react'
 import type { Picker } from '../composer/Composer.tsx'
+import { Button } from '../parts/parts.tsx'
 import styles from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
-import { boardRows, loginWord, pullWord, type Tone } from './plan.ts'
+import { type HandedRow, HandOvers } from './hand-overs.ts'
+import { useSaying } from './LearnedLine.tsx'
+import { boardRows, loginWord, pullWord, type Tone, untilWord } from './plan.ts'
 import { WorksOn } from './WorksOn.tsx'
 
 /** How many tasks of a line show at most. The number at the right counts all of them. */
@@ -15,14 +18,18 @@ const SHOWN = 12
  */
 export function Board({
   bot,
+  handed,
   own,
   picker,
   notes,
   computer = null,
   onOpenTask,
+  onOpenProject,
   onOpenLink,
 }: {
   bot: VecdoBot
+  /** What the user handed over to it, to take back here (`handedRows`). */
+  handed: readonly HandedRow[]
   /** Its settings: what is kept of every login, and what the user chose for the bot itself. */
   own: BotSettings
   /** Changes with what the bot itself works. `null` before the settings are here. */
@@ -32,6 +39,7 @@ export function Board({
   /** How this computer is, which all tasks share (ComputerPart.tsx). */
   computer?: ReactNode
   onOpenTask: (workspaceId: string) => void
+  onOpenProject: (projectId: string) => void
   onOpenLink: (url: string) => void
 }) {
   const { board } = bot
@@ -66,6 +74,19 @@ export function Board({
       </Part>
 
       {computer}
+
+      {bot.on && handed.length > 0 && (
+        <Part title="HANDED OVER">
+          {handed.slice(0, SHOWN).map((row) => (
+            <Handed
+              key={row.id}
+              row={row}
+              onOpen={() => (row.kind === 'project' ? onOpenProject(row.id) : onOpenTask(row.id))}
+            />
+          ))}
+          {handed.length > SHOWN && <span className={styles.more}>and {handed.length - SHOWN} more</span>}
+        </Part>
+      )}
 
       {picker && (
         <Part title="BOT ITSELF · WORKS ON">
@@ -191,6 +212,33 @@ function Tasks({ tasks, onOpen }: { tasks: BotTask[]; onOpen: (workspaceId: stri
         </button>
       ))}
       {tasks.length > SHOWN && <span className={styles.more}>and {tasks.length - SHOWN} more</span>}
+    </div>
+  )
+}
+
+/** A project or a task that the user handed over: until when, and "Take back", which makes it theirs again at once. */
+function Handed({ row: { kind, id, name, until }, onOpen }: { row: HandedRow; onOpen: () => void }) {
+  const here = useContext(HandOvers)
+  const { busy, problem, say } = useSaying()
+  return (
+    <div className={styles.handed}>
+      <button type="button" className={styles.handedWhat} title={name} onClick={onOpen}>
+        <span className={styles.handedName}>{kind === 'project' ? `All of ${name}` : name}</span>
+        <span className={styles.handedUntil}>until {until ? untilWord(until) : 'you take it back'}</span>
+      </button>
+      {here && (
+        <Button
+          look="ghost"
+          disabled={busy}
+          aria-label={`Take back ${name}`}
+          title={
+            problem ?? `${kind === 'project' ? 'All its tasks are' : 'It is'} yours again, and work on as your own`
+          }
+          onClick={() => say(() => (kind === 'project' ? here.handProject(id, false) : here.hand(id, false)))}
+        >
+          {problem ? 'Try again' : 'Take back'}
+        </Button>
+      )}
     </div>
   )
 }

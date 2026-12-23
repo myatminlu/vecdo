@@ -135,9 +135,11 @@ function Window({
 
 /**
  * The page of the bot in a window that has room for the board, with what the engine is asked for. `held`: why the bot
- * does not work on what the user chose, which is told with the choice.
+ * does not work on what the user chose, which is told with the choice. `handed`: a project that they handed over to it.
  */
-async function shown(answers: { now?: ComputerNow | Error; look?: ComputerLook | Error; held?: string } = {}) {
+async function shown(
+  answers: { now?: ComputerNow | Error; look?: ComputerLook | Error; held?: string; handed?: Project } = {},
+) {
   const computer = project('This computer', true)
   const workspace: Workspace = {
     ...{
@@ -176,7 +178,8 @@ async function shown(answers: { now?: ComputerNow | Error; look?: ComputerLook |
   } as unknown as EngineClient
   const data: EngineData = {
     ...NO_DATA,
-    ...{ loaded: true, projects: [computer], workspaces: [workspace], chats: [chat], bot },
+    ...{ loaded: true, workspaces: [workspace], chats: [chat], bot },
+    projects: answers.handed ? [computer, answers.handed] : [computer],
     // Before its settings are here the board does not say what the bot itself works on.
     ...(answers.held ? { settings: { vecdoBot: BOT_DEFAULTS, skillsOff: [] } as unknown as Settings } : {}),
   }
@@ -284,9 +287,11 @@ test('a click opens its tab beside the chat, with what uses it by task and by ap
 })
 
 test('what the bot itself works on stands under it, and what there is to know of that is never behind a tab', async () => {
-  const { holder, button, click } = await shown({ held: 'Saya is paused.' })
+  // However much is handed over, the computer keeps its place.
+  const handed = { ...project('ဆိုင်'), handedAt: 1 }
+  const { holder, button, click } = await shown({ held: 'Saya is paused.', handed })
   const parts = [...holder.querySelectorAll('aside section')].map((part) => part.getAttribute('aria-label'))
-  expect(parts.slice(1, 3)).toEqual(['COMPUTER · 18 cores, 48 GB', 'BOT ITSELF · WORKS ON'])
+  expect(parts.slice(1, 4)).toEqual(['COMPUTER · 18 cores, 48 GB', 'HANDED OVER', 'BOT ITSELF · WORKS ON'])
   expect(holder.querySelector('aside')?.textContent).toContain('Saya is paused.')
   const atMessageBox = () =>
     [...holder.querySelectorAll('[role="status"]')].some(

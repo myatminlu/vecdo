@@ -42,6 +42,8 @@ export interface MenuRow {
   badge?: { text: string; quiet?: boolean }
   /** What the row means, when the pointer rests on it. */
   title?: string
+  /** The same in a few quiet words under its name, for a choice that nobody should have to rest the pointer on. */
+  note?: string
   /** Before its name instead of an icon, like the letter tile of an account in the list of all tabs. */
   lead?: ReactNode
   /** After its detail, like what a tab has that the user has not seen. */
@@ -363,7 +365,7 @@ function Panel({
       {section.rows.map((row) => {
         const index = rows.indexOf(row)
         const lit = index === at || opened === row.key
-        const className = `${styles.row} ${lit && !row.disabled ? styles.highlighted : ''}`
+        const className = `${styles.row} ${row.note ? styles.noted : ''} ${lit && !row.disabled ? styles.highlighted : ''}`
         const enter = () => {
           if (row.disabled) return
           setHighlighted(index)
@@ -373,9 +375,7 @@ function Panel({
           <>
             {row.icon && <Icon src={row.icon} colour={row.iconColour} />}
             {row.lead}
-            <span className={row.danger ? styles.dangerName : row.quiet ? styles.quietName : styles.name}>
-              {row.name}
-            </span>
+            <RowName row={row} />
             <span className={styles.space} />
             {row.badge && <span className={row.badge.quiet ? styles.quietBadge : styles.badge}>{row.badge.text}</span>}
             {row.detail && <span className={styles.detail}>{row.detail}</span>}
@@ -481,5 +481,17 @@ function Panel({
       </div>
       {pinned && <div className={styles.pinned}>{drawSection(pinned, 1)}</div>}
     </div>
+  )
+}
+
+/** The name of a row, with its quiet words under it when it has some. */
+function RowName({ row: { name, note, danger, quiet } }: { row: MenuRow }) {
+  const named = <span className={danger ? styles.dangerName : quiet ? styles.quietName : styles.name}>{name}</span>
+  if (!note) return named
+  return (
+    <span className={styles.words}>
+      {named}
+      <span className={styles.rowNote}>{note}</span>
+    </span>
   )
 }

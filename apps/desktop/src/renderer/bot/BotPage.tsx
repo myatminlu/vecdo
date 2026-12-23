@@ -24,6 +24,7 @@ import { attachmentTab, NO_PAGES, openPage } from '../panel/pages.ts'
 import { keepPanelWidth, keptPanelWidth, panelMost, panelWidth } from '../panel/tools.ts'
 import { useWindowWidth } from '../panel/width.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
+import { tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { type EngineData, type EngineState, useChatEvents, useChatsEvents } from '../state/engine-state.ts'
 import { Conversation, type NameOf } from '../task/Conversation.tsx'
@@ -42,6 +43,7 @@ import { ComputerPart } from './ComputerPart.tsx'
 import { ComputerView } from './ComputerView.tsx'
 import { botChoice, botPicker, choiceNotes } from './choice.ts'
 import { cursorPoint, type Point } from './gaze.ts'
+import { handedRows } from './hand-overs.ts'
 import { goneIn } from './mentions.ts'
 import { Perch } from './Perch.tsx'
 import { type BotPages, type BotTab, COMPUTER, tabOfPage } from './panel.ts'
@@ -98,7 +100,7 @@ interface PageProps {
  * what a task showed for its question opens beside the chat, as in the chat of the task.
  */
 export function BotPage(props: PageProps) {
-  const { state, bot, board, room, onRoom, data, onOpenTask, onSettings } = props
+  const { state, bot, board, room, onRoom, data, onOpenTask, onOpenProject, onSettings } = props
   const { pages = NO_PAGES, onPages, onBoard, whole = false, onWhole = () => {}, news = null } = props
   const { client } = state
   const { settings } = data
@@ -115,6 +117,11 @@ export function BotPage(props: PageProps) {
   }
   const picker = settings ? botPicker({ bot, accounts: data.accounts, settings }, choose) : null
   const notes = choiceNotes(bot, data.chats, data.allAccounts)
+  const { projects, workspaces, chats } = data
+  const handed = useMemo(() => {
+    const titles = new Map(tasksOf(workspaces, chats).map(({ workspace, chat }) => [workspace.id, chat.title]))
+    return handedRows(projects, workspaces, (id) => titles.get(id))
+  }, [projects, workspaces, chats])
   const { chatId } = bot
   const page = useRef<HTMLDivElement>(null)
   const view = useRef<HTMLDivElement>(null)
@@ -257,11 +264,13 @@ export function BotPage(props: PageProps) {
                 board={
                   <Board
                     bot={bot}
+                    handed={handed}
                     own={settings?.vecdoBot ?? BOT_DEFAULTS}
                     picker={picker}
                     notes={notes}
                     computer={onPages && <ComputerPart seen={computerNow} onOpen={() => open(COMPUTER)} />}
                     onOpenTask={onOpenTask}
+                    onOpenProject={onOpenProject}
                     onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
                   />
                 }
@@ -540,7 +549,7 @@ function BotChat({
           <h1 className={styles.emptyTitle}>What should get done?</h1>
           <p className={styles.emptyText}>
             Tell it a goal for any project. It starts tasks, watches them, and is woken when one finishes, asks or
-            fails. A task you already have comes under it with “Hand to Vecdo Bot” in its menu.
+            fails. A task you already have, or a whole project, comes under it with “Hand to Vecdo Bot” in its menu.
           </p>
         </div>
       ) : (

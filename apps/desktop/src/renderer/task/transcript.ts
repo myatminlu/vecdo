@@ -171,6 +171,8 @@ export type Block =
     }
   /** In the chat of Vecdo Bot: what it learned from the user's own answers. How a rule stands now is in `LearnedRules`. */
   | ({ type: 'learned'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'learned' }>, 'type'>)
+  /** In the chat of Vecdo Bot, about what the user handed over. How a project stands now is in `HandOvers`. */
+  | ({ type: 'handed'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'handed' }>, 'type'>)
   /** In the chat of Vecdo Bot: the card for the tasks that the user asked it to lead. */
   | { type: 'lead.asked'; key: string; workspaceIds: string[]; text: string }
   /** In the chat of Vecdo Bot: the card for a login that the user told it to use up. */
@@ -485,12 +487,10 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'followup':
       case 'backup':
       case 'learned':
+      case 'handed':
       case 'lead.asked':
       case 'lend.asked':
         blocks.push({ ...event, key })
-        break
-      case 'handed':
-        note(key, { kind: 'notice', text: event.text })
         break
       case 'artifact':
         blocks.push({ type: 'artifact', key, name: event.name, title: event.title, kind: event.kind })
