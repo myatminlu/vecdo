@@ -1364,6 +1364,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
                     onResume={pausing.resumeTask}
                     onOpenBot={led.has(task.workspace.id) ? () => go({ kind: 'bot' }) : undefined}
+                    handOver={(one) => bots.taskRows(one)[0]}
                   />
                 )}
                 {route.kind === 'task' && !task && !activePending && data.loaded && (
