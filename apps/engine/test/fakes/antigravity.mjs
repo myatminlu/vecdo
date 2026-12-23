@@ -180,7 +180,8 @@ async function acp() {
       const [, name = '', json = '{}'] = /^hubtool (\S+)\s*(.*)$/s.exec(request) ?? []
       const config = join(folder, 'config/mcp_config.json')
       const hub = existsSync(config) ? JSON.parse(readFileSync(config, 'utf8')).mcpServers.vecdo : null
-      text(hub ? await callHub(hub.url, hub.headers, name, JSON.parse(json)) : 'no hub')
+      const patience = hub?.timeoutSeconds && hub.timeoutSeconds * 1_000
+      text(hub ? await callHub(hub.url, hub.headers, name, JSON.parse(json), patience) : 'no hub')
     } else if (request === 'hub') {
       const config = join(folder, 'config/mcp_config.json')
       const servers = existsSync(config) ? Object.entries(JSON.parse(readFileSync(config, 'utf8')).mcpServers) : []
