@@ -19,10 +19,12 @@ import {
   activityLine,
   answerWords,
   type Block,
+  checksWaitLine,
   currentThought,
   doingLine,
   elapsed,
   jobsOf,
+  lastChecks,
   list,
   sentAt,
   skillLine,
@@ -89,6 +91,79 @@ test('a chat shows the message, what the agent said and did, the notes of Vecdo 
   ])
   expect(activityLine(tools, nameOf)).toBe('Read 2 files and ran 1 command (1 failed)')
   expect(activityLine(checks, nameOf)).toBe('Test passes, then Codex Work reviewed the changes')
+})
+
+test('checks that wait for their turn say so, and never look as if they ran', () => {
+  const waits = (waitsFor: 'turn' | 'computer', running: number): TurnEvent => ({
+    ...{ type: 'check.waiting', waitsFor, running },
+    checks: [
+      { name: 'lint', command: 'pnpm lint' },
+      { name: 'test', command: 'pnpm test' },
+    ],
+  })
+  const said: TurnEvent = { type: 'text.delta', text: 'Done.' }
+  const lint: TurnEvent = { type: 'check.started', name: 'lint', command: 'pnpm lint' }
+  const blocksOf = (...more: TurnEvent[]) => transcript(events(said, ...more))
+  const lineOf = (blocks: Block[]) => checksWaitLine(blocks, turnId)
+  const activityOf = (blocks: Block[]) => {
+    const block = blocks.at(-1)
+    if (block?.type !== 'activity') throw new Error('An activity expected')
+    return block
+  }
+  const waiting = blocksOf(waits('turn', 2))
+  expect(activityLine(activityOf(waiting), nameOf)).toBe('Waits to check lint and test')
+  expect(lineOf(waiting)).toBe('Waiting to check · 2 other tasks are being checked')
+  expect(lastChecks(waiting).map(({ name, ok, waits }) => [name, ok, waits])).toEqual([
+    ['lint', null, true],
+    ['test', null, true],
+  ])
+  // What they wait for has changed: one line still, with the newest.
+  const busy = blocksOf(waits('turn', 2), waits('computer', 1))
+  expect(busy).toHaveLength(2)
+  expect(lineOf(busy)).toBe('Waiting to check · this computer is very busy')
+
+  const runs = blocksOf(waits('turn', 2), lint)
+  expect(lineOf(runs)).toBeNull()
+  expect(doingLine(activityOf(runs), nameOf)).toBe('Checking lint')
+  expect(lastChecks(runs)).toEqual([{ name: 'lint', command: 'pnpm lint', ok: null, output: '' }])
+
+  // After a stop, a pause or the end of the engine nothing waits any more, and no empty line is left.
+  for (const end of [
+    { type: 'turn.stopped', by: 'user' },
+    { type: 'turn.stopped', by: 'engine' },
+    { type: 'turn.paused', by: 'user', kept: 0 },
+  ] satisfies TurnEvent[]) {
+    const blocks = blocksOf(waits('turn', 2), end)
+    expect(blocks.map((block) => block.type)).toEqual(['text', 'note'])
+    expect(lineOf(blocks)).toBeNull()
+    expect(lastChecks(blocks)).toEqual([])
+  }
+
+  // What comes while they wait, like a message of the user or a note, does not make it look as if anything works.
+  const added: TurnEvent = { type: 'message.added', id: crypto.randomUUID(), text: 'And the footer', attachments: [] }
+  const notice: TurnEvent = { type: 'notice', text: 'A file changed.' }
+  const written = blocksOf(waits('turn', 2), added, notice)
+  expect(written.map((block) => block.type)).toEqual(['text', 'activity', 'user', 'note'])
+  expect(lineOf(written)).toBe('Waiting to check · 2 other tasks are being checked')
+  expect(lastChecks(written).map(({ name, waits }) => [name, waits])).toEqual([
+    ['lint', true],
+    ['test', true],
+  ])
+  const later = blocksOf(waits('turn', 2), added, waits('computer', 1))
+  expect(lineOf(later)).toBe('Waiting to check · this computer is very busy')
+  const goesOn = blocksOf(waits('turn', 2), added, lint)
+  expect(goesOn.map((block) => block.type)).toEqual(['text', 'user', 'activity'])
+  expect(lineOf(goesOn)).toBeNull()
+  expect(lastChecks(goesOn).map(({ name, waits }) => [name, waits])).toEqual([['lint', undefined]])
+
+  // The checks of a merge of the turn before may wait beside a turn, whose agent works.
+  const next = crypto.randomUUID()
+  const started: TurnEvent = { type: 'turn.started', accountId: work, model: 'opus', text: 'Go on' }
+  const both = [...events(said, { type: 'turn.finished' }, waits('turn', 2)), ...events(started, waits('computer', 0))]
+  const beside = transcript(both.map((event, n) => ({ ...event, seq: n + 1, ...(n > 2 ? { turnId: next } : {}) })))
+  expect(lineOf(beside)).toBe('Waiting to check · 2 other tasks are being checked')
+  expect(checksWaitLine(beside, next)).toBe('Waiting to check · this computer is very busy')
+  expect(checksWaitLine(beside.slice(0, -1), next)).toBeNull()
 })
 
 test('the line of an activity says what is still going on, and what failed', () => {

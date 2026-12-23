@@ -127,6 +127,8 @@ export async function setup({
   }) as FindServer,
   /** What the engine sees of the containers and programs of this computer for the local setup. */
   local = undefined as LocalEyes | undefined,
+  /** When the checks of its tasks wait for their turn. Never, unless a test wants it. */
+  checkQueue = undefined as { crowded: () => boolean; lookMs: number } | undefined,
 } = {}) {
   const real = Date.now.bind(Date)
   const clock = { ahead: 0 }
@@ -219,6 +221,7 @@ export async function setup({
         },
         ...(githubCommand ? { githubCommand } : {}),
         ...(local ? { local } : {}),
+        ...(checkQueue ? { checkQueue } : {}),
       },
     )
   let engine = await open()

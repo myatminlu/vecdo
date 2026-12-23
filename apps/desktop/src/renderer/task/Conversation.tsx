@@ -105,6 +105,8 @@ import {
   activityLine,
   answerWords,
   type Block,
+  checksIn,
+  checksWaitLine,
   currentThought,
   doingLine,
   elapsed,
@@ -131,6 +133,17 @@ const NONE_ANSWERED: ReadonlyMap<string, Decision> = new Map()
 
 /** The name of an account, also of one that was removed. */
 export type NameOf = (accountId: string) => { name: string; account: Account | null }
+
+/** The turn that runs now, see `Conversation`. `id`: whose checks may wait for their turn. */
+type RunningTurn = {
+  id?: string
+  worked: Worked
+  waiting: boolean
+  colour: string
+  label?: string
+  waitsFor?: string
+  todo?: boolean
+}
 
 /** The blocks of a chat, as screen 1 draws them. */
 export function Conversation({
@@ -179,7 +192,7 @@ export function Conversation({
    * The turn that runs now, how long it has really worked, whether it waits for the user, and the colour of the agent
    * that runs it. `waitsFor`: what stands there while it waits for somebody else. `null` when none runs.
    */
-  turn: { worked: Worked; waiting: boolean; colour: string; label?: string; waitsFor?: string; todo?: boolean } | null
+  turn: RunningTurn | null
   /** What the agent of the running turn runs in the background, and whether the turn waits for it. */
   jobs?: { jobs: Job[]; waiting: boolean } | null
   /** Stops the turn that runs, with what it runs in the background. */
@@ -802,7 +815,7 @@ function Working({
   nameOf,
 }: {
   blocks: Block[]
-  turn: { worked: Worked; waiting: boolean; colour: string; label?: string; waitsFor?: string; todo?: boolean }
+  turn: RunningTurn
   jobs: { jobs: Job[]; waiting: boolean } | null
   onStop: (() => void) | undefined
   folder: string | null
@@ -907,15 +920,17 @@ function Working({
       : Date.now() < retry.at
         ? 'Waiting to try again'
         : 'Trying again'
+  // Nothing works while the checks wait for their turn, and the user has nothing to do: no light runs, no word shines.
+  const checksWait = turn.waiting ? null : checksWaitLine(blocks, turn.id)
   const label = turn.waiting
     ? (turn.waitsFor ?? 'Waiting for you')
-    : turn.label || trying || doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
+    : checksWait || turn.label || trying || doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0
-  const thought = turn.waiting ? null : currentThought(blocks)
+  const thought = turn.waiting || checksWait ? null : currentThought(blocks)
   return (
     <div className={styles.workingBlock} data-copy="skip">
       <div className={styles.working} aria-live="polite">
-        <PixelV colour={turn.colour} waiting={turn.waiting} />
+        {checksWait ? <StillV size={14} /> : <PixelV colour={turn.colour} waiting={turn.waiting} />}
         <span ref={clock} className={styles.clock}>
           {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
         </span>
@@ -933,7 +948,11 @@ function Working({
             </span>
           </button>
         ) : (
-          <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
+          <span
+            className={turn.waiting ? styles.workingWaiting : checksWait ? styles.workingStands : styles.workingText}
+          >
+            {label}
+          </span>
         )}
         {running > 0 && <span className={styles.inBackground}>· {running} in the background</span>}
       </div>
@@ -1797,17 +1816,17 @@ function Steps({
           </div>
         ),
       )}
-      {block.checks.map((check, index) => (
+      {checksIn(block).map((check, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a check can run more than once
         <div key={`${check.name}-${index}`} className={styles.check}>
           <div className={styles.checkRow}>
-            <span className={markOf(check.ok)} />
+            <span className={check.waits ? styles.markWaits : markOf(check.ok)} />
             <span className={styles.stepVerb}>Check</span>
             <code className={styles.stepText}>
               {check.command ? `${check.name} · ${withoutFolder(check.command, folder)}` : check.name}
             </code>
             <span className={check.ok === false ? styles.statusFailed : styles.status}>
-              {check.ok === null ? 'running' : check.ok ? 'passed' : 'failed'}
+              {check.ok === null ? (check.waits ? 'waits' : 'running') : check.ok ? 'passed' : 'failed'}
             </span>
           </div>
           {check.ok === false && check.output && <pre className={styles.output}>{check.output}</pre>}

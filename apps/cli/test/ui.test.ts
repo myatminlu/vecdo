@@ -53,6 +53,7 @@ async function setup({
   delayMs = 0,
   accounts = ['Parrot', 'Magpie'],
   claude = echoAdapter({ delayMs }) as AgentAdapter,
+  crowded = (): boolean => false,
 } = {}) {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-ui-')))
   const repository = join(folder, 'shop')
@@ -75,7 +76,8 @@ async function setup({
   mkdirSync(join(userSkills, 'review'), { recursive: true })
   writeFileSync(join(userSkills, 'review/SKILL.md'), '---\nname: review\ndescription: Reviews a change.\n---\n')
   // Checks run without the data guard here, because it only exists on macOS.
-  const options = { secrets, userSkills, guard: (command: string[]) => command }
+  const checkQueue = { crowded, lookMs: 20 }
+  const options = { secrets, userSkills, checkQueue, guard: (command: string[]) => command }
   const start = () => startEngine(join(folder, 'data'), { echo, claude, codex: echo, antigravity: echo }, options)
   const engines = [await start()]
   onTestFinished(async () => {
@@ -806,6 +808,42 @@ test('the checks that the engine runs itself are shown as they happen', async ()
   await sees(/└ passed · [\d.]+ s\n\n +Done in/s)
   await send('/checks')
   await sees(/Set by you\. They run after an agent has changed something, .*\n +test: node -e/s)
+})
+
+test('checks that wait for their turn say so until they start, also after a message', async () => {
+  let busy = true
+  const writer: AgentAdapter = {
+    ...echoAdapter(),
+    run({ cwd }) {
+      writeFileSync(join(cwd, 'code.txt'), randomUUID())
+      return {
+        stop() {},
+        events: (async function* () {
+          yield { type: 'text.delta' as const, text: 'Written.' }
+          yield { type: 'turn.finished' as const }
+        })(),
+      }
+    },
+  }
+  const { open, add, connect } = await setup({ accounts: [], claude: writer, crowded: () => busy })
+  await add('claude', 'Writer')
+  const client = await connect()
+  await client.request('settings.set', { review: false })
+  const { sees, send, text } = await open()
+  await send('/checks')
+  await sees('No checks were found in this project.')
+  const [project] = await client.request('project.list', {})
+  await client.request('checks.set', { projectId: project?.id ?? '', checks: [{ name: 'test', command: 'exit 0' }] })
+  await send('Write the code')
+  await sees('Waiting to check · this computer is very busy')
+  await send('And the footer')
+  await sees(/And the footer\s+It takes this in/)
+  expect(await text()).toContain('Waiting to check · this computer is very busy')
+  expect(await text()).not.toContain('Check test')
+  busy = false
+  await sees(/◆ Check test: exit 0\s+└ passed/)
+  await sees('Done in')
+  expect(await text()).not.toContain('Waiting to check')
 })
 
 test('a review in a clean session is shown, and /review turns it off', async () => {
