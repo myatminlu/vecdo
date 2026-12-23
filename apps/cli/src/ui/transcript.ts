@@ -200,6 +200,7 @@ export class Transcript extends Container {
         this.say(learnedWords(event), quiet)
         break
       case 'lead.asked':
+      case 'lend.asked':
         this.say(event.text, quiet)
         break
       case 'followup':

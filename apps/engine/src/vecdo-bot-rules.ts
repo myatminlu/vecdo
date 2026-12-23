@@ -10,6 +10,7 @@ import {
   nextAccounts,
   type ProjectAccess,
   type Settings,
+  tightestLimit,
 } from '@vecdo/protocol'
 import { fullAccessGuard, type Guard, hasMinimumGuard } from './guard.ts'
 import type { Store } from './store.ts'
@@ -24,17 +25,26 @@ export const BOT_FAMILY: Family = 'claude'
 
 export const botSettings = (settings: Settings): BotSettings => settings.vecdoBot ?? BOT_DEFAULTS
 
+/** What `closedFor` goes by. `lent`: until when the user lent a login below `keep`, by its id. */
+export type LoginRules = Pick<BotSettings, 'logins' | 'keep'> & { lent?: ReadonlyMap<string, number> }
+
+/** The settings of Vecdo Bot with the logins that the user lent it. */
+export const botRules = (store: Store, now = Date.now()): BotSettings & LoginRules => ({
+  ...botSettings(store.getSettings()),
+  lent: store.lentLogins(now),
+})
+
+/** What is kept for the user of a login now: nothing of one that they lent, until its limit resets. */
+const keptOf = ({ id }: Account, { keep, lent }: LoginRules, now: number): number =>
+  (lent?.get(id) ?? 0) > now ? 0 : keep
+
 /**
  * Why nothing new of Vecdo Bot starts on an account now, in a line for the user and the bot. `null`: it may. `keep`:
  * the percent that stay for the user; 0 when the user writes to the bot themselves, because that is what they keep it
  * for. What nobody knows counts as used up then: the brake holds only with what the CLI has said.
  */
-export function closedFor(
-  account: Account,
-  model: string | null,
-  { logins, keep }: Pick<BotSettings, 'logins' | 'keep'>,
-  now = Date.now(),
-): string | null {
+export function closedFor(account: Account, model: string | null, rules: LoginRules, now = Date.now()): string | null {
+  const { logins, keep } = rules
   if (account.removedAt !== null) return 'was removed'
   if (account.kind === 'key') return 'is an API key, which Vecdo Bot never uses'
   if (!logins.includes(account.id)) return 'is not ticked in Settings › Vecdo Bot'
@@ -44,13 +54,33 @@ export function closedFor(
   const { left } = leftNow(account, model, now)
   if (left === null) return keep > 0 ? 'has not said yet how much is left' : null
   if (left <= 0) return 'has nothing left now'
-  if (left < keep) return `has ${Math.floor(left)}% left, and ${keep}% are kept for the owner`
+  if (left < keptOf(account, rules, now)) return `has ${Math.floor(left)}% left, and ${keep}% are kept for the owner`
   return null
+}
+
+/**
+ * Until when the user could lend a login to Vecdo Bot, as the owner chose on 2026-12-23: until the limit resets that
+ * leaves less than is kept for them. `why`: what is in the way, like that it is open already. Only what is ticked, and
+ * never an API key.
+ */
+export function lendable(
+  account: Account,
+  model: string | null,
+  rules: LoginRules,
+  now = Date.now(),
+): { left: number; until: number } | { why: string } {
+  const closed = closedFor(account, model, { logins: rules.logins, keep: 0 }, now)
+  if (closed) return { why: closed }
+  const { left } = leftNow(account, model, now)
+  if (left === null) return { why: 'has not said yet how much is left' }
+  if (left >= keptOf(account, rules, now)) return { why: 'may be used already' }
+  const until = tightestLimit(account.info?.limits ?? [], model, now)?.resetsAt ?? null
+  return until === null ? { why: 'does not say when its limit resets' } : { left, until }
 }
 
 /** The accounts that Vecdo Bot and its tasks may start on now, the one with the most left first. */
 export function openLogins(store: Store, model: (account: Account) => string | null, now = Date.now()): Account[] {
-  const rules = botSettings(store.getSettings())
+  const rules = botRules(store, now)
   return store
     .listAccounts()
     .filter((account) => closedFor(account, model(account), rules, now) === null)
@@ -73,7 +103,7 @@ export function botWorker(
   store: Store,
   { byUser = false, except = new Set<string>(), now = Date.now() } = {},
 ): { account: Account; model: string } | { problem: string } {
-  const settings = botSettings(store.getSettings())
+  const settings = botRules(store, now)
   const rules = { ...settings, keep: byUser ? 0 : settings.keep }
   const ticked = store.listAccounts().filter((a) => a.family === BOT_FAMILY && settings.logins.includes(a.id))
   if (ticked.length === 0) return { problem: 'No Claude login is ticked in Settings › Vecdo Bot.' }
@@ -112,7 +142,7 @@ export function goesOnWith(
 ): Account[] {
   const settings = store.getSettings()
   if (!ofBot(store, chatId)) return settings.autoSwitch ? nextAccounts(store.listAccounts(), from, model, tried) : []
-  const rules = botSettings(settings)
+  const rules = botRules(store)
   return nextAccounts(store.listAccounts(), from, model, tried).filter(
     (account) => closedFor(account, model, rules) === null,
   )
@@ -125,9 +155,10 @@ export function goesOnWith(
  */
 export function keptFrom(store: Store, chatId: string, account: Account, model: string): string | null {
   if (!ofBot(store, chatId)) return null
-  const { keep } = botSettings(store.getSettings())
+  const rules = botRules(store)
+  const { keep } = rules
   const { left } = leftNow(account, model)
-  return left === null || left >= keep
+  return left === null || left >= keptOf(account, rules, Date.now())
     ? null
     : `${account.label} has ${Math.floor(left)}% left, and ${keep}% are kept for you in Settings › Vecdo Bot.`
 }
