@@ -34,7 +34,6 @@ import {
   type Family,
   type FollowUp,
   type FoundChat,
-  findStatus,
   followReset,
   handedSubject,
   type Idea,
@@ -42,6 +41,7 @@ import {
   isPaused,
   type LimitCheck,
   type LimitWindow,
+  lastStatusJson,
   lentSubject,
   type NetworkHost,
   type News,
@@ -53,6 +53,7 @@ import {
   type ProjectAccess,
   RequestError,
   type Rests,
+  readStatus,
   Settings,
   type SharedFolder,
   type Subject,
@@ -239,10 +240,12 @@ const ENDS_REST = new Set<TurnEvent['type']>([
 
 /**
  * What the status of an answer leaves to the user (`decide`): its first point in one line, and how many there are. `null`
- * when it leaves nothing, or has no status.
+ * when it leaves nothing, or has no status. The last status counts: an agent that goes on without a tool, like after a
+ * message of the user, writes its next answer behind the one before.
  */
 export function todoIn(answer: string | null): { text: string; count: number } | null {
-  const points = answer === null ? undefined : findStatus(answer)?.status?.find(({ kind }) => kind === 'decide')
+  const json = lastStatusJson(answer ?? '')
+  const points = json === null ? undefined : readStatus(json)?.find(({ kind }) => kind === 'decide')
   const [first] = points?.items ?? []
   if (!points || first === undefined) return null
   const line = first.replace(/\s+/g, ' ').trim()
