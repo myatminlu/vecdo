@@ -1,9 +1,10 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { VoiceKeyState } from '@vecdo/protocol'
 import { expect, onTestFinished, test } from 'vitest'
 import type { Keeper } from '../src/main/device-store.ts'
-import { hintOf, readVoiceKey, writeVoiceKey } from '../src/main/voice-key.ts'
+import { hintOf, KeptKey, readVoiceKey, writeVoiceKey } from '../src/main/voice-key.ts'
 
 // Where the app keeps the user's key of Google AI Studio, with a keeper that seals as the keychain would.
 
@@ -58,4 +59,37 @@ test('a key that can no longer be opened is none', () => {
     writeFileSync(at, words)
     expect(readVoiceKey(at, keeper())).toBeNull()
   }
+})
+
+test('what Google says of a key counts only until the user gave another one or took it away', async () => {
+  const at = file()
+  const kept = new KeptKey(() => at, keeper())
+  expect(kept.shown()).toEqual({ hint: null, sealed: false })
+  /** Google, which answers when the test lets it. */
+  const slow = (state: VoiceKeyState['state']) => {
+    let answer = () => {}
+    const answered = new Promise<VoiceKeyState>((resolve) => (answer = () => resolve({ state, why: null })))
+    return { ask: () => answered, answer: () => answer() }
+  }
+  const first = slow('works')
+  const given = kept.give(KEY, first.ask)
+  kept.remove()
+  first.answer()
+  expect((await given).state).toBe('works')
+  expect(kept.read()).toBeNull()
+  expect(existsSync(at)).toBe(false)
+
+  const [before, after] = [slow('works'), slow('unknown')]
+  const both = [kept.give(KEY, before.ask), kept.give(`${KEY}-new`, after.ask)]
+  after.answer()
+  await both[1]
+  before.answer()
+  await both[0]
+  expect(kept.read()).toBe(`${KEY}-new`)
+  expect(kept.shown()).toEqual({ hint: '-new', sealed: true })
+  // One that Google refuses leaves the one that is there, also for the next start of the app.
+  const refused = slow('refused')
+  refused.answer()
+  await kept.give(KEY, refused.ask)
+  expect(new KeptKey(() => at, keeper()).read()).toBe(`${KEY}-new`)
 })

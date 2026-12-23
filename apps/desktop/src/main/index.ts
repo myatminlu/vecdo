@@ -48,7 +48,7 @@ import {
   startUpdates,
   updateStatus,
 } from './updates.ts'
-import { guardMicrophone, serveVoice } from './voice.ts'
+import { closeMicrophone, guardMicrophone, serveVoice } from './voice.ts'
 
 // The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
 
@@ -168,6 +168,8 @@ function createWindow(): void {
     if (!['darwin', 'win32'].includes(process.platform) || quitting) return
     event.preventDefault()
     window.hide()
+    // Nobody speaks to a window that they closed.
+    closeMicrophone(window)
   })
   window.webContents.setWindowOpenHandler(({ url }) => {
     openOutside(url)

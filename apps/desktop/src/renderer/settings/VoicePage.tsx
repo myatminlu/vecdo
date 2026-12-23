@@ -105,7 +105,7 @@ export function VoicePage({ state, voice }: { state: EngineState; voice: VoiceSe
           />
           <SettingsRow
             name="Before it does something"
-            detail="It shows the exact words first. Say or press Cancel, and nothing happens."
+            detail="It shows the exact words first, longer ones for longer. Say or press Cancel, and nothing happens. It waits while it cannot hear you, and while Vecdo is not in front of you."
             wrap
             control={
               <Choice
@@ -141,7 +141,7 @@ export function VoicePage({ state, voice }: { state: EngineState; voice: VoiceSe
           {onMac && (
             <SettingsRow
               name="Who else can listen"
-              detail="macOS counts every program that Vecdo starts as Vecdo, so the guard closes the microphone for the commands of agents. In a project with Full access nothing does."
+              detail="macOS counts every program that Vecdo starts as Vecdo, so the guard closes the microphone for the commands of agents. In a project with Full access nothing does, nor for a command that you let run outside the guard."
               wrap
               control={null}
             />
@@ -197,17 +197,30 @@ export function VoicePage({ state, voice }: { state: EngineState; voice: VoiceSe
   )
 }
 
+/** Google is asked about a key, also while the user is on another page meanwhile. */
+let asking: Promise<VoiceKeyState> | null = null
+
 /** The key: pasted once, asked about, and from then on only its last letters show. */
 function KeyRow() {
   const [key, setKey] = useState<VoiceKey | null>(null)
   const [typed, setTyped] = useState<string | null>(null)
   const [said, setSaid] = useState<VoiceKeyState | null>(null)
-  const [busy, setBusy] = useState<'save' | 'remove' | null>(null)
+  const [busy, setBusy] = useState<'save' | 'remove' | null>(asking && 'save')
   const [problem, setProblem] = useState<string | null>(null)
   const voice = bridge?.voice
   useEffect(() => {
     let gone = false
-    void bridge?.voice.key().then((now) => !gone && setKey(now))
+    const look = async () => {
+      const before = asking
+      const state = await before?.catch(() => null)
+      const now = await bridge?.voice.key()
+      if (gone || !now) return
+      setKey(now)
+      if (!before) return
+      if (state) setSaid(state)
+      setBusy(null)
+    }
+    void look()
     return () => {
       gone = true
     }
@@ -219,7 +232,9 @@ function KeyRow() {
     setProblem(null)
     setSaid(null)
     try {
-      const state = await voice.setKey(value)
+      const given = voice.setKey(value)
+      if (value !== null) asking = given
+      const state = await given
       setSaid(state)
       // One that Google refuses stays in the field, where it can be looked at and changed.
       if (state.state !== 'refused') setTyped(null)
@@ -227,6 +242,7 @@ function KeyRow() {
     } catch (error) {
       setProblem(messageOf(error))
     } finally {
+      asking = null
       setBusy(null)
     }
   }

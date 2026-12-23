@@ -6,26 +6,14 @@ import { RequestError, type VoiceKeyState } from '@vecdo/protocol'
 import { app, BrowserWindow, ipcMain, powerMonitor, session, shell, systemPreferences } from 'electron'
 import type { Lent, MicrophoneAccess, VoiceKey } from '../shared/voice.ts'
 import { keeper, ownSigner } from './device.ts'
-import { hintOf, readVoiceKey, writeVoiceKey } from './voice-key.ts'
+import { KeptKey } from './voice-key.ts'
 
 // The voice of the user, as the owner decided on 2026-12-23: this process keeps the key of Google AI Studio, sealed for
 // this app, and lends it to the engine, which alone talks to Google. The window gives a key once and never gets it back.
 // Here is also who may use the microphone: the page of Vecdo itself, and nothing that it shows, like a page of an agent.
 
 /** Beside the key of this app's device, and named after it. */
-const file = () => appKeyFile(dataDir, `${basename(app.getPath('userData'))} voice`)
-
-/** `undefined`: not looked at yet. */
-let kept: string | null | undefined
-let sealed = false
-
-function key(): string | null {
-  if (kept === undefined) {
-    kept = readVoiceKey(file(), keeper)
-    sealed = kept !== null
-  }
-  return kept
-}
+const kept = new KeptKey(() => appKeyFile(dataDir, `${basename(app.getPath('userData'))} voice`), keeper)
 
 /** Tells the engine, as a request of this app. It starts the engine when it does not run. */
 async function tellEngine(node: string, value: string | null, check: boolean): Promise<VoiceKeyState> {
@@ -63,30 +51,23 @@ const SETTINGS: Partial<Record<NodeJS.Platform, string>> = {
  * instead of a microphone, so that nobody is asked.
  */
 export function serveVoice(node: string, pretended: boolean): void {
-  ipcMain.handle('vecdo:voice-key', (): VoiceKey => {
-    const own = key()
-    return { hint: own && hintOf(own), sealed }
-  })
+  ipcMain.handle('vecdo:voice-key', (): VoiceKey => kept.shown())
   ipcMain.handle('vecdo:voice-set-key', async (_, value: unknown): Promise<VoiceKeyState> => {
     if (value === null) {
-      kept = null
-      sealed = writeVoiceKey(file(), null, keeper)
+      kept.remove()
       // An engine that cannot be told forgets it by itself after some minutes.
       return tellEngine(node, null, false).catch((): VoiceKeyState => ({ state: 'none', why: null }))
     }
     if (typeof value !== 'string' || value.length > 1_000) throw new Error('This is not a key.')
-    const given = value.trim()
-    const said = await tellEngine(node, given, true).catch((error: unknown): VoiceKeyState => {
-      if (isStranger(error)) return { state: 'refused', why: error.message }
-      throw error
-    })
-    if (said.state === 'refused') return said
-    kept = given
-    sealed = writeVoiceKey(file(), given, keeper)
-    return said
+    return kept.give(value.trim(), (given) =>
+      tellEngine(node, given, true).catch((error: unknown): VoiceKeyState => {
+        if (isStranger(error)) return { state: 'refused', why: error.message }
+        throw error
+      }),
+    )
   })
   ipcMain.handle('vecdo:voice-lend-key', async (): Promise<Lent> => {
-    const own = key()
+    const own = kept.read()
     if (own === null) return 'none'
     try {
       await tellEngine(node, own, false)
@@ -102,6 +83,9 @@ export function serveVoice(node: string, pretended: boolean): void {
     if (settings) void shell.openExternal(settings)
   })
 }
+
+/** The microphone of a window closes. What the user said until then still counts. */
+export const closeMicrophone = (window: BrowserWindow): void => window.webContents.send('vecdo:voice-away')
 
 /**
  * What the window of Vecdo may use. Without this, Electron allows everything, also to the pages that it shows in frames,
@@ -121,9 +105,7 @@ export function guardMicrophone(): void {
     if (permission !== 'media') return true
     return isOwn(contents) && details.isMainFrame && details.mediaType !== 'video'
   })
-  const away = () => {
-    for (const window of BrowserWindow.getAllWindows()) window.webContents.send('vecdo:voice-away')
-  }
+  const away = () => BrowserWindow.getAllWindows().forEach(closeMicrophone)
   powerMonitor.on('lock-screen', away)
   powerMonitor.on('suspend', away)
   // Another user of this Mac took over.
