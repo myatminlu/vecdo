@@ -548,6 +548,13 @@
   flex-basis: 100%;
 }
 
+/* "Hand to Vecdo Bot", with its mark before the words. */
+.hand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;

@@ -282,6 +282,88 @@ test('a task of a task that was handed over wakes it too, and it answers there',
   expect(await decided('Which?', ({ byBot }) => byBot === true)).toMatchObject({ answer: 'Red' })
 })
 
+test('a question that waits already is answered by the bot once its task is handed over, and never before', async () => {
+  const { plan, task, start, client, decided, wakesOf } = await setup({ answers: true })
+  const mine = await task('Mine', null)
+  await start(mine.id, 'ask Which? | Red | Blue')
+  // While the task is the user's own, the question is only theirs.
+  expect(await decided('Which?', ({ status }) => status === 'waiting')).toMatchObject({ bot: null })
+  expect(wakesOf()).toEqual([])
+  plan.answers.push([{ answer: 'Red', why: 'Fine.' }])
+  await client().request('bot.hand', { workspaceId: mine.workspaceId, to: true })
+  expect(await decided('Which?', ({ byBot }) => byBot === true)).toMatchObject({ answer: 'Red' })
+})
+
+test('the bot asks to lead only what the owner asked for in that turn, and leads nothing before their press', async () => {
+  const { plan, tell, task, client, chat, woken, project } = await setup()
+  const mine = await task('Mine', null)
+  const cards = () => chat.events.flatMap(({ event }) => (event.type === 'lead.asked' ? [event] : []))
+  const isLed = async (id: string) =>
+    (await client().request('workspace.list', { projectId: project.id })).some((one) => one.id === id && one.handedAt)
+  const card = does(tool('ask_to_lead', { tasks: ['Mine', 'mine'] }))
+  // Twice in one turn, and the second shows none.
+  await tell('Lead the task Mine.', async function* (input, stopped) {
+    for await (const event of card(input, stopped)) if (event.type !== 'turn.finished') yield event
+    yield* card(input, stopped)
+  })
+  expect(cards()).toMatchObject([{ workspaceIds: [mine.workspaceId], text: expect.stringContaining('"Mine"') }])
+  expect(await isLed(mine.workspaceId)).toBe(false)
+  await tell('And that one.', tool('ask_to_lead', { tasks: ['Nowhere'] }))
+  await tell('All.', tool('ask_to_lead', { tasks: [] }))
+  expect(cards()).toHaveLength(1)
+  // Woken by Vecdo it may not, whatever the news say.
+  const other = await task('Other', null)
+  plan.bot.push(tool('ask_to_lead', { tasks: ['Other'] }))
+  await client().request('bot.hand', { workspaceId: mine.workspaceId, to: true })
+  await woken(1)
+  await vi.waitFor(() => expect(plan.bot).toEqual([]), PATIENTLY)
+  await settled()
+  expect(cards()).toHaveLength(1)
+  expect([await isLed(mine.workspaceId), await isLed(other.workspaceId)]).toEqual([true, false])
+  // What it leads already needs no card.
+  await tell('Lead Mine.', tool('ask_to_lead', { tasks: ['Mine'] }))
+  expect(cards()).toHaveLength(1)
+})
+
+test('a task of a main chat that is handed over and taken back never leaves that chat', async () => {
+  const { task, start, client, log, has, wakesOf, woken, get } = await setup()
+  await client().request('settings.set', { wakeLeads: true })
+  const top = await task('Top', 'Lead')
+  await has('Top', 'finished')
+  const below = await task('Below', null, { leadChatId: top.id })
+  const beside = await task('Beside', null, { leadChatId: top.id })
+  const hand = (workspaceId: string, to: boolean) => client().request('bot.hand', { workspaceId, to })
+  expect(await hand(below.workspaceId, true)).toMatchObject({ leadChatId: top.id, handedAt: expect.any(Number) })
+  // Asked again, it is handed over once.
+  await hand(below.workspaceId, true)
+  await woken(1)
+  expect((await log('handed')).length).toBe(1)
+  // Only this one, not what its main chat split off besides.
+  const isLed = async (name: string) => {
+    const { working, waiting, finished } = (await get()).board
+    return [...working, ...waiting, ...finished].find((one) => one.name === name)?.led
+  }
+  await start(beside.id, 'Go on')
+  await has('Beside', 'finished')
+  await start(below.id, 'Go on')
+  await has('Below', 'finished')
+  expect([await isLed('Below'), await isLed('Beside')]).toEqual([true, false])
+  // Both hear of it: the bot, and the chat that split it off.
+  await woken(2)
+  expect(wakesOf()[1]?.tasks).toMatchObject([{ kind: 'task.finished', name: 'Below' }])
+  await vi.waitFor(async () => expect((await has('Top', 'finished')).lastTurn.text).toContain('Below'), PATIENTLY)
+  expect(await hand(below.workspaceId, false)).toMatchObject({ leadChatId: top.id, handedAt: null })
+  // One that is led with its main chat is taken back with it, and the user's own is not touched.
+  await hand(top.workspaceId, true)
+  await expect(hand(below.workspaceId, false)).rejects.toThrow('Take that task back instead')
+  expect(await hand(top.workspaceId, false)).toMatchObject({ leadChatId: null, handedAt: null })
+  expect(await hand(below.workspaceId, false)).toMatchObject({ leadChatId: top.id })
+  // What is put away is no longer the bot's, also when it comes back.
+  await hand(beside.workspaceId, true)
+  const archived = await client().request('workspace.archive', { id: beside.workspaceId })
+  expect(archived).toMatchObject({ archivedAt: expect.any(Number), handedAt: null })
+})
+
 test('a task that reaches for files of Vecdo itself stops its answering', async () => {
   const { led, start, data, get, chat, decided, answer, has } = await setup({ answers: true })
   const kept = join(data, 'backups', 'kept')

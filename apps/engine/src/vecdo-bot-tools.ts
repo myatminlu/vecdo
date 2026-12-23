@@ -10,6 +10,7 @@ import {
   nextAccounts,
   type Project,
   type Turn,
+  type TurnEvent,
   type Workspace,
 } from '@vecdo/protocol'
 import type { Attachments } from './attachments.ts'
@@ -58,6 +59,17 @@ function hasNoKeys(...texts: string[]): void {
   throw new BotRefused(
     'This has what looks like a password, a key or a token, which you never write to a task. Write it without: the owner gives it to the task in its own chat, with "Add a secret…".',
   )
+}
+
+/** How many tasks one card names, so that the user can read all of them. */
+const LEAD_AT_ONCE = 20
+
+/** Whether these are words that the user wrote now, not Vecdo, a task, an automation or a follow-up. */
+function isOwners(event: TurnEvent): boolean {
+  if (event.type === 'message.added') return !event.byTask && !event.byBot && !event.byCorrection
+  if (event.type !== 'turn.started') return false
+  const { byVecdo, byDecider, byTask, byBot, byCorrection, automationId, followUp, woke } = event
+  return !(byVecdo || byDecider || byTask || byBot || byCorrection || automationId || followUp || woke)
 }
 
 export class BotTools {
@@ -130,6 +142,8 @@ export class BotTools {
           ...{ model: text('model'), effort: text('effort'), from: text('from') },
           ...gives,
         })
+      case 'ask_to_lead':
+        return this.#askToLead(caller.turn, args.tasks)
       case 'message_task':
         return this.#message(this.#own(text('task')), text('message'), gives)
       case 'stop_task':
@@ -258,6 +272,37 @@ export class BotTools {
   /** The files and folders that the owner added here, for a task. */
   #handsOn(files: string[]): ReturnType<typeof handedOn> {
     return handedOn(files, this.#store, this.#attachments, (why) => new BotRefused(why))
+  }
+
+  /**
+   * The card with which the user hands over tasks that they asked the bot to lead, as the owner chose on 2026-12-23. It
+   * grants nothing: the press of its button does, which their app signs. The engine writes it, so nothing that the bot
+   * says is on it, and only after words of the user in this turn, so that no task or page brings one up by itself.
+   */
+  #askToLead(turn: Turn, asked: unknown): string {
+    this.#bot.mayAct()
+    const events = this.#store.readTurn(turn.id)
+    if (!events.some(isOwners)) {
+      throw new BotRefused('The owner wrote nothing in this turn, so there is nothing to ask them for. Tell them why.')
+    }
+    if (events.some(({ type }) => type === 'lead.asked'))
+      throw new BotRefused('You showed them a card in this turn already. Wait for what they do with it.')
+    const names = Array.isArray(asked) ? asked.filter((one): one is string => typeof one === 'string') : []
+    if (names.length === 0) throw new BotRefused('Say which tasks.')
+    if (names.length > LEAD_AT_ONCE) throw new BotRefused(`At most ${LEAD_AT_ONCE} tasks on one card.`)
+    const tasks = new Map(names.map((name) => this.#task(name)).map((task) => [task.workspace.id, task] as const))
+    for (const { workspace, chat } of tasks.values()) {
+      if (workspace.archivedAt !== null) throw new BotRefused(`"${workspace.name}" is archived.`)
+      if (this.#bot.leads(chat.id)) tasks.delete(workspace.id)
+    }
+    if (tasks.size === 0) return 'You lead all of them already.'
+    const said = [...tasks.values()].map(({ workspace }) => `"${inLine(workspace.name, 80)}"`).join(', ')
+    this.#store.append(turn, {
+      type: 'lead.asked',
+      workspaceIds: [...tasks.keys()],
+      text: `Hand over to Vecdo Bot? ${said}. Nothing is handed over until you press the button in the app.`,
+    })
+    return `The owner sees a card for ${said}. You do not lead them yet: you are woken when they hand them over. Say in a sentence that the card is there.`
   }
 
   /** The login and model of a new task: the one it names when that may be used, else the one with the most left. */
@@ -477,7 +522,7 @@ export class BotTools {
     const task = this.#task(which)
     if (!this.#bot.leads(task.chat.id)) {
       throw new BotRefused(
-        `You do not lead "${task.workspace.name}": it is the owner's own. They can give it to you with "Hand to Vecdo Bot".`,
+        `You do not lead "${task.workspace.name}": it is the owner's own. They can give it to you with "Hand to Vecdo Bot", and when they just asked you to lead it, ask_to_lead shows them the card for it.`,
       )
     }
     return task

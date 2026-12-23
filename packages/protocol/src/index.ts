@@ -580,6 +580,12 @@ export const TurnEvent = z.discriminatedUnion('type', [
     text: z.string(),
     rules: z.array(Id),
   }),
+  /**
+   * In the chat of Vecdo Bot: the user asked it to lead these tasks of theirs, so the engine shows a card for them. It
+   * hands nothing over: only `bot.hand` does, with the signature of the app in which the user presses the button.
+   * `text` says it for clients without buttons, and how each task stands now is in its workspace.
+   */
+  z.object({ type: z.literal('lead.asked'), workspaceIds: z.array(Id).min(1).max(20), text: z.string() }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
   z.object({
@@ -2209,6 +2215,11 @@ export const Workspace = z.object({
    * `null` for a task of its own. A task that such a task starts belongs to the same main chat.
    */
   leadChatId: Id.nullable(),
+  /**
+   * Since when the user has handed it to Vecdo Bot (`bot.hand`), which leads it and the tasks that it split off. Its own
+   * main chat stays. Nothing from an engine that does not know it.
+   */
+  handedAt: z.int().nullable().optional(),
   /** The automation that started this task as one of its runs, `null` for a task of the user. */
   automationId: Id.nullable(),
   createdAt: z.int(),
@@ -3942,7 +3953,10 @@ export const methods = {
     params: z.object({ id: Id, keys: z.boolean().optional(), offline: z.boolean().optional() }),
     result: z.object({ bot: VecdoBot, resumed: Resumed }),
   },
-  /** "Hand to Vecdo Bot": Vecdo Bot leads this task from now on. With `to: false` the user takes it back. */
+  /**
+   * "Hand to Vecdo Bot": Vecdo Bot leads this task from now on, which the app of the user signs. With `to: false` the user
+   * takes it back, or a task that Vecdo Bot started.
+   */
   'bot.hand': { params: z.object({ workspaceId: Id, to: z.boolean() }), result: Workspace },
   /**
    * "Hand over": Vecdo Bot does this by itself from now on. The request says all of the rule, so that the signature of the

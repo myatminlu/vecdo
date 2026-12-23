@@ -649,7 +649,6 @@ export function Composer({
   const picking = useRef({ pickFiles, pickFolder })
   picking.current = { pickFiles, pickFolder }
   const canAdd = chips !== undefined
-  const folders = canAdd && !chips.onlyPictures
   useEffect(() => {
     if (!canAdd) return
     const shortcut = (event: globalThis.KeyboardEvent) => {
@@ -660,11 +659,11 @@ export function Composer({
       event.preventDefault()
       if (event.repeat) return
       if (what === 'files') picking.current.pickFiles()
-      else if (folders) picking.current.pickFolder()
+      else picking.current.pickFolder()
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
-  }, [canAdd, folders])
+  }, [canAdd])
 
   // While the agent works, a message goes to it, and it takes it in at its next step.
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
