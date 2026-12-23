@@ -99,6 +99,39 @@ test('"this task" is the one on the screen, also after the user went to another'
   expect(engine.of('voice.start').at(-1)).toMatchObject({ here: HERE })
 })
 
+test('what the user presses while another task comes to the screen by itself reaches nothing', async () => {
+  const { engine, openTask } = await talking()
+  const allow = document.body.appendChild(document.createElement('button'))
+  const pressed = vi.fn()
+  for (const press of ['pointerdown', 'click', 'keydown']) allow.addEventListener(press, pressed)
+  const press = (type: string) =>
+    allow.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true })) && pressed.mock.calls.length > 0
+  const key = (name: string) =>
+    allow.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }))
+  engine.says({ kind: 'open', workspaceId: 'asks-for-a-permission' })
+  expect(openTask).toHaveBeenCalledWith('asks-for-a-permission')
+  expect(press('pointerdown') || press('click')).toBe(false)
+  expect([key('Enter'), key(' ')]).toEqual([false, false])
+  expect(pressed).not.toHaveBeenCalled()
+  // What the user writes goes on.
+  expect(key('a')).toBe(true)
+  pressed.mockClear()
+  // The click of a press that began in that time is of the same press.
+  await vi.advanceTimersByTimeAsync(400)
+  press('pointerdown')
+  await vi.advanceTimersByTimeAsync(200)
+  press('click')
+  expect(pressed).not.toHaveBeenCalled()
+  press('pointerdown')
+  press('click')
+  key('Enter')
+  expect(pressed).toHaveBeenCalledTimes(3)
+  // The one that is on the screen already changes nothing there.
+  engine.says({ kind: 'open', workspaceId: HERE.workspaceId ?? '' })
+  press('click')
+  expect(pressed).toHaveBeenCalledTimes(4)
+})
+
 test('what it wants to do shows until something came of it, and that for a while', async () => {
   const { talk, now, engine } = await talking()
   engine.says({ kind: 'action', action: action() })
@@ -225,24 +258,34 @@ test('there is one microphone: what is dictated goes in before a talk, which end
   expect(here.of('voice.start').map(({ kind }) => kind)).toEqual(['dictate', 'talk', 'dictate'])
 })
 
-test('Mute lets it hear nothing, also when it was pressed before the microphone was open', async () => {
-  const { talk, now, mic } = await talking()
+test('Mute lets it hear nothing, and tells the engine, also when it was pressed before the microphone was open', async () => {
+  const { talk, now, mic, engine: here } = await talking()
   talk.mute()
   expect(mic.mute).toHaveBeenLastCalledWith(true)
   expect(now()?.muted).toBe(true)
   talk.mute()
   expect(mic.mute).toHaveBeenLastCalledWith(false)
+  // Nobody would hear a "no" meanwhile, so nothing is done by itself.
+  const { id } = here.of('voice.start')[0] ?? {}
+  const muted = [true, false].map((so) => ({ id, muted: so }))
+  expect(here.of('voice.mute')).toEqual(muted)
   talk.end()
+  talk.mute()
+  expect(here.of('voice.mute')).toHaveLength(2)
 
   let opened = () => {}
   const slow = microphone(new Promise((resolve) => (opened = resolve)))
   const control = voice(app(), slow.open)
-  control.use(engine().client)
+  const later = engine()
+  control.use(later.client)
   control.talk.toggle()
   control.talk.mute()
+  expect(later.methods()).toEqual([])
   opened()
   await settle()
   expect(slow.mute).toHaveBeenLastCalledWith(true)
+  expect(later.methods()).toEqual(['voice.start', 'voice.mute'])
+  expect(later.of('voice.mute')).toMatchObject([{ muted: true }])
   // It ends before it began: the microphone closes as soon as it is open.
   const late = microphone(new Promise((resolve) => (opened = resolve)))
   const other = engine()

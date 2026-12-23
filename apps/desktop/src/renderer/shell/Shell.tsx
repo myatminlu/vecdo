@@ -81,6 +81,7 @@ import { NewTab } from '../task/NewTab.tsx'
 import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
 import { TaskView } from '../task/TaskView.tsx'
 import { VoiceContext } from '../voice/context.ts'
+import { watchFront } from '../voice/seen.ts'
 import { TalkAtEnd } from '../voice/Talk.tsx'
 import { useVoice } from '../voice/useVoice.ts'
 import { BranchMenu } from './BranchMenu.tsx'
@@ -1535,21 +1536,9 @@ function useWithoutBot(all: EngineData): EngineData {
   return data
 }
 
-/**
- * Whether the window is in front, now and whenever that changes: the app says so, also while a page of its browser has
- * the keys, and in a browser the page itself.
- */
+/** Whether the window is in front, now and whenever that changes. */
 function useInFront(): boolean {
   const [front, setFront] = useState(() => document.hasFocus())
-  useEffect(() => {
-    if (bridge) return bridge.onFront(setFront)
-    const look = () => setFront(document.hasFocus())
-    window.addEventListener('focus', look)
-    window.addEventListener('blur', look)
-    return () => {
-      window.removeEventListener('focus', look)
-      window.removeEventListener('blur', look)
-    }
-  }, [])
+  useEffect(() => watchFront(setFront), [])
   return front
 }

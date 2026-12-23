@@ -4,6 +4,7 @@ import type { VoiceBridge } from '../../shared/voice.ts'
 import type { OpenMicrophone } from './microphone.ts'
 import { type Problem, type Trouble, talkProblemOf } from './plan.ts'
 import type { OpenPlayer, Player } from './player.ts'
+import { ignorePresses } from './presses.ts'
 import { onScreen } from './seen.ts'
 import { Session } from './session.ts'
 
@@ -174,8 +175,6 @@ export class TalkControl {
     const session: Session = new Session({
       ...{ kind: 'talk', client, bridge, openMicrophone, loud, here: () => this.#here },
       opened: () => {
-        // Muted meanwhile.
-        session.mute(this.#state.talk?.muted ?? false)
         const { phase } = this.#state.talk ?? BEGINS
         this.#change({ since: Date.now(), phase: phase === 'opening' ? 'connecting' : phase })
       },
@@ -230,13 +229,18 @@ export class TalkControl {
     else if (event.kind === 'ready') this.#change({ phase: 'listening' })
     else if (event.kind === 'sound') this.#player?.play(event.data)
     else if (event.kind === 'hush') this.#player?.hush()
-    else if (event.kind === 'open') this.#parts.openTask(event.workspaceId)
+    else if (event.kind === 'open') this.#opens(event.workspaceId)
     else if (event.kind === 'ended') this.#close(event.why === 'done' || event.why === 'cancelled' ? null : event.why)
     else if (event.kind === 'said') {
       const { n, who, text } = event
       const others = talk.lines.filter((line) => line.n !== n)
       this.#change({ lines: [...others, { n, who, text }].sort((a, b) => a.n - b.n).slice(-LINES) })
     }
+  }
+
+  #opens(workspaceId: string): void {
+    if (workspaceId !== this.#here.workspaceId) ignorePresses()
+    this.#parts.openTask(workspaceId)
   }
 
   #acts({ act }: Talk, action: VoiceAction): void {

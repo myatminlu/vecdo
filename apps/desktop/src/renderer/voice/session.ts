@@ -34,6 +34,7 @@ export class Session {
   #microphone: Microphone | null = null
   /** The sound that waits for the engine, `null` once that listens. */
   #waiting: string[] | null = []
+  #muted = false
   /** The user has said all. */
   #silent = false
   #over = false
@@ -71,9 +72,11 @@ export class Session {
     }
   }
 
-  /** The microphone hears nothing until it is on again. It stays open. */
+  /** The microphone hears nothing until it is on again. It stays open, and the engine knows that nobody is heard. */
   mute(muted: boolean): void {
+    this.#muted = muted
     this.#microphone?.mute(muted)
+    if (!this.#waiting && !this.#over) this.#mutes()
   }
 
   /** The user has said all: the microphone closes, and what was said until now still counts. */
@@ -104,6 +107,7 @@ export class Session {
     })
     if (this.#over) return microphone.close()
     this.#microphone = microphone
+    if (this.#muted) microphone.mute(true)
     this.#parts.opened()
   }
 
@@ -115,6 +119,7 @@ export class Session {
     await client.request('voice.start', { id: this.id, kind, here: here() })
     // Cancelled while it was asked.
     if (this.#over) return this.#says('voice.stop')
+    if (this.#muted) this.#mutes()
     for (const data of this.#waiting ?? []) this.#send(data)
     this.#waiting = null
     if (this.#silent) this.#says('voice.done')
@@ -135,6 +140,10 @@ export class Session {
 
   #send(data: string): void {
     this.client.request('voice.sound', { id: this.id, data }).catch(() => {})
+  }
+
+  #mutes(): void {
+    this.client.request('voice.mute', { id: this.id, muted: this.#muted }).catch(() => {})
   }
 
   #says(method: 'voice.done' | 'voice.stop'): void {

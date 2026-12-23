@@ -18,7 +18,7 @@ import iconWave from '../assets/icon-wave.svg'
 import { Icon } from '../parts/parts.tsx'
 import { type Voice, VoiceContext } from './context.ts'
 import { Bars, Clock, Trouble } from './parts.tsx'
-import { aboutOf, pressOf, resultOf, secondsLeft } from './plan.ts'
+import { aboutOf, pressOf, resultOf, secondsLeft, waitsFor } from './plan.ts'
 import { watchSeen } from './seen.ts'
 import type { Act, Place, Talk, TalkControl, TalkState } from './talk-control.ts'
 import styles from './Voice.module.css'
@@ -78,9 +78,10 @@ export function useTalk(
 
 /** Talk where no message box is on the screen, like in the settings. `covered`: a panel lies over the chat. */
 export function TalkAtEnd({ voice, covered }: { voice: Voice; covered: boolean }) {
-  const { talk } = voice.control
+  const { control } = voice
+  const { talk } = control
   // biome-ignore lint/correctness/useExhaustiveDependencies: the panel that comes or goes is what changes the place
-  useLayoutEffect(() => talk.look(), [talk, covered])
+  useLayoutEffect(() => control.look(), [control, covered])
   const here = useTalkPart(talk, (state) => state.talk !== null && state.place === null)
   if (!here) return null
   return (
@@ -99,7 +100,7 @@ function TalkCard({ voice }: { voice: Voice }) {
     <section className={styles.talk} aria-label="Talk">
       {live && <Head voice={voice} talk={talk} />}
       {live && <Lines talk={talk} />}
-      {talk.act && <Asked key={talk.act.action.id} voice={voice} act={talk.act} live={live} />}
+      {talk.act && <Asked key={talk.act.action.id} voice={voice} act={talk.act} live={live} muted={talk.muted} />}
       {talk.problem && (
         <Trouble
           voice={voice}
@@ -181,44 +182,49 @@ function Lines({ talk: { lines, phase } }: { talk: Talk }) {
 const READ_MS = 400
 
 /** What Talk wants to do: the exact words, the seconds until it is done, and after that what came of it. */
-function Asked({ voice, act, live }: { voice: Voice; act: Act; live: boolean }) {
+function Asked({ voice, act, live, muted }: { voice: Voice; act: Act; live: boolean; muted: boolean }) {
   const { action, at } = act
   const { talk } = voice.control
   const box = useRef<HTMLDivElement>(null)
+  const words = useRef<HTMLSpanElement>(null)
+  /** Since when it is on the screen, and since when the user can see it. */
+  const [cameAt] = useState(() => Date.now())
   const seenAt = useRef<number | null>(null)
   const asks = action.state === 'asks'
   // The engine counts only while the user can see it, and all of the seconds again after that.
   useEffect(() => {
     if (!asks || !live || !box.current) return
-    return watchSeen(box.current, (seen) => {
-      seenAt.current = seen ? Date.now() : null
-      talk.answer(action.id, seen ? 'seen' : 'hidden')
+    return watchSeen(box.current, words.current, (seen) => {
+      seenAt.current = seen === 'hidden' ? null : (seenAt.current ?? Date.now())
+      talk.answer(action.id, seen)
     })
   }, [talk, action.id, asks, live])
-  const yes = () => {
-    if (seenAt.current !== null && Date.now() - seenAt.current >= READ_MS) talk.answer(action.id, 'yes')
+  const answer = (say: 'yes' | 'no', since: number | null) => {
+    if (since !== null && Date.now() - since >= READ_MS) talk.answer(action.id, say)
   }
   if (!asks) return <Came voice={voice} act={act} live={live} />
   return (
     <div ref={box} className={styles.asked}>
-      {action.why === null && <Ring key={at} seconds={live ? action.wait : null} at={at} />}
+      {action.why === null && <Ring key={at} seconds={live ? action.wait : null} at={at} muted={muted} />}
       <div className={styles.what} role="status">
         <span className={styles.about}>{aboutOf(action)}</span>
         {action.question && <span className={styles.question}>{action.question}</span>}
-        <span className={styles.words}>{action.words ?? 'Its agent stops working. What it did stays.'}</span>
+        <span ref={words} className={styles.words}>
+          {action.words ?? 'Its agent stops working. What it did stays.'}
+        </span>
         {action.why && <span className={styles.about}>{action.why}</span>}
       </div>
       {live && (
         <span className={styles.presses}>
-          <button
-            type="button"
-            className={styles.act}
-            onMouseDown={keepsCursor}
-            onClick={() => talk.answer(action.id, 'no')}
-          >
+          <button type="button" className={styles.act} onMouseDown={keepsCursor} onClick={() => answer('no', cameAt)}>
             Cancel
           </button>
-          <button type="button" className={styles.does} onMouseDown={keepsCursor} onClick={yes}>
+          <button
+            type="button"
+            className={styles.does}
+            onMouseDown={keepsCursor}
+            onClick={() => answer('yes', seenAt.current)}
+          >
             {pressOf(action)}
           </button>
         </span>
@@ -263,8 +269,8 @@ function Came({ voice, act: { action, others }, live }: { voice: Voice; act: Act
   )
 }
 
-/** The seconds until it is done. `null`: they do not count now, because somebody speaks or the user did not see it. */
-function Ring({ seconds, at }: { seconds: number | null; at: number }) {
+/** The seconds until it is done. `null`: they do not count now, because a "no" would not be heard or seen in time. */
+function Ring({ seconds, at, muted }: { seconds: number | null; at: number; muted: boolean }) {
   const [now, setNow] = useState(() => Date.now())
   /** The card may have come to another place of the screen meanwhile. */
   const [begun] = useState(() => at - Date.now())
@@ -275,7 +281,7 @@ function Ring({ seconds, at }: { seconds: number | null; at: number }) {
   }, [seconds])
   const left = seconds === null ? null : secondsLeft(seconds, at, now)
   return (
-    <span className={styles.ring} title={left === null ? 'It waits while somebody speaks.' : undefined}>
+    <span className={styles.ring} title={left === null ? waitsFor(muted) : undefined}>
       <svg width="26" height="26" aria-hidden>
         <circle cx="13" cy="13" r="11" />
         <circle

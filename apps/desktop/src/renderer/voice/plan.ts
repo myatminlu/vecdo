@@ -118,6 +118,12 @@ export function resultOf({ what, task, state, why }: VoiceAction, others: number
   return `${own.replace(/\.$/, '')}. ${others} more ${others === 1 ? 'was' : 'were'} not done.`
 }
 
+/** Why the seconds do not count now. */
+export const waitsFor = (muted: boolean): string =>
+  muted
+    ? 'It waits while you are muted: nobody would hear a “no”.'
+    : 'It waits while somebody speaks, or while Google does not hear you.'
+
 /** The seconds that are left until it is done, as they show. `0`: it is about to be. */
 export const secondsLeft = (seconds: number, at: number, now: number): number =>
   Math.max(0, Math.min(seconds, Math.ceil(seconds - (now - at) / 1000)))

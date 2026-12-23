@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from 'vitest'
 import { openPlayer, samplesOf } from '../src/renderer/voice/player.ts'
-import { watchSeen } from '../src/renderer/voice/seen.ts'
+import { type Seen, watchSeen } from '../src/renderer/voice/seen.ts'
 
 // The voice that answers, piece after piece, and what the user can see, with a loudspeaker and a screen that are made up.
 
@@ -79,10 +79,21 @@ test('each piece of the voice is played after the one before, and nothing of it 
   expect(context.close).toHaveBeenCalledTimes(1)
 })
 
-test('something is seen when all of it is on the screen, with nothing over it, in a window that is not put away', () => {
+test('something is seen when all of it is on the screen, with nothing over it, in the window that the user works in', () => {
   let tell = (_: object[]) => {}
+  let resized = () => {}
   const disconnect = vi.fn()
   const asked = vi.fn()
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      disconnect = disconnect
+      constructor(given: () => void) {
+        resized = given
+      }
+      observe() {}
+    },
+  )
   vi.stubGlobal(
     'IntersectionObserver',
     class {
@@ -94,8 +105,14 @@ test('something is seen when all of it is on the screen, with nothing over it, i
       observe() {}
     },
   )
-  const said: boolean[] = []
-  const stop = watchSeen(document.body, (seen) => said.push(seen))
+  const front = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const words = document.createElement('p')
+  const heights = { scrollHeight: 40, clientHeight: 40 }
+  for (const name of ['scrollHeight', 'clientHeight'] as const) {
+    Object.defineProperty(words, name, { get: () => heights[name] })
+  }
+  const said: Seen[] = []
+  const stop = watchSeen(document.body, words, (seen) => said.push(seen))
   // Chrome says what lies over it only when it is asked to.
   expect(asked).toHaveBeenCalledWith(expect.objectContaining({ trackVisibility: true, delay: 100 }))
   tell([{ intersectionRatio: 0.9, isVisible: true }])
@@ -107,17 +124,29 @@ test('something is seen when all of it is on the screen, with nothing over it, i
     { intersectionRatio: 1, isVisible: true },
   ])
   tell([{ intersectionRatio: 0.99, isVisible: true }])
-  expect(said).toEqual([true])
+  expect(said.splice(0)).toEqual(['seen'])
   const away = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
   document.dispatchEvent(new Event('visibilitychange'))
   tell([{ intersectionRatio: 1, isVisible: true }])
-  expect(said).toEqual([true, false])
+  expect(said.splice(0)).toEqual(['hidden'])
   away.mockRestore()
   document.dispatchEvent(new Event('visibilitychange'))
-  expect(said).toEqual([true, false, true])
+  expect(said.splice(0)).toEqual(['seen'])
+  // Beside another app, which has the keys and the eyes of the user.
+  front.mockReturnValue(false)
+  window.dispatchEvent(new Event('blur'))
+  front.mockReturnValue(true)
+  window.dispatchEvent(new Event('focus'))
+  expect(said.splice(0)).toEqual(['hidden', 'seen'])
+  // The window is made smaller, so that the words go on under the edge of their box.
+  heights.scrollHeight = 400
+  resized()
+  resized()
+  expect(said.splice(0)).toEqual(['part'])
   stop()
-  expect(disconnect).toHaveBeenCalled()
-  expect(said).toEqual([true, false, true, false])
+  expect(disconnect).toHaveBeenCalledTimes(2)
+  expect(said.splice(0)).toEqual(['hidden'])
   document.dispatchEvent(new Event('visibilitychange'))
-  expect(said).toHaveLength(4)
+  window.dispatchEvent(new Event('focus'))
+  expect(said).toEqual([])
 })

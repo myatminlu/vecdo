@@ -1,3 +1,5 @@
+import { bridge } from '../engine.ts'
+
 // What the user can see. Something that Talk is about to do counts its seconds only while all of it is in front of them.
 
 /** Whether something is on the screen, and not under a panel that lies over the whole window. */
@@ -13,19 +15,49 @@ interface Entry extends IntersectionObserverEntry {
 }
 
 /**
- * Says whether the user can see all of `element`, whenever that changes: nothing covers it, like a menu or a dialog, and
- * the window is not put away or behind others. It begins with "no", which it does not say. Gives what ends it, which
- * says "no" once more when it was seen.
+ * Whether the window is in front, now and whenever that changes: the app says so, also while a page of its browser has
+ * the keys, and in a browser the page itself. Gives what ends it.
  */
-export function watchSeen(element: Element, tell: (seen: boolean) => void): () => void {
+export function watchFront(tell: (front: boolean) => void): () => void {
+  if (bridge) return bridge.onFront(tell)
+  const look = () => tell(document.hasFocus())
+  window.addEventListener('focus', look)
+  window.addEventListener('blur', look)
+  look()
+  return () => {
+    window.removeEventListener('focus', look)
+    window.removeEventListener('blur', look)
+  }
+}
+
+/** `part`: all of it is in front of the user, but the words go on under its edge. */
+export type Seen = 'seen' | 'part' | 'hidden'
+
+/**
+ * Says what the user can see of `element`, whenever that changes: nothing covers it, like a menu or a dialog, and the
+ * window is the one that they work in. `words`: what they have to read in it. It begins with `hidden`, which it does not
+ * say. Gives what ends it, which says `hidden` once more when it was seen.
+ */
+export function watchSeen(element: Element, words: Element | null, tell: (seen: Seen) => void): () => void {
   let clear = false
-  let said = false
+  let front = false
+  let over = false
+  let said: Seen = 'hidden'
   const look = () => {
-    const seen = clear && document.visibilityState === 'visible'
+    const there = clear && front && !over && document.visibilityState === 'visible'
+    const fits = !words || words.scrollHeight <= words.clientHeight + 1
+    const seen = !there ? 'hidden' : fits ? 'seen' : 'part'
     if (seen === said) return
     said = seen
     tell(seen)
   }
+  const stopFront = watchFront((now) => {
+    front = now
+    look()
+  })
+  // A window that is made smaller breaks the words into more lines.
+  const sizes = new ResizeObserver(look)
+  if (words) sizes.observe(words)
   const watcher = new IntersectionObserver(
     (entries: Entry[]) => {
       const now = entries.at(-1)
@@ -39,8 +71,10 @@ export function watchSeen(element: Element, tell: (seen: boolean) => void): () =
   document.addEventListener('visibilitychange', look)
   return () => {
     watcher.disconnect()
+    sizes.disconnect()
+    stopFront()
     document.removeEventListener('visibilitychange', look)
-    clear = false
+    over = true
     look()
   }
 }
