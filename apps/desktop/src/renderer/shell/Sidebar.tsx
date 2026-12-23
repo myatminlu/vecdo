@@ -323,12 +323,17 @@ export const Sidebar = memo(function Sidebar({
         </div>
         {waiting.length > 0 && (
           <div className={styles.boxList}>
-            {waiting.map(({ task: { workspace, chat }, need, updatedAt }) => (
+            {waiting.map(({ task, task: { workspace, chat }, need, updatedAt }) => (
               <button
                 key={workspace.id}
                 type="button"
                 className={`${styles.boxItem} ${selected === workspace.id ? styles.selected : ''}`}
                 onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
+                // The same menu as in the list below, like to hand the task to Vecdo Bot.
+                onContextMenu={(event) => {
+                  event.preventDefault()
+                  openMenu(workspace.id, taskActions(task), event.currentTarget)
+                }}
               >
                 <span className={styles.dot}>
                   <MarkOrCheck

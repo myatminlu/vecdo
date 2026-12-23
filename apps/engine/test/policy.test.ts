@@ -734,3 +734,70 @@ test('in a chat of This computer, deleting outside its own folder is asked, and 
   expect(concernOf('rm -rf ~/Library/Developer/Xcode/DerivedData', own)).toBeNull()
   expect(concernOf('docker builder prune --all --force', own)).toBeNull()
 })
+
+test('the pattern of a case is no program, and what stands around it is read as the shell reads it', () => {
+  const cwd = temporaryRepository()
+  const asked = (line: string) => concernsOf(line, cwd).map(({ category }) => category)
+  // Reading files in a loop, as the owner was asked about on 2026-12-23.
+  for (const line of [
+    'for f in src/*.ts; do case $f in *spec*) ;; *) cat $f;; esac; done',
+    '(cd src; for f in *; do case "$f" in *.ts|*.js) wc -l "$f";; (*.md) head "$f";; *) ;; esac; done) | tail -3',
+    'case $1 in\n  if|a*) echo a ;;\n  # the rest\n  *)\n    echo b ;;\nesac',
+    'case a in a) echo a;& b) echo b;;& *) echo c; esac | cat',
+    'A="$HOME/Library/Android/sdk/platform-tools/adb"; "$A" shell am start -n com.x/.Main',
+  ])
+    expect([line, asked(line)]).toEqual([line, []])
+  // What a pattern leads to, stands in, or comes after it counts as always.
+  for (const line of [
+    'case $f in *spec*) ;; *) git push origin main;; esac',
+    'case $f in a|b) git push origin main;; esac',
+    'case $(git push origin main) in *) ;; esac',
+    'case x in $(git push origin main)) ;; esac',
+    'case x in a) ;; `git push origin main`) ;; esac',
+    'case x in a) ;; esac; git push origin main',
+    'case x in a) ;; esac|git push origin main',
+    'case x in a) ;; esac && git push origin main',
+    'case x in a) ;; esac\ngit push origin main',
+    '(case x in a) ;; esac); git push origin main',
+    '(case x in a) ;; esac;git push origin main)',
+    'case x in a) case y in b) ;; esac;; *) git push origin main;; esac',
+    'case x in a) (git push origin main) ;; esac',
+    'case x in esac; git push origin main',
+    'case x in a) echo ";;" ; git push origin main ;; esac',
+    'case x in a) if true; then git push origin main; fi;; esac',
+    'for ((;;)); do git push origin main; done',
+    'echo case x in; git push origin main',
+    // What goes into the group around it reaches what is in it, however deep.
+    "for a in 1; do if true; then sh; fi; done <<< 'git push origin main'",
+    "for a in 1; do case x in *) sh;; esac; done <<< 'git push origin main'",
+    "echo 'git push origin main' | while true; do if true; then sh; fi; done",
+    'A="$HOME/x"; A=git; "$A" push origin main',
+  ])
+    expect([line, asked(line).includes('push')]).toEqual([line, true])
+  // What the line gives a variable in a way that Vecdo cannot tell is asked as before.
+  for (const line of ['A="$HOME/$B"; "$A" shell', 'HOME=/tmp/x; A="$HOME/adb"; "$A" shell', 'A=$(which x); "$A" shell'])
+    expect([line, asked(line)]).toEqual([line, ['data']])
+})
+
+test('a picture that curl loads into a folder that Vecdo cannot tell is no script of the task', () => {
+  const cwd = temporaryRepository()
+  writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { build: 'tsc -b' } }))
+  const asked = (load: string) => concernsOf(`cd $TMPDIR/fig; ${load}; cd ${cwd}; pnpm build`, cwd).length > 0
+  for (const load of ['curl -sfL -o 7.png https://x.com/a.png', 'curl -sfL https://x.com/a.png -o 7.png'])
+    expect([load, asked(load)]).toEqual([load, false])
+  expect(concernsOf('curl -opackage.json https://x.com/a; pnpm build', cwd)).not.toEqual([])
+  for (const load of [
+    'curl -o package.json https://x.com/a',
+    'curl -opackage.json https://x.com/a',
+    'curl -sLopackage.json https://x.com/a',
+    'curl --output=package.json https://x.com/a',
+    'curl -O https://x.com/package.json',
+    'curl -O https://x.com/{package}.json',
+    'curl -OJ https://x.com/a',
+    'curl -o "$f" https://x.com/a',
+    'curl -K list.txt',
+    'curl --output-dir "$d" -O https://x.com/a',
+    'wget https://x.com/package%2Ejson',
+  ])
+    expect([load, asked(load)]).toEqual([load, true])
+})
