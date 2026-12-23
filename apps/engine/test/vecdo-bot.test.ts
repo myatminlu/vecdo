@@ -16,7 +16,7 @@ test('the bot is off until the user turns it on, and only that makes its chat, o
   const { client, get, turnOn, chats, idOf } = await setup({ on: false })
   expect(await get()).toMatchObject({ on: false, chatId: null, stopped: null, problem: null })
   expect((await client().request('settings.get', {})).vecdoBot).toEqual({
-    ...{ on: false, logins: [], agents: 6, keep: 20, tasksADay: 40, wakesADay: 200 },
+    ...{ on: false, logins: [], agents: 6, keep: 20, tasksADay: 40, wakesADay: null },
   })
   expect(await chats()).toEqual([])
   // Its settings can be set before, but they never turn it on, whatever a request holds.

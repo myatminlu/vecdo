@@ -131,8 +131,13 @@ export function Board({
 
       <Part title="BRAKES TODAY">
         <Brake name="Agents at once" {...agents} />
-        <Brake name="Wake-ups" {...wakes} />
         <Brake name="Tasks started" {...tasks} />
+        <div className={styles.line} title="Only a count: nothing limits it">
+          <span className={styles.name}>Wake-ups</span>
+          <span className={styles.of}>
+            <b className={styles.word}>{wakes.used}</b>
+          </span>
+        </div>
       </Part>
 
       <Part
@@ -190,8 +195,8 @@ function Tasks({ tasks, onOpen }: { tasks: BotTask[]; onOpen: (workspaceId: stri
   )
 }
 
-function Brake({ name, used, of }: { name: string; used: number; of: number | null }) {
-  const reached = of !== null && used >= of
+function Brake({ name, used, of }: { name: string; used: number; of: number }) {
+  const reached = used >= of
   return (
     <div className={styles.line} title={reached ? 'This brake holds it now' : undefined}>
       <span className={styles.name}>{name}</span>
@@ -199,7 +204,7 @@ function Brake({ name, used, of }: { name: string; used: number; of: number | nu
         <b className={styles.word} data-tone={reached ? 'waiting' : undefined}>
           {used}
         </b>
-        {of === null ? ' · no limit' : ` / ${of}`}
+        {` / ${of}`}
       </span>
     </div>
   )

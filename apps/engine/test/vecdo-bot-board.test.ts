@@ -34,7 +34,7 @@ const task = (n: number, more: Partial<BotTask> = {}): BotTask => ({
 const board = (more: Partial<BotBoard> = {}): BotBoard => ({
   ...{ at: 0, tasks: 0, projects: 0, working: [], paused: [], waiting: [], finished: [], failed: [], pulls: [] },
   ...{ logins: [], goals: [] },
-  brakes: { agents: { used: 0, of: 6 }, tasks: { used: 0, of: 40 }, wakes: { used: 0, of: 200 } },
+  brakes: { agents: { used: 0, of: 6 }, tasks: { used: 0, of: 40 }, wakes: { used: 0, of: null } },
   ...more,
 })
 
