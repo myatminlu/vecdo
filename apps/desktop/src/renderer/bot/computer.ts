@@ -151,8 +151,14 @@ export function machineRows({ simulators, docker }: ComputerLook): PlainRow[] {
   })
   if (!docker || docker.containers.length === 0) return rows
   const { containers, memory } = docker
-  const each = containers.map(({ name, cores, memory: takes }) =>
-    joined([name, cores === null ? null : coresText(cores), takes === null ? null : memoryText(takes)], ' · '),
+  const each = containers.map(({ name, cores, memory: takes, task }) =>
+    joined(
+      [
+        ...[name, cores === null ? null : coresText(cores), takes === null ? null : memoryText(takes)],
+        task && `of ${task.name}`,
+      ],
+      ' · ',
+    ),
   )
   return [
     ...rows,

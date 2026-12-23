@@ -22,7 +22,8 @@ const MOST = { tasks: 12, apps: 12, left: 12, simulators: 8, containers: 20 }
 
 /**
  * Names that say nothing but which program it is. Of a task that read text from outside the bot reads only these, and
- * how many others there are: such a text could have an agent start a program whose name speaks to the bot.
+ * how many others there are: such a text could have an agent start a program whose name speaks to the bot. Of its
+ * containers it reads no name at all.
  */
 const PLAIN = new Set([
   ...`node npm npx pnpm yarn bun deno tsc tsx vite vitest jest esbuild turbo next-server webpack eslint biome playwright
@@ -102,9 +103,13 @@ export function computerText(
   }
   if (docker) {
     const { containers, memory: takes } = docker
-    const listed = containers
-      .slice(0, MOST.containers)
-      .map(({ name, cores }) => `${inLine(name, 40)}${cores !== null && cores >= 0.1 ? ` (${cores.toFixed(1)})` : ''}`)
+    const listed = containers.slice(0, MOST.containers).map(({ name, cores, task }) => {
+      const known = task && taskOf(task.workspaceId)
+      // A marked task could have chosen a name that speaks to the bot, like that of a program.
+      const called = task && (known?.marked ?? true) ? 'one' : inLine(name, 40)
+      const of = task ? ` of ${known?.id ?? 'a task'}` : ''
+      return `${called}${of}${cores !== null && cores >= 0.1 ? ` (${cores.toFixed(1)})` : ''}`
+    })
     const more = containers.length - listed.length
     names.push(
       `Docker${takes === null ? '' : `, ${memoryText(takes)}`}: ${count(containers.length, 'container')}${listed.length > 0 ? `: ${listed.join(', ')}` : ''}${more > 0 ? ` and ${more} more` : ''}`,

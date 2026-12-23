@@ -67,11 +67,12 @@ export const said = (
     })
   })
 
+/** The label in which compose says in which folder it started a container. */
+export const COMPOSE_FOLDER = 'com.docker.compose.project.working_dir'
+
 const FIELDS = [
   ...['.Id', '.Name', '.Config.Image', '.State.Running', '.Created', '.NetworkSettings.Ports'],
-  ...[TASK_LABEL, PROJECT_LABEL, 'com.docker.compose.project.working_dir'].map(
-    (label) => `(index .Config.Labels "${label}")`,
-  ),
+  ...[TASK_LABEL, PROJECT_LABEL, COMPOSE_FOLDER].map((label) => `(index .Config.Labels "${label}")`),
   ...['com.docker.compose.project', 'com.docker.compose.service'].map((label) => `(index .Config.Labels "${label}")`),
 ]
 /** More containers than a computer has: what comes after them is not looked at. */

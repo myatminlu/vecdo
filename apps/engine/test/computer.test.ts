@@ -236,14 +236,16 @@ test('Windows: programs, ports in any language, and the battery', () => {
   expect(windowsBatteryIn('')).toBeNull()
 })
 
-test('Docker: its containers, also when it does not say in time what they take', () => {
-  const names = '"shop-db"\n"redis"\n'
+test('Docker: its containers with whose they are, also when it does not say in time what they take', () => {
+  const task = randomUUID()
+  const listed = `["shop-db","${task}",""]\n["redis","","/work/shop/infra"]\nbroken\n`
   const stats = `{"Name":"shop-db","CPUPerc":"253.10%","MemUsage":"1.5GiB / 7.6GiB"}\n{"Name":"redis","CPUPerc":"--","MemUsage":"-- / --"}\nbroken`
-  expect(containersOf(names, stats)).toEqual([
-    { name: 'shop-db', cores: 2.531, memory: 1.5 * GB },
-    { name: 'redis', cores: null, memory: null },
+  const redis = { name: 'redis', cores: null, memory: null, task: null, folder: '/work/shop/infra' }
+  expect(containersOf(listed, stats)).toEqual([
+    { name: 'shop-db', cores: 2.531, memory: 1.5 * GB, task, folder: null },
+    redis,
   ])
-  expect(containersOf(names, '')).toEqual(['shop-db', 'redis'].map((name) => ({ name, cores: null, memory: null })))
+  expect(containersOf(listed, '')).toEqual([{ name: 'shop-db', cores: null, memory: null, task, folder: null }, redis])
 })
 
 /** Two looks, ten seconds apart. */
@@ -480,7 +482,7 @@ test('several who ask at once get one look, and what was seen a moment ago is sa
 
 test('it wakes neither the service of the simulators nor Docker, and asks them while they run', async () => {
   const simulators = vi.fn(async () => [{ device: 'iPhone', name: 'one', system: 'iOS 26.5' }])
-  const containers = vi.fn(async () => [{ name: 'db', cores: 0.5, memory: GB }])
+  const containers = vi.fn(async () => [{ name: 'db', cores: 0.5, memory: GB, task: null, folder: null }])
   const quiet = await looking(pretendEyes({ simulators, containers })).look()
   expect(quiet).toMatchObject({ simulators: [], docker: null })
   expect([simulators, containers].flatMap(({ mock }) => mock.calls)).toEqual([])
@@ -491,7 +493,28 @@ test('it wakes neither the service of the simulators nor Docker, and asks them w
   ])
   const look = await looking(pretendEyes({ simulators, containers, programs })).look()
   expect(look.simulators).toEqual([{ device: 'iPhone', name: 'one', system: 'iOS 26.5', memory: GB, task: null }])
-  expect(look.docker).toEqual({ memory: 2 * GB, containers: [{ name: 'db', cores: 0.5, memory: GB }] })
+  expect(look.docker).toEqual({ memory: 2 * GB, containers: [{ name: 'db', cores: 0.5, memory: GB, task: null }] })
+})
+
+test('a container is of the task that the Docker filter wrote there, else of the one in whose folder compose ran', async () => {
+  const [api, shop] = [taskAt('The API', inside('api')), taskAt('The shop', inside('shop'))]
+  const unknown = { cores: null, memory: null, task: null, folder: null }
+  const containers = async () => [
+    { ...unknown, name: 'labelled', task: api.workspace.id, folder: inside('shop') },
+    { ...unknown, name: 'composed', folder: inside('shop', 'infra', 'docker') },
+    // One of a task that Vecdo does not have any more, one of compose elsewhere, and one that nobody says anything of.
+    { ...unknown, name: 'gone', task: randomUUID() },
+    { ...unknown, name: 'elsewhere', folder: inside('shop-2') },
+    { ...unknown, name: 'own' },
+  ]
+  const store = { ...emptyStore, listWorkspaces: () => [api, shop].map(({ workspace }) => workspace) as never }
+  const eyes = pretendEyes({ containers, programs: running([program(7, 1, '/usr/bin/dockerd')]) })
+  const { docker } = await new Computer({ eyes, store, folder: '/', online: async () => true, gapMs: 1 }).look()
+  expect(docker?.containers.map(({ name, task }) => [name, task])).toEqual([
+    ['labelled', { workspaceId: api.workspace.id, name: 'The API' }],
+    ['composed', { workspaceId: shop.workspace.id, name: 'The shop' }],
+    ...['gone', 'elsewhere', 'own'].map((name) => [name, null]),
+  ])
 })
 
 test('what the system does not say is not known, and takes nothing else along', async () => {

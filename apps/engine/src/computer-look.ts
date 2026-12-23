@@ -5,7 +5,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { ComputerLook, ComputerNow } from '@vecdo/protocol'
 import { agentFolders } from './agent-process.ts'
 import { engineWhere } from './databases.ts'
-import { programsIn, said } from './local-look.ts'
+import { TASK_LABEL } from './docker-rules.ts'
+import { COMPOSE_FOLDER, programsIn, said } from './local-look.ts'
 import { inPowerShell, isWindows, program, systemProgram } from './platform.ts'
 
 // How each system says how the computer is, for computer.ts: with its own small programs on macOS and Windows, and in
@@ -54,6 +55,9 @@ export interface Container {
   name: string
   cores: number | null
   memory: number | null
+  /** The id of the task that made it, as the Docker filter wrote it there, and the folder that compose started it in. */
+  task: string | null
+  folder: string | null
 }
 
 /** How the engine sees this computer, which the tests replace. */
@@ -110,17 +114,22 @@ const worked: ComputerEyes['worked'] = () => {
 const disk: ComputerEyes['disk'] = (folder) =>
   inTime(statfs(folder).then(({ blocks, bavail, bsize }) => ({ total: blocks * bsize, free: bavail * bsize })))
 
+/** What `docker container ls` is asked of each container: its name, and what says whose it is. */
+const CONTAINER = `[${['.Names', `(.Label "${TASK_LABEL}")`, `(.Label "${COMPOSE_FOLDER}")`]
+  .map((field) => `{{json ${field}}}`)
+  .join(',')}]`
+
 /** Docker of this computer, and never another one: that of a server says nothing about this computer. */
 const containers: ComputerEyes['containers'] = () => {
   if (engineWhere('docker', [], {}) !== 'here') return Promise.resolve(null)
-  const names = said(program('docker'), ['container', 'ls', '--no-trunc', '--format', '{{json .Names}}'], quick)
+  const listed = said(program('docker'), ['container', 'ls', '--no-trunc', '--format', CONTAINER], quick)
   // It looks twice, a second apart, so it is slower than the rest, and only the names are there when it does not answer.
   const stats = orNull(said(program('docker'), ['stats', '--no-stream', '--format', '{{json .}}'], { ms: 5_000 }))
-  return inTime(Promise.all([names, stats]).then(([listed, taken]) => containersOf(listed, taken ?? '')))
+  return inTime(Promise.all([listed, stats]).then(([all, taken]) => containersOf(all, taken ?? '')))
 }
 
-/** The containers in what `docker container ls` says of their names, with what `docker stats` says that each takes. */
-export function containersOf(names: string, stats: string): Container[] {
+/** The containers in what `docker container ls` prints with CONTAINER, with what `docker stats` says that each takes. */
+export function containersOf(listed: string, stats: string): Container[] {
   const lines = <T>(out: string) =>
     out.split('\n').flatMap((line): T[] => {
       try {
@@ -135,7 +144,10 @@ export function containersOf(names: string, stats: string): Container[] {
       { cores: percent(CPUPerc), memory: bytesOf(MemUsage?.split('/')[0]) },
     ]),
   )
-  return lines<string>(names).map((name) => ({ name, ...(taken.get(name) ?? { cores: null, memory: null }) }))
+  return lines<[name: string, task?: string, folder?: string]>(listed).map(([name, task, folder]) => ({
+    ...{ name, ...(taken.get(name) ?? { cores: null, memory: null }) },
+    ...{ task: task || null, folder: folder || null },
+  }))
 }
 
 /** "253.1%" of one processor as how many processors, and `null` for "--", which Docker says of one that just ended. */

@@ -85,8 +85,8 @@ const LOOK: ComputerLook = {
   docker: {
     memory: 8 * GB,
     containers: [
-      { name: 'shop-db', cores: 0.5, memory: GB },
-      { name: 'redis', cores: null, memory: null },
+      { name: 'shop-db', cores: 0.5, memory: GB, task: { workspaceId: checkout.workspaceId, name: 'Checkout' } },
+      { name: 'redis', cores: null, memory: null, task: null },
     ],
   },
 }
@@ -249,6 +249,11 @@ test('a click opens its tab beside the chat, with what uses it by task and by ap
   expect(rows('Simulators and containers')).toEqual([
     ...['iPhone simulator · audioiOS 26.53.4 GB', 'Android emulatorဖုန်း8 GB', 'Docker · 2 containersshop-db, redis8 GB'],
   ])
+  // What each container takes, and which task made it, is told where the pointer rests on them.
+  const each = 'shop-db · 0.5 cores · 1 GB · of Checkout\nredis'
+  expect(holder.querySelector('section[aria-label="Simulators and containers"] > div:last-child')).toMatchObject({
+    title: each,
+  })
   await click(button('Old'))
   expect(opened).toEqual([LOOK.left?.[0]?.workspaceId])
 })

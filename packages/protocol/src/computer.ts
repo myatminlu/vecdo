@@ -61,6 +61,9 @@ export const ComputerLeft = ComputerTask.extend({
 })
 export type ComputerLeft = z.infer<typeof ComputerLeft>
 
+/** The task that started something, `null` where nobody says it. */
+const StartedBy = z.object({ workspaceId: z.uuid(), name: z.string() }).nullable()
+
 export const ComputerSimulator = z.object({
   /** What it pretends to be, like "iPhone", "iPad" or "Android". */
   device: z.string(),
@@ -69,8 +72,7 @@ export const ComputerSimulator = z.object({
   system: z.string().nullable(),
   /** `null` with several of Apple at once, whose programs do not say to which they belong. */
   memory: z.number().min(0).nullable(),
-  /** The task that started it, where the system says it. */
-  task: z.object({ workspaceId: z.uuid(), name: z.string() }).nullable(),
+  task: StartedBy,
 })
 export type ComputerSimulator = z.infer<typeof ComputerSimulator>
 
@@ -94,7 +96,12 @@ export const ComputerLook = ComputerNow.extend({
     .object({
       memory: z.number().min(0).nullable(),
       containers: z.array(
-        z.object({ name: z.string(), cores: z.number().min(0).nullable(), memory: z.number().min(0).nullable() }),
+        z.object({
+          name: z.string(),
+          cores: z.number().min(0).nullable(),
+          memory: z.number().min(0).nullable(),
+          task: StartedBy,
+        }),
       ),
     })
     .nullable(),

@@ -13,6 +13,7 @@ import {
 import {
   type AppleSimulator,
   type ComputerEyes,
+  type Container,
   EMULATOR,
   MACHINE,
   type Programs,
@@ -69,6 +70,10 @@ export interface Seen {
   /** The id of the program of the engine. */
   engine: number
 }
+
+/** The task of something, as it is told. */
+const told = (task: TaskHere | null | undefined): ComputerSimulator['task'] =>
+  task ? { workspaceId: task.workspace.id, name: task.workspace.name } : null
 
 /** A program with what it takes now. */
 interface Taking extends Running {
@@ -179,10 +184,8 @@ export function whoUses({ before, now, cores, ports, tasks, engine }: Seen): {
   for (const one of all) {
     const chain = chainOf(one)
     const task = taskOf(chain)
-    if (EMULATOR.test(one.file)) {
-      const of = task && { workspaceId: task.workspace.id, name: task.workspace.name }
-      emulators.push({ device: 'Android', name: '', system: null, memory: one.memory, task: of })
-    }
+    if (EMULATOR.test(one.file))
+      emulators.push({ device: 'Android', name: '', system: null, memory: one.memory, task: told(task) })
     if (!task) {
       add(inApps, appOf(one, chain), one)
       continue
@@ -415,7 +418,7 @@ export class Computer {
       docker: containers && {
         // On Linux containers run beside the other programs, without a machine of their own.
         memory: eyes.system === 'linux' ? inContainers : (used?.machine ?? inContainers),
-        containers: containers.map((one) => ({ ...one, name: plainly(one.name, 60) })),
+        containers: withTasks(containers, tasks),
       },
     }
     return this.#lastLook
@@ -441,6 +444,15 @@ export class Computer {
       ...{ project: projects.get(workspace.projectId) ?? '', works: works.has(workspace.id) },
     }))
   }
+}
+
+/** The containers with the task that made each: the one that the Docker filter wrote there, or by the folder of compose. */
+function withTasks(containers: Container[], tasks: TaskHere[]): NonNullable<ComputerLook['docker']>['containers'] {
+  const taskAt = containers.some(({ folder }) => folder) ? tasksByFolder(tasks) : () => null
+  return containers.map(({ name, cores, memory, task, folder }) => {
+    const maker = tasks.find(({ workspace }) => workspace.id === task) ?? (folder ? taskAt(folder) : null)
+    return { name: plainly(name, 60), cores, memory, task: told(maker) }
+  })
 }
 
 /** The simulators of Apple, with what they take: with several, what each of them takes is not known. */
