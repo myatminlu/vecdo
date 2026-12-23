@@ -1,6 +1,6 @@
 # Vecdo
 
-Read `README.md` for the layout. Run `pnpm check` before you say something is done. A check container (`pnpm check:slow`, `scripts/check-linux.sh`) is stopped only by the worktree that started it, which its label `vecdo.check.worktree` names: never stop one of another worktree.
+Read `README.md` for the layout. In a task of Vecdo, run `pnpm lint`, `pnpm typecheck` and the tests of what you changed before you say something is done, from the root and with few workers, like `pnpm exec vitest run --maxWorkers=2 apps/engine/test/policy.test.ts`. All tests run in the CI of the pull request, as the owner decided on 2026-12-23, because in a guard of a Mac the whole `pnpm check` cannot pass, where no sandbox starts in a sandbox, and it slows down every other task. Say what you left to the CI, and call nothing tested before that is green on your last commit. Elsewhere, like in a fork, run the whole `pnpm check`. A check container (`pnpm check:slow`, `scripts/check-linux.sh`) is stopped only by the worktree that started it, which its label `vecdo.check.worktree` names: never stop one of another worktree.
 
 ## Rules
 - Clients never touch a CLI, the database or agent files. They only talk to the engine through `packages/protocol`.
