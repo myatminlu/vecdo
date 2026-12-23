@@ -2623,6 +2623,25 @@ export const ChatStatus = z.enum([
 ])
 export type ChatStatus = z.infer<typeof ChatStatus>
 
+/**
+ * A turn that runs although its agent has ended its answer: it waits only for what the agent runs in the background, like
+ * a watcher for what the user does outside Vecdo. It looked like work before, so the user did not come to look, as the
+ * owner said on 2026-12-20. Only for showing it: nothing that decides a permission reads it.
+ */
+export const Rests = z.object({
+  /** Since when, and the number of the event that said so: what the user has not seen before it is new to them. */
+  since: z.int(),
+  seq: z.int(),
+  /** How many commands it waits for. */
+  jobs: z.int(),
+  /**
+   * What the agent left to the user in the status of that answer (`decide`): the first point, and how many there are.
+   * `at`: since when it has asked this, also when it went on in between and asks the same again. `null`: nothing.
+   */
+  todo: z.object({ text: z.string(), count: z.int().positive(), at: z.int() }).nullable(),
+})
+export type Rests = z.infer<typeof Rests>
+
 export const Chat = z.object({
   id: Id,
   workspaceId: Id,
@@ -2644,6 +2663,11 @@ export const Chat = z.object({
   byUser: z.boolean().optional(),
   /** The oldest decision that its turn waits for. */
   waitingFor: z.object({ decisionId: Id, title: z.string(), category: DecisionCategory }).nullable(),
+  /**
+   * While its turn is `running` and only waits for commands of its agent in the background. `null` while the agent works.
+   * Older engines do not say it.
+   */
+  rests: Rests.nullable().optional(),
   /** When a turn last started or ended, or a decision was asked or answered. For "2m ago" in a list. */
   updatedAt: z.int(),
   /** The newest `context.updated` of the chat, so that a list or a late client does not read the whole chat. */
@@ -2652,6 +2676,14 @@ export const Chat = z.object({
   continues: FoundChat.pick({ family: true, title: true, path: true, updatedAt: true }).nullable(),
 })
 export type Chat = z.infer<typeof Chat>
+
+/** What a chat waits for the user to do, while its agent has ended its answer and only watches (`Rests`), else `null`. */
+export const todoOf = ({ status, rests }: Pick<Chat, 'status' | 'rests'>): Rests['todo'] =>
+  status === 'running' ? (rests?.todo ?? null) : null
+
+/** Whether a chat waits for the user: for an answer to a decision, or for something that they have to do. */
+export const waitsForUser = (chat: Pick<Chat, 'status' | 'rests'>): boolean =>
+  chat.status === 'waiting' || todoOf(chat) !== null
 
 /** A CLI on this computer, and the login it has without Vecdo. */
 export const Agent = z.object({
@@ -4114,7 +4146,11 @@ export const methods = {
   /** The folders, each a whole path, where a program may change files besides its own. It starts again with them. */
   'mcp.folders': { params: z.object({ id: Id, folders: z.array(z.string().min(1)).max(50) }), result: McpServer },
   /** All chats, oldest first. Without `status` also the old ones. */
-  'decision.list': { params: z.object({ status: Decision.shape.status.optional() }), result: z.array(Decision) },
+  'decision.list': {
+    /** Older engines do not know `chatId`, and give those of every chat. */
+    params: z.object({ status: Decision.shape.status.optional(), chatId: Id.optional() }),
+    result: z.array(Decision),
+  },
   /** What the Decider thought, the newest first. */
   'decider.list': {
     params: z.object({ chatId: Id.optional(), decisionId: Id.optional(), limit: z.int().min(1).max(500).optional() }),
