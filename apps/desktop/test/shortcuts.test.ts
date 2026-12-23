@@ -30,6 +30,11 @@ test('the keys of the app, with ⌘ on a Mac and Ctrl elsewhere, also with a Bur
   expect(shortcutOf(press('Enter', 'Enter', { shiftKey: true, metaKey: false, ctrlKey: true }), false)).toBe('whole')
   expect(shortcutOf(press('Enter', 'Enter'), true)).toBeNull()
   expect(shortcutOf(press('Enter', 'Enter', { shiftKey: true, metaKey: false }), true)).toBeNull()
+  // Files and pictures, and a folder, into the message.
+  expect(shortcutOf(press('u', 'KeyU'), true)).toBe('files')
+  expect(shortcutOf(press('U', 'KeyU', { shiftKey: true }), true)).toBe('folder')
+  expect(shortcutOf(press('က', 'KeyU'), true)).toBe('files')
+  expect(shortcutOf(press('u', 'KeyU', { metaKey: false, ctrlKey: true }), false)).toBe('files')
   // The panel has ⇧⌘D, and Option is not ours.
   expect(shortcutOf(press('d', 'KeyD', { shiftKey: true }), true)).toBeNull()
   expect(shortcutOf(press('n', 'KeyN', { altKey: true }), true)).toBeNull()

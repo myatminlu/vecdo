@@ -889,13 +889,14 @@ export function Shell({ client }: { client: EngineClient }) {
   const command = (_: Command) => go({ kind: 'settings', page: 'skills' })
 
   // The keys of the app, from anywhere. Writing a message, stopping and going to the latest message belong to the task,
-  // which handles them.
+  // and adding files and folders to the composer, which handle them.
   const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole })
   latest.current = { go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole }
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       const shortcut = shortcutOf(event, mac)
       if (!shortcut || shortcut === 'focus' || shortcut === 'stop' || shortcut === 'latest') return
+      if (shortcut === 'files' || shortcut === 'folder') return
       // ⇧⌘↩ elsewhere stays with what has the keys, like a new line in the composer of a new conversation.
       if (shortcut === 'whole' && !latest.current.canWhole) return
       event.preventDefault()

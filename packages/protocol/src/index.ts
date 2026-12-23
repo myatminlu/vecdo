@@ -4239,7 +4239,7 @@ export const methods = {
     }),
     result: FollowUp,
   },
-  /** Starts one now instead of at its time. */
+  /** Starts one now instead of at its time, or, while its chat works, by itself as soon as it can: then it still waits. */
   'followup.start': { params: z.object({ id: Id }), result: FollowUp },
   /** Turns an automation on, with its times counting from now, or off. */
   'automation.switch': { params: z.object({ id: Id, on: z.boolean() }), result: Automation },

@@ -838,6 +838,21 @@ export function doingLine(block: Extract<Block, { type: 'activity' }>, name: (ac
 /** A thought as plain words: the CLIs write its title in bold. */
 export const thoughtText = (text: string) => text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`\n]+)`/g, '$1')
 
+/**
+ * All that the agent thought in the steps it is at now, a paragraph each, the last one now: what its two lines open to.
+ * Empty when it says none.
+ */
+export function thoughtsNow(blocks: Block[]): string[] {
+  const last = blocks.at(-1)
+  const thoughts = last?.type === 'activity' ? (last.thoughts ?? []) : []
+  return thoughts.flatMap(({ text }) =>
+    thoughtText(text)
+      .split(/\n{2,}/)
+      .map((paragraph) => paragraph.trim())
+      .filter(Boolean),
+  )
+}
+
 /** What the agent thinks now, or thought last before the step that runs: the last paragraph. `null` when it says none. */
 export function currentThought(blocks: Block[]): string | null {
   const last = blocks.at(-1)

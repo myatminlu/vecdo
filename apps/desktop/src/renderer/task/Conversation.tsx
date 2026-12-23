@@ -22,10 +22,12 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
+import { flushSync } from 'react-dom'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconClock from '../assets/icon-clock-12.svg'
 import iconCopy from '../assets/icon-copy.svg'
@@ -101,6 +103,7 @@ import {
   skillLine,
   stepsOf,
   type ToolStep,
+  thoughtsNow,
   thoughtText,
   timeOfDay,
   timesOf,
@@ -652,6 +655,11 @@ function Working({
 }) {
   const clock = useRef<HTMLSpanElement>(null)
   const [listed, setListed] = useState(false)
+  const [open, setOpen] = useState(thinkingOpen)
+  const openThinking = (now: boolean) => {
+    setOpen(now)
+    keepThinkingOpen(now)
+  }
   // While the turn waits for jobs in the background, the clock is theirs: since the first of them started. The turn
   // counts that time as work.
   const waitsForJobs = jobs?.waiting === true && jobs.jobs.length > 0 && !turn.waiting
@@ -746,15 +754,87 @@ function Working({
         <span ref={clock} className={styles.clock}>
           {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
         </span>
-        <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
+        {thought ? (
+          <button
+            type="button"
+            className={styles.thinkingToggle}
+            aria-expanded={open}
+            title={open ? 'Show only the last of what it thinks' : 'Show all that it thinks'}
+            onClick={() => openThinking(!open)}
+          >
+            <span className={styles.workingText}>{label}</span>
+            <span className={open ? styles.chevronOpen : styles.chevron}>
+              <Icon src={iconChevronRight} size={12} />
+            </span>
+          </button>
+        ) : (
+          <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
+        )}
         {running > 0 && <span className={styles.inBackground}>· {running} in the background</span>}
       </div>
-      {thought && (
-        <p key={thought} className={styles.thoughtNow} title={thought}>
-          {thought}
-        </p>
-      )}
+      {thought &&
+        (open ? (
+          <WholeThought paragraphs={thoughtsNow(blocks)} />
+        ) : (
+          <button type="button" className={styles.thoughtNow} onClick={() => openThinking(true)}>
+            <span key={thought} className={styles.thoughtLines}>
+              {thought}
+            </span>
+          </button>
+        ))}
     </div>
+  )
+}
+
+const THINKING_KEY = 'vecdo.thinking'
+
+/** Whether the user reads all that agents think while they work, as they left it last, in every task. */
+function thinkingOpen(): boolean {
+  try {
+    return localStorage.getItem(THINKING_KEY) === 'open'
+  } catch {
+    return false
+  }
+}
+
+function keepThinkingOpen(open: boolean): void {
+  try {
+    if (open) localStorage.setItem(THINKING_KEY, 'open')
+    else localStorage.removeItem(THINKING_KEY)
+  } catch {
+    // A full storage: open for now.
+  }
+}
+
+/** How far from its end, in pixels, what is read still follows what comes. */
+const NEAR_END_PX = 24
+
+/** All that the agent thinks at its steps now. It follows the end, unless the user has scrolled up to read. */
+function WholeThought({ paragraphs }: { paragraphs: string[] }) {
+  const box = useRef<HTMLElement>(null)
+  const follows = useRef(true)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each time there is more of it
+  useLayoutEffect(() => {
+    if (box.current && follows.current) box.current.scrollTop = box.current.scrollHeight
+  }, [paragraphs.join('\n')])
+  return (
+    <section
+      ref={box}
+      className={styles.thoughtWhole}
+      aria-label="What it thinks"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls, also with the keys
+      tabIndex={0}
+      onScroll={({ currentTarget: { scrollHeight, scrollTop, clientHeight } }) => {
+        follows.current = scrollHeight - scrollTop - clientHeight < NEAR_END_PX
+      }}
+    >
+      {paragraphs.map((paragraph, n) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: they only come at the end
+        <p key={n} className={n === paragraphs.length - 1 ? styles.thoughtLast : styles.thoughtBefore}>
+          {paragraph}
+        </p>
+      ))}
+    </section>
   )
 }
 
@@ -1831,11 +1911,56 @@ function MemberLine({
           <TaskNumber member={line.member} tone="quiet" />
           <div className={styles.memberBody}>
             {who}
-            <div className={styles.memberSaid}>
-              <Markdown text={line.text} />
-            </div>
+            <MemberSaid text={line.text} />
           </div>
         </div>
       )
   }
+}
+
+/** Up to this many pixels an answer of a task shows whole; a longer one shows its first lines and Show all. */
+const SAID_WHOLE_PX = 210
+
+/** What a task said, in its main chat: whole when it is short, else its first lines, and all of it with Show all. */
+function MemberSaid({ text }: { text: string }) {
+  const words = useRef<HTMLDivElement>(null)
+  const [long, setLong] = useState(false)
+  const [open, setOpen] = useState(false)
+  useLayoutEffect(() => {
+    const element = words.current
+    if (!element) return
+    const measure = () => setLong(element.offsetHeight > SAID_WHOLE_PX)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const watching = new ResizeObserver(measure)
+    watching.observe(element)
+    return () => watching.disconnect()
+  }, [])
+  return (
+    <>
+      <div className={long && !open ? styles.memberSaidCut : undefined}>
+        <div ref={words} className={styles.memberSaid}>
+          <Markdown text={text} />
+        </div>
+      </div>
+      {long && (
+        <button
+          type="button"
+          className={styles.memberAll}
+          aria-expanded={open}
+          data-copy="skip"
+          onClick={() => {
+            flushSync(() => setOpen(!open))
+            // One that was many screens long is short again, and may be above what shows: the user goes on where it is.
+            if (open) words.current?.parentElement?.scrollIntoView?.({ block: 'nearest' })
+          }}
+        >
+          {open ? 'Show less' : 'Show all'}
+          <span className={open ? styles.chevronOpen : styles.chevron}>
+            <Icon src={iconChevronRight} size={12} />
+          </span>
+        </button>
+      )}
+    </>
+  )
 }

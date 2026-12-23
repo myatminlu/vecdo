@@ -148,7 +148,7 @@ test('it waits while its chat works, comes back from the archive, and can be cha
   await client.request('followup.change', { id, prompt: 'Read the logs twice', dueAt: clock.now + DAY })
   await start('job 1500 the tests')
   clock.now += 2 * DAY
-  await vi.waitFor(async () => expect((await list())[0]?.reason).toBe('Its chat still works.'), PATIENTLY)
+  await vi.waitFor(async () => expect((await list())[0]?.reason).toBe('It starts when its chat is done.'), PATIENTLY)
   await ended(events, 3)
   expect(events.findLast(({ event }) => event.type === 'turn.started')?.event).toMatchObject({
     text: 'Read the logs twice',
@@ -171,6 +171,36 @@ test('it waits while its chat works, comes back from the archive, and can be cha
   await new Promise((resolve) => setTimeout(resolve, 200))
   expect((await third.list())[0]?.status).toBe('cancelled')
   expect(third.inputs).toHaveLength(2)
+})
+
+test('started now while its chat works, it is no problem: it is due, and starts once by itself when the chat is done', async () => {
+  const { client, clock, inputs, events, start, list, followUp } = await setup()
+  await followUp('Read the logs')
+  const id = (await list())[0]?.id ?? ''
+  await start('job 1500 the tests')
+  // Pressed twice, it is still one.
+  for (let n = 0; n < 2; n++) {
+    const queued = await client.request('followup.start', { id })
+    expect(queued).toMatchObject({ status: 'waiting', reason: 'It starts when its chat is done.', dueAt: clock.now })
+  }
+  await ended(events, 3)
+  expect(events.findLast(({ event }) => event.type === 'turn.started')?.event).toMatchObject({ text: 'Read the logs' })
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect((await list())[0]?.status).toBe('started')
+  expect(inputs).toHaveLength(3)
+
+  // One that waits this way can still be cancelled, and then never starts.
+  const other = await setup()
+  await other.followUp()
+  const waits = (await other.list())[0]?.id ?? ''
+  await other.start('job 1000 the tests')
+  await other.client.request('followup.start', { id: waits })
+  await other.client.request('followup.change', { id: waits, cancelled: true })
+  await ended(other.events, 2)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect((await other.list())[0]?.status).toBe('cancelled')
+  expect(other.inputs).toHaveLength(2)
+  await expect(other.client.request('followup.start', { id: waits })).rejects.toThrow('was cancelled')
 })
 
 test('a paused account gives way to nobody of another agent, and a chat waits for five at most', async () => {
