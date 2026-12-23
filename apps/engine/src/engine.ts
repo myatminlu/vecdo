@@ -515,6 +515,7 @@ export async function startEngine(
   hub.useTasks(taskTools)
   hub.useGate(authority)
   taskTools.useGate(authority)
+  runner.useAuthority(authority)
   hub.useBot({
     is: (chatId) => vecdoBot.is(chatId),
     tools: new BotTools({

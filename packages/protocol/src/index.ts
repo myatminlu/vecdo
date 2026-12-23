@@ -45,6 +45,43 @@ export const About = z
   .refine(({ from, to }) => from <= to, 'The first line comes before the last')
 export type About = z.infer<typeof About>
 
+// ---- Replies ----
+
+/** The most letters of a message that a reply quotes. Of a longer one its middle is left out. */
+export const MOST_QUOTED = 4_000
+
+/**
+ * The message that a message of the user replies to, as the owner asked on 2026-12-23. A client only says which one it
+ * is: the engine takes its words from its own database.
+ */
+export const ReplyTo = z.object({
+  /** The event that the message begins with, or one that ends a turn, for the last thing that its agent said in it. */
+  seq: z.int().positive(),
+  /** Its chat, when it is not of this one: that of a task of this main chat, or of the main chat of this task. */
+  chatId: Id.optional(),
+  /** Only these words of it, as the user selected them on the screen. */
+  words: z.string().trim().min(1).max(MOST_QUOTED).optional(),
+})
+export type ReplyTo = z.infer<typeof ReplyTo>
+
+/** The message that another one replies to, as the engine found it when that was sent. */
+export const Quote = z.object({
+  /** Where it is, with the event that it begins with. */
+  chatId: Id,
+  seq: z.int(),
+  /** Who wrote it: the user, the agent of its chat, or somebody in the place of the user. */
+  who: z.enum(['user', 'agent', 'bot', 'decider', 'task', 'vecdo']),
+  /** The title of its task, when it is of another chat. */
+  task: z.string().optional(),
+  at: z.int(),
+  /** What it says, or the words of it that the user selected (`part`), with the values of secrets hidden. */
+  text: z.string(),
+  part: z.boolean().optional(),
+  /** It was longer than `MOST_QUOTED`. */
+  cut: z.boolean().optional(),
+})
+export type Quote = z.infer<typeof Quote>
+
 // ---- Attachments ----
 
 /** The largest file that can come with a message, in bytes. */
@@ -538,6 +575,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     news: z.array(News).optional(),
     /** So that the chat shows which lines the message is about. */
     about: About.nullable().optional(),
+    /** The message that the user replies to with it. */
+    quote: Quote.optional().catch(undefined),
     /** The files that came with the message. */
     attachments: z.array(Attachment).optional(),
     /** The folders that came with the message, which the agent reads where they are. */
@@ -596,6 +635,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
     byCorrection: z.boolean().optional(),
     about: About.nullable().optional(),
+    quote: Quote.optional().catch(undefined),
     attachments: z.array(Attachment).optional(),
     folders: z.array(SharedFolder).optional(),
     chips: z.array(TextChip).optional(),
@@ -3863,6 +3903,8 @@ export const methods = {
       text: z.string().min(1),
       /** A question about lines of a file. The agent is told which ones, and the chat shows them. */
       about: About.nullable().optional(),
+      /** The message that it replies to. The agent gets its words, and the chat shows them (`Quote`). */
+      replyTo: ReplyTo.optional(),
       /** Files that come with the message, like screenshots. Together at most `MESSAGE_ATTACHMENT_BYTES`. */
       attachments: z.array(AttachmentUpload).max(10).optional(),
       /** Folders on this computer that the agent reads where they are, by their whole paths. */

@@ -26,6 +26,7 @@ import {
   type Params,
   type ProjectChecks,
   problemsIn,
+  type Quote,
   RETRIES,
   RETRIES_TURN,
   RETRIES_UNKNOWN,
@@ -41,6 +42,7 @@ import {
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
+import type { Authority } from './authority.ts'
 import {
   type CheckResult,
   detectChecks,
@@ -80,6 +82,7 @@ import {
   gaveUp,
   gaveUpInAll,
   goOn,
+  inReplyTo,
   instructions,
   isOwnQuestion,
   keptThen,
@@ -88,11 +91,13 @@ import {
   mergeReviewRequest,
   notRead,
   onlyReports,
+  ownerRepliesTo,
   REVIEW_GO_ON,
   REVIEW_INSTRUCTIONS,
   type ReviewedChange,
   readReview,
   readTitle,
+  repliesTo,
   reviewFound,
   reviewLeft,
   reviewRequest,
@@ -115,6 +120,7 @@ import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
 import type { OpenHere } from './open-here.ts'
+import { quoteFor } from './replies.ts'
 import { soFar } from './reports.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
@@ -383,6 +389,7 @@ export class Runner {
   readonly #signingIn = new Map<AbortController, { family: Family; done: Promise<unknown> }>()
   readonly #titles: boolean
   #bot: { instructions(): string } | null = null
+  #authority: Pick<Authority, 'spreads'> | null = null
   #local: Pick<LocalSetup, 'after' | 'tell'> | null = null
   /** The turns that run now without any guard. */
   readonly #unguarded = new Set<string>()
@@ -693,6 +700,10 @@ export class Runner {
     // A turn that runs in the store but nowhere in the engine was left behind by an error of Vecdo: it ends, so that the
     // chat goes on with this message instead of refusing it.
     if (lastTurn?.status === 'running' && !working) this.#endLeftBehind(lastTurn)
+    // Which message the user replies to, found before anything is kept. Words of another task that they quote carry what
+    // that one read from outside.
+    const quote = by === 'user' && params.replyTo ? quoteFor(this.#store, params.chatId, params.replyTo) : null
+    if (quote && quote.chatId !== params.chatId) this.#authority?.spreads(quote.chatId, params.chatId)
     // The folders are looked at and the files kept before the message is stored.
     const shared = (params.folders ?? []).map((path) => this.describeFolder(path))
     const files = this.#attachments.keep(params.attachments ?? [])
@@ -712,7 +723,7 @@ export class Runner {
       // What was chosen from a list counts only in what the user themselves writes to Vecdo Bot (references.ts).
       bot && by === 'user',
     )
-    const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips, by, note) : null
+    const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips, by, note, quote) : null
     if (added) return added
     const account = this.#mayWork(params, byHand)
     const { workspaceId } = this.#store.getChat(params.chatId)
@@ -766,16 +777,17 @@ export class Runner {
         null)
     const before = this.#before(params.chatId)
     const words = bot
-      ? note + this.#toBot(params, files, shared, by)
+      ? note + this.#toBot(params, files, shared, by, quote)
       : (by === 'automation' || typeof by === 'object' ? note : '') +
         (by === 'bot' ? BOT_WRITES : '') +
+        (quote ? repliesTo(quote) : '') +
         askedAbout({ text: params.text, about: params.about ?? null }) +
         this.#mentions(params.text, cwd, by) +
         attachedFiles(files) +
         sharedFolders(shared)
     const text = before(session) + words
 
-    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke)
+    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke, quote)
     if (goesOn) this.#store.changeFollowUp(goesOn.id, { turnId: turn.id })
     this.#warnOfSecrets(turn, params.text)
     // The words to go on after a pause are Vecdo's, not an answer of the user to what the Decider said.
@@ -887,10 +899,17 @@ export class Runner {
    * A message as Vecdo Bot reads it: what came with it as facts of Vecdo, and the words of its user last, so that no line
    * that they pasted can stand where Vecdo says what they chose. The signs in the words name nothing by themselves.
    */
-  #toBot({ text, about = null }: Params<'turn.start'>, files: Kept[], folders: SharedFolder[], by: TurnBy): string {
+  #toBot(
+    { text, about = null }: Params<'turn.start'>,
+    files: Kept[],
+    folders: SharedFolder[],
+    by: TurnBy,
+    quote: Quote | null,
+  ): string {
     const words = askedAbout({ text, about })
     if (by !== 'user') return words
-    return filesText(files, folders, (id) => this.#attachments.read(id)) + OWNER_WRITES + words
+    const added = filesText(files, folders, (id) => this.#attachments.read(id))
+    return added + (quote ? ownerRepliesTo(quote) : '') + OWNER_WRITES + words
   }
 
   /**
@@ -912,18 +931,20 @@ export class Runner {
     chips: TextChip[],
     by: TurnBy,
     note: string,
+    quote: Quote | null,
   ): Turn | null {
     const { id, text, about = null } = params
     const running = this.#running.get(turnId)
-    const message = { id, text, about, attachments: files.map(meta), folders, chips, by }
+    const message = { id, text, about, quote, attachments: files.map(meta), folders, chips, by }
     const turn = running && this.#store.addMessage(turnId, message)
     if (!running || !turn) return null
     this.#warnOfSecrets(turn, text)
     const { path: cwd } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
     const bot = this.#isBot(turn.chatId)
     const said = bot
-      ? note + this.#toBot(params, files, folders, by)
+      ? note + this.#toBot(params, files, folders, by, quote)
       : (by === 'bot' ? BOT_WRITES : '') +
+        (quote ? repliesTo(quote) : '') +
         askedAbout({ text, about }) +
         this.#mentions(text, cwd, by) +
         attachedFiles(files) +
@@ -943,6 +964,11 @@ export class Runner {
   /** Whether the agent of a turn runs without any guard, as the user chose with Full access for a task of theirs. */
   isUnguarded(turnId: string): boolean {
     return this.#unguarded.has(turnId)
+  }
+
+  /** What a task reads of another one carries what that one read from outside (authority.ts). */
+  useAuthority(authority: Pick<Authority, 'spreads'>): void {
+    this.#authority = authority
   }
 
   /** What tells the agent of Vecdo Bot who it is (vecdo-bot.ts). */
@@ -2470,11 +2496,13 @@ export class Runner {
     const { turn: own, woke } = askedIn(this.#store, turn)
     const texts = [first ?? own, own]
       .flatMap((one) => (one?.text && one.text !== CONTINUE ? [one] : []))
-      .map(askedAbout)
+      .map((one) => inReplyTo(this.#store.quoteOf(one.id), 1_000) + askedAbout(one))
     const added = this.#store
       .readTurn(turn.id)
       .flatMap((event) =>
-        event.type === 'message.added' ? [askedAbout({ ...event, about: event.about ?? null })] : [],
+        event.type === 'message.added'
+          ? [inReplyTo(event.quote, 1_000) + askedAbout({ ...event, about: event.about ?? null })]
+          : [],
       )
     const asked = [...new Set([...texts, ...added])].join('\n\nThen the user wrote:\n')
     const all = woke ? [asked, WOKE_ASKED].filter(Boolean).join('\n\n') : asked || turn.text

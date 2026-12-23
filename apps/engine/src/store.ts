@@ -49,6 +49,7 @@ import {
   type Preference,
   type Project,
   type ProjectAccess,
+  type Quote,
   RequestError,
   Settings,
   type SharedFolder,
@@ -1768,6 +1769,7 @@ export class Store {
     news: News[] = [],
     chips: TextChip[] = [],
     woke: Woke | null = null,
+    quote: Quote | null = null,
   ): Turn {
     const byDecider = by === 'decider'
     const { workspaceId, lastTurn: before } = this.getChat(chatId)
@@ -1802,6 +1804,7 @@ export class Store {
         ...(typeof by === 'object' ? { followUp: { id: by.id, title: by.title } } : {}),
         ...(news.length > 0 ? { news } : {}),
         ...(about ? { about } : {}),
+        ...(quote ? { quote } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(folders.length > 0 ? { folders } : {}),
         ...(chips.length > 0 ? { chips } : {}),
@@ -1821,6 +1824,7 @@ export class Store {
       id,
       text,
       about,
+      quote = null,
       attachments,
       folders = [],
       chips = [],
@@ -1829,6 +1833,7 @@ export class Store {
       id: string
       text: string
       about: About | null
+      quote?: Quote | null
       attachments: Attachment[]
       folders?: SharedFolder[]
       chips?: TextChip[]
@@ -1848,6 +1853,7 @@ export class Store {
         ...(by === 'bot' ? { byBot: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
         ...(about ? { about } : {}),
+        ...(quote ? { quote } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(folders.length > 0 ? { folders } : {}),
         ...(chips.length > 0 ? { chips } : {}),
@@ -3162,6 +3168,23 @@ export class Store {
       .orderBy(asc(events.seq))
       .all()
       .map(({ event }) => event)
+  }
+
+  /** The same with when each happened and its number in the chat. */
+  eventsOf(turnId: string): ChatEvent[] {
+    return this.#db.select().from(events).where(eq(events.turnId, turnId)).orderBy(asc(events.seq)).all()
+  }
+
+  eventAt(chatId: string, seq: number): ChatEvent | undefined {
+    const place = and(eq(events.chatId, chatId), eq(events.seq, seq))
+    return this.#db.select().from(events).where(place).get()
+  }
+
+  /** The message that the user replied to with the one that began a turn. */
+  quoteOf(turnId: string): Quote | null {
+    const first = this.#db.select({ event: events.event }).from(events).where(eq(events.turnId, turnId))
+    const event = first.orderBy(asc(events.seq)).limit(1).get()?.event
+    return (event?.type === 'turn.started' && event.quote) || null
   }
 
   #insertEvent(

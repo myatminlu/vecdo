@@ -22,6 +22,7 @@ import {
   wokeLine,
 } from '@vecdo/protocol'
 import { type Authority, triedBefore } from './authority.ts'
+import { ownerRepliedTo } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
 import { type Named, namedIn, namedShort, namedText } from './references.ts'
@@ -862,6 +863,7 @@ export class VecdoBot implements BotWakes {
         ...words.flatMap((message) => [
           // Later lines stand in, so that none that was pasted begins like a heading of Vecdo.
           `OWNER (${clock(turn.createdAt)}): ${indented(message.text)}`,
+          ...ownerRepliedTo(message.quote),
           ...namedShort(this.#named(message)),
           ...addedShort(message),
         ]),

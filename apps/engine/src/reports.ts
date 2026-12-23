@@ -1,6 +1,6 @@
-import type { Decision, Turn, TurnEvent, Workspace } from '@vecdo/protocol'
+import type { Decision, Quote, Turn, TurnEvent, Workspace } from '@vecdo/protocol'
 import { CONTINUE, problemsIn } from '@vecdo/protocol'
-import { aboutLines } from './instructions.ts'
+import { aboutLines, inReplyTo } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 
 // The notes that the engine writes from its work log. They are made anew every time, so they are never out of date.
@@ -12,17 +12,18 @@ const COMMANDS = 20
 
 /**
  * What the user wants from a task, for an agent that has not read the conversation. `added`: what the user wrote while a
- * turn ran, by turn.
+ * turn ran, by turn. `quotes`: the message that a turn replies to, by turn.
  */
 export function brief(
   turns: Turn[],
   decisions: Decision[],
   added = new Map<string, string[]>(),
   woken = new Set<string>(),
+  quotes = new Map<string, Quote>(),
 ): string {
   const messages = turns.flatMap((turn) => {
     // What Vecdo wrote to go on, or to wake the chat with news of its tasks, is not what the user asked for.
-    const own = turn.text === CONTINUE || woken.has(turn.id) ? [] : [said(turn)]
+    const own = turn.text === CONTINUE || woken.has(turn.id) ? [] : [said(turn, quotes.get(turn.id))]
     const texts = [...own, ...(added.get(turn.id) ?? [])]
     return texts.length === 0
       ? []
@@ -60,7 +61,7 @@ export function progress(turns: DoneTurn[], now: Now, others: (Now & { name: str
     const undone = events.some((event) => event.type === 'turn.undone')
     return [
       `## ${n + 1}. ${time(turn.createdAt)}, ${who}, ${undone ? 'undone by the user' : turn.status}`,
-      `${wokeIn(events) ? 'Vecdo woke the chat, not the user' : 'Asked'}: ${cut(oneLine(said(turn)), 300)}`,
+      `${wokeIn(events) ? 'Vecdo woke the chat, not the user' : 'Asked'}: ${cut(oneLine(said(turn, quoteIn(events))), 600)}`,
       ...addedIn(events).map((text) => `Also wrote while it worked: ${cut(oneLine(text), 300)}`),
       list('Commits', commits),
       detailed && list('Commands', commandsIn(events)),
@@ -84,7 +85,7 @@ export function conversation(turns: DoneTurn[]): string {
     const undone = events.some((event) => event.type === 'turn.undone')
     const title = `## ${n + 1}. ${time(turn.createdAt)}, ${who}, ${undone ? 'undone by the user' : turn.status}`
     const wrote = wokeIn(events) ? 'Vecdo, which woke the chat, not the user' : 'User'
-    const text = [`**${wrote}:** ${cut(said(turn), LONG)}`, ...saidIn(events)].join('\n\n')
+    const text = [`**${wrote}:** ${cut(said(turn, quoteIn(events)), LONG)}`, ...saidIn(events)].join('\n\n')
     const isCut = text.length > space
     if (isCut && space < LONG) break
     parts.unshift(`${title}\n\n${isCut ? `… ${text.slice(-space)}` : text}`)
@@ -99,12 +100,18 @@ export function conversation(turns: DoneTurn[]): string {
 /** Whether Vecdo wrote the words of a turn itself, to wake the chat with news of the tasks that it started. */
 export const wokeIn = ([started]: TurnEvent[]) => started?.type === 'turn.started' && started.woke !== undefined
 
-/** What the user wrote, with the lines of a file it is about. */
-const said = ({ text, about }: Pick<Turn, 'text' | 'about'>) => (about ? `(About ${aboutLines(about)}) ${text}` : text)
+/** What the user wrote, with the message it replies to and the lines of a file it is about. */
+const said = ({ text, about }: Pick<Turn, 'text' | 'about'>, quote?: Quote | null) =>
+  inReplyTo(quote) + (about ? `(About ${aboutLines(about)}) ${text}` : text)
+
+/** The message that the one which began a turn replies to. */
+const quoteIn = ([started]: TurnEvent[]) => (started?.type === 'turn.started' ? started.quote : null)
 
 /** What the user wrote while a turn ran. */
 export const addedIn = (events: TurnEvent[]) =>
-  events.flatMap((event) => (event.type === 'message.added' ? [said({ ...event, about: event.about ?? null })] : []))
+  events.flatMap((event) =>
+    event.type === 'message.added' ? [said({ ...event, about: event.about ?? null }, event.quote)] : [],
+  )
 
 /** What an agent said and did in a turn so far, for the one that takes it over. When it is long, its beginning is left out. */
 export function soFar(events: TurnEvent[], space = 24_000): string {
@@ -128,7 +135,10 @@ function saidIn(events: TurnEvent[]): string[] {
     if (event.type === 'decision.answered')
       add('other', `**${event.byBot ? 'Vecdo Bot, not the user' : 'User'}:** ${event.answer}`)
     if (event.type === 'message.added') {
-      add('other', `**User, while it worked:** ${cut(said({ ...event, about: event.about ?? null }), LONG)}`)
+      add(
+        'other',
+        `**User, while it worked:** ${cut(said({ ...event, about: event.about ?? null }, event.quote), LONG)}`,
+      )
     }
     if (event.type === 'check.finished') add('other', `**Check ${event.name}:** ${event.ok ? 'passed' : 'failed'}`)
     if (event.type === 'review.finished') add('other', `**Review in a clean session:** ${reviewed(event)}`)
