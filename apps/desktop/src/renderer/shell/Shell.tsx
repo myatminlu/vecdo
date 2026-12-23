@@ -531,6 +531,7 @@ export function Shell({ client }: { client: EngineClient }) {
   const manage = useManage({
     client,
     projects: data.projects,
+    tasks,
     unreadTasks: activeUnread,
     seeingChatId: seeingId,
     onMarkRead: markRead,

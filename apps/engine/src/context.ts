@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
@@ -12,9 +12,11 @@ import {
   formatDailyLog,
   formatMemory,
   isMemoryDay,
+  type LearnedFact,
   MEMORY_BYTES,
   MEMORY_TITLE,
   type MemoryDay,
+  type MergeMemoryResult,
   memoryDayOfName,
   mergeMemory,
   type Params,
@@ -22,7 +24,9 @@ import {
   parseMemory,
   RequestError,
   type Turn,
+  takeFactsOf,
   utf8Bytes,
+  type Workspace,
 } from '@vecdo/protocol'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
@@ -305,6 +309,66 @@ export class Context {
   }
 
   /**
+   * What the notes have of a task goes along when it goes to another project (`Workspaces.move`): its own folder with its
+   * plan, the pages that its chats showed and what it learned, which the project that it leaves needs no more. A page
+   * whose name another task uses there is kept for its chats alone, so that no page of anyone is written over.
+   */
+  moveTask(from: Workspace, to: Workspace): void {
+    const [left, here] = [from, to].map(({ projectId }) => this.#store.getProject(projectId)) as [Project, Project]
+    const [old, now] = [this.#taskFolder(left, from), this.#taskFolder(here, to)]
+    this.#own(dirname(now))
+    if (isOwnFolder(old, this.#root) && !lstatSync(now, { throwIfNoEntry: false })) renameSync(old, now)
+    const chats = new Set(this.#store.listChats(to.id).map(({ id }) => id))
+    this.#movePages(left, here, chats)
+    this.#moveFacts(left, here, basename(from.path), basename(to.path))
+  }
+
+  /** The pages that these chats showed, from one project to another. */
+  #movePages(left: Project, here: Project, chats: ReadonlySet<string>): void {
+    const [old, now] = [this.#artifacts(left.id), this.#artifacts(here.id)]
+    for (const [source, own] of [
+      [old, null] as const,
+      ...[...chats].map((chatId) => [this.#pagesOf(old, chatId), chatId] as const),
+    ]) {
+      const index = this.#index(source)
+      const going = Object.entries(index).filter(([, { chatId }]) => chats.has(chatId))
+      for (const [name, entry] of going) {
+        if (!ArtifactName.safeParse(name).success) continue
+        const file = join(source, `${name}.${ARTIFACT_FILES[entry.kind]}`)
+        if (!isFile(file)) continue
+        const taken = this.#index(now)[name]
+        const target = taken && !chats.has(taken.chatId) ? this.#pagesOf(now, own ?? entry.chatId) : now
+        this.#keepPage(target, name, entry, read(file, this.#root))
+        rmSync(file, { force: true })
+        delete index[name]
+      }
+      if (going.length > 0) writeOwn(join(source, INDEX), JSON.stringify(index, null, 2), { root: this.#root })
+    }
+  }
+
+  /** What a task learned, from the memory of one project to that of another. */
+  #moveFacts(left: Project, here: Project, task: string, name: string): void {
+    const facts = new Map<string, LearnedFact & { day: string }>()
+    const take = (file: string) => {
+      const taken = takeFactsOf(read(file, this.#root), task)
+      if (taken.facts.length === 0) return
+      for (const fact of taken.facts)
+        facts.set(fact.text, { ...fact, pinned: fact.pinned || !!facts.get(fact.text)?.pinned })
+      replace(file, taken.text, this.#root)
+    }
+    for (const { day } of this.#listDailySummaries(left)) take(join(this.#memoryFolder(left), `${day}.md`))
+    take(join(this.#folderOf(left), 'memory.md'))
+    for (const day of new Set([...facts.values()].map((fact) => fact.day))) {
+      this.#remember(
+        here,
+        [...facts.values()].filter((fact) => fact.day === day),
+        name,
+        day,
+      )
+    }
+  }
+
+  /**
    * Moves what an agent has learned into the 3-layer project memory (`memory/YYYY-MM-DD.md` + compact `memory.md`).
    * Agents do not write there themselves, because several work at the same time.
    */
@@ -322,14 +386,22 @@ export class Context {
       rmSync(file, { force: true })
       return { facts: [], isFull: false, hadInput: false }
     }
+    const day = new Date().toISOString().slice(0, 10)
+    const merged = this.#remember(project, extracted, basename(workspace.path), day)
+
+    rmSync(file, { force: true })
+    return { facts: merged.facts, isFull: merged.isFull, hadInput: true }
+  }
+
+  /** Puts facts into the memory of a project, each once: in the log of the day, and in the short one while it has room. */
+  #remember(project: Project, learned: LearnedFact[], workspace: string, day: string): MergeMemoryResult {
     const memoryFile = join(this.#folderOf(project), 'memory.md')
     const memory = read(memoryFile, this.#root)
-    const day = new Date().toISOString().slice(0, 10)
     const dailySummaries = this.#listDailySummaries(project)
     const merged = mergeMemory({
       raw: memory,
-      learned: extracted,
-      workspace: basename(workspace.path),
+      learned,
+      workspace,
       day,
       dailySummaries,
     })
@@ -351,9 +423,7 @@ export class Context {
       const finalText = utf8Bytes(exactText) <= MEMORY_BYTES ? exactText : merged.memoryText
       replace(memoryFile, finalText, this.#root)
     }
-
-    rmSync(file, { force: true })
-    return { facts: merged.facts, isFull: merged.isFull, hadInput: true }
+    return merged
   }
 
   async read({ projectId, workspaceId }: Params<'context.read'>): Promise<ContextFile[]> {
@@ -402,10 +472,13 @@ export class Context {
   #find(workspaceId: string) {
     const workspace = this.#store.getWorkspace(workspaceId)
     const project = this.#store.getProject(workspace.projectId)
-    const folder = this.#folderOf(project)
-    // With the id, because the name is free again after a task was removed.
-    const task = join(folder, 'tasks', `${basename(workspace.path)}-${workspace.id.slice(0, 8)}`)
-    return { workspace, project, folders: { project: folder, task } }
+    const folders = { project: this.#folderOf(project), task: this.#taskFolder(project, workspace) }
+    return { workspace, project, folders }
+  }
+
+  /** The notes of a task. With its id, because the name is free again after a task was removed. */
+  #taskFolder(project: Project, { id, path }: Workspace): string {
+    return join(this.#folderOf(project), 'tasks', `${basename(path)}-${id.slice(0, 8)}`)
   }
 
   /**
@@ -418,19 +491,34 @@ export class Context {
     page: { name: string; kind: ArtifactKind; text: string; title: string; chatId: string },
   ): string {
     const folder = this.#artifacts(projectId)
+    const { name, kind, title, chatId } = page
+    // The chat has it for the whole project now, not only for itself.
+    const own = this.#pagesOf(folder, chatId)
+    if (isOwnFolder(own, this.#root))
+      for (const extension of Object.values(ARTIFACT_FILES)) rmSync(join(own, `${name}.${extension}`), { force: true })
+    return this.#keepPage(folder, name, { title, kind, chatId, at: Date.now() }, page.text)
+  }
+
+  #keepPage(folder: string, name: string, entry: Omit<ArtifactEntry, 'name'>, text: string): string {
     this.#own(folder)
-    const file = join(folder, `${page.name}.${ARTIFACT_FILES[page.kind]}`)
+    const file = join(folder, `${name}.${ARTIFACT_FILES[entry.kind]}`)
     // One name is one artifact, also when it is shown as the other kind now.
-    for (const other of Object.values(ARTIFACT_FILES)) rmSync(join(folder, `${page.name}.${other}`), { force: true })
-    writeOwn(file, page.text, { root: this.#root })
+    for (const other of Object.values(ARTIFACT_FILES)) rmSync(join(folder, `${name}.${other}`), { force: true })
+    writeOwn(file, text, { root: this.#root })
     const index = this.#index(folder)
-    index[page.name] = { title: page.title, kind: page.kind, chatId: page.chatId, at: Date.now() }
+    index[name] = entry
     writeOwn(join(folder, INDEX), JSON.stringify(index, null, 2), { root: this.#root })
     return file
   }
 
-  readArtifact(projectId: string, name: string): { kind: ArtifactKind; text: string } {
-    const file = this.artifactFile(projectId, name)
+  /** The pages of a chat that came from another project, whose names other tasks use here (`moveTask`). */
+  #pagesOf(artifacts: string, chatId: string): string {
+    return join(artifacts, 'moved', chatId)
+  }
+
+  /** `chatId`: the chat that shows it, or whose agent reads it. */
+  readArtifact(projectId: string, name: string, chatId?: string): { kind: ArtifactKind; text: string } {
+    const file = this.artifactFile(projectId, name, chatId)
     return { kind: file.endsWith('.md') ? 'markdown' : 'html', text: read(file, this.#root) }
   }
 
@@ -438,13 +526,16 @@ export class Context {
    * The whole path of the file of an artifact, which every agent can read. By its name and nothing else: the engine
    * reads it outside the data guard, where a path in the place of a name would lead to any file of the computer.
    */
-  artifactFile(projectId: string, name: string): string {
+  artifactFile(projectId: string, name: string, chatId?: string): string {
     if (!ArtifactName.safeParse(name).success) throw new RequestError('not_found', `There is no artifact ${name}`)
     const folder = this.#artifacts(projectId)
-    for (const extension of Object.values(ARTIFACT_FILES)) {
-      const file = join(folder, `${name}.${extension}`)
-      // Only a file itself: the engine reads it outside the data guard, where a link in its place could lead to any file.
-      if (isFile(file)) return file
+    const own = chatId && this.#store.findChat(chatId) ? this.#pagesOf(folder, chatId) : null
+    for (const place of own && isOwnFolder(own, this.#root) ? [own, folder] : [folder]) {
+      for (const extension of Object.values(ARTIFACT_FILES)) {
+        const file = join(place, `${name}.${extension}`)
+        // Only a file itself: the engine reads it outside the data guard, where a link in its place could lead to any file.
+        if (isFile(file)) return file
+      }
     }
     throw new RequestError('not_found', `There is no artifact ${name}`)
   }
@@ -478,7 +569,10 @@ export class Context {
 
   /** Removes the notes of a task that is deleted. Those of its project stay. */
   forgetTask(workspaceId: string): void {
-    rmSync(this.#find(workspaceId).folders.task, { recursive: true, force: true })
+    const { project, folders } = this.#find(workspaceId)
+    rmSync(folders.task, { recursive: true, force: true })
+    for (const { id } of this.#store.listChats(workspaceId))
+      rmSync(this.#pagesOf(this.#artifacts(project.id), id), { recursive: true, force: true })
   }
 
   /** How the user wants to be talked to, like "Always reply in Burmese", for the Decider too. */

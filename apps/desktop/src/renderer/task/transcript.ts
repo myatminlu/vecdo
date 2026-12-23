@@ -172,6 +172,11 @@ export type Block =
     }
   /** In the chat of Vecdo Bot: what it learned from the user's own answers. How a rule stands now is in `LearnedRules`. */
   | ({ type: 'learned'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'learned' }>, 'type'>)
+  /** The task went to another project, or Vecdo offers it. `back`: to the one that it came from. `last`: none after it. */
+  | ({ type: 'moved'; key: string; back: boolean; last: boolean } & Omit<
+      Extract<ChatEvent['event'], { type: 'task.moved' }>,
+      'type'
+    >)
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
   | { type: 'secret'; key: string; name: string; note: string; by: 'agent' | 'user' }
@@ -493,6 +498,14 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'learned':
         blocks.push({ ...event, key })
         break
+      case 'task.moved': {
+        const { type: _, ...moved } = event
+        const before = blocks.findLast((block) => block.type === 'moved')
+        const back = before?.did === 'moved' && before.from.projectId === moved.to.projectId
+        if (before) before.last = false
+        blocks.push({ type: 'moved', key, ...moved, back, last: true })
+        break
+      }
       case 'artifact':
         blocks.push({ type: 'artifact', key, name: event.name, title: event.title, kind: event.kind })
         break

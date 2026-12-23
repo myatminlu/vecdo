@@ -117,6 +117,14 @@ export function sidebarOf(projects: Project[], tasks: Task[]): { listed: Project
   }
 }
 
+/** Says that a chat is in another project now, and which of its tasks stayed, with why the first did. */
+export function movedNote(title: string, project: string, stayed: readonly { name: string; why: string }[]): string {
+  const [first, ...more] = stayed
+  const moved = `"${title}" is in ${project} now.`
+  if (!first) return moved
+  return `${moved} ${more.length === 0 ? `"${first.name}" stayed` : `${stayed.length} of its tasks stayed`}: ${first.why}`
+}
+
 /** Branches that stay after a delete, said once. */
 export const keptNote = (kept: string[]) =>
   `${kept.join(', ')} ${kept.length === 1 ? 'stays' : 'stay'} in the repository, because ${kept.length === 1 ? 'it has' : 'they have'} commits that are not merged anywhere.`

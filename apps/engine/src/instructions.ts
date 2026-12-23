@@ -953,6 +953,14 @@ export const continuedHere = (from: string, workspace: { path: string; branch: s
     `This conversation started in ${from}. You go on in a separate git worktree, ${workspace.path}, on its own branch ${workspace.branch}, made from the commit the project is on now. What was not committed in ${from} is not here, so look at the files again. Work only in this folder.`,
   )
 
+/** The first turn of a task in another project than the one it was started in (`moves.ts`). */
+export const movedHere = (from: string, to: string, workspace: { path: string; branch: string }) =>
+  note(
+    from === to
+      ? `This task was moved to another project and back to ${to}. You work in ${workspace.path}, on its branch ${workspace.branch}, made from the newest main branch: look at the files again, and work only in this folder.`
+      : `This task has moved from the project ${from} to ${to}, where it belongs. You work in ${workspace.path} now, on its own new branch ${workspace.branch}, made from the newest main branch of ${to}. Your folder of ${from} is gone: it had no changes. So nothing that you have read there counts here: look at the files, the rules and the notes of ${to} again, and work only in this folder.`,
+  )
+
 /** When other agents have worked after the last turn of this one. `turn` is the number of that turn in the notes. */
 export const wentOnWithoutYou = (turn: number) =>
   note(

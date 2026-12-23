@@ -62,6 +62,7 @@ import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fol
 import { LatestTab } from './LatestTab.tsx'
 import { LimitCard } from './LimitCard.tsx'
 import { signInProblem } from './left.ts'
+import { Moving } from './MovedLine.tsx'
 import { differs, limitMove } from './moving.ts'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
@@ -536,8 +537,18 @@ export function TaskView({
   const askedPage = useMemo(() => (decision && askedIn ? pageOfQuestion(askedIn, decision) : null), [decision, askedIn])
   const askedWhere = decision ? (askerOf(decision.id)?.task.workspace.id ?? task.workspace.id) : task.workspace.id
   const readArtifact = useCallback(
-    (name: string) => client.request('artifact.read', { projectId: task.workspace.projectId, name }),
-    [client, task.workspace.projectId],
+    (name: string) =>
+      client.request('artifact.read', { projectId: task.workspace.projectId, name, chatId: task.chat.id }),
+    [client, task.workspace.projectId, task.chat.id],
+  )
+  // Where this task is, for the lines of the chat that say it went to another project, with Undo.
+  const moving = useMemo(
+    () => ({
+      projectId: task.workspace.projectId,
+      move: (projectId: string, tasks: readonly string[]) =>
+        client.request('workspace.move', { id: task.workspace.id, projectId, tasks: [...tasks] }),
+    }),
+    [client, task.workspace.projectId, task.workspace.id],
   )
 
   /** Starts an answer to a point that the agent left to the user, after what is typed already. */
@@ -713,7 +724,7 @@ export function TaskView({
     if (wholeNow && chatView.current?.contains(document.activeElement))
       row.current?.querySelector<HTMLElement>('[data-whole-toggle]')?.focus()
   }, [wholeNow])
-  return (
+  const view = (
     <TaskFiles places={places} preview={task.workspace.archivedAt === null ? previewAttachment : null}>
       <div
         ref={row}
@@ -1067,6 +1078,7 @@ export function TaskView({
             state={state}
             workspaceId={task.workspace.id}
             projectId={task.workspace.projectId}
+            chatId={task.chat.id}
             {...{ folders, others, version, panel, onPanel, pages, onPages, mac }}
             revealed={revealed}
             checks={lastChecks(blocks)}
@@ -1114,6 +1126,7 @@ export function TaskView({
       </div>
     </TaskFiles>
   )
+  return <Moving value={task.workspace.archivedAt === null ? moving : null}>{view}</Moving>
 }
 
 /** What each task of a main chat does now or said last, for its card in the panel. */

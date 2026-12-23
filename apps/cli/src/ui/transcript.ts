@@ -26,6 +26,7 @@ import {
   keptWords,
   lastLines,
   learnedWords,
+  movedWords,
   secretWords,
   thoughtLine,
   VERBS,
@@ -198,6 +199,9 @@ export class Transcript extends Container {
         break
       case 'learned':
         this.say(learnedWords(event), quiet)
+        break
+      case 'task.moved':
+        this.say(movedWords(event), quiet)
         break
       case 'followup':
         this.say(`Looks again ${whenWords(event.dueAt)}: ${event.title}`, quiet)

@@ -691,6 +691,20 @@ test('claude: a sign-in that the user skips ends at once, also when it comes whi
   expect(Date.now() - skipped).toBeLessThan(STOPS_WITHIN_MS)
 })
 
+test('claude: a conversation goes along to the new folder of a task, and one that is not there begins anew', () => {
+  const folder = temporaryFolder()
+  const claude = new ClaudeAdapter({
+    ...{ guard: (command: string[]) => command, historyDir: join(folder, 'history'), linkDir: join(folder, 'links') },
+    ...{ checkDir: join(folder, 'cli'), tmpDir: join(folder, 'claude-tmp'), command: fake('claude') },
+  })
+  const place = (cwd: string) => join(folder, 'history/claude', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
+  mkdirSync(place('/tasks/shop/fix'), { recursive: true })
+  writeFileSync(join(place('/tasks/shop/fix'), 'one.jsonl'), '{"cwd":"/tasks/shop/fix"}\n')
+  expect(claude.followTask('one', '/tasks/shop/fix', '/tasks/vecdo/fix')).toBe(true)
+  expect(readFileSync(join(place('/tasks/vecdo/fix'), 'one.jsonl'), 'utf8')).toBe('{"cwd":"/tasks/shop/fix"}\n')
+  expect(claude.followTask('two', '/tasks/shop/fix', '/tasks/vecdo/fix')).toBe(false)
+})
+
 test('claude: no task signs in itself inside the data guard, which keeps the keychain closed, and the user hears when a CLI tried', async () => {
   const { client, account, say, events } = await setup()
   const id = await account('claude', 'one')

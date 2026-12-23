@@ -568,6 +568,20 @@ export const TurnEvent = z.discriminatedUnion('type', [
     text: z.string(),
     rules: z.array(Id),
   }),
+  /**
+   * The task belongs to another project, as the owner asked on 2026-12-23: a chat that was started in the wrong one goes
+   * to where its tasks are (`workspace.move`). `by`: the user, or the engine, when every task that the chat started is in
+   * that project and its own folder has no work. `tasks`: those that went along, for Undo. `offered`: nothing moved yet,
+   * because agents have Full access there and not here, so that only the user moves it.
+   */
+  z.object({
+    type: z.literal('task.moved'),
+    did: z.enum(['moved', 'offered']),
+    by: z.enum(['user', 'engine']),
+    from: z.object({ projectId: Id, name: z.string() }),
+    to: z.object({ projectId: Id, name: z.string() }),
+    tasks: z.array(Id),
+  }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
   z.object({
@@ -3598,6 +3612,16 @@ export const methods = {
    * usage. Refused while it works or waits for the user.
    */
   'workspace.delete': { params: z.object({ id: Id }), result: z.object({ kept: z.array(z.string()) }) },
+  /**
+   * Moves a task to another project, like a chat that was started in the wrong one: it gets a new folder there on a new
+   * branch, and its chats, its notes and the pages that it showed go along. Only a task without work of its own in its
+   * folder, which would belong to the project it leaves, and refused while it works or waits for the user. `tasks`: tasks
+   * of its chats that go along; `stayed` says which of them did not, and why. Repeated, it changes nothing.
+   */
+  'workspace.move': {
+    params: z.object({ id: Id, projectId: Id, tasks: z.array(Id).max(100).optional() }),
+    result: z.object({ workspace: Workspace, stayed: z.array(z.object({ name: z.string(), why: z.string() })) }),
+  },
   'workspace.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Workspace) },
   /** What Vecdo's own folder takes on the disk: by project and task, and the rest. It measures, which takes a moment. */
   'storage.get': { params: z.object({}), result: Storage },
@@ -3699,9 +3723,12 @@ export const methods = {
     params: z.object({ id: Id, paths: z.array(z.string().min(1).max(1_000)).max(LOCATE_PATHS) }),
     result: z.array(Located.nullable()),
   },
-  /** The text of an artifact that an agent of the project showed, as it is now. */
+  /**
+   * The text of an artifact that an agent of the project showed, as it is now. `chatId`: the chat that shows it, which
+   * may have come from another project with a page of the same name (`workspace.move`).
+   */
   'artifact.read': {
-    params: z.object({ projectId: Id, name: ArtifactName }),
+    params: z.object({ projectId: Id, name: ArtifactName, chatId: Id.optional() }),
     result: z.object({ kind: ArtifactKind, text: z.string() }),
   },
   /**

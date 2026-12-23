@@ -65,6 +65,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'project.remove': 'authority',
   'workspace.create': 'work',
   'workspace.addRepository': 'work',
+  'workspace.move': 'work',
   'workspace.archive': 'work',
   'workspace.restore': 'work',
   'workspace.delete': 'authority',

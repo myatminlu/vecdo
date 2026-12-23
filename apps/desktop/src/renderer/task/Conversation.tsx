@@ -80,6 +80,7 @@ import { useFileViewer } from './file-preview.ts'
 import { LeftCard } from './LeftCard.tsx'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
+import { MovedLine } from './MovedLine.tsx'
 import { PagePreview } from './PagePreview.tsx'
 import { PreferenceLine } from './PreferenceLine.tsx'
 import type { Locator } from './paths.ts'
@@ -412,6 +413,10 @@ export function Conversation({
                   last={block.rules.filter((id) => lastOfRule.get(id) === block.key)}
                 />
               )
+            case 'moved': {
+              const { key, type: _, ...moved } = block
+              return <MovedLine key={key} {...moved} />
+            }
             case 'followup':
               return <FollowUpCard key={block.key} block={block} />
             case 'artifact':

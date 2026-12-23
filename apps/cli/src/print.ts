@@ -403,6 +403,12 @@ export function keptWords(event: Omit<Extract<TurnEvent, { type: 'backup' }>, 't
   return `${before}: ${event.what}${event.detail ? ` · ${event.detail}` : ''} · until ${until}. Undo is in the app, in Settings › Storage.`
 }
 
+/** The task went to another project, or Vecdo offers it, which the user does in the app. */
+export const movedWords = ({ did, from, to }: Omit<Extract<TurnEvent, { type: 'task.moved' }>, 'type'>): string =>
+  did === 'offered'
+    ? `All tasks of this chat are in ${to.name}, where agents have Full access. Move it there in the app, if you want.`
+    : `Moved to the project ${to.name} from ${from.name}. The app has Undo.`
+
 /** What Vecdo Bot learned from the user's own answers. A rule is handed over only in an app, whose key signs it. */
 export const learnedWords = ({ did, text }: { did: string; text: string }): string =>
   did === 'offered' || did === 'week' ? `${text} Hand it over in the app, in Settings › Vecdo Bot.` : text
@@ -717,6 +723,9 @@ export class Transcript {
         break
       case 'learned':
         this.#line(dim(`${learnedWords(event)}\n`))
+        break
+      case 'task.moved':
+        this.#line(dim(`${movedWords(event)}\n`))
         break
       case 'followup':
         this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))

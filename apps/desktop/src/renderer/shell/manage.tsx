@@ -3,6 +3,7 @@ import type { Chat, Project } from '@vecdo/protocol'
 import { type ReactNode, useState } from 'react'
 import iconArchive from '../assets/icon-archive.svg'
 import iconCheck from '../assets/icon-check-16.svg'
+import iconFolder from '../assets/icon-folder.svg'
 import iconHide from '../assets/icon-hide.svg'
 import iconRestore from '../assets/icon-restore.svg'
 import iconShow from '../assets/icon-show.svg'
@@ -13,7 +14,7 @@ import { Confirm } from '../parts/Confirm.tsx'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { Dot } from '../parts/parts.tsx'
 import { shortPath } from '../settings/plan.ts'
-import { canToggleRead, isUnreadChat, keptNote, type Task } from './plan.ts'
+import { canToggleRead, isUnreadChat, keptNote, movedNote, type Task } from './plan.ts'
 import { RenameProject } from './RenameProject.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -23,6 +24,7 @@ type Asking =
   | { kind: 'delete'; task: Task }
   | { kind: 'remove'; project: Project; tasks: number }
   | { kind: 'rename'; project: Project }
+  | { kind: 'move'; task: Task; project: Project }
 
 /**
  * What the user does to have a task or a project out of the way, from the sidebar, the ··· menu of a task and the page
@@ -33,6 +35,7 @@ type Asking =
 export function useManage({
   client,
   projects,
+  tasks: listed,
   unreadTasks,
   seeingChatId,
   onMarkRead,
@@ -47,6 +50,8 @@ export function useManage({
   client: EngineClient
   /** The projects of the tasks, for what deleting one of them takes with it. */
   projects: readonly Project[]
+  /** All tasks, for those of a chat that go to another project with it. */
+  tasks: readonly Task[]
   /** Unread completed tasks across listed sidebar projects. */
   unreadTasks: readonly Task[]
   /** The chat currently visible in front (exempted from appearing unread). */
@@ -71,6 +76,41 @@ export function useManage({
   const run = (request: Promise<unknown>) => void request.catch((error: unknown) => onProblem(messageOf(error)))
   const hiddenProjects = new Set(projects.filter(({ hiddenAt }) => hiddenAt !== null).map(({ id }) => id))
   const visibleUnread = unreadTasks.filter(({ workspace }) => !hiddenProjects.has(workspace.projectId))
+
+  /** Moves a task to another project, with the tasks of its chat that are in the same one and have no work of their own. */
+  const move = async ({ workspace, chat }: Task, project: Project) => {
+    const along = listed.filter(
+      (one) => one.workspace.leadChatId === chat.id && one.workspace.projectId === workspace.projectId,
+    )
+    const tasks = along.filter((one) => one.workspace.archivedAt === null).map((one) => one.workspace.id)
+    const { stayed } = await client.request('workspace.move', { id: workspace.id, projectId: project.id, tasks })
+    onNote(movedNote(chat.title, project.name, stayed))
+  }
+  /** The other projects that a task can go to, those used last first, in a menu beside this one. */
+  const moveRow = (task: Task): MenuRow[] => {
+    const { projectId, automationId } = task.workspace
+    const now = projects.find(({ id }) => id === projectId)
+    const others = projects.filter(({ id, computer, hiddenAt }) => id !== projectId && !computer && hiddenAt === null)
+    if (automationId !== null || others.length === 0) return []
+    const rows = others
+      .toSorted((a, b) => a.name.localeCompare(b.name))
+      .map((project) => ({
+        key: project.id,
+        icon: iconFolder,
+        name: project.name,
+        under: shortPath(project.path, bridge?.home ?? null),
+        onPick: () =>
+          project.access === 'full' && now?.access !== 'full'
+            ? setAsking({ kind: 'move', task, project })
+            : run(move(task, project)),
+      }))
+    const opens = {
+      sections: [{ key: 'projects', heading: 'Move to', rows, searched: true }],
+      ...(rows.length > 6 ? { search: 'Find a project' } : {}),
+      width: 280,
+    }
+    return [{ key: 'move', icon: iconFolder, name: 'Move to project', opens }]
+  }
 
   const taskRows = (task: Task): MenuRow[] => {
     const { id } = task.workspace
@@ -120,7 +160,12 @@ export function useManage({
       })
     }
     const archive = () => run(client.request('workspace.archive', { id }).then(() => onTaskGone(id)))
-    return [...readRows, { key: 'archive', icon: iconArchive, name: 'Archive', onPick: archive }, remove]
+    return [
+      ...readRows,
+      ...moveRow(task),
+      { key: 'archive', icon: iconArchive, name: 'Archive', onPick: archive },
+      remove,
+    ]
   }
 
   const projectRows = (project: Project, tasks: number): MenuRow[] => {
@@ -181,6 +226,23 @@ export function useManage({
         onRename={(name) => client.request('project.rename', { id: project.id, name })}
         onClose={close}
       />
+    )
+  }
+  if (asking?.kind === 'move') {
+    const { task, project } = asking
+    dialog = (
+      <Confirm
+        title={`Move "${task.chat.title}" to ${project.name}?`}
+        action="Move"
+        look="primary"
+        onConfirm={() => move(task, project)}
+        onClose={close}
+      >
+        <p>
+          Agents have Full access in {project.name}: this chat goes on there without the data guard, as in your own
+          terminal. It has the guard where it is now.
+        </p>
+      </Confirm>
     )
   }
   if (asking?.kind === 'delete') {

@@ -33,6 +33,7 @@ function ManageHarness({
   const manage = useManage({
     client: {} as EngineClient,
     projects,
+    tasks: [],
     unreadTasks,
     seeingChatId: null,
     onMarkRead,

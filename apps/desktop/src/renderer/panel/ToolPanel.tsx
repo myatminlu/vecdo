@@ -76,6 +76,7 @@ export function ToolPanel({
   state,
   workspaceId,
   projectId,
+  chatId,
   folders,
   others,
   version,
@@ -101,6 +102,8 @@ export function ToolPanel({
   workspaceId: string
   /** The project of the task, whose notes have the pages that agents showed. */
   projectId: string
+  /** The chat whose pages open here. */
+  chatId?: string | undefined
   /** The folders of the task: its own first, then those of other repositories it may change. */
   folders: TaskFolder[]
   /** The other repositories of the project that the task does not change yet. */
@@ -546,6 +549,7 @@ export function ToolPanel({
             <ArtifactView
               state={state}
               projectId={page.projectId ?? projectId}
+              chatId={page.projectId ? undefined : chatId}
               name={page.name}
               title={page.title}
               kind={page.kind}
