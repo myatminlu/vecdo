@@ -121,6 +121,25 @@
   background: var(--bg-control);
 }
 
+/* With a few words under its name, like "This task, until I take it back". */
+.noted {
+  height: auto;
+  min-height: 30px;
+  padding-block: 4px;
+}
+
+.words {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rowNote {
+  composes: meta quiet from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
 .name {
   composes: uiMedium main cut from "../type.module.css";
 }
@@ -181,4 +200,10 @@
   flex: none;
   width: 16px;
   height: 16px;
+}
+
+/* The words under a name need the room more than an empty place for a tick. */
+.noted .space,
+.noted .noCheck {
+  display: none;
 }

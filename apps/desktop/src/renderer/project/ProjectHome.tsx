@@ -3,6 +3,8 @@ import type { Account, Project } from '@vecdo/protocol'
 import { useRef, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import iconMore from '../assets/icon-more.svg'
+import { BotMark } from '../bot/BotMark.tsx'
+import { untilWord } from '../bot/plan.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Button, Dot, Icon, projectIcon, Tile } from '../parts/parts.tsx'
@@ -26,6 +28,7 @@ export function ProjectHome({
   project,
   tasks,
   accounts,
+  led,
   taskActions,
   projectActions,
   onOpen,
@@ -38,6 +41,8 @@ export function ProjectHome({
   tasks: Task[]
   /** Also the removed ones, which old tasks name. */
   accounts: Account[]
+  /** The user handed the whole project to Vecdo Bot, which is on. */
+  led: boolean
   /** What can be done with a task, like Restore and Delete. */
   taskActions: (task: Task) => MenuRow[]
   /** What can be done with the project, like Hide from the sidebar. */
@@ -66,6 +71,7 @@ export function ProjectHome({
         <div className={styles.top}>
           <Icon src={projectIcon(project)} size={20} />
           <h1 className={styles.title}>{project.name}</h1>
+          {led && <BotMark led="project" until={project.handedUntil} />}
           <span className={styles.space} />
           <button
             type="button"
@@ -89,6 +95,11 @@ export function ProjectHome({
           {project.access === 'full' && ' · Full access'}
           {project.hiddenAt !== null && ' · Hidden from the sidebar'}
         </p>
+        {led && (
+          <p className={styles.path}>
+            Vecdo Bot leads it until {project.handedUntil ? untilWord(project.handedUntil) : 'you take it back'}
+          </p>
+        )}
         <ConnectGit
           client={client}
           project={project}

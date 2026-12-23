@@ -38,6 +38,7 @@ import iconProblem from '../assets/icon-problem-12.svg'
 import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
 import { BotAnswered } from '../bot/BotSays.tsx'
+import { HandedLine } from '../bot/HandedLine.tsx'
 import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
 import { LendCard } from '../bot/LendCard.tsx'
@@ -252,6 +253,13 @@ export function Conversation({
     blocks.flatMap((block) => (block.type === 'learned' ? block.rules.map((id) => [id, block.key] as const) : [])),
   )
 
+  // The same for a project that its chat names every seven days, because it is handed over without an end.
+  const lastOfProject = new Map(
+    blocks.flatMap((block) =>
+      block.type === 'handed' && block.did === 'week' ? block.projectIds.map((id) => [id, block.key] as const) : [],
+    ),
+  )
+
   // What opens a page keeps its identity, whatever the chat was given this time.
   const artifactNow = useRef(onArtifact)
   artifactNow.current = onArtifact
@@ -445,6 +453,16 @@ export function Conversation({
               const { key, type: _, ...moved } = block
               return <MovedLine key={key} {...moved} />
             }
+            case 'handed':
+              return (
+                <HandedLine
+                  key={block.key}
+                  did={block.did}
+                  text={block.text}
+                  projectIds={block.projectIds}
+                  last={block.projectIds.filter((id) => lastOfProject.get(id) === block.key)}
+                />
+              )
             case 'followup':
               return <FollowUpCard key={block.key} block={block} />
             case 'artifact':

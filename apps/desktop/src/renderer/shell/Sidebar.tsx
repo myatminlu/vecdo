@@ -166,6 +166,7 @@ export const Sidebar = memo(function Sidebar({
   }
   /** The tasks that Vecdo Bot leads, which have its mark. */
   const led = new Set(data.bot?.led)
+  const botOn = data.bot !== null && data.bot.look !== 'off'
   // What questions wait for comes from every task, also of a hidden project.
   const answers = useAllKept()
   const waiting = decisionBoxOf(
@@ -569,6 +570,7 @@ export const Sidebar = memo(function Sidebar({
                     drag={sortable.handle(id)}
                     questionsIn={(lead, members) => familyQuestions(lead, members, data.waiting, data.chats).length}
                     led={led}
+                    handed={botOn && !!item.project.handedAt}
                     colourOf={colourOf}
                     onFold={() => fold(id)}
                     onRoute={onRoute}
@@ -688,6 +690,7 @@ function ProjectRows({
   drag,
   questionsIn,
   led,
+  handed,
   colourOf,
   onFold,
   onRoute,
@@ -707,6 +710,8 @@ function ProjectRows({
   questionsIn: (lead: string, members: Member[]) => number
   /** The tasks that Vecdo Bot leads, by their workspaces. */
   led: ReadonlySet<string>
+  /** The user handed the whole project to it: its mark is after the name. */
+  handed: boolean
   /** The colour of the agent of a chat, for Pixel V while it works. */
   colourOf: (chat: Chat) => string
   onFold: () => void
@@ -746,6 +751,7 @@ function ProjectRows({
           }}
         >
           <span className={styles.projectName}>{project.name}</span>
+          {handed && <BotMark led="project" until={project.handedUntil} />}
           {!open && unread > 0 && (
             <span className={styles.projectUnread} title={`${unread} unread`}>
               <span className={styles.projectUnreadDot} />
@@ -906,7 +912,7 @@ function TaskRow({
           <span className={styles.taskTitle}>{chat.title}</span>
           {project && <span className={styles.taskProject}>{project}</span>}
         </span>
-        {led && <BotMark led />}
+        {led && <BotMark led until={workspace.handedAt ? workspace.handedUntil : null} />}
         {waiting > 0 && <span className={styles.waitingCount}>{waiting}</span>}
         <span className={isRunning(chat) ? styles.running : styles.time}>
           {unread && <span className={styles.unreadDot} role="img" aria-label="Unread" />}

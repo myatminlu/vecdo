@@ -2,6 +2,7 @@ import type { Allowed, LocalCi, Project, ProjectChecks } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconRepository from '../assets/icon-repository.svg'
+import { untilWord } from '../bot/plan.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Button, Toggle } from '../parts/parts.tsx'
@@ -83,6 +84,10 @@ export function ProjectPage({
         data.chats.find(({ workspaceId }) => workspaceId === workspace.id)?.title ?? workspace.name,
       ]),
   )
+  /** What can be done with it and Vecdo Bot, as in its menu. Nothing while the bot is off. */
+  const withBot = computer
+    ? []
+    : projectActions(project, names.size).filter(({ key }) => key === 'bot' || key === 'bot-until')
   /** The repository the tasks work in, the folder of the project. */
   const main = project.path.split('/').filter(Boolean).at(-1) ?? project.path
   const rename = (name: string | null) => {
@@ -307,6 +312,26 @@ export function ProjectPage({
               />
             }
           />
+          {withBot.length > 0 && (
+            <SettingsRow
+              name="Vecdo Bot"
+              wrap
+              detail={
+                project.handedAt
+                  ? `It leads the tasks of the project, and those that begin later, until ${project.handedUntil ? untilWord(project.handedUntil) : 'you take it back'}. Money, passwords, sign-ins, production, releases and the main branch stay yours.`
+                  : 'The tasks here are your own. Handed over, it leads all of them, and those that begin later, until a time or until you take it back.'
+              }
+              control={
+                <span className={own.buttons}>
+                  {withBot.toReversed().map(({ key, title, onPick }) => (
+                    <Button key={key} look="ghost" title={title} onClick={onPick}>
+                      {key === 'bot-until' ? 'Change how long…' : project.handedAt ? 'Take back' : 'Hand over…'}
+                    </Button>
+                  ))}
+                </span>
+              }
+            />
+          )}
           <SettingsRow
             name="Show in the sidebar"
             detail="Hidden, it is only in Hidden projects of the sidebar's menu. Its tasks go on, and their questions still come."
