@@ -3,7 +3,7 @@ import { dataDir } from '@vecdo/engine/data-dir'
 import { appKeyFile } from '@vecdo/engine/device-key'
 import { openEngine } from '@vecdo/engine/launch'
 import { RequestError, type VoiceKeyState } from '@vecdo/protocol'
-import { app, BrowserWindow, ipcMain, session, shell, systemPreferences } from 'electron'
+import { app, BrowserWindow, ipcMain, powerMonitor, session, shell, systemPreferences } from 'electron'
 import type { Lent, MicrophoneAccess, VoiceKey } from '../shared/voice.ts'
 import { keeper, ownSigner } from './device.ts'
 import { hintOf, readVoiceKey, writeVoiceKey } from './voice-key.ts'
@@ -106,7 +106,8 @@ export function serveVoice(node: string, pretended: boolean): void {
 /**
  * What the window of Vecdo may use. Without this, Electron allows everything, also to the pages that it shows in frames,
  * like one that an agent made: with the microphone allowed for the app, such a page could listen. So only the page of
- * Vecdo itself hears, and never sees: it has no use for a camera. The rest stays as it was.
+ * Vecdo itself hears, and never sees: it has no use for a camera. The rest stays as it was. And only while the user is
+ * at the computer: a room that they left is not theirs to be heard.
  */
 export function guardMicrophone(): void {
   const isOwn = (contents: Electron.WebContents | null) =>
@@ -120,4 +121,11 @@ export function guardMicrophone(): void {
     if (permission !== 'media') return true
     return isOwn(contents) && details.isMainFrame && details.mediaType !== 'video'
   })
+  const away = () => {
+    for (const window of BrowserWindow.getAllWindows()) window.webContents.send('vecdo:voice-away')
+  }
+  powerMonitor.on('lock-screen', away)
+  powerMonitor.on('suspend', away)
+  // Another user of this Mac took over.
+  powerMonitor.on('user-did-resign-active', away)
 }

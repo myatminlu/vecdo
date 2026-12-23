@@ -136,8 +136,7 @@ export class Voice {
     const tell = (event: VoiceEvent) => speaker.voice(id, event)
     const key = this.#key
     if (key === null) return void tell({ kind: 'ended', why: 'key' })
-    const left = voice.minutesADay === null ? null : voice.minutesADay * 60 - this.today()
-    if (left !== null && left <= 0) return void tell({ kind: 'ended', why: 'spent' })
+    if (this.#left(voice.minutesADay) <= 0) return void tell({ kind: 'ended', why: 'spent' })
     this.#use(key)
     const parts = {
       ...{ dial: dialer(key, this.#google, this.#times.openMs), tell, names: voice.names ? this.#names() : WORDS },
@@ -150,10 +149,10 @@ export class Voice {
     if (kind === 'talk' && !talking) return void tell({ kind: 'ended', why: 'other' })
     const listening = talking ?? new Dictation({ ...parts, tidy: voice.tidy, times: this.#times.dictate })
     this.#open = {
-      ...{ id, speaker, listening, talking, countedAt: this.#now() },
+      ...{ id, speaker, listening, talking, countedAt: this.#now(), spent: null },
       counting: setInterval(() => this.#count(), this.#times.countMs),
-      spent: left === null ? null : setTimeout(() => listening.finish('spent'), left * 1000),
     }
+    this.#limit(this.#open, voice.minutesADay)
   }
 
   sound(speaker: Speaker, { id, data }: Params<'voice.sound'>): void {
@@ -176,10 +175,14 @@ export class Voice {
     this.#of(speaker, id)?.talking?.answer(actionId, say)
   }
 
-  /** The settings changed. What the user turned off ends at once. */
+  /** The settings changed, which counts at once: what the user turned off ends, and the rest goes on as they set it. */
   changed(): void {
+    const open = this.#open
+    if (!open) return
     const { voice = VOICE_DEFAULTS } = this.#store.getSettings()
-    if (this.#open && !voice[this.#open.talking ? 'talk' : 'dictate']) this.#end('cancelled')
+    if (!voice[open.talking ? 'talk' : 'dictate']) return void this.#end('cancelled')
+    open.talking?.waits(voice.wait)
+    this.#limit(open, voice.minutesADay)
   }
 
   /** How many seconds the microphone was open today. */
@@ -221,6 +224,19 @@ export class Voice {
     this.#open = null
     if (this.#key !== null) this.#use(this.#key)
     if (why) open.speaker.voice(id, { kind: 'ended', why })
+  }
+
+  /** How many seconds of the day the microphone may still be open. */
+  #left(minutesADay: number | null): number {
+    return minutesADay === null ? Number.POSITIVE_INFINITY : Math.max(0, minutesADay * 60 - this.today())
+  }
+
+  /** Closes it once the minutes of the day are used up. */
+  #limit(open: Open, minutesADay: number | null): void {
+    if (open.spent) clearTimeout(open.spent)
+    const left = this.#left(minutesADay)
+    open.spent =
+      left === Number.POSITIVE_INFINITY ? null : setTimeout(() => open.listening.finish('spent'), left * 1000)
   }
 
   /** Writes down how long the microphone was open since the last time. */

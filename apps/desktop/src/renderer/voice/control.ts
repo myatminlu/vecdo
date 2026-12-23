@@ -179,6 +179,12 @@ export class VoiceControl {
     if (this.#dictation) this.#finish(this.#dictation)
   }
 
+  /** The user went away from the computer: the microphone closes. What they said until then still counts. */
+  away(): void {
+    this.finish()
+    this.talk.end()
+  }
+
   /** Throws away what was said. */
   cancel(): void {
     const dictation = this.#dictation

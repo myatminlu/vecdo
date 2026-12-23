@@ -160,6 +160,17 @@ test('after the end the user still sees what came of what was on the screen', as
   expect(second.now()).toBeNull()
 })
 
+test('it ends when the user goes away from the computer', async () => {
+  const { control, now, engine, mic, speaker } = await talking()
+  engine.says({ kind: 'ready' })
+  control.away()
+  expect(mic.close).toHaveBeenCalled()
+  expect(speaker.close).toHaveBeenCalled()
+  // The engine does nothing of what waited then.
+  expect(engine.methods().at(-1)).toBe('voice.done')
+  expect(now()).toBeNull()
+})
+
 test('a talk that does not begin, or ends by itself, says why', async () => {
   const none = await talking({ hint: null })
   expect(none.now()).toMatchObject({ phase: 'over', problem: { help: { do: 'settings' } } })

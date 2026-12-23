@@ -82,6 +82,11 @@ const bridge: Bridge = {
     lendKey: () => ipcRenderer.invoke('vecdo:voice-lend-key'),
     microphone: () => ipcRenderer.invoke('vecdo:voice-microphone'),
     microphoneSettings: () => ipcRenderer.send('vecdo:voice-microphone-settings'),
+    onAway: (listener) => {
+      const heard = () => listener()
+      ipcRenderer.on('vecdo:voice-away', heard)
+      return () => ipcRenderer.off('vecdo:voice-away', heard)
+    },
     spelling: (on) => ipcRenderer.send('vecdo:spelling', on),
   },
   updates: {

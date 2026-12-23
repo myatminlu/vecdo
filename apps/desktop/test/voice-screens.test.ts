@@ -33,6 +33,7 @@ const voiceBridge = {
   lendKey: vi.fn(async () => (app.hint === null ? ('none' as const) : ('lent' as const))),
   microphone: vi.fn(async () => 'granted' as const),
   microphoneSettings: vi.fn(),
+  onAway: vi.fn(() => () => {}),
   spelling: vi.fn(),
 } satisfies VoiceBridge
 const opened = vi.fn()
@@ -542,6 +543,9 @@ test('a key is pasted once: the page shows only its end, and one that Google ref
 test('each switch and choice of the page changes only itself', async () => {
   const settings = await page()
   expect(settings.holder.textContent).toContain('12 minutes today.')
+  // What the user has to know before they turn it on.
+  expect(settings.holder.textContent).toContain('What it reads of them to answer you goes to Google too')
+  expect(settings.holder.textContent).toContain('In a project with Full access nothing does.')
   await settings.toggle('Dictate into the message box')
   await settings.toggle('Tidy what I say')
   await settings.toggle('Talk about my tasks')

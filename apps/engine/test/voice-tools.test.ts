@@ -278,6 +278,25 @@ test('text from outside stays out of the list, and once it was read everything w
   expect(store.outsideOf(login.chat.id)?.what).toContain('through the task')
 })
 
+test('what looks like a password or a key does not go to Google, also not the half of it that a list shows', async () => {
+  const { dataDir, task, talk } = await world()
+  writeFileSync(join(dataDir, 'context', 'style.md'), 'Answer in Burmese. password=hunter2hunter2')
+  const token = `ghp_${'a1B2'.repeat(9)}`
+  // The list cuts a name within the token, where it does not look like one any more.
+  await task(`${'Fix the login page of the shop. '.repeat(4)}${token}`)
+  await task('Deploy', `Use ${token} and password=hunter2hunter2`)
+  const { use, line } = await talk()
+  expect(line.setup.systemInstruction.parts[0].text).toContain('> Answer in Burmese.')
+  const { told: list } = await use('list_tasks')
+  const { told: read } = await use('read_task', { task: 'Deploy' })
+  expect(list).toContain('Fix the login page of the shop.')
+  expect(read).toContain('**User:** Use')
+  for (const text of [line.setup.systemInstruction.parts[0].text, list, read]) {
+    expect(text).not.toContain('ghp_')
+    expect(text).not.toContain('hunter2')
+  }
+})
+
 test('a task is opened on the screen at once, and the talk ends with the button', async () => {
   const { task, talk } = await world()
   const login = await task('Login page')

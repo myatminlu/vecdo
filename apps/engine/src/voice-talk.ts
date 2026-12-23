@@ -9,6 +9,7 @@ import {
   type VoiceEvent,
   type VoiceHere,
 } from '@vecdo/protocol'
+import { withoutSecrets } from './masking.ts'
 import { type Listening, loudness, MOST_KEPT, SPEAKS } from './voice-dictate.ts'
 import { type Dial, type Line, type Said, type ToolCall, talking } from './voice-google.ts'
 import { type VoicePlan, VoiceRefused, type VoiceTools } from './voice-tools.ts'
@@ -24,6 +25,8 @@ export interface Talking extends Listening {
   /** The user is somewhere else in the app now. */
   here(here: VoiceHere): void
   answer(actionId: string, say: Params<'voice.answer'>['say']): void
+  /** The user set how many seconds something is shown before it is done, or with `null` that only a click does it. */
+  waits(seconds: number | null): void
 }
 
 export interface TalkTimes {
@@ -57,6 +60,7 @@ const MOST_WAITING = 5
 const MOST_ACTIONS = 30
 /** What is longer than this nobody reads in the seconds that it is on the screen. */
 const LONG_LETTERS = 500
+const CLICK_SET = 'You set Talk to wait for your click.'
 /** How often in a row a lost line is opened again, without a word between. */
 const TRIES = 2
 /** The bytes of a second of the voice. */
@@ -75,7 +79,7 @@ export class Talk implements Talking {
   readonly #dial: Dial
   readonly #setup: { instructions: string; names: string[] }
   readonly #tools: VoiceTools
-  readonly #wait: number | null
+  #wait: number | null
   readonly #tell: (event: VoiceEvent) => void
   readonly #over: (why: VoiceEnd) => void
   readonly #times: TalkTimes
@@ -137,7 +141,7 @@ export class Talk implements Talking {
     this.#dial = parts.dial
     this.#here = parts.here
     this.#hereSaid = parts.here
-    this.#setup = { instructions: talkInstructions(parts.style), names: parts.names }
+    this.#setup = { instructions: talkInstructions(withoutSecrets(parts.style)), names: parts.names }
     this.#wait = parts.wait
     this.#tools = parts.tools
     this.#tell = parts.tell
@@ -179,6 +183,15 @@ export class Talk implements Talking {
     } else if (say === 'no') this.#takeBack([first], 'The user pressed Cancel. Nothing was done.')
     // Only what they had before them, and long enough to know what it is.
     else if (this.#seenAt !== null && Date.now() - this.#seenAt >= this.#times.readMs) void this.#do(first)
+  }
+
+  /** Also for what is on the screen now. What waits for a click already goes on waiting for it. */
+  waits(seconds: number | null): void {
+    if (this.#state === 'over' || seconds === this.#wait) return
+    this.#wait = seconds
+    this.#stopCounting()
+    if (seconds !== null) return void this.#count()
+    for (const pending of this.#waiting) this.#show(pending, { why: pending.action.why ?? CLICK_SET })
   }
 
   finish(why: VoiceEnd): void {
@@ -351,7 +364,7 @@ export class Talk implements Talking {
     const why =
       plan.click ??
       (this.#outside !== null ? 'This talk has read text from outside, like of a web page.' : null) ??
-      (this.#wait === null ? 'You set Talk to wait for your click.' : null) ??
+      (this.#wait === null ? CLICK_SET : null) ??
       ((plan.shown.words?.length ?? 0) > LONG_LETTERS ? 'It is long, so read it first.' : null)
     const action: VoiceAction = { id: randomUUID(), ...plan.shown, state: 'asks', wait: null, why }
     const pending = { action, plan, call, line: this.#line }

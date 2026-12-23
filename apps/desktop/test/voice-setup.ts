@@ -60,6 +60,7 @@ export const app = ({ hint = '1234' as string | null, access = 'granted' as Micr
   lendKey: vi.fn(async (): Promise<Lent> => (hint === null ? 'none' : 'lent')),
   microphone: vi.fn(async () => access),
   microphoneSettings: vi.fn(),
+  onAway: vi.fn(() => () => {}),
   spelling: vi.fn(),
 })
 

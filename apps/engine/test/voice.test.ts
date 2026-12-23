@@ -321,6 +321,24 @@ test('the minutes of a day are counted, and the microphone closes when they are 
   await (await open(client)).ready()
 })
 
+test('fewer minutes close a microphone that is open, and more of them do not', async () => {
+  let now = new Date(2026, 11, 23, 22, 0).getTime()
+  // Google says no last words here, for which it would wait.
+  const { client } = await setup({ now: () => now, times: { dictate: { ...DICTATE_TIMES, lastMs: 20 } } })
+  await client.request('settings.set', { voice: { minutesADay: 15 } })
+  await giveKey(client)
+  const mic = await open(client)
+  await mic.ready()
+  now += 5 * 60_000
+  await client.request('settings.set', { voice: { minutesADay: 30 } })
+  await client.request('settings.set', { voice: { minutesADay: null } })
+  await client.request('settings.set', { voice: { names: false } })
+  await mic.say()
+  expect(mic.kinds()).toEqual(['ready'])
+  await client.request('settings.set', { voice: { minutesADay: 5 } })
+  expect(await mic.ended()).toBe('spent')
+})
+
 test('one window has the microphone at a time, and gives it back when it goes away', async () => {
   const { fake, engine, client } = await setup()
   const other = await connect(engine)

@@ -98,6 +98,22 @@ test('only Cancel throws away what was said', async () => {
   expect([...one.words, ...one.draft]).toEqual([])
 })
 
+test('the microphone closes when the user goes away, and what was said until then goes into the box', async () => {
+  const { control, engine, mic, one } = await listening()
+  engine.says({ kind: 'ready' })
+  engine.says({ kind: 'hearing', text: 'Fix the login page' })
+  control.away()
+  await vi.advanceTimersByTimeAsync(250)
+  expect(mic.close).toHaveBeenCalled()
+  expect(engine.methods().at(-1)).toBe('voice.done')
+  engine.says({ kind: 'words', text: 'Fix the login page' })
+  engine.says({ kind: 'ended', why: 'done' })
+  expect(one.words).toEqual(['Fix the login page'])
+  // Nobody speaks now.
+  control.away()
+  expect(engine.methods().filter((method) => method === 'voice.done')).toHaveLength(1)
+})
+
 test('without a key nobody is asked for the microphone, and a refused microphone says where to allow it', async () => {
   const [here, mic, one] = [engine(), microphone(), box()]
   const bridge = app({ hint: null })

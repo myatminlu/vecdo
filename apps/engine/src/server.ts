@@ -671,7 +671,8 @@ class Connection implements Viewer, Speaker {
       }
       if (allowed === 'no') throw new RequestError('unauthorized', refusal(level, need))
       if (allowed === 'confirm') {
-        // For `vecdo` in a terminal, where the user typed it. The terminal waits, and an app of the user says yes or no. With a yes it is the request of that app.
+        // For `vecdo` in a terminal, where the user typed it. The terminal waits, and an app of the user says yes or no.
+        // With a yes it is the request of that app.
         this.#send({ type: 'confirming', id })
         const said = await this.#confirmations.ask(this, method, isProven(method) ? params : parsed.data)
         const result = await this.#granting(said.by, said.proof, method, params, parsed.data, handler)

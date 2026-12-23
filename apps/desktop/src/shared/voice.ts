@@ -30,6 +30,8 @@ export interface VoiceBridge {
   microphone(): Promise<MicrophoneAccess>
   /** Opens the settings of the system where the user lets Vecdo use the microphone. */
   microphoneSettings(): void
+  /** Calls `listener` when the user goes away from the computer, like when they lock it. Gives what ends that. */
+  onAway(listener: () => void): () => void
   /** Whether words that are not right are underlined while the user writes, with the checker of the system. */
   spelling(on: boolean): void
 }

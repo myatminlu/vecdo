@@ -99,7 +99,7 @@ export function VoicePage({ state, voice }: { state: EngineState; voice: VoiceSe
         <SettingsList>
           <SettingsRow
             name="Talk about my tasks"
-            detail="Ask how they go, start a new one, tell one more, or stop it. What it reads of them to answer you goes to Google too. Permissions, deleting, money and passwords are never answered by voice."
+            detail="Ask how they go, start a new one, tell one more, or stop it. What it reads of them to answer you goes to Google too, and so does what you set for how agents talk to you. Permissions, deleting, money and passwords are never answered by voice."
             wrap
             control={<Toggle on={voice.talk} label="Talk about my tasks" onChange={(talk) => change({ talk })} />}
           />
@@ -138,6 +138,14 @@ export function VoicePage({ state, voice }: { state: EngineState; voice: VoiceSe
               />
             }
           />
+          {onMac && (
+            <SettingsRow
+              name="Who else can listen"
+              detail="macOS counts every program that Vecdo starts as Vecdo, so the guard closes the microphone for the commands of agents. In a project with Full access nothing does."
+              wrap
+              control={null}
+            />
+          )}
         </SettingsList>
         {menu === 'wait' && (
           <Menu
