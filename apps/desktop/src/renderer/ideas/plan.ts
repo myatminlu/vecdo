@@ -1,3 +1,4 @@
+import type { EngineClient } from '@vecdo/client'
 import type { Idea, Params, SharedFolder } from '@vecdo/protocol'
 import { draftsOf, uploadsOf } from '../composer/attachments.ts'
 import {
@@ -27,6 +28,30 @@ export const NEW_IDEA = 'idea:new'
 export interface Reads {
   describe: (path: string) => Promise<SharedFolder>
   readSent: (id: string) => Promise<{ name: string; mediaType: string; data: string }>
+}
+
+/**
+ * A client that connects with its first request, and again after the connection was lost or could not be made: for the
+ * box over the other apps, which is there before the engine is.
+ */
+export function lazyClient(connect: () => Promise<EngineClient>): Pick<EngineClient, 'request'> {
+  let connected: Promise<EngineClient> | null = null
+  const client = () => {
+    connected ??= connect().then(
+      (made) => {
+        void made.closed.then(() => {
+          connected = null
+        })
+        return made
+      },
+      (error: unknown) => {
+        connected = null
+        throw error
+      },
+    )
+    return connected
+  }
+  return { request: async (method, params) => (await client()).request(method, params) }
 }
 
 /** What keeps the text of a composer as an idea, `null` when there is nothing in it. */
@@ -155,3 +180,12 @@ export function ideasOf(ideas: Idea[]): { open: Idea[]; used: Idea[] } {
 
 /** Whether a text of a composer has anything to keep. */
 export const hasIdea = (text: string) => partsOf(text).some((part) => typeof part !== 'string' || part.trim() !== '')
+
+/**
+ * Whether a click on the card of an idea opens it, large, as the owner asked on 2026-12-23: not one on a button or a
+ * picture of it, which does its own, and not the end of a drag that selected some of its words.
+ */
+export const opensCard = (
+  target: Pick<Element, 'closest'>,
+  selection: Pick<Selection, 'isCollapsed'> | null,
+): boolean => !target.closest('button, a, [role="menu"]') && (selection?.isCollapsed ?? true)

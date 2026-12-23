@@ -31,7 +31,7 @@ import { EditModels } from '../composer/ModelMenu.tsx'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { DeviceNotes } from '../devices/DeviceNotes.tsx'
 import { bridge } from '../engine.ts'
-import { IdeaCapture } from '../ideas/IdeaCapture.tsx'
+import { IdeaBox } from '../ideas/IdeaBox.tsx'
 import { IdeasPage } from '../ideas/IdeasPage.tsx'
 import { after, type Dropped, droppedOf, NEW_IDEA, savedIdea, textOfDropped } from '../ideas/plan.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
@@ -1433,9 +1433,10 @@ export function Shell({ client }: { client: EngineClient }) {
                   />
                 )}
                 {capturing && (
-                  <IdeaCapture
-                    state={state}
-                    data={data}
+                  <IdeaBox
+                    client={client}
+                    projects={data.projects}
+                    idea={null}
                     project={project?.id ?? null}
                     onKept={() => setNote(IDEA_KEPT)}
                     onClose={() => setCapturing(false)}

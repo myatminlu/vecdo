@@ -3,6 +3,7 @@ import type { ThemeChoice } from './appearance.ts'
 import type { Bounds, BrowserAction, BrowserState, PressedKey } from './browser.ts'
 import type { ImportedSite, ImportProfile, ImportResult, ImportSite } from './cookies.ts'
 import type { DeviceBridge } from './device.ts'
+import type { IdeaKey } from './idea-key.ts'
 
 /**
  * The sign-ins of the user's own browsers, brought into the browser of Vecdo site by site. On a Mac for now; elsewhere
@@ -142,6 +143,17 @@ export interface Bridge {
    * while the user types. Only macOS does this; elsewhere it says nothing.
    */
   keepKeyboard(on: boolean): void
+  /** The box that keeps an idea from any app of the computer, see shared/idea-key.ts. */
+  idea: {
+    /** Registers the key that opens it, `null` for none. `false`: another app has it, so nothing opens the box. */
+    key(key: IdeaKey): Promise<boolean>
+    /** Takes the box away, and the user is back in the app they were in. Only for the window of the box. */
+    hide(): void
+    /** The box came, for its cursor. Gives what stops listening. */
+    onOpen(listener: () => void): () => void
+    /** The key was pressed again in the box, which closes it. */
+    onClose(listener: () => void): () => void
+  }
   browser: BrowserBridge
   /** The updates of Vecdo itself. */
   updates: {

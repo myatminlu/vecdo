@@ -16,9 +16,10 @@ import { kindOfFile } from '../parts/viewer.ts'
 import type { Task } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { ChipWords, usePicture } from '../task/ChipWords.tsx'
+import { IdeaBox } from './IdeaBox.tsx'
 import { IdeaEditor } from './IdeaEditor.tsx'
 import styles from './Ideas.module.css'
-import { after, canDrop, composerOf, droppedOf, ideasOf, NEW_IDEA, textOfDropped } from './plan.ts'
+import { after, canDrop, composerOf, droppedOf, ideasOf, NEW_IDEA, opensCard, textOfDropped } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -75,23 +76,11 @@ export function IdeasPage({
   const edit = async (idea: Idea) => setEditing({ idea, text: await composerOf(idea, reads, false) })
 
   const card = (idea: Idea) => {
-    if (editing?.idea.id === idea.id) {
-      return (
-        <IdeaEditor
-          key={idea.id}
-          {...{ state, data, idea, text: editing.text }}
-          project={idea.projectId}
-          onText={(words) => setEditing({ idea, text: words })}
-          focus
-          onKept={() => setEditing(null)}
-          onCancel={() => setEditing(null)}
-        />
-      )
-    }
     return (
       <IdeaCard
         key={idea.id}
         idea={idea}
+        onOpen={() => void act(edit(idea))}
         project={data.projects.find(({ id }) => id === idea.projectId)?.name ?? null}
         read={reads.readSent}
         onView={(id) =>
@@ -165,7 +154,7 @@ export function IdeasPage({
           What you want to say later: words, pictures, files, or a message dragged here. No agent sees it until you send
           it.
         </p>
-        <IdeaEditor {...{ state, data, text }} idea={null} project={null} onText={setText} onKept={() => {}} />
+        <IdeaEditor client={client} projects={data.projects} text={text} onText={setText} />
         {problem && <p className={styles.problem}>{problem}</p>}
         {open.length > 0 ? (
           <div className={styles.cards}>{open.map(card)}</div>
@@ -190,6 +179,24 @@ export function IdeasPage({
         )}
       </div>
       {rowMenu.menu}
+      {editing && (
+        <IdeaBox
+          key={editing.idea.id}
+          client={client}
+          projects={data.projects}
+          idea={editing.idea}
+          first={editing.text}
+          actions={{
+            onStart: (idea) => void act(use(idea, 'new', () => onStart(idea.projectId))),
+            onAdd: (idea) => {
+              // The box is gone: the list opens at the card, like from its own button.
+              addAnchor.current = document.querySelector<HTMLElement>(`[data-idea="${idea.id}"] [data-add]`)
+              setAdding(idea)
+            },
+          }}
+          onClose={() => setEditing(null)}
+        />
+      )}
       {adding && (
         <Menu
           anchor={addAnchor}
@@ -242,6 +249,7 @@ const PICTURES = 3
 
 function IdeaCard({
   idea,
+  onOpen,
   project,
   read,
   onView,
@@ -250,6 +258,7 @@ function IdeaCard({
   onMore,
 }: {
   idea: Idea
+  onOpen: () => void
   project: string | null
   read: (id: string) => Promise<{ name: string; mediaType: string; data: string }>
   onView: (id: string) => void
@@ -260,7 +269,14 @@ function IdeaCard({
   const add = useRef<HTMLSpanElement>(null)
   const pictures = idea.attachments.filter(({ mediaType, name }) => kindOfFile(mediaType, name) === 'picture')
   return (
-    <article className={styles.card}>
+    // biome-ignore lint/a11y/useKeyWithClickEvents: Edit in its menu opens it with the keys
+    <article
+      className={styles.card}
+      data-idea={idea.id}
+      onClick={(event) => {
+        if (opensCard(event.target as Element, window.getSelection())) onOpen()
+      }}
+    >
       {pictures.length > 0 && (
         <div className={styles.pictures}>
           {pictures.slice(0, PICTURES).map((file) => (
@@ -285,7 +301,7 @@ function IdeaCard({
         >
           <Icon src={iconMore} />
         </button>
-        <span ref={add}>
+        <span ref={add} data-add>
           <Button look="ghost" onClick={() => add.current && onAdd(add.current)}>
             Add to chat
           </Button>

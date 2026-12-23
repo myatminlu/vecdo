@@ -45,6 +45,7 @@ import {
 import { Menu } from '../parts/Menu.tsx'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
+import { useSteady } from '../parts/steady.ts'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import { isPreviewableFile } from '../parts/viewer.ts'
 import { stateOf } from '../project/plan.ts'
@@ -1150,16 +1151,6 @@ function ArchivedBar({ at, onRestore }: { at: number; onRestore: () => Promise<v
       </Button>
     </div>
   )
-}
-
-/**
- * A function that stays the same while it always does what the newest `act` does, so that the parts of the chat that
- * get it are not drawn again for every letter typed in the composer.
- */
-function useSteady<A extends unknown[], R = void>(act: (...args: A) => R): (...args: A) => R {
-  const latest = useRef(act)
-  latest.current = act
-  return useCallback((...args: A) => latest.current(...args), [])
 }
 
 /** The width of the window, again when it changes. */
